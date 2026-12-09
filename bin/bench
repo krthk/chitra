@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""Chitra performance bench (F0.1).
+
+Generates (or reuses) a deterministic synthetic iCloud library, runs the real
+`chitra` binary against a throwaway copy of it with CHITRA_BENCH set, and
+prints one JSON document of metrics. See README "Benchmarking".
+
+  bin/bench                      full run, JSON to stdout
+  bin/bench --compare            ...and gate against bench/baseline.json
+  bin/bench --startup-modules    only list the shared libraries loaded at startup
+  bin/bench --update-baseline    record this run as bench/baseline.json
+
+The app runs with HOME and every XDG dir pointed into a temp dir, no D-Bus
+session, and the sidecar disabled (CHITRA_BENCH makes the Backend drop the
+chitra-sync path), so it never touches the network or your real library.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "bench"))
+import benchlib  # noqa: E402
+
+
+def log(msg: str) -> None:
+    print(f"bench: {msg}", file=sys.stderr, flush=True)
+
+
+def fixture_version(gen: Path) -> int:
+    return int(subprocess.run([str(gen), "--fixture-version"], check=True, capture_output=True,
+                              text=True, env={**os.environ, "QT_QPA_PLATFORM": "offscreen"}).stdout.strip())
+
+
+def ensure_fixture(gen: Path, cache_root: Path, count: int, seed: int) -> tuple[Path, dict]:
+    """Cached by generator version, size and seed; built in a temp dir and renamed into place."""
+    key = f"v{fixture_version(gen)}-n{count}-s{seed}"
+    final = cache_root / key
+    manifest = final / "manifest.json"
+    if manifest.is_file():
+        return final, json.loads(manifest.read_text())
+    cache_root.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=f".{key}-", dir=cache_root))
+    try:
+        log(f"generating fixture {key} ...")
+        started = time.monotonic()
+        out = subprocess.run([str(gen), "--count", str(count), "--seed", str(seed),
+                              "--data-dir", str(staging / "data"), "--cache-dir", str(staging / "cache")],
+                             check=True, capture_output=True, text=True,
+                             env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})
+        stats = json.loads(out.stdout)
+        stats["generated_in_s"] = round(time.monotonic() - started, 2)
+        (staging / "manifest.json").write_text(json.dumps(stats, indent=2) + "\n")
+        shutil.rmtree(final, ignore_errors=True)
+        staging.rename(final)
+        log(f"fixture ready in {stats['generated_in_s']} s: {final}")
+        return final, stats
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+def copy_tree(src: Path, dst: Path) -> None:
+    # Reflinks where the filesystem has them (btrfs, xfs), a plain copy elsewhere.
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["cp", "-r", "--reflink=auto", str(src), str(dst)], check=True)
+
+
+def app_env(run_dir: Path, platform_name: str, mode: str, out: Path, idle_ms: int) -> dict[str, str]:
+    """A clean environment: nothing inherited that could point at real user data."""
+    env = {
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+        "HOME": str(run_dir / "home"),
+        "XDG_DATA_HOME": str(run_dir / "xdg-data"),
+        "XDG_CACHE_HOME": str(run_dir / "xdg-cache"),
+        "XDG_CONFIG_HOME": str(run_dir / "xdg-config"),
+        "XDG_STATE_HOME": str(run_dir / "xdg-state"),
+        "LANG": "en_US.UTF-8",
+        "TZ": "UTC",
+        "NO_AT_BRIDGE": "1",
+        "CHITRA_OFFLINE": "1",
+        "CHITRA_BENCH": mode,
+        "CHITRA_BENCH_OUT": str(out),
+        "CHITRA_BENCH_IDLE_MS": str(idle_ms),
+        "QT_QPA_PLATFORM": platform_name,
+    }
+    if platform_name == "offscreen":
+        # The same CPU rasterizer everywhere, GPU or not, so runs compare.
+        env["QT_QUICK_BACKEND"] = "software"
+    else:
+        for var in ("WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DISPLAY"):
+            if var in os.environ:
+                env[var] = os.environ[var]
+    return env
+
+
+def run_app(app: Path, run_dir: Path, platform_name: str, mode: str, idle_ms: int, timeout_s: int) -> dict:
+    out = run_dir / f"probe-{mode}-{time.monotonic_ns()}.json"
+    env = app_env(run_dir, platform_name, mode, out, idle_ms)
+    env["CHITRA_BENCH_T0_NS"] = str(time.monotonic_ns())
+    proc = subprocess.run([str(app)], env=env, cwd=run_dir, capture_output=True, text=True, timeout=timeout_s)
+    if not out.is_file():
+        raise RuntimeError(f"chitra exited {proc.returncode} without bench output:\n{proc.stderr[-2000:]}")
+    doc = json.loads(out.read_text())
+    if proc.returncode != 0 and not doc.get("error"):
+        doc["error"] = f"exit code {proc.returncode}"
+    return doc
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--count", type=int, default=300000, help="assets in the synthetic library (default 300000)")
+    ap.add_argument("--seed", type=int, default=0xC417A2026, help="generator seed")
+    ap.add_argument("--startup-runs", type=int, default=3, help="measured cold starts (median is reported)")
+    ap.add_argument("--idle-seconds", type=int, default=30, help="length of each idle window (default 30)")
+    ap.add_argument("--platform", default="offscreen", choices=["offscreen", "wayland"],
+                    help="offscreen (default, CI) or wayland (real frame pacing; opens windows)")
+    ap.add_argument("--startup-modules", action="store_true", help="only list libraries loaded at startup")
+    ap.add_argument("--out", type=Path, help="write the JSON here instead of stdout")
+    ap.add_argument("--compare", nargs="?", const=ROOT / "bench" / "baseline.json", type=Path,
+                    help="compare against a baseline (default bench/baseline.json); exit 1 on regression")
+    ap.add_argument("--update-baseline", action="store_true", help="write this run to bench/baseline.json")
+    ap.add_argument("--build-dir", type=Path, default=ROOT / "build")
+    ap.add_argument("--no-build", action="store_true", help="don't run bin/build first")
+    ap.add_argument("--fixture-cache", type=Path,
+                    default=Path(os.environ.get("CHITRA_BENCH_FIXTURE_DIR", ROOT / "build" / "bench-fixtures")))
+    ap.add_argument("--keep", action="store_true", help="keep the temp run dir for inspection")
+    args = ap.parse_args()
+
+    if not args.no_build:
+        subprocess.run([str(ROOT / "bin" / "build")], check=True, stdout=sys.stderr)
+    app = args.build_dir / "chitra"
+    gen = args.build_dir / "chitra_bench_fixture"
+    for binary in (app, gen):
+        if not binary.is_file():
+            log(f"missing {binary}; run bin/build")
+            return 2
+
+    fixture, manifest = ensure_fixture(gen, args.fixture_cache, args.count, args.seed)
+    run_dir = Path(tempfile.mkdtemp(prefix="chitra-bench-"))
+    try:
+        for sub in ("home", "xdg-config", "xdg-state"):
+            (run_dir / sub).mkdir()
+        copy_tree(fixture / "data", run_dir / "xdg-data" / "chitra")
+        copy_tree(fixture / "cache", run_dir / "xdg-cache" / "chitra")
+
+        # A warm-up start fills the QML and fontconfig caches, as on any start after the first.
+        log("warm-up start ...")
+        run_app(app, run_dir, args.platform, "startup", 0, 120)
+        startup_docs = []
+        runs = 1 if args.startup_modules else max(1, args.startup_runs)
+        for i in range(runs):
+            doc = run_app(app, run_dir, args.platform, "startup", 0, 120)
+            log(f"start {i + 1}/{runs}: first grid frame {doc.get('startup', {}).get('first_grid_frame_ms', -1):.0f} ms")
+            startup_docs.append(doc)
+        full_doc = None
+        if not args.startup_modules:
+            log(f"full scenario (fling, viewer, resize, 2 x {args.idle_seconds} s idle) ...")
+            full_doc = run_app(app, run_dir, args.platform, "full", args.idle_seconds * 1000,
+                               2 * args.idle_seconds + 300)
+    finally:
+        if args.keep:
+            log(f"kept run dir {run_dir}")
+        else:
+            shutil.rmtree(run_dir, ignore_errors=True)
+
+    modules = benchlib.split_modules(startup_docs[-1].get("startup_modules", []))
+    first = startup_docs[-1]
+    result = {
+        "bench_version": benchlib.BENCH_VERSION,
+        "created": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+        "host": benchlib.host_info(),
+        "environment": {
+            "platform": first.get("platform"),
+            "scene_graph_backend": first.get("scene_graph_backend"),
+            "qt_version": first.get("qt_version"),
+            "idle_seconds": args.idle_seconds,
+            "startup_runs": len(startup_docs),
+        },
+        "fixture": manifest,
+        "metrics": benchlib.flatten(startup_docs, full_doc),
+        "samples": {"cold_start_first_grid_ms": [d.get("startup", {}).get("first_grid_frame_ms") for d in startup_docs]},
+        "startup_modules": modules,
+        "sanity_failures": benchlib.sanity_failures(startup_docs, full_doc, manifest.get("visible")),
+    }
+    if full_doc is not None:
+        result["raw"] = {k: v for k, v in full_doc.items() if k != "startup_modules"}
+
+    text = json.dumps(result, indent=2) + "\n"
+    if args.out:
+        args.out.write_text(text)
+    elif args.startup_modules:
+        print("\n".join(modules["qt"] + modules["system"]))
+    else:
+        sys.stdout.write(text)
+
+    if args.update_baseline:
+        if full_doc is None or result["sanity_failures"]:
+            log("not updating the baseline from a partial or failed run")
+            return 1
+        baseline = {k: v for k, v in result.items() if k != "raw"}
+        (ROOT / "bench" / "baseline.json").write_text(json.dumps(baseline, indent=2) + "\n")
+        log("wrote bench/baseline.json")
+
+    failed = bool(result["sanity_failures"])
+    if args.compare:
+        baseline = json.loads(args.compare.read_text())
+        if args.startup_modules:
+            # Only the module set is meaningful without a full run.
+            baseline = {**baseline, "metrics": {}}
+            result = {**result, "metrics": {}}
+        cmp = benchlib.compare(result, baseline)
+        print(benchlib.format_comparison(cmp), file=sys.stderr)
+        failed = failed or cmp["failed"]
+    elif result["sanity_failures"]:
+        for problem in result["sanity_failures"]:
+            log(f"FAIL: {problem}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
