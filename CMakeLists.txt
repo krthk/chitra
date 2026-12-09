@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(chitra LANGUAGES CXX)
+project(chitra VERSION 0.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -21,6 +21,7 @@ target_include_directories(chitra_core PUBLIC src)
 target_link_libraries(chitra_core PUBLIC
   Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus Qt6::Concurrent SQLite3::SQLite3)
 target_compile_options(chitra_core PUBLIC -Wall -Wextra)
+target_compile_definitions(chitra_core PUBLIC CHITRA_VERSION="${PROJECT_VERSION}")
 
 add_executable(chitra src/main.cpp src/resources.qrc)
 target_link_libraries(chitra PRIVATE chitra_core)

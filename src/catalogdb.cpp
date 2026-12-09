@@ -1,6 +1,7 @@
 #include "catalogdb.h"
 
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QSet>
 
@@ -63,6 +64,7 @@ const char *CatalogDb::schemaSql() {
             total_remote_count INTEGER NOT NULL DEFAULT 0,
             initial_crawl_done INTEGER NOT NULL DEFAULT 0,
             last_sync_epoch_ms INTEGER NOT NULL DEFAULT 0,
+            crawl_offset INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (source_id, zone_name)
         );
 
@@ -109,6 +111,8 @@ const char *CatalogDb::schemaSql() {
             PRIMARY KEY (cache_key, tier)
         );
 
+        CREATE INDEX IF NOT EXISTS idx_assets_active_localday
+            ON assets (is_deleted, is_hidden, local_day DESC, capture_epoch_ms DESC, asset_id DESC);
         CREATE INDEX IF NOT EXISTS idx_assets_active_sort
             ON assets (is_deleted, is_hidden, capture_epoch_ms DESC, asset_id);
         CREATE INDEX IF NOT EXISTS idx_assets_source_sort
@@ -137,6 +141,8 @@ bool CatalogDb::open(QString *errorOut) {
             *errorOut = QStringLiteral("Failed to create database directory: %1").arg(fi.absolutePath());
         return false;
     }
+    QFile::setPermissions(fi.absolutePath(),
+                          QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
 
     const int rc = sqlite3_open_v2(
         m_dbPath.toUtf8().constData(),
@@ -163,6 +169,18 @@ bool CatalogDb::open(QString *errorOut) {
         sqlite3_close(m_db);
         m_db = nullptr;
         return false;
+    }
+
+    // Safe migration for existing databases created before crawl_offset existed.
+    QString migErr;
+    if (!execSql("ALTER TABLE sync_zones ADD COLUMN crawl_offset INTEGER NOT NULL DEFAULT 0;", &migErr)) {
+        if (!migErr.contains(QLatin1String("duplicate column"), Qt::CaseInsensitive)) {
+            if (errorOut)
+                *errorOut = migErr;
+            sqlite3_close(m_db);
+            m_db = nullptr;
+            return false;
+        }
     }
 
     return true;
@@ -512,8 +530,30 @@ bool CatalogDb::syncLocalAssets(const QString &sourceId, const QVector<LightAsse
         sqlite3_stmt *clean = nullptr;
         if (sqlite3_prepare_v2(m_db, "DELETE FROM assets WHERE source_id = ?1 AND is_deleted = 1;", -1, &clean, nullptr) == SQLITE_OK) {
             sqlite3_bind_text(clean, 1, srcUtf8.constData(), srcUtf8.size(), SQLITE_TRANSIENT);
-            sqlite3_step(clean);
+            ok = (sqlite3_step(clean) == SQLITE_DONE);
             sqlite3_finalize(clean);
+        } else {
+            ok = false;
+        }
+    }
+
+    if (ok) {
+        const char *pruneMastersSql =
+            "DELETE FROM masters "
+            "WHERE source_id = ?1 "
+            "  AND NOT EXISTS ("
+            "      SELECT 1 FROM assets a "
+            "      WHERE a.source_id = masters.source_id "
+            "        AND a.master_id = masters.master_id "
+            "        AND a.is_deleted = 0"
+            "  );";
+        sqlite3_stmt *prune = nullptr;
+        if (sqlite3_prepare_v2(m_db, pruneMastersSql, -1, &prune, nullptr) == SQLITE_OK) {
+            sqlite3_bind_text(prune, 1, srcUtf8.constData(), srcUtf8.size(), SQLITE_TRANSIENT);
+            ok = (sqlite3_step(prune) == SQLITE_DONE);
+            sqlite3_finalize(prune);
+        } else {
+            ok = false;
         }
     }
 
@@ -568,6 +608,25 @@ QString CatalogDb::lookupCacheRelPath(const QString &cacheKey, CacheTier tier) c
         rel = columnText(stmt, 0);
     sqlite3_finalize(stmt);
     return rel;
+}
+
+bool CatalogDb::hasCacheEntry(const QString &cacheKey, CacheTier tier) const {
+    QMutexLocker locker(&m_mutex);
+    if (!m_db)
+        return false;
+    const char *sql = "SELECT 1 FROM cache_entries WHERE cache_key = ?1 AND tier = ?2 LIMIT 1;";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        return false;
+
+    const QByteArray k = cacheKey.toUtf8();
+    const QByteArray t = cacheTierName(tier).toUtf8();
+    sqlite3_bind_text(stmt, 1, k.constData(), k.size(), SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, t.constData(), t.size(), SQLITE_TRANSIENT);
+
+    const bool exists = (sqlite3_step(stmt) == SQLITE_ROW);
+    sqlite3_finalize(stmt);
+    return exists;
 }
 
 bool CatalogDb::touchCacheEntry(const QString &cacheKey, CacheTier tier, qint64 nowEpochMs) {
@@ -625,7 +684,9 @@ qint64 CatalogDb::tierTotalBytes(const QVector<CacheTier> &tiers) const {
     return total;
 }
 
-QStringList CatalogDb::evictTiersOverBudget(const QVector<CacheTier> &tiers, qint64 budgetBytes) {
+QStringList CatalogDb::evictTiersOverBudget(const QVector<CacheTier> &tiers, qint64 budgetBytes,
+                                            const QString &excludeKey,
+                                            std::optional<CacheTier> excludeTier) {
     QMutexLocker locker(&m_mutex);
     QStringList evicted;
     if (!m_db || tiers.isEmpty() || budgetBytes < 0)
@@ -673,6 +734,8 @@ QStringList CatalogDb::evictTiersOverBudget(const QVector<CacheTier> &tiers, qin
     };
     QVector<Victim> victims;
 
+    const QString excludeTierName = excludeTier.has_value() ? cacheTierName(*excludeTier) : QString();
+
     {
         const QByteArray selSql =
             QStringLiteral("SELECT cache_key, tier, rel_path, size_bytes FROM cache_entries "
@@ -689,6 +752,10 @@ QStringList CatalogDb::evictTiersOverBudget(const QVector<CacheTier> &tiers, qin
                 v.tier = columnText(stmt, 1);
                 v.relPath = columnText(stmt, 2);
                 v.size = sqlite3_column_int64(stmt, 3);
+                if (!excludeKey.isEmpty() && v.key == excludeKey
+                    && (!excludeTier.has_value() || v.tier == excludeTierName)) {
+                    continue;
+                }
                 total -= v.size;
                 victims.push_back(std::move(v));
             }
@@ -712,6 +779,66 @@ QStringList CatalogDb::evictTiersOverBudget(const QVector<CacheTier> &tiers, qin
 
     execSql("COMMIT;");
     return evicted;
+}
+
+QStringList CatalogDb::clearTiers(const QVector<CacheTier> &tiers) {
+    QMutexLocker locker(&m_mutex);
+    QStringList removed;
+    if (!m_db || tiers.isEmpty())
+        return removed;
+
+    QStringList placeholders;
+    placeholders.reserve(tiers.size());
+    QVector<QByteArray> names;
+    names.reserve(tiers.size());
+    for (int i = 0; i < tiers.size(); ++i) {
+        placeholders << QStringLiteral("?%1").arg(i + 1);
+        names.push_back(cacheTierName(tiers[i]).toUtf8());
+    }
+    const QString inClause = placeholders.join(QLatin1Char(','));
+
+    if (!execSql("BEGIN IMMEDIATE;"))
+        return removed;
+
+    {
+        const QByteArray selSql =
+            QStringLiteral("SELECT rel_path FROM cache_entries WHERE tier IN (%1);")
+                .arg(inClause)
+                .toUtf8();
+        sqlite3_stmt *stmt = nullptr;
+        if (sqlite3_prepare_v2(m_db, selSql.constData(), selSql.size(), &stmt, nullptr) != SQLITE_OK) {
+            execSql("ROLLBACK;");
+            return {};
+        }
+        for (int i = 0; i < names.size(); ++i)
+            sqlite3_bind_text(stmt, i + 1, names[i].constData(), names[i].size(), SQLITE_TRANSIENT);
+        while (sqlite3_step(stmt) == SQLITE_ROW)
+            removed << columnText(stmt, 0);
+        sqlite3_finalize(stmt);
+    }
+
+    bool ok = false;
+    {
+        const QByteArray delSql =
+            QStringLiteral("DELETE FROM cache_entries WHERE tier IN (%1);")
+                .arg(inClause)
+                .toUtf8();
+        sqlite3_stmt *stmt = nullptr;
+        if (sqlite3_prepare_v2(m_db, delSql.constData(), delSql.size(), &stmt, nullptr) == SQLITE_OK) {
+            for (int i = 0; i < names.size(); ++i)
+                sqlite3_bind_text(stmt, i + 1, names[i].constData(), names[i].size(), SQLITE_TRANSIENT);
+            ok = (sqlite3_step(stmt) == SQLITE_DONE);
+            sqlite3_finalize(stmt);
+        }
+    }
+
+    if (!ok) {
+        execSql("ROLLBACK;");
+        return {};
+    }
+
+    execSql("COMMIT;");
+    return removed;
 }
 
 } // namespace chitra

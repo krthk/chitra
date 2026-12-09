@@ -315,6 +315,38 @@ private slots:
         QCOMPARE(cache.originalsTierBytes(), 150);
     }
 
+    void cacheManagerNeverEvictsJustInsertedLargeOriginal() {
+        QTemporaryDir dir;
+        chitra::CatalogDb db(dir.filePath("catalog.db"));
+        QVERIFY(db.open());
+        chitra::CacheManager cache(&db, dir.filePath("cache"), 200);
+
+        // Older smaller entry should be evicted, while a just-stored 500-byte original
+        // (> 200-byte budget) must never evict itself.
+        const QString oldOrig = cache.storeBytes("k_old", chitra::CacheTier::Original, "jpg", QByteArray(100, 'O'));
+        QVERIFY(QFileInfo::exists(oldOrig));
+        QTest::qWait(15);
+
+        const QString largeOrig = cache.storeBytes("k_large", chitra::CacheTier::Original, "heic", QByteArray(500, 'L'));
+        QVERIFY(!largeOrig.isEmpty());
+        QVERIFY(!QFileInfo::exists(oldOrig));
+        QVERIFY(QFileInfo::exists(largeOrig));
+        QCOMPARE(cache.lookupPath("k_large", chitra::CacheTier::Original, false), largeOrig);
+
+        // Registering an existing 500-byte original with enforceBudget=true must also protect itself.
+        QTest::qWait(15);
+        const QString rel = chitra::CacheManager::shardedRelPath(chitra::CacheTier::Original, "k_reg_large", "heic");
+        const QString abs = QDir(dir.filePath("cache")).filePath(rel);
+        QVERIFY(QDir().mkpath(QFileInfo(abs).absolutePath()));
+        QVERIFY(write(abs, QByteArray(500, 'R')));
+
+        const QString regPath = cache.registerExistingFile("k_reg_large", chitra::CacheTier::Original, rel, true);
+        QCOMPARE(regPath, abs);
+        QVERIFY(!QFileInfo::exists(largeOrig));
+        QVERIFY(QFileInfo::exists(abs));
+        QCOMPARE(cache.originalsTierBytes(), 500);
+    }
+
     void cacheManagerConvertsDisplayP3ToSrgb() {
         QTemporaryDir dir;
         const QString p3File = dir.filePath("p3.png");
@@ -397,6 +429,40 @@ private slots:
         QCOMPARE(model.rowCount(), 4);
     }
 
+    void photoRowModelPreservesColumnAcrossDateHeaders() {
+        QVector<chitra::LightAsset> items;
+        auto pushDay = [&](int localDay, int count) {
+            for (int i = 0; i < count; ++i) {
+                chitra::LightAsset a;
+                a.sourceId = QStringLiteral("icloud");
+                a.assetId = QStringLiteral("%1_%2").arg(localDay).arg(i);
+                a.localDay = localDay;
+                a.captureEpochMs = static_cast<qint64>(localDay) * 10000LL - i;
+                items.push_back(std::move(a));
+            }
+        };
+        // 4 columns:
+        // Day 1 (7 items): row 0 header, row 1 [0..3], row 2 [4..6] (partial row, cols 0..2)
+        // Day 2 (4 items): row 3 header, row 4 [7..10] (cols 0..3)
+        // Day 3 (2 items): row 5 header, row 6 [11..12] (cols 0..1)
+        pushDay(20261209, 7);
+        pushDay(20261208, 4);
+        pushDay(20261207, 2);
+
+        chitra::PhotoRowModel model;
+        model.setColumns(4);
+        model.setAssets(std::move(items));
+
+        // Start in col 2 of row 1 (index 2) -> step down into partial row 2, col 2 (index 6).
+        QCOMPARE(model.moveRowPreservingColumn(2, 1), 6);
+        // Step down across Day 2 date header -> must land in row 4, col 2 (index 9).
+        QCOMPARE(model.moveRowPreservingColumn(6, 1), 9);
+        // Step back up across Day 2 date header -> returns to partial row 2, col 2 (index 6).
+        QCOMPARE(model.moveRowPreservingColumn(9, -1), 6);
+        // Step down into shorter Day 3 row (only 2 items) -> clamps to last column (index 12).
+        QCOMPARE(model.moveRowPreservingColumn(9, 1), 12);
+    }
+
     void backendRemapsSelectionAndViewerByKeyOnReload() {
         QTemporaryDir dir;
         QVERIFY(QDir(dir.path()).mkpath("photos"));
@@ -454,14 +520,77 @@ private slots:
         picker.nextDirectory = dir.filePath("exports");
         backend.exportCurrentOrSelected();
 
+        QTRY_VERIFY(QFileInfo::exists(dir.filePath("exports/IMG_0001.png"))
+                    && QFileInfo::exists(dir.filePath("exports/IMG_0001_1.png")));
+        QTRY_COMPARE(QDir(dir.filePath("exports")).entryList(QDir::Files).size(), 2);
         const QStringList exported = QDir(dir.filePath("exports")).entryList(QDir::Files);
-        QCOMPARE(exported.size(), 2);
         QVERIFY(exported.contains("IMG_0001.png"));
         QVERIFY(exported.contains("IMG_0001_1.png"));
 
         // Removing local folder must cleanly remove all its assets with zero orphans.
         backend.removeLocalFolder(sid);
         QCOMPARE(backend.totalCount(), 0);
+    }
+
+    void backendSanitizesPathTraversalExportFilenames() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("data"));
+        QVERIFY(QDir(dir.path()).mkpath("cache"));
+        const QString destDir = dir.filePath("exports/nested/dest");
+        QVERIFY(QDir().mkpath(destDir));
+
+        {
+            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+            QVERIFY(db.open());
+            chitra::SourceInfo src;
+            src.sourceId = QStringLiteral("icloud");
+            src.kind = QStringLiteral("icloud");
+            src.label = QStringLiteral("iCloud Photos");
+            QVERIFY(db.upsertSource(src));
+
+            chitra::CacheManager cache(&db, dir.filePath("cache"));
+            QVERIFY(!cache.storeBytes("chk_evil", chitra::CacheTier::Original, "jpg", QByteArray("evil-bytes")).isEmpty());
+            QVERIFY(!cache.storeBytes("chk_dotdot", chitra::CacheTier::Original, "jpg", QByteArray("dotdot-bytes")).isEmpty());
+
+            chitra::LightAsset a1;
+            a1.sourceId = QStringLiteral("icloud");
+            a1.assetId = QStringLiteral("asset-evil");
+            a1.filename = QStringLiteral("../../evil.jpg");
+            a1.originalChecksum = QStringLiteral("chk_evil");
+            a1.captureEpochMs = 1700000002000LL;
+            a1.localDay = 20261209;
+
+            chitra::LightAsset a2;
+            a2.sourceId = QStringLiteral("icloud");
+            a2.assetId = QStringLiteral("asset-dotdot");
+            a2.filename = QStringLiteral("..");
+            a2.originalChecksum = QStringLiteral("chk_dotdot");
+            a2.captureEpochMs = 1700000001000LL;
+            a2.localDay = 20261209;
+
+            QVERIFY(db.syncLocalAssets(QStringLiteral("icloud"), {a1, a2}));
+        }
+
+        FakeFilePicker picker;
+        chitra::Backend::Options opts;
+        opts.dataDir = dir.filePath("data");
+        opts.cacheDir = dir.filePath("cache");
+        opts.sessionDir = dir.filePath("sess");
+        opts.autoStartICloud = false;
+
+        chitra::Backend backend(opts, &picker);
+        QCOMPARE(backend.totalCount(), 2);
+
+        backend.toggleSelected(0);
+        backend.toggleSelected(1);
+        picker.nextDirectory = destDir;
+        backend.exportCurrentOrSelected();
+
+        QTRY_VERIFY(QFileInfo::exists(QDir(destDir).filePath("evil.jpg"))
+                    && QFileInfo::exists(QDir(destDir).filePath("asset-dotdot.jpg")));
+        QTRY_COMPARE(QDir(destDir).entryList(QDir::Files).size(), 2);
+        QVERIFY(!QFileInfo::exists(dir.filePath("exports/evil.jpg")));
+        QVERIFY(!QFileInfo::exists(dir.filePath("exports/nested/evil.jpg")));
     }
 
     void backendLocalFolderScanAndAtomicExport() {
@@ -489,9 +618,10 @@ private slots:
         backend.setFocusedIndex(0);
         backend.exportCurrentOrSelected();
         QCOMPARE(picker.saveRequests, 1);
-        QVERIFY(QFileInfo::exists(picker.nextSavePath));
+        QTRY_VERIFY(QFileInfo::exists(picker.nextSavePath));
 
         // Multi-select batch export into directory.
+        backend.clearNotice();
         backend.toggleSelected(0);
         backend.toggleSelected(1);
         QCOMPARE(backend.selectedCount(), 2);
@@ -499,7 +629,8 @@ private slots:
         QVERIFY(QDir().mkpath(picker.nextDirectory));
         backend.exportCurrentOrSelected();
         QCOMPARE(picker.directoryRequests, 1);
-        QCOMPARE(QDir(picker.nextDirectory).entryList(QDir::Files).size(), 2);
+        QTRY_VERIFY(!backend.noticeMessage().isEmpty());
+        QTRY_COMPARE(QDir(picker.nextDirectory).entryList(QDir::Files).size(), 2);
 
         // Drag URLs return valid file:// URLs for local items.
         const QVariantList urls = backend.dragUrlsForIndex(0);

@@ -7,6 +7,9 @@
 #include <QSize>
 #include <QString>
 
+#include <atomic>
+#include <optional>
+
 #include "types.h"
 
 namespace chitra {
@@ -21,7 +24,7 @@ public:
                  qint64 originalsBudgetBytes = kDefaultOriginalsBudgetBytes);
 
     QString cacheRoot() const { return m_cacheRoot; }
-    qint64 originalsBudgetBytes() const { return m_originalsBudgetBytes; }
+    qint64 originalsBudgetBytes() const { return m_originalsBudgetBytes.load(std::memory_order_relaxed); }
     void setOriginalsBudgetBytes(qint64 bytes);
 
     // Deterministic sharded relative path: <tier>/<h0..1>/<h2..3>/<hash>.<ext>
@@ -35,10 +38,17 @@ public:
                        const QString &ext, const QByteArray &data, QString *errorOut = nullptr);
 
     // Registers a file already written atomically into cacheRoot/relPath (e.g. by chitra-sync).
-    QString registerExistingFile(const QString &cacheKey, CacheTier tier, const QString &relPath);
+    // Does not run Tier 2 LRU eviction synchronously by default so GUI callbacks stay non-blocking.
+    QString registerExistingFile(const QString &cacheKey, CacheTier tier,
+                                 const QString &relPath, bool enforceBudget = false);
 
     // Evicts oldest display/original entries if combined size exceeds budget; never evicts Tier 1 thumbs.
-    int enforceOriginalsBudget();
+    // Optional (excludeKey, excludeTier) protects a newly written entry even if larger than the budget.
+    int enforceOriginalsBudget(const QString &excludeKey = QString(),
+                               std::optional<CacheTier> excludeTier = std::nullopt);
+
+    // Removes all display and original cache entries from disk and DB; keeps Tier 1 thumbs pinned.
+    int clearOriginalsTier();
 
     qint64 thumbnailsBytes() const;
     qint64 originalsTierBytes() const;
@@ -53,7 +63,7 @@ public:
 private:
     CatalogDb *m_db = nullptr;
     QString m_cacheRoot;
-    qint64 m_originalsBudgetBytes = kDefaultOriginalsBudgetBytes;
+    std::atomic<qint64> m_originalsBudgetBytes{kDefaultOriginalsBudgetBytes};
 };
 
 } // namespace chitra

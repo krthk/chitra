@@ -52,7 +52,7 @@ jobs:
           fi
 
       - name: Sync chitra-sync Python sidecar environment
-        run: su tester -c 'cd sync && uv sync --frozen'
+        run: su tester -c 'cd sync && uv sync --frozen --no-editable'
 
       - name: Build C++ binary and tests
         run: su tester -c './bin/build'
@@ -68,10 +68,12 @@ jobs:
           su tester -c 'LANG=en_US.UTF-8 XDG_DATA_HOME=/tmp/chitra-smoke-data XDG_CACHE_HOME=/tmp/chitra-smoke-cache CHITRA_OFFLINE=1 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software OMARCHY_LOOK_SCREENSHOT=/tmp/chitra-smoke.png OMARCHY_LOOK_SIZE=960x640 OMARCHY_LOOK_DELAY_MS=600 ./build/chitra'
           test -s /tmp/chitra-smoke.png
 
-      - name: Verify CMake install layout
+      - name: Verify CMake install layout and sidecar entrypoint
         run: |
           cmake --install build --prefix /tmp/chitra-stage
           test -x /tmp/chitra-stage/bin/chitra
           test -f /tmp/chitra-stage/share/applications/chitra.desktop
           test -f /tmp/chitra-stage/share/icons/hicolor/scalable/apps/chitra.svg
           test -f /tmp/chitra-stage/share/licenses/chitra/LICENSE
+          su tester -c './sync/.venv/bin/chitra-sync --version'
+          su tester -c './sync/.venv/bin/python -P -m chitra_sync.cli --version'

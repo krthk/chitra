@@ -16,7 +16,7 @@ namespace {
 const QHash<QString, QColor> &fallbackColors() {
     static const QHash<QString, QColor> colors{
         {"accent", QColor("#FFD60A")},  {"background", QColor("#0e0e10")}, {"foreground", QColor("#e6e6e9")},
-        {"selection", QColor("#3a3a40")}, {"muted", QColor("#5c5c66")},    {"red", QColor("#f7768e")},
+        {"selection", QColor("#3a3a40")}, {"muted", QColor("#9a9aa0")},    {"red", QColor("#f7768e")},
         {"green", QColor("#9ece6a")},   {"yellow", QColor("#e0af68")},     {"orange", QColor("#ff9e64")},
         {"blue", QColor("#7aa2f7")},    {"magenta", QColor("#bb9af7")},    {"cyan", QColor("#7dcfff")},
     };
@@ -39,6 +39,20 @@ const QList<QStringList> &aliases() {
 double luminance(const QColor &c) {
     auto linear = [](double v) { return v <= .04045 ? v / 12.92 : std::pow((v + .055) / 1.055, 2.4); };
     return .2126 * linear(c.redF()) + .7152 * linear(c.greenF()) + .0722 * linear(c.blueF());
+}
+
+double contrastRatio(const QColor &a, const QColor &b) {
+    const double la = luminance(a);
+    const double lb = luminance(b);
+    return (std::max(la, lb) + 0.05) / (std::min(la, lb) + 0.05);
+}
+
+QColor blendColor(const QColor &a, const QColor &b, double weightA) {
+    const double wb = 1.0 - weightA;
+    return QColor::fromRgbF(
+        a.redF() * weightA + b.redF() * wb,
+        a.greenF() * weightA + b.greenF() * wb,
+        a.blueF() * weightA + b.blueF() * wb);
 }
 
 } // namespace
@@ -150,6 +164,7 @@ Theme::Palette Theme::readThemeColors(const QString &path) {
         else
             modes.insert(key, value);
     }
+    const bool hasExplicitMuted = palette.colors.contains("muted");
     for (const QStringList &names : aliases())
         for (const QString &name : names.mid(1))
             if (!palette.colors.contains(names.first()) && palette.colors.contains(name))
@@ -163,6 +178,18 @@ Theme::Palette Theme::readThemeColors(const QString &path) {
         mode = background.red() + background.green() + background.blue() > 382 ? "light" : "dark";
     }
     palette.light = mode == "light";
+
+    // Terminal themes often alias color8 (very dark grey) as muted; ensure legible
+    // contrast by blending foreground 65% with background whenever muted is missing
+    // or falls below WCAG AA contrast against the theme background.
+    if (palette.colors.contains("background") && palette.colors.contains("foreground")) {
+        const QColor bg = palette.colors.value("background");
+        const QColor fg = palette.colors.value("foreground");
+        const bool missingMuted = !palette.colors.contains("muted");
+        const bool lowContrastMuted = !missingMuted && contrastRatio(palette.colors.value("muted"), bg) < 4.5;
+        if (missingMuted || (!hasExplicitMuted && lowContrastMuted) || (!palette.light && lowContrastMuted))
+            palette.colors.insert("muted", blendColor(fg, bg, 0.65));
+    }
     return palette;
 }
 

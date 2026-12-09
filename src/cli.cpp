@@ -47,7 +47,7 @@ QString findSyncExecutable(const QString &appDir) {
 
 static void printUsage() {
     std::printf(
-        "chitra 0.1.0 — Lightweight Apple Photos viewer for Linux\n"
+        "chitra " CHITRA_VERSION " — Lightweight Apple Photos viewer for Linux\n"
         "\n"
         "Usage:\n"
         "  chitra                     Open the Chitra window\n"
@@ -66,7 +66,7 @@ static void printUsage() {
 int run(int argc, char *argv[]) {
     QCoreApplication app(argc, argv);
     app.setApplicationName("chitra");
-    app.setApplicationVersion("0.1.0");
+    app.setApplicationVersion(QStringLiteral(CHITRA_VERSION));
 
     const QStringList args = app.arguments();
     const QString cmd = args.value(1);

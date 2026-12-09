@@ -1,6 +1,7 @@
 #include "syncbridge.h"
 
 #include <QDir>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 
@@ -50,6 +51,7 @@ void ICloudSource::start(bool autoResume) {
 
     m_stopping = false;
     m_stdoutBuffer.clear();
+    m_stderrBuffer.clear();
 
     const QStringList args = {
         QStringLiteral("serve"),
@@ -114,6 +116,15 @@ void ICloudSource::submit2FA(const QString &code) {
     });
 }
 
+void ICloudSource::signOut() {
+    if (isRunning())
+        sendCommand(QStringLiteral("sign_out"));
+    m_appleId.clear();
+    m_authHint.clear();
+    m_authState = QStringLiteral("needs_login");
+    emit authRequired(m_authState, m_authHint);
+}
+
 void ICloudSource::refresh() {
     if (!isRunning()) {
         start(true);
@@ -134,8 +145,15 @@ void ICloudSource::requestAsset(const QString &assetId, CacheTier tier, bool hig
 }
 
 void ICloudSource::requestAssets(const QStringList &assetIds, CacheTier tier, bool highPriority) {
-    if (!isRunning() || assetIds.isEmpty())
+    if (assetIds.isEmpty())
         return;
+    if (!isRunning()) {
+        for (const QString &id : assetIds) {
+            if (!id.isEmpty())
+                emit assetFailed(sourceId(), id, tier, QStringLiteral("iCloud sync is offline."));
+        }
+        return;
+    }
     QJsonArray ids;
     for (const QString &id : assetIds) {
         if (!id.isEmpty())
@@ -191,12 +209,24 @@ void ICloudSource::onReadyReadStdout() {
 }
 
 void ICloudSource::onReadyReadStderr() {
-    const QString text = QString::fromUtf8(m_process.readAllStandardError());
-    for (const QString &line : text.split(QLatin1Char('\n'), Qt::SkipEmptyParts))
-        emit debugLogLine(line);
+    m_stderrBuffer.append(m_process.readAllStandardError());
+    while (true) {
+        const int nl = m_stderrBuffer.indexOf('\n');
+        if (nl < 0)
+            break;
+        const QByteArray raw = m_stderrBuffer.left(nl).trimmed();
+        m_stderrBuffer.remove(0, nl + 1);
+        if (!raw.isEmpty())
+            emit debugLogLine(QString::fromUtf8(raw));
+    }
 }
 
 void ICloudSource::onProcessFinished(int exitCode, QProcess::ExitStatus exitStatus) {
+    const QByteArray trailing = m_stderrBuffer.trimmed();
+    m_stderrBuffer.clear();
+    if (!trailing.isEmpty())
+        emit debugLogLine(QString::fromUtf8(trailing));
+
     if (m_stopping)
         return;
     m_authState = QStringLiteral("offline");
@@ -225,6 +255,8 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
         m_authHint = obj.value(QStringLiteral("hint")).toString();
         if (const QString aid = obj.value(QStringLiteral("apple_id")).toString(); !aid.isEmpty())
             m_appleId = aid;
+        else if (m_authState == QLatin1String("needs_login"))
+            m_appleId.clear();
         emit authRequired(m_authState, m_authHint);
         if (m_authState == QLatin1String("authenticated"))
             refresh();
@@ -252,8 +284,20 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
             sourceId() + QLatin1Char('|') + assetId);
 
         QString absPath;
-        if (m_cache && !relPath.isEmpty())
-            absPath = m_cache->registerExistingFile(cacheKey, tier, relPath);
+        if (m_cache && !relPath.isEmpty()) {
+            const QString rootCanon = QDir(m_cache->cacheRoot()).canonicalPath();
+            const QString candidate = QDir(m_cache->cacheRoot()).filePath(relPath);
+            const QFileInfo fi(candidate);
+            const QString fileCanon = fi.canonicalFilePath();
+            if (fi.isFile() && !rootCanon.isEmpty() && fileCanon.startsWith(rootCanon + QLatin1Char('/'))) {
+                // Keep asset_ready handling lightweight on the GUI thread: chitra-sync already
+                // writes cache_entries in SQLite WAL, so avoid redundant writes/evictions unless missing.
+                if (m_cache->lookupPath(cacheKey, tier, false).isEmpty())
+                    absPath = m_cache->registerExistingFile(cacheKey, tier, relPath);
+                else
+                    absPath = candidate;
+            }
+        }
         if (!absPath.isEmpty())
             emit assetReady(sourceId(), assetId, tier, absPath);
         else

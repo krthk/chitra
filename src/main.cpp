@@ -24,7 +24,7 @@ int main(int argc, char *argv[]) {
 
     QGuiApplication app(argc, argv);
     app.setApplicationName("chitra");
-    app.setApplicationVersion("0.1.0");
+    app.setApplicationVersion(QStringLiteral(CHITRA_VERSION));
 
     // Matches the window to chitra.desktop, so the compositor (Wayland app_id)
     // and the launcher pick up the installed icon. The compiled-in copy covers

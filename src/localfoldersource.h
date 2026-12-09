@@ -4,8 +4,12 @@
 
 #include <QAtomicInt>
 #include <QFileSystemWatcher>
+#include <QHash>
+#include <QMutex>
+#include <QSet>
 #include <QString>
 #include <QThreadPool>
+#include <QTimer>
 
 #include "photosource.h"
 
@@ -31,8 +35,17 @@ public:
 
     void refresh() override;
     void requestAsset(const QString &assetId, CacheTier tier, bool highPriority) override;
+    void cancelAssetRequests(const QStringList &assetIds, CacheTier tier) override;
 
 private:
+    struct ScannedMeta {
+        qint64 mtimeMs = 0;
+        qint64 size = 0;
+        int width = 0;
+        int height = 0;
+        qint64 captureEpochMs = 0;
+    };
+
     void runScan();
     void watchDirectories(const QStringList &dirs);
 
@@ -42,9 +55,19 @@ private:
     QString m_sourceId;
     QString m_displayName;
     QFileSystemWatcher m_watcher;
+    QTimer m_rescanDebounce;
     QThreadPool m_pool;
     QAtomicInt m_scanning{0};
+    QAtomicInt m_rescanPending{0};
     QAtomicInt m_cancelled{0};
+
+    QMutex m_scanCacheMutex;
+    QHash<QString, ScannedMeta> m_scanCache;
+
+    QMutex m_requestMutex;
+    QSet<QString> m_inFlightAssets;
+    QSet<QString> m_cancelledAssets;
+    QSet<QString> m_failedThumbKeys;
 };
 
 } // namespace chitra

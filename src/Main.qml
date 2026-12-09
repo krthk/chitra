@@ -18,12 +18,66 @@ ApplicationWindow {
     Material.background: theme.background
     Material.foreground: theme.foreground
 
-    readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
+    readonly property bool rightToLeft: Application.layoutDirection === Qt.RightToLeft
     property bool sidebarOpen: true
 
-    readonly property bool typing: signInDialog.opened || twoFactorDialog.opened || debugDialog.opened
+    readonly property bool dialogTyping: signInDialog.opened || twoFactorDialog.opened || debugDialog.opened
+    readonly property bool typing: dialogTyping || help.opened
+
+    component SecondaryButton: Button {
+        id: secBtn
+        implicitHeight: 34
+        leftPadding: 12
+        rightPadding: 12
+        topPadding: 0
+        bottomPadding: 0
+        Material.roundedScale: theme.radius
+        focusPolicy: Qt.NoFocus
+        background: Rectangle {
+            implicitHeight: 34
+            radius: Math.min(6, theme.radius)
+            color: secBtn.down ? theme.colors.selection : theme.background
+            border.color: secBtn.hovered ? (theme.colors.muted || theme.foreground) : theme.colors.selection
+            border.width: 1
+        }
+        contentItem: Label {
+            text: secBtn.text
+            font: secBtn.font
+            color: theme.foreground
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+        }
+    }
+
+    component PrimaryButton: Button {
+        id: priBtn
+        implicitHeight: 34
+        leftPadding: 14
+        rightPadding: 14
+        topPadding: 0
+        bottomPadding: 0
+        highlighted: true
+        Material.roundedScale: theme.radius
+        focusPolicy: Qt.NoFocus
+        background: Rectangle {
+            implicitHeight: 34
+            radius: Math.min(6, theme.radius)
+            color: theme.accent
+            opacity: priBtn.down ? 0.85 : (priBtn.hovered ? 0.92 : 1.0)
+        }
+        contentItem: Label {
+            text: priBtn.text
+            font: priBtn.font
+            color: theme.accentForeground
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+        }
+    }
 
     function authBannerText() {
+        const _lang = translator.language
         if (backend.authState === "needs_login")
             return qsTr("Sign in to iCloud to sync your Apple Photos library.")
         if (backend.authState === "session_expired")
@@ -36,7 +90,7 @@ ApplicationWindow {
     }
 
     function syncLabelText() {
-        var _lang = translator.language
+        const _lang = translator.language
         if (backend.authState === "resuming")
             return qsTr("Connecting to iCloud…")
         if (backend.syncPhase === "crawl") {
@@ -71,10 +125,12 @@ ApplicationWindow {
             }
         }
         function onCatalogUpdated() {
+            gridArea.updateActiveMonth()
             viewportPrioTimer.restart()
         }
         function onViewChanged() {
             gridList.positionViewAtBeginning()
+            gridArea.updateActiveMonth()
             viewportPrioTimer.restart()
         }
     }
@@ -97,8 +153,8 @@ ApplicationWindow {
         }
     }
 
-    // Keyboard-first shortcuts (all bare keys disabled while typing in dialogs).
-    Shortcut { sequence: "?"; enabled: !win.typing; onActivated: help.opened ? help.close() : help.open() }
+    // Keyboard-first shortcuts (all bare keys disabled while typing in dialogs or viewing help).
+    Shortcut { sequence: "?"; enabled: !win.dialogTyping; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequence: "Q"; enabled: !win.typing; onActivated: Qt.quit() }
     Shortcut { sequence: "S"; enabled: !win.typing; onActivated: win.sidebarOpen = !win.sidebarOpen }
     Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.refreshNow() }
@@ -106,7 +162,7 @@ ApplicationWindow {
     Shortcut { sequence: "D"; enabled: !win.typing; onActivated: debugDialog.opened ? debugDialog.close() : debugDialog.open() }
     Shortcut {
         sequence: "Escape"
-        enabled: !win.typing
+        enabled: !win.dialogTyping
         onActivated: {
             if (help.opened)
                 help.close()
@@ -114,6 +170,8 @@ ApplicationWindow {
                 backend.closeViewer()
             else if (backend.selectedCount > 0)
                 backend.clearSelection()
+            else if (backend.errorMessage !== "" || backend.noticeMessage !== "")
+                backend.clearNotice()
         }
     }
     Shortcut {
@@ -145,6 +203,26 @@ ApplicationWindow {
         sequence: "Down"
         enabled: !win.typing && !backend.viewerOpen && backend.totalCount > 0
         onActivated: backend.moveFocusRow(1)
+    }
+    Shortcut {
+        sequence: "PgDown"
+        enabled: !win.typing && !backend.viewerOpen && backend.totalCount > 0
+        onActivated: backend.moveFocusPage(1)
+    }
+    Shortcut {
+        sequence: "PgUp"
+        enabled: !win.typing && !backend.viewerOpen && backend.totalCount > 0
+        onActivated: backend.moveFocusPage(-1)
+    }
+    Shortcut {
+        sequence: "Home"
+        enabled: !win.typing && !backend.viewerOpen && backend.totalCount > 0
+        onActivated: backend.moveFocusHome()
+    }
+    Shortcut {
+        sequence: "End"
+        enabled: !win.typing && !backend.viewerOpen && backend.totalCount > 0
+        onActivated: backend.moveFocusEnd()
     }
     Shortcut {
         sequence: "H"
@@ -234,12 +312,13 @@ ApplicationWindow {
 
                     // All Photos item
                     Rectangle {
+                        id: navAllItem
                         objectName: "navAll"
+                        readonly property bool isActive: backend.activeView === "all" && backend.activeSourceId === ""
                         Layout.fillWidth: true
                         Layout.preferredHeight: 36
                         radius: Math.min(4, theme.radius)
-                        color: backend.activeView === "all" && backend.activeSourceId === ""
-                               ? theme.colors.selection : "transparent"
+                        color: isActive ? theme.colors.selection : "transparent"
 
                         RowLayout {
                             anchors.fill: parent
@@ -252,11 +331,11 @@ ApplicationWindow {
                             }
                             Label {
                                 text: {
-                                    var _lang = translator.language
+                                    const _lang = translator.language
                                     return backend.allCount.toLocaleString(Qt.locale(), 'f', 0)
                                 }
                                 font.pixelSize: 12
-                                color: theme.colors.muted || theme.foreground
+                                color: navAllItem.isActive ? theme.foreground : (theme.colors.muted || theme.foreground)
                             }
                         }
                         MouseArea {
@@ -270,12 +349,13 @@ ApplicationWindow {
 
                     // Favorites item
                     Rectangle {
+                        id: navFavItem
                         objectName: "navFavorites"
+                        readonly property bool isActive: backend.activeView === "favorites"
                         Layout.fillWidth: true
                         Layout.preferredHeight: 36
                         radius: Math.min(4, theme.radius)
-                        color: backend.activeView === "favorites"
-                               ? theme.colors.selection : "transparent"
+                        color: isActive ? theme.colors.selection : "transparent"
 
                         RowLayout {
                             anchors.fill: parent
@@ -288,11 +368,11 @@ ApplicationWindow {
                             }
                             Label {
                                 text: {
-                                    var _lang = translator.language
+                                    const _lang = translator.language
                                     return backend.favoritesCount.toLocaleString(Qt.locale(), 'f', 0)
                                 }
                                 font.pixelSize: 12
-                                color: theme.colors.muted || theme.foreground
+                                color: navFavItem.isActive ? theme.foreground : (theme.colors.muted || theme.foreground)
                             }
                         }
                         MouseArea {
@@ -317,84 +397,87 @@ ApplicationWindow {
                         spacing: 2
                         model: backend.sources
                         delegate: Rectangle {
+                            id: sourceDelegate
                             required property var modelData
+                            readonly property bool isActiveSource: backend.activeSourceId === modelData.sourceId
                             width: ListView.view.width
                             height: 36
                             radius: Math.min(4, theme.radius)
-                            color: backend.activeSourceId === modelData.sourceId
-                                   ? theme.colors.selection : "transparent"
+                            color: isActiveSource ? theme.colors.selection : "transparent"
+
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: {
+                                    backend.setView("all")
+                                    backend.setSourceFilter(sourceDelegate.modelData.sourceId)
+                                }
+                            }
 
                             RowLayout {
                                 anchors.fill: parent
                                 anchors.leftMargin: 10
-                                anchors.rightMargin: 10
+                                anchors.rightMargin: 8
                                 spacing: 6
 
                                 Label {
-                                    text: modelData.label
+                                    text: sourceDelegate.modelData.label
                                     Layout.fillWidth: true
                                     elide: Text.ElideRight
                                 }
                                 Label {
                                     text: {
-                                        var _lang = translator.language
-                                        return Number(modelData.itemCount).toLocaleString(Qt.locale(), 'f', 0)
+                                        const _lang = translator.language
+                                        return Number(sourceDelegate.modelData.itemCount).toLocaleString(Qt.locale(), 'f', 0)
                                     }
                                     font.pixelSize: 12
-                                    color: theme.colors.muted || theme.foreground
+                                    color: sourceDelegate.isActiveSource ? theme.foreground : (theme.colors.muted || theme.foreground)
                                 }
-                            }
-                            MouseArea {
-                                anchors.fill: parent
-                                onClicked: {
-                                    backend.setView("all")
-                                    backend.setSourceFilter(modelData.sourceId)
+                                Rectangle {
+                                    visible: sourceDelegate.modelData.kind === "local"
+                                    Layout.preferredWidth: 20
+                                    Layout.preferredHeight: 20
+                                    radius: Math.min(4, theme.radius)
+                                    color: removeMouse.containsMouse ? theme.background : "transparent"
+
+                                    Label {
+                                        anchors.centerIn: parent
+                                        text: "×"
+                                        font.pixelSize: 13
+                                        color: removeMouse.containsMouse
+                                               ? theme.foreground
+                                               : (sourceDelegate.isActiveSource ? theme.foreground : (theme.colors.muted || theme.foreground))
+                                    }
+
+                                    MouseArea {
+                                        id: removeMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        onClicked: backend.removeLocalFolder(sourceDelegate.modelData.sourceId)
+                                    }
+
+                                    ToolTip.visible: removeMouse.containsMouse
+                                    ToolTip.delay: 400
+                                    ToolTip.text: qsTr("Remove folder")
                                 }
                             }
                         }
                     }
 
-                    Button {
+                    SecondaryButton {
                         id: addFolderBtn
                         objectName: "addFolderButton"
                         Layout.fillWidth: true
                         text: qsTr("Add Local Folder")
-                        Material.roundedScale: theme.radius
-                        focusPolicy: Qt.NoFocus
                         onClicked: backend.addLocalFolder()
-                        background: Rectangle {
-                            implicitHeight: 36
-                            radius: Math.min(6, theme.radius)
-                            color: addFolderBtn.down ? theme.colors.selection : theme.background
-                            border.color: theme.colors.selection
-                            border.width: 1
-                        }
                     }
 
-                    Button {
+                    PrimaryButton {
                         id: icloudSignInBtn
                         objectName: "sidebarSignInButton"
                         Layout.fillWidth: true
                         visible: backend.authState !== "authenticated"
                         text: backend.authState === "needs_2fa" ? qsTr("Enter 2FA Code") : qsTr("Sign in to iCloud")
-                        highlighted: true
-                        Material.roundedScale: theme.radius
-                        focusPolicy: Qt.NoFocus
                         onClicked: backend.authState === "needs_2fa" ? twoFactorDialog.open() : signInDialog.open()
-                        background: Rectangle {
-                            implicitHeight: 36
-                            radius: Math.min(6, theme.radius)
-                            color: theme.accent
-                            opacity: icloudSignInBtn.down ? 0.85 : 1.0
-                        }
-                        contentItem: Label {
-                            text: icloudSignInBtn.text
-                            font: icloudSignInBtn.font
-                            color: theme.accentForeground
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                            elide: Text.ElideRight
-                        }
                     }
                 }
             }
@@ -443,7 +526,7 @@ ApplicationWindow {
                                 Label {
                                     objectName: "photoCountLabel"
                                     text: {
-                                        var _lang = translator.language
+                                        const _lang = translator.language
                                         return qsTr("%Ln photos", "", backend.totalCount)
                                     }
                                     font.pixelSize: 13
@@ -461,7 +544,7 @@ ApplicationWindow {
                                         id: newBadgeLabel
                                         anchors.centerIn: parent
                                         text: {
-                                            var _lang = translator.language
+                                            const _lang = translator.language
                                             return qsTr("%Ln new", "", backend.newSinceLastOpenCount)
                                         }
                                         font.pixelSize: 11
@@ -476,37 +559,53 @@ ApplicationWindow {
                                 Label {
                                     visible: backend.selectedCount > 0
                                     text: {
-                                        var _lang = translator.language
+                                        const _lang = translator.language
                                         return qsTr("%Ln selected", "", backend.selectedCount)
                                     }
                                     color: theme.accent
                                     font.bold: true
                                 }
 
-                                Button {
+                                SecondaryButton {
                                     id: exportBtn
                                     objectName: "exportButton"
                                     visible: backend.totalCount > 0
                                     text: backend.selectedCount > 1 ? qsTr("Export Selected") : qsTr("Export")
-                                    Material.roundedScale: theme.radius
-                                    focusPolicy: Qt.NoFocus
                                     onClicked: backend.exportCurrentOrSelected()
                                 }
 
-                                Button {
+                                SecondaryButton {
                                     objectName: "refreshButton"
                                     text: qsTr("Refresh")
-                                    Material.roundedScale: theme.radius
-                                    focusPolicy: Qt.NoFocus
                                     onClicked: backend.refreshNow()
+                                }
+                            }
+
+                            // Thin, non-animating sync progress bar at the bottom of the top toolbar (zero 60fps CPU redraws)
+                            Rectangle {
+                                visible: backend.syncBusy
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.bottom: parent.bottom
+                                height: 2
+                                color: theme.colors.selection || theme.background
+
+                                Rectangle {
+                                    anchors.left: parent.left
+                                    anchors.top: parent.top
+                                    anchors.bottom: parent.bottom
+                                    color: theme.accent
+                                    width: backend.syncTotal > 0
+                                           ? Math.round(parent.width * Math.max(0.02, Math.min(1.0, backend.syncSynced / backend.syncTotal)))
+                                           : Math.round(parent.width * 0.25)
                                 }
                             }
                         }
 
-                        // Auth / Error / Notice banner
+                        // Auth status banner (stays cleanly at the top of Grid)
                         Rectangle {
                             objectName: "banner"
-                            visible: win.authBannerText() !== "" || backend.errorMessage !== "" || backend.noticeMessage !== ""
+                            visible: win.authBannerText() !== ""
                             Layout.fillWidth: true
                             Layout.preferredHeight: bannerRow.implicitHeight + 16
                             color: theme.colors.lighter_background || theme.colors.selection
@@ -523,21 +622,16 @@ ApplicationWindow {
                                     Layout.fillWidth: true
                                     wrapMode: Text.Wrap
                                     font.pixelSize: 13
-                                    color: backend.errorMessage !== "" ? (theme.colors.red || theme.foreground) : theme.foreground
-                                    text: backend.errorMessage !== ""
-                                          ? backend.errorMessage
-                                          : (backend.noticeMessage !== "" ? backend.noticeMessage : win.authBannerText())
+                                    color: theme.foreground
+                                    text: win.authBannerText()
                                 }
 
-                                Button {
+                                PrimaryButton {
                                     id: bannerActionBtn
                                     visible: backend.authState === "needs_login"
                                              || backend.authState === "session_expired"
                                              || backend.authState === "needs_2fa"
                                              || backend.authState === "adp_blocked"
-                                    highlighted: true
-                                    Material.roundedScale: theme.radius
-                                    focusPolicy: Qt.NoFocus
                                     text: backend.authState === "adp_blocked"
                                           ? qsTr("Retry")
                                           : (backend.authState === "needs_2fa" ? qsTr("Enter Code") : qsTr("Sign In"))
@@ -549,36 +643,8 @@ ApplicationWindow {
                                         else
                                             signInDialog.open()
                                     }
-                                    background: Rectangle {
-                                        implicitHeight: 34
-                                        radius: Math.min(6, theme.radius)
-                                        color: theme.accent
-                                    }
-                                    contentItem: Label {
-                                        text: bannerActionBtn.text
-                                        font: bannerActionBtn.font
-                                        color: theme.accentForeground
-                                        horizontalAlignment: Text.AlignHCenter
-                                        verticalAlignment: Text.AlignVCenter
-                                    }
-                                }
-
-                                Button {
-                                    visible: backend.errorMessage !== "" || backend.noticeMessage !== ""
-                                    text: qsTr("Dismiss")
-                                    Material.roundedScale: theme.radius
-                                    focusPolicy: Qt.NoFocus
-                                    onClicked: backend.clearNotice()
                                 }
                             }
-                        }
-
-                        // Sync progress bar (thin, non-intrusive)
-                        ProgressBar {
-                            Layout.fillWidth: true
-                            visible: backend.syncBusy
-                            indeterminate: backend.syncTotal <= 0
-                            value: backend.syncTotal > 0 ? Math.min(1.0, backend.syncSynced / backend.syncTotal) : 0
                         }
 
                         // Main Grid + Year/Month Scrubber
@@ -592,9 +658,24 @@ ApplicationWindow {
                             readonly property int computedColumns: Math.max(2, Math.floor(usableWidth / 168))
                             readonly property real tileGap: 4
                             readonly property real tileSize: Math.floor((usableWidth - tileGap * (computedColumns - 1)) / computedColumns)
+                            property string activeMonthLabel: ""
+
+                            function updateActiveMonth() {
+                                if (gridList.count <= 0) {
+                                    activeMonthLabel = ""
+                                    return
+                                }
+                                let first = gridList.indexAt(16, gridList.contentY + 8)
+                                if (first < 0)
+                                    first = 0
+                                activeMonthLabel = backend.rowModel.monthLabelForRow(first)
+                            }
 
                             onComputedColumnsChanged: backend.rowModel.columns = computedColumns
-                            Component.onCompleted: backend.rowModel.columns = computedColumns
+                            Component.onCompleted: {
+                                backend.rowModel.columns = computedColumns
+                                Qt.callLater(gridArea.updateActiveMonth)
+                            }
 
                             ListView {
                                 id: gridList
@@ -607,17 +688,24 @@ ApplicationWindow {
                                 anchors.rightMargin: 12
                                 clip: true
                                 reuseItems: true
-                                cacheBuffer: 900
+                                cacheBuffer: 360
                                 model: backend.rowModel
                                 spacing: gridArea.tileGap
-                                onContentYChanged: viewportPrioTimer.restart()
-                                onCountChanged: viewportPrioTimer.restart()
+                                onContentYChanged: {
+                                    gridArea.updateActiveMonth()
+                                    viewportPrioTimer.restart()
+                                }
+                                onCountChanged: {
+                                    gridArea.updateActiveMonth()
+                                    viewportPrioTimer.restart()
+                                }
 
                                 delegate: Item {
                                     id: rowDelegate
                                     required property bool isHeader
                                     required property string headerLabel
                                     required property int headerCount
+                                    required property int rowTileCount
                                     required property var rowTiles
 
                                     width: ListView.view ? ListView.view.width : 0
@@ -638,7 +726,7 @@ ApplicationWindow {
                                         }
                                         Label {
                                             text: {
-                                                var _lang = translator.language
+                                                const _lang = translator.language
                                                 return qsTr("%Ln items", "", rowDelegate.headerCount)
                                             }
                                             font.pixelSize: 12
@@ -647,55 +735,105 @@ ApplicationWindow {
                                         Item { Layout.fillWidth: true }
                                     }
 
-                                    // N-tile thumbnail row
+                                    // Fixed-slot N-tile thumbnail row (preserves delegate subtrees across ListView recycling)
                                     Row {
                                         visible: !rowDelegate.isHeader
                                         spacing: gridArea.tileGap
                                         height: gridArea.tileSize
 
                                         Repeater {
-                                            model: rowDelegate.isHeader ? [] : rowDelegate.rowTiles
+                                            model: gridArea.computedColumns
 
                                             delegate: Rectangle {
                                                 id: tile
-                                                required property var modelData
-                                                readonly property int flatIdx: modelData.flatIndex
-                                                readonly property bool isFocused: backend.focusedIndex === flatIdx
+                                                required property int index
+                                                readonly property var tileData: (!rowDelegate.isHeader && rowDelegate.rowTiles
+                                                                                 && index < rowDelegate.rowTileCount
+                                                                                 && index < rowDelegate.rowTiles.length)
+                                                                                ? rowDelegate.rowTiles[index] : null
+                                                readonly property int flatIdx: tileData ? tileData.flatIndex : -1
+                                                readonly property string compositeKey: tileData ? (tileData.compositeKey || "") : ""
+                                                readonly property bool isFocused: tileData !== null && backend.focusedIndex === flatIdx
                                                 readonly property bool isTileSelected: {
-                                                    var _rev = backend.selectionRevision
-                                                    return backend.isSelected(flatIdx)
+                                                    const _rev = backend.selectionRevision
+                                                    return tileData !== null && backend.isSelected(flatIdx)
                                                 }
+                                                property int thumbRetryRev: 0
 
+                                                onCompositeKeyChanged: thumbRetryRev = 0
+
+                                                visible: tileData !== null
                                                 width: gridArea.tileSize
                                                 height: gridArea.tileSize
                                                 radius: Math.min(4, theme.radius)
                                                 clip: true
                                                 color: theme.colors.lighter_background || theme.colors.selection
 
+                                                Connections {
+                                                    target: backend
+                                                    enabled: tile.visible && tile.tileData !== null
+                                                    function onAssetThumbReady(key) {
+                                                        if (tile.compositeKey === key && tileImg.status !== Image.Ready)
+                                                            tile.thumbRetryRev += 1
+                                                    }
+                                                }
+
                                                 Image {
+                                                    id: tileImg
                                                     anchors.fill: parent
                                                     asynchronous: true
                                                     cache: false
                                                     fillMode: Image.PreserveAspectCrop
-                                                    source: tile.modelData.thumbUrl
+                                                    source: tile.tileData
+                                                            ? (tile.tileData.thumbUrl + (tile.thumbRetryRev > 0 ? "&v=" + tile.thumbRetryRev : ""))
+                                                            : ""
                                                     sourceSize: Qt.size(
                                                         Math.ceil(gridArea.tileSize * Screen.devicePixelRatio),
                                                         Math.ceil(gridArea.tileSize * Screen.devicePixelRatio)
                                                     )
                                                 }
 
-                                                // Selection / focus border
+                                                // Subtle centered play indicator on blank video tiles while loading or on error
                                                 Rectangle {
+                                                    visible: Boolean(tile.tileData && tile.tileData.isVideo) && tileImg.status !== Image.Ready
+                                                    anchors.centerIn: parent
+                                                    width: 40
+                                                    height: 40
+                                                    radius: 20
+                                                    color: "#66000000"
+
+                                                    Label {
+                                                        anchors.centerIn: parent
+                                                        anchors.horizontalCenterOffset: 2
+                                                        text: "▶"
+                                                        font.pixelSize: 16
+                                                        color: "#CCFFFFFF"
+                                                    }
+                                                }
+
+                                                // Dual-ring focus / selection frame (inner dark contrast ring + outer accent border)
+                                                Rectangle {
+                                                    visible: tile.isFocused || tile.isTileSelected
+                                                    anchors.fill: parent
+                                                    anchors.margins: tile.isTileSelected ? 3 : 2
+                                                    color: "transparent"
+                                                    radius: Math.max(0, tile.radius - (tile.isTileSelected ? 3 : 2))
+                                                    border.width: 1
+                                                    border.color: "#CC000000"
+                                                }
+
+                                                Rectangle {
+                                                    visible: tile.isFocused || tile.isTileSelected
                                                     anchors.fill: parent
                                                     color: "transparent"
                                                     radius: tile.radius
-                                                    border.width: tile.isTileSelected ? 3 : (tile.isFocused ? 2 : 0)
+                                                    border.width: tile.isTileSelected ? 3 : 2
                                                     border.color: theme.accent
                                                 }
 
                                                 // New-since-last-open accent dot
                                                 Rectangle {
-                                                    visible: tile.modelData.isNew
+                                                    visible: Boolean(tile.tileData && tile.tileData.isNew)
                                                     anchors.top: parent.top
                                                     anchors.left: parent.left
                                                     anchors.margins: 6
@@ -732,7 +870,7 @@ ApplicationWindow {
                                                     spacing: 4
 
                                                     Rectangle {
-                                                        visible: tile.modelData.isVideo
+                                                        visible: Boolean(tile.tileData && tile.tileData.isVideo)
                                                         radius: Math.min(4, theme.radius)
                                                         color: "#B3000000"
                                                         width: vidLbl.implicitWidth + 10
@@ -748,7 +886,7 @@ ApplicationWindow {
                                                     }
 
                                                     Rectangle {
-                                                        visible: tile.modelData.isLivePhoto && !tile.modelData.isVideo
+                                                        visible: Boolean(tile.tileData && tile.tileData.isLivePhoto && !tile.tileData.isVideo)
                                                         radius: Math.min(4, theme.radius)
                                                         color: "#B3000000"
                                                         width: liveLbl.implicitWidth + 10
@@ -765,7 +903,7 @@ ApplicationWindow {
                                                 }
 
                                                 Rectangle {
-                                                    visible: tile.modelData.isFavorite
+                                                    visible: Boolean(tile.tileData && tile.tileData.isFavorite)
                                                     anchors.bottom: parent.bottom
                                                     anchors.right: parent.right
                                                     anchors.margins: 5
@@ -791,7 +929,7 @@ ApplicationWindow {
                                                     target: null
                                                     acceptedModifiers: Qt.AltModifier | Qt.ControlModifier
                                                     onActiveChanged: {
-                                                        if (active) {
+                                                        if (active && tile.flatIdx >= 0) {
                                                             const urls = backend.dragUrlsForIndex(tile.flatIdx)
                                                             if (urls.length > 0) {
                                                                 tile.Drag.mimeData = { "text/uri-list": urls }
@@ -806,6 +944,8 @@ ApplicationWindow {
                                                 MouseArea {
                                                     anchors.fill: parent
                                                     onClicked: function(mouse) {
+                                                        if (tile.flatIdx < 0)
+                                                            return
                                                         if (mouse.modifiers & Qt.ShiftModifier) {
                                                             backend.selectRangeTo(tile.flatIdx)
                                                             backend.setFocusedIndex(tile.flatIdx)
@@ -818,7 +958,10 @@ ApplicationWindow {
                                                             backend.setFocusedIndex(tile.flatIdx)
                                                         }
                                                     }
-                                                    onDoubleClicked: backend.openViewer(tile.flatIdx)
+                                                    onDoubleClicked: {
+                                                        if (tile.flatIdx >= 0)
+                                                            backend.openViewer(tile.flatIdx)
+                                                    }
                                                 }
                                             }
                                         }
@@ -849,10 +992,11 @@ ApplicationWindow {
                                     model: backend.dateBuckets
                                     delegate: Rectangle {
                                         required property var modelData
+                                        readonly property bool isActiveMonth: modelData.label === gridArea.activeMonthLabel
                                         width: ListView.view.width
                                         height: 22
                                         radius: Math.min(4, theme.radius)
-                                        color: scrubMouse.containsMouse ? theme.colors.selection : "transparent"
+                                        color: (scrubMouse.containsMouse || isActiveMonth) ? theme.colors.selection : "transparent"
 
                                         Label {
                                             anchors.fill: parent
@@ -862,7 +1006,9 @@ ApplicationWindow {
                                             verticalAlignment: Text.AlignVCenter
                                             text: modelData.label
                                             font.pixelSize: 10
-                                            color: scrubMouse.containsMouse ? theme.accent : (theme.colors.muted || theme.foreground)
+                                            font.bold: isActiveMonth
+                                            color: (scrubMouse.containsMouse || isActiveMonth)
+                                                   ? theme.accent : (theme.colors.muted || theme.foreground)
                                             elide: Text.ElideRight
                                         }
 
@@ -908,32 +1054,15 @@ ApplicationWindow {
                                     Layout.alignment: Qt.AlignHCenter
                                     spacing: 10
 
-                                    Button {
+                                    PrimaryButton {
                                         id: emptySignInBtn
                                         visible: backend.authState !== "authenticated"
-                                        highlighted: true
-                                        Material.roundedScale: theme.radius
-                                        focusPolicy: Qt.NoFocus
                                         text: qsTr("Sign in to iCloud")
                                         onClicked: signInDialog.open()
-                                        background: Rectangle {
-                                            implicitHeight: 36
-                                            radius: Math.min(6, theme.radius)
-                                            color: theme.accent
-                                        }
-                                        contentItem: Label {
-                                            text: emptySignInBtn.text
-                                            font: emptySignInBtn.font
-                                            color: theme.accentForeground
-                                            horizontalAlignment: Text.AlignHCenter
-                                            verticalAlignment: Text.AlignVCenter
-                                        }
                                     }
 
-                                    Button {
+                                    SecondaryButton {
                                         text: qsTr("Add Local Folder")
-                                        Material.roundedScale: theme.radius
-                                        focusPolicy: Qt.NoFocus
                                         onClicked: backend.addLocalFolder()
                                     }
                                 }
@@ -963,11 +1092,9 @@ ApplicationWindow {
                                 anchors.rightMargin: 12
                                 spacing: 10
 
-                                Button {
+                                SecondaryButton {
                                     objectName: "viewerBackButton"
                                     text: qsTr("Back")
-                                    Material.roundedScale: theme.radius
-                                    focusPolicy: Qt.NoFocus
                                     onClicked: backend.closeViewer()
                                 }
 
@@ -985,34 +1112,17 @@ ApplicationWindow {
                                     color: theme.colors.muted || theme.foreground
                                 }
 
-                                Button {
+                                SecondaryButton {
                                     objectName: "viewerCopyButton"
                                     text: qsTr("Copy")
-                                    Material.roundedScale: theme.radius
-                                    focusPolicy: Qt.NoFocus
                                     onClicked: backend.copyAssetToClipboard(backend.viewerIndex)
                                 }
 
-                                Button {
+                                PrimaryButton {
                                     id: viewerExportBtn
                                     objectName: "viewerExportButton"
-                                    highlighted: true
                                     text: qsTr("Export Original")
-                                    Material.roundedScale: theme.radius
-                                    focusPolicy: Qt.NoFocus
                                     onClicked: backend.exportCurrentOrSelected()
-                                    background: Rectangle {
-                                        implicitHeight: 34
-                                        radius: Math.min(6, theme.radius)
-                                        color: theme.accent
-                                    }
-                                    contentItem: Label {
-                                        text: viewerExportBtn.text
-                                        font: viewerExportBtn.font
-                                        color: theme.accentForeground
-                                        horizontalAlignment: Text.AlignHCenter
-                                        verticalAlignment: Text.AlignVCenter
-                                    }
                                 }
                             }
                         }
@@ -1126,6 +1236,51 @@ ApplicationWindow {
                 }
             }
         }
+
+        // Window-level floating toast pill for transient notices/errors (visible in both Grid and Viewer)
+        Rectangle {
+            id: noticeToast
+            objectName: "noticeToast"
+            visible: backend.errorMessage !== "" || backend.noticeMessage !== ""
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 20
+            z: 20
+            width: Math.min(parent.width - 48, toastRow.implicitWidth + 24)
+            height: Math.max(40, toastRow.implicitHeight + 14)
+            radius: Math.max(6, Math.min(12, theme.radius + 4))
+            color: theme.colors.lighter_background || theme.background
+            border.width: 1
+            border.color: backend.errorMessage !== ""
+                          ? (theme.colors.red || theme.accent)
+                          : (theme.colors.selection || theme.accent)
+
+            RowLayout {
+                id: toastRow
+                anchors.fill: parent
+                anchors.leftMargin: 14
+                anchors.rightMargin: 10
+                spacing: 12
+
+                Label {
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: Math.max(200, win.width - 180)
+                    wrapMode: Text.Wrap
+                    font.pixelSize: 13
+                    color: backend.errorMessage !== "" ? (theme.colors.red || theme.foreground) : theme.foreground
+                    text: backend.errorMessage !== "" ? backend.errorMessage : backend.noticeMessage
+                }
+
+                SecondaryButton {
+                    objectName: "toastDismissButton"
+                    implicitHeight: 28
+                    leftPadding: 10
+                    rightPadding: 10
+                    text: qsTr("Dismiss")
+                    onClicked: backend.clearNotice()
+                }
+            }
+        }
     }
 
     // Apple ID Sign-In Dialog
@@ -1136,6 +1291,7 @@ ApplicationWindow {
         modal: true
         title: qsTr("Sign in to iCloud Photos")
         Material.roundedScale: theme.radius
+        Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
         background: Rectangle {
             color: theme.background
             border.color: theme.colors.selection
@@ -1195,6 +1351,7 @@ ApplicationWindow {
         modal: true
         title: qsTr("Two-Factor Verification")
         Material.roundedScale: theme.radius
+        Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
         background: Rectangle {
             color: theme.background
             border.color: theme.colors.selection
@@ -1240,17 +1397,19 @@ ApplicationWindow {
         modal: true
         title: qsTr("Diagnostics & Cache")
         Material.roundedScale: theme.radius
+        Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
         background: Rectangle {
             color: theme.background
             border.color: theme.colors.selection
             radius: theme.radius
         }
         standardButtons: Dialog.Close
+        onOpened: budgetSpinBox.value = backend.originalsBudgetGb
 
         ColumnLayout {
             implicitWidth: 520
-            implicitHeight: 320
-            spacing: 10
+            implicitHeight: 360
+            spacing: 12
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
 
@@ -1258,12 +1417,58 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 font.pixelSize: 12
                 text: {
-                    var _lang = translator.language
+                    const _lang = translator.language
+                    if (!debugDialog.opened)
+                        return ""
                     return qsTr("Thumbnails: %1 MB · Originals: %2 MB / %3 GB")
                         .arg(backend.cacheThumbMb.toLocaleString(Qt.locale(), 'f', 1))
                         .arg(backend.cacheOriginalsMb.toLocaleString(Qt.locale(), 'f', 1))
                         .arg(backend.originalsBudgetGb)
                 }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+
+                Label {
+                    text: qsTr("Originals cache budget (GB)")
+                    font.pixelSize: 13
+                    Layout.fillWidth: true
+                }
+
+                SpinBox {
+                    id: budgetSpinBox
+                    objectName: "originalsBudgetSpinBox"
+                    from: 1
+                    to: 100
+                    value: backend.originalsBudgetGb
+                    editable: true
+                    onValueModified: backend.setOriginalsBudgetGb(value)
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+
+                SecondaryButton {
+                    objectName: "clearCacheButton"
+                    text: qsTr("Clear Cache")
+                    onClicked: backend.clearOriginalsCache()
+                }
+
+                SecondaryButton {
+                    objectName: "signOutButton"
+                    visible: backend.authState === "authenticated"
+                    text: qsTr("Sign Out")
+                    onClicked: {
+                        backend.signOut()
+                        debugDialog.close()
+                    }
+                }
+
+                Item { Layout.fillWidth: true }
             }
 
             ScrollView {
@@ -1273,9 +1478,11 @@ ApplicationWindow {
                     readOnly: true
                     wrapMode: Text.Wrap
                     font.pixelSize: 11
-                    text: backend.debugLogs.length > 0
-                          ? backend.debugLogs.join("\n")
-                          : qsTr("No sidecar diagnostic messages yet.")
+                    text: !debugDialog.opened
+                          ? ""
+                          : (backend.debugLogs.length > 0
+                             ? backend.debugLogs.join("\n")
+                             : qsTr("No sidecar diagnostic messages yet."))
                 }
             }
         }
@@ -1289,6 +1496,7 @@ ApplicationWindow {
         modal: true
         focus: true
         padding: 24
+        Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
         background: Rectangle {
             color: theme.background
             border.color: theme.colors.selection
@@ -1300,9 +1508,17 @@ ApplicationWindow {
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
 
+            Label {
+                text: qsTr("Keyboard Shortcuts")
+                font.pixelSize: 16
+                font.bold: true
+                Layout.bottomMargin: 6
+            }
+
             Repeater {
                 model: [
-                    { keys: "← → ↑ ↓", action: qsTr("Navigate photos") },
+                    { keys: "← → ↑ ↓ / H J K L", action: qsTr("Navigate photos") },
+                    { keys: "PgUp / PgDn / Home / End", action: qsTr("Jump by page or to start/end") },
                     { keys: "Enter / Space", action: qsTr("Open or close viewer") },
                     { keys: "X / Shift+Click", action: qsTr("Select photos for batch export") },
                     { keys: "Ctrl+C", action: qsTr("Copy photo to clipboard") },
@@ -1317,16 +1533,24 @@ ApplicationWindow {
                 ]
                 delegate: RowLayout {
                     required property var modelData
-                    spacing: 24
+                    spacing: 20
 
                     Label {
-                        Layout.preferredWidth: 112
+                        Layout.preferredWidth: 176
                         text: modelData.keys
                         color: theme.accent
                         font.bold: true
                     }
                     Label { text: modelData.action }
                 }
+            }
+
+            Label {
+                Layout.topMargin: 8
+                Layout.alignment: Qt.AlignHCenter
+                text: qsTr("Press Esc to close")
+                font.pixelSize: 12
+                color: theme.colors.muted || theme.foreground
             }
         }
     }

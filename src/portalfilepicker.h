@@ -14,6 +14,7 @@ class PortalFilePicker : public FilePicker {
     Q_OBJECT
 public:
     explicit PortalFilePicker(QObject *parent = nullptr);
+    ~PortalFilePicker() override;
 
     void pickDirectory(const QString &title) override;
     void saveFile(const QString &title, const QString &suggestedName) override;
@@ -24,7 +25,7 @@ private slots:
 private:
     void startRequest(const QString &method, const QString &title,
                       const QVariantMap &options, bool isSave);
-    void cleanupPending();
+    void cleanupPending(bool closeRemote = false);
 
     QDBusServiceWatcher m_watcher;
     QString m_pendingPath;

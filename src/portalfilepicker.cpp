@@ -28,10 +28,14 @@ PortalFilePicker::PortalFilePicker(QObject *parent)
     // Survive a portal that exits or restarts mid-dialog without leaving the app hung.
     connect(&m_watcher, &QDBusServiceWatcher::serviceUnregistered, this, [this](const QString &) {
         if (!m_pendingPath.isEmpty()) {
-            cleanupPending();
+            cleanupPending(false);
             emit failed(tr("The desktop file picker closed unexpectedly."));
         }
     });
+}
+
+PortalFilePicker::~PortalFilePicker() {
+    cleanupPending(true);
 }
 
 void PortalFilePicker::pickDirectory(const QString &title) {
@@ -50,7 +54,9 @@ void PortalFilePicker::saveFile(const QString &title, const QString &suggestedNa
 
 void PortalFilePicker::startRequest(const QString &method, const QString &title,
                                     const QVariantMap &options, bool isSave) {
-    cleanupPending();
+    // Ignore overlapping picker requests while a portal dialog is already active.
+    if (!m_pendingPath.isEmpty())
+        return;
 
     QDBusConnection bus = QDBusConnection::sessionBus();
     if (!bus.isConnected()) {
@@ -85,13 +91,18 @@ void PortalFilePicker::startRequest(const QString &method, const QString &title,
         method);
     msg << QString() << title << opts;
 
+    const QString expectedPath = m_pendingPath;
     auto *watcher = new QDBusPendingCallWatcher(bus.asyncCall(msg), this);
-    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *w) {
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, expectedPath](QDBusPendingCallWatcher *w) {
         w->deleteLater();
+        // Guard against an early Response signal having already completed & cleared m_pendingPath.
+        if (m_pendingPath != expectedPath)
+            return;
+
         QDBusPendingReply<QDBusObjectPath> reply = *w;
         if (reply.isError()) {
             const QString err = reply.error().message();
-            cleanupPending();
+            cleanupPending(false);
             emit failed(tr("Could not open file chooser: %1").arg(err));
             return;
         }
@@ -111,7 +122,7 @@ void PortalFilePicker::startRequest(const QString &method, const QString &title,
 
 void PortalFilePicker::onPortalResponse(uint response, const QVariantMap &results) {
     const bool isSave = m_pendingIsSave;
-    cleanupPending();
+    cleanupPending(false);
 
     if (response != 0) {
         emit cancelled();
@@ -136,15 +147,24 @@ void PortalFilePicker::onPortalResponse(uint response, const QVariantMap &result
         emit directoryPicked(localPath);
 }
 
-void PortalFilePicker::cleanupPending() {
+void PortalFilePicker::cleanupPending(bool closeRemote) {
     if (!m_pendingPath.isEmpty()) {
-        QDBusConnection::sessionBus().disconnect(
+        QDBusConnection bus = QDBusConnection::sessionBus();
+        bus.disconnect(
             QString::fromLatin1(kPortalService),
             m_pendingPath,
             QString::fromLatin1(kRequestIface),
             QStringLiteral("Response"),
             this,
             SLOT(onPortalResponse(uint, QVariantMap)));
+        if (closeRemote && bus.isConnected()) {
+            QDBusMessage closeMsg = QDBusMessage::createMethodCall(
+                QString::fromLatin1(kPortalService),
+                m_pendingPath,
+                QString::fromLatin1(kRequestIface),
+                QStringLiteral("Close"));
+            bus.asyncCall(closeMsg);
+        }
         m_pendingPath.clear();
     }
 }

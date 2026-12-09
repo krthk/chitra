@@ -5,9 +5,11 @@
 #include <QElapsedTimer>
 #include <QHash>
 #include <QObject>
+#include <QPointer>
 #include <QSet>
 #include <QString>
 #include <QStringList>
+#include <QThreadPool>
 #include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
@@ -56,6 +58,7 @@ class Backend : public QObject {
     Q_PROPERTY(int originalsBudgetGb READ originalsBudgetGb WRITE setOriginalsBudgetGb NOTIFY cacheChanged)
     Q_PROPERTY(double cacheThumbMb READ cacheThumbMb NOTIFY cacheChanged)
     Q_PROPERTY(double cacheOriginalsMb READ cacheOriginalsMb NOTIFY cacheChanged)
+    Q_PROPERTY(QString activeMonthLabel READ activeMonthLabel NOTIFY activeMonthChanged)
 
 public:
     struct Options {
@@ -113,6 +116,7 @@ public:
     void setOriginalsBudgetGb(int gb);
     double cacheThumbMb() const;
     double cacheOriginalsMb() const;
+    QString activeMonthLabel() const { return m_activeMonthLabel; }
 
     // Navigation & views
     Q_INVOKABLE void setView(const QString &view);
@@ -123,6 +127,9 @@ public:
     Q_INVOKABLE void setFocusedIndex(int flatIndex);
     Q_INVOKABLE void moveFocus(int delta);
     Q_INVOKABLE void moveFocusRow(int deltaRows);
+    Q_INVOKABLE void moveFocusPage(int deltaPages);
+    Q_INVOKABLE void moveFocusHome();
+    Q_INVOKABLE void moveFocusEnd();
     Q_INVOKABLE void openFocused();
 
     // Multi-select (keyed by compositeKey so reloads never shift selection!)
@@ -148,6 +155,8 @@ public:
     Q_INVOKABLE void signIn(const QString &appleId, const QString &password);
     Q_INVOKABLE void submit2FA(const QString &code);
     Q_INVOKABLE void retryAuth();
+    Q_INVOKABLE void signOut();
+    Q_INVOKABLE void clearOriginalsCache();
     Q_INVOKABLE void clearNotice();
     Q_INVOKABLE void reformatDates();
 
@@ -163,6 +172,8 @@ signals:
     void noticeChanged();
     void debugLogChanged();
     void cacheChanged();
+    void activeMonthChanged();
+    void assetThumbReady(const QString &compositeKey);
     void scrollToRowRequested(int rowIndex);
 
 private:
@@ -173,11 +184,17 @@ private:
         ExportBatchDirectory,
     };
 
+    struct RemapResult {
+        bool focusChanged = false;
+        bool viewerChanged = false;
+        bool selectionChanged = false;
+    };
+
     static Options defaultOptions();
     void initialize(bool autoStartICloud);
     void scheduleCatalogReload();
     void reloadCatalog();
-    void remapKeysAfterReload();
+    RemapResult remapKeysAfterReload(bool assetsChanged);
     void rebuildSourcesList();
     void attachSource(PhotoSource *source);
     PhotoSource *sourceForId(const QString &sourceId) const;
@@ -186,8 +203,14 @@ private:
     void cancelAssetFromSource(const QString &sourceId, const QString &assetId, CacheTier tier);
     void performSingleExport(const LightAsset &asset, const QString &destPath);
     void performBatchExport(const QVector<LightAsset> &assets, const QString &destDir);
-    void copyBytesAtomically(const QString &srcPath, const QString &destPath, QString *errorOut);
+    void startAsyncFileCopy(const QString &srcPath, const QString &destPath);
+    void startAsyncClipboardCopy(const QString &localPath);
+    static void copyBytesAtomically(const QString &srcPath, const QString &destPath, QString *errorOut);
+    void scheduleOriginalsBudgetEnforce();
+    void runOriginalsBudgetEnforce();
     void failPendingTransfersForSource(const QString &sourceId);
+    void appendDebugLog(const QString &line);
+    void updateActiveMonthForRow(int rowIndex);
     void setNotice(const QString &msg);
     void setError(const QString &msg);
 
@@ -236,7 +259,15 @@ private:
     QString m_waitingClipboardKey;
     QElapsedTimer m_lastFocusRefresh;
     QTimer m_reloadCoalesceTimer;
+    QTimer m_budgetTimer;
+    QTimer m_noticeTimer;
+    QThreadPool m_ioPool;
     bool m_hasLoadedFirstBatch = false;
+    bool m_budgetEnforceRunning = false;
+    bool m_budgetEnforcePending = false;
+    QString m_activeMonthLabel;
+    qint64 m_lastThumbBytes = -1;
+    qint64 m_lastOriginalsBytes = -1;
 };
 
 } // namespace chitra
