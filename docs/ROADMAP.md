@@ -156,7 +156,7 @@ These budgets are **product requirements**, not aspirations. They are measured b
 - Contract tests with a mocked sidecar. Don't add any write commands yet; those come in P2.
 
 #### F0.7 Focus: hide local-folder browsing — **S** `[x]` ✅
-**Done** on branch `feat/F0.7-hide-local-folders`: `[experimental] local_folders` in `settings.ini` (env `CHITRA_EXPERIMENTAL_LOCAL_FOLDERS`), default off; hides `O`, sidebar entries, empty-state hint, `?` row and `chitra /path` (prints a notice, opens iCloud); local rows and cache kept. Not benched (F0.1 not merged yet).
+**Done** on branch `feat/F0.7-hide-local-folders`: `[experimental] local_folders` in `settings.ini` (env `CHITRA_EXPERIMENTAL_LOCAL_FOLDERS`), default off; hides `O`, sidebar entries, empty-state hint, `?` row and `chitra /path` (prints a notice, opens iCloud); local rows and cache kept. QA: `bin/qa pr`/`release`/`sanitizer` run; not benched (F0.1 not merged yet).
 **Why:** Owner decision: Chitra is an iCloud client for now, and local folders are parked (§6).
 - Hide the local-folder entry points (the `O` shortcut, the sidebar entry, `chitra /path` and first-run prompts) behind a `experimental.local_folders = false` config flag. **Keep the code**; don't delete `LocalFolderSource`.
 - Existing local sources in a user's catalog stay readable when the flag is on, and are hidden when it's off. Their data is never deleted automatically.
