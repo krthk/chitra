@@ -134,7 +134,7 @@ These budgets are **product requirements**, not aspirations. They are measured b
 #### F0.2 GUI-thread watchdog (debug builds) — **S** `[ ]`
 - Debug builds log a warning with a backtrace whenever the GUI thread is blocked for more than 16 ms, and the bench fails if any occur during scripted runs.
 
-#### F0.3 Versioned schema migrations — **S** `[x]` (`ca5e272`)
+#### F0.3 Versioned schema migrations — **S** `[x]` (`4a9f0c2`)
 **Why:** Nearly every later feature adds tables. Ad-hoc `ALTER TABLE` checks won't scale.
 - Use `PRAGMA user_version` with ordered migration steps, shared by the C++ `CatalogDb` and the Python `db.py` (one source of truth: SQL files in `share/migrations/NNN_*.sql` that both apply).
 - Back up `catalog.db` before running any migration; on failure, roll back and show a clear error.

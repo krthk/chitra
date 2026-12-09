@@ -239,6 +239,7 @@ def main():
                                   f"import pathlib, sys; p = pathlib.Path({str(venv_python)!r}); "
                                   "sys.exit(0 if p.is_file() else 'Missing sync/.venv — run: cd sync && uv sync --frozen')"]),
                 ("sidecar-version", [venv_python, "-P", "-m", "chitra_sync.cli", "--version"]),
+                ("installed-migrations", [sys.executable, root / "scripts/qa_migrations.py", stage, venv_python, artifacts]),
             ]
         else:
             steps = [
@@ -253,6 +254,7 @@ def main():
                                   f"import pathlib, sys; p = pathlib.Path({str(venv_python)!r}); "
                                   "sys.exit(0 if p.is_file() else 'Missing sync/.venv — run: cd sync && uv sync --frozen')"]),
                 ("sidecar-version", [venv_python, "-P", "-m", "chitra_sync.cli", "--version"]),
+                ("installed-migrations", [sys.executable, root / "scripts/qa_migrations.py", stage, venv_python, artifacts]),
             ]
 
         failed = False
