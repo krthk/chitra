@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import collections
 import datetime as dt
+import gc
 import itertools
 import json
 import os
 import queue
+import shutil
 import sys
 import tempfile
 import threading
@@ -16,6 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, TextIO
 
 from pyicloud import PyiCloudService
+from pyicloud.common.cloudkit.models import CKZoneIDReq
 from pyicloud.exceptions import (
     PyiCloud2FARequiredException,
     PyiCloudAPIResponseException,
@@ -29,22 +32,54 @@ from pyicloud.exceptions import (
 )
 from pyicloud.services.photos.constants import DirectionEnum
 
-from .db import AssetRow, SyncDatabase, compute_local_day, sharded_rel_path
-from .probe import _discover_libraries, _ensure_private_dir, load_saved_apple_id, save_apple_id
+from .db import AssetRow, SyncDatabase, ZoneState, compute_local_day, sharded_rel_path
+from .probe import (
+    _discover_libraries,
+    _ensure_private_dir,
+    clear_saved_apple_id,
+    load_saved_apple_id,
+    save_apple_id,
+)
 from .redact import redact_email, redact_text
 
 # Immediately prefetch thumbnails for the newest items as the first crawl page arrives
 # so the initial viewport fills right away while older years backfill in the background.
 EAGER_THUMB_PREFETCH = 80
 CRAWL_PAGE_SIZE = 100
-MAX_LIVE_ASSET_CACHE = 2000
+DB_COMMIT_BATCH_SIZE = 200
+LOOKUP_BATCH_ASSETS = 25
+PINNED_HEAD_ASSET_LIMIT = 80
+MAX_LIVE_ASSET_CACHE = 200
+GC_COLLECT_EVERY_PAGES = 20
 DOWNLOAD_WORKERS = 8
+STREAM_CHUNK_BYTES = 262144
+SYNC_PROGRESS_MIN_INTERVAL_SEC = 0.8
 
 # Priority tiers (lower integer = higher priority in PriorityQueue).
 PRIO_VIEWER_OR_EXPORT = 0
 PRIO_VIEWPORT_THUMB = 1
 PRIO_EAGER_NEWEST = 2
 PRIO_BACKGROUND = 3
+
+# Video container brands under ISO BMFF 'ftyp' box (excludes HEIC/HEIF: heic/mif1/heix/msf1).
+VIDEO_FTYP_BRANDS = (b"mp42", b"isom", b"iso2", b"mp41", b"qt  ", b"M4V ")
+
+
+class _VideoInImageTierError(RuntimeError):
+    """Raised when a video container stream is returned for a thumb/display image tier."""
+
+
+def _is_video_ftyp_header(hdr: bytes) -> bool:
+    """Return True if the first 12 bytes identify an MP4/QuickTime video container."""
+    return len(hdr) >= 12 and hdr[4:8] == b"ftyp" and hdr[8:12] in VIDEO_FTYP_BRANDS
+
+
+def _make_zone_id_req(zone_id: Any, fallback_zone_name: str = "") -> CKZoneIDReq:
+    if isinstance(zone_id, CKZoneIDReq):
+        return zone_id
+    if isinstance(zone_id, dict):
+        return CKZoneIDReq(**zone_id)
+    return CKZoneIDReq(zoneName=str(zone_id or fallback_zone_name))
 
 
 def _field_val(record: Any, field_name: str, default: Any = None) -> Any:
@@ -63,6 +98,18 @@ def _field_val(record: Any, field_name: str, default: Any = None) -> Any:
             return raw["value"]
         return default if raw is None else raw
     return default
+
+
+def _extract_master_ref_name(record: Any) -> str | None:
+    ref = _field_val(record, "masterRef", None)
+    if ref is None:
+        return None
+    name = getattr(ref, "recordName", None)
+    if name:
+        return str(name)
+    if isinstance(ref, dict) and ref.get("recordName"):
+        return str(ref["recordName"])
+    return None
 
 
 def _normalize_item_type(raw_type: Any) -> str:
@@ -124,15 +171,6 @@ def _asset_to_row(asset: Any, zone_name: str, source_id: str = "icloud") -> Asse
         edited_cs = _checksum(("alternative", "medium", "original"))
     orig_cs = _checksum(("original",))
 
-    meta: dict[str, Any] = {}
-    for k, v in versions.items():
-        if isinstance(v, dict):
-            meta[str(k)] = {
-                "size": v.get("size", 0),
-                "type": v.get("type", ""),
-                "checksum": v.get("checksum") or v.get("fileChecksum") or "",
-            }
-
     asset_id = str(getattr(asset, "asset_id", None) or getattr(asset, "id", ""))
     master_id = str(getattr(asset, "master_id", None) or asset_id)
 
@@ -158,25 +196,29 @@ def _asset_to_row(asset: Any, zone_name: str, source_id: str = "icloud") -> Asse
         medium_checksum=medium_cs,
         edited_checksum=edited_cs,
         original_checksum=orig_cs,
-        resources_meta=meta,
+        resources_meta={},
     )
 
 
-def _atomic_write_bytes(target: Path, data: bytes) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".chitra_", dir=str(target.parent))
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_name, target)
-    except Exception:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
+def _cache_plan_for_info(asset_id: str, tier: str, info: dict[str, Any]) -> tuple[str, str, tuple[str, ...]]:
+    filename = str(info.get("filename") or "")
+    is_video = _normalize_item_type(info.get("item_type")) == "video"
+
+    if tier == "thumb":
+        cache_key = str(info.get("thumb_checksum") or f"icloud|{asset_id}")
+        ext = "jpg"
+        # Never fall back to "original" for thumbnails (avoids caching multi-MB originals as thumbs).
+        candidate_versions = ("thumb_image", "medium_image") if is_video else ("thumb", "medium")
+    elif tier == "display":
+        cache_key = str(info.get("edited_checksum") or f"icloud|{asset_id}")
+        ext = "jpg"
+        candidate_versions = ("medium_image", "thumb_image") if is_video else ("alternative", "medium", "original", "thumb")
+    else:
+        cache_key = str(info.get("original_checksum") or f"icloud|{asset_id}")
+        ext = Path(filename).suffix.lstrip(".") or ("mov" if is_video else "heic")
+        candidate_versions = ("original", "alternative", "medium")
+
+    return cache_key, ext, candidate_versions
 
 
 def _is_auth_error(exc: Exception) -> bool:
@@ -201,6 +243,7 @@ class SyncServer:
         service_factory: Callable[..., Any] | None = None,
         load_apple_id_fn: Callable[[], str | None] = load_saved_apple_id,
         save_apple_id_fn: Callable[[str], bool] = save_apple_id,
+        clear_apple_id_fn: Callable[[], bool] = clear_saved_apple_id,
     ) -> None:
         self.db = SyncDatabase(db_path)
         self.cache_dir = cache_dir
@@ -214,17 +257,38 @@ class SyncServer:
         self._factory = service_factory or PyiCloudService
         self._load_apple_id = load_apple_id_fn
         self._save_apple_id = save_apple_id_fn
+        self._clear_apple_id = clear_apple_id_fn
 
         self._out_lock = threading.Lock()
         self._state_lock = threading.Lock()
+        self._lib_lock = threading.Lock()
         self._stop_event = threading.Event()
+        self._auth_ready = threading.Event()
         self._sync_thread: threading.Thread | None = None
 
         self._api: Any = None
         self._apple_id: str = ""
         self._libraries: dict[str, Any] = {}
-        # Bounded LRU of live PhotoAsset handles so RAM stays flat on 60k+ libraries.
+
+        # Separate pinned newest-300 asset dict so background crawl never evicts
+        # newest viewport items from the bounded LRU _live_assets cache.
+        self._pinned_head_assets: collections.OrderedDict[str, tuple[str, Any]] = collections.OrderedDict()
         self._live_assets: collections.OrderedDict[str, tuple[str, Any]] = collections.OrderedDict()
+
+        # Batch resolver coordination for fetch_assets.
+        self._resolve_cond = threading.Condition()
+        self._resolve_pending: collections.deque[tuple[str, str]] = collections.deque()
+        self._resolving_assets: set[str] = set()
+        self._batch_resolved_miss: dict[str, float] = {}
+
+        # Throttled sync_progress tracking.
+        self._progress_lock = threading.Lock()
+        self._last_progress_emit_mono: float = 0.0
+        self._last_progress_phase: str = ""
+        self._last_progress_zone: str = ""
+
+        # Startup maintenance & one-time migrations.
+        self._run_startup_migrations()
 
         # Priority download queue keyed by (asset_id, tier) with per-key generation counter
         # so re-requests after cancellation are never dropped.
@@ -235,11 +299,62 @@ class SyncServer:
         self._queued_or_active: set[tuple[str, str]] = set()
         self._requeue_after_active: dict[tuple[str, str], int] = {}
 
+        self._resolve_thread = threading.Thread(
+            target=self._resolve_worker_loop, name="chitra-resolver", daemon=True
+        )
+        self._resolve_thread.start()
+
         self._workers: list[threading.Thread] = []
         for idx in range(DOWNLOAD_WORKERS):
             t = threading.Thread(target=self._download_worker_loop, name=f"chitra-dl-{idx}", daemon=True)
             t.start()
             self._workers.append(t)
+
+    def _run_startup_migrations(self) -> None:
+        """Migrate legacy movie rows, purge video containers from image cache tiers, and sweep orphan temps."""
+        try:
+            migrated = self.db.migrate_legacy_movies()
+            if migrated:
+                self._log(f"Migrated {migrated} legacy movie master rows to video")
+        except Exception as exc:
+            self._log(f"Legacy movie migration error: {exc}")
+
+        try:
+            entries = self.db.list_cache_entries_for_tiers(("thumb", "display"))
+            bad_keys: list[tuple[str, str]] = []
+            for cache_key, tier, rel_path in entries:
+                abs_path = self.cache_dir / rel_path
+                try:
+                    with open(abs_path, "rb") as handle:
+                        hdr = handle.read(12)
+                except OSError:
+                    continue
+                if _is_video_ftyp_header(hdr):
+                    try:
+                        abs_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    bad_keys.append((cache_key, tier))
+            if bad_keys:
+                self.db.delete_cache_entries(bad_keys)
+                self._log(f"Purged {len(bad_keys)} orphaned video files from thumb/display cache tiers")
+        except Exception as exc:
+            self._log(f"Cache tier MP4 purge error: {exc}")
+
+        try:
+            swept = 0
+            for root, _dirs, files in os.walk(self.cache_dir):
+                for name in files:
+                    if name.startswith(".chitra_"):
+                        try:
+                            os.unlink(os.path.join(root, name))
+                            swept += 1
+                        except OSError:
+                            pass
+            if swept:
+                self._log(f"Swept {swept} orphaned temporary cache files")
+        except Exception as exc:
+            self._log(f"Orphan temp sweep error: {exc}")
 
     def _emit(self, payload: dict[str, Any]) -> None:
         line = json.dumps(payload, separators=(",", ":"))
@@ -247,17 +362,69 @@ class SyncServer:
             self._out.write(line + "\n")
             self._out.flush()
 
+    def _emit_sync_progress(
+        self,
+        zone: str,
+        synced: int,
+        total: int,
+        phase: str,
+        *,
+        force: bool = False,
+    ) -> None:
+        now = time.monotonic()
+        with self._progress_lock:
+            phase_changed = phase != self._last_progress_phase or zone != self._last_progress_zone
+            if not force and not phase_changed and (now - self._last_progress_emit_mono) < SYNC_PROGRESS_MIN_INTERVAL_SEC:
+                return
+            self._last_progress_emit_mono = now
+            self._last_progress_phase = phase
+            self._last_progress_zone = zone
+        self._emit({
+            "event": "sync_progress",
+            "zone": zone,
+            "synced": synced,
+            "total": total,
+            "phase": phase,
+        })
+
+    def _emit_session_expired(self) -> None:
+        self._auth_ready.clear()
+        self._emit({"event": "auth_state", "state": "session_expired", "apple_id": self._apple_id, "hint": ""})
+
     def _log(self, message: str) -> None:
         with self._out_lock:
             self._err.write(redact_text(message) + "\n")
             self._err.flush()
 
-    def _cache_live_asset(self, asset_id: str, zone_name: str, asset: Any) -> None:
+    def _cache_live_asset(self, asset_id: str, zone_name: str, asset: Any, *, pin: bool = False) -> None:
         with self._state_lock:
+            self._batch_resolved_miss.pop(asset_id, None)
+            if pin or asset_id in self._pinned_head_assets:
+                self._pinned_head_assets[asset_id] = (zone_name, asset)
+                self._pinned_head_assets.move_to_end(asset_id)
+                while len(self._pinned_head_assets) > PINNED_HEAD_ASSET_LIMIT:
+                    self._pinned_head_assets.popitem(last=False)
             self._live_assets[asset_id] = (zone_name, asset)
             self._live_assets.move_to_end(asset_id)
             while len(self._live_assets) > MAX_LIVE_ASSET_CACHE:
                 self._live_assets.popitem(last=False)
+
+    def _get_cached_live_asset(self, asset_id: str) -> tuple[str, Any] | None:
+        with self._state_lock:
+            pinned = self._pinned_head_assets.get(asset_id)
+            if pinned is not None:
+                return pinned
+            found = self._live_assets.get(asset_id)
+            if found is not None:
+                self._live_assets.move_to_end(asset_id)
+                return found
+            return None
+
+    def _wait_for_auth(self) -> bool:
+        while not self._stop_event.is_set():
+            if self._auth_ready.wait(timeout=0.1):
+                return not self._stop_event.is_set()
+        return False
 
     def run_forever(self) -> int:
         # Install a redacting thread exception hook so stray tracebacks never leak secrets.
@@ -287,10 +454,14 @@ class SyncServer:
 
     def shutdown(self) -> None:
         self._stop_event.set()
+        with self._resolve_cond:
+            self._resolve_cond.notify_all()
         for _ in self._workers:
             self._dl_queue.put((99, next(self._dl_seq), "", "", 0))
         if self._sync_thread and self._sync_thread.is_alive():
             self._sync_thread.join(timeout=2.0)
+        if self._resolve_thread.is_alive():
+            self._resolve_thread.join(timeout=1.0)
         for t in self._workers:
             t.join(timeout=0.5)
         self.db.close()
@@ -305,6 +476,9 @@ class SyncServer:
         if cmd == "shutdown":
             self._stop_event.set()
             self._emit({"event": "shutdown", "id": req_id, "ok": True})
+            return
+        if cmd == "sign_out":
+            self._do_sign_out()
             return
         if cmd == "auth_resume":
             apple_id = str(msg.get("apple_id") or "").strip().lower()
@@ -343,10 +517,46 @@ class SyncServer:
 
         self._emit({"event": "error", "id": req_id, "code": "unknown_cmd", "message": f"Unknown command: {cmd}"})
 
+    def _do_sign_out(self) -> None:
+        self._auth_ready.clear()
+        with self._state_lock:
+            self._api = None
+            self._apple_id = ""
+            self._libraries.clear()
+            self._live_assets.clear()
+            self._pinned_head_assets.clear()
+            self._batch_resolved_miss.clear()
+        with self._resolve_cond:
+            self._resolve_pending.clear()
+            self._resolving_assets.clear()
+            self._resolve_cond.notify_all()
+
+        # Remove session cookies inside session_dir.
+        try:
+            if self.session_dir.exists():
+                for child in self.session_dir.iterdir():
+                    try:
+                        if child.is_dir():
+                            shutil.rmtree(child)
+                        else:
+                            child.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+        except OSError as exc:
+            self._log(f"Error cleaning session_dir on sign_out: {exc}")
+
+        try:
+            self._clear_apple_id()
+        except Exception as exc:
+            self._log(f"Could not clear saved Apple ID from keyring: {exc}")
+
+        self._emit({"event": "auth_state", "state": "needs_login", "apple_id": "", "hint": ""})
+
     def _do_auth_resume(self, apple_id: str) -> None:
         try:
             resolved = apple_id or (self._load_apple_id() or "")
             if not resolved:
+                self._auth_ready.clear()
                 self._emit({"event": "auth_state", "state": "needs_login", "hint": ""})
                 return
 
@@ -365,11 +575,14 @@ class SyncServer:
                     update_fn()
                 with self._state_lock:
                     self._api = candidate
+                    self._libraries.clear()
+                self._auth_ready.set()
                 self.db.ensure_icloud_source(redact_email(resolved))
                 self._log(f"Resumed cached iCloud session for {resolved}")
                 self._emit({"event": "auth_state", "state": "authenticated", "apple_id": resolved, "hint": ""})
                 return
         except PyiCloudPCSTimeoutException as exc:
+            self._auth_ready.clear()
             self._emit({
                 "event": "auth_state",
                 "state": "adp_blocked",
@@ -378,19 +591,22 @@ class SyncServer:
             })
             return
         except PyiCloudConnectionException as exc:
+            self._auth_ready.clear()
             self._log(f"Offline during auth_resume: {exc}")
             self._emit({"event": "auth_state", "state": "offline", "apple_id": self._apple_id, "hint": ""})
             return
         except Exception as exc:
             self._log(f"Cached session check failed: {exc}")
 
-        self._emit({"event": "auth_state", "state": "session_expired", "apple_id": self._apple_id, "hint": ""})
+        self._emit_session_expired()
 
     def _do_auth_login(self, apple_id: str, password: str) -> None:
         if not apple_id or not password:
+            self._auth_ready.clear()
             self._emit({"event": "auth_state", "state": "needs_login", "hint": "Apple ID and password required."})
             return
         self._apple_id = apple_id
+        self._auth_ready.clear()
         try:
             api = self._factory(
                 apple_id,
@@ -416,6 +632,7 @@ class SyncServer:
 
         with self._state_lock:
             self._api = api
+            self._libraries.clear()
         try:
             self._save_apple_id(apple_id)
         except Exception as exc:
@@ -430,6 +647,7 @@ class SyncServer:
             })
             return
 
+        self._auth_ready.set()
         self.db.ensure_icloud_source(redact_email(apple_id))
         self._emit({"event": "auth_state", "state": "authenticated", "apple_id": apple_id, "hint": ""})
 
@@ -437,6 +655,7 @@ class SyncServer:
         with self._state_lock:
             api = self._api
         if api is None:
+            self._auth_ready.clear()
             self._emit({"event": "auth_state", "state": "needs_login", "hint": "Sign in first."})
             return
         try:
@@ -463,6 +682,7 @@ class SyncServer:
             self._emit({"event": "auth_state", "state": "needs_2fa", "apple_id": self._apple_id, "hint": ""})
             return
 
+        self._auth_ready.set()
         self.db.ensure_icloud_source(redact_email(self._apple_id))
         self._emit({"event": "auth_state", "state": "authenticated", "apple_id": self._apple_id, "hint": ""})
 
@@ -475,26 +695,154 @@ class SyncServer:
             self._sync_thread = threading.Thread(target=self._run_sync, args=(mode,), daemon=True)
             self._sync_thread.start()
 
-    def _ensure_libraries(self) -> dict[str, Any]:
-        with self._state_lock:
-            api = self._api
-        if api is None:
+    def _ensure_libraries(self, *, force_refresh: bool = False) -> dict[str, Any]:
+        with self._lib_lock:
+            if not force_refresh:
+                with self._state_lock:
+                    if self._libraries:
+                        return dict(self._libraries)
+            with self._state_lock:
+                api = self._api
+            if api is None:
+                return {}
+            photos = api.photos
+            libs = _discover_libraries(photos)
+            cloudkit_libs = {
+                k: v
+                for k, v in libs.items()
+                if type(v).__name__ != "PhotoStreamLibrary" and hasattr(v, "all")
+            }
+            with self._state_lock:
+                self._libraries = cloudkit_libs
+            return dict(cloudkit_libs)
+
+    def _find_library_for_zone(self, zone_name: str) -> Any | None:
+        libs = self._ensure_libraries()
+        for lib in libs.values():
+            zid = getattr(lib, "zone_id", None)
+            zname = str(zid["zoneName"]) if isinstance(zid, dict) and "zoneName" in zid else ""
+            if zname == zone_name:
+                return lib
+        return None
+
+    def _batch_lookup_assets(
+        self,
+        lib: Any,
+        zone_name: str,
+        items: list[tuple[str, str | None]],
+        *,
+        pin: bool = False,
+    ) -> dict[str, Any]:
+        """O(1) batched CloudKit records/lookup replacing slow lib.all._get_photo() scans.
+
+        For each ``(asset_id, master_id)`` pair:
+        - When ``master_id`` is known, look up ``[asset_id, master_id]`` together in chunks of
+          25 assets (50 recordNames per RPC).
+        - When ``master_id`` is unknown, batch-lookup ``[asset_id]`` first, extract
+          ``fields.get_value("masterRef").recordName``, then batch-lookup the ``CPLMaster``
+          records in chunks of 25 assets.
+        """
+        if not items:
             return {}
-        photos = api.photos
-        libs = _discover_libraries(photos)
-        cloudkit_libs = {
-            k: v for k, v in libs.items()
-            if type(v).__name__ != "PhotoStreamLibrary" and hasattr(v, "all")
-        }
-        with self._state_lock:
-            self._libraries = cloudkit_libs
-        return cloudkit_libs
+
+        all_album = lib.all
+        client = getattr(all_album, "_client", None)
+        process_fn = getattr(all_album, "_process_photo_list_response", None)
+        if client is None or not hasattr(client, "lookup") or not callable(process_fn):
+            return {}
+
+        zone_id_req = _make_zone_id_req(getattr(lib, "zone_id", None), fallback_zone_name=zone_name)
+
+        known_pairs: list[tuple[str, str]] = []
+        unknown_ids: list[str] = []
+        seen_ids: set[str] = set()
+        for aid, mid in items:
+            if not aid or aid in seen_ids:
+                continue
+            seen_ids.add(aid)
+            if mid:
+                known_pairs.append((aid, mid))
+            else:
+                unknown_ids.append(aid)
+
+        found: dict[str, Any] = {}
+
+        def _store_processed(records: list[Any]) -> None:
+            for asset in process_fn(records):
+                aid = str(getattr(asset, "asset_id", None) or getattr(asset, "id", ""))
+                if not aid:
+                    continue
+                self._cache_live_asset(aid, zone_name, asset, pin=pin)
+                found[aid] = asset
+
+        # 1. Known (asset_id, master_id) pairs: 1 RPC per 25 assets (up to 50 recordNames).
+        for start in range(0, len(known_pairs), LOOKUP_BATCH_ASSETS):
+            if self._stop_event.is_set():
+                break
+            chunk = known_pairs[start : start + LOOKUP_BATCH_ASSETS]
+            rec_names: list[str] = []
+            seen_rec: set[str] = set()
+            for aid, mid in chunk:
+                for rn in (aid, mid):
+                    if rn and rn not in seen_rec:
+                        seen_rec.add(rn)
+                        rec_names.append(rn)
+            try:
+                resp = client.lookup(record_names=rec_names, zone_id=zone_id_req)
+                records = list(getattr(resp, "records", None) or [])
+                _store_processed(records)
+
+                # If an asset's masterRef differed from the cached master_id, fetch missing masters.
+                extra_masters: list[str] = []
+                for rec in records:
+                    rtype = getattr(rec, "recordType", None) or (rec.get("recordType") if isinstance(rec, dict) else "")
+                    rname = getattr(rec, "recordName", None) or (rec.get("recordName") if isinstance(rec, dict) else "")
+                    if rtype == "CPLAsset" and rname and rname not in found:
+                        mname = _extract_master_ref_name(rec)
+                        if mname and mname not in seen_rec:
+                            seen_rec.add(mname)
+                            extra_masters.append(mname)
+                if extra_masters:
+                    resp_extra = client.lookup(record_names=extra_masters, zone_id=zone_id_req)
+                    _store_processed(records + list(getattr(resp_extra, "records", None) or []))
+            except Exception as exc:
+                if _is_auth_error(exc):
+                    raise
+                self._log(f"Batched records/lookup failed in {zone_name}: {exc}")
+
+        # 2. Unknown master_id (e.g. incremental changes/zone): lookup assets, read masterRef, lookup masters.
+        for start in range(0, len(unknown_ids), LOOKUP_BATCH_ASSETS):
+            if self._stop_event.is_set():
+                break
+            chunk_ids = unknown_ids[start : start + LOOKUP_BATCH_ASSETS]
+            try:
+                resp_assets = client.lookup(record_names=chunk_ids, zone_id=zone_id_req)
+                asset_records = list(getattr(resp_assets, "records", None) or [])
+                master_names: list[str] = []
+                seen_m: set[str] = set()
+                for rec in asset_records:
+                    mname = _extract_master_ref_name(rec)
+                    if mname and mname not in seen_m:
+                        seen_m.add(mname)
+                        master_names.append(mname)
+                if not master_names:
+                    continue
+                resp_masters = client.lookup(record_names=master_names, zone_id=zone_id_req)
+                master_records = list(getattr(resp_masters, "records", None) or [])
+                _store_processed(asset_records + master_records)
+            except Exception as exc:
+                if _is_auth_error(exc):
+                    raise
+                self._log(f"Two-step records/lookup failed in {zone_name}: {exc}")
+
+        return found
 
     def _run_sync(self, mode: str) -> None:
         try:
             try:
-                libs = self._ensure_libraries()
+                libs = self._ensure_libraries(force_refresh=True)
             except PyiCloudPCSTimeoutException:
+                self._auth_ready.clear()
                 self._emit({
                     "event": "auth_state",
                     "state": "adp_blocked",
@@ -503,17 +851,15 @@ class SyncServer:
                 })
                 return
             except PyiCloudAuthRequiredException:
-                self._emit({"event": "auth_state", "state": "session_expired", "apple_id": self._apple_id, "hint": ""})
+                self._emit_session_expired()
                 return
             except Exception as exc:
                 if _is_auth_error(exc):
-                    self._emit({"event": "auth_state", "state": "session_expired", "apple_id": self._apple_id, "hint": ""})
+                    self._emit_session_expired()
                 else:
                     self._emit({"event": "error", "code": "network", "message": redact_text(f"Sync discovery failed: {exc}")})
                 return
 
-            # Crawl Shared Library zones first when present, or in deterministic order so newest
-            # photos across all zones appear quickly.
             for lib_key, lib in libs.items():
                 if self._stop_event.is_set():
                     return
@@ -526,24 +872,12 @@ class SyncServer:
                         continue
                     self._log(f"Sync token stale for {zone_name}; falling back to newest-first crawl")
 
-                self._crawl_zone_newest_first(zone_name, lib)
+                self._crawl_zone_newest_first(zone_name, lib, mode=mode, existing_state=state)
         finally:
-            self._emit({"event": "sync_progress", "zone": "", "synced": 0, "total": 0, "phase": "idle"})
-
-    def _fetch_asset_by_id(self, lib: Any, asset_id: str) -> Any | None:
-        """Fetch one PhotoAsset by recordName using pyicloud 2026.11.2's _get_photo API."""
-        all_album = lib.all
-        get_photo = getattr(all_album, "_get_photo", None)
-        if callable(get_photo):
-            try:
-                return get_photo(asset_id)
-            except Exception as exc:
-                self._log(f"_get_photo failed for {asset_id}: {exc}")
-                return None
-        return None
+            self._emit_sync_progress("", 0, 0, "idle", force=True)
 
     def _sync_zone_incremental(self, zone_name: str, lib: Any, sync_token: str, known_total: int) -> bool:
-        self._emit({"event": "sync_progress", "zone": zone_name, "synced": 0, "total": known_total, "phase": "changes"})
+        self._emit_sync_progress(zone_name, 0, known_total, "changes", force=True)
         iter_changes = getattr(lib, "iter_changes", None)
         if not callable(iter_changes):
             return False
@@ -572,19 +906,35 @@ class SyncServer:
                     changed_asset_ids.append(rec_name)
         except Exception as exc:
             if _is_auth_error(exc):
-                self._emit({"event": "auth_state", "state": "session_expired", "apple_id": self._apple_id, "hint": ""})
+                self._emit_session_expired()
                 return True
             self._log(f"Incremental sync failed for {zone_name}: {exc}")
+            return False
+
+        unique_changed = list(dict.fromkeys(changed_asset_ids))
+        known_db_info = self.db.lookup_assets_zone_batch(unique_changed) if unique_changed else {}
+        lookup_items: list[tuple[str, str | None]] = [
+            (rid, (known_db_info.get(rid) or {}).get("master_id") or None)
+            for rid in unique_changed
+        ]
+
+        try:
+            resolved_assets = self._batch_lookup_assets(lib, zone_name, lookup_items, pin=True)
+        except Exception as exc:
+            if _is_auth_error(exc):
+                self._emit_session_expired()
+                return True
+            self._log(f"Incremental batch lookup failed for {zone_name}: {exc}")
             return False
 
         upserted_total = 0
         batch: list[AssetRow] = []
         new_eager: list[str] = []
 
-        for rid in dict.fromkeys(changed_asset_ids):
+        for rid in unique_changed:
             if self._stop_event.is_set():
                 return True
-            asset = self._fetch_asset_by_id(lib, rid)
+            asset = resolved_assets.get(rid)
             if asset is None:
                 continue
             try:
@@ -592,21 +942,23 @@ class SyncServer:
             except Exception as exc:
                 self._log(f"Skipping malformed changed record {rid}: {exc}")
                 continue
-            self._cache_live_asset(row.asset_id, zone_name, asset)
             batch.append(row)
             if len(new_eager) < EAGER_THUMB_PREFETCH:
                 new_eager.append(row.asset_id)
-            if len(batch) >= CRAWL_PAGE_SIZE:
+            if len(batch) >= DB_COMMIT_BATCH_SIZE:
                 u, d = self.db.upsert_asset_batch(batch)
                 upserted_total += u
                 deleted_count += d
-                self._emit({"event": "catalog_batch", "inserted": u, "updated": 0, "deleted": d})
+                if u > 0 or d > 0:
+                    self._emit({"event": "catalog_batch", "inserted": u, "updated": 0, "deleted": d})
                 batch.clear()
 
         if batch or deleted_count:
-            u, d = self.db.upsert_asset_batch(batch)
+            u, d = self.db.upsert_asset_batch(batch) if batch else (0, 0)
             upserted_total += u
-            self._emit({"event": "catalog_batch", "inserted": u, "updated": 0, "deleted": d + deleted_count})
+            total_del = d + deleted_count
+            if u > 0 or total_del > 0:
+                self._emit({"event": "catalog_batch", "inserted": u, "updated": 0, "deleted": total_del})
 
         latest_token = getattr(lib, "current_sync_token", None) or sync_token
         self.db.upsert_zone_state(
@@ -620,10 +972,42 @@ class SyncServer:
             self._queue_fetches(tier="thumb", asset_ids=new_eager, priority=PRIO_EAGER_NEWEST)
         return True
 
-    def _crawl_zone_newest_first(self, zone_name: str, lib: Any) -> None:
-        # Capture zone syncToken BEFORE crawling so changes arriving mid-crawl are caught
-        # by the very next incremental changes/zone run.
-        initial_token = getattr(lib, "current_sync_token", None)
+    def _crawl_zone_newest_first(
+        self,
+        zone_name: str,
+        lib: Any,
+        *,
+        mode: str = "incremental",
+        existing_state: ZoneState | None = None,
+    ) -> None:
+        # Preserve the initial pre-crawl sync_token while initial_crawl_done == 0
+        # (only capture a fresh token when missing or mode == "full").
+        existing_zone_count = self.db.count_zone_assets(zone_name)
+        not_done = existing_state is None or not existing_state.initial_crawl_done
+        stored_offset = existing_state.crawl_offset if existing_state is not None else 0
+
+        is_resuming = False
+        resume_base_offset = 0
+        if mode != "full" and not_done:
+            if stored_offset > 0:
+                is_resuming = True
+                resume_base_offset = stored_offset
+            elif existing_zone_count > CRAWL_PAGE_SIZE:
+                # Upgraded DB with crawl_offset == 0 but already-synced rows: bootstrap resume offset!
+                is_resuming = True
+                resume_base_offset = existing_zone_count
+
+        preserve_token = (
+            mode != "full"
+            and existing_state is not None
+            and not existing_state.initial_crawl_done
+            and bool(existing_state.sync_token)
+        )
+        if preserve_token and existing_state is not None:
+            initial_token = existing_state.sync_token
+        else:
+            initial_token = getattr(lib, "current_sync_token", None)
+
         all_album = lib.all
         try:
             total = len(all_album)
@@ -635,44 +1019,52 @@ class SyncServer:
             sync_token=str(initial_token) if initial_token else None,
             total_remote_count=total,
             initial_crawl_done=False,
+            crawl_offset=resume_base_offset if is_resuming else 0,
+            preserve_sync_token=preserve_token,
         )
 
         get_at = getattr(all_album, "_get_photos_at", None)
-        synced = 0
-        offset = 0
         seen: set[str] = set()
         eager_queued = 0
+        pinned_count = 0
+        pages_fetched = 0
+        pending_rows: list[AssetRow] = []
+        pending_eager: list[str] = []
+        pending_commit_offset: int | None = None
 
-        while not self._stop_event.is_set():
-            self._emit({
-                "event": "sync_progress",
-                "zone": zone_name,
-                "synced": synced,
-                "total": total,
-                "phase": "crawl",
-            })
+        def _flush_pending(commit_offset: int | None) -> None:
+            if not pending_rows and commit_offset is None:
+                return
+            upserted, dels = self.db.upsert_asset_batch(
+                pending_rows,
+                zone_name=zone_name,
+                crawl_offset=commit_offset,
+            )
+            pending_rows.clear()
+            if upserted > 0 or dels > 0:
+                self._emit({"event": "catalog_batch", "inserted": upserted, "updated": 0, "deleted": dels})
+            if pending_eager:
+                self._queue_fetches(tier="thumb", asset_ids=list(pending_eager), priority=PRIO_EAGER_NEWEST)
+                pending_eager.clear()
 
+        def _fetch_page(page_offset: int) -> list[Any] | None:
             try:
                 if callable(get_at):
                     # Rank 0 is newest in CloudKit's CPLAssetAndMasterByAssetDateWithoutHiddenOrDeleted.
-                    page_assets = list(get_at(offset, DirectionEnum.ASCENDING, CRAWL_PAGE_SIZE))
-                else:
-                    if offset > 0:
-                        break
-                    page_assets = list(all_album.photos)
+                    return list(get_at(page_offset, DirectionEnum.ASCENDING, CRAWL_PAGE_SIZE))
+                if page_offset > 0:
+                    return []
+                return list(all_album.photos)
             except Exception as exc:
                 if _is_auth_error(exc):
-                    self._emit({"event": "auth_state", "state": "session_expired", "apple_id": self._apple_id, "hint": ""})
+                    self._emit_session_expired()
                 else:
                     code = "rate_limited" if isinstance(exc, PyiCloudAPIResponseException) else "network"
                     self._emit({"event": "error", "code": code, "message": redact_text(f"Crawl error: {exc}")})
-                return
+                return None
 
-            if not page_assets:
-                break
-
-            batch: list[AssetRow] = []
-            page_eager: list[str] = []
+        def _ingest_page(page_assets: list[Any], *, pin_head: bool) -> None:
+            nonlocal eager_queued, pinned_count
             for asset in page_assets:
                 try:
                     row = _asset_to_row(asset, zone_name)
@@ -682,38 +1074,124 @@ class SyncServer:
                 if not row.asset_id or row.asset_id in seen:
                     continue
                 seen.add(row.asset_id)
-                self._cache_live_asset(row.asset_id, zone_name, asset)
-                batch.append(row)
+                should_pin = pin_head and pinned_count < PINNED_HEAD_ASSET_LIMIT
+                self._cache_live_asset(row.asset_id, zone_name, asset, pin=should_pin)
+                if should_pin:
+                    pinned_count += 1
+                pending_rows.append(row)
                 if eager_queued < EAGER_THUMB_PREFETCH:
-                    page_eager.append(row.asset_id)
+                    pending_eager.append(row.asset_id)
                     eager_queued += 1
 
-            if batch:
-                upserted, dels = self.db.upsert_asset_batch(batch)
-                synced += len(batch)
-                self._emit({"event": "catalog_batch", "inserted": upserted, "updated": 0, "deleted": dels})
-                # Immediately kick off thumbnails for the newest items so the top viewport
-                # fills within seconds while older pages keep crawling!
-                if page_eager:
-                    self._queue_fetches(tier="thumb", asset_ids=page_eager, priority=PRIO_EAGER_NEWEST)
+        offset = 0
+        skip_backfill = False
 
-            offset += len(page_assets)
-            if len(page_assets) < max(1, CRAWL_PAGE_SIZE // 2):
+        # On resume (or upgraded DB bootstrap): fetch page 0 first (newest items) so fresh
+        # phone photos appear immediately, then resume backfill from
+        # max(CRAWL_PAGE_SIZE, resume_base_offset - CRAWL_PAGE_SIZE).
+        if is_resuming:
+            self._emit_sync_progress(
+                zone_name,
+                max(resume_base_offset, existing_zone_count),
+                total,
+                "crawl",
+                force=True,
+            )
+            page0 = _fetch_page(0)
+            if page0 is None:
+                return
+            pages_fetched += 1
+            if page0:
+                _ingest_page(page0, pin_head=True)
+                _flush_pending(commit_offset=None)
+            if not page0 or not callable(get_at) or len(page0) < max(1, CRAWL_PAGE_SIZE // 2):
+                offset = len(page0)
+                skip_backfill = True
+            else:
+                resume_offset = max(CRAWL_PAGE_SIZE, resume_base_offset - CRAWL_PAGE_SIZE)
+                # Page 0 already fetched [0, len(page0)); never re-fetch page 0 twice.
+                offset = max(len(page0), resume_offset)
+
+        while not skip_backfill and not self._stop_event.is_set():
+            if total > 0 and offset >= total:
+                break
+
+            synced = max(offset, existing_zone_count)
+            self._emit_sync_progress(zone_name, synced, total, "crawl")
+
+            page_assets = _fetch_page(offset)
+            if page_assets is None:
+                if pending_rows or pending_commit_offset is not None:
+                    _flush_pending(commit_offset=pending_commit_offset)
+                return
+
+            if not page_assets:
+                break
+
+            pages_fetched += 1
+            is_first_page = offset == 0
+            pin_head = offset < PINNED_HEAD_ASSET_LIMIT
+            _ingest_page(page_assets, pin_head=pin_head)
+            page_len = len(page_assets)
+            page_assets = []
+            offset += page_len
+            pending_commit_offset = offset
+
+            if is_first_page or len(pending_rows) >= DB_COMMIT_BATCH_SIZE:
+                _flush_pending(commit_offset=pending_commit_offset)
+                pending_commit_offset = None
+
+            if pages_fetched % GC_COLLECT_EVERY_PAGES == 0:
+                gc.collect()
+
+            if not callable(get_at):
+                break
+            if page_len < max(1, CRAWL_PAGE_SIZE // 2):
                 break
             if total > 0 and offset >= total:
                 break
 
+        if pending_rows or pending_commit_offset is not None:
+            _flush_pending(commit_offset=pending_commit_offset)
+
         if not self._stop_event.is_set():
             # Save initial_token (captured pre-crawl) so anything arriving during crawl is replayed.
             saved_token = initial_token or getattr(lib, "current_sync_token", None)
+            final_synced = max(offset, existing_zone_count)
+            self._emit_sync_progress(
+                zone_name,
+                min(final_synced, total) if total > 0 else final_synced,
+                total,
+                "crawl",
+                force=True,
+            )
             self.db.upsert_zone_state(
                 zone_name,
                 sync_token=str(saved_token) if saved_token else None,
-                total_remote_count=max(total, synced),
+                total_remote_count=max(total, final_synced),
                 initial_crawl_done=True,
+                crawl_offset=max(offset, total),
+                preserve_sync_token=preserve_token,
             )
 
     def _queue_fetches(self, *, tier: str, asset_ids: list[str], priority: int) -> None:
+        to_resolve: list[tuple[str, str]] = []
+        with self._state_lock:
+            for aid in asset_ids:
+                if aid not in self._pinned_head_assets and aid not in self._live_assets:
+                    to_resolve.append((aid, tier))
+
+        if to_resolve:
+            with self._resolve_cond:
+                added = False
+                for aid, t in to_resolve:
+                    if aid not in self._resolving_assets:
+                        self._resolving_assets.add(aid)
+                        self._resolve_pending.append((aid, t))
+                        added = True
+                if added:
+                    self._resolve_cond.notify_all()
+
         with self._state_lock:
             for aid in asset_ids:
                 key = (aid, tier)
@@ -745,43 +1223,143 @@ class SyncServer:
         with self._state_lock:
             return self._cancelled_gen.get((asset_id, tier), 0) >= gen
 
+    def _resolve_worker_loop(self) -> None:
+        """Batch-resolve missing asset_ids for fetch_assets in 1-2 CloudKit lookup RPCs."""
+        while not self._stop_event.is_set():
+            if not self._wait_for_auth():
+                break
+
+            batch_items: list[tuple[str, str]] = []
+            with self._resolve_cond:
+                while not self._resolve_pending and not self._stop_event.is_set():
+                    self._resolve_cond.wait(timeout=0.2)
+                if self._stop_event.is_set():
+                    break
+                while self._resolve_pending and len(batch_items) < LOOKUP_BATCH_ASSETS * 2:
+                    batch_items.append(self._resolve_pending.popleft())
+
+            if not batch_items:
+                continue
+
+            drained_ids = [aid for aid, _ in batch_items]
+            try:
+                if not self._auth_ready.is_set():
+                    # Re-queue for after re-auth.
+                    with self._resolve_cond:
+                        for item in reversed(batch_items):
+                            self._resolve_pending.appendleft(item)
+                    continue
+
+                # Skip assets already resolved into memory.
+                need_lookup: list[tuple[str, str]] = []
+                for aid, tier in batch_items:
+                    if self._get_cached_live_asset(aid) is None:
+                        need_lookup.append((aid, tier))
+
+                if need_lookup:
+                    infos = self.db.lookup_assets_zone_batch([aid for aid, _ in need_lookup])
+                    by_zone: dict[str, list[tuple[str, str | None]]] = {}
+                    for aid, tier in need_lookup:
+                        info = infos.get(aid)
+                        if not info:
+                            continue
+                        # Skip CloudKit lookup when already present on disk!
+                        cache_key, ext, _ = _cache_plan_for_info(aid, tier, info)
+                        abs_path = self.cache_dir / sharded_rel_path(tier, cache_key, ext)
+                        if abs_path.is_file() and abs_path.stat().st_size > 0:
+                            continue
+                        zone_name = str(info.get("zone_name") or "")
+                        if not zone_name:
+                            continue
+                        by_zone.setdefault(zone_name, []).append((aid, info.get("master_id") or None))
+
+                    if by_zone:
+                        libs = self._ensure_libraries()
+                        lib_by_zone: dict[str, Any] = {}
+                        for lib in libs.values():
+                            zid = getattr(lib, "zone_id", None)
+                            zname = str(zid["zoneName"]) if isinstance(zid, dict) and "zoneName" in zid else ""
+                            if zname:
+                                lib_by_zone[zname] = lib
+
+                        for zone_name, pairs in by_zone.items():
+                            target_lib = lib_by_zone.get(zone_name)
+                            if target_lib is None:
+                                continue
+                            try:
+                                resolved = self._batch_lookup_assets(target_lib, zone_name, pairs)
+                            except Exception as exc:
+                                if _is_auth_error(exc):
+                                    self._emit_session_expired()
+                                    break
+                                self._log(f"Batch resolve failed for {zone_name}: {exc}")
+                                resolved = {}
+
+                            now = time.monotonic()
+                            with self._state_lock:
+                                for aid, _ in pairs:
+                                    if aid not in resolved and aid not in self._live_assets and aid not in self._pinned_head_assets:
+                                        self._batch_resolved_miss[aid] = now
+            finally:
+                with self._resolve_cond:
+                    pending_set = {aid for aid, _ in self._resolve_pending}
+                    for aid in drained_ids:
+                        if aid not in pending_set:
+                            self._resolving_assets.discard(aid)
+                    self._resolve_cond.notify_all()
+
     def _download_worker_loop(self) -> None:
         while not self._stop_event.is_set():
+            if not self._wait_for_auth():
+                break
             try:
-                _prio, _seq, aid, tier, gen = self._dl_queue.get(timeout=0.5)
+                _prio, _seq, aid, tier, gen = self._dl_queue.get(timeout=0.2)
             except queue.Empty:
                 continue
             if not aid or self._stop_event.is_set():
+                continue
+            if not self._auth_ready.is_set():
+                # Session expired right after dequeue; put it back and wait for re-auth.
+                self._dl_queue.put((_prio, _seq, aid, tier, gen))
                 continue
             self._download_one(aid, tier, gen)
 
     def _lookup_live_asset(self, asset_id: str, force_refresh: bool = False) -> tuple[str, Any] | None:
         if not force_refresh:
-            with self._state_lock:
-                found = self._live_assets.get(asset_id)
+            found = self._get_cached_live_asset(asset_id)
+            if found is not None:
+                return found
+
+            # If a batch lookup is already in flight for this asset_id, wait for it!
+            waited = False
+            with self._resolve_cond:
+                while asset_id in self._resolving_assets and not self._stop_event.is_set():
+                    waited = True
+                    self._resolve_cond.wait(timeout=0.2)
+            if waited:
+                found = self._get_cached_live_asset(asset_id)
                 if found is not None:
-                    self._live_assets.move_to_end(asset_id)
                     return found
+                with self._state_lock:
+                    miss_ts = self._batch_resolved_miss.get(asset_id, 0.0)
+                    if miss_ts and (time.monotonic() - miss_ts) < 2.0:
+                        return None
 
         info = self.db.lookup_asset_zone(asset_id)
         if not info:
             return None
-        zone_name = info["zone_name"]
+        zone_name = str(info.get("zone_name") or "")
+        master_id = str(info.get("master_id") or "") or None
+        if not zone_name:
+            return None
 
-        libs = self._libraries or self._ensure_libraries()
-        target_lib = None
-        for lib in libs.values():
-            zid = getattr(lib, "zone_id", None)
-            zname = str(zid["zoneName"]) if isinstance(zid, dict) and "zoneName" in zid else ""
-            if zname == zone_name:
-                target_lib = lib
-                break
+        target_lib = self._find_library_for_zone(zone_name)
         if target_lib is None:
             return None
 
-        fresh = self._fetch_asset_by_id(target_lib, asset_id)
+        resolved = self._batch_lookup_assets(target_lib, zone_name, [(asset_id, master_id)])
+        fresh = resolved.get(asset_id)
         if fresh is not None:
-            self._cache_live_asset(asset_id, zone_name, fresh)
             return (zone_name, fresh)
         return None
 
@@ -792,21 +1370,7 @@ class SyncServer:
                 return
 
             info = self.db.lookup_asset_zone(asset_id) or {}
-            filename = str(info.get("filename") or "")
-            is_video = _normalize_item_type(info.get("item_type")) == "video"
-
-            if tier == "thumb":
-                cache_key = str(info.get("thumb_checksum") or f"icloud|{asset_id}")
-                ext = "jpg"
-                candidate_versions = ("thumb_image", "medium_image") if is_video else ("thumb", "medium", "original")
-            elif tier == "display":
-                cache_key = str(info.get("edited_checksum") or f"icloud|{asset_id}")
-                ext = "jpg"
-                candidate_versions = ("medium_image", "thumb_image") if is_video else ("alternative", "medium", "original", "thumb")
-            else:
-                cache_key = str(info.get("original_checksum") or f"icloud|{asset_id}")
-                ext = Path(filename).suffix.lstrip(".") or ("mov" if is_video else "heic")
-                candidate_versions = ("original", "alternative", "medium")
+            cache_key, ext, candidate_versions = _cache_plan_for_info(asset_id, tier, info)
 
             rel_path = sharded_rel_path(tier, cache_key, ext)
             abs_path = self.cache_dir / rel_path
@@ -821,8 +1385,16 @@ class SyncServer:
                 })
                 return
 
-            data = self._fetch_bytes_with_retry(asset_id, candidate_versions)
-            if not data:
+            written_bytes = self._download_to_path_with_retry(
+                asset_id,
+                candidate_versions,
+                target=abs_path,
+                tier=tier,
+                gen=gen,
+            )
+            if self._stop_event.is_set() or (gen > 0 and self._is_cancelled(asset_id, tier, gen)):
+                return
+            if not written_bytes:
                 self._emit({
                     "event": "asset_failed",
                     "asset_id": asset_id,
@@ -831,11 +1403,7 @@ class SyncServer:
                 })
                 return
 
-            if gen > 0 and self._is_cancelled(asset_id, tier, gen):
-                return
-
-            _atomic_write_bytes(abs_path, data)
-            self.db.record_cache_entry(cache_key, tier, rel_path, len(data))
+            self.db.record_cache_entry(cache_key, tier, rel_path, written_bytes)
             self._emit({
                 "event": "asset_ready",
                 "asset_id": asset_id,
@@ -843,10 +1411,18 @@ class SyncServer:
                 "cache_key": cache_key,
                 "rel_path": rel_path,
             })
+        except _VideoInImageTierError as exc:
+            self._log(f"Blocked video payload in image tier ({tier} {asset_id}): {exc}")
+            self._emit({
+                "event": "asset_failed",
+                "asset_id": asset_id,
+                "tier": tier,
+                "reason": str(exc),
+            })
         except Exception as exc:
             self._log(f"Download failed ({tier} {asset_id}): {exc}")
             if _is_auth_error(exc):
-                self._emit({"event": "auth_state", "state": "session_expired", "apple_id": self._apple_id, "hint": ""})
+                self._emit_session_expired()
             self._emit({
                 "event": "asset_failed",
                 "asset_id": asset_id,
@@ -862,26 +1438,131 @@ class SyncServer:
                 else:
                     self._queued_or_active.discard(key)
 
-    def _fetch_bytes_with_retry(self, asset_id: str, candidate_versions: tuple[str, ...]) -> bytes | None:
+    def _open_asset_download(self, asset: Any, version: str) -> Any:
+        """Open a streaming response when possible, falling back to asset.download(version)."""
+        dl_url_fn = getattr(asset, "download_url", None)
+        service = getattr(asset, "_service", None)
+        session = getattr(service, "session", None)
+        if callable(dl_url_fn) and session is not None and callable(getattr(session, "get", None)):
+            url = dl_url_fn(version)
+            if url:
+                resp = session.get(url, stream=True, timeout=(15, 120))
+                status = getattr(resp, "status_code", 200)
+                if isinstance(status, int) and status in (401, 403):
+                    close_fn = getattr(resp, "close", None)
+                    if callable(close_fn):
+                        close_fn()
+                    raise PyiCloudAuthRequiredException(f"HTTP {status}: unauthorized")
+                if isinstance(status, int) and status >= 400:
+                    close_fn = getattr(resp, "close", None)
+                    if callable(close_fn):
+                        close_fn()
+                    raise RuntimeError(f"HTTP {status} on asset GET")
+                return resp
+        return asset.download(version)
+
+    def _stream_response_to_file(
+        self,
+        resp: Any,
+        *,
+        target: Path,
+        asset_id: str,
+        tier: str,
+        gen: int,
+    ) -> int:
+        """Stream response chunks into a temp file and atomically replace target."""
+        guard_video = tier in ("thumb", "display")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=".chitra_", dir=str(target.parent))
+        total_bytes = 0
+        replaced = False
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                iter_content = getattr(resp, "iter_content", None)
+                if callable(iter_content):
+                    header_buf = bytearray()
+                    header_checked = False
+                    for chunk in iter_content(STREAM_CHUNK_BYTES):
+                        if not chunk:
+                            continue
+                        if self._stop_event.is_set() or (gen > 0 and self._is_cancelled(asset_id, tier, gen)):
+                            return 0
+                        if guard_video and not header_checked:
+                            header_buf.extend(chunk[: max(0, 12 - len(header_buf))])
+                            if len(header_buf) >= 12:
+                                header_checked = True
+                                if _is_video_ftyp_header(bytes(header_buf[:12])):
+                                    raise _VideoInImageTierError(
+                                        "Refused to cache video container in image tier"
+                                    )
+                        handle.write(chunk)
+                        total_bytes += len(chunk)
+                else:
+                    raw = resp.content if hasattr(resp, "content") else bytes(resp)
+                    if not raw:
+                        return 0
+                    if guard_video and _is_video_ftyp_header(raw[:12]):
+                        raise _VideoInImageTierError("Refused to cache video container in image tier")
+                    handle.write(raw)
+                    total_bytes = len(raw)
+
+                if total_bytes <= 0 or self._stop_event.is_set() or (gen > 0 and self._is_cancelled(asset_id, tier, gen)):
+                    return 0
+                handle.flush()
+                os.fsync(handle.fileno())
+
+            os.replace(tmp_name, target)
+            replaced = True
+            return total_bytes
+        finally:
+            if not replaced:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+            close_fn = getattr(resp, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:
+                    pass
+
+    def _download_to_path_with_retry(
+        self,
+        asset_id: str,
+        candidate_versions: tuple[str, ...],
+        *,
+        target: Path,
+        tier: str,
+        gen: int,
+    ) -> int:
         for attempt in range(2):
             found = self._lookup_live_asset(asset_id, force_refresh=(attempt == 1))
             if found is None:
-                return None
+                return 0
             _, asset = found
             versions = getattr(asset, "versions", {}) or {}
             chosen = next((v for v in candidate_versions if v in versions), None)
             if chosen is None:
-                return None
+                return 0
             try:
-                resp = asset.download(chosen)
+                resp = self._open_asset_download(asset, chosen)
                 if resp is None:
-                    return None
-                return resp.content if hasattr(resp, "content") else bytes(resp)
+                    return 0
+                return self._stream_response_to_file(
+                    resp,
+                    target=target,
+                    asset_id=asset_id,
+                    tier=tier,
+                    gen=gen,
+                )
+            except _VideoInImageTierError:
+                raise
             except Exception as exc:
                 self._log(f"Asset download attempt {attempt + 1} failed ({asset_id}/{chosen}): {exc}")
                 if _is_auth_error(exc):
                     raise
                 if attempt == 0:
                     continue
-                return None
-        return None
+                return 0
+        return 0

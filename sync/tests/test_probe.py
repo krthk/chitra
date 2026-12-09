@@ -14,7 +14,7 @@ from pyicloud.exceptions import PyiCloudPCSTimeoutException
 
 from chitra_sync import cli
 from chitra_sync.probe import run_probe
-from chitra_sync.redact import redact_email, redact_text
+from chitra_sync.redact import RedactingTextIO, redact_email, redact_text
 
 
 class _FakeResponse:
@@ -137,6 +137,53 @@ class RedactTests(unittest.TestCase):
         self.assertIn("https://cvws.icloud-content.com/<redacted>", scrubbed)
         self.assertIn("https://example.com/api?<redacted>", scrubbed)
         self.assertIn("a***@example.com", scrubbed)
+
+    def test_redact_text_scrubs_json_bearer_cookies_and_underscore_keys(self) -> None:
+        raw = (
+            '{"session_token": "SECRET_SESS", "x_apple_auth": "SECRET_X", "dsid": 987654321}\n'
+            "{'access_token': 'ACC_SECRET', 'pcs_token': 'PCS_SECRET', 'session_id': 'SID_SECRET'}\n"
+            "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig_secret\n"
+            "Cookie: a=1; X-APPLE-WEBAUTH-TOKEN=COOKIE_SECRET; dsid=111222\n"
+            "Set-Cookie: X-APPLE-WEBAUTH-USER=SETCOOKIE_SECRET; Path=/; HttpOnly\n"
+            "x_apple_webauth_token=UNDERSCORE_SECRET dsid=555666 session_id=SID2 access_token=AT2 pcs_token=PT2\n"
+            "SAFE_NEXT_LINE=keep_me"
+        )
+        scrubbed = redact_text(raw)
+        for secret in (
+            "SECRET_SESS",
+            "SECRET_X",
+            "987654321",
+            "ACC_SECRET",
+            "PCS_SECRET",
+            "SID_SECRET",
+            "eyJhbGciOiJIUzI1NiJ9",
+            "sig_secret",
+            "COOKIE_SECRET",
+            "111222",
+            "SETCOOKIE_SECRET",
+            "UNDERSCORE_SECRET",
+            "555666",
+            "SID2",
+            "AT2",
+            "PT2",
+        ):
+            self.assertNotIn(secret, scrubbed)
+        self.assertIn("SAFE_NEXT_LINE=keep_me", scrubbed)
+        self.assertIn("Authorization: Bearer <redacted>", scrubbed)
+        self.assertIn('{"session_token": "<redacted>"', scrubbed)
+
+    def test_redacting_text_io_buffers_lines_and_scrubs_split_writes(self) -> None:
+        sink = io.StringIO()
+        wrapped = RedactingTextIO(sink)
+        wrapped.write("Authorization: Bearer ")
+        wrapped.write("eyJ_SPLIT_JWT_SECRET\n")
+        wrapped.write('{"session_token": "SPLIT_JSON_SECRET"}')
+        wrapped.flush()
+        out = sink.getvalue()
+        self.assertNotIn("eyJ_SPLIT_JWT_SECRET", out)
+        self.assertNotIn("SPLIT_JSON_SECRET", out)
+        self.assertIn("Authorization: Bearer <redacted>", out)
+        self.assertIn('{"session_token": "<redacted>"}', out)
 
 
 class ProbeTests(unittest.TestCase):
@@ -280,6 +327,97 @@ class ProbeTests(unittest.TestCase):
         self.assertIn("not finished indexing", res.root_error or "")
         self.assertEqual(res.libraries[0].kind, "shared-streams")
         self.assertEqual(res.libraries[0].total_photos, 2)
+
+    def test_trust_session_exception_is_caught_and_redacted(self) -> None:
+        fake = _FakeService("alice@example.com", require_2fa=True, valid_code="654321")
+
+        def boom_trust() -> bool:
+            raise RuntimeError('trust failed: {"session_token": "LEAK_TRUST_SECRET"} for alice@example.com')
+
+        fake.trust_session = boom_trust  # type: ignore[method-assign]
+
+        def factory(apple_id: str, password=None, cookie_directory=None, authenticate=True):
+            if not authenticate:
+                return _FakeService(apple_id, cached_token=None, reuse_ok=False)
+            return fake
+
+        with tempfile.TemporaryDirectory() as tmp:
+            res = run_probe(
+                apple_id="alice@example.com",
+                session_dir=Path(tmp) / "sess",
+                service_factory=factory,
+                input_fn=lambda _: "654321",
+                password_fn=lambda _: "hunter2",
+                err_stream=io.StringIO(),
+                load_apple_id_fn=lambda: None,
+            )
+
+        self.assertFalse(res.ok)
+        self.assertNotIn("LEAK_TRUST_SECRET", res.error or "")
+        self.assertNotIn("alice@example.com", res.error or "")
+        self.assertIn("trusting this session failed", res.error or "")
+
+    def test_2sa_exception_is_caught_and_redacted(self) -> None:
+        fake = _FakeService("alice@example.com", require_2fa=False)
+        fake.requires_2sa = True
+        fake.trusted_devices = [{"deviceName": "Phone"}]
+
+        def boom_send(_dev) -> bool:
+            raise RuntimeError("2sa failed Authorization: Bearer JWT_2SA_SECRET")
+
+        fake.send_verification_code = boom_send  # type: ignore[attr-defined]
+
+        def factory(apple_id: str, password=None, cookie_directory=None, authenticate=True):
+            if not authenticate:
+                return _FakeService(apple_id, cached_token=None, reuse_ok=False)
+            return fake
+
+        with tempfile.TemporaryDirectory() as tmp:
+            res = run_probe(
+                apple_id="alice@example.com",
+                session_dir=Path(tmp) / "sess",
+                service_factory=factory,
+                input_fn=lambda _: "111111",
+                password_fn=lambda _: "hunter2",
+                err_stream=io.StringIO(),
+                load_apple_id_fn=lambda: None,
+            )
+
+        self.assertFalse(res.ok)
+        self.assertNotIn("JWT_2SA_SECRET", res.error or "")
+        self.assertIn("2SA verification failed", res.error or "")
+
+    def test_cli_serve_wraps_stderr_and_stdout_with_redacting_io(self) -> None:
+        captured_err = io.StringIO()
+        captured_out = io.StringIO()
+        fake_in = io.StringIO('{"id": 1, "cmd": "shutdown"}\n')
+
+        class _ChattyServer:
+            def __init__(self, **kwargs):
+                self._out = kwargs["out_stream"]
+
+            def run_forever(self) -> int:
+                # Third-party prints to stdout and stderr must both be redacted!
+                print('{"session_token": "LEAKED_STDOUT_TOKEN"}')
+                print("Set-Cookie: X-APPLE-WEBAUTH-TOKEN=LEAKED_STDERR_COOKIE; Path=/", file=cli.sys.stderr)
+                self._out.write('{"event":"shutdown","ok":true}\n')
+                return 0
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                patch("sys.stdin", fake_in),
+                patch("sys.stdout", captured_out),
+                patch("sys.stderr", captured_err),
+                patch("chitra_sync.cli.SyncServer", _ChattyServer),
+            ):
+                code = cli.main(["serve", "--db", f"{tmp}/c.db", "--cache-dir", f"{tmp}/cache", "--session-dir", f"{tmp}/sess"])
+
+        self.assertEqual(code, 0)
+        self.assertIn('"event":"shutdown"', captured_out.getvalue())
+        self.assertNotIn("LEAKED_STDOUT_TOKEN", captured_out.getvalue())
+        self.assertNotIn("LEAKED_STDOUT_TOKEN", captured_err.getvalue())
+        self.assertNotIn("LEAKED_STDERR_COOKIE", captured_err.getvalue())
+        self.assertIn("<redacted>", captured_err.getvalue())
 
 
 if __name__ == "__main__":

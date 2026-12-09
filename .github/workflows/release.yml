@@ -29,11 +29,24 @@ jobs:
         with:
           ref: ${{ github.event.inputs.tag || github.ref }}
 
-      - name: Resolve release version
+      - name: Resolve and verify release version
         id: meta
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+            echo "Invalid release tag: $TAG" >&2
+            exit 1
+          fi
           VERSION="${TAG#v}"
+          CMAKE_VERSION=$(sed -nE 's/^project\(chitra[[:space:]]+VERSION[[:space:]]+([^[:space:])]+).*/\1/p' CMakeLists.txt | head -n 1)
+          PY_VERSION=$(sed -nE 's/^version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' sync/pyproject.toml | head -n 1)
+          if [ "$VERSION" != "$CMAKE_VERSION" ] || [ "$VERSION" != "$PY_VERSION" ]; then
+            echo "Version mismatch: tag=${VERSION}, CMakeLists.txt=${CMAKE_VERSION}, sync/pyproject.toml=${PY_VERSION}" >&2
+            exit 1
+          fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
@@ -45,6 +58,18 @@ jobs:
             kimageformats libheif libde265 \
             python uv noto-fonts
 
+      - name: Lint QML sources
+        run: |
+          set -o pipefail
+          out=$(/usr/lib/qt6/bin/qmllint --unqualified disable src/*.qml 2>&1 || true)
+          echo "$out"
+          unexpected=$(echo "$out" | grep -E '^(Warning|Error):' | grep -v 'Member "layoutDirection" not found on type "QQmlApplication"' || true)
+          if [ -n "$unexpected" ]; then
+            echo "Unexpected qmllint diagnostics:"
+            echo "$unexpected"
+            exit 1
+          fi
+
       - name: Create non-root builder and locale
         run: |
           useradd -m builder
@@ -54,13 +79,15 @@ jobs:
 
       - name: Build and run full test suite
         run: |
-          su builder -c 'cd sync && uv sync --frozen'
+          su builder -c 'cd sync && uv sync --frozen --no-editable'
           su builder -c './bin/build'
           su builder -c 'LANG=en_US.UTF-8 dbus-run-session -- ./bin/test -V'
 
       - name: Stage release artifacts
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          REPO: ${{ github.repository }}
         run: |
-          VERSION="${{ steps.meta.outputs.version }}"
           STAGE="dist/chitra-${VERSION}-linux-x86_64"
           mkdir -p "$STAGE" dist
           cmake --install build --prefix "$STAGE"
@@ -87,13 +114,14 @@ jobs:
 
           if command -v uv >/dev/null 2>&1; then
             (cd "$SYNC_DEST" && uv sync --frozen --no-editable)
-            cat > "$PREFIX/bin/chitra-sync" <<WRAP
-          #!/usr/bin/env bash
-          exec "$SYNC_DEST/.venv/bin/python" -m chitra_sync.cli "\$@"
-          WRAP
+            PY_BIN=$(printf '%q' "$SYNC_DEST/.venv/bin/python")
+            {
+              echo '#!/usr/bin/env bash'
+              echo "exec ${PY_BIN} -P -m chitra_sync.cli \"\$@\""
+            } > "$PREFIX/bin/chitra-sync"
             chmod 755 "$PREFIX/bin/chitra-sync"
           else
-            echo "Note: install 'uv' and run 'cd $SYNC_DEST && uv sync --frozen --no-editable' to enable iCloud sync."
+            echo "Note: install 'uv' and run 'cd \"$SYNC_DEST\" && uv sync --frozen --no-editable' to enable iCloud sync."
           fi
 
           command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$PREFIX/share/applications" || true
@@ -109,7 +137,7 @@ jobs:
           git archive --format=tar.gz --prefix="chitra-${VERSION}/" -o "dist/chitra-${VERSION}-src.tar.gz" HEAD
           SRC_SHA=$(sha256sum "dist/chitra-${VERSION}-src.tar.gz" | awk '{print $1}')
           sed -e "s|@VERSION@|${VERSION}|g" \
-              -e "s|@REPO@|${{ github.repository }}|g" \
+              -e "s|@REPO@|${REPO}|g" \
               -e "s|@SHA256@|${SRC_SHA}|g" \
               packaging/PKGBUILD.in > dist/PKGBUILD
 
@@ -118,9 +146,9 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          TAG="${{ steps.meta.outputs.tag }}"
-          VERSION="${{ steps.meta.outputs.version }}"
           gh release create "$TAG" \
             "dist/chitra-${VERSION}-linux-x86_64.tar.gz" \
             "dist/chitra-${VERSION}-src.tar.gz" \

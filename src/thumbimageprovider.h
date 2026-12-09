@@ -31,7 +31,7 @@ public:
 
     QQuickImageResponse *requestImageResponse(const QString &id, const QSize &requestedSize) override;
 
-    void onAssetReady(const QString &sourceId, const QString &assetId,
+    bool onAssetReady(const QString &sourceId, const QString &assetId,
                       CacheTier tier, const QString &localPath);
     void onAssetFailed(const QString &sourceId, const QString &assetId,
                        CacheTier tier, const QString &reason);
@@ -60,7 +60,7 @@ private:
     CancelCallback m_cancelCb;
     QThreadPool m_pool;
 
-    // Byte-bounded decoded image cache (~192 MiB) so 50k browsing never bloats RAM.
+    // Byte-bounded decoded image cache (64 MiB) so 50k browsing never bloats RAM.
     mutable QMutex m_memMutex;
     QCache<QString, QImage> m_memCache;
 

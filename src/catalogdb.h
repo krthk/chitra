@@ -48,11 +48,16 @@ public:
     bool recordCacheEntry(const QString &cacheKey, CacheTier tier,
                           const QString &relPath, qint64 sizeBytes, qint64 nowEpochMs);
     QString lookupCacheRelPath(const QString &cacheKey, CacheTier tier) const;
+    bool hasCacheEntry(const QString &cacheKey, CacheTier tier) const;
     bool touchCacheEntry(const QString &cacheKey, CacheTier tier, qint64 nowEpochMs);
     qint64 tierTotalBytes(CacheTier tier) const;
     qint64 tierTotalBytes(const QVector<CacheTier> &tiers) const;
     // Removes oldest cache_entries across tiers until total <= budgetBytes; returns evicted rel_paths.
-    QStringList evictTiersOverBudget(const QVector<CacheTier> &tiers, qint64 budgetBytes);
+    QStringList evictTiersOverBudget(const QVector<CacheTier> &tiers, qint64 budgetBytes,
+                                     const QString &excludeKey = QString(),
+                                     std::optional<CacheTier> excludeTier = std::nullopt);
+    // Deletes all cache_entries for the given tiers in one transaction and returns their rel_paths.
+    QStringList clearTiers(const QVector<CacheTier> &tiers);
 
     // Schema helper exposed so tests and chitra-sync share identical table definitions.
     static const char *schemaSql();

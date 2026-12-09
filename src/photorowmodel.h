@@ -3,6 +3,7 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include <QDate>
 #include <QHash>
 #include <QVariantList>
 #include <QVariantMap>
@@ -53,7 +54,7 @@ public:
     qint64 newCutoffEpochMs() const { return m_newCutoffEpochMs; }
     void setNewCutoffEpochMs(qint64 epochMs);
 
-    void setAssets(QVector<LightAsset> assets);
+    bool setAssets(QVector<LightAsset> assets);
     void reformatLabels();
     const QVector<LightAsset> &assets() const { return m_items; }
     const QVector<GridRow> &rows() const { return m_rows; }
@@ -64,6 +65,8 @@ public:
     Q_INVOKABLE int rowForAssetIndex(int flatIndex) const;
     Q_INVOKABLE int firstRowForYearMonth(int year, int month) const;
     Q_INVOKABLE int assetIndexAt(int row, int col) const;
+    Q_INVOKABLE QString monthLabelForRow(int rowIndex) const;
+    Q_INVOKABLE int moveRowPreservingColumn(int currentFlatIndex, int deltaRows) const;
 
 signals:
     void columnsChanged();
@@ -79,13 +82,17 @@ private:
     BuiltLayout buildLayout(const QVector<LightAsset> &items) const;
     void applyReset(QVector<LightAsset> items);
     QString formatDayLabel(int localDay) const;
-    QVariantMap lightAssetToMap(int flatIndex) const;
+    QString formatMonthLabel(int year, int month) const;
+    QVariantMap lightAssetToMap(int flatIndex, bool includeDateText = false) const;
 
     QVector<LightAsset> m_items;
     QVector<GridRow> m_rows;
     QVector<int> m_assetToRow;
     QHash<QString, int> m_keyToAssetIndex;
     QVariantList m_dateBuckets;
+    mutable QDate m_dayLabelCacheDate;
+    mutable QHash<int, QString> m_dayLabelCache;
+    mutable QHash<int, QString> m_monthLabelCache;
     int m_columns = 5;
     qint64 m_newCutoffEpochMs = 0;
 };

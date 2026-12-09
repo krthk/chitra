@@ -42,10 +42,12 @@ QString sanitizeExt(const QString &ext) {
 CacheManager::CacheManager(CatalogDb *db, const QString &cacheRoot, qint64 originalsBudgetBytes)
     : m_db(db), m_cacheRoot(cacheRoot), m_originalsBudgetBytes(originalsBudgetBytes) {
     QDir().mkpath(m_cacheRoot);
+    QFile::setPermissions(m_cacheRoot,
+                          QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
 }
 
 void CacheManager::setOriginalsBudgetBytes(qint64 bytes) {
-    m_originalsBudgetBytes = qMax<qint64>(0, bytes);
+    m_originalsBudgetBytes.store(qMax<qint64>(0, bytes), std::memory_order_relaxed);
     enforceOriginalsBudget();
 }
 
@@ -99,32 +101,50 @@ QString CacheManager::storeBytes(const QString &cacheKey, CacheTier tier,
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     m_db->recordCacheEntry(cacheKey, tier, rel, data.size(), now);
     if (tier != CacheTier::Thumb)
-        enforceOriginalsBudget();
+        enforceOriginalsBudget(cacheKey, tier);
     return abs;
 }
 
-QString CacheManager::registerExistingFile(const QString &cacheKey, CacheTier tier, const QString &relPath) {
+QString CacheManager::registerExistingFile(const QString &cacheKey, CacheTier tier,
+                                           const QString &relPath, bool enforceBudget) {
     if (!m_db || cacheKey.isEmpty() || relPath.isEmpty())
         return {};
     const QString abs = QDir(m_cacheRoot).filePath(relPath);
     const QFileInfo fi(abs);
     if (!fi.isFile())
         return {};
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    m_db->recordCacheEntry(cacheKey, tier, relPath, fi.size(), now);
-    if (tier != CacheTier::Thumb)
-        enforceOriginalsBudget();
-    return abs;
+    if (m_db->lookupCacheRelPath(cacheKey, tier) != relPath) {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        m_db->recordCacheEntry(cacheKey, tier, relPath, fi.size(), now);
+    }
+    if (enforceBudget && tier != CacheTier::Thumb)
+        enforceOriginalsBudget(cacheKey, tier);
+    return QFileInfo::exists(abs) ? abs : QString();
 }
 
-int CacheManager::enforceOriginalsBudget() {
+int CacheManager::enforceOriginalsBudget(const QString &excludeKey,
+                                         std::optional<CacheTier> excludeTier) {
     if (!m_db)
         return 0;
-    const QStringList victims =
-        m_db->evictTiersOverBudget({CacheTier::Display, CacheTier::Original}, m_originalsBudgetBytes);
-    for (const QString &rel : victims)
-        QFile::remove(QDir(m_cacheRoot).filePath(rel));
+    const qint64 budget = m_originalsBudgetBytes.load(std::memory_order_relaxed);
+    const QStringList victims = m_db->evictTiersOverBudget(
+        {CacheTier::Display, CacheTier::Original}, budget, excludeKey, excludeTier);
+    for (const QString &rel : victims) {
+        if (!rel.isEmpty())
+            QFile::remove(QDir(m_cacheRoot).filePath(rel));
+    }
     return victims.size();
+}
+
+int CacheManager::clearOriginalsTier() {
+    if (!m_db)
+        return 0;
+    const QStringList removed = m_db->clearTiers({CacheTier::Display, CacheTier::Original});
+    for (const QString &rel : removed) {
+        if (!rel.isEmpty())
+            QFile::remove(QDir(m_cacheRoot).filePath(rel));
+    }
+    return removed.size();
 }
 
 qint64 CacheManager::thumbnailsBytes() const {

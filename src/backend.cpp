@@ -10,6 +10,8 @@
 #include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMetaObject>
+#include <QPair>
 #include <QSaveFile>
 #include <QSettings>
 #include <QStandardPaths>
@@ -22,6 +24,46 @@
 #include "portalfilepicker.h"
 
 namespace chitra {
+
+namespace {
+
+QString sanitizeExportFilename(const QString &raw, const QString &fallbackAssetId) {
+    QString normalized = raw;
+    normalized.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    const QString leaf = QFileInfo(normalized).fileName();
+
+    QString cleaned;
+    cleaned.reserve(leaf.size());
+    for (const QChar ch : leaf) {
+        if (ch == QLatin1Char('/') || ch == QLatin1Char('\\')
+            || ch.unicode() < 0x20 || ch.unicode() == 0x7F) {
+            continue;
+        }
+        cleaned.append(ch);
+    }
+    cleaned = cleaned.trimmed();
+
+    if (!cleaned.isEmpty() && cleaned != QLatin1String(".") && cleaned != QLatin1String(".."))
+        return cleaned;
+
+    QString fallback;
+    fallback.reserve(fallbackAssetId.size());
+    for (const QChar ch : fallbackAssetId) {
+        if (ch.isLetterOrNumber() || ch == QLatin1Char('-') || ch == QLatin1Char('_'))
+            fallback.append(ch);
+    }
+    if (fallback.isEmpty())
+        fallback = QStringLiteral("photo");
+    return fallback + QStringLiteral(".jpg");
+}
+
+bool isBusyPhase(const QString &phase) {
+    return phase == QLatin1String("crawl")
+        || phase == QLatin1String("changes")
+        || phase == QLatin1String("scanning");
+}
+
+} // namespace
 
 Backend::Options Backend::defaultOptions() {
     Options opts;
@@ -49,6 +91,8 @@ Backend::Backend(const Options &opts, FilePicker *filePicker, QObject *parent)
 
 Backend::~Backend() {
     m_reloadCoalesceTimer.stop();
+    m_budgetTimer.stop();
+    m_noticeTimer.stop();
     if (m_icloudSource) {
         m_icloudSource->stop();
         m_icloudSource.reset();
@@ -59,9 +103,12 @@ Backend::~Backend() {
     m_localSources.clear();
     for (LocalFolderSource *local : locals)
         delete local;
+    m_ioPool.waitForDone();
 }
 
 void Backend::initialize(bool autoStartICloud) {
+    m_ioPool.setMaxThreadCount(2);
+
     // Load persisted cache budget from settings in opts.dataDir.
     QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
     m_originalsBudgetGb = qBound(1, settings.value(QStringLiteral("originalsBudgetGb"), 4).toInt(), 100);
@@ -73,11 +120,29 @@ void Backend::initialize(bool autoStartICloud) {
     m_reloadCoalesceTimer.setInterval(1200);
     connect(&m_reloadCoalesceTimer, &QTimer::timeout, this, &Backend::reloadCatalog);
 
+    // Coalesce Tier-2 cache budget enforcement onto a 3-second single-shot timer off the GUI thread.
+    m_budgetTimer.setSingleShot(true);
+    m_budgetTimer.setInterval(3000);
+    connect(&m_budgetTimer, &QTimer::timeout, this, &Backend::runOriginalsBudgetEnforce);
+
+    // Auto-dismiss transient notices after 4 seconds (errors persist until dismissed).
+    m_noticeTimer.setSingleShot(true);
+    m_noticeTimer.setInterval(4000);
+    connect(&m_noticeTimer, &QTimer::timeout, this, [this] {
+        if (!m_noticeMessage.isEmpty()) {
+            m_noticeMessage.clear();
+            emit noticeChanged();
+        }
+    });
+
     QString err;
     if (!m_db.open(&err)) {
         setError(err);
         return;
     }
+
+    // Trigger one background budget enforcement pass now that the database is open.
+    runOriginalsBudgetEnforce();
 
     SourceInfo icloudInfo;
     icloudInfo.sourceId = QStringLiteral("icloud");
@@ -135,12 +200,10 @@ void Backend::initialize(bool autoStartICloud) {
     m_icloudSource = std::make_unique<ICloudSource>(&m_db, &m_cache, m_opts.sessionDir, m_opts.syncExecutable);
     attachSource(m_icloudSource.get());
     connect(m_icloudSource.get(), &ICloudSource::debugLogLine, this, [this](const QString &line) {
-        if (m_debugLogs.size() >= 200)
-            m_debugLogs.removeFirst();
-        m_debugLogs.append(line);
-        emit debugLogChanged();
+        appendDebugLog(line);
     });
     connect(m_icloudSource.get(), &ICloudSource::processStopped, this, [this] {
+        appendDebugLog(QStringLiteral("iCloud sync process stopped."));
         failPendingTransfersForSource(QStringLiteral("icloud"));
     });
 
@@ -191,30 +254,33 @@ void Backend::attachSource(PhotoSource *source) {
             [this](const QString &sourceId, const QString &assetId, CacheTier tier, const QString &localPath) {
                 // Deliver directly to the waiting QQuickImageResponse — do NOT reset or rebuild
                 // the row Repeater, which would flicker sibling tiles!
-                if (m_imageProvider)
-                    m_imageProvider->onAssetReady(sourceId, assetId, tier, localPath);
-
                 const QString key = sourceId + QLatin1Char('|') + assetId;
+                const bool deliveredToWaiter = m_imageProvider
+                    ? m_imageProvider->onAssetReady(sourceId, assetId, tier, localPath)
+                    : false;
+                if (tier == CacheTier::Thumb && !deliveredToWaiter)
+                    emit assetThumbReady(key);
+
                 if (tier == CacheTier::Display && m_waitingClipboardKey == key) {
                     m_waitingClipboardKey.clear();
-                    const QImage img = CacheManager::decodeImage(localPath);
-                    if (!img.isNull() && QGuiApplication::clipboard()) {
-                        QGuiApplication::clipboard()->setImage(img);
-                        setNotice(tr("Copied photo to clipboard"));
-                    }
+                    startAsyncClipboardCopy(localPath);
                 }
 
                 if (tier == CacheTier::Original && m_waitingExportFiles.contains(key)) {
                     const QString destPath = m_waitingExportFiles.take(key);
-                    QString err;
-                    copyBytesAtomically(localPath, destPath, &err);
-                    if (!err.isEmpty())
-                        setError(err);
-                    else
-                        setNotice(tr("Exported %1").arg(QFileInfo(destPath).fileName()));
+                    startAsyncFileCopy(localPath, destPath);
                 }
 
-                emit cacheChanged();
+                if (tier != CacheTier::Thumb)
+                    scheduleOriginalsBudgetEnforce();
+
+                const qint64 thumbBytes = m_cache.thumbnailsBytes();
+                const qint64 origBytes = m_cache.originalsTierBytes();
+                if (thumbBytes != m_lastThumbBytes || origBytes != m_lastOriginalsBytes) {
+                    m_lastThumbBytes = thumbBytes;
+                    m_lastOriginalsBytes = origBytes;
+                    emit cacheChanged();
+                }
             });
 
     connect(source, &PhotoSource::assetFailed, this,
@@ -223,9 +289,13 @@ void Backend::attachSource(PhotoSource *source) {
                     m_imageProvider->onAssetFailed(sourceId, assetId, tier, reason);
 
                 const QString key = sourceId + QLatin1Char('|') + assetId;
+                appendDebugLog(QStringLiteral("Download failed (%1 %2): %3")
+                                   .arg(key, cacheTierName(tier),
+                                        reason.isEmpty() ? QStringLiteral("unknown error") : reason));
+
                 if (tier == CacheTier::Display && m_waitingClipboardKey == key) {
                     m_waitingClipboardKey.clear();
-                    setError(tr("Could not decode image for clipboard."));
+                    setError(reason.isEmpty() ? tr("Could not decode image for clipboard.") : reason);
                 }
                 if (tier == CacheTier::Original && m_waitingExportFiles.contains(key)) {
                     m_waitingExportFiles.remove(key);
@@ -234,16 +304,29 @@ void Backend::attachSource(PhotoSource *source) {
             });
 
     connect(source, &PhotoSource::syncProgress, this,
-            [this, source](const QString &, int synced, int total, const QString &phase) {
+            [this, source](const QString &sourceId, int synced, int total, const QString &phase) {
                 // Keep iCloud crawl progress intact when a local folder finishes scanning.
                 if (source->kind() == QLatin1String("local")
                     && (m_syncPhase == QLatin1String("crawl") || m_syncPhase == QLatin1String("changes"))) {
                     return;
                 }
+                const QString prevPhase = m_syncPhase;
+                const bool changed = (m_syncSynced != synced || m_syncTotal != total || m_syncPhase != phase);
                 m_syncSynced = synced;
                 m_syncTotal = total;
                 m_syncPhase = phase;
-                emit syncChanged();
+                if (prevPhase != phase) {
+                    if (isBusyPhase(phase)) {
+                        appendDebugLog(QStringLiteral("Sync started (%1: %2)").arg(sourceId, phase));
+                    } else if (phase == QLatin1String("idle") && isBusyPhase(prevPhase)) {
+                        appendDebugLog(QStringLiteral("Sync completed (%1: %2/%3)")
+                                           .arg(sourceId)
+                                           .arg(synced)
+                                           .arg(total));
+                    }
+                }
+                if (changed)
+                    emit syncChanged();
                 // Flush any coalesced crawl batch as soon as sync returns to idle.
                 if (phase == QLatin1String("idle") && m_reloadCoalesceTimer.isActive()) {
                     m_reloadCoalesceTimer.stop();
@@ -252,14 +335,18 @@ void Backend::attachSource(PhotoSource *source) {
             });
 
     connect(source, &PhotoSource::authRequired, this, [this](const QString &state, const QString &hint) {
+        const bool stateChanged = (m_authState != state);
         m_authState = state;
         m_authHint = hint;
-        if (m_icloudSource && !m_icloudSource->appleId().isEmpty())
+        if (m_icloudSource && (!m_icloudSource->appleId().isEmpty() || state == QLatin1String("needs_login")))
             m_appleId = m_icloudSource->appleId();
+        if (stateChanged)
+            appendDebugLog(QStringLiteral("Auth state -> %1").arg(state));
         emit authChanged();
     });
 
     connect(source, &PhotoSource::errorOccurred, this, [this](const QString &msg) {
+        appendDebugLog(QStringLiteral("Source error: %1").arg(msg));
         setError(msg);
     });
 }
@@ -311,33 +398,75 @@ void Backend::scheduleCatalogReload() {
 void Backend::reloadCatalog() {
     const bool favsOnly = (m_activeView == QLatin1String("favorites"));
     QVector<LightAsset> items = m_db.loadLightAssets(m_activeSourceId, favsOnly);
-    m_allCount = m_db.countAssets(m_activeSourceId, false);
-    m_favoritesCount = m_db.countAssets(m_activeSourceId, true);
-    m_newSinceLastOpenCount = m_db.countNewSince(m_activeSourceId, m_rowModel.newCutoffEpochMs());
+    const int newAllCount = m_db.countAssets(m_activeSourceId, false);
+    const int newFavoritesCount = m_db.countAssets(m_activeSourceId, true);
+    const int newSinceCount = m_db.countNewSince(m_activeSourceId, m_rowModel.newCutoffEpochMs());
 
-    m_rowModel.setAssets(std::move(items));
+    const bool countsChanged = (newAllCount != m_allCount)
+        || (newFavoritesCount != m_favoritesCount)
+        || (newSinceCount != m_newSinceLastOpenCount);
+    m_allCount = newAllCount;
+    m_favoritesCount = newFavoritesCount;
+    m_newSinceLastOpenCount = newSinceCount;
+
+    const bool assetsChanged = m_rowModel.setAssets(std::move(items));
     rebuildSourcesList();
-    remapKeysAfterReload();
+    const RemapResult remap = remapKeysAfterReload(assetsChanged);
 
-    emit catalogUpdated();
-    emit focusChanged();
-    emit viewerChanged();
-    emit selectionChanged();
-    emit cacheChanged();
+    if (assetsChanged || countsChanged) {
+        emit catalogUpdated();
+        if (m_rowModel.rowCount() == 0) {
+            if (!m_activeMonthLabel.isEmpty()) {
+                m_activeMonthLabel.clear();
+                emit activeMonthChanged();
+            }
+        } else if (m_activeMonthLabel.isEmpty()) {
+            const int row = (m_focusedIndex >= 0) ? m_rowModel.rowForAssetIndex(m_focusedIndex) : 0;
+            updateActiveMonthForRow(qMax(0, row));
+        }
+    }
+    if (remap.focusChanged)
+        emit focusChanged();
+    if (remap.viewerChanged)
+        emit viewerChanged();
+    if (remap.selectionChanged)
+        emit selectionChanged();
+
+    const qint64 thumbBytes = m_cache.thumbnailsBytes();
+    const qint64 origBytes = m_cache.originalsTierBytes();
+    if (thumbBytes != m_lastThumbBytes || origBytes != m_lastOriginalsBytes) {
+        m_lastThumbBytes = thumbBytes;
+        m_lastOriginalsBytes = origBytes;
+        emit cacheChanged();
+    }
 }
 
-void Backend::remapKeysAfterReload() {
+Backend::RemapResult Backend::remapKeysAfterReload(bool assetsChanged) {
+    RemapResult res;
+    const int oldFocusedIndex = m_focusedIndex;
+    const QString oldFocusedKey = m_focusedKey;
+    const bool oldViewerOpen = m_viewerOpen;
+    const int oldViewerIndex = m_viewerIndex;
+    const QString oldViewerKey = m_viewerKey;
+
     const int n = m_rowModel.totalAssets();
     if (n == 0) {
         m_focusedIndex = -1;
         m_focusedKey.clear();
-        m_selectedKeys.clear();
+        if (!m_selectedKeys.isEmpty()) {
+            m_selectedKeys.clear();
+            m_lastSelectedAnchorKey.clear();
+            ++m_selectionRevision;
+            res.selectionChanged = true;
+        }
         if (m_viewerOpen) {
             m_viewerOpen = false;
             m_viewerIndex = -1;
             m_viewerKey.clear();
         }
-        return;
+        res.focusChanged = (m_focusedIndex != oldFocusedIndex || m_focusedKey != oldFocusedKey);
+        res.viewerChanged = (m_viewerOpen != oldViewerOpen || m_viewerIndex != oldViewerIndex || m_viewerKey != oldViewerKey);
+        return res;
     }
 
     // Remap focused index by key so focus never drifts when new photos arrive at the top.
@@ -348,6 +477,7 @@ void Backend::remapKeysAfterReload() {
         m_focusedIndex = (m_focusedIndex < 0) ? 0 : qBound(0, m_focusedIndex, n - 1);
     }
     m_focusedKey = m_rowModel.assets().at(m_focusedIndex).compositeKey();
+    res.focusChanged = (m_focusedIndex != oldFocusedIndex || m_focusedKey != oldFocusedKey);
 
     // Remap viewer index by key so the open photo never jumps to a different photo mid-sync.
     if (m_viewerOpen) {
@@ -359,15 +489,26 @@ void Backend::remapKeysAfterReload() {
             m_viewerKey = m_rowModel.assets().at(m_viewerIndex).compositeKey();
         }
     }
+    res.viewerChanged = (m_viewerOpen != oldViewerOpen
+                         || m_viewerIndex != oldViewerIndex
+                         || m_viewerKey != oldViewerKey
+                         || (m_viewerOpen && assetsChanged));
 
     // Prune any selected keys that were deleted from the current view.
+    bool pruned = false;
     for (auto it = m_selectedKeys.begin(); it != m_selectedKeys.end();) {
-        if (m_rowModel.indexForKey(*it) < 0)
+        if (m_rowModel.indexForKey(*it) < 0) {
             it = m_selectedKeys.erase(it);
-        else
+            pruned = true;
+        } else {
             ++it;
+        }
     }
-    ++m_selectionRevision;
+    if (pruned || (assetsChanged && !m_selectedKeys.isEmpty())) {
+        ++m_selectionRevision;
+        res.selectionChanged = true;
+    }
+    return res;
 }
 
 void Backend::rebuildSourcesList() {
@@ -380,6 +521,8 @@ void Backend::rebuildSourcesList() {
             {QStringLiteral("itemCount"), s.itemCount},
         });
     }
+    if (list == m_sourcesList)
+        return;
     m_sourcesList = std::move(list);
     emit sourcesChanged();
 }
@@ -405,7 +548,80 @@ void Backend::setOriginalsBudgetGb(int gb) {
     m_cache.setOriginalsBudgetBytes(static_cast<qint64>(clamped) * 1024LL * 1024LL * 1024LL);
     QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
     settings.setValue(QStringLiteral("originalsBudgetGb"), clamped);
+    scheduleOriginalsBudgetEnforce();
     emit cacheChanged();
+}
+
+void Backend::scheduleOriginalsBudgetEnforce() {
+    m_budgetTimer.start();
+}
+
+void Backend::runOriginalsBudgetEnforce() {
+    if (!m_db.isOpen())
+        return;
+    if (m_budgetEnforceRunning) {
+        m_budgetEnforcePending = true;
+        return;
+    }
+    m_budgetEnforceRunning = true;
+    m_budgetEnforcePending = false;
+    auto locker = std::make_shared<QEventLoopLocker>();
+    QPointer<Backend> self(this);
+    m_ioPool.start([self, locker] {
+        if (!self)
+            return;
+        const int evicted = self->m_cache.enforceOriginalsBudget();
+        const qint64 thumbBytes = self->m_cache.thumbnailsBytes();
+        const qint64 origBytes = self->m_cache.originalsTierBytes();
+        QMetaObject::invokeMethod(
+            self.data(),
+            [self, evicted, thumbBytes, origBytes, locker] {
+                if (!self)
+                    return;
+                self->m_budgetEnforceRunning = false;
+                if (thumbBytes != self->m_lastThumbBytes || origBytes != self->m_lastOriginalsBytes) {
+                    self->m_lastThumbBytes = thumbBytes;
+                    self->m_lastOriginalsBytes = origBytes;
+                    emit self->cacheChanged();
+                }
+                if (evicted > 0) {
+                    self->appendDebugLog(
+                        QStringLiteral("Evicted %1 cached original/display files to stay within budget.")
+                            .arg(evicted));
+                }
+                if (self->m_budgetEnforcePending) {
+                    self->m_budgetEnforcePending = false;
+                    self->scheduleOriginalsBudgetEnforce();
+                }
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+void Backend::clearOriginalsCache() {
+    if (!m_db.isOpen())
+        return;
+    auto locker = std::make_shared<QEventLoopLocker>();
+    QPointer<Backend> self(this);
+    m_ioPool.start([self, locker] {
+        if (!self)
+            return;
+        const int removed = self->m_cache.clearOriginalsTier();
+        const qint64 thumbBytes = self->m_cache.thumbnailsBytes();
+        const qint64 origBytes = self->m_cache.originalsTierBytes();
+        QMetaObject::invokeMethod(
+            self.data(),
+            [self, removed, thumbBytes, origBytes, locker] {
+                if (!self)
+                    return;
+                self->m_lastThumbBytes = thumbBytes;
+                self->m_lastOriginalsBytes = origBytes;
+                self->appendDebugLog(QStringLiteral("Cleared originals cache (%1 files removed).").arg(removed));
+                emit self->cacheChanged();
+                self->setNotice(tr("Cleared cached originals"));
+            },
+            Qt::QueuedConnection);
+    });
 }
 
 double Backend::cacheThumbMb() const {
@@ -498,6 +714,9 @@ void Backend::setFocusedIndex(int flatIndex) {
         return;
     m_focusedIndex = clamped;
     m_focusedKey = key;
+    const int row = m_rowModel.rowForAssetIndex(clamped);
+    if (row >= 0)
+        updateActiveMonthForRow(row);
     emit focusChanged();
 }
 
@@ -514,7 +733,45 @@ void Backend::moveFocus(int delta) {
 void Backend::moveFocusRow(int deltaRows) {
     if (m_rowModel.totalAssets() == 0)
         return;
-    moveFocus(deltaRows * m_rowModel.columns());
+    const int next = m_rowModel.moveRowPreservingColumn(m_focusedIndex, deltaRows);
+    if (next < 0)
+        return;
+    setFocusedIndex(next);
+    const int row = m_rowModel.rowForAssetIndex(next);
+    if (row >= 0)
+        emit scrollToRowRequested(row);
+}
+
+void Backend::moveFocusPage(int deltaPages) {
+    moveFocusRow(deltaPages * 5);
+}
+
+void Backend::moveFocusHome() {
+    if (m_rowModel.totalAssets() == 0)
+        return;
+    setFocusedIndex(0);
+    updateActiveMonthForRow(0);
+    emit scrollToRowRequested(0);
+}
+
+void Backend::moveFocusEnd() {
+    const int total = m_rowModel.totalAssets();
+    if (total == 0)
+        return;
+    setFocusedIndex(total - 1);
+    const int lastRow = m_rowModel.rowCount() - 1;
+    if (lastRow >= 0) {
+        updateActiveMonthForRow(lastRow);
+        emit scrollToRowRequested(lastRow);
+    }
+}
+
+void Backend::updateActiveMonthForRow(int rowIndex) {
+    const QString label = m_rowModel.monthLabelForRow(rowIndex);
+    if (!label.isEmpty() && label != m_activeMonthLabel) {
+        m_activeMonthLabel = label;
+        emit activeMonthChanged();
+    }
 }
 
 void Backend::openFocused() {
@@ -566,14 +823,16 @@ bool Backend::isSelected(int flatIndex) const {
 }
 
 void Backend::prioritizeViewport(int firstRow, int lastRow) {
-    if (!m_icloudSource || !m_icloudSource->isRunning())
-        return;
     const auto &rows = m_rowModel.rows();
     if (rows.isEmpty())
         return;
 
     const int lo = qBound(0, firstRow, rows.size() - 1);
     const int hi = qBound(lo, lastRow, rows.size() - 1);
+    updateActiveMonthForRow(lo);
+
+    if (!m_icloudSource || !m_icloudSource->isRunning())
+        return;
 
     QStringList missingICloudIds;
     const auto &items = m_rowModel.assets();
@@ -618,20 +877,59 @@ void Backend::copyAssetToClipboard(int flatIndex) {
 
     if (path.isEmpty()) {
         m_waitingClipboardKey = a.compositeKey();
-        requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Display, true);
         setNotice(tr("Downloading photo for clipboard…"));
+        requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Display, true);
         return;
     }
 
-    const QImage img = CacheManager::decodeImage(path);
-    if (img.isNull()) {
-        setError(tr("Could not decode image for clipboard."));
-        return;
-    }
-    if (QGuiApplication::clipboard()) {
-        QGuiApplication::clipboard()->setImage(img);
-        setNotice(tr("Copied photo to clipboard"));
-    }
+    startAsyncClipboardCopy(path);
+}
+
+void Backend::startAsyncClipboardCopy(const QString &localPath) {
+    auto locker = std::make_shared<QEventLoopLocker>();
+    QPointer<Backend> self(this);
+    m_ioPool.start([self, localPath, locker] {
+        const QImage img = CacheManager::decodeImage(localPath);
+        if (!self)
+            return;
+        QMetaObject::invokeMethod(
+            self.data(),
+            [self, img, locker] {
+                if (!self)
+                    return;
+                if (img.isNull()) {
+                    self->setError(tr("Could not decode image for clipboard."));
+                    return;
+                }
+                if (QGuiApplication::clipboard()) {
+                    QGuiApplication::clipboard()->setImage(img);
+                    self->setNotice(tr("Copied photo to clipboard"));
+                }
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+void Backend::startAsyncFileCopy(const QString &srcPath, const QString &destPath) {
+    auto locker = std::make_shared<QEventLoopLocker>();
+    QPointer<Backend> self(this);
+    m_ioPool.start([self, srcPath, destPath, locker] {
+        QString err;
+        copyBytesAtomically(srcPath, destPath, &err);
+        if (!self)
+            return;
+        QMetaObject::invokeMethod(
+            self.data(),
+            [self, destPath, err, locker] {
+                if (!self)
+                    return;
+                if (!err.isEmpty())
+                    self->setError(err);
+                else
+                    self->setNotice(tr("Exported %1").arg(QFileInfo(destPath).fileName()));
+            },
+            Qt::QueuedConnection);
+    });
 }
 
 QString Backend::resolveExportableFile(const LightAsset &asset) const {
@@ -668,10 +966,8 @@ void Backend::exportCurrentOrSelected() {
     m_pendingExportAssets = targets;
     if (targets.size() == 1) {
         m_pickerPurpose = PickerPurpose::ExportSingleFile;
-        const QString name = targets.first().filename.isEmpty()
-            ? QStringLiteral("photo.jpg")
-            : targets.first().filename;
-        m_filePicker->saveFile(tr("Export Original"), name);
+        const QString suggestedName = sanitizeExportFilename(targets.first().filename, targets.first().assetId);
+        m_filePicker->saveFile(tr("Export Original"), suggestedName);
     } else {
         m_pickerPurpose = PickerPurpose::ExportBatchDirectory;
         m_filePicker->pickDirectory(tr("Choose Export Folder"));
@@ -682,63 +978,90 @@ void Backend::performSingleExport(const LightAsset &asset, const QString &destPa
     const QString srcPath = resolveExportableFile(asset);
     if (srcPath.isEmpty()) {
         m_waitingExportFiles.insert(asset.compositeKey(), destPath);
-        requestAssetFromSource(asset.sourceId, asset.assetId, CacheTier::Original, true);
         setNotice(tr("Downloading original for export…"));
+        requestAssetFromSource(asset.sourceId, asset.assetId, CacheTier::Original, true);
         return;
     }
 
-    QEventLoopLocker locker;
-    QString err;
-    copyBytesAtomically(srcPath, destPath, &err);
-    if (!err.isEmpty())
-        setError(err);
-    else
-        setNotice(tr("Exported %1").arg(QFileInfo(destPath).fileName()));
+    startAsyncFileCopy(srcPath, destPath);
 }
 
 void Backend::performBatchExport(const QVector<LightAsset> &assets, const QString &destDir) {
-    QEventLoopLocker locker;
-    int exportedNow = 0;
-    int queued = 0;
+    const QDir targetDir(destDir);
+    const QString expectedDir = QDir::cleanPath(targetDir.absolutePath());
     QSet<QString> claimedPaths;
+    QVector<QPair<QString, QString>> readyCopies;
+    QVector<LightAsset> toDownload;
 
     for (const LightAsset &asset : assets) {
-        const QString baseName = asset.filename.isEmpty() ? (asset.assetId + QStringLiteral(".jpg")) : asset.filename;
+        const QString baseName = sanitizeExportFilename(asset.filename, asset.assetId);
         const QFileInfo fi(baseName);
-        const QString stem = fi.completeBaseName();
+        const QString stem = fi.completeBaseName().isEmpty() ? QStringLiteral("photo") : fi.completeBaseName();
         const QString suffix = fi.suffix();
 
         // Guarantee unique destination path across both existing disk files AND queued batch items.
-        QString destPath = QDir(destDir).filePath(baseName);
+        QString destPath = targetDir.filePath(baseName);
         int counter = 1;
         while (QFileInfo::exists(destPath) || claimedPaths.contains(destPath)) {
             const QString candidate = suffix.isEmpty()
                 ? QStringLiteral("%1_%2").arg(stem).arg(counter)
                 : QStringLiteral("%1_%2.%3").arg(stem).arg(counter).arg(suffix);
-            destPath = QDir(destDir).filePath(candidate);
+            destPath = targetDir.filePath(candidate);
             ++counter;
+        }
+        if (QDir::cleanPath(QFileInfo(destPath).absolutePath()) != expectedDir) {
+            setError(tr("Selected location is not a local file path."));
+            continue;
         }
         claimedPaths.insert(destPath);
 
         const QString srcPath = resolveExportableFile(asset);
         if (srcPath.isEmpty()) {
             m_waitingExportFiles.insert(asset.compositeKey(), destPath);
-            requestAssetFromSource(asset.sourceId, asset.assetId, CacheTier::Original, true);
-            ++queued;
+            toDownload.push_back(asset);
         } else {
-            QString err;
-            copyBytesAtomically(srcPath, destPath, &err);
-            if (!err.isEmpty())
-                setError(err);
-            else
-                ++exportedNow;
+            readyCopies.push_back({srcPath, destPath});
         }
     }
 
-    if (queued > 0)
+    const int queued = toDownload.size();
+    if (!readyCopies.isEmpty()) {
+        auto locker = std::make_shared<QEventLoopLocker>();
+        QPointer<Backend> self(this);
+        m_ioPool.start([self, readyCopies, queued, locker] {
+            int exportedNow = 0;
+            QString firstErr;
+            for (const auto &pair : readyCopies) {
+                QString err;
+                copyBytesAtomically(pair.first, pair.second, &err);
+                if (!err.isEmpty()) {
+                    if (firstErr.isEmpty())
+                        firstErr = err;
+                } else {
+                    ++exportedNow;
+                }
+            }
+            if (!self)
+                return;
+            QMetaObject::invokeMethod(
+                self.data(),
+                [self, exportedNow, queued, firstErr, locker] {
+                    if (!self)
+                        return;
+                    if (!firstErr.isEmpty())
+                        self->setError(firstErr);
+                    else if (queued == 0 && exportedNow > 0)
+                        self->setNotice(tr("Exported %Ln photos", "", exportedNow));
+                },
+                Qt::QueuedConnection);
+        });
+    }
+
+    if (queued > 0) {
         setNotice(tr("Downloading %Ln originals for export…", "", queued));
-    else if (exportedNow > 0)
-        setNotice(tr("Exported %Ln photos", "", exportedNow));
+        for (const LightAsset &asset : toDownload)
+            requestAssetFromSource(asset.sourceId, asset.assetId, CacheTier::Original, true);
+    }
 }
 
 void Backend::copyBytesAtomically(const QString &srcPath, const QString &destPath, QString *errorOut) {
@@ -853,8 +1176,11 @@ void Backend::removeLocalFolder(const QString &sourceId) {
 
 void Backend::refreshNow() {
     clearNotice();
-    if (m_icloudSource && (m_activeSourceId.isEmpty() || m_activeSourceId == QLatin1String("icloud")))
-        m_icloudSource->refresh();
+    appendDebugLog(QStringLiteral("Manual library refresh requested."));
+    if (m_icloudSource && (m_activeSourceId.isEmpty() || m_activeSourceId == QLatin1String("icloud"))) {
+        if (m_icloudSource->isRunning() || m_opts.autoStartICloud)
+            m_icloudSource->refresh();
+    }
     for (auto *local : m_localSources) {
         if (m_activeSourceId.isEmpty() || m_activeSourceId == local->sourceId())
             local->refresh();
@@ -878,6 +1204,7 @@ void Backend::onWindowActivated() {
 void Backend::signIn(const QString &appleId, const QString &password) {
     clearNotice();
     m_appleId = appleId.trimmed().toLower();
+    appendDebugLog(QStringLiteral("Signing in to iCloud."));
     emit authChanged();
     if (m_icloudSource)
         m_icloudSource->signIn(m_appleId, password);
@@ -885,17 +1212,33 @@ void Backend::signIn(const QString &appleId, const QString &password) {
 
 void Backend::submit2FA(const QString &code) {
     clearNotice();
+    appendDebugLog(QStringLiteral("Submitting 2FA code."));
     if (m_icloudSource)
         m_icloudSource->submit2FA(code);
 }
 
 void Backend::retryAuth() {
     clearNotice();
+    appendDebugLog(QStringLiteral("Retrying iCloud session resume."));
     if (m_icloudSource)
         m_icloudSource->resumeAuth(m_appleId);
 }
 
+void Backend::signOut() {
+    clearNotice();
+    appendDebugLog(QStringLiteral("Signing out of iCloud."));
+    m_appleId.clear();
+    m_authHint.clear();
+    if (m_icloudSource) {
+        m_icloudSource->signOut();
+    } else {
+        m_authState = QStringLiteral("needs_login");
+        emit authChanged();
+    }
+}
+
 void Backend::clearNotice() {
+    m_noticeTimer.stop();
     if (!m_errorMessage.isEmpty() || !m_noticeMessage.isEmpty()) {
         m_errorMessage.clear();
         m_noticeMessage.clear();
@@ -905,15 +1248,38 @@ void Backend::clearNotice() {
 
 void Backend::reformatDates() {
     m_rowModel.reformatLabels();
+    if (m_rowModel.rowCount() > 0) {
+        const int row = (m_focusedIndex >= 0) ? m_rowModel.rowForAssetIndex(m_focusedIndex) : 0;
+        updateActiveMonthForRow(qMax(0, row));
+    }
+}
+
+void Backend::appendDebugLog(const QString &line) {
+    const QString trimmed = line.trimmed();
+    if (trimmed.isEmpty())
+        return;
+    const QString formatted = trimmed.startsWith(QLatin1Char('['))
+        ? trimmed
+        : QStringLiteral("[%1] %2")
+              .arg(QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss")), trimmed);
+    if (m_debugLogs.size() >= 200)
+        m_debugLogs.removeFirst();
+    m_debugLogs.append(formatted);
+    emit debugLogChanged();
 }
 
 void Backend::setNotice(const QString &msg) {
     m_errorMessage.clear();
     m_noticeMessage = msg;
+    if (!m_noticeMessage.isEmpty())
+        m_noticeTimer.start();
+    else
+        m_noticeTimer.stop();
     emit noticeChanged();
 }
 
 void Backend::setError(const QString &msg) {
+    m_noticeTimer.stop();
     m_errorMessage = msg;
     emit noticeChanged();
 }

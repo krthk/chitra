@@ -29,14 +29,14 @@ sha256sums=('@SHA256@')
 
 build() {
   cd "${pkgname}-${pkgver}"
-  (cd sync && uv sync --frozen --no-editable)
+  (cd sync && uv sync --frozen --no-editable --no-python-downloads --python /usr/bin/python)
   cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
   cmake --build build -j"$(nproc)"
 }
 
 check() {
   cd "${pkgname}-${pkgver}"
-  dbus-run-session -- ctest --test-dir build --output-on-failure
+  LANG=en_US.UTF-8 dbus-run-session -- ctest --test-dir build --output-on-failure
 }
 
 package() {
@@ -46,12 +46,23 @@ package() {
   # Install the self-contained chitra-sync virtual environment and a relocatable /usr/bin wrapper.
   install -dm755 "$pkgdir/usr/lib/chitra/sync"
   cp -a sync/.venv "$pkgdir/usr/lib/chitra/sync/.venv"
-  cp -r sync/pyproject.toml sync/uv.lock sync/.python-version sync/src "$pkgdir/usr/lib/chitra/sync/"
+  cp -r sync/pyproject.toml sync/uv.lock sync/.python-version "$pkgdir/usr/lib/chitra/sync/"
+
+  # Remove uv lockfile (world-writable 0666) and shell activation scripts with build-dir paths.
+  rm -f "$pkgdir/usr/lib/chitra/sync/.venv/.lock" \
+        "$pkgdir/usr/lib/chitra/sync/.venv/bin/activate"*
+
+  # Rewrite any $srcdir shebangs inside .venv/bin/* to the installed venv interpreter.
+  for script in "$pkgdir/usr/lib/chitra/sync/.venv/bin/"*; do
+    if [ -f "$script" ] && [ ! -L "$script" ] && head -n 1 "$script" | grep -qF "$srcdir"; then
+      sed -i '1c\#!/usr/lib/chitra/sync/.venv/bin/python' "$script"
+    fi
+  done
 
   install -dm755 "$pkgdir/usr/bin"
   cat > "$pkgdir/usr/bin/chitra-sync" <<'EOF'
 #!/usr/bin/env bash
-exec /usr/lib/chitra/sync/.venv/bin/python -m chitra_sync.cli "$@"
+exec /usr/lib/chitra/sync/.venv/bin/python -P -m chitra_sync.cli "$@"
 EOF
   chmod 755 "$pkgdir/usr/bin/chitra-sync"
 }

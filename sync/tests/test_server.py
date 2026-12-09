@@ -8,15 +8,53 @@ import io
 import json
 import sqlite3
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
+from pyicloud.common.cloudkit.models import CKZoneIDReq
+from pyicloud.services.photos.client import PhotosCloudKitClient
 from pyicloud.services.photos.models import PhotoChangeEvent
 from pyicloud.services.photos.service import BasePhotoAlbum, PhotoAsset, PhotoLibrary
 
+from chitra_sync import server as server_mod
 from chitra_sync.db import compute_local_day, sharded_rel_path
 from chitra_sync.redact import redact_text
 from chitra_sync.server import SyncServer
+
+
+class _StreamingResponse:
+    def __init__(self, chunks: list[bytes]) -> None:
+        self._chunks = chunks
+        self.closed = False
+
+    def iter_content(self, chunk_size: int = 262144):
+        del chunk_size
+        yield from self._chunks
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _FakeFields:
+    def __init__(self, data: dict[str, object]) -> None:
+        self._data = data
+
+    def get_value(self, key: str):
+        return self._data.get(key)
+
+
+class _FakeCKRecord:
+    def __init__(self, record_name: str, record_type: str, master_ref: str | None = None) -> None:
+        self.recordName = record_name
+        self.recordType = record_type
+        fields: dict[str, object] = {}
+        if master_ref is not None:
+            fields["masterRef"] = SimpleNamespace(recordName=master_ref)
+        self.fields = _FakeFields(fields)
 
 
 class _FakeAsset:
@@ -32,6 +70,9 @@ class _FakeAsset:
         favorite: bool = False,
         fail_first_download: bool = False,
         always_fail_download: bool = False,
+        versions: dict[str, dict[str, object]] | None = None,
+        payload_override: bytes | None = None,
+        streaming_chunks: list[bytes] | None = None,
     ) -> None:
         self.id = asset_id
         self.asset_id = asset_id
@@ -52,7 +93,9 @@ class _FakeAsset:
             }
         }
         self.master_record = {}
-        if item_type == "movie":
+        if versions is not None:
+            self.versions = versions
+        elif item_type == "movie":
             self.versions = {
                 "thumb": {"checksum": f"cs_vid_small_{asset_id}", "size": 99},
                 "medium": {"checksum": f"cs_vid_med_{asset_id}", "size": 199},
@@ -68,29 +111,66 @@ class _FakeAsset:
             }
         self._fail_first = fail_first_download
         self._always_fail = always_fail_download
+        self._payload_override = payload_override
+        self._streaming_chunks = streaming_chunks
         self.download_calls = 0
 
-    def download(self, version: str = "original") -> bytes:
+    def download(self, version: str = "original"):
         self.download_calls += 1
         if self._always_fail:
             raise RuntimeError("500 CDN error")
         if self._fail_first and self.download_calls == 1:
             raise RuntimeError("410 expired signed URL")
+        if self._streaming_chunks is not None:
+            return _StreamingResponse(self._streaming_chunks)
+        if self._payload_override is not None:
+            return self._payload_override
         return f"BYTES:{self.asset_id}:{version}".encode("utf-8")
 
 
+class _FakeCloudKitClient:
+    """Fake PhotosCloudKitClient supporting O(1) batched lookup(record_names=..., zone_id=...)."""
+
+    def __init__(self, assets_by_id: dict[str, _FakeAsset]) -> None:
+        self._assets_by_id = assets_by_id
+        self._by_master_id = {a.master_id: a for a in assets_by_id.values()}
+        self.lookup_calls: list[tuple[list[str], CKZoneIDReq]] = []
+
+    def add_asset(self, asset: _FakeAsset) -> None:
+        self._assets_by_id[asset.asset_id] = asset
+        self._by_master_id[asset.master_id] = asset
+
+    def lookup(self, *, record_names: list[str], zone_id: CKZoneIDReq, desired_keys=None):
+        del desired_keys
+        assert isinstance(zone_id, CKZoneIDReq), "zone_id must be CKZoneIDReq"
+        self.lookup_calls.append((list(record_names), zone_id))
+        records: list[_FakeCKRecord] = []
+        for rn in record_names:
+            if rn in self._assets_by_id:
+                a = self._assets_by_id[rn]
+                a._fail_first = False
+                records.append(_FakeCKRecord(a.asset_id, "CPLAsset", master_ref=a.master_id))
+            elif rn in self._by_master_id:
+                a = self._by_master_id[rn]
+                records.append(_FakeCKRecord(a.master_id, "CPLMaster"))
+        return SimpleNamespace(records=records)
+
+
 class _FakeAlbum:
-    """Matches real pyicloud 2026.11.2 BasePhotoAlbum signatures: photo(int) and _get_photo(str)."""
+    """Matches real pyicloud 2026.11.2 BasePhotoAlbum with _client.lookup + _process_photo_list_response."""
 
     def __init__(self, assets: list[_FakeAsset]) -> None:
         self._assets = assets
         self._by_id = {a.asset_id: a for a in assets}
+        self._client = _FakeCloudKitClient(self._by_id)
+        self.get_at_calls: list[tuple[int, int]] = []
 
     def __len__(self) -> int:
         return len(self._assets)
 
     def _get_photos_at(self, offset: int, direction, page_size: int):
         del direction
+        self.get_at_calls.append((offset, page_size))
         yield from self._assets[offset : offset + page_size]
 
     @property
@@ -103,9 +183,22 @@ class _FakeAlbum:
         return self._assets[index]
 
     def _get_photo(self, photo_id: str) -> _FakeAsset:
-        a = self._by_id[photo_id]
-        a._fail_first = False
-        return a
+        raise AssertionError(f"NEVER call lib.all._get_photo({photo_id!r}); use batched records/lookup!")
+
+    def _process_photo_list_response(self, records):
+        assets_by_master: dict[str, list[str]] = {}
+        masters: set[str] = set()
+        for rec in records:
+            if rec.recordType == "CPLAsset":
+                mref = rec.fields.get_value("masterRef")
+                mname = getattr(mref, "recordName", None) or rec.recordName
+                assets_by_master.setdefault(mname, []).append(rec.recordName)
+            elif rec.recordType == "CPLMaster":
+                masters.add(rec.recordName)
+        for mname in masters:
+            for aid in assets_by_master.get(mname, ()):
+                if aid in self._by_id:
+                    yield self._by_id[aid]
 
 
 class _FakeLibrary:
@@ -122,7 +215,8 @@ class _FakeLibrary:
         self.current_sync_token = f"tok_{zone_name}_1"
         self.all = _FakeAlbum(assets)
         if extra_lookup:
-            self.all._by_id.update(extra_lookup)
+            for a in extra_lookup.values():
+                self.all._client.add_asset(a)
         self._changes = changes or []
         self.iter_changes_called = 0
 
@@ -158,6 +252,10 @@ class _FakeService:
         pass
 
 
+def _parse_events(out: io.StringIO) -> list[dict]:
+    return [json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
+
+
 class RealPyiCloudContractTests(unittest.TestCase):
     """Pin expectations against the actual installed pyicloud classes so API drift is caught immediately."""
 
@@ -166,8 +264,15 @@ class RealPyiCloudContractTests(unittest.TestCase):
         self.assertIn("since", sig.parameters)
         self.assertEqual(sig.parameters["since"].kind, inspect.Parameter.KEYWORD_ONLY)
 
-        get_photo_sig = inspect.signature(BasePhotoAlbum._get_photo)
-        self.assertIn("photo_id", get_photo_sig.parameters)
+        lookup_sig = inspect.signature(PhotosCloudKitClient.lookup)
+        self.assertIn("record_names", lookup_sig.parameters)
+        self.assertIn("zone_id", lookup_sig.parameters)
+
+        proc_sig = inspect.signature(BasePhotoAlbum._process_photo_list_response)
+        self.assertIn("records", proc_sig.parameters)
+
+        zone_req = CKZoneIDReq(zoneName="PrimarySync")
+        self.assertEqual(zone_req.zoneName, "PrimarySync")
 
         event_fields = set(PhotoChangeEvent.__annotations__.keys())
         self.assertIn("record_name", event_fields)
@@ -200,7 +305,7 @@ class SyncDbTests(unittest.TestCase):
 
 
 class SyncServerTests(unittest.TestCase):
-    def test_crawl_movies_incremental_tombstones_and_download_retry(self) -> None:
+    def test_crawl_movies_incremental_tombstones_and_batched_lookup_retry(self) -> None:
         a1 = _FakeAsset(
             "asset-new",
             "IMG_0001.HEIC",
@@ -212,7 +317,7 @@ class SyncServerTests(unittest.TestCase):
             "asset-old",
             "IMG_0002.HEIC",
             dt.datetime(2026, 12, 8, 12, 0, tzinfo=dt.timezone.utc),
-            dimensions=(None, None),  # None-safe dimensions check (P1-8)
+            dimensions=(None, None),
         )
         vid = _FakeAsset(
             "asset-vid",
@@ -263,40 +368,51 @@ class SyncServerTests(unittest.TestCase):
 
                 conn = sqlite3.connect(str(db_path))
                 rows = conn.execute(
-                    "SELECT a.asset_id, m.item_type, a.is_favorite, a.is_deleted "
+                    "SELECT a.asset_id, m.item_type, a.is_favorite, a.is_deleted, m.resources_json "
                     "FROM assets a JOIN masters m ON m.master_id = a.master_id "
                     "ORDER BY a.capture_epoch_ms DESC"
                 ).fetchall()
-                # movie normalized to 'video', None dimensions survived cleanly!
                 self.assertEqual(
                     rows,
-                    [("asset-new", "image", 1, 0), ("asset-old", "image", 0, 0), ("asset-vid", "video", 0, 0)],
+                    [
+                        ("asset-new", "image", 1, 0, "{}"),
+                        ("asset-old", "image", 0, 0, "{}"),
+                        ("asset-vid", "video", 0, 0, "{}"),
+                    ],
                 )
 
-                # Movie thumb uses thumb_image (JPEG poster), NOT video stream 'thumb'!
+                # Movie thumb uses thumb_image (JPEG poster), NOT video stream 'thumb'.
                 srv._download_one("asset-vid", "thumb")
-                events = [json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
+                events = _parse_events(out)
                 vid_ready = [e for e in events if e.get("event") == "asset_ready" and e.get("asset_id") == "asset-vid"]
                 self.assertTrue(vid_ready)
                 self.assertEqual((cache_dir / vid_ready[-1]["rel_path"]).read_bytes(), b"BYTES:asset-vid:thumb_image")
 
-                # Display download retries via _get_photo(str) after first 410 expiry!
+                # Display download retries via O(1) records/lookup after first 410 expiry (never _get_photo)!
                 srv._download_one("asset-new", "display")
-                events = [json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
+                events = _parse_events(out)
                 disp_ready = [
                     e for e in events
                     if e.get("event") == "asset_ready" and e.get("asset_id") == "asset-new" and e.get("tier") == "display"
                 ]
                 self.assertEqual(len(disp_ready), 1)
                 self.assertEqual((cache_dir / disp_ready[0]["rel_path"]).read_bytes(), b"BYTES:asset-new:medium")
+                self.assertTrue(
+                    any("asset-new" in names and "M_asset-new" in names for names, _ in shared_lib.all._client.lookup_calls)
+                )
 
-                # Cancelling thumb tier does NOT cancel display tier!
+                # Cancelling thumb tier does NOT cancel display tier.
                 srv._cancel_fetches(tier="thumb", asset_ids=["asset-new"])
                 self.assertFalse(srv._is_cancelled("asset-new", "display", 1))
 
-                # Incremental changes/zone applies BOTH tombstone deletions AND new CPLAsset re-fetches!
+                # Incremental changes/zone uses two-step batched lookup when master_id is unknown!
+                shared_lib.all._client.lookup_calls.clear()
                 srv._run_sync("incremental")
                 self.assertEqual(shared_lib.iter_changes_called, 1)
+                self.assertEqual(len(shared_lib.all._client.lookup_calls), 2)
+                self.assertEqual(shared_lib.all._client.lookup_calls[0][0], ["asset-added"])
+                self.assertEqual(shared_lib.all._client.lookup_calls[1][0], ["M_asset-added"])
+
                 active_ids = [
                     r[0]
                     for r in conn.execute(
@@ -305,6 +421,527 @@ class SyncServerTests(unittest.TestCase):
                 ]
                 self.assertEqual(active_ids, ["asset-added", "asset-new", "asset-vid"])
                 conn.close()
+            finally:
+                srv.shutdown()
+
+    def test_fetch_assets_batch_resolves_viewport_in_single_lookup_rpc(self) -> None:
+        base_dt = dt.datetime(2026, 12, 9, 12, 0, tzinfo=dt.timezone.utc)
+        assets = [
+            _FakeAsset(f"vp-{i:02d}", f"IMG_{i:04d}.HEIC", base_dt - dt.timedelta(minutes=i))
+            for i in range(24)
+        ]
+        lib = _FakeLibrary("PrimarySync", assets)
+        fake_api = _FakeService({"root": lib})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "catalog.db"
+            cache_dir = Path(tmp) / "cache"
+            sess_dir = Path(tmp) / "session"
+            out = io.StringIO()
+
+            srv = SyncServer(
+                db_path=db_path,
+                cache_dir=cache_dir,
+                session_dir=sess_dir,
+                out_stream=out,
+                err_stream=io.StringIO(),
+                service_factory=lambda *a, **kw: fake_api,
+                load_apple_id_fn=lambda: "alice@example.com",
+                save_apple_id_fn=lambda _: True,
+            )
+            try:
+                # Seed DB directly (simulating app restart with cold in-memory _live_assets).
+                rows = [server_mod._asset_to_row(a, "PrimarySync") for a in assets]
+                srv.db.upsert_asset_batch(rows)
+                srv._do_auth_resume("alice@example.com")
+
+                # Request all 24 viewport tiles at once.
+                srv.handle_command({
+                    "cmd": "fetch_assets",
+                    "tier": "thumb",
+                    "priority": "high",
+                    "asset_ids": [a.asset_id for a in assets],
+                })
+
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline:
+                    ready = [e for e in _parse_events(out) if e.get("event") == "asset_ready"]
+                    if len(ready) >= 24:
+                        break
+                    time.sleep(0.02)
+
+                ready = [e for e in _parse_events(out) if e.get("event") == "asset_ready"]
+                self.assertEqual(len(ready), 24)
+                # All 24 missing assets (48 recordNames) must resolve in 1 single lookup RPC!
+                self.assertEqual(len(lib.all._client.lookup_calls), 1)
+                self.assertEqual(len(lib.all._client.lookup_calls[0][0]), 48)
+            finally:
+                srv.shutdown()
+
+    def test_pre_auth_fetch_assets_waits_for_auth_without_emitting_asset_failed(self) -> None:
+        asset = _FakeAsset(
+            "preauth-1",
+            "IMG_0001.HEIC",
+            dt.datetime(2026, 12, 9, 15, 0, tzinfo=dt.timezone.utc),
+        )
+        lib = _FakeLibrary("PrimarySync", [asset])
+        fake_api = _FakeService({"root": lib})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = io.StringIO()
+            srv = SyncServer(
+                db_path=Path(tmp) / "catalog.db",
+                cache_dir=Path(tmp) / "cache",
+                session_dir=Path(tmp) / "session",
+                out_stream=out,
+                err_stream=io.StringIO(),
+                service_factory=lambda *a, **kw: fake_api,
+                load_apple_id_fn=lambda: "alice@example.com",
+                save_apple_id_fn=lambda _: True,
+            )
+            try:
+                srv.db.upsert_asset_batch([server_mod._asset_to_row(asset, "PrimarySync")])
+                # Enqueue BEFORE auth completes!
+                srv.handle_command({"cmd": "fetch_assets", "tier": "thumb", "priority": "high", "asset_ids": ["preauth-1"]})
+                time.sleep(0.25)
+
+                # Must NOT have failed before auth!
+                pre_events = _parse_events(out)
+                self.assertEqual([e for e in pre_events if e.get("event") == "asset_failed"], [])
+
+                # Now complete auth: queued worker must wake up and emit asset_ready.
+                srv._do_auth_resume("alice@example.com")
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline:
+                    if any(e.get("event") == "asset_ready" and e.get("asset_id") == "preauth-1" for e in _parse_events(out)):
+                        break
+                    time.sleep(0.02)
+
+                post_events = _parse_events(out)
+                self.assertEqual([e for e in post_events if e.get("event") == "asset_failed"], [])
+                self.assertTrue(
+                    any(e.get("event") == "asset_ready" and e.get("asset_id") == "preauth-1" for e in post_events)
+                )
+            finally:
+                srv.shutdown()
+
+    def test_crawl_offset_resume_preserves_initial_token_and_fetches_page0_then_backfill(self) -> None:
+        base_dt = dt.datetime(2026, 12, 9, 18, 0, tzinfo=dt.timezone.utc)
+        # 10 total assets; simulate interrupted crawl at crawl_offset=6 (with CRAWL_PAGE_SIZE=2).
+        assets = [
+            _FakeAsset(f"c-{i:02d}", f"IMG_{i:04d}.HEIC", base_dt - dt.timedelta(minutes=i))
+            for i in range(10)
+        ]
+        lib = _FakeLibrary("PrimarySync", assets)
+        lib.current_sync_token = "tok_newer_after_interrupt"
+        fake_api = _FakeService({"root": lib})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "catalog.db"
+
+            # Create a legacy sync_zones table WITHOUT crawl_offset to verify safe ALTER TABLE migration!
+            raw_conn = sqlite3.connect(str(db_path))
+            raw_conn.execute(
+                """
+                CREATE TABLE sync_zones (
+                    source_id TEXT NOT NULL,
+                    zone_name TEXT NOT NULL,
+                    sync_token TEXT,
+                    total_remote_count INTEGER NOT NULL DEFAULT 0,
+                    initial_crawl_done INTEGER NOT NULL DEFAULT 0,
+                    last_sync_epoch_ms INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (source_id, zone_name)
+                )
+                """
+            )
+            raw_conn.commit()
+            raw_conn.close()
+
+            out = io.StringIO()
+            srv = SyncServer(
+                db_path=db_path,
+                cache_dir=Path(tmp) / "cache",
+                session_dir=Path(tmp) / "session",
+                out_stream=out,
+                err_stream=io.StringIO(),
+                service_factory=lambda *a, **kw: fake_api,
+                load_apple_id_fn=lambda: "alice@example.com",
+                save_apple_id_fn=lambda _: True,
+            )
+            try:
+                # Seed first 6 items as already crawled, with initial_crawl_done=False, crawl_offset=6.
+                srv.db.upsert_asset_batch([server_mod._asset_to_row(a, "PrimarySync") for a in assets[:6]])
+                srv.db.upsert_zone_state(
+                    "PrimarySync",
+                    sync_token="tok_initial_pre_crawl",
+                    total_remote_count=10,
+                    initial_crawl_done=False,
+                    crawl_offset=6,
+                )
+
+                srv._do_auth_resume("alice@example.com")
+                with patch.object(server_mod, "CRAWL_PAGE_SIZE", 2), patch.object(server_mod, "DB_COMMIT_BATCH_SIZE", 4):
+                    srv._run_sync("incremental")
+
+                # Must fetch page 0 first, then resume from max(0, 6 - 2) = 4, 6, 8 (NEVER re-fetching offset 2!).
+                fetched_offsets = [off for off, _ in lib.all.get_at_calls]
+                self.assertEqual(fetched_offsets, [0, 4, 6, 8])
+
+                # Initial pre-crawl sync_token MUST be preserved when initial_crawl_done finishes!
+                final_state = srv.db.get_zone_state("PrimarySync")
+                self.assertIsNotNone(final_state)
+                assert final_state is not None
+                self.assertTrue(final_state.initial_crawl_done)
+                self.assertEqual(final_state.sync_token, "tok_initial_pre_crawl")
+                self.assertEqual(final_state.crawl_offset, 10)
+                self.assertEqual(srv.db.count_zone_assets("PrimarySync"), 10)
+
+                # Page 0 had zero changed rows -> catalog_batch must only report the 4 genuinely new rows (6..9).
+                batches = [e for e in _parse_events(out) if e.get("event") == "catalog_batch"]
+                self.assertEqual(sum(b["inserted"] for b in batches), 4)
+            finally:
+                srv.shutdown()
+
+    def test_upgraded_db_bootstraps_crawl_offset_from_existing_rows(self) -> None:
+        base_dt = dt.datetime(2026, 12, 9, 18, 0, tzinfo=dt.timezone.utc)
+        # 12 total assets; simulate an upgraded DB that already has 8 rows synced,
+        # initial_crawl_done=0, and crawl_offset=0 (default from ALTER TABLE migration).
+        assets = [
+            _FakeAsset(f"u-{i:02d}", f"IMG_{i:04d}.HEIC", base_dt - dt.timedelta(minutes=i))
+            for i in range(12)
+        ]
+        lib = _FakeLibrary("PrimarySync", assets)
+        lib.current_sync_token = "tok_after_upgrade"
+        fake_api = _FakeService({"root": lib})
+
+        self.assertEqual(server_mod.MAX_LIVE_ASSET_CACHE, 200)
+        self.assertEqual(server_mod.PINNED_HEAD_ASSET_LIMIT, 80)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = io.StringIO()
+            srv = SyncServer(
+                db_path=Path(tmp) / "catalog.db",
+                cache_dir=Path(tmp) / "cache",
+                session_dir=Path(tmp) / "session",
+                out_stream=out,
+                err_stream=io.StringIO(),
+                service_factory=lambda *a, **kw: fake_api,
+                load_apple_id_fn=lambda: "alice@example.com",
+                save_apple_id_fn=lambda _: True,
+            )
+            try:
+                srv.db.upsert_asset_batch([server_mod._asset_to_row(a, "PrimarySync") for a in assets[:8]])
+                srv.db.upsert_zone_state(
+                    "PrimarySync",
+                    sync_token="tok_original_pre_upgrade",
+                    total_remote_count=12,
+                    initial_crawl_done=False,
+                    crawl_offset=0,
+                )
+
+                srv._do_auth_resume("alice@example.com")
+                with patch.object(server_mod, "CRAWL_PAGE_SIZE", 2), patch.object(server_mod, "DB_COMMIT_BATCH_SIZE", 4):
+                    srv._run_sync("incremental")
+
+                # Must fetch page 0 first, then jump straight to max(2, 8 - 2) = 6, 8, 10
+                # (skipping already-synced offsets 2 and 4!).
+                fetched_offsets = [off for off, _ in lib.all.get_at_calls]
+                self.assertEqual(fetched_offsets, [0, 6, 8, 10])
+
+                final_state = srv.db.get_zone_state("PrimarySync")
+                self.assertIsNotNone(final_state)
+                assert final_state is not None
+                self.assertTrue(final_state.initial_crawl_done)
+                self.assertEqual(final_state.sync_token, "tok_original_pre_upgrade")
+                self.assertEqual(final_state.crawl_offset, 12)
+                self.assertEqual(srv.db.count_zone_assets("PrimarySync"), 12)
+
+                batches = [e for e in _parse_events(out) if e.get("event") == "catalog_batch"]
+                self.assertEqual(sum(b["inserted"] for b in batches), 4)
+            finally:
+                srv.shutdown()
+
+    def test_pinned_head_assets_not_evicted_by_backfill_crawl(self) -> None:
+        base_dt = dt.datetime(2026, 12, 9, 18, 0, tzinfo=dt.timezone.utc)
+        assets = [
+            _FakeAsset(f"p-{i:02d}", f"IMG_{i:04d}.HEIC", base_dt - dt.timedelta(minutes=i))
+            for i in range(12)
+        ]
+        lib = _FakeLibrary("PrimarySync", assets)
+        fake_api = _FakeService({"root": lib})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            srv = SyncServer(
+                db_path=Path(tmp) / "catalog.db",
+                cache_dir=Path(tmp) / "cache",
+                session_dir=Path(tmp) / "session",
+                out_stream=io.StringIO(),
+                err_stream=io.StringIO(),
+                service_factory=lambda *a, **kw: fake_api,
+                load_apple_id_fn=lambda: "alice@example.com",
+                save_apple_id_fn=lambda _: True,
+            )
+            try:
+                srv._do_auth_resume("alice@example.com")
+                with (
+                    patch.object(server_mod, "CRAWL_PAGE_SIZE", 2),
+                    patch.object(server_mod, "PINNED_HEAD_ASSET_LIMIT", 3),
+                    patch.object(server_mod, "MAX_LIVE_ASSET_CACHE", 4),
+                ):
+                    srv._run_sync("incremental")
+
+                # _live_assets is capped at 4 (contains oldest tail items),
+                # while _pinned_head_assets still retains newest head items p-00..p-02!
+                self.assertLessEqual(len(srv._live_assets), 4)
+                self.assertIn("p-00", srv._pinned_head_assets)
+                self.assertIn("p-01", srv._pinned_head_assets)
+                self.assertIn("p-02", srv._pinned_head_assets)
+                self.assertIsNotNone(srv._get_cached_live_asset("p-00"))
+            finally:
+                srv.shutdown()
+
+    def test_startup_migrates_legacy_movies_purges_mp4s_preserves_heic_and_sweeps_temps(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "catalog.db"
+            cache_dir = Path(tmp) / "cache"
+            sess_dir = Path(tmp) / "session"
+
+            # Seed a database with a legacy 'movie' master + MP4/MOV/HEIC/JPEG cache entries.
+            from chitra_sync.db import SyncDatabase
+
+            pre_db = SyncDatabase(db_path)
+            legacy_res = json.dumps({
+                "thumb": {"checksum": "cs_vid_mp4"},
+                "thumb_image": {"checksum": "cs_poster_thumb"},
+                "medium_image": {"checksum": "cs_poster_med"},
+            })
+            with pre_db._lock:
+                pre_db._conn.execute(
+                    """
+                    INSERT INTO masters (
+                        source_id, master_id, filename, item_type, width, height,
+                        original_checksum, thumb_checksum, medium_checksum, resources_json, is_deleted
+                    ) VALUES ('icloud', 'M_vid1', 'IMG_0001.MOV', 'movie', 1920, 1080, 'cs_orig', 'cs_vid_mp4', 'cs_vid_mp4', ?, 0)
+                    """,
+                    (legacy_res,),
+                )
+                pre_db._conn.execute(
+                    """
+                    INSERT INTO assets (
+                        source_id, asset_id, zone_name, master_id, capture_epoch_ms,
+                        tz_offset_sec, local_day, added_epoch_ms, is_favorite, is_hidden,
+                        is_deleted, is_live_photo, has_adjustments, edited_checksum, local_path
+                    ) VALUES ('icloud', 'A_vid1', 'PrimarySync', 'M_vid1', 1700000000000,
+                              0, 20231114, 1700000000000, 0, 0, 0, 0, 0, 'cs_vid_mp4', '')
+                    """
+                )
+                pre_db._conn.commit()
+
+            mp4_rel = sharded_rel_path("thumb", "cs_vid_mp4", "jpg")
+            mov_rel = sharded_rel_path("display", "cs_vid_mov", "jpg")
+            heic_rel = sharded_rel_path("display", "cs_heic_ok", "jpg")
+            jpg_rel = sharded_rel_path("thumb", "cs_jpg_ok", "jpg")
+
+            for rel, payload in (
+                (mp4_rel, b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00"),
+                (mov_rel, b"\x00\x00\x00\x14ftypqt  \x00\x00\x00\x00"),
+                (heic_rel, b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00"),
+                (jpg_rel, b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01"),
+            ):
+                p = cache_dir / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(payload)
+
+            pre_db.record_cache_entry("cs_vid_mp4", "thumb", mp4_rel, 16)
+            pre_db.record_cache_entry("cs_vid_mov", "display", mov_rel, 16)
+            pre_db.record_cache_entry("cs_heic_ok", "display", heic_rel, 16)
+            pre_db.record_cache_entry("cs_jpg_ok", "thumb", jpg_rel, 12)
+            pre_db.close()
+
+            orphan_tmp = cache_dir / "thumbs" / ".chitra_orphan_123"
+            orphan_tmp.parent.mkdir(parents=True, exist_ok=True)
+            orphan_tmp.write_bytes(b"partial")
+
+            # Starting SyncServer triggers one-time migrations & cleanup!
+            srv = SyncServer(
+                db_path=db_path,
+                cache_dir=cache_dir,
+                session_dir=sess_dir,
+                out_stream=io.StringIO(),
+                err_stream=io.StringIO(),
+                load_apple_id_fn=lambda: None,
+            )
+            try:
+                info = srv.db.lookup_asset_zone("A_vid1")
+                self.assertIsNotNone(info)
+                assert info is not None
+                self.assertEqual(info["item_type"], "video")
+                self.assertEqual(info["thumb_checksum"], "cs_poster_thumb")
+                self.assertEqual(info["medium_checksum"], "cs_poster_med")
+                self.assertEqual(info["edited_checksum"], "cs_poster_med")
+
+                # MP4 and QuickTime files + DB entries purged; HEIC and JPEG preserved!
+                self.assertFalse((cache_dir / mp4_rel).exists())
+                self.assertFalse((cache_dir / mov_rel).exists())
+                self.assertTrue((cache_dir / heic_rel).exists())
+                self.assertTrue((cache_dir / jpg_rel).exists())
+                self.assertFalse(orphan_tmp.exists())
+
+                remaining_keys = {
+                    (ck, t) for ck, t, _ in srv.db.list_cache_entries_for_tiers(("thumb", "display"))
+                }
+                self.assertEqual(remaining_keys, {("cs_heic_ok", "display"), ("cs_jpg_ok", "thumb")})
+            finally:
+                srv.shutdown()
+
+    def test_download_guards_video_ftyp_no_original_thumb_fallback_and_streams_chunks(self) -> None:
+        base_dt = dt.datetime(2026, 12, 9, 16, 0, tzinfo=dt.timezone.utc)
+        mp4_in_thumb = _FakeAsset(
+            "bad-mp4-thumb",
+            "IMG_0010.JPG",
+            base_dt,
+            payload_override=b"\x00\x00\x00\x18ftypisom\x00\x00\x00\x00VIDEO",
+        )
+        orig_only = _FakeAsset(
+            "orig-only",
+            "IMG_0011.HEIC",
+            base_dt,
+            versions={"original": {"checksum": "cs_big_orig", "size": 9_000_000}},
+        )
+        streamed_vid = _FakeAsset(
+            "stream-orig",
+            "IMG_0012.MOV",
+            base_dt,
+            item_type="movie",
+            streaming_chunks=[b"\x00\x00\x00\x18ftypmp42", b"CHUNK1", b"CHUNK2"],
+        )
+        lib = _FakeLibrary("PrimarySync", [mp4_in_thumb, orig_only, streamed_vid])
+        fake_api = _FakeService({"root": lib})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / "cache"
+            out = io.StringIO()
+            srv = SyncServer(
+                db_path=Path(tmp) / "catalog.db",
+                cache_dir=cache_dir,
+                session_dir=Path(tmp) / "session",
+                out_stream=out,
+                err_stream=io.StringIO(),
+                service_factory=lambda *a, **kw: fake_api,
+                load_apple_id_fn=lambda: "alice@example.com",
+                save_apple_id_fn=lambda _: True,
+            )
+            try:
+                srv._do_auth_resume("alice@example.com")
+                with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
+                    srv._run_sync("incremental")
+
+                # 1. Refuses MP4 payload in thumb tier!
+                srv._download_one("bad-mp4-thumb", "thumb")
+                # 2. Refuses falling back to "original" for thumb tier!
+                srv._download_one("orig-only", "thumb")
+                # 3. Streams original video in chunks via iter_content()!
+                srv._download_one("stream-orig", "original")
+
+                events = _parse_events(out)
+                mp4_failed = [e for e in events if e.get("event") == "asset_failed" and e.get("asset_id") == "bad-mp4-thumb"]
+                self.assertEqual(len(mp4_failed), 1)
+                self.assertIn("video container", mp4_failed[0]["reason"].lower())
+
+                orig_failed = [e for e in events if e.get("event") == "asset_failed" and e.get("asset_id") == "orig-only"]
+                self.assertEqual(len(orig_failed), 1)
+                self.assertEqual(orig_only.download_calls, 0)
+
+                stream_ready = [
+                    e for e in events
+                    if e.get("event") == "asset_ready" and e.get("asset_id") == "stream-orig" and e.get("tier") == "original"
+                ]
+                self.assertEqual(len(stream_ready), 1)
+                self.assertEqual(
+                    (cache_dir / stream_ready[0]["rel_path"]).read_bytes(),
+                    b"\x00\x00\x00\x18ftypmp42CHUNK1CHUNK2",
+                )
+            finally:
+                srv.shutdown()
+
+    def test_sign_out_clears_api_auth_ready_cookies_keyring_and_emits_needs_login(self) -> None:
+        lib = _FakeLibrary("PrimarySync", [])
+        fake_api = _FakeService({"root": lib})
+        cleared_keyring = []
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sess_dir = Path(tmp) / "session"
+            sess_dir.mkdir(parents=True, exist_ok=True)
+            cookie_file = sess_dir / "aliceexamplecom.cookiejar"
+            cookie_file.write_text("SECRET_COOKIE", encoding="utf-8")
+
+            out = io.StringIO()
+            srv = SyncServer(
+                db_path=Path(tmp) / "catalog.db",
+                cache_dir=Path(tmp) / "cache",
+                session_dir=sess_dir,
+                out_stream=out,
+                err_stream=io.StringIO(),
+                service_factory=lambda *a, **kw: fake_api,
+                load_apple_id_fn=lambda: "alice@example.com",
+                save_apple_id_fn=lambda _: True,
+                clear_apple_id_fn=lambda: cleared_keyring.append(True) or True,
+            )
+            try:
+                srv._do_auth_resume("alice@example.com")
+                self.assertTrue(srv._auth_ready.is_set())
+                self.assertIsNotNone(srv._api)
+
+                srv.handle_command({"cmd": "sign_out"})
+
+                self.assertIsNone(srv._api)
+                self.assertFalse(srv._auth_ready.is_set())
+                self.assertFalse(cookie_file.exists())
+                self.assertEqual(cleared_keyring, [True])
+                events = _parse_events(out)
+                self.assertEqual(events[-1]["event"], "auth_state")
+                self.assertEqual(events[-1]["state"], "needs_login")
+            finally:
+                srv.shutdown()
+
+    def test_ensure_libraries_serialized_by_lib_lock(self) -> None:
+        discover_in_flight = 0
+        max_concurrent = 0
+        lock = threading.Lock()
+        lib = _FakeLibrary("PrimarySync", [])
+        fake_api = _FakeService({"root": lib})
+
+        def slow_discover(_photos):
+            nonlocal discover_in_flight, max_concurrent
+            with lock:
+                discover_in_flight += 1
+                max_concurrent = max(max_concurrent, discover_in_flight)
+            time.sleep(0.05)
+            with lock:
+                discover_in_flight -= 1
+            return {"root": lib}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            srv = SyncServer(
+                db_path=Path(tmp) / "catalog.db",
+                cache_dir=Path(tmp) / "cache",
+                session_dir=Path(tmp) / "session",
+                out_stream=io.StringIO(),
+                err_stream=io.StringIO(),
+                service_factory=lambda *a, **kw: fake_api,
+                load_apple_id_fn=lambda: "alice@example.com",
+                save_apple_id_fn=lambda _: True,
+            )
+            try:
+                srv._do_auth_resume("alice@example.com")
+                with patch("chitra_sync.server._discover_libraries", side_effect=slow_discover) as mock_disc:
+                    threads = [threading.Thread(target=srv._ensure_libraries) for _ in range(6)]
+                    for t in threads:
+                        t.start()
+                    for t in threads:
+                        t.join()
+                    self.assertEqual(max_concurrent, 1)
+                    self.assertEqual(mock_disc.call_count, 1)
             finally:
                 srv.shutdown()
 
@@ -334,7 +971,7 @@ class SyncServerTests(unittest.TestCase):
                 srv._do_auth_resume("alice@example.com")
                 srv._run_sync("incremental")
                 srv._download_one("asset-bad", "display")
-                events = [json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
+                events = _parse_events(out)
                 failed = [e for e in events if e.get("event") == "asset_failed" and e.get("asset_id") == "asset-bad"]
                 self.assertEqual(len(failed), 1)
                 self.assertEqual(failed[0]["tier"], "display")

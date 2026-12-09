@@ -38,6 +38,7 @@ public:
     void resumeAuth(const QString &appleId = QString());
     void signIn(const QString &appleId, const QString &password);
     void submit2FA(const QString &code);
+    void signOut();
 
     void refresh() override;
     void refreshFull();
@@ -65,6 +66,7 @@ private:
     QString m_syncExecutable;
     QProcess m_process;
     QByteArray m_stdoutBuffer;
+    QByteArray m_stderrBuffer;
     int m_nextId = 1;
     bool m_stopping = false;
     QString m_authState = QStringLiteral("offline");

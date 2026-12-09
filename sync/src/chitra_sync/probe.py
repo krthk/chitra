@@ -63,6 +63,17 @@ def save_apple_id(apple_id: str) -> bool:
         return False
 
 
+def clear_saved_apple_id() -> bool:
+    """Remove any saved Apple ID from the OS keyring."""
+    try:
+        import keyring
+
+        keyring.delete_password(KEYRING_SERVICE, KEYRING_APPLE_ID_USER)
+        return True
+    except Exception:
+        return False
+
+
 @dataclass
 class SamplePhoto:
     id: str
@@ -402,6 +413,9 @@ def run_probe(
         except PyiCloudException as exc:
             result.error = redact_text(f"iCloud authentication error: {exc}")
             return result
+        except Exception as exc:
+            result.error = redact_text(f"Unexpected iCloud authentication error: {exc}")
+            return result
 
         # Handle 2FA / HSA2 verification interactively.
         if getattr(api, "requires_2fa", False):
@@ -419,24 +433,35 @@ def run_probe(
             ) as exc:
                 result.error = redact_text(f"2FA verification failed: {exc}")
                 return result
+            except Exception as exc:
+                result.error = redact_text(f"2FA verification error: {exc}")
+                return result
 
             result.requires_2fa_completed = True
             if not getattr(api, "is_trusted_session", False):
-                if not api.trust_session():
-                    result.error = "2FA succeeded, but trusting this session failed."
+                try:
+                    if not api.trust_session():
+                        result.error = "2FA succeeded, but trusting this session failed."
+                        return result
+                except Exception as exc:
+                    result.error = redact_text(f"2FA succeeded, but trusting this session failed: {exc}")
                     return result
         elif getattr(api, "requires_2sa", False):
-            devices = getattr(api, "trusted_devices", [])
-            if not devices:
-                result.error = "Legacy 2SA required, but no trusted devices were returned."
-                return result
-            device = devices[0]
-            if not api.send_verification_code(device):
-                result.error = "Failed to send 2SA verification code."
-                return result
-            code = input_fn("Verification code: ").strip()
-            if not api.validate_verification_code(device, code):
-                result.error = "Failed to verify 2SA code."
+            try:
+                devices = getattr(api, "trusted_devices", [])
+                if not devices:
+                    result.error = "Legacy 2SA required, but no trusted devices were returned."
+                    return result
+                device = devices[0]
+                if not api.send_verification_code(device):
+                    result.error = "Failed to send 2SA verification code."
+                    return result
+                code = input_fn("Verification code: ").strip()
+                if not api.validate_verification_code(device, code):
+                    result.error = "Failed to verify 2SA code."
+                    return result
+            except Exception as exc:
+                result.error = redact_text(f"2SA verification failed: {exc}")
                 return result
             result.requires_2fa_completed = True
 
