@@ -346,14 +346,14 @@ class SyncDatabase:
                         resources_json = '{}',
                         is_deleted = excluded.is_deleted
                     WHERE
-                        (excluded.filename != '' AND excluded.filename != masters.filename)
-                        OR excluded.item_type != masters.item_type
-                        OR (excluded.width > 0 AND excluded.width != masters.width)
-                        OR (excluded.height > 0 AND excluded.height != masters.height)
-                        OR (excluded.original_checksum != '' AND excluded.original_checksum != masters.original_checksum)
-                        OR (excluded.thumb_checksum != '' AND excluded.thumb_checksum != masters.thumb_checksum)
-                        OR (excluded.medium_checksum != '' AND excluded.medium_checksum != masters.medium_checksum)
-                        OR excluded.is_deleted != masters.is_deleted
+                        (excluded.filename != '' AND excluded.filename IS NOT masters.filename)
+                        OR excluded.item_type IS NOT masters.item_type
+                        OR (excluded.width > 0 AND excluded.width IS NOT masters.width)
+                        OR (excluded.height > 0 AND excluded.height IS NOT masters.height)
+                        OR (excluded.original_checksum != '' AND excluded.original_checksum IS NOT masters.original_checksum)
+                        OR (excluded.thumb_checksum != '' AND excluded.thumb_checksum IS NOT masters.thumb_checksum)
+                        OR (excluded.medium_checksum != '' AND excluded.medium_checksum IS NOT masters.medium_checksum)
+                        OR excluded.is_deleted IS NOT masters.is_deleted
                     """,
                     master_params,
                 )
@@ -381,17 +381,17 @@ class SyncDatabase:
                         has_adjustments = excluded.has_adjustments,
                         edited_checksum = excluded.edited_checksum
                     WHERE
-                        excluded.zone_name != assets.zone_name
-                        OR excluded.master_id != assets.master_id
-                        OR excluded.capture_epoch_ms != assets.capture_epoch_ms
-                        OR excluded.tz_offset_sec != assets.tz_offset_sec
-                        OR excluded.local_day != assets.local_day
-                        OR excluded.is_favorite != assets.is_favorite
-                        OR excluded.is_hidden != assets.is_hidden
-                        OR excluded.is_deleted != assets.is_deleted
-                        OR excluded.is_live_photo != assets.is_live_photo
-                        OR excluded.has_adjustments != assets.has_adjustments
-                        OR excluded.edited_checksum != assets.edited_checksum
+                        excluded.zone_name IS NOT assets.zone_name
+                        OR excluded.master_id IS NOT assets.master_id
+                        OR excluded.capture_epoch_ms IS NOT assets.capture_epoch_ms
+                        OR excluded.tz_offset_sec IS NOT assets.tz_offset_sec
+                        OR excluded.local_day IS NOT assets.local_day
+                        OR excluded.is_favorite IS NOT assets.is_favorite
+                        OR excluded.is_hidden IS NOT assets.is_hidden
+                        OR excluded.is_deleted IS NOT assets.is_deleted
+                        OR excluded.is_live_photo IS NOT assets.is_live_photo
+                        OR excluded.has_adjustments IS NOT assets.has_adjustments
+                        OR excluded.edited_checksum IS NOT assets.edited_checksum
                     """,
                     asset_params,
                 )

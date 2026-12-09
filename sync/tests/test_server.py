@@ -661,6 +661,77 @@ class SyncServerTests(unittest.TestCase):
             finally:
                 srv.shutdown()
 
+    def test_smaller_stored_offset_jumps_to_max_existing_count_and_suppresses_noop_catalog_batch(self) -> None:
+        base_dt = dt.datetime(2026, 12, 9, 18, 0, tzinfo=dt.timezone.utc)
+        # 12 total assets; DB already has 10 rows synced, but an earlier run wrote a smaller
+        # stored crawl_offset=4 (e.g. 22k vs 58k). Must jump straight to max(4, 10) - 2 = 8!
+        assets = [
+            _FakeAsset(f"s-{i:02d}", f"IMG_{i:04d}.HEIC", base_dt - dt.timedelta(minutes=i))
+            for i in range(12)
+        ]
+        lib = _FakeLibrary("PrimarySync", assets)
+        fake_api = _FakeService({"root": lib})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = io.StringIO()
+            srv = SyncServer(
+                db_path=Path(tmp) / "catalog.db",
+                cache_dir=Path(tmp) / "cache",
+                session_dir=Path(tmp) / "session",
+                out_stream=out,
+                err_stream=io.StringIO(),
+                service_factory=lambda *a, **kw: fake_api,
+                load_apple_id_fn=lambda: "alice@example.com",
+                save_apple_id_fn=lambda _: True,
+            )
+            try:
+                rows_10 = [server_mod._asset_to_row(a, "PrimarySync") for a in assets[:10]]
+                self.assertEqual(srv.db.upsert_asset_batch(rows_10), (10, 0))
+                # Identical re-upsert must report (0, 0) actual changes!
+                self.assertEqual(srv.db.upsert_asset_batch(rows_10), (0, 0))
+
+                srv.db.upsert_zone_state(
+                    "PrimarySync",
+                    sync_token="tok_initial_smaller_offset",
+                    total_remote_count=12,
+                    initial_crawl_done=False,
+                    crawl_offset=4,
+                )
+
+                srv._do_auth_resume("alice@example.com")
+                with (
+                    patch.object(server_mod, "CRAWL_PAGE_SIZE", 2),
+                    patch.object(server_mod, "DB_COMMIT_BATCH_SIZE", 2),
+                    patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0),
+                ):
+                    srv._run_sync("incremental")
+
+                # Must fetch page 0, then jump straight to max(2, max(4, 10) - 2) = 8, then 10
+                # (skipping already-known offsets 2, 4, 6!).
+                fetched_offsets = [off for off, _ in lib.all.get_at_calls]
+                self.assertEqual(fetched_offsets, [0, 8, 10])
+
+                # Page 0 (0..1) and overlap page 8 (8..9) were identical -> ZERO catalog_batch for them;
+                # only the 2 genuinely new items (10..11) emit a single catalog_batch(inserted=2)!
+                batches = [e for e in _parse_events(out) if e.get("event") == "catalog_batch"]
+                self.assertEqual(len(batches), 1)
+                self.assertEqual(batches[0]["inserted"], 2)
+                self.assertEqual(batches[0]["deleted"], 0)
+
+                # Re-running full crawl over 12 completely unchanged items must emit ZERO catalog_batch!
+                out.truncate(0)
+                out.seek(0)
+                with (
+                    patch.object(server_mod, "CRAWL_PAGE_SIZE", 2),
+                    patch.object(server_mod, "DB_COMMIT_BATCH_SIZE", 4),
+                    patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0),
+                ):
+                    srv._run_sync("full")
+                noop_batches = [e for e in _parse_events(out) if e.get("event") == "catalog_batch"]
+                self.assertEqual(noop_batches, [])
+            finally:
+                srv.shutdown()
+
     def test_pinned_head_assets_not_evicted_by_backfill_crawl(self) -> None:
         base_dt = dt.datetime(2026, 12, 9, 18, 0, tzinfo=dt.timezone.utc)
         assets = [
