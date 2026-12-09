@@ -86,7 +86,7 @@ jobs:
         run: |
           STAGE="dist/chitra-${VERSION}-linux-x86_64"
           mkdir -p "$STAGE" dist
-          cmake --install build --prefix "$STAGE"
+          cmake --install build/qa-release --prefix "$STAGE"
 
           # Bundle chitra-sync source + lockfile so users can run `install.sh` cleanly.
           mkdir -p "$STAGE/lib/chitra/sync"

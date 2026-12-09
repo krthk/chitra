@@ -1,16 +1,27 @@
-"""Check the gate itself cannot turn failures or stale evidence into PASS."""
+"""Check the gate itself cannot turn failures, blank renders, or stale evidence into PASS."""
 import importlib.util
 import os
 from pathlib import Path
-import sys
+import struct
 import subprocess
+import sys
 import tempfile
 import unittest
+import zlib
 
-spec = importlib.util.spec_from_file_location("chitra_qa", Path(__file__).resolve().parents[1] / "scripts/qa.py")
-qa = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = qa
-spec.loader.exec_module(qa)
+SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
+
+
+def _load(name: str, filename: str):
+    spec = importlib.util.spec_from_file_location(name, SCRIPTS_DIR / filename)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+qa = _load("chitra_qa", "qa.py")
+qa_smoke = _load("chitra_qa_smoke", "qa_smoke.py")
 
 
 class QaGateTests(unittest.TestCase):
@@ -52,6 +63,20 @@ class QaGateTests(unittest.TestCase):
         self.assertIn("NOT_RUN", text)
         self.assertIn("desktop", text.lower())
         self.assertFalse(report["passed"])
+        checklist = (self.root / "release-checklist.md").read_text()
+        self.assertIn("NOT_RUN", checklist)
+        self.assertIn("./bin/qa desktop", checklist)
+
+    def test_build_dirs_are_isolated_and_build_type_is_specified_once(self):
+        for profile in qa.PROFILES:
+            build = qa.build_dir_for_profile(self.root, profile)
+            self.assertNotEqual(build, self.root / "build")
+            self.assertEqual(build, self.root / f"build/qa-{profile}")
+            cmd = qa.cmake_configure_command(self.root, build, profile)
+            build_type_flags = [arg for arg in cmd if isinstance(arg, str) and arg.startswith("-DCMAKE_BUILD_TYPE=")]
+            self.assertEqual(len(build_type_flags), 1, f"Duplicate CMAKE_BUILD_TYPE for {profile}: {cmd}")
+            expected = "-DCMAKE_BUILD_TYPE=Debug" if profile == "sanitizer" else "-DCMAKE_BUILD_TYPE=Release"
+            self.assertEqual(build_type_flags[0], expected)
 
     def test_source_manifest_detects_edits_to_untracked_files(self):
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
@@ -65,9 +90,35 @@ class QaGateTests(unittest.TestCase):
         tool = self.root / "qmllint"
         tool.write_text("#!" + sys.executable + "\nprint('Warning: Member \"layoutDirection\" not found on type \"QQmlApplication\"')\nraise SystemExit(42)\n")
         tool.chmod(0o755)
-        result = subprocess.run([sys.executable, str(Path(qa.__file__).with_name("qa_lint.py")), str(tool)],
+        result = subprocess.run([sys.executable, str(SCRIPTS_DIR / "qa_lint.py"), str(tool)],
                                 capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
+
+    def test_smoke_pixel_inspector_rejects_blank_png_and_detects_red_fixture(self):
+        blank = self.root / "blank.png"
+        qa_smoke.write_solid_png(blank, 120, 80, (0x10, 0x10, 0x10))
+        w, h, red, colors = qa_smoke.inspect_png_pixels(blank.read_bytes())
+        self.assertEqual((w, h), (120, 80))
+        self.assertEqual(red, 0)
+        self.assertEqual(colors, 1)
+
+        # Two-tone PNG containing a red tile region and background pixels.
+        rows = []
+        for y in range(80):
+            if 10 <= y < 50:
+                px = bytes((0xD0, 0x20, 0x40)) * 40 + bytes((0x20, 0x20, 0x28)) * 40 + bytes((0xEE, 0xEE, 0xEE)) * 40
+            else:
+                px = bytes((0x20, 0x20, 0x28)) * 120
+            rows.append(b"\x00" + px)
+        ihdr = struct.pack(">IIBBBBB", 120, 80, 8, 2, 0, 0, 0)
+        composed = (b"\x89PNG\r\n\x1a\n"
+                    + qa_smoke._png_chunk(b"IHDR", ihdr)
+                    + qa_smoke._png_chunk(b"IDAT", zlib.compress(b"".join(rows)))
+                    + qa_smoke._png_chunk(b"IEND", b""))
+        w, h, red, colors = qa_smoke.inspect_png_pixels(composed)
+        self.assertEqual((w, h), (120, 80))
+        self.assertGreaterEqual(red, 200)
+        self.assertGreaterEqual(colors, 3)
 
 
 if __name__ == "__main__":

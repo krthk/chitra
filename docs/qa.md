@@ -16,17 +16,24 @@ Implement the relevant regression with the feature. Run focused tests while
 iterating, then the standard gate before handoff:
 
 ```bash
-./bin/qa pr
-./bin/qa release       # includes representative theme/language/RTL UI variants
-./bin/qa sanitizer     # separate Debug ASan/UBSan build
+./bin/qa pr            # isolated build/qa-pr, core UI workflows & mock sidecar
+./bin/qa release       # adds dark/light/da/ar-rtl matrix, 25k scale fixture & release-checklist.md
+./bin/qa sanitizer     # separate Debug ASan/UBSan build (build/qa-sanitizer)
+./bin/qa desktop       # native Wayland/GPU UI + staged smoke (isolated synthetic catalog)
+./bin/qa live-probe    # opt-in read-only cached iCloud recheck (never prompts for password)
 ```
 
-The runner configures/builds, lints QML, runs all CTest suites, stages an install,
-checks the staged executable's CLI and offline render, and checks the Python
-sidecar entrypoint. Install dependencies as documented in README first. Runs use
-private temporary HOME/XDG directories and offline software rendering. Commands
-have timeouts; failure stops later checks, which are marked NOT_RUN. No automatic
-retry or real-account login occurs. Existing `bin/test` remains usable.
+The runner configures/builds each profile into its own `build/qa-<profile>/`
+directory (leaving developer `build/` untouched), lints QML, runs CTest suites,
+stages an install, checks the staged executable's CLI and rendered fixture PNG
+(rejecting QML stderr errors and blank renders), and verifies the locked
+`sync/.venv` sidecar entrypoint. Install dependencies as documented in README
+first (`cd sync && uv sync --frozen`). Offline profiles use private temporary
+HOME/XDG directories and software rendering; `desktop` preserves the live
+Wayland/GPU display while still isolating HOME/XDG data/cache/config; `live-probe`
+is strictly opt-in and only runs `chitra probe --recheck --json` with redacted output.
+Commands have timeouts; failure stops later checks, which are marked NOT_RUN. No
+automatic retry or interactive login occurs. Existing `bin/test` remains usable.
 
 Each run creates a new private `build/qa/<timestamp>-<profile>/` directory with a
 Markdown scorecard, JSON results, CTest JUnit, logs, UI PNGs, and source identity.

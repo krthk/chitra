@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline Chitra gate. Standard library only; never uses a personal catalog."""
+"""Repeatable Chitra QA gate. Standard library only."""
 import argparse
 from datetime import datetime, timezone
 import hashlib
@@ -10,8 +10,27 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
+
+
+PROFILES = ("pr", "release", "sanitizer", "desktop", "live-probe")
+
+
+def build_dir_for_profile(root: Path, profile: str) -> Path:
+    return root / f"build/qa-{profile}"
+
+
+def cmake_configure_command(root: Path, build: Path, profile: str) -> list:
+    build_type = "Debug" if profile == "sanitizer" else "Release"
+    cmd = ["cmake", "-S", root, "-B", build, f"-DCMAKE_BUILD_TYPE={build_type}"]
+    if profile == "sanitizer":
+        cmd += [
+            "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-omit-frame-pointer",
+            "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined",
+        ]
+    return cmd
 
 
 def execute_step(name, argv, cwd, env, artifacts, timeout=300):
@@ -43,21 +62,69 @@ def execute_step(name, argv, cwd, env, artifacts, timeout=300):
     return result
 
 
+def write_release_checklist(artifacts: Path, report: dict) -> None:
+    auto_status = "PASS" if report["passed"] else "FAIL"
+    lines = [
+        "# Chitra release checklist completion record",
+        "",
+        f"- Commit: `{report['commit']}` (dirty: `{report['dirty']}`)",
+        f"- Automated `./bin/qa release` gate: **{auto_status}** ([scorecard](scorecard.md))",
+        "",
+        "| Area | Status | Evidence / Notes |",
+        "|---|---|---|",
+        f"| Automated release gate (dark/light/da/ar-rtl + 25k scale + smoke) | {auto_status} | [scorecard.md](scorecard.md) |",
+        "| Visual review of generated PNG screenshots | NOT_RUN | Inspect PNGs in this directory |",
+        "| Native desktop Wayland/GPU run (`./bin/qa desktop`) | NOT_RUN | Record desktop scorecard path |",
+        "| Sanitizer build (`./bin/qa sanitizer`) | NOT_RUN | Record sanitizer scorecard or CI run |",
+        "| Live iCloud cached-session recheck (`./bin/qa live-probe`) | NOT_RUN | Record redacted probe log (or N/A) |",
+        "| Cross-app clipboard, drag-and-drop & xdg-desktop-portal | NOT_RUN | Manual desktop verification |",
+        "| Accessibility / screen reader / keyboard-only pass | NOT_RUN | Manual desktop verification |",
+        "| Performance & memory budgets on real library | NOT_RUN | Record CPU/RSS/GPU measurements |",
+        "| Packaged install & upgrade verification | NOT_RUN | Clean prefix / PKGBUILD check |",
+        "",
+    ]
+    (artifacts / "release-checklist.md").write_text("\n".join(lines))
+
+
 def write_report(artifacts, report):
     report["passed"] = bool(report["steps"]) and all(s["status"] == "PASS" for s in report["steps"])
     (artifacts / "results.json").write_text(json.dumps(report, indent=2) + "\n")
-    lines = ["# Chitra offline QA", "", f"Result: **{'PASS' if report['passed'] else 'FAIL'}**",
-             f"Profile: {report['profile']}; commit: `{report['commit']}`; dirty: {report['dirty']}", "",
+    profile = report["profile"]
+    scope_label = {
+        "desktop": "Chitra native desktop QA (Wayland/GPU, isolated synthetic catalog)",
+        "live-probe": "Chitra opt-in live iCloud probe (cached session recheck)",
+    }.get(profile, "Chitra offline QA")
+    lines = [f"# {scope_label}", "", f"Result: **{'PASS' if report['passed'] else 'FAIL'}**",
+             f"Profile: {profile}; commit: `{report['commit']}`; dirty: {report['dirty']}", "",
              "| Check | Status | Evidence |", "|---|---|---|"]
     for step in report["steps"]:
         evidence = f"[log]({step['log']})" if step["log"] else "—"
         lines.append(f"| {step['name']} | {step['status']} | {evidence} |")
-    lines += ["", "This result covers automated offline checks only.", "",
-              "Additional evidence: **NOT_RUN** — screenshot visual review, real desktop/GPU,",
-              "cross-application clipboard/drag, real portals, accessibility/screen reader,",
-              "performance budgets, live iCloud, and packaged upgrade verification.",
-              "Use the release checklist for applicability and evidence; this report is not release approval.", ""]
+
+    if profile == "desktop":
+        lines += [
+            "", "This result covers native Wayland/GPU UI tests and staged smoke on an isolated synthetic catalog.", "",
+            "Additional evidence: **NOT_RUN** — screenshot visual review, cross-application clipboard/drag,",
+            "real portals, accessibility/screen reader, performance budgets, live iCloud, and packaged upgrade verification.",
+            "Use the release checklist for applicability and evidence; this report is not release approval.", "",
+        ]
+    elif profile == "live-probe":
+        lines += [
+            "", "This result covers unattended cached iCloud session reuse (`chitra probe --recheck --json`) only.", "",
+            "Additional evidence: **NOT_RUN** — offline/desktop UI gates, visual review, portals, accessibility,",
+            "performance budgets, and packaged upgrade verification.", "",
+        ]
+    else:
+        lines += [
+            "", "This result covers automated offline checks only.", "",
+            "Additional evidence: **NOT_RUN** — screenshot visual review, real desktop/GPU,",
+            "cross-application clipboard/drag, real portals, accessibility/screen reader,",
+            "performance budgets, live iCloud, and packaged upgrade verification.",
+            "Use the release checklist for applicability and evidence; this report is not release approval.", "",
+        ]
     (artifacts / "scorecard.md").write_text("\n".join(lines))
+    if profile == "release":
+        write_release_checklist(artifacts, report)
 
 
 def source_manifest(root):
@@ -79,12 +146,15 @@ def source_manifest(root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("profile", nargs="?", choices=["pr", "release", "sanitizer"], default="pr")
+    parser.add_argument("profile", nargs="?", choices=PROFILES, default="pr")
     parser.add_argument("--output", type=Path, help="New artifact directory (must not exist)")
     parser.add_argument("--jobs", type=int, default=min(os.cpu_count() or 2, 8))
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be positive")
+    if args.profile == "desktop" and not os.environ.get("WAYLAND_DISPLAY"):
+        parser.error("desktop profile requires an active Wayland session (WAYLAND_DISPLAY is unset)")
+
     root = Path(__file__).resolve().parents[1]
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     artifacts = (args.output or root / "build/qa" / f"{stamp}-{args.profile}").resolve()
@@ -102,52 +172,97 @@ def main():
     (artifacts / "tracked.diff").write_text(git("diff", "HEAD", "--binary") + "\n")
     manifest = source_manifest(root)
     (artifacts / "source-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    build = root / ("build/qa-sanitizer" if args.profile == "sanitizer" else "build")
-    python = root / "sync/.venv/bin/python"
-    if not python.exists():
-        python = Path(shutil.which("python3") or "python3")
+
+    build = build_dir_for_profile(root, args.profile)
+    venv_python = root / "sync/.venv/bin/python"
     lint = shutil.which("qmllint") or "/usr/lib/qt6/bin/qmllint"
+
     with tempfile.TemporaryDirectory(prefix="chitra-qa-") as temp:
         sandbox = Path(temp)
-        env = {k: v for k, v in os.environ.items()
-               if not k.startswith(("CHITRA_", "OMARCHY_LOOK_", "QT_", "QML_"))
-               and k not in {"DISPLAY", "WAYLAND_DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE", "DBUS_SESSION_BUS_ADDRESS"}}
-        for variable, folder in {"HOME": "home", "XDG_DATA_HOME": "data", "XDG_CACHE_HOME": "cache",
-                                 "XDG_CONFIG_HOME": "config", "XDG_STATE_HOME": "state",
-                                 "XDG_RUNTIME_DIR": "runtime"}.items():
-            path = sandbox / folder
-            path.mkdir(mode=0o700)
-            env[variable] = str(path)
-        env.update(CHITRA_OFFLINE="1", QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software",
-                   QT_SCALE_FACTOR="1", LANG="C.UTF-8", LC_ALL="C.UTF-8", TZ="UTC",
-                   CHITRA_QA_ARTIFACTS=str(artifacts),
-                   CHITRA_QA_MATRIX="full" if args.profile == "release" else "minimal")
-        configure = ["cmake", "-S", root, "-B", build, "-DCMAKE_BUILD_TYPE=Release"]
+        if args.profile == "live-probe":
+            # Opt-in live-probe preserves the user's cached session directory for read-only recheck.
+            env = os.environ.copy()
+            env.pop("CHITRA_OFFLINE", None)
+        else:
+            strip_desktop = args.profile != "desktop"
+            stripped_vars = {"DISPLAY", "WAYLAND_DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE", "DBUS_SESSION_BUS_ADDRESS"}
+            env = {k: v for k, v in os.environ.items()
+                   if not k.startswith(("CHITRA_", "OMARCHY_LOOK_", "QT_", "QML_"))
+                   and (not strip_desktop or k not in stripped_vars)}
+            sandbox_dirs = {"HOME": "home", "XDG_DATA_HOME": "data", "XDG_CACHE_HOME": "cache",
+                            "XDG_CONFIG_HOME": "config", "XDG_STATE_HOME": "state"}
+            if strip_desktop:
+                sandbox_dirs["XDG_RUNTIME_DIR"] = "runtime"
+            for variable, folder in sandbox_dirs.items():
+                path = sandbox / folder
+                path.mkdir(mode=0o700)
+                env[variable] = str(path)
+            env.update(
+                CHITRA_OFFLINE="1",
+                LANG="C.UTF-8",
+                LC_ALL="C.UTF-8",
+                TZ="UTC",
+                CHITRA_QA_ARTIFACTS=str(artifacts),
+                CHITRA_QA_MATRIX="full" if args.profile == "release" else "minimal",
+            )
+            if args.profile == "desktop":
+                env.update(QT_QPA_PLATFORM="wayland", CHITRA_QA_REQUIRE_GPU="1")
+            else:
+                env.update(QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software", QT_SCALE_FACTOR="1")
+
+        configure = cmake_configure_command(root, build, args.profile)
         if args.profile == "sanitizer":
-            configure += ["-DCMAKE_BUILD_TYPE=Debug", "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-omit-frame-pointer",
-                          "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined"]
             # Framework process-lifetime allocations obscure app leaks; test invalid accesses/UB here.
-            env.update(ASAN_OPTIONS="detect_leaks=0:halt_on_error=1", UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1")
+            env.update(ASAN_OPTIONS="detect_leaks=0:halt_on_error=1",
+                       UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1")
         stage = sandbox / "stage"
-        # The QML exception is the existing Qt metadata limitation; all other diagnostics fail.
-        steps = [
-            ("configure", configure),
-            ("build", ["cmake", "--build", build, f"-j{args.jobs}"]),
-            ("qml-lint", ["python3", root / "scripts/qa_lint.py", lint, *sorted((root / "src").glob("*.qml"))]),
-            ("tests", ["dbus-run-session", "--", "ctest", "--test-dir", build, "--output-on-failure",
-                       "--no-tests=error", "--timeout", "120", "--output-junit", artifacts / "ctest.xml"]),
-            ("install", ["cmake", "--install", build, "--prefix", stage]),
-            ("installed-smoke", ["python3", root / "scripts/qa_smoke.py", stage, artifacts]),
-            ("sidecar-version", [python, "-P", "-m", "chitra_sync.cli", "--version"]),
-        ]
         env["PYTHONPATH"] = str(root / "sync/src")
+
+        if args.profile == "live-probe":
+            steps = [
+                ("configure", configure),
+                ("build", ["cmake", "--build", build, "--target", "chitra", f"-j{args.jobs}"]),
+                ("sidecar-venv", [sys.executable, "-c",
+                                  f"import pathlib, sys; p = pathlib.Path({str(venv_python)!r}); "
+                                  "sys.exit(0 if p.is_file() else 'Missing sync/.venv — run: cd sync && uv sync --frozen')"]),
+                ("live-probe", [sys.executable, root / "scripts/qa_live_probe.py", build / "chitra"]),
+            ]
+        elif args.profile == "desktop":
+            steps = [
+                ("configure", configure),
+                ("build", ["cmake", "--build", build, f"-j{args.jobs}"]),
+                ("qml-lint", [sys.executable, root / "scripts/qa_lint.py", lint, *sorted((root / "src").glob("*.qml"))]),
+                ("desktop-ui-tests", [build / "chitra_ui_tests"]),
+                ("install", ["cmake", "--install", build, "--prefix", stage]),
+                ("installed-smoke", [sys.executable, root / "scripts/qa_smoke.py", stage, artifacts]),
+                ("sidecar-venv", [sys.executable, "-c",
+                                  f"import pathlib, sys; p = pathlib.Path({str(venv_python)!r}); "
+                                  "sys.exit(0 if p.is_file() else 'Missing sync/.venv — run: cd sync && uv sync --frozen')"]),
+                ("sidecar-version", [venv_python, "-P", "-m", "chitra_sync.cli", "--version"]),
+            ]
+        else:
+            steps = [
+                ("configure", configure),
+                ("build", ["cmake", "--build", build, f"-j{args.jobs}"]),
+                ("qml-lint", [sys.executable, root / "scripts/qa_lint.py", lint, *sorted((root / "src").glob("*.qml"))]),
+                ("tests", ["dbus-run-session", "--", "ctest", "--test-dir", build, "--output-on-failure",
+                           "--no-tests=error", "--timeout", "180", "--output-junit", artifacts / "ctest.xml"]),
+                ("install", ["cmake", "--install", build, "--prefix", stage]),
+                ("installed-smoke", [sys.executable, root / "scripts/qa_smoke.py", stage, artifacts]),
+                ("sidecar-venv", [sys.executable, "-c",
+                                  f"import pathlib, sys; p = pathlib.Path({str(venv_python)!r}); "
+                                  "sys.exit(0 if p.is_file() else 'Missing sync/.venv — run: cd sync && uv sync --frozen')"]),
+                ("sidecar-version", [venv_python, "-P", "-m", "chitra_sync.cli", "--version"]),
+            ]
+
         failed = False
         try:
             for name, command in steps:
                 if failed:
                     report["steps"].append({"name": name, "status": "NOT_RUN", "log": ""})
                     continue
-                result = execute_step(name, command, root, env, artifacts, timeout=600 if name == "build" else 300)
+                timeout = 600 if name == "build" else (240 if name in ("tests", "desktop-ui-tests") else 180)
+                result = execute_step(name, command, root, env, artifacts, timeout=timeout)
                 report["steps"].append(result)
                 failed = result["status"] != "PASS"
         finally:

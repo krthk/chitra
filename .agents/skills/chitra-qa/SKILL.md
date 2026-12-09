@@ -49,13 +49,19 @@ content/link review instead of application tests.
 
 ## Release and deeper checks
 
-Run `./bin/qa release` for the full automated theme/language matrix, and follow
-[release checks](checklists/release.md). Run `./bin/qa sanitizer` for C++ ownership,
+Run `./bin/qa release` for the full theme/language/RTL matrix, 25k-item uneven-date
+scale fixture, and generated `release-checklist.md` completion record, then follow
+[release checks](checklists/release.md). Run `./bin/qa desktop` on a live Wayland
+session to verify hardware GPU rendering and native Wayland UI/smoke behavior on
+an isolated synthetic catalog. Run `./bin/qa sanitizer` for C++ ownership,
 thread/lifetime, image-decoding or model changes; this separate build checks ASan
 and UBSan, with leak detection explicitly disabled for framework allocations.
+For opt-in cached iCloud verification (never run automatically, never prompts for
+a password), run `./bin/qa live-probe`.
 
-The automatic gate isolates HOME/XDG storage, runs software/offscreen rendering,
-checks the staged executable, and never signs in. It cannot certify hardware
-performance, Wayland integration, screen-reader usability, or live iCloud.
-Record these additional checks as PASS, FAIL, NOT_RUN, or N/A with justification.
-No real account, root, desktop change or release publication is implied by QA.
+The automatic offline gate isolates HOME/XDG storage, runs software/offscreen
+rendering, checks the staged executable against a known fixture, and never signs
+in. It cannot certify hardware performance, Wayland integration, screen-reader
+usability, or live iCloud. Record additional checks as PASS, FAIL, NOT_RUN, or
+N/A with justification. No real account, root, desktop change or release
+publication is implied by QA.
