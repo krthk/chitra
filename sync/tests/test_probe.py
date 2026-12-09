@@ -120,20 +120,20 @@ class _FakeService:
 
 class RedactTests(unittest.TestCase):
     def test_redact_email(self) -> None:
-        self.assertEqual(redact_email("karthik@example.com"), "k***@example.com")
+        self.assertEqual(redact_email("alice@example.com"), "a***@example.com")
         self.assertEqual(redact_email("a@example.com"), "*@example.com")
 
     def test_redact_text_strips_query_tokens_and_emails(self) -> None:
         raw = (
             "GET https://cvws.icloud-content.com/x?e=123&sig=abc "
-            "session_token=SUPERSECRET user=karthik@example.com"
+            "session_token=SUPERSECRET user=alice@example.com"
         )
         scrubbed = redact_text(raw)
         self.assertNotIn("SUPERSECRET", scrubbed)
         self.assertNotIn("sig=abc", scrubbed)
-        self.assertNotIn("karthik@example.com", scrubbed)
+        self.assertNotIn("alice@example.com", scrubbed)
         self.assertIn("https://cvws.icloud-content.com/x?<redacted>", scrubbed)
-        self.assertIn("k***@example.com", scrubbed)
+        self.assertIn("a***@example.com", scrubbed)
 
 
 class ProbeTests(unittest.TestCase):

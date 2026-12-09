@@ -1,4 +1,4 @@
-name: Test
+name: CI & Validation
 
 on:
   pull_request:
@@ -9,30 +9,28 @@ permissions:
   contents: read
 
 jobs:
-  test:
-    name: Build and test
+  validate:
+    name: Build, lint, and test (Arch Linux)
     runs-on: ubuntu-latest
-    # The app ships as an Arch package built against Arch's Qt, so it's tested there.
     container: archlinux:latest
     defaults:
       run:
         shell: bash
     steps:
-      - name: Install git for the checkout
+      - name: Install git for checkout
         run: pacman -Syu --noconfirm --needed git
 
       - uses: actions/checkout@v4
 
-      - name: Install the package's dependencies
-        # The package lives in omarchy-pkgs, so its PKGBUILD is the one list of what the app needs and CI reads it rather than keeping a copy.
+      - name: Install Arch build, runtime, and test dependencies
         run: |
-          curl -fsSL "https://raw.githubusercontent.com/omacom/omarchy-pkgs/master/pkgbuilds/${{ github.event.repository.name }}/PKGBUILD" -o "$RUNNER_TEMP/PKGBUILD"
-          source "$RUNNER_TEMP/PKGBUILD"
-          deps=("${depends[@]}" "${makedepends[@]}" "${checkdepends[@]}")
-          pacman -S --noconfirm --needed base-devel cmake dbus "${deps[@]%%[<>=]*}"
+          pacman -S --noconfirm --needed \
+            base-devel cmake dbus sqlite \
+            qt6-base qt6-declarative qt6-svg qt6-wayland qt6-imageformats \
+            kimageformats libheif libde265 \
+            python uv noto-fonts
 
-      - name: Set up a user and a locale like a desktop's
-        # Root can read any file, so tests about unreadable ones need an ordinary user, with a second group for tests that change a file's group; and the container generates no locale.
+      - name: Create non-root test user and locale
         run: |
           useradd -m tester
           groupadd other
@@ -41,8 +39,39 @@ jobs:
           sed -i 's/^#en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen
           locale-gen
 
-      - name: Build
-        run: su tester -c bin/build
+      - name: Lint QML sources
+        run: |
+          set -o pipefail
+          out=$(/usr/lib/qt6/bin/qmllint --unqualified disable src/*.qml 2>&1 || true)
+          echo "$out"
+          unexpected=$(echo "$out" | grep -E '^(Warning|Error):' | grep -v 'Member "layoutDirection" not found on type "QQmlApplication"' || true)
+          if [ -n "$unexpected" ]; then
+            echo "Unexpected qmllint diagnostics:"
+            echo "$unexpected"
+            exit 1
+          fi
 
-      - name: Test
-        run: su tester -c 'LANG=en_US.UTF-8 dbus-run-session -- bin/test'
+      - name: Sync chitra-sync Python sidecar environment
+        run: su tester -c 'cd sync && uv sync --frozen'
+
+      - name: Build C++ binary and tests
+        run: su tester -c './bin/build'
+
+      - name: Run C++, QML, and Python test suites
+        run: su tester -c 'LANG=en_US.UTF-8 dbus-run-session -- ./bin/test -V'
+
+      - name: Verify headless CLI and offscreen GUI smoke render
+        run: |
+          su tester -c './build/chitra --version'
+          su tester -c './build/chitra --help'
+          su tester -c 'mkdir -p /tmp/chitra-smoke-data /tmp/chitra-smoke-cache'
+          su tester -c 'LANG=en_US.UTF-8 XDG_DATA_HOME=/tmp/chitra-smoke-data XDG_CACHE_HOME=/tmp/chitra-smoke-cache CHITRA_OFFLINE=1 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software OMARCHY_LOOK_SCREENSHOT=/tmp/chitra-smoke.png OMARCHY_LOOK_SIZE=960x640 OMARCHY_LOOK_DELAY_MS=600 ./build/chitra'
+          test -s /tmp/chitra-smoke.png
+
+      - name: Verify CMake install layout
+        run: |
+          cmake --install build --prefix /tmp/chitra-stage
+          test -x /tmp/chitra-stage/bin/chitra
+          test -f /tmp/chitra-stage/share/applications/chitra.desktop
+          test -f /tmp/chitra-stage/share/icons/hicolor/scalable/apps/chitra.svg
+          test -f /tmp/chitra-stage/share/licenses/chitra/LICENSE

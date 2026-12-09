@@ -1,5 +1,7 @@
-// chitra — one line on what it does.
+// chitra — Lightweight Apple Photos viewer for Linux.
 
+#include <QDir>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QKeySequence>
@@ -38,16 +40,35 @@ int main(int argc, char *argv[]) {
     app.installTranslator(&translator);
 
     Theme theme;
-    Backend backend;
+    chitra::Backend backend;
+
+    // Optional folder argument lets `chitra /path/to/photos` (or `omarchy agent look app`)
+    // open straight into a local folder alongside or instead of iCloud.
+    const QStringList args = app.arguments();
+    if (args.size() >= 2 && QFileInfo(args.at(1)).isDir()) {
+        const QString sid = backend.addLocalFolderPath(args.at(1));
+        if (!sid.isEmpty())
+            backend.setSourceFilter(sid);
+    }
 
     QQmlApplicationEngine engine;
+    engine.addImageProvider(QStringLiteral("chitra"), backend.createImageProvider());
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
+    QObject::connect(&translator, &Translator::changed, &backend, &chitra::Backend::reformatDates);
     engine.rootContext()->setContextProperty("translator", &translator);
     engine.rootContext()->setContextProperty("theme", &theme);
     engine.rootContext()->setContextProperty("backend", &backend);
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;
+
+    // Refresh on window focus (debounced inside Backend).
+    if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst())) {
+        QObject::connect(window, &QWindow::activeChanged, &backend, [window, &backend] {
+            if (window->isActive())
+                backend.onWindowActivated();
+        });
+    }
 
     // `omarchy agent look app` runs the app offscreen with these set, to see
     // the window without a display: size it to OMARCHY_LOOK_SIZE when given,
@@ -78,5 +99,7 @@ int main(int argc, char *argv[]) {
         });
     }
 
-    return app.exec();
+    const int rc = app.exec();
+    backend.detachImageProvider();
+    return rc;
 }

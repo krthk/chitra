@@ -8,8 +8,9 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from .probe import ProbeResult, run_probe
+from .probe import ProbeResult, default_session_dir, run_probe
 from .redact import redact_email
+from .server import SyncServer
 
 
 def _print_human_report(res: ProbeResult) -> None:
@@ -88,6 +89,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     probe_cmd.add_argument("--samples", type=int, default=5, help="Number of newest items to inspect (default: 5)")
     probe_cmd.add_argument("--json", action="store_true", help="Emit redacted JSON report")
+
+    serve_cmd = sub.add_parser("serve", help="Run the JSON-lines sync sidecar daemon for Chitra")
+    serve_cmd.add_argument("--db", type=Path, required=True, help="Path to SQLite WAL catalog.db")
+    serve_cmd.add_argument("--cache-dir", type=Path, required=True, help="Path to two-tier disk cache root")
+    serve_cmd.add_argument("--session-dir", type=Path, default=None, help="Directory for iCloud session cookies")
     return parser
 
 
@@ -107,6 +113,14 @@ def main(argv: list[str] | None = None) -> int:
         else:
             _print_human_report(res)
         return 0 if res.ok else 1
+
+    if args.command == "serve":
+        server = SyncServer(
+            db_path=args.db,
+            cache_dir=args.cache_dir,
+            session_dir=args.session_dir or default_session_dir(),
+        )
+        return server.run_forever()
 
     parser.print_help()
     return 1

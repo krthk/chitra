@@ -1,0 +1,43 @@
+# Maintainer: Chitra Contributors
+pkgname=chitra
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc="Lightweight Apple Photos viewer for Linux"
+arch=('x86_64')
+url="https://github.com/@REPO@"
+license=('MIT')
+depends=(
+  'qt6-base'
+  'qt6-declarative'
+  'qt6-svg'
+  'qt6-wayland'
+  'qt6-imageformats'
+  'kimageformats'
+  'libheif'
+  'libde265'
+  'sqlite'
+  'python'
+  'uv'
+)
+makedepends=('cmake' 'gcc')
+checkdepends=('dbus' 'noto-fonts')
+source=("${pkgname}-${pkgver}.tar.gz::https://github.com/@REPO@/releases/download/v${pkgver}/${pkgname}-${pkgver}-src.tar.gz")
+sha256sums=('@SHA256@')
+
+build() {
+  cd "${pkgname}-${pkgver}"
+  cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+  cmake --build build -j"$(nproc)"
+}
+
+check() {
+  cd "${pkgname}-${pkgver}"
+  dbus-run-session -- ctest --test-dir build --output-on-failure
+}
+
+package() {
+  cd "${pkgname}-${pkgver}"
+  DESTDIR="$pkgdir" cmake --install build
+  install -dm755 "$pkgdir/usr/lib/chitra/sync"
+  cp -r sync/pyproject.toml sync/uv.lock sync/.python-version sync/src "$pkgdir/usr/lib/chitra/sync/"
+}

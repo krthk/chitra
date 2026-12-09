@@ -1,9 +1,9 @@
 # Chitra — Architecture & MVP (v0.1) Design Document
 
-**Status:** Verified via live `chitra probe` (M0 complete) — ready for M1 implementation  
-**Repository:** `~/Work/chitra`  
+**Status:** Implemented (v0.1 MVP)  
+**Repository:** `chitra`  
 **Target Platform:** Linux desktop (Omarchy / Arch / Hyprland / Wayland)  
-**Target Scale:** 65,945 verified items across `PrimarySync` (1,104) + `SharedSync-*` (64,841), optimized for quickly viewing and grabbing recent iPhone photos
+**Target Scale:** 50,000+ photos & videos across `PrimarySync` + `SharedSync-*`, optimized for quickly viewing and grabbing recent iPhone photos
 
 ---
 
@@ -20,11 +20,11 @@ Chitra is a lightweight, native Apple Photos viewer for Linux. Its primary daily
 6. **Event-driven, Omarchy-native:** Refresh on window focus and manual `R` (no background timer polling), live Omarchy theme/rounding/language following, `xdg-desktop-portal` file pickers, keyboard-first navigation.
 
 ### Verified Live Probe Findings (M0)
-Running `chitra probe` and `chitra probe --recheck` against the live account confirmed end-to-end CloudKit access and surfaced four concrete protocol details baked into M1–M3:
-1. **Unattended cached sessions & PCS work cleanly:** SRP-6a + 2FA + `trust_session()` succeeded and `--recheck` reused the trusted session with `pcsEnabled=true` and `pcsServiceIdentitiesIncluded=true` (no ADP wall).
-2. **Both `PrimarySync` and `SharedSync-*` are load-bearing:** The account has **1,104 items** (20 Favorites) in `PrimarySync` and **64,841 items** (4,236 Favorites) in `SharedSync-*` (**65,945 total**). Chitra merges all non-deleted private & shared-library zones into unified `All Photos` and `Favorites` views.
-3. **Bypass `CheckIndexingState` during zone discovery:** Apple's `CheckIndexingState` returns `FAILED` on `PrimarySync` for an unrelated album-relation index (`CPLContainerRelationNotHiddenOrDeletedByAddedDate`) while asset queries and `syncToken`s work normally. `chitra-sync` discovers zones via `zones_list()` and opens each `PhotoLibrary` with `check_indexing=False`.
-4. **CloudKit sort order & thumbnail sizing:** In `CPLAssetAndMasterByAssetDateWithoutHiddenOrDeleted`, rank `0` is **newest** — crawling with `DirectionEnum.ASCENDING` from `offset=0` yields newest-first (whereas `pyicloud`'s default `all.photos` walks oldest-first). Apple's `thumb` JPEG derivative is ~80–150 KB (`PhotoAsset.download("thumb")` returns raw `bytes`), so `chitra-sync` eagerly pre-fetches only the newest ~300–500 thumbnails and fetches older thumbnails **on-demand when scrolled into view** into Tier 1.
+Running `chitra probe` and `chitra probe --recheck` against a real iCloud account confirmed end-to-end CloudKit access and surfaced four concrete protocol details baked into M1–M3:
+1. **Unattended cached sessions & PCS work cleanly:** SRP-6a + 2FA + `trust_session()` succeeded and `--recheck` reused the trusted session with `pcsEnabled=true` and `pcsServiceIdentitiesIncluded=true` (no ADP wall when web access is enabled).
+2. **Both `PrimarySync` and `SharedSync-*` are load-bearing:** Users with an iCloud Shared Library can have the majority of their 50,000+ items in `SharedSync-*` alongside their personal `PrimarySync` zone. Chitra merges all non-deleted private & shared-library zones into unified `All Photos` and `Favorites` views.
+3. **Bypass `CheckIndexingState` during zone discovery:** Apple's `CheckIndexingState` can return `FAILED` on `PrimarySync` for an unrelated album-relation index (`CPLContainerRelationNotHiddenOrDeletedByAddedDate`) while asset queries and `syncToken`s work normally. `chitra-sync` discovers zones via `zones_list()` and opens each `PhotoLibrary` with `check_indexing=False`.
+4. **CloudKit sort order & thumbnail sizing:** In `CPLAssetAndMasterByAssetDateWithoutHiddenOrDeleted`, rank `0` is **newest** — crawling with `DirectionEnum.ASCENDING` from `offset=0` yields newest-first (whereas `pyicloud`'s default `all.photos` walks oldest-first). Apple's `thumb` JPEG derivative is ~80–150 KB (`PhotoAsset.download("thumb")` returns raw `bytes`), so `chitra-sync` eagerly pre-fetches only the newest ~250 thumbnails and fetches older thumbnails **on-demand when scrolled into view** into Tier 1.
 
 ---
 
