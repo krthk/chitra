@@ -1,6 +1,6 @@
 # Chitra — Product Roadmap
 
-**Status:** Living document. Last revised 2026-12-09 (after v0.1 MVP, commit `c1bb407`). All owner questions (Q1–Q16) decided. **Chitra is now scoped as an iCloud Photos client.**
+**Status:** Living document. Last revised 2026-12-09 (after v0.1 MVP, commit `c1bb407`). All owner questions (Q1–Q16) decided. **P0 progress:** F0.1, F0.2, F0.3 and F0.7 merged to `master`; F0.4, F0.5, F0.6 and F0.8 open. **Chitra is now scoped as an iCloud Photos client.**
 **Audience:** The owner, plus any coding agent that picks up work from this file.
 **Companion doc:** [architecture.md](architecture.md) covers *how* v0.1 is built. This file covers *what* to build next, in what order, and under what constraints.
 
@@ -124,7 +124,7 @@ These budgets are **product requirements**, not aspirations. They are measured b
 
 ### P0 — Foundations
 
-#### F0.1 Performance bench harness & CI gate — **M** `[x]` (branch `feat/F0.1-bench`, commits `5140f48`, `c373769`)
+#### F0.1 Performance bench harness & CI gate — **M** `[x]` (branch `feat/F0.1-bench`, merged in `93758b4`)
 **Why:** Performance is the #1 product criterion, so it has to be measured before features pile up.
 - `bin/bench` generates a deterministic synthetic library (**300k assets**, mixed aspect ratios, ~8% video, Live Photos, Personal and Shared Library zones) into a temp data dir with pre-baked thumbnails.
 - Measures cold start to first frame, scripted fling frame times (p50/p95/p99), viewer step latency, layout recompute, search latency, RSS at steady state, idle CPU over 30 s unfocused, and the list of loaded shared libraries at startup.
@@ -148,18 +148,18 @@ These budgets are **product requirements**, not aspirations. They are measured b
 - **Zero cost when `CHITRA_BENCH` is unset** (A/B against `f37e5be`, 300k fixture, offscreen, 3 alternating runs each, load ≤ 1.2 on 24 threads): startup CPU 0.89–0.91 s vs 0.90–0.92 s, RSS 359–362 MB vs 358–359 MB, 0 idle CPU and 0 wakeups over 30 s, 4 threads and no child processes in both. Same linked libraries; the binary grows by 97 KB (the probe code).
 - **Deviation from "fails on a >10% regression in any budget":** memory, idle wakeups/CPU, the startup module set and run sanity gate everywhere; wall-clock timings gate at +10% only on the host that recorded the baseline and are advisory (warn past +50%) on other machines, CI runners included, because a different CPU says nothing about a regression. Budgets are flagged in the report but don't fail a run, since the baseline already misses two of them.
 
-#### F0.2 GUI-thread watchdog (debug builds) — **S** `[x]` (branch `feat/F0.2-gui-watchdog`)
+#### F0.2 GUI-thread watchdog (debug builds) — **S** `[x]` (branch `feat/F0.2-gui-watchdog`, merged in `5881155`)
 - Debug builds log a warning with a backtrace whenever the GUI thread is blocked for more than 16 ms, and the bench fails if any occur during scripted runs.
 - **Built:** `src/guiwatchdog.h` / `src/guiwatchdog.cpp` (compiled in only when `CHITRA_GUI_WATCHDOG=1`, set automatically for Debug builds; inline no-ops and `using GuiApplication = QGuiApplication` in Release builds for zero overhead). Uses `chitra::GuiApplication::notify()` to time GUI-thread dispatches, disarms in `QAbstractEventDispatcher::aboutToBlock()` so idle/modal `poll()` waits produce zero wakeups, and interrupts blocked dispatches via async-signal-safe `SIGUSR2` + pre-warmed `backtrace()` (symbolized off-thread via `dladdr`/`abi::__cxa_demangle` with `-rdynamic` in Debug). Configurable via `CHITRA_WATCHDOG_THRESHOLD_MS` and `CHITRA_WATCHDOG_DISABLE=1`.
 - **Bench integration:** `src/benchprobe.cpp` tags each bench stage (`fling`, `viewer`, `layout`, `idle`) and writes `watchdog` status/stalls into the probe JSON; `bench/benchlib.py` fails `sanity_failures()` and `gui_watchdog_stalls` (`limit: 0`) whenever stalls occur during a Debug scripted run; `bin/bench --require-watchdog` enforces that the watchdog was active.
 - **Verified:** `guiWatchdogDetectsStallAndCapturesBacktrace` passes under Debug ASan/UBSan (`./bin/qa sanitizer`), catching a 55 ms test block at 16.1 ms with demangled stack frames and 0 false positives while idle. End-to-end plain Debug `bin/bench --count 1000 --require-watchdog` passed with 0 stalls (`idle wakeups: 3/3`), and failed (`exit 1`, `45.2 ms in fling` with backtrace) when a 45 ms stall was injected via `CHITRA_BENCH_TEST_STALL_MS=45`. Note: on a Debug+ASan build (4× slower than plain Debug), resize also surfaced `Theme::colors()` rebuilding a `QVariantMap` on each QML read (~21–31 ms under ASan), a useful lead for F0.8/F1.5.
 
-#### F0.3 Versioned schema migrations — **S** `[x]` (`4a9f0c2`)
+#### F0.3 Versioned schema migrations — **S** `[x]` (branch `feat/F0.3-migrations`, merged in `629acee`)
 **Why:** Nearly every later feature adds tables. Ad-hoc `ALTER TABLE` checks won't scale.
 - Use `PRAGMA user_version` with ordered migration steps, shared by the C++ `CatalogDb` and the Python `db.py` (one source of truth: SQL files in `share/migrations/NNN_*.sql` that both apply).
 - Back up `catalog.db` before running any migration; on failure, roll back and show a clear error.
 - Fold the existing `crawl_offset` and `migrate_legacy_movies` fixes into migration 001/002.
-- **Done:** `share/migrations/001–003` (baseline, `crawl_offset`, legacy movies) are embedded in C++ and packaged for `chitra-sync`. Both runners use `BEGIN IMMEDIATE` + a re-check, keep 3 `VACUUM INTO` backups, and refuse newer schemas. Mechanism is in architecture.md §5. No bench numbers: F0.1 isn't merged yet, and the open-time fast path is one `PRAGMA user_version` read.
+- **Done:** `share/migrations/001–003` (baseline, `crawl_offset`, legacy movies) are embedded in C++ and packaged for `chitra-sync`. Both runners use `BEGIN IMMEDIATE` + a re-check, keep 3 `VACUUM INTO` backups, and refuse newer schemas. Mechanism is in architecture.md §5. The open-time fast path is one `PRAGMA user_version` read. `bin/qa` gained an `installed-migrations` step that upgrades a synthetic v0.1 catalog through the staged app and sidecar, and checks a too-new catalog is refused unmodified.
 
 #### F0.4 Settings: config file + minimal Preferences panel — **M** `[ ]`
 - Omarchy-style, human-editable `~/.config/chitra/config.toml`, read at startup and watched for changes. It replaces `settings.ini` for user-facing options (keep `settings.ini` for internal state). Being a dotfile, it also carries settings between machines.
@@ -176,8 +176,8 @@ These budgets are **product requirements**, not aspirations. They are measured b
 - The UI enables or disables actions from these capabilities instead of hard-coding them.
 - Contract tests with a mocked sidecar. Don't add any write commands yet; those come in P2.
 
-#### F0.7 Focus: hide local-folder browsing — **S** `[x]` ✅
-**Done** on branch `feat/F0.7-hide-local-folders`: `[experimental] local_folders` in `settings.ini` (env `CHITRA_EXPERIMENTAL_LOCAL_FOLDERS`), default off; hides `O`, sidebar entries, empty-state hint, `?` row and `chitra /path` (prints a notice, opens iCloud); local rows and cache kept. QA: `bin/qa pr`/`release`/`sanitizer` run; not benched (F0.1 not merged yet).
+#### F0.7 Focus: hide local-folder browsing — **S** `[x]` ✅ (branch `feat/F0.7-hide-local-folders`, merged in `e319f71`)
+- **Built:** `[experimental] local_folders` in `settings.ini` (env `CHITRA_EXPERIMENTAL_LOCAL_FOLDERS`), default off; hides `O`, sidebar entries, empty-state hint, `?` row and `chitra /path` (prints a notice, opens iCloud); local rows and cache kept. QA: `bin/qa pr`/`release`/`sanitizer` pass, with window-level tests in `qa_ui_tests.cpp`; the installed smoke check opts in to local folders and also checks the default launch refuses them.
 **Why:** Owner decision: Chitra is an iCloud client for now, and local folders are parked (§6).
 - Hide the local-folder entry points (the `O` shortcut, the sidebar entry, `chitra /path` and first-run prompts) behind a `experimental.local_folders = false` config flag. **Keep the code**; don't delete `LocalFolderSource`.
 - Existing local sources in a user's catalog stay readable when the flag is on, and are hidden when it's off. Their data is never deleted automatically.
