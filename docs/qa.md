@@ -26,7 +26,8 @@ iterating, then the standard gate before handoff:
 The runner configures/builds each profile into its own `build/qa-<profile>/`
 directory (leaving developer `build/` untouched), lints QML, runs CTest suites,
 stages an install, checks the staged executable's CLI and rendered fixture PNG
-(rejecting QML stderr errors and blank renders), and verifies the locked
+(rejecting QML stderr errors and blank renders; the folder fixture is opened with
+`CHITRA_EXPERIMENTAL_LOCAL_FOLDERS=1`, and a default launch must refuse it), and verifies the locked
 `sync/.venv` sidecar entrypoint. Install dependencies as documented in README
 first (`cd sync && uv sync --frozen`). Offline profiles use private temporary
 HOME/XDG directories and software rendering; `desktop` preserves the live

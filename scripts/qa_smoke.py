@@ -114,29 +114,46 @@ def main() -> int:
         subprocess.run([binary, flag], check=True, timeout=10)
 
     shot = artifacts / "installed-smoke.png"
+    default_shot = artifacts / "installed-smoke-default.png"
     with tempfile.TemporaryDirectory(prefix="chitra-smoke-fixture-") as fixture_tmp:
         fixture_dir = Path(fixture_tmp)
         write_solid_png(fixture_dir / "smoke-red.png", 160, 120, (0xD0, 0x20, 0x40))
-        env = dict(os.environ,
-                   OMARCHY_LOOK_SCREENSHOT=str(shot),
-                   OMARCHY_LOOK_SIZE="960x640",
-                   OMARCHY_LOOK_DELAY_MS="1200")
-        proc = subprocess.run([binary, str(fixture_dir)], env=env, capture_output=True, text=True, timeout=30)
-        if proc.stdout:
-            print(proc.stdout, end="")
-        if proc.stderr:
-            print(proc.stderr, end="", file=sys.stderr)
-        if proc.returncode != 0:
-            raise SystemExit(f"Staged binary exited {proc.returncode}")
-        for bad in ("qrc:/Main.qml:", "TypeError:", "ReferenceError:"):
-            if bad in proc.stderr:
-                raise SystemExit(f"Unexpected QML error in staged smoke stderr: {bad}")
+        base_env = {k: v for k, v in os.environ.items() if k != "CHITRA_EXPERIMENTAL_LOCAL_FOLDERS"}
+        base_env.update(OMARCHY_LOOK_SIZE="960x640", OMARCHY_LOOK_DELAY_MS="1200")
 
-    if not shot.is_file():
-        raise SystemExit("Staged smoke screenshot was not created")
+        def launch(screenshot: Path, extra_env: dict[str, str]) -> subprocess.CompletedProcess:
+            env = dict(base_env, OMARCHY_LOOK_SCREENSHOT=str(screenshot), **extra_env)
+            proc = subprocess.run([binary, str(fixture_dir)], env=env, capture_output=True, text=True, timeout=30)
+            if proc.stdout:
+                print(proc.stdout, end="")
+            if proc.stderr:
+                print(proc.stderr, end="", file=sys.stderr)
+            if proc.returncode != 0:
+                raise SystemExit(f"Staged binary exited {proc.returncode}")
+            for bad in ("qrc:/Main.qml:", "TypeError:", "ReferenceError:"):
+                if bad in proc.stderr:
+                    raise SystemExit(f"Unexpected QML error in staged smoke stderr: {bad}")
+            if not screenshot.is_file():
+                raise SystemExit(f"Staged smoke screenshot was not created: {screenshot.name}")
+            return proc
+
+        # Default launch (F0.7): local folders are parked, so the folder argument is refused with
+        # a notice and the window opens on the (empty, offline) iCloud library instead.
+        default_proc = launch(default_shot, {})
+        if "local folders are an experimental feature" not in default_proc.stderr:
+            raise SystemExit("Default launch with a folder argument did not print the local-folders notice")
+        # The fixture render opts in to local folders, the only offline way to feed it real pixels.
+        launch(shot, {"CHITRA_EXPERIMENTAL_LOCAL_FOLDERS": "1"})
+
+    is_offscreen = "offscreen" in os.environ.get("QT_QPA_PLATFORM", "").lower()
+    width, height, red_pixels, distinct_colors = inspect_png_pixels(default_shot.read_bytes())
+    if width < 320 or height < 240 or distinct_colors < 3:
+        raise SystemExit(f"Default smoke render blank or too small: {width}x{height}, distinct_colors={distinct_colors}")
+    if red_pixels >= 200:
+        raise SystemExit(f"Default launch showed the local fixture (red_fixture_pixels={red_pixels}); "
+                         "local folders should be off by default")
 
     width, height, red_pixels, distinct_colors = inspect_png_pixels(shot.read_bytes())
-    is_offscreen = "offscreen" in os.environ.get("QT_QPA_PLATFORM", "").lower()
     if is_offscreen and (width, height) != (960, 640):
         raise SystemExit(f"Unexpected offscreen smoke render size: {width}x{height} (expected 960x640)")
     if width < 320 or height < 240:
@@ -147,7 +164,8 @@ def main() -> int:
             f"distinct_colors={distinct_colors} ({width}x{height})"
         )
     print(
-        f"Staged executable, install layout, {width}x{height} PNG, and rendered fixture tile "
+        f"Staged executable, install layout, default launch refusing the folder (local folders off), "
+        f"{width}x{height} PNG, and rendered fixture tile with local folders on "
         f"(red_pixels={red_pixels}, distinct_colors={distinct_colors}) verified; visual review remains separate."
     )
     return 0
