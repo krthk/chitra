@@ -50,6 +50,7 @@ sudo pacman -S --needed base-devel cmake sqlite \
 cd sync && uv sync --frozen && cd ..
 ./bin/build
 ./bin/test -V
+./bin/qa pr  # repeatable offline gate, scorecard, logs and UI screenshots
 
 # Install into ~/.local (shows up in the Omarchy app launcher)
 cmake --install build --prefix ~/.local
@@ -63,9 +64,12 @@ chitra probe
 chitra probe --recheck   # verify unattended cached session reuse
 ```
 
+See [the development QA workflow](docs/qa.md) for planning, regression coverage,
+release checks, desktop integration, and sanitizer runs. Agents start with [AGENTS.md](AGENTS.md).
+
 ## Shipping a Release
 
-Every push and pull request runs Arch Linux CI validation ([.github/workflows/test.yml](.github/workflows/test.yml)): `qmllint`, `uv sync --frozen`, CMake build, all C++/QML/Python tests, an offscreen smoke render, and install-layout verification.
+Pull requests and pushes to main/master run the standard QA and sanitizer profiles on Arch Linux ([.github/workflows/test.yml](.github/workflows/test.yml)). CI saves logs, JUnit results and screenshots even on failure. Tagged releases run the automated release profile before packaging; complete the additional [release checks](.agents/skills/chitra-qa/checklists/release.md) before tagging.
 
 To publish a release tarball, stamped Arch `PKGBUILD`, and `SHA256SUMS.txt` via [.github/workflows/release.yml](.github/workflows/release.yml):
 

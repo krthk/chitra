@@ -1,0 +1,41 @@
+# Release evidence checklist
+
+Record a row for each applicable check: PASS / FAIL / NOT_RUN / N/A, evidence,
+commit or artifact hash, environment, and reason for N/A. NOT_RUN is not PASS.
+Any P0/P1 (crash, data loss/security issue, or broken primary workflow) blocks
+release. Record lower-severity exceptions and an explicit owner decision.
+
+- [ ] `./bin/qa release` passes on the exact candidate commit. Inspect dirty/tree
+  stability metadata; a dirty run does not establish that the tagged source passed.
+- [ ] Open the dark/light, English/Danish/Arabic RTL PNGs. Review clipping,
+  overlap, contrast, focus, overlays, thumbnails and viewport/month agreement.
+  The fixture matrix is representative (dark-en, light-en, dark-da, light-ar),
+  not an exhaustive Cartesian product of all themes and languages.
+- [ ] `./bin/qa sanitizer` for C++ changes; document any unavailable sanitizer
+  coverage. It checks invalid accesses/UB, not all leaks or data races.
+- [ ] On the supported Wayland desktop (initially Omarchy/Hyprland), record Qt,
+  compositor, GPU/driver, actual Qt renderer/device, resolution and scaling.
+  Test resize, narrow/wide, focus switching, keyboard shortcuts and suspend/resume.
+  Offscreen rendering and `nvidia-smi` alone do not establish hardware rendering.
+- [ ] Copy/paste an image and drag a file into another app; verify its contents.
+  Open/cancel/complete actual portal pickers, including an export write failure.
+- [ ] Keyboard-only pass and accessible names/roles/actions for changed custom
+  controls; screen-reader verification when accessible semantics changed.
+- [ ] Exercise rapid view switches, mid-scroll resize, old-month jump, catalog
+  updates while browsing, missing/corrupt images, offline operation, sidecar exit,
+  auth failure and restart recovery. Promote new reproducible failures to tests.
+- [ ] Measure applicable performance budgets against a fixed large fixture and
+  hardware baseline. Record workload, warm/cold state, elapsed measurement window,
+  idle CPU/RSS, growth after repeated browsing, startup/scroll latency and pending
+  work. If roadmap `bin/bench`/watchdog tooling is absent, record that gap and
+  use documented reproducible measurements; do not invent benchmark results.
+- [ ] Test the release package in a disposable prefix/VM: install/start, bundled
+  resources, sidecar discovery, upgrade a synthetic prior-version catalog/cache,
+  and uninstall. The CMake staged smoke does not certify the installer or upgrades.
+- [ ] If authorized and relevant, run a separate real-iCloud smoke: trusted-session
+  reuse, newest assets, shared libraries, original download and recovery from
+  offline mode. Mocked tests cover auth/2FA routinely. Record an unavailable live
+  session as NOT_RUN; never use real credentials in CI or store them as artifacts.
+- [ ] Review logs/screenshots for private data before sharing, link retained
+  evidence, and record unresolved issues. Credential grep alone is not proof of
+  privacy. Publish only under the separately authorized release process.

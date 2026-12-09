@@ -58,18 +58,6 @@ jobs:
             kimageformats libheif libde265 \
             python uv noto-fonts
 
-      - name: Lint QML sources
-        run: |
-          set -o pipefail
-          out=$(/usr/lib/qt6/bin/qmllint --unqualified disable src/*.qml 2>&1 || true)
-          echo "$out"
-          unexpected=$(echo "$out" | grep -E '^(Warning|Error):' | grep -v 'Member "layoutDirection" not found on type "QQmlApplication"' || true)
-          if [ -n "$unexpected" ]; then
-            echo "Unexpected qmllint diagnostics:"
-            echo "$unexpected"
-            exit 1
-          fi
-
       - name: Create non-root builder and locale
         run: |
           useradd -m builder
@@ -77,11 +65,19 @@ jobs:
           sed -i 's/^#en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen
           locale-gen
 
-      - name: Build and run full test suite
+      - name: Run release QA gate
         run: |
           su builder -c 'cd sync && uv sync --frozen --no-editable'
-          su builder -c './bin/build'
-          su builder -c 'LANG=en_US.UTF-8 dbus-run-session -- ./bin/test -V'
+          su builder -c './bin/qa release'
+
+      - name: Preserve QA evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-release-${{ github.sha }}
+          path: build/qa/
+          if-no-files-found: warn
+          retention-days: 30
 
       - name: Stage release artifacts
         env:

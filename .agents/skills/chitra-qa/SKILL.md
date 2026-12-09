@@ -1,0 +1,61 @@
+---
+name: chitra-qa
+description: Use when planning, implementing, reviewing, or verifying Chitra desktop application features, bug fixes, refactors, or releases.
+---
+
+# Chitra QA
+
+Use the existing Qt/Python test suites for repeatable checks. Use exploration to
+find additional failures, then preserve confirmed bugs as executable regressions.
+
+## During planning
+
+Read [change-risk routing](checklists/change-risk.md). For each changed behavior,
+name a user-observable outcome, the state/fixture that exercises it, the automated
+check, and any desktop/live evidence required. Identify failure/recovery paths.
+Reuse the existing harness before adding an automation framework or test API.
+
+## During implementation
+
+- Add tests at the lowest useful layer: model/database/sidecar first, real QML
+  interaction for input, layout or focus behavior. Test helpers stay in tests.
+- UI tests send window-level events. Find controls by stable identity; ensure
+  delegates exist and are inside the viewport. Directly invoking a handler does
+  not establish clickability. Use bounded condition waits for layout/image work.
+- Derive expectations from known fixtures. A March jump must show known March
+  assets and image pixels in the viewport; the handler assigning a month label
+  is insufficient. Test resize, scrolling away, and jumping again.
+- Prove regressions detect a fault using the pre-fix revision or an isolated
+  deliberate mutation. Preserve the developer's changes; never mutate a live
+  catalog or silently include someone else's fixes in your commit.
+
+## Before handoff
+
+Run `./bin/qa pr` from any directory. Dependencies are the same as `bin/test`,
+plus Qt's `qmllint`; sync dependencies must already be installed with
+`cd sync && uv sync --frozen`. The command does not install dependencies.
+
+Inspect `build/qa/<run>/scorecard.md`, `results.json`, logs and `ctest.xml`.
+Screenshots are evidence for visual review, not automatically approved layouts.
+A failure blocks a passing QA claim; missing tools or skipped checks are gaps.
+For UI work, inspect the relevant PNGs for clipping, overlap, focus and contrast.
+Do not describe generated screenshots as visually reviewed until you open them.
+
+Report the acceptance criteria covered, command/result, commit and dirty state,
+artifact location, and remaining failures or NOT_RUN checks. Fix, verify the
+focused regression, then rerun the gate after source changes. Never erase a
+failure by retrying without investigation. Small documentation-only work needs
+content/link review instead of application tests.
+
+## Release and deeper checks
+
+Run `./bin/qa release` for the full automated theme/language matrix, and follow
+[release checks](checklists/release.md). Run `./bin/qa sanitizer` for C++ ownership,
+thread/lifetime, image-decoding or model changes; this separate build checks ASan
+and UBSan, with leak detection explicitly disabled for framework allocations.
+
+The automatic gate isolates HOME/XDG storage, runs software/offscreen rendering,
+checks the staged executable, and never signs in. It cannot certify hardware
+performance, Wayland integration, screen-reader usability, or live iCloud.
+Record these additional checks as PASS, FAIL, NOT_RUN, or N/A with justification.
+No real account, root, desktop change or release publication is implied by QA.
