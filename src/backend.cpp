@@ -114,6 +114,9 @@ void Backend::initialize(bool autoStartICloud) {
     m_originalsBudgetGb = qBound(1, settings.value(QStringLiteral("originalsBudgetGb"), 4).toInt(), 100);
     m_cache.setOriginalsBudgetBytes(static_cast<qint64>(m_originalsBudgetGb) * 1024LL * 1024LL * 1024LL);
 
+    // Keep backend.dateBuckets in sync whenever PhotoRowModel recomputes rows for a new column count.
+    connect(&m_rowModel, &PhotoRowModel::columnsChanged, this, &Backend::catalogUpdated);
+
     // Coalesce high-frequency crawl batch notifications (~1.2s) so the grid appends smoothly
     // without hammering SQLite or flickering delegates.
     m_reloadCoalesceTimer.setSingleShot(true);
@@ -764,6 +767,21 @@ void Backend::moveFocusEnd() {
         updateActiveMonthForRow(lastRow);
         emit scrollToRowRequested(lastRow);
     }
+}
+
+int Backend::jumpToYearMonth(int year, int month) {
+    const auto &rows = m_rowModel.rows();
+    if (rows.isEmpty())
+        return -1;
+    const int row = qBound(0, m_rowModel.firstRowForYearMonth(year, month), rows.size() - 1);
+    for (int r = row; r < rows.size(); ++r) {
+        if (!rows[r].isHeader && rows[r].count > 0) {
+            setFocusedIndex(rows[r].startIndex);
+            break;
+        }
+    }
+    prioritizeViewport(row, qMin(rows.size() - 1, row + 12));
+    return row;
 }
 
 void Backend::updateActiveMonthForRow(int rowIndex) {

@@ -130,6 +130,7 @@ public:
     Q_INVOKABLE void moveFocusPage(int deltaPages);
     Q_INVOKABLE void moveFocusHome();
     Q_INVOKABLE void moveFocusEnd();
+    Q_INVOKABLE int jumpToYearMonth(int year, int month);
     Q_INVOKABLE void openFocused();
 
     // Multi-select (keyed by compositeKey so reloads never shift selection!)

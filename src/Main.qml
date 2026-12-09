@@ -653,7 +653,7 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
 
-                            readonly property int scrubberWidth: backend.dateBuckets.length > 1 ? 78 : 0
+                            readonly property int scrubberWidth: backend.rowModel.dateBuckets.length > 1 ? 78 : 0
                             readonly property int usableWidth: Math.max(200, width - scrubberWidth - 24)
                             readonly property int computedColumns: Math.max(2, Math.floor(usableWidth / 168))
                             readonly property real tileGap: 4
@@ -973,7 +973,7 @@ ApplicationWindow {
                             Rectangle {
                                 id: scrubberRail
                                 objectName: "scrubberRail"
-                                visible: backend.dateBuckets.length > 1
+                                visible: backend.rowModel.dateBuckets.length > 1
                                 anchors.top: parent.top
                                 anchors.bottom: parent.bottom
                                 anchors.right: parent.right
@@ -989,7 +989,7 @@ ApplicationWindow {
                                     anchors.bottomMargin: 8
                                     clip: true
                                     spacing: 2
-                                    model: backend.dateBuckets
+                                    model: backend.rowModel.dateBuckets
                                     delegate: Rectangle {
                                         required property var modelData
                                         readonly property bool isActiveMonth: modelData.label === gridArea.activeMonthLabel
@@ -1018,7 +1018,21 @@ ApplicationWindow {
                                             hoverEnabled: true
                                             onEntered: scrubberRail.hoveredLabel = modelData.label
                                             onExited: scrubberRail.hoveredLabel = ""
-                                            onClicked: gridList.positionViewAtIndex(modelData.firstRow, ListView.Beginning)
+                                            onClicked: {
+                                                const label = modelData.label
+                                                const row = backend.jumpToYearMonth(modelData.year, modelData.month)
+                                                if (row >= 0) {
+                                                    gridList.positionViewAtIndex(row, ListView.Beginning)
+                                                    gridArea.activeMonthLabel = label
+                                                    viewportPrioTimer.restart()
+                                                    Qt.callLater(() => {
+                                                        if (row < gridList.count)
+                                                            gridList.positionViewAtIndex(row, ListView.Beginning)
+                                                        gridArea.activeMonthLabel = label
+                                                        viewportPrioTimer.restart()
+                                                    })
+                                                }
+                                            }
                                         }
                                     }
                                 }
