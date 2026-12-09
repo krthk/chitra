@@ -2,9 +2,9 @@
 
 ![Chitra screenshot](docs/screenshot.png)
 
-A lightweight, native Apple Photos viewer for Linux (built for Omarchy / Arch / Hyprland / Wayland).
+A lightweight, native iCloud Photos client for Linux (built for Omarchy / Arch / Hyprland / Wayland).
 
-Chitra opens in under half a second, syncs your iCloud Photos library (`PrimarySync` + iCloud Shared Libraries) newest-first using an Optimize Storage model, and lets you browse 50,000+ photos smoothly or browse local folders offline.
+Chitra opens in under half a second, syncs your iCloud Photos library (`PrimarySync` + iCloud Shared Libraries) newest-first using an Optimize Storage model, and lets you browse 50,000+ photos smoothly, including offline from what's already on disk.
 
 ## Features (v0.1 MVP)
 
@@ -13,7 +13,7 @@ Chitra opens in under half a second, syncs your iCloud Photos library (`PrimaryS
 - **Two-Tier Disk Cache:** Keeps grid thumbnails pinned in sharded directories while capping downloaded display/original files under a configurable LRU budget.
 - **Native HEIC & Color Management:** Uses Apple's edited JPEG derivatives for viewing/clipboard, decodes local HEIC/HEIF natively via `kimageformats` + `libheif`, and converts Display P3 to sRGB.
 - **Quick Linux Workflows:** Copy to clipboard (`Ctrl+C`), export originals via `xdg-desktop-portal` (`Ctrl+S`, single or multi-select batch), and drag-and-drop file URLs out of the viewer or grid.
-- **Day-1 Local Folder Fallback:** Browse any local folder offline (`O` or `chitra /path/to/folder`).
+- **Experimental: local folders (off by default).** Browsing local folders is parked while Chitra focuses on iCloud. To turn it back on, set `CHITRA_EXPERIMENTAL_LOCAL_FOLDERS=1`, or add `local_folders=true` under `[experimental]` in `~/.local/share/chitra/settings.ini`. That brings back `O`, the sidebar's local folders and `chitra /path/to/folder`. Turning it off only hides local folders; it never deletes them or their cached files.
 
 See [docs/architecture.md](docs/architecture.md) for the full architecture, Mermaid diagrams, SQLite schema, and sidecar protocol.
 
@@ -28,7 +28,7 @@ See [docs/architecture.md](docs/architecture.md) for the full architecture, Merm
 | `Ctrl+S` | Export original photo(s) |
 | `R` | Refresh library (incremental sync) |
 | `S` | Toggle sidebar |
-| `O` | Add local folder |
+| `O` | Add local folder (only with experimental local folders on) |
 | `D` | Diagnostics and cache usage |
 | `Esc` | Close viewer or clear selection |
 | `?` | Show or hide shortcuts overlay |
