@@ -22,6 +22,7 @@ def _load(name: str, filename: str):
 
 qa = _load("chitra_qa", "qa.py")
 qa_smoke = _load("chitra_qa_smoke", "qa_smoke.py")
+qa_migrations = _load("chitra_qa_migrations", "qa_migrations.py")
 
 
 class QaGateTests(unittest.TestCase):
@@ -33,6 +34,14 @@ class QaGateTests(unittest.TestCase):
     def step(self, code, timeout=5):
         return qa.execute_step("example", [sys.executable, "-c", code], self.root,
                                os.environ.copy(), self.root, timeout)
+
+    def test_migration_check_rejects_a_catalog_that_was_not_upgraded(self):
+        db = self.root / "data/chitra/catalog.db"
+        qa_migrations.seed_v01(db)
+        self.assertEqual(qa_migrations.query(db, "PRAGMA user_version"), [(0,)])
+        with self.assertRaises(SystemExit) as ctx:
+            qa_migrations.check_upgraded(db, expected_backups=1)
+        self.assertIn("user_version 0", str(ctx.exception))
 
     def test_nonzero_command_is_failure_and_preserves_output(self):
         result = self.step("print('diagnostic evidence'); raise SystemExit(7)")
