@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <QCoreApplication>
 #include <QMutex>
 #include <QString>
 #include <QStringList>
@@ -9,6 +10,7 @@
 
 #include <optional>
 
+#include "schemamigrations.h"
 #include "types.h"
 
 struct sqlite3;
@@ -16,8 +18,11 @@ struct sqlite3;
 namespace chitra {
 
 class CatalogDb {
+    Q_DECLARE_TR_FUNCTIONS(CatalogDb)
+
 public:
-    explicit CatalogDb(const QString &dbPath);
+    // migrationsDir defaults to the SQL embedded from share/migrations (tests pass their own).
+    explicit CatalogDb(const QString &dbPath, const QString &migrationsDir = QString());
     ~CatalogDb();
 
     CatalogDb(const CatalogDb &) = delete;
@@ -27,6 +32,8 @@ public:
     void close();
     bool isOpen() const { return m_db != nullptr; }
     QString dbPath() const { return m_dbPath; }
+    // What the last open() found and did to the schema (see SchemaMigrations).
+    const MigrationOutcome &migrationOutcome() const { return m_migration; }
 
     // Source registry
     bool upsertSource(const SourceInfo &source);
@@ -59,13 +66,12 @@ public:
     // Deletes all cache_entries for the given tiers in one transaction and returns their rel_paths.
     QStringList clearTiers(const QVector<CacheTier> &tiers);
 
-    // Schema helper exposed so tests and chitra-sync share identical table definitions.
-    static const char *schemaSql();
-
 private:
     bool execSql(const char *sql, QString *errorOut = nullptr);
 
     QString m_dbPath;
+    QString m_migrationsDir;
+    MigrationOutcome m_migration;
     sqlite3 *m_db = nullptr;
     mutable QMutex m_mutex;
 };

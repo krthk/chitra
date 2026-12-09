@@ -827,6 +827,10 @@ class SyncServerTests(unittest.TestCase):
             pre_db.record_cache_entry("cs_vid_mov", "display", mov_rel, 16)
             pre_db.record_cache_entry("cs_heic_ok", "display", heic_rel, 16)
             pre_db.record_cache_entry("cs_jpg_ok", "thumb", jpg_rel, 12)
+            # Pretend this catalog predates schema versioning, so migration 003 fixes the movie row.
+            with pre_db._lock:
+                pre_db._conn.execute("PRAGMA user_version = 0")
+                pre_db._conn.commit()
             pre_db.close()
 
             orphan_tmp = cache_dir / "thumbs" / ".chitra_orphan_123"

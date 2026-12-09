@@ -134,11 +134,12 @@ These budgets are **product requirements**, not aspirations. They are measured b
 #### F0.2 GUI-thread watchdog (debug builds) — **S** `[ ]`
 - Debug builds log a warning with a backtrace whenever the GUI thread is blocked for more than 16 ms, and the bench fails if any occur during scripted runs.
 
-#### F0.3 Versioned schema migrations — **S** `[ ]`
+#### F0.3 Versioned schema migrations — **S** `[x]` (`4a9f0c2`)
 **Why:** Nearly every later feature adds tables. Ad-hoc `ALTER TABLE` checks won't scale.
 - Use `PRAGMA user_version` with ordered migration steps, shared by the C++ `CatalogDb` and the Python `db.py` (one source of truth: SQL files in `share/migrations/NNN_*.sql` that both apply).
 - Back up `catalog.db` before running any migration; on failure, roll back and show a clear error.
 - Fold the existing `crawl_offset` and `migrate_legacy_movies` fixes into migration 001/002.
+- **Done:** `share/migrations/001–003` (baseline, `crawl_offset`, legacy movies) are embedded in C++ and packaged for `chitra-sync`. Both runners use `BEGIN IMMEDIATE` + a re-check, keep 3 `VACUUM INTO` backups, and refuse newer schemas. Mechanism is in architecture.md §5. No bench numbers: F0.1 isn't merged yet, and the open-time fast path is one `PRAGMA user_version` read.
 
 #### F0.4 Settings: config file + minimal Preferences panel — **M** `[ ]`
 - Omarchy-style, human-editable `~/.config/chitra/config.toml`, read at startup and watched for changes. It replaces `settings.ini` for user-facing options (keep `settings.ini` for internal state). Being a dotfile, it also carries settings between machines.

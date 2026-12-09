@@ -1,0 +1,1 @@
+../../../../share/migrations/003_legacy_movies_to_video.sql

@@ -303,11 +303,24 @@ erDiagram
     }
 ```
 
+### Schema Migrations (F0.3)
+
+The schema is defined only by the numbered SQL files in `share/migrations/NNN_name.sql`. `PRAGMA user_version` records the last one applied. Both processes run the same files with the same rules: C++ `SchemaMigrations` (`src/schemamigrations.*`, called from `CatalogDb::open`) and Python `chitra_sync.schema` (called from `SyncDatabase.__init__`).
+
+- **Shipping the SQL:** CMake embeds `share/migrations/*.sql` into `chitra_core` as `:/migrations/*` through a glob, so the binary needs no installed data files. `sync/src/chitra_sync/migrations/` holds one relative symlink per file. The wheel that `uv sync --no-editable` builds (CI and PKGBUILD) stores them as regular files. The release tarball copies them with `cp -rL`. A new migration needs its symlink. `chitra_migration_tests` and `test_schema.py` fail if the embedded files, the packaged files and `share/migrations` disagree, or if the two runners produce different schemas or data.
+- **Who migrates:** normally the UI. `Backend::initialize` opens the catalog before it starts `chitra-sync`, so the sidecar finds the schema current and only reads the version. The sidecar migrates when it is started on its own or races with the UI.
+- **Concurrency:** if a migration is pending, the runner switches to WAL and takes `BEGIN IMMEDIATE`, waiting up to 60 s for the lock. It then reads `user_version` again: a process that lost the race finds the work done and skips. All pending steps and the version bumps commit in that one transaction.
+- **Pre-versioning databases:** v0.1 databases sit at `user_version 0` and are upgraded in place. `001_initial_schema.sql` is all `IF NOT EXISTS`. A `-- skip-if: <query>` line skips a step whose change is already there, for example `002` when `crawl_offset` exists. `003` (legacy `movie` rows) is idempotent.
+- **Backups:** before it changes a database that already has tables, the runner copies the last committed state, WAL included. A second connection runs `VACUUM INTO` while the migrating connection holds the write lock. The copy goes to `backups/catalog-<UTC yyyyMMdd-HHmmss-zzz>-v<from>.db` (0600, in a 0700 folder), and only the newest 3 copies are kept. A new, empty database is not backed up.
+- **Failure:** the transaction rolls back, so no step is partly applied, and the backup is kept. The UI shows a persistent error naming the step and the backup, and does not start the sidecar. `chitra-sync serve` emits `{"event":"error","code":"schema_migration_failed"}` and exits with status 3.
+- **Newer schema than this build knows (downgrade):** the runner checks the version before any write or `PRAGMA`. The database is not modified and no backup is made. The UI shows "made by a newer version of Chitra". The sidecar emits `code: "schema_too_new"` and exits with status 3.
+
 ### Two-Tier Cache Directory Layout
 ```text
 ~/.local/share/chitra/
 ├── catalog.db                  # SQLite WAL metadata DB (never stores image blobs)
 ├── catalog.db-wal / -shm
+├── backups/                    # Newest 3 pre-migration copies of catalog.db (F0.3)
 └── icloud-session/             # 0700 permissions; pyicloud session & trust cookies
 
 ~/.cache/chitra/

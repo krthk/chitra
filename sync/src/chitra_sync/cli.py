@@ -9,7 +9,8 @@ from pathlib import Path
 
 from . import __version__
 from .probe import ProbeResult, default_session_dir, run_probe
-from .redact import RedactingTextIO, redact_email
+from .redact import RedactingTextIO, redact_email, redact_text
+from .schema import SchemaError
 from .server import SyncServer
 
 
@@ -120,13 +121,23 @@ def main(argv: list[str] | None = None) -> int:
         redacted_err = RedactingTextIO(sys.stderr)
         sys.stderr = redacted_err
         sys.stdout = sys.stderr
-        server = SyncServer(
-            db_path=args.db,
-            cache_dir=args.cache_dir,
-            session_dir=args.session_dir or default_session_dir(),
-            out_stream=proto_out,
-            err_stream=redacted_err,
-        )
+        try:
+            server = SyncServer(
+                db_path=args.db,
+                cache_dir=args.cache_dir,
+                session_dir=args.session_dir or default_session_dir(),
+                out_stream=proto_out,
+                err_stream=redacted_err,
+            )
+        except SchemaError as exc:
+            # The catalog is too new or its upgrade was rolled back: say why, then quit
+            # instead of syncing into a schema this version doesn't understand.
+            message = redact_text(str(exc))
+            proto_out.write(json.dumps({"event": "error", "code": exc.code, "message": message}) + "\n")
+            proto_out.flush()
+            redacted_err.write(message + "\n")
+            redacted_err.flush()
+            return 3
         return server.run_forever()
 
     parser.print_help()
