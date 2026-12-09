@@ -1,21 +1,30 @@
-// Click-through regression tests: real QML, window input, synthetic local files.
+// Click-through regression tests: real QML, window input, synthetic local files & mock sidecar.
 #include <QAbstractItemModelTester>
 #include <QClipboard>
+#include <QDate>
+#include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
 #include <QJSValue>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QQueue>
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QSGRendererInterface>
 #include <QScopeGuard>
 #include <QTemporaryDir>
+#include <QTimeZone>
 #include <QWheelEvent>
 #include <QtTest>
 #include <functional>
+#include <memory>
+#include <sqlite3.h>
 
 #include "backend.h"
 #include "catalogdb.h"
@@ -25,12 +34,33 @@
 #include "translator.h"
 
 namespace {
+
+bool isOffscreenPlatform() {
+    return QGuiApplication::platformName().contains(QStringLiteral("offscreen"), Qt::CaseInsensitive);
+}
+
+QString graphicsApiName(QSGRendererInterface::GraphicsApi api) {
+    switch (api) {
+    case QSGRendererInterface::Software: return QStringLiteral("Software");
+    case QSGRendererInterface::OpenGL: return QStringLiteral("OpenGL");
+    case QSGRendererInterface::Vulkan: return QStringLiteral("Vulkan");
+    case QSGRendererInterface::Direct3D11: return QStringLiteral("Direct3D11");
+    case QSGRendererInterface::Direct3D12: return QStringLiteral("Direct3D12");
+    case QSGRendererInterface::Metal: return QStringLiteral("Metal");
+    case QSGRendererInterface::Null: return QStringLiteral("Null");
+    default: return QStringLiteral("Unknown");
+    }
+}
+
 QQuickItem *findItem(QQuickItem *root, const std::function<bool(QQuickItem *)> &matches) {
+    if (!root)
+        return nullptr;
     if (matches(root))
         return root;
-    for (auto *child : root->childItems())
+    for (auto *child : root->childItems()) {
         if (auto *found = findItem(child, matches))
             return found;
+    }
     return nullptr;
 }
 
@@ -44,19 +74,31 @@ QVariantMap mapProperty(QQuickItem *item, const char *name) {
 }
 
 bool inViewport(QQuickItem *item, QQuickItem *viewport) {
-    if (!item || !item->isVisible() || !item->isEnabled() || item->width() <= 0 || item->height() <= 0)
+    if (!item || !viewport || !item->isVisible() || !item->isEnabled()
+        || item->width() <= 0 || item->height() <= 0)
         return false;
     const QPointF point = item->mapToItem(viewport, QPointF(item->width() / 2, item->height() / 2));
     return viewport->contains(point);
 }
 
 void click(QQuickWindow *window, QQuickItem *item, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+    QVERIFY2(item != nullptr, "Attempted to click null QQuickItem");
+    QVERIFY2(item->isVisible() && item->width() > 0 && item->height() > 0,
+             qPrintable(QStringLiteral("Item not clickable: %1").arg(item->objectName())));
     const QPoint point = item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint();
     QTest::mouseMove(window, point);
     QTest::mouseClick(window, Qt::LeftButton, modifiers, point);
 }
 
+void doubleClick(QQuickWindow *window, QQuickItem *item) {
+    QVERIFY2(item != nullptr, "Attempted to double-click null QQuickItem");
+    const QPoint point = item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint();
+    QTest::mouseMove(window, point);
+    QTest::mouseDClick(window, Qt::LeftButton, Qt::NoModifier, point);
+}
+
 void wheel(QQuickWindow *window, QQuickItem *item, int delta) {
+    QVERIFY2(item != nullptr, "Attempted to wheel null QQuickItem");
     const QPointF pos = item->mapToScene(QPointF(item->width() / 2, item->height() / 2));
     QWheelEvent event(pos, window->mapToGlobal(pos.toPoint()), QPoint(), QPoint(0, delta),
                       Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
@@ -64,25 +106,300 @@ void wheel(QQuickWindow *window, QQuickItem *item, int delta) {
     QCoreApplication::sendEvent(window, &event);
 }
 
+void pressKey(QQuickWindow *window, Qt::Key key, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+    if (!window->isActive()) {
+        window->requestActivate();
+        QTest::qWait(25);
+    }
+    QTest::keyClick(window, key, modifiers);
+}
+
+void pressChar(QQuickWindow *window, char ch, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+    if (!window->isActive()) {
+        window->requestActivate();
+        QTest::qWait(25);
+    }
+    QTest::keyClick(window, ch, modifiers);
+}
+
 bool writeFile(const QString &path, const QByteArray &data) {
     QFile file(path);
     return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
 }
 
-class CancelPicker : public chitra::FilePicker {
+bool saveSolidPng(const QString &path, const QColor &color, int w = 96, int h = 72) {
+    QImage image(w, h, QImage::Format_RGB32);
+    image.fill(color);
+    return image.save(path, "PNG");
+}
+
+class ScriptedPicker : public chitra::FilePicker {
 public:
     using FilePicker::FilePicker;
-    void pickDirectory(const QString &) override { emit cancelled(); }
-    void saveFile(const QString &, const QString &) override { emit cancelled(); }
+
+    void enqueueDirectory(const QString &dirPath) { m_dirs.enqueue(dirPath); }
+    void enqueueSaveFile(const QString &filePath) { m_files.enqueue(filePath); }
+    void enqueueCancelDir() { m_dirs.enqueue(QString()); }
+    void enqueueCancelSave() { m_files.enqueue(QString()); }
+
+    void pickDirectory(const QString &) override {
+        if (m_dirs.isEmpty()) {
+            emit cancelled();
+            return;
+        }
+        const QString next = m_dirs.dequeue();
+        if (next.isEmpty())
+            emit cancelled();
+        else
+            emit directoryPicked(next);
+    }
+
+    void saveFile(const QString &, const QString &) override {
+        if (m_files.isEmpty()) {
+            emit cancelled();
+            return;
+        }
+        const QString next = m_files.dequeue();
+        if (next.isEmpty())
+            emit cancelled();
+        else
+            emit savePathPicked(next);
+    }
+
+private:
+    QQueue<QString> m_dirs;
+    QQueue<QString> m_files;
 };
+
+struct UiHarness {
+    QTemporaryDir dir;
+    QLocale oldLocale;
+    Qt::LayoutDirection oldDirection = QGuiApplication::layoutDirection();
+    ScriptedPicker picker;
+    std::unique_ptr<Translator> translator;
+    std::unique_ptr<Theme> theme;
+    std::unique_ptr<chitra::Backend> backend;
+    std::unique_ptr<QAbstractItemModelTester> modelTester;
+    QQmlApplicationEngine engine;
+    QStringList warnings;
+    QQuickWindow *window = nullptr;
+    QQuickItem *root = nullptr;
+    QString artifactPrefix;
+    bool initialized = false;
+
+    ~UiHarness() {
+        if (backend)
+            backend->detachImageProvider();
+        if (translator)
+            QCoreApplication::removeTranslator(translator.get());
+        QLocale::setDefault(oldLocale);
+        QGuiApplication::setLayoutDirection(oldDirection);
+    }
+
+    bool init(const QString &prefix,
+              const QString &language = QStringLiteral("en"),
+              bool light = false,
+              const std::function<bool(const QString &dataDir, const QString &rootDir)> &seedDb = {},
+              const QString &syncExecutable = QString(),
+              bool autoStartICloud = false) {
+        artifactPrefix = prefix;
+        if (!dir.isValid())
+            return false;
+        if (!QDir(dir.path()).mkpath("theme") || !QDir(dir.path()).mkpath("data"))
+            return false;
+        if (!writeFile(dir.filePath("language"), language.toUtf8()))
+            return false;
+        if (light) {
+            if (!writeFile(dir.filePath("theme/colors.toml"),
+                           "mode = \"light\"\nbackground = \"#eff1f5\"\nforeground = \"#4c4f69\"\naccent = \"#1e66f5\"\n"))
+                return false;
+        }
+        if (seedDb && !seedDb(dir.filePath("data"), dir.path()))
+            return false;
+
+        translator = std::make_unique<Translator>(dir.filePath("language"));
+        QCoreApplication::installTranslator(translator.get());
+        theme = std::make_unique<Theme>(dir.path());
+
+        chitra::Backend::Options options;
+        options.dataDir = dir.filePath("data");
+        options.cacheDir = dir.filePath("cache");
+        options.sessionDir = dir.filePath("session");
+        options.syncExecutable = syncExecutable;
+        options.autoStartICloud = autoStartICloud;
+        backend = std::make_unique<chitra::Backend>(options, &picker);
+        modelTester = std::make_unique<QAbstractItemModelTester>(
+            backend->rowModel(), QAbstractItemModelTester::FailureReportingMode::QtTest);
+
+        QObject::connect(&engine, &QQmlEngine::warnings, &engine, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.addImageProvider("chitra", backend->createImageProvider());
+        engine.rootContext()->setContextProperty("backend", backend.get());
+        engine.rootContext()->setContextProperty("translator", translator.get());
+        engine.rootContext()->setContextProperty("theme", theme.get());
+        engine.load(QUrl("qrc:/Main.qml"));
+        if (engine.rootObjects().isEmpty())
+            return false;
+        window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        if (!window)
+            return false;
+        if (!QTest::qWaitForWindowExposed(window))
+            return false;
+        window->requestActivate();
+        (void)QTest::qWaitForWindowActive(window, 3000);
+        root = window->contentItem();
+        initialized = (root != nullptr);
+        return initialized;
+    }
+
+    bool snapshot(const QString &name) const {
+        const QString output = qEnvironmentVariable("CHITRA_QA_ARTIFACTS");
+        if (output.isEmpty() || !window)
+            return true;
+        return window->grabWindow().save(QDir(output).filePath(artifactPrefix + "-" + name + ".png"));
+    }
+
+    void verifyGpuIfRequired() const {
+        if (qEnvironmentVariable("CHITRA_QA_REQUIRE_GPU") != QLatin1String("1") || !window)
+            return;
+        auto *ri = window->rendererInterface();
+        QVERIFY2(ri != nullptr, "Missing QSGRendererInterface on desktop run");
+        const auto api = ri->graphicsApi();
+        qInfo("Desktop GPU graphicsApi: %s (platform=%s, window=%dx%d)",
+              qPrintable(graphicsApiName(api)),
+              qPrintable(QGuiApplication::platformName()),
+              window->width(), window->height());
+        QVERIFY2(api != QSGRendererInterface::Software && api != QSGRendererInterface::Null,
+                 qPrintable(QStringLiteral("Expected hardware GPU graphics API, got %1").arg(graphicsApiName(api))));
+    }
+
+    QQuickItem *visibleTile(const QString &key) const {
+        auto *grid = named(root, "gridList");
+        return findItem(grid, [&](QQuickItem *i) {
+            return i->property("compositeKey").toString() == key && inViewport(i, grid);
+        });
+    }
+
+    QQuickItem *findMonthDelegate(int year, int month) const {
+        auto *rail = named(root, "scrubberRail");
+        auto *monthList = findItem(rail, [](QQuickItem *i) { return i->property("contentY").isValid(); });
+        return findItem(rail, [&](QQuickItem *i) {
+            const auto data = mapProperty(i, "modelData");
+            return data.value("year").toInt() == year
+                && data.value("month").toInt() == month
+                && inViewport(i, monthList);
+        });
+    }
+
+    QQuickItem *scrollScrubberToMonth(int year, int month) {
+        auto *rail = named(root, "scrubberRail");
+        auto *monthList = findItem(rail, [](QQuickItem *i) { return i->property("contentY").isValid(); });
+        if (!rail || !monthList)
+            return nullptr;
+        if (auto *existing = findMonthDelegate(year, month))
+            return existing;
+
+        // First scroll down (toward older months), then up (toward newer months) if needed.
+        for (int dirSign : {-1, 1}) {
+            for (int attempt = 0; attempt < 45; ++attempt) {
+                if (auto *found = findMonthDelegate(year, month))
+                    return found;
+                const qreal before = monthList->property("contentY").toReal();
+                wheel(window, monthList, dirSign * 360);
+                QTest::qWait(25);
+                const qreal after = monthList->property("contentY").toReal();
+                if (qFuzzyCompare(before + 1.0, after + 1.0) && !monthList->property("moving").toBool())
+                    break;
+                QElapsedTimer settle;
+                settle.start();
+                while (monthList->property("moving").toBool() && settle.elapsed() < 1500)
+                    QTest::qWait(15);
+            }
+        }
+        return findMonthDelegate(year, month);
+    }
+
+    void verifyTileRenderedColor(const QString &compositeKey,
+                                 const std::function<bool(const QColor &)> &colorMatch,
+                                 const QString &desc) {
+        QTRY_VERIFY2(visibleTile(compositeKey) != nullptr,
+                     qPrintable(QStringLiteral("Tile not visible in viewport: %1").arg(compositeKey)));
+        auto *tile = visibleTile(compositeKey);
+        auto *image = findItem(tile, [](QQuickItem *i) {
+            return i->property("source").isValid() && i->property("status").isValid();
+        });
+        QVERIFY(image);
+        QTRY_COMPARE(image->property("status").toInt(), 1); // Image.Ready
+        QSignalSpy rendered(window, &QQuickWindow::frameSwapped);
+        window->update();
+        rendered.wait(1500);
+        const QImage frame = window->grabWindow();
+        QVERIFY(!frame.isNull());
+        const QPointF pos = tile->mapToScene(QPointF(tile->width() / 2, tile->height() / 2));
+        const QPoint px = (pos * frame.devicePixelRatio()).toPoint();
+        QVERIFY2(frame.rect().contains(px),
+                 qPrintable(QStringLiteral("Sample point (%1,%2) outside frame %3x%4")
+                                .arg(px.x()).arg(px.y()).arg(frame.width()).arg(frame.height())));
+        const QColor pixel = frame.pixelColor(px);
+        QVERIFY2(colorMatch(pixel),
+                 qPrintable(QStringLiteral("Unexpected pixel %1 for %2 (%3)").arg(pixel.name(), compositeKey, desc)));
+    }
+};
+
+bool seedMultiYearCatalog(const QString &dataDir, const QString &rootDir) {
+    chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+    if (!db.open())
+        return false;
+    chitra::SourceInfo source;
+    source.sourceId = "local:qa";
+    source.kind = "local";
+    source.label = "Synthetic QA";
+    source.configJson = "{}";
+    if (!db.upsertSource(source))
+        return false;
+
+    QVector<chitra::LightAsset> assets;
+    assets.reserve(108 * 6);
+    for (QDate month(2018, 1, 15); month <= QDate(2026, 12, 15); month = month.addMonths(1)) {
+        const QString prefix = month.toString("yyyy-MM");
+        const QColor color = (month == QDate(2019, 3, 15)) ? QColor("#d02040") : QColor("#208050");
+        const QString path = QDir(rootDir).filePath(prefix + ".png");
+        if (!saveSolidPng(path, color))
+            return false;
+        for (int i = 0; i < 6; ++i) {
+            chitra::LightAsset a;
+            a.sourceId = source.sourceId;
+            a.assetId = prefix + "-" + QString::number(i);
+            a.filename = a.assetId + ".png";
+            a.localPath = path;
+            a.localDay = month.year() * 10000 + month.month() * 100 + 15;
+            a.captureEpochMs = QDateTime(month, QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch() - i * 1000;
+            a.flags = chitra::FlagLocal | (i == 0 ? chitra::FlagFavorite : 0);
+            a.width = 96;
+            a.height = 72;
+            assets.push_back(a);
+        }
+    }
+    return db.syncLocalAssets(source.sourceId, assets);
 }
+
+bool isRedPixel(const QColor &c) { return c.red() > 150 && c.green() < 100 && c.blue() < 110; }
+bool isBluePixel(const QColor &c) { return c.blue() > 150 && c.red() < 100; }
+bool isYellowPixel(const QColor &c) { return c.red() > 180 && c.green() > 160 && c.blue() < 90; }
+
+} // namespace
 
 class QaUiTests : public QObject {
     Q_OBJECT
+
 private slots:
     void initTestCase() { QQuickStyle::setStyle("Material"); }
 
-    void scrubberViewportAndMouseWorkflows_data() {
+    // 1. Scrubber jump + reflow across window sizes (offscreen) or sidebar reflow (tiling Wayland),
+    //    plus dark/light/Danish/Arabic-RTL matrix in full release mode.
+    void scrubberViewportAndReflow_data() {
         QTest::addColumn<QString>("language");
         QTest::addColumn<bool>("light");
         QTest::newRow("dark-en") << QString("en") << false;
@@ -93,205 +410,689 @@ private slots:
         }
     }
 
-    void scrubberViewportAndMouseWorkflows() {
+    void scrubberViewportAndReflow() {
         QFETCH(QString, language);
         QFETCH(bool, light);
-        const QLocale oldLocale;
-        const auto oldDirection = QGuiApplication::layoutDirection();
-        const auto restoreLocale = qScopeGuard([&] {
-            QLocale::setDefault(oldLocale);
-            QGuiApplication::setLayoutDirection(oldDirection);
-        });
-        QTemporaryDir dir;
-        QVERIFY(dir.isValid());
-        QVERIFY(QDir(dir.path()).mkpath("theme"));
-        QVERIFY(writeFile(dir.filePath("language"), language.toUtf8()));
-        if (light)
-            QVERIFY(writeFile(dir.filePath("theme/colors.toml"),
-                              "mode = \"light\"\nbackground = \"#eff1f5\"\nforeground = \"#4c4f69\"\naccent = \"#1e66f5\"\n"));
-        Translator translator(dir.filePath("language"));
-        QCoreApplication::installTranslator(&translator);
-        Theme theme(dir.path());
-        QCOMPARE(theme.light(), light);
-        QCOMPARE(QGuiApplication::layoutDirection(), language == "ar" ? Qt::RightToLeft : Qt::LeftToRight);
 
-        // A fixed catalog with 108 months. Six known assets per month, one favorite.
-        // Seed through the production DB contract; use local files without a running scanner.
-        QVERIFY(QDir(dir.path()).mkpath("data"));
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init(QString::fromLatin1(QTest::currentDataTag()), language, light, seedMultiYearCatalog));
+        QCOMPARE(ui.theme->light(), light);
+        QCOMPARE(QGuiApplication::layoutDirection(), language == "ar" ? Qt::RightToLeft : Qt::LeftToRight);
+        QCOMPARE(ui.backend->totalCount(), 648);
+        ui.verifyGpuIfRequired();
+
+        auto *grid = named(ui.root, "gridList");
+        auto *gridArea = named(ui.root, "gridArea");
+        QVERIFY(grid && gridArea);
+
+        auto verifyMarchJump = [&](const QString &shotSuffix) {
+            auto *marchItem = ui.scrollScrubberToMonth(2019, 3);
+            QVERIFY2(marchItem != nullptr, "Could not scroll scrubber rail to March 2019");
+            click(ui.window, marchItem);
+            ui.verifyTileRenderedColor("local:qa|2019-03-0", isRedPixel, "March 2019 red");
+            QTRY_VERIFY(ui.findMonthDelegate(2019, 3) && ui.findMonthDelegate(2019, 3)->property("isActiveMonth").toBool());
+            QVERIFY(ui.snapshot(shotSuffix));
+
+            // Wheel away so the next jump proves it actually scrolls again.
+            const qreal before = grid->property("contentY").toReal();
+            wheel(ui.window, grid, 360);
+            QTRY_VERIFY(grid->property("contentY").toReal() < before);
+            QTRY_VERIFY(!grid->property("moving").toBool());
+        };
+
+        if (isOffscreenPlatform()) {
+            for (const QSize size : {QSize(1400, 900), QSize(760, 540), QSize(1120, 740)}) {
+                QSignalSpy rendered(ui.window, &QQuickWindow::frameSwapped);
+                ui.window->resize(size);
+                ui.window->update();
+                QVERIFY(rendered.wait(2000));
+                QTRY_COMPARE(ui.window->size(), size);
+                verifyMarchJump(QString("march-%1x%2").arg(size.width()).arg(size.height()));
+            }
+        } else {
+            // Tiling Wayland compositors (e.g. Hyprland) own window geometry; verify scrubber jump
+            // at native compositor geometry AND after sidebar collapse reflows column count.
+            verifyMarchJump(QString("march-wayland-%1x%2").arg(ui.window->width()).arg(ui.window->height()));
+            const int colsOpen = gridArea->property("computedColumns").toInt();
+            pressChar(ui.window, 'S');
+            QTRY_VERIFY(!named(ui.root, "sidebar")->isVisible());
+            QTRY_VERIFY(gridArea->property("computedColumns").toInt() >= colsOpen);
+            verifyMarchJump(QString("march-wayland-nosidebar"));
+            pressChar(ui.window, 'S');
+            QTRY_VERIFY(named(ui.root, "sidebar")->isVisible());
+        }
+
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // 2. Multi-select, batch export, toast dismiss, viewer prev/next/copy/export-original, back.
+    void selectionViewerClipboardAndExport() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("workflow-viewer-export", "en", false, seedMultiYearCatalog));
+
+        auto *marchItem = ui.scrollScrubberToMonth(2019, 3);
+        QVERIFY(marchItem);
+        click(ui.window, marchItem);
+        QTRY_VERIFY(ui.visibleTile("local:qa|2019-03-0"));
+        QTRY_VERIFY(ui.visibleTile("local:qa|2019-03-2"));
+
+        // Click -> Shift+Click (3 selected) -> Ctrl+Click middle (2 selected)
+        click(ui.window, ui.visibleTile("local:qa|2019-03-0"));
+        const int firstIndex = ui.backend->focusedIndex();
+        click(ui.window, ui.visibleTile("local:qa|2019-03-2"), Qt::ShiftModifier);
+        QCOMPARE(ui.backend->selectedCount(), 3);
+        QVERIFY(ui.backend->isSelected(firstIndex));
+        QVERIFY(ui.backend->isSelected(firstIndex + 1));
+        QVERIFY(ui.backend->isSelected(firstIndex + 2));
+
+        click(ui.window, ui.visibleTile("local:qa|2019-03-1"), Qt::ControlModifier);
+        QCOMPARE(ui.backend->selectedCount(), 2);
+        QVERIFY(!ui.backend->isSelected(firstIndex + 1));
+
+        auto *selLabel = named(ui.root, "selectionCountLabel");
+        auto *exportBtn = named(ui.root, "exportButton");
+        QVERIFY(selLabel && selLabel->isVisible());
+        QVERIFY(exportBtn && exportBtn->property("text").toString().contains("Selected"));
+
+        // Click Export Selected -> verify 2 actual PNG files written to disk with red pixels!
+        const QString batchDir = ui.dir.filePath("exported-batch");
+        QVERIFY(QDir().mkpath(batchDir));
+        ui.picker.enqueueDirectory(batchDir);
+        click(ui.window, exportBtn);
+        QTRY_VERIFY(QFileInfo::exists(QDir(batchDir).filePath("2019-03-0.png")));
+        QTRY_VERIFY(QFileInfo::exists(QDir(batchDir).filePath("2019-03-2.png")));
+        QImage batchImg(QDir(batchDir).filePath("2019-03-0.png"));
+        QVERIFY(!batchImg.isNull());
+        QCOMPARE(batchImg.pixelColor(48, 36), QColor("#d02040"));
+
+        // Verify notice toast appears and Dismiss button clears it.
+        auto *toast = named(ui.root, "noticeToast");
+        QTRY_VERIFY(toast && toast->isVisible());
+        click(ui.window, named(ui.root, "toastDismissButton"));
+        QTRY_VERIFY(!toast->isVisible());
+
+        // Escape clears selection.
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_COMPARE(ui.backend->selectedCount(), 0);
+
+        // Double-click opens full-window viewer.
+        doubleClick(ui.window, ui.visibleTile("local:qa|2019-03-0"));
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->viewerAsset().value("filename").toString(), QString("2019-03-0.png"));
+        auto *viewerImg = named(ui.root, "viewerImage");
+        QVERIFY(viewerImg);
+        QTRY_COMPARE(viewerImg->property("status").toInt(), 1);
         {
-            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
-            QVERIFY(db.open());
+            QSignalSpy viewerRendered(ui.window, &QQuickWindow::frameSwapped);
+            ui.window->update();
+            QVERIFY(viewerRendered.wait(2000));
+        }
+
+        // Click viewer Next (›) and Prev (‹) buttons.
+        click(ui.window, named(ui.root, "viewerNextButton"));
+        QTRY_COMPARE(ui.backend->viewerAsset().value("filename").toString(), QString("2019-03-1.png"));
+        click(ui.window, named(ui.root, "viewerPrevButton"));
+        QTRY_COMPARE(ui.backend->viewerAsset().value("filename").toString(), QString("2019-03-0.png"));
+        QTest::qWait(50);
+
+        // Click viewer Copy button -> verify clipboard pixels -> dismiss toast.
+        QGuiApplication::clipboard()->clear();
+        click(ui.window, named(ui.root, "viewerCopyButton"));
+        QTRY_VERIFY(!QGuiApplication::clipboard()->image().isNull());
+        QCOMPARE(QGuiApplication::clipboard()->image().pixelColor(48, 36), QColor("#d02040"));
+        QVERIFY(ui.snapshot("viewer"));
+        QTRY_VERIFY(toast->isVisible());
+        click(ui.window, named(ui.root, "toastDismissButton"));
+        QTRY_VERIFY(!toast->isVisible());
+
+        // Click viewer Export Original -> verify real single PNG file written to disk!
+        const QString singleExport = ui.dir.filePath("exported-single.png");
+        ui.picker.enqueueSaveFile(singleExport);
+        click(ui.window, named(ui.root, "viewerExportButton"));
+        QTRY_VERIFY(QFileInfo::exists(singleExport));
+        QImage singleImg(singleExport);
+        QVERIFY(!singleImg.isNull());
+        QCOMPARE(singleImg.pixelColor(48, 36), QColor("#d02040"));
+
+        // Click Back -> closes viewer.
+        click(ui.window, named(ui.root, "viewerBackButton"));
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // 3. Empty state, Add Local Folder (empty & sidebar), source filtering, Refresh, Remove folder (×), cancel.
+    void sidebarSourcesLocalFoldersAndEmptyState() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("workflow-sources"));
+
+        const QString folderA = ui.dir.filePath("folder-alpha");
+        const QString folderB = ui.dir.filePath("folder-beta");
+        QVERIFY(QDir().mkpath(folderA) && QDir().mkpath(folderB));
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(saveSolidPng(QDir(folderA).filePath(QString("green-%1.png").arg(i)), QColor("#208050")));
+        for (int i = 0; i < 2; ++i)
+            QVERIFY(saveSolidPng(QDir(folderB).filePath(QString("blue-%1.png").arg(i)), QColor("#2050d0")));
+
+        // Verify empty state renders cleanly on empty catalog.
+        auto *emptyState = named(ui.root, "emptyState");
+        QVERIFY(emptyState && emptyState->isVisible());
+        QCOMPARE(ui.backend->totalCount(), 0);
+        QVERIFY(ui.snapshot("empty-state"));
+
+        // Cancel picker from empty state -> remains empty without errors.
+        ui.picker.enqueueCancelDir();
+        click(ui.window, named(ui.root, "emptyAddFolderButton"));
+        QTest::qWait(50);
+        QCOMPARE(ui.backend->totalCount(), 0);
+        QVERIFY(emptyState->isVisible());
+
+        // Add folderA via empty-state button -> scans 3 green photos, hides empty state.
+        ui.picker.enqueueDirectory(folderA);
+        click(ui.window, named(ui.root, "emptyAddFolderButton"));
+        QTRY_COMPARE(ui.backend->totalCount(), 3);
+        QTRY_VERIFY(!emptyState->isVisible());
+
+        // Add folderB via sidebar button -> total grows to 5 across two local sources.
+        ui.picker.enqueueDirectory(folderB);
+        click(ui.window, named(ui.root, "addFolderButton"));
+        QTRY_COMPARE(ui.backend->totalCount(), 5);
+
+        // Click folderB in sourcesList -> filters grid to folderB's 2 blue photos.
+        auto *sourcesList = named(ui.root, "sourcesList");
+        QVERIFY(sourcesList);
+        auto findSourceDelegate = [&](const QString &label) {
+            return findItem(sourcesList, [&](QQuickItem *i) {
+                const auto data = mapProperty(i, "modelData");
+                return data.value("label").toString() == label && i->isVisible() && i->height() > 0;
+            });
+        };
+        QTRY_VERIFY(findSourceDelegate("folder-beta") != nullptr);
+        auto *betaDelegate = findSourceDelegate("folder-beta");
+        click(ui.window, betaDelegate);
+        QTRY_COMPARE(ui.backend->totalCount(), 2);
+        const QString betaSourceId = ui.backend->activeSourceId();
+        QVERIFY(betaSourceId.startsWith("local:"));
+        const QVariantMap firstBeta = ui.backend->rowModel()->assetAt(0);
+        QVERIFY(firstBeta.value("filename").toString().startsWith("blue-"));
+        ui.verifyTileRenderedColor(firstBeta.value("compositeKey").toString(), isBluePixel, "folder-beta blue tile");
+
+        // Click All Photos -> returns to all 5 items.
+        click(ui.window, named(ui.root, "navAll"));
+        QTRY_COMPARE(ui.backend->totalCount(), 5);
+        QCOMPARE(ui.backend->activeSourceId(), QString());
+
+        // Click Refresh button -> runs cleanly with zero errors/warnings.
+        click(ui.window, named(ui.root, "refreshButton"));
+        QTest::qWait(100);
+        QCOMPARE(ui.backend->errorMessage(), QString());
+
+        // Click × removeSourceButton inside folder-beta delegate -> removes folderB cleanly.
+        betaDelegate = findSourceDelegate("folder-beta");
+        QVERIFY(betaDelegate);
+        auto *removeBtn = named(betaDelegate, "removeSourceButton");
+        QVERIFY(removeBtn && removeBtn->isVisible());
+        click(ui.window, removeBtn);
+        QTRY_COMPARE(ui.backend->totalCount(), 3);
+        QTRY_VERIFY(findSourceDelegate("folder-beta") == nullptr);
+        QVERIFY(findSourceDelegate("folder-alpha") != nullptr);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // 4. Diagnostics dialog controls (SpinBox, Clear Cache), shortcut suppression while dialog open,
+    //    help overlay, sidebar toggle reflow, and keyboard navigation combinations.
+    void diagnosticsAndKeyboardCombinations() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("workflow-diag-keys", "en", false, seedMultiYearCatalog));
+
+        // Seed a real dummy file in Tier-2 originals cache so Clear Cache has observable disk effect.
+        const QString cachedOrig = ui.backend->cacheManager()->storeBytes(
+            "local:qa|2019-03-0", chitra::CacheTier::Original, ".png", QByteArray(4096, 'X'));
+        QVERIFY(!cachedOrig.isEmpty() && QFileInfo::exists(cachedOrig));
+
+        // Open Diagnostics via D key.
+        pressChar(ui.window, 'D');
+        auto *diagnostics = ui.window->findChild<QObject *>("debugDialog");
+        QVERIFY(diagnostics);
+        QTRY_VERIFY(diagnostics->property("opened").toBool());
+        QVERIFY(ui.snapshot("diagnostics"));
+
+        // Verify dialogTyping suppresses bare shortcuts (pressing S must NOT close the sidebar!).
+        auto *sidebar = named(ui.root, "sidebar");
+        QVERIFY(sidebar && sidebar->isVisible());
+        pressChar(ui.window, 'S');
+        QTest::qWait(50);
+        QVERIFY(sidebar->isVisible());
+
+        // Adjust originalsBudgetSpinBox and verify backend persists the new budget.
+        auto *spinBox = named(ui.root, "originalsBudgetSpinBox");
+        QVERIFY(spinBox);
+        const int beforeBudget = ui.backend->originalsBudgetGb();
+        const int targetBudget = (beforeBudget == 8) ? 10 : 8;
+        QVERIFY(spinBox->setProperty("value", targetBudget));
+        QMetaObject::invokeMethod(spinBox, "valueModified");
+        QTRY_COMPARE(ui.backend->originalsBudgetGb(), targetBudget);
+
+        // Click Clear Cache -> verify original file evicted from disk and toast appears.
+        click(ui.window, named(ui.root, "clearCacheButton"));
+        QTRY_VERIFY(!QFileInfo::exists(cachedOrig));
+        QTRY_VERIFY(ui.backend->noticeMessage().contains("Cleared", Qt::CaseInsensitive));
+
+        // Esc closes Diagnostics.
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!diagnostics->property("visible").toBool());
+
+        // ? opens keyboard shortcuts overlay; Esc closes it.
+        pressChar(ui.window, '?');
+        auto *help = ui.window->findChild<QObject *>("help");
+        QVERIFY(help);
+        QTRY_VERIFY(help->property("opened").toBool());
+        QVERIFY(ui.snapshot("shortcuts"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!help->property("visible").toBool());
+
+        // Keyboard navigation combinations: Right/L, Down/J, Up/K, PgDown, PgUp, End, Home, X, Space.
+        QCOMPARE(ui.backend->focusedIndex(), 0);
+        pressKey(ui.window, Qt::Key_Right);
+        QTRY_COMPARE(ui.backend->focusedIndex(), 1);
+        pressChar(ui.window, 'L');
+        QTRY_COMPARE(ui.backend->focusedIndex(), 2);
+        pressChar(ui.window, 'H');
+        QTRY_COMPARE(ui.backend->focusedIndex(), 1);
+        pressKey(ui.window, Qt::Key_Down);
+        QTRY_VERIFY(ui.backend->focusedIndex() > 1);
+        const int afterDown = ui.backend->focusedIndex();
+        pressKey(ui.window, Qt::Key_Up);
+        QTRY_VERIFY(ui.backend->focusedIndex() < afterDown);
+        pressKey(ui.window, Qt::Key_PageDown);
+        QTRY_VERIFY(ui.backend->focusedIndex() > 10);
+        pressKey(ui.window, Qt::Key_End);
+        QTRY_COMPARE(ui.backend->focusedIndex(), ui.backend->totalCount() - 1);
+        pressKey(ui.window, Qt::Key_Home);
+        QTRY_COMPARE(ui.backend->focusedIndex(), 0);
+
+        pressChar(ui.window, 'X');
+        QTRY_COMPARE(ui.backend->selectedCount(), 1);
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_COMPARE(ui.backend->selectedCount(), 0);
+
+        pressKey(ui.window, Qt::Key_Space);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        pressKey(ui.window, Qt::Key_Space);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+
+        // Sidebar collapse S toggles visibility and widens gridArea.
+        auto *gridArea = named(ui.root, "gridArea");
+        const qreal widthOpen = gridArea->width();
+        pressChar(ui.window, 'S');
+        QTRY_VERIFY(!sidebar->isVisible());
+        QTRY_VERIFY(gridArea->width() > widthOpen + 150);
+        pressChar(ui.window, 'S');
+        QTRY_VERIFY(sidebar->isVisible());
+
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // 5. View-switch & reflow combinations: Favorites -> scrubber jump -> viewer step -> All Photos -> sidebar collapse -> scrubber jump.
+    void favoritesAndReflowScrubberCombinations() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("workflow-combos", "en", false, seedMultiYearCatalog));
+
+        // Switch to Favorites (108 items: 1 per month) and jump to March 2019 via scrubber.
+        click(ui.window, named(ui.root, "navFavorites"));
+        QTRY_COMPARE(ui.backend->totalCount(), 108);
+        auto *favMarch = ui.scrollScrubberToMonth(2019, 3);
+        QVERIFY2(favMarch != nullptr, "Scrubber missing March 2019 in Favorites view");
+        click(ui.window, favMarch);
+        ui.verifyTileRenderedColor("local:qa|2019-03-0", isRedPixel, "Favorites March 2019 red");
+
+        // Open viewer from Favorites, step forward to February 2019 favorite, close viewer.
+        doubleClick(ui.window, ui.visibleTile("local:qa|2019-03-0"));
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->viewerAsset().value("filename").toString(), QString("2019-03-0.png"));
+        {
+            QSignalSpy viewerRendered(ui.window, &QQuickWindow::frameSwapped);
+            ui.window->update();
+            QVERIFY(viewerRendered.wait(2000));
+        }
+        click(ui.window, named(ui.root, "viewerNextButton"));
+        QTRY_COMPARE(ui.backend->viewerAsset().value("filename").toString(), QString("2019-02-0.png"));
+        QTest::qWait(50);
+        click(ui.window, named(ui.root, "viewerBackButton"));
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+
+        // Return to All Photos, collapse sidebar (changes column count), jump to March 2019 again.
+        click(ui.window, named(ui.root, "navAll"));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        pressChar(ui.window, 'S');
+        QTRY_VERIFY(!named(ui.root, "sidebar")->isVisible());
+        {
+            QSignalSpy reflowed(ui.window, &QQuickWindow::frameSwapped);
+            ui.window->update();
+            QVERIFY(reflowed.wait(2000));
+        }
+        auto *allMarch = ui.scrollScrubberToMonth(2019, 3);
+        QVERIFY(allMarch);
+        click(ui.window, allMarch);
+        ui.verifyTileRenderedColor("local:qa|2019-03-0", isRedPixel, "All Photos March 2019 after sidebar collapse");
+        pressChar(ui.window, 'S');
+        QTRY_VERIFY(named(ui.root, "sidebar")->isVisible());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // 6. End-to-end iCloud UI states via mock JSONL sidecar:
+    //    needs_login -> Sign In dialog -> needs_2fa auto-open -> 2FA submit -> authenticated + sync progress
+    //    -> adp_blocked Retry -> Sign Out in Diagnostics, plus VIDEO and LIVE badges.
+    void icloudAuthSyncBannerAndMediaBadges() {
+        QTemporaryDir scriptDir;
+        QVERIFY(scriptDir.isValid());
+        const QString cmdLogPath = scriptDir.filePath("commands.jsonl");
+        const QString mockPath = scriptDir.filePath("mock_sidecar.py");
+        const QByteArray mockScript = QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "log_path = ") + QStringLiteral("\"%1\"\n").arg(cmdLogPath).toUtf8() + QByteArray(
+            "def emit(obj):\n"
+            "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
+            "    sys.stdout.flush()\n"
+            "resumes = 0\n"
+            "for line in sys.stdin:\n"
+            "    line = line.strip()\n"
+            "    if not line:\n"
+            "        continue\n"
+            "    msg = json.loads(line)\n"
+            "    with open(log_path, 'a') as f:\n"
+            "        f.write(json.dumps(msg) + '\\n')\n"
+            "    cmd = msg.get('cmd')\n"
+            "    if cmd == 'auth_resume':\n"
+            "        resumes += 1\n"
+            "        if resumes == 1:\n"
+            "            emit({'event': 'auth_state', 'state': 'needs_login'})\n"
+            "        else:\n"
+            "            emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'qa@example.com'})\n"
+            "    elif cmd == 'auth_login':\n"
+            "        emit({'event': 'auth_state', 'state': 'needs_2fa', 'apple_id': msg.get('apple_id', '')})\n"
+            "    elif cmd == 'auth_2fa':\n"
+            "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'qa@example.com'})\n"
+            "        emit({'event': 'sync_progress', 'phase': 'crawl', 'synced': 50, 'total': 100})\n"
+            "    elif cmd == 'sync_start':\n"
+            "        if resumes == 1:\n"
+            "            emit({'event': 'sync_progress', 'phase': 'crawl', 'synced': 50, 'total': 100})\n"
+            "            emit({'event': 'auth_state', 'state': 'adp_blocked', 'hint': 'ADP blocks web access'})\n"
+            "    elif cmd == 'sign_out':\n"
+            "        emit({'event': 'auth_state', 'state': 'needs_login'})\n"
+            "    elif cmd == 'shutdown':\n"
+            "        break\n");
+        QVERIFY(writeFile(mockPath, mockScript));
+        QVERIFY(QFile::setPermissions(mockPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+
+        auto seedBadges = [](const QString &dataDir, const QString &rootDir) {
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open())
+                return false;
             chitra::SourceInfo source;
-            source.sourceId = "local:qa";
+            source.sourceId = "local:badges";
             source.kind = "local";
-            source.label = "Synthetic QA";
+            source.label = "Media Badges";
             source.configJson = "{}";
-            QVERIFY(db.upsertSource(source));
+            if (!db.upsertSource(source))
+                return false;
+            const QString pngPath = QDir(rootDir).filePath("sample.png");
+            if (!saveSolidPng(pngPath, QColor("#208050")))
+                return false;
             QVector<chitra::LightAsset> assets;
-            for (QDate month(2018, 1, 15); month <= QDate(2026, 12, 15); month = month.addMonths(1)) {
+            chitra::LightAsset vid;
+            vid.sourceId = source.sourceId;
+            vid.assetId = "vid-1";
+            vid.filename = "clip.mov";
+            vid.localPath = pngPath;
+            vid.localDay = 20261201;
+            vid.captureEpochMs = 1796126400000LL;
+            vid.flags = chitra::FlagLocal | chitra::FlagVideo;
+            vid.width = 96;
+            vid.height = 72;
+            assets.push_back(vid);
+
+            chitra::LightAsset live;
+            live.sourceId = source.sourceId;
+            live.assetId = "live-1";
+            live.filename = "live.heic";
+            live.localPath = pngPath;
+            live.localDay = 20261201;
+            live.captureEpochMs = 1796126300000LL;
+            live.flags = chitra::FlagLocal | chitra::FlagLivePhoto | chitra::FlagFavorite;
+            live.width = 96;
+            live.height = 72;
+            assets.push_back(live);
+            if (!db.syncLocalAssets(source.sourceId, assets))
+                return false;
+            // Mark live-1 as is_live_photo=1 (as iCloud sidecar does in catalog.db) so the LIVE badge renders.
+            sqlite3 *raw = nullptr;
+            if (sqlite3_open(QDir(dataDir).filePath("catalog.db").toUtf8().constData(), &raw) != SQLITE_OK)
+                return false;
+            const int rc = sqlite3_exec(raw, "UPDATE assets SET is_live_photo = 1 WHERE asset_id = 'live-1';", nullptr, nullptr, nullptr);
+            sqlite3_close(raw);
+            return rc == SQLITE_OK;
+        };
+
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("workflow-icloud", "en", false, seedBadges, mockPath, true));
+
+        // Verify VIDEO and LIVE badges render visibly on tiles.
+        auto *vidTile = ui.visibleTile("local:badges|vid-1");
+        auto *liveTile = ui.visibleTile("local:badges|live-1");
+        QTRY_VERIFY(ui.visibleTile("local:badges|vid-1") && ui.visibleTile("local:badges|live-1"));
+        vidTile = ui.visibleTile("local:badges|vid-1");
+        liveTile = ui.visibleTile("local:badges|live-1");
+        QVERIFY(findItem(vidTile, [](QQuickItem *i) { return i->isVisible() && i->property("text").toString() == "VIDEO"; }));
+        QVERIFY(findItem(liveTile, [](QQuickItem *i) { return i->isVisible() && i->property("text").toString() == "LIVE"; }));
+
+        // 1. Mock starts in needs_login -> banner & Sign In button visible.
+        QTRY_COMPARE(ui.backend->authState(), QString("needs_login"));
+        auto *banner = named(ui.root, "banner");
+        auto *bannerBtn = named(ui.root, "bannerActionButton");
+        QVERIFY(banner && banner->isVisible());
+        QVERIFY(bannerBtn && bannerBtn->isVisible());
+
+        // 2. Click banner Sign In -> signInDialog opens -> fill fields & accept.
+        click(ui.window, bannerBtn);
+        auto *signInDialog = ui.window->findChild<QObject *>("signInDialog");
+        QVERIFY(signInDialog);
+        QTRY_VERIFY(signInDialog->property("opened").toBool());
+        auto *appleIdField = named(ui.root, "appleIdField");
+        auto *passwordField = named(ui.root, "passwordField");
+        QVERIFY(appleIdField && passwordField);
+        appleIdField->setProperty("text", "qa@example.com");
+        passwordField->setProperty("text", "synthetic-secret");
+        QMetaObject::invokeMethod(signInDialog, "accept");
+
+        // 3. Mock responds needs_2fa -> twoFactorDialog auto-opens -> fill 6-digit code & accept.
+        auto *twoFaDialog = ui.window->findChild<QObject *>("twoFactorDialog");
+        QVERIFY(twoFaDialog);
+        QTRY_COMPARE(ui.backend->authState(), QString("needs_2fa"));
+        QTRY_VERIFY(twoFaDialog->property("opened").toBool());
+        auto *codeField = named(ui.root, "twoFactorCodeField");
+        QVERIFY(codeField);
+        codeField->setProperty("text", "123456");
+        QMetaObject::invokeMethod(twoFaDialog, "accept");
+
+        // 4. Mock emits authenticated -> sync_start triggers sync_progress + adp_blocked banner.
+        QTRY_VERIFY(!twoFaDialog->property("visible").toBool());
+        QTRY_COMPARE(ui.backend->authState(), QString("adp_blocked"));
+        auto *syncBar = named(ui.root, "syncProgressBar");
+        QVERIFY(syncBar && syncBar->isVisible());
+        QVERIFY(banner->isVisible());
+        QCOMPARE(bannerBtn->property("text").toString(), QString("Retry"));
+        {
+            QSignalSpy bannerRendered(ui.window, &QQuickWindow::frameSwapped);
+            ui.window->update();
+            QVERIFY(bannerRendered.wait(2000));
+        }
+        QVERIFY(ui.snapshot("adp-banner"));
+
+        // 5. Click Retry on ADP banner -> mock returns authenticated -> banner hides!
+        click(ui.window, bannerBtn);
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        QTRY_VERIFY(!banner->isVisible());
+
+        // 6. Open Diagnostics (D) -> click Sign Out -> returns to needs_login and closes dialog!
+        pressChar(ui.window, 'D');
+        auto *diagnostics = ui.window->findChild<QObject *>("debugDialog");
+        QTRY_VERIFY(diagnostics && diagnostics->property("opened").toBool());
+        auto *signOutBtn = named(ui.root, "signOutButton");
+        QVERIFY(signOutBtn && signOutBtn->isVisible());
+        click(ui.window, signOutBtn);
+        QTRY_COMPARE(ui.backend->authState(), QString("needs_login"));
+        QTRY_VERIFY(!diagnostics->property("visible").toBool());
+
+        // Verify mock sidecar actually observed the full JSONL command sequence.
+        QFile logFile(cmdLogPath);
+        QVERIFY(logFile.open(QIODevice::ReadOnly));
+        const QString cmds = QString::fromUtf8(logFile.readAll());
+        QVERIFY2(cmds.contains("\"auth_login\""), qPrintable(cmds));
+        QVERIFY2(cmds.contains("\"auth_2fa\""), qPrintable(cmds));
+        QVERIFY2(cmds.contains("\"auth_resume\""), qPrintable(cmds));
+        QVERIFY2(cmds.contains("\"sign_out\""), qPrintable(cmds));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // 7. Large-library scale fixture (release / CHITRA_QA_SCALE=1):
+    //    25,000 items across 120 uneven months (~5,000+ mixed-height ListView rows).
+    //    Verifies scrubber accuracy across distant months and Favorites view without drift.
+    void largeLibraryScrubberScale() {
+        if (qEnvironmentVariable("CHITRA_QA_MATRIX") != QLatin1String("full")
+            && qEnvironmentVariable("CHITRA_QA_SCALE") != QLatin1String("1")) {
+            QSKIP("Large-library scale UI fixture runs in release profile (CHITRA_QA_MATRIX=full or CHITRA_QA_SCALE=1)");
+        }
+
+        auto seedLargeCatalog = [](const QString &dataDir, const QString &rootDir) {
+            const QString greenPath = QDir(rootDir).filePath("green.png");
+            const QString redPath = QDir(rootDir).filePath("red.png");
+            const QString bluePath = QDir(rootDir).filePath("blue.png");
+            const QString yellowPath = QDir(rootDir).filePath("yellow.png");
+            if (!saveSolidPng(greenPath, QColor("#208050"))
+                || !saveSolidPng(redPath, QColor("#d02040"))
+                || !saveSolidPng(bluePath, QColor("#2050d0"))
+                || !saveSolidPng(yellowPath, QColor("#e0c020")))
+                return false;
+
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            chitra::SourceInfo source;
+            source.sourceId = "local:scale";
+            source.kind = "local";
+            source.label = "Scale 25k";
+            source.configJson = "{}";
+            if (!db.upsertSource(source))
+                return false;
+
+            // 25,000 uneven items spanning 2017-01 through 2026-12 (120 months):
+            // mix of dense trip bursts (60-90 items on one day) and sparse 1-3 item days.
+            QVector<chitra::LightAsset> assets;
+            assets.reserve(25000);
+            int remaining = 25000;
+            QDate month(2017, 1, 1);
+            for (int m = 0; m < 120 && remaining > 0; ++m, month = month.addMonths(1)) {
+                const int monthsLeft = 120 - m;
+                const int baseTarget = (m % 5 == 0) ? 310 : ((m % 3 == 0) ? 140 : 195);
+                const int countForMonth = (monthsLeft == 1) ? remaining : qMin(remaining - (monthsLeft - 1) * 10, baseTarget);
+                QString path = greenPath;
+                if (month.year() == 2019 && month.month() == 3)
+                    path = redPath;
+                else if (month.year() == 2022 && month.month() == 8)
+                    path = bluePath;
+                else if (month.year() == 2017 && month.month() == 11)
+                    path = yellowPath;
+
                 const QString prefix = month.toString("yyyy-MM");
-                QImage image(96, 72, QImage::Format_RGB32);
-                image.fill(month == QDate(2019, 3, 15) ? QColor("#d02040") : QColor("#208050"));
-                const QString path = dir.filePath(prefix + ".png");
-                QVERIFY(image.save(path));
-                for (int i = 0; i < 6; ++i) {
+                for (int i = 0; i < countForMonth; ++i) {
+                    // Uneven day distribution: first 40% burst on day 22, rest spread across days 1..20.
+                    const int day = (i < countForMonth * 2 / 5) ? 22 : (1 + (i % 20));
+                    const QDate d(month.year(), month.month(), day);
                     chitra::LightAsset a;
                     a.sourceId = source.sourceId;
                     a.assetId = prefix + "-" + QString::number(i);
                     a.filename = a.assetId + ".png";
                     a.localPath = path;
-                    a.localDay = month.year() * 10000 + month.month() * 100 + 15;
-                    a.captureEpochMs = QDateTime(month, QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch() - i * 1000;
-                    a.flags = chitra::FlagLocal | (i == 0 ? chitra::FlagFavorite : 0);
+                    a.localDay = d.year() * 10000 + d.month() * 100 + d.day();
+                    a.captureEpochMs = QDateTime(d, QTime(18, 0), QTimeZone::UTC).toMSecsSinceEpoch() - i * 1000LL;
+                    a.flags = chitra::FlagLocal | ((i % 10 == 0) ? chitra::FlagFavorite : 0);
                     a.width = 96;
                     a.height = 72;
                     assets.push_back(a);
                 }
+                remaining -= countForMonth;
             }
-            QVERIFY(db.syncLocalAssets(source.sourceId, assets));
-        }
-        CancelPicker picker;
-        chitra::Backend::Options options;
-        options.dataDir = dir.filePath("data");
-        options.cacheDir = dir.filePath("cache");
-        options.sessionDir = dir.filePath("session");
-        options.autoStartICloud = false;
-        chitra::Backend backend(options, &picker);
-        QAbstractItemModelTester modelTester(backend.rowModel(), QAbstractItemModelTester::FailureReportingMode::QtTest);
-        QCOMPARE(backend.totalCount(), 648);
-        QQmlApplicationEngine engine;
-        QStringList warnings;
-        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
-            for (const auto &error : errors)
-                warnings << error.toString();
-        });
-        engine.addImageProvider("chitra", backend.createImageProvider());
-        const auto detach = qScopeGuard([&] { backend.detachImageProvider(); });
-        engine.rootContext()->setContextProperty("backend", &backend);
-        engine.rootContext()->setContextProperty("translator", &translator);
-        engine.rootContext()->setContextProperty("theme", &theme);
-        engine.load(QUrl("qrc:/Main.qml"));
-        QVERIFY(!engine.rootObjects().isEmpty());
-        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
-        QVERIFY(window);
-        QVERIFY(QTest::qWaitForWindowExposed(window));
-        window->requestActivate();
-        QVERIFY(QTest::qWaitForWindowActive(window));
-        const QString output = qEnvironmentVariable("CHITRA_QA_ARTIFACTS");
-        auto snapshot = [&](const QString &name) {
-            if (output.isEmpty())
-                return true;
-            return window->grabWindow().save(QDir(output).filePath(QString(QTest::currentDataTag()) + "-" + name + ".png"));
+            return db.syncLocalAssets(source.sourceId, assets);
         };
+
+        UiHarness ui;
         const auto failureShot = qScopeGuard([&] {
-            if (QTest::currentTestFailed()) snapshot("failure");
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
         });
-        auto *root = window->contentItem();
-        auto *grid = named(root, "gridList");
-        auto *rail = named(root, "scrubberRail");
-        QVERIFY(grid && rail);
-        auto *monthList = findItem(rail, [](QQuickItem *i) { return i->property("contentY").isValid(); });
-        QVERIFY(monthList);
-        auto march = [&] {
-            return findItem(rail, [&](QQuickItem *i) {
-                const auto data = mapProperty(i, "modelData");
-                return data.value("year").toInt() == 2019 && data.value("month").toInt() == 3 && inViewport(i, monthList);
-            });
+        QVERIFY(ui.init("scale-25k", "en", false, seedLargeCatalog));
+        QCOMPARE(ui.backend->totalCount(), 25000);
+        QVERIFY2(ui.backend->rowModel()->rowCount() > 4000,
+                 qPrintable(QStringLiteral("Expected >4000 mixed-height rows, got %1").arg(ui.backend->rowModel()->rowCount())));
+
+        struct Target {
+            int year;
+            int month;
+            const char *assetId;
+            std::function<bool(const QColor &)> colorCheck;
+            const char *label;
         };
-        auto visibleTile = [&](const QString &key) {
-            return findItem(grid, [&](QQuickItem *i) {
-                return i->property("compositeKey").toString() == key && inViewport(i, grid);
-            });
+        const QList<Target> targets = {
+            {2019, 3, "local:scale|2019-03-0", isRedPixel, "2019-03 red"},
+            {2022, 8, "local:scale|2022-08-0", isBluePixel, "2022-08 blue"},
+            {2017, 11, "local:scale|2017-11-0", isYellowPixel, "2017-11 yellow"},
         };
-        for (const QSize size : {QSize(1400, 900), QSize(760, 540), QSize(1120, 740)}) {
-            QSignalSpy rendered(window, &QQuickWindow::frameSwapped);
-            window->resize(size);
-            window->update();
-            QVERIFY(rendered.wait(2000));
-            QTRY_COMPARE(window->size(), size);
-            // Scroll the scrubber as a user would, instantiating its offscreen delegates.
-            for (int attempt = 0; attempt < 30 && !march(); ++attempt) {
-                const qreal before = monthList->property("contentY").toReal();
-                wheel(window, monthList, -360);
-                QTRY_VERIFY(march() || monthList->property("contentY").toReal() > before);
-                QTRY_VERIFY(!monthList->property("moving").toBool());
-            }
-            QTRY_VERIFY(march());
-            click(window, march());
-            // Independent oracle: the first known March asset must occupy the actual viewport.
-            QTRY_VERIFY(visibleTile("local:qa|2019-03-0"));
-            auto *tile = visibleTile("local:qa|2019-03-0");
-            auto *image = findItem(tile, [](QQuickItem *i) { return i->property("source").isValid() && i->property("status").isValid(); });
-            QVERIFY(image);
-            QTRY_COMPARE(image->property("status").toInt(), 1); // Image.Ready
-            QTRY_VERIFY(march()->property("isActiveMonth").toBool());
-            // Also prove pixels represent the fixture rather than a ready placeholder.
-            const QImage frame = window->grabWindow();
-            QVERIFY(!frame.isNull());
-            const QPointF pos = tile->mapToScene(QPointF(tile->width() / 2, tile->height() / 2));
-            const QColor pixel = frame.pixelColor((pos * frame.devicePixelRatio()).toPoint());
-            QVERIFY2(pixel.red() > 150 && pixel.green() < 100, qPrintable(pixel.name()));
-            QVERIFY(snapshot(QString("march-%1x%2").arg(size.width()).arg(size.height())));
-            // Move away by real wheel input: the next jump must do useful work each time.
-            const qreal before = grid->property("contentY").toReal();
-            wheel(window, grid, 360);
-            QTRY_VERIFY(grid->property("contentY").toReal() < before);
-            QTRY_VERIFY(!grid->property("moving").toBool());
+
+        for (const auto &t : targets) {
+            auto *monthItem = ui.scrollScrubberToMonth(t.year, t.month);
+            QVERIFY2(monthItem != nullptr, qPrintable(QStringLiteral("Scrubber missing %1").arg(t.label)));
+            QElapsedTimer jumpTimer;
+            jumpTimer.start();
+            click(ui.window, monthItem);
+            ui.verifyTileRenderedColor(QString::fromLatin1(t.assetId), t.colorCheck, QString::fromLatin1(t.label));
+            QVERIFY2(jumpTimer.elapsed() < 4000,
+                     qPrintable(QStringLiteral("Jump to %1 took %2ms").arg(t.label).arg(jumpTimer.elapsed())));
         }
-        click(window, march());
-        QTRY_VERIFY(visibleTile("local:qa|2019-03-0"));
-        auto *first = visibleTile("local:qa|2019-03-0");
-        click(window, first);
-        const int firstIndex = backend.focusedIndex();
-        QTRY_VERIFY(visibleTile("local:qa|2019-03-2"));
-        click(window, visibleTile("local:qa|2019-03-2"), Qt::ShiftModifier);
-        QCOMPARE(backend.selectedCount(), 3);
-        QVERIFY(backend.isSelected(firstIndex));
-        QVERIFY(backend.isSelected(firstIndex + 1));
-        QVERIFY(backend.isSelected(firstIndex + 2));
-        click(window, visibleTile("local:qa|2019-03-1"), Qt::ControlModifier);
-        QCOMPARE(backend.selectedCount(), 2);
-        QVERIFY(!backend.isSelected(firstIndex + 1));
-        QTest::keyClick(window, Qt::Key_Escape);
-        QCOMPARE(backend.selectedCount(), 0);
-        first = visibleTile("local:qa|2019-03-0");
-        QVERIFY(first);
-        QTest::mouseDClick(window, Qt::LeftButton, Qt::NoModifier,
-                           first->mapToScene(QPointF(first->width() / 2, first->height() / 2)).toPoint());
-        QTRY_VERIFY(backend.viewerOpen());
-        QCOMPARE(backend.viewerAsset().value("filename").toString(), QString("2019-03-0.png"));
-        auto *viewer = named(root, "viewerImage");
-        QVERIFY(viewer);
-        QTRY_COMPARE(viewer->property("status").toInt(), 1);
-        QSignalSpy viewerRendered(window, &QQuickWindow::frameSwapped);
-        window->update();
-        QVERIFY(viewerRendered.wait(2000));
-        QGuiApplication::clipboard()->clear();
-        click(window, named(root, "viewerCopyButton"));
-        QTRY_VERIFY(!QGuiApplication::clipboard()->image().isNull());
-        QCOMPARE(QGuiApplication::clipboard()->image().pixelColor(48, 36), QColor("#d02040"));
-        QVERIFY(snapshot("viewer"));
-        click(window, named(root, "viewerBackButton"));
-        QTRY_VERIFY(!backend.viewerOpen());
-        click(window, named(root, "navFavorites"));
-        QTRY_COMPARE(backend.totalCount(), 108);
-        click(window, named(root, "navAll"));
-        QTRY_COMPARE(backend.totalCount(), 648);
-        QTest::keyClick(window, Qt::Key_D);
-        auto *diagnostics = window->findChild<QObject *>("debugDialog");
-        QVERIFY(diagnostics);
-        QTRY_VERIFY(diagnostics->property("opened").toBool());
-        QVERIFY(snapshot("diagnostics"));
-        QTest::keyClick(window, Qt::Key_Escape);
-        QTRY_VERIFY(!diagnostics->property("visible").toBool());
-        QTest::keyClick(window, '?');
-        auto *help = window->findChild<QObject *>("help");
-        QVERIFY(help);
-        QTRY_VERIFY(help->property("opened").toBool());
-        QVERIFY(snapshot("shortcuts"));
-        QTest::keyClick(window, Qt::Key_Escape);
-        QTRY_VERIFY(!help->property("visible").toBool());
-        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QVERIFY(ui.snapshot("2017-11"));
+
+        // Switch to Favorites (~2,500 items) and verify March 2019 scrubber jump still hits red tile.
+        click(ui.window, named(ui.root, "navFavorites"));
+        QTRY_VERIFY(ui.backend->totalCount() >= 2400);
+        auto *favMarch = ui.scrollScrubberToMonth(2019, 3);
+        QVERIFY(favMarch);
+        click(ui.window, favMarch);
+        ui.verifyTileRenderedColor("local:scale|2019-03-0", isRedPixel, "Scale Favorites March 2019 red");
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 };
 

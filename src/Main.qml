@@ -433,6 +433,7 @@ ApplicationWindow {
                                     color: sourceDelegate.isActiveSource ? theme.foreground : (theme.colors.muted || theme.foreground)
                                 }
                                 Rectangle {
+                                    objectName: "removeSourceButton"
                                     visible: sourceDelegate.modelData.kind === "local"
                                     Layout.preferredWidth: 20
                                     Layout.preferredHeight: 20
@@ -557,6 +558,7 @@ ApplicationWindow {
 
                                 // Selection controls
                                 Label {
+                                    objectName: "selectionCountLabel"
                                     visible: backend.selectedCount > 0
                                     text: {
                                         const _lang = translator.language
@@ -583,6 +585,7 @@ ApplicationWindow {
 
                             // Thin, non-animating sync progress bar at the bottom of the top toolbar (zero 60fps CPU redraws)
                             Rectangle {
+                                objectName: "syncProgressBar"
                                 visible: backend.syncBusy
                                 anchors.left: parent.left
                                 anchors.right: parent.right
@@ -628,6 +631,7 @@ ApplicationWindow {
 
                                 PrimaryButton {
                                     id: bannerActionBtn
+                                    objectName: "bannerActionButton"
                                     visible: backend.authState === "needs_login"
                                              || backend.authState === "session_expired"
                                              || backend.authState === "needs_2fa"
@@ -650,6 +654,7 @@ ApplicationWindow {
                         // Main Grid + Year/Month Scrubber
                         Item {
                             id: gridArea
+                            objectName: "gridArea"
                             Layout.fillWidth: true
                             Layout.fillHeight: true
 
@@ -1070,12 +1075,14 @@ ApplicationWindow {
 
                                     PrimaryButton {
                                         id: emptySignInBtn
+                                        objectName: "emptySignInButton"
                                         visible: backend.authState !== "authenticated"
                                         text: qsTr("Sign in to iCloud")
                                         onClicked: signInDialog.open()
                                     }
 
                                     SecondaryButton {
+                                        objectName: "emptyAddFolderButton"
                                         text: qsTr("Add Local Folder")
                                         onClicked: backend.addLocalFolder()
                                     }
@@ -1200,6 +1207,7 @@ ApplicationWindow {
 
                             Button {
                                 id: prevBtn
+                                objectName: "viewerPrevButton"
                                 anchors.left: parent.left
                                 anchors.verticalCenter: parent.verticalCenter
                                 anchors.leftMargin: 16
@@ -1224,6 +1232,7 @@ ApplicationWindow {
 
                             Button {
                                 id: nextBtn
+                                objectName: "viewerNextButton"
                                 anchors.right: parent.right
                                 anchors.verticalCenter: parent.verticalCenter
                                 anchors.rightMargin: 16
@@ -1342,6 +1351,7 @@ ApplicationWindow {
 
             TextField {
                 id: appleIdField
+                objectName: "appleIdField"
                 Layout.fillWidth: true
                 placeholderText: qsTr("Apple ID (email)")
                 onAccepted: passwordField.forceActiveFocus()
@@ -1349,6 +1359,7 @@ ApplicationWindow {
 
             TextField {
                 id: passwordField
+                objectName: "passwordField"
                 Layout.fillWidth: true
                 placeholderText: qsTr("Password")
                 echoMode: TextInput.Password
@@ -1396,6 +1407,7 @@ ApplicationWindow {
 
             TextField {
                 id: codeField
+                objectName: "twoFactorCodeField"
                 Layout.fillWidth: true
                 placeholderText: qsTr("6-digit code")
                 onAccepted: twoFactorDialog.accept()
@@ -1458,7 +1470,7 @@ ApplicationWindow {
                     to: 100
                     value: backend.originalsBudgetGb
                     editable: true
-                    onValueModified: backend.setOriginalsBudgetGb(value)
+                    onValueModified: backend.originalsBudgetGb = value
                 }
             }
 

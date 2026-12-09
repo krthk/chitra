@@ -36,7 +36,7 @@ set_tests_properties(chitra_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscre
 add_executable(chitra_ui_tests tests/qa_ui_tests.cpp src/resources.qrc)
 target_link_libraries(chitra_ui_tests PRIVATE chitra_core Qt6::Test)
 add_test(NAME chitra_ui_tests COMMAND chitra_ui_tests)
-set_tests_properties(chitra_ui_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen TIMEOUT 120)
+set_tests_properties(chitra_ui_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen TIMEOUT 180)
 
 if(EXISTS "${CMAKE_SOURCE_DIR}/sync/.venv/bin/python")
   set(CHITRA_SYNC_PYTHON "${CMAKE_SOURCE_DIR}/sync/.venv/bin/python")
