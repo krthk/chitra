@@ -33,6 +33,11 @@ target_link_libraries(chitra_tests PRIVATE chitra_core Qt6::Test)
 add_test(NAME chitra_tests COMMAND chitra_tests)
 set_tests_properties(chitra_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
+add_executable(chitra_ui_tests tests/qa_ui_tests.cpp src/resources.qrc)
+target_link_libraries(chitra_ui_tests PRIVATE chitra_core Qt6::Test)
+add_test(NAME chitra_ui_tests COMMAND chitra_ui_tests)
+set_tests_properties(chitra_ui_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen TIMEOUT 120)
+
 if(EXISTS "${CMAKE_SOURCE_DIR}/sync/.venv/bin/python")
   set(CHITRA_SYNC_PYTHON "${CMAKE_SOURCE_DIR}/sync/.venv/bin/python")
 else()
@@ -43,6 +48,9 @@ add_test(
   COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/sync/tests" -v
 )
 set_tests_properties(chitra_sync_tests PROPERTIES ENVIRONMENT "PYTHONPATH=${CMAKE_SOURCE_DIR}/sync/src")
+
+add_test(NAME chitra_qa_runner_tests
+  COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p test_qa.py -v)
 
 # `cmake --install build --prefix ~/.local` puts the app in the launcher
 # before it is packaged; a package installs the same files under /usr.

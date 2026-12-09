@@ -10,7 +10,11 @@ permissions:
 
 jobs:
   validate:
-    name: Build, lint, and test (Arch Linux)
+    name: QA (${{ matrix.profile }}, Arch Linux)
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [pr, sanitizer]
     runs-on: ubuntu-latest
     container: archlinux:latest
     defaults:
@@ -39,41 +43,17 @@ jobs:
           sed -i 's/^#en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen
           locale-gen
 
-      - name: Lint QML sources
-        run: |
-          set -o pipefail
-          out=$(/usr/lib/qt6/bin/qmllint --unqualified disable src/*.qml 2>&1 || true)
-          echo "$out"
-          unexpected=$(echo "$out" | grep -E '^(Warning|Error):' | grep -v 'Member "layoutDirection" not found on type "QQmlApplication"' || true)
-          if [ -n "$unexpected" ]; then
-            echo "Unexpected qmllint diagnostics:"
-            echo "$unexpected"
-            exit 1
-          fi
-
       - name: Sync chitra-sync Python sidecar environment
         run: su tester -c 'cd sync && uv sync --frozen --no-editable'
 
-      - name: Build C++ binary and tests
-        run: su tester -c './bin/build'
+      - name: Run application QA gate
+        run: su tester -c './bin/qa ${{ matrix.profile }}'
 
-      - name: Run C++, QML, and Python test suites
-        run: su tester -c 'LANG=en_US.UTF-8 dbus-run-session -- ./bin/test -V'
-
-      - name: Verify headless CLI and offscreen GUI smoke render
-        run: |
-          su tester -c './build/chitra --version'
-          su tester -c './build/chitra --help'
-          su tester -c 'mkdir -p /tmp/chitra-smoke-data /tmp/chitra-smoke-cache'
-          su tester -c 'LANG=en_US.UTF-8 XDG_DATA_HOME=/tmp/chitra-smoke-data XDG_CACHE_HOME=/tmp/chitra-smoke-cache CHITRA_OFFLINE=1 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software OMARCHY_LOOK_SCREENSHOT=/tmp/chitra-smoke.png OMARCHY_LOOK_SIZE=960x640 OMARCHY_LOOK_DELAY_MS=600 ./build/chitra'
-          test -s /tmp/chitra-smoke.png
-
-      - name: Verify CMake install layout and sidecar entrypoint
-        run: |
-          cmake --install build --prefix /tmp/chitra-stage
-          test -x /tmp/chitra-stage/bin/chitra
-          test -f /tmp/chitra-stage/share/applications/chitra.desktop
-          test -f /tmp/chitra-stage/share/icons/hicolor/scalable/apps/chitra.svg
-          test -f /tmp/chitra-stage/share/licenses/chitra/LICENSE
-          su tester -c './sync/.venv/bin/chitra-sync --version'
-          su tester -c './sync/.venv/bin/python -P -m chitra_sync.cli --version'
+      - name: Preserve QA evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-${{ matrix.profile }}-${{ github.sha }}
+          path: build/qa/
+          if-no-files-found: warn
+          retention-days: 14
