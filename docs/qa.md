@@ -67,7 +67,11 @@ protection must require its check to prevent merges outside that policy.
 For C++ memory checks, the sanitizer profile enables AddressSanitizer and UBSan
 and disables leak detection for framework process-lifetime allocations. It does
 not substitute for a leak investigation or a thread sanitizer. Run it separately
-from performance measurements.
+from performance measurements. Debug builds (including `sanitizer`) also enable
+the >16 ms GUI-thread watchdog (F0.2), which logs a symbolized backtrace on
+blocking GUI dispatches and causes `bin/bench` (with `--require-watchdog` or
+any Debug build) to fail if stalls occur during scripted runs; Release builds
+compile the watchdog out completely.
 
 Automation architecture: use Qt Test against real QML and synthetic SQLite/local
 images, alongside Python sidecar tests. Keep external services behind controlled

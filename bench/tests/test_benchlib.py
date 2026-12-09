@@ -244,6 +244,41 @@ class CompareTests(unittest.TestCase):
         self.assertIn("RESULT: PASS", text)
         self.assertIn("rss_steady_mb", text)
 
+    def test_watchdog_stalls_fail_sanity_and_compare(self):
+        full = {
+            "mode": "full",
+            "assets": 100,
+            "watchdog": {
+                "enabled": True,
+                "threshold_ms": 16,
+                "stall_count": 2,
+                "stalls": [
+                    {"stage": "fling", "elapsed_ms": 42.5, "backtrace": ["chitra::slow()"]},
+                    {"stage": "viewer", "elapsed_ms": 21.0, "backtrace": ["chitra::decode()"]},
+                ],
+            },
+        }
+        problems = benchlib.sanity_failures([], full, 100)
+        self.assertTrue(any("GUI-thread watchdog detected 2 stall(s)" in p for p in problems), problems)
+        self.assertTrue(any("42.5 ms" in p and "fling" in p for p in problems), problems)
+
+        cur = bench_doc()
+        cur["metrics"]["gui_watchdog_stalls"] = 2
+        res = benchlib.compare(cur, bench_doc())
+        self.assertEqual(status(res, "gui_watchdog_stalls"), "fail")
+        self.assertTrue(res["failed"])
+
+    def test_watchdog_zero_stalls_and_require_flag(self):
+        full_ok = {"mode": "full", "assets": 100,
+                   "watchdog": {"enabled": True, "threshold_ms": 16, "stall_count": 0, "stalls": []}}
+        self.assertEqual(benchlib.sanity_failures([], full_ok, 100, require_watchdog=True), [])
+
+        full_off = {"mode": "full", "assets": 100,
+                    "watchdog": {"enabled": False, "threshold_ms": 16, "stall_count": 0, "stalls": []}}
+        self.assertEqual(benchlib.sanity_failures([], full_off, 100, require_watchdog=False), [])
+        req_problems = benchlib.sanity_failures([], full_off, 100, require_watchdog=True)
+        self.assertTrue(any("not enabled" in p for p in req_problems), req_problems)
+
 
 class BaselineFileTests(unittest.TestCase):
     def test_checked_in_baseline_is_complete(self):
