@@ -124,13 +124,13 @@ These budgets are **product requirements**, not aspirations. They are measured b
 
 ### P0 — Foundations
 
-#### F0.1 Performance bench harness & CI gate — **M** `[x]` (branch `feat/F0.1-bench`, commit `ac8a703`)
+#### F0.1 Performance bench harness & CI gate — **M** `[x]` (branch `feat/F0.1-bench`, commits `5140f48`, `c373769`)
 **Why:** Performance is the #1 product criterion, so it has to be measured before features pile up.
 - `bin/bench` generates a deterministic synthetic library (**300k assets**, mixed aspect ratios, ~8% video, Live Photos, Personal and Shared Library zones) into a temp data dir with pre-baked thumbnails.
 - Measures cold start to first frame, scripted fling frame times (p50/p95/p99), viewer step latency, layout recompute, search latency, RSS at steady state, idle CPU over 30 s unfocused, and the list of loaded shared libraries at startup.
 - Emits JSON; CI compares against `bench/baseline.json` and fails on a >10% regression in any budget.
 - **Done when:** CI runs it offscreen on every PR, and the baseline numbers are recorded in §2 (replacing the provisional RSS ceiling).
-- **Built:** `bin/bench` (driver), `build/chitra_bench_fixture` (300k library in ~5–9 s, cached per generator version), `src/benchprobe.cpp` (in-app probe, only when `CHITRA_BENCH` is set), `bench/benchlib.py` + `bench/baseline.json` (gate), CI step in `test.yml`. Gate policy and offscreen caveats are in the README "Benchmarking" section.
+- **Built:** `bin/bench` (driver), `build/chitra_bench_fixture` (300k library in ~5–9 s, cached per generator version), `src/benchprobe.cpp` (in-app probe, only when `CHITRA_BENCH` is set), `bench/benchlib.py` + `bench/baseline.json` (gate), `./bin/qa bench` profile (in the CI QA matrix). Gate policy and offscreen caveats are in the README "Benchmarking" section.
 - **Baseline (2026-12-09, i7-13700F, 24 threads, Qt 6.12.1, offscreen + software scene graph, 300,000 assets / 297,513 visible):**
 
   | Metric | Measured | Budget | |
@@ -145,6 +145,7 @@ These budgets are **product requirements**, not aspirations. They are measured b
   | Startup modules | 19 Qt modules + 10 Qt/QML plugins, no Multimedia | unchanged | `libQt6Network` also maps curl, krb5 and libproxy at startup |
 
   The two ❌ rows are existing behaviour the bench exposed, not regressions from F0.1; they are recorded under F0.8. Search latency gets measured once F1.7 exists.
+- **Zero cost when `CHITRA_BENCH` is unset** (A/B against `f37e5be`, 300k fixture, offscreen, 3 alternating runs each, load ≤ 1.2 on 24 threads): startup CPU 0.89–0.91 s vs 0.90–0.92 s, RSS 359–362 MB vs 358–359 MB, 0 idle CPU and 0 wakeups over 30 s, 4 threads and no child processes in both. Same linked libraries; the binary grows by 97 KB (the probe code).
 - **Deviation from "fails on a >10% regression in any budget":** memory, idle wakeups/CPU, the startup module set and run sanity gate everywhere; wall-clock timings gate at +10% only on the host that recorded the baseline and are advisory (warn past +50%) on other machines, CI runners included, because a different CPU says nothing about a regression. Budgets are flagged in the report but don't fail a run, since the baseline already misses two of them.
 
 #### F0.2 GUI-thread watchdog (debug builds) — **S** `[ ]`

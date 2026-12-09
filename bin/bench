@@ -93,6 +93,10 @@ def app_env(run_dir: Path, platform_name: str, mode: str, out: Path, idle_ms: in
         "CHITRA_BENCH_IDLE_MS": str(idle_ms),
         "QT_QPA_PLATFORM": platform_name,
     }
+    # Lets a sanitizer build (build/qa-sanitizer) run the scenarios with its options.
+    for var in ("ASAN_OPTIONS", "UBSAN_OPTIONS"):
+        if var in os.environ:
+            env[var] = os.environ[var]
     if platform_name == "offscreen":
         # The same CPU rasterizer everywhere, GPU or not, so runs compare.
         env["QT_QUICK_BACKEND"] = "software"
@@ -138,8 +142,9 @@ def main() -> int:
 
     if not args.no_build:
         subprocess.run([str(ROOT / "bin" / "build")], check=True, stdout=sys.stderr)
-    app = args.build_dir / "chitra"
-    gen = args.build_dir / "chitra_bench_fixture"
+    build_dir = args.build_dir.resolve()  # the app runs with the temp dir as its cwd
+    app = build_dir / "chitra"
+    gen = build_dir / "chitra_bench_fixture"
     for binary in (app, gen):
         if not binary.is_file():
             log(f"missing {binary}; run bin/build")
