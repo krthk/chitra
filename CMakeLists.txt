@@ -23,6 +23,11 @@ target_link_libraries(chitra_core PUBLIC
 target_compile_options(chitra_core PUBLIC -Wall -Wextra)
 target_compile_definitions(chitra_core PUBLIC CHITRA_VERSION="${PROJECT_VERSION}")
 
+# Schema migrations (F0.3): share/migrations/*.sql is the single source; it is
+# embedded as :/migrations/* here and shipped to chitra-sync as package data.
+file(GLOB chitra_migrations CONFIGURE_DEPENDS share/migrations/*.sql)
+qt_add_resources(chitra_core chitra_migrations PREFIX /migrations BASE share/migrations FILES ${chitra_migrations})
+
 add_executable(chitra src/main.cpp src/resources.qrc)
 target_link_libraries(chitra PRIVATE chitra_core)
 
@@ -51,6 +56,13 @@ set_tests_properties(chitra_sync_tests PROPERTIES ENVIRONMENT "PYTHONPATH=${CMAK
 
 add_test(NAME chitra_qa_runner_tests
   COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p test_qa.py -v)
+
+# Migration runner tests, including checks that C++ and chitra-sync agree.
+add_executable(chitra_migration_tests tests/migration_tests.cpp)
+target_link_libraries(chitra_migration_tests PRIVATE chitra_core Qt6::Test)
+target_compile_definitions(chitra_migration_tests PRIVATE
+  CHITRA_SOURCE_DIR="${CMAKE_SOURCE_DIR}" CHITRA_SYNC_PYTHON="${CHITRA_SYNC_PYTHON}")
+add_test(NAME chitra_migration_tests COMMAND chitra_migration_tests)
 
 # `cmake --install build --prefix ~/.local` puts the app in the launcher
 # before it is packaged; a package installs the same files under /usr.

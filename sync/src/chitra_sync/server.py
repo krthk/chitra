@@ -311,14 +311,16 @@ class SyncServer:
             self._workers.append(t)
 
     def _run_startup_migrations(self) -> None:
-        """Migrate legacy movie rows, purge video containers from image cache tiers, and sweep orphan temps."""
-        try:
-            migrated = self.db.migrate_legacy_movies()
-            if migrated:
-                self._log(f"Migrated {migrated} legacy movie master rows to video")
-        except Exception as exc:
-            self._log(f"Legacy movie migration error: {exc}")
+        """Purge video containers from image cache tiers and sweep orphan temps.
 
+        Schema and data migrations run in SyncDatabase via chitra_sync.schema.
+        """
+        mig = self.db.migration
+        if mig.migrated:
+            self._log(
+                f"Catalog schema v{mig.from_version} -> v{mig.to_version} "
+                f"(applied {list(mig.applied)}, skipped {list(mig.skipped)}, backup {mig.backup_path})"
+            )
         try:
             entries = self.db.list_cache_entries_for_tiers(("thumb", "display"))
             bad_keys: list[tuple[str, str]] = []
