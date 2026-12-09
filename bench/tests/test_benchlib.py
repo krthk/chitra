@@ -230,6 +230,15 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(status(result, "rss_steady_mb"), "skip")
         self.assertFalse(result["failed"])
 
+    def test_loaded_machine_is_noted(self):
+        cur = bench_doc()
+        cur["host"]["cpus"] = 4
+        cur["environment"]["loadavg_start"] = [6.0, 5.0, 4.0]
+        result = benchlib.compare(cur, bench_doc())
+        self.assertTrue(any("loaded" in n for n in result["notes"]))
+        cur["environment"]["loadavg_start"] = [0.5, 0.5, 0.5]
+        self.assertFalse(any("loaded" in n for n in benchlib.compare(cur, bench_doc())["notes"]))
+
     def test_report_mentions_result(self):
         text = benchlib.format_comparison(benchlib.compare(bench_doc(), bench_doc()))
         self.assertIn("RESULT: PASS", text)

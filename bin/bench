@@ -145,6 +145,11 @@ def main() -> int:
             log(f"missing {binary}; run bin/build")
             return 2
 
+    # Timings are only trustworthy on a quiet machine; record the load so every result carries its own evidence.
+    load_start = os.getloadavg()
+    cpus = len(os.sched_getaffinity(0))
+    if load_start[0] > cpus / 2:
+        log(f"WARNING: load average {load_start[0]:.1f} on {cpus} CPUs; timing metrics will be noisy")
     fixture, manifest = ensure_fixture(gen, args.fixture_cache, args.count, args.seed)
     run_dir = Path(tempfile.mkdtemp(prefix="chitra-bench-"))
     try:
@@ -184,6 +189,8 @@ def main() -> int:
             "scene_graph_backend": first.get("scene_graph_backend"),
             "qt_version": first.get("qt_version"),
             "idle_seconds": args.idle_seconds,
+            "loadavg_start": [round(v, 2) for v in load_start],
+            "loadavg_end": [round(v, 2) for v in os.getloadavg()],
             "startup_runs": len(startup_docs),
         },
         "fixture": manifest,

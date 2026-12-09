@@ -77,6 +77,7 @@ bin/bench --compare              # ...and gate against bench/baseline.json (exit
 bin/bench --startup-modules      # shared libraries loaded at startup
 bin/bench --update-baseline      # record this run as the new baseline
 bin/bench --platform wayland     # real compositor frame pacing (opens windows)
+./bin/qa bench                   # the same gate as a QA profile with a scorecard (CI runs it)
 ```
 
 It reports cold start to the first grid frame with thumbnails (median of 3 starts after a warm-up), fling frame intervals and per-frame cost (p50/p95/p99), viewer next/prev latency from the display cache, row-layout recompute and resize-to-frame time, RSS after startup and at steady state, idle CPU and context switches over 30 s unfocused plus 30 s hidden, and the startup module list. The instrumentation lives in `src/benchprobe.cpp` and only runs when `CHITRA_BENCH` is set; a normal launch pays one environment lookup.
@@ -87,7 +88,7 @@ It reports cold start to the first grid frame with thumbnails (median of 3 start
 
 ## Shipping a Release
 
-Pull requests and pushes to main/master run the standard QA and sanitizer profiles on Arch Linux ([.github/workflows/test.yml](.github/workflows/test.yml)). CI saves logs, JUnit results and screenshots even on failure. Tagged releases run the automated release profile before packaging; complete the additional [release checks](.agents/skills/chitra-qa/checklists/release.md) before tagging.
+Pull requests and pushes to main/master run the standard QA, sanitizer and bench profiles on Arch Linux ([.github/workflows/test.yml](.github/workflows/test.yml)). CI saves logs, JUnit results and screenshots even on failure. Tagged releases run the automated release profile before packaging; complete the additional [release checks](.agents/skills/chitra-qa/checklists/release.md) before tagging.
 
 To publish a release tarball, stamped Arch `PKGBUILD`, and `SHA256SUMS.txt` via [.github/workflows/release.yml](.github/workflows/release.yml):
 
