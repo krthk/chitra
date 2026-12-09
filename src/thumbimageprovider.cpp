@@ -14,6 +14,13 @@
 
 namespace chitra {
 
+// Shared thread-safe cancel & metadata state so pool threads never dereference QQuickImageResponse.
+struct ThumbImageProvider::ResponseState {
+    QAtomicInt cancelled{0};
+    QAtomicInt remoteWaiter{0};
+    QSize requestedSize;
+};
+
 namespace {
 
 constexpr int kMemCacheMaxBytes = 192 * 1024 * 1024; // 192 MiB
@@ -41,13 +48,13 @@ QImage makePlaceholder(const QSize &size, bool isVideo) {
 class AsyncPhotoResponse : public QQuickImageResponse {
     Q_OBJECT
 public:
-    AsyncPhotoResponse(const QString &sourceId, const QString &assetId,
-                       CacheTier tier, const QSize &requestedSize,
+    AsyncPhotoResponse(QString sourceId, QString assetId, CacheTier tier,
+                       std::shared_ptr<ThumbImageProvider::ResponseState> state,
                        ThumbImageProvider::CancelCallback cancelCb)
-        : m_sourceId(sourceId),
-          m_assetId(assetId),
+        : m_sourceId(std::move(sourceId)),
+          m_assetId(std::move(assetId)),
           m_tier(tier),
-          m_requestedSize(requestedSize),
+          m_state(std::move(state)),
           m_cancelCb(std::move(cancelCb)) {}
 
     QQuickTextureFactory *textureFactory() const override {
@@ -55,19 +62,17 @@ public:
     }
 
     void cancel() override {
-        if (m_cancelled.testAndSetAcquire(0, 1)) {
-            if (m_cancelCb)
-                m_cancelCb(m_sourceId, m_assetId);
+        if (m_state->cancelled.testAndSetAcquire(0, 1)) {
+            // Only forward cancellation to the sidecar if this response actually queued a
+            // remote download, and scope cancellation strictly to m_tier.
+            if (m_state->remoteWaiter.loadAcquire() != 0 && m_cancelCb)
+                m_cancelCb(m_sourceId, m_assetId, m_tier);
             emit finished();
         }
     }
 
-    bool isCancelled() const { return m_cancelled.loadAcquire() != 0; }
-    QSize requestedSize() const { return m_requestedSize; }
-    CacheTier tier() const { return m_tier; }
-
     void deliver(QImage img) {
-        if (m_cancelled.loadAcquire() != 0)
+        if (m_state->cancelled.loadAcquire() != 0)
             return;
         m_image = std::move(img);
         emit finished();
@@ -77,24 +82,23 @@ private:
     QString m_sourceId;
     QString m_assetId;
     CacheTier m_tier;
-    QSize m_requestedSize;
+    std::shared_ptr<ThumbImageProvider::ResponseState> m_state;
     ThumbImageProvider::CancelCallback m_cancelCb;
-    QAtomicInt m_cancelled{0};
     QImage m_image;
 };
 
 class DecodeRunnable : public QRunnable {
 public:
     DecodeRunnable(QPointer<AsyncPhotoResponse> response,
+                   std::shared_ptr<ThumbImageProvider::ResponseState> state,
                    QString path,
-                   QSize targetSize,
                    QString memKey,
                    QMutex *memMutex,
                    QCache<QString, QImage> *memCache,
                    bool isVideo)
         : m_response(response),
+          m_state(std::move(state)),
           m_path(std::move(path)),
-          m_targetSize(targetSize),
           m_memKey(std::move(memKey)),
           m_memMutex(memMutex),
           m_memCache(memCache),
@@ -103,17 +107,19 @@ public:
     }
 
     void run() override {
-        if (!m_response || m_response->isCancelled())
+        if (m_state->cancelled.loadAcquire() != 0)
             return;
 
-        QImage img = CacheManager::decodeImage(m_path, m_targetSize);
-        if (img.isNull())
-            img = makePlaceholder(m_targetSize, m_isVideo);
+        QImage img = CacheManager::decodeImage(m_path, m_state->requestedSize);
+        const bool decodedOk = !img.isNull();
+        if (!decodedOk)
+            img = makePlaceholder(m_state->requestedSize, m_isVideo);
 
-        if (!m_response || m_response->isCancelled())
+        if (m_state->cancelled.loadAcquire() != 0)
             return;
 
-        if (!img.isNull() && m_memMutex && m_memCache) {
+        // Only cache genuinely decoded images — never poison RAM cache with placeholders.
+        if (decodedOk && m_memMutex && m_memCache) {
             const qint64 bytes = img.sizeInBytes();
             if (bytes > 0 && bytes < kMemCacheMaxBytes / 4) {
                 QMutexLocker lock(m_memMutex);
@@ -121,10 +127,11 @@ public:
             }
         }
 
+        auto state = m_state;
         QMetaObject::invokeMethod(
-            m_response,
-            [resp = m_response, decoded = std::move(img)]() mutable {
-                if (resp && !resp->isCancelled())
+            m_response.data(),
+            [resp = m_response, state = std::move(state), decoded = std::move(img)]() mutable {
+                if (resp && state->cancelled.loadAcquire() == 0)
                     resp->deliver(std::move(decoded));
             },
             Qt::QueuedConnection);
@@ -132,8 +139,8 @@ public:
 
 private:
     QPointer<AsyncPhotoResponse> m_response;
+    std::shared_ptr<ThumbImageProvider::ResponseState> m_state;
     QString m_path;
-    QSize m_targetSize;
     QString m_memKey;
     QMutex *m_memMutex;
     QCache<QString, QImage> *m_memCache;
@@ -176,7 +183,6 @@ QString ThumbImageProvider::resolveDiskPath(const LightAsset &asset, CacheTier t
         return asset.localPath;
     }
 
-    // For iCloud assets, check checksum-keyed and assetId-keyed cache entries.
     const QString primaryKey = (tier == CacheTier::Thumb && !asset.thumbChecksum.isEmpty())
         ? asset.thumbChecksum
         : (tier == CacheTier::Display && !asset.editedChecksum.isEmpty())
@@ -189,8 +195,11 @@ QString ThumbImageProvider::resolveDiskPath(const LightAsset &asset, CacheTier t
         if (const QString p = m_cache->lookupPath(asset.compositeKey(), tier, tier != CacheTier::Thumb); !p.isEmpty())
             return p;
     }
-    // Display tier falls back gracefully to Original or Thumb if Display isn't cached yet.
     if (tier == CacheTier::Display) {
+        if (!asset.originalChecksum.isEmpty()) {
+            if (const QString orig = m_cache->lookupPath(asset.originalChecksum, CacheTier::Original, true); !orig.isEmpty())
+                return orig;
+        }
         if (const QString orig = m_cache->lookupPath(asset.compositeKey(), CacheTier::Original, true); !orig.isEmpty())
             return orig;
     }
@@ -198,9 +207,9 @@ QString ThumbImageProvider::resolveDiskPath(const LightAsset &asset, CacheTier t
 }
 
 QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id, const QSize &requestedSize) {
-    // Strip optional ?r=<rev> query string.
     const int qpos = id.indexOf(QLatin1Char('?'));
     const QString cleanId = qpos >= 0 ? id.left(qpos) : id;
+    const QString queryPart = qpos >= 0 ? id.mid(qpos + 1) : QString();
 
     const int slash = cleanId.indexOf(QLatin1Char('/'));
     const QString tierStr = slash > 0 ? cleanId.left(slash) : QStringLiteral("thumb");
@@ -216,10 +225,13 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
         ? requestedSize
         : (tier == CacheTier::Thumb ? QSize(360, 360) : QSize(2560, 2560));
 
-    auto *response = new AsyncPhotoResponse(sourceId, assetId, tier, targetSize, m_cancelCb);
+    auto state = std::make_shared<ResponseState>();
+    state->requestedSize = targetSize;
 
-    const QString memKey = QStringLiteral("%1|%2|%3x%4")
-        .arg(tierStr, key)
+    auto *response = new AsyncPhotoResponse(sourceId, assetId, tier, state, m_cancelCb);
+
+    const QString memKey = QStringLiteral("%1|%2|%3|%4x%5")
+        .arg(tierStr, key, queryPart)
         .arg(targetSize.width())
         .arg(targetSize.height());
 
@@ -229,8 +241,8 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
             QImage copy = *hit;
             QMetaObject::invokeMethod(
                 response,
-                [resp = QPointer<AsyncPhotoResponse>(response), img = std::move(copy)]() mutable {
-                    if (resp && !resp->isCancelled())
+                [resp = QPointer<AsyncPhotoResponse>(response), state, img = std::move(copy)]() mutable {
+                    if (resp && state->cancelled.loadAcquire() == 0)
                         resp->deliver(std::move(img));
                 },
                 Qt::QueuedConnection);
@@ -242,9 +254,9 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
     if (!assetOpt) {
         QMetaObject::invokeMethod(
             response,
-            [resp = QPointer<AsyncPhotoResponse>(response), targetSize]() {
-                if (resp && !resp->isCancelled())
-                    resp->deliver(makePlaceholder(targetSize, false));
+            [resp = QPointer<AsyncPhotoResponse>(response), state]() {
+                if (resp && state->cancelled.loadAcquire() == 0)
+                    resp->deliver(makePlaceholder(state->requestedSize, false));
             },
             Qt::QueuedConnection);
         return response;
@@ -254,12 +266,11 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
     const QString diskPath = resolveDiskPath(asset, tier);
 
     if (!diskPath.isEmpty() && QFileInfo::exists(diskPath)) {
-        // For local images without a Tier 1 thumb yet, decode direct and also let LocalFolderSource cache it.
         if (asset.isLocal() && tier == CacheTier::Thumb && m_fetchCb && diskPath == asset.localPath)
             m_fetchCb(sourceId, assetId, CacheTier::Thumb, false);
 
         m_pool.start(
-            new DecodeRunnable(response, diskPath, targetSize, memKey, &m_memMutex, &m_memCache, asset.isVideo()),
+            new DecodeRunnable(response, state, diskPath, memKey, &m_memMutex, &m_memCache, asset.isVideo()),
             tier == CacheTier::Display ? 2 : 0);
         return response;
     }
@@ -267,19 +278,28 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
     if (asset.isLocal() && asset.isVideo()) {
         QMetaObject::invokeMethod(
             response,
-            [resp = QPointer<AsyncPhotoResponse>(response), targetSize]() {
-                if (resp && !resp->isCancelled())
-                    resp->deliver(makePlaceholder(targetSize, true));
+            [resp = QPointer<AsyncPhotoResponse>(response), state]() {
+                if (resp && state->cancelled.loadAcquire() == 0)
+                    resp->deliver(makePlaceholder(state->requestedSize, true));
             },
             Qt::QueuedConnection);
         return response;
     }
 
-    // Remote iCloud asset not yet cached on disk: register waiter and request download.
+    // Remote iCloud asset not yet cached on disk: register waiter and request high-priority download.
+    state->remoteWaiter.storeRelease(1);
     const QString waitKey = cacheTierName(tier) + QLatin1Char('|') + key;
     {
         QMutexLocker lock(&m_waitMutex);
-        m_waiters.insert(waitKey, response);
+        WaiterEntry entry;
+        entry.response = response;
+        entry.state = state;
+        entry.sourceId = sourceId;
+        entry.assetId = assetId;
+        entry.memKey = memKey;
+        entry.tier = tier;
+        entry.isVideo = asset.isVideo();
+        m_waiters.insert(waitKey, std::move(entry));
     }
 
     if (m_fetchCb)
@@ -293,24 +313,82 @@ void ThumbImageProvider::onAssetReady(const QString &sourceId, const QString &as
     const QString key = sourceId + QLatin1Char('|') + assetId;
     const QString waitKey = cacheTierName(tier) + QLatin1Char('|') + key;
 
-    QList<QPointer<QQuickImageResponse>> waiting;
+    QList<WaiterEntry> waiting;
     {
         QMutexLocker lock(&m_waitMutex);
         waiting = m_waiters.values(waitKey);
         m_waiters.remove(waitKey);
     }
 
-    for (const QPointer<QQuickImageResponse> &ptr : waiting) {
-        auto *resp = qobject_cast<AsyncPhotoResponse *>(ptr.data());
-        if (!resp || resp->isCancelled())
+    for (const WaiterEntry &entry : waiting) {
+        if (!entry.state || entry.state->cancelled.loadAcquire() != 0)
             continue;
-        const QString memKey = QStringLiteral("%1|%2|%3x%4")
-            .arg(cacheTierName(tier), key)
-            .arg(resp->requestedSize().width())
-            .arg(resp->requestedSize().height());
+        auto *resp = qobject_cast<AsyncPhotoResponse *>(entry.response.data());
+        if (!resp)
+            continue;
         m_pool.start(
-            new DecodeRunnable(resp, localPath, resp->requestedSize(), memKey, &m_memMutex, &m_memCache, false),
+            new DecodeRunnable(resp, entry.state, localPath, entry.memKey, &m_memMutex, &m_memCache, entry.isVideo),
             tier == CacheTier::Display ? 2 : 1);
+    }
+}
+
+void ThumbImageProvider::onAssetFailed(const QString &sourceId, const QString &assetId,
+                                       CacheTier tier, const QString &) {
+    const QString key = sourceId + QLatin1Char('|') + assetId;
+    const QString waitKey = cacheTierName(tier) + QLatin1Char('|') + key;
+
+    QList<WaiterEntry> waiting;
+    {
+        QMutexLocker lock(&m_waitMutex);
+        waiting = m_waiters.values(waitKey);
+        m_waiters.remove(waitKey);
+    }
+
+    for (const WaiterEntry &entry : waiting) {
+        if (!entry.state || entry.state->cancelled.loadAcquire() != 0)
+            continue;
+        auto *resp = qobject_cast<AsyncPhotoResponse *>(entry.response.data());
+        if (!resp)
+            continue;
+        QImage placeholder = makePlaceholder(entry.state->requestedSize, entry.isVideo);
+        QMetaObject::invokeMethod(
+            resp,
+            [ptr = QPointer<AsyncPhotoResponse>(resp), state = entry.state, img = std::move(placeholder)]() mutable {
+                if (ptr && state->cancelled.loadAcquire() == 0)
+                    ptr->deliver(std::move(img));
+            },
+            Qt::QueuedConnection);
+    }
+}
+
+void ThumbImageProvider::failAllWaitersForSource(const QString &sourceId) {
+    QList<WaiterEntry> toFail;
+    {
+        QMutexLocker lock(&m_waitMutex);
+        for (auto it = m_waiters.begin(); it != m_waiters.end();) {
+            if (it.value().sourceId == sourceId) {
+                toFail.push_back(it.value());
+                it = m_waiters.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    for (const WaiterEntry &entry : toFail) {
+        if (!entry.state || entry.state->cancelled.loadAcquire() != 0)
+            continue;
+        auto *resp = qobject_cast<AsyncPhotoResponse *>(entry.response.data());
+        if (!resp)
+            continue;
+        QImage placeholder = makePlaceholder(entry.state->requestedSize, entry.isVideo);
+        QMetaObject::invokeMethod(
+            resp,
+            [ptr = QPointer<AsyncPhotoResponse>(resp), state = entry.state, img = std::move(placeholder)]() mutable {
+                if (ptr && state->cancelled.loadAcquire() == 0)
+                    ptr->deliver(std::move(img));
+            },
+            Qt::QueuedConnection);
     }
 }
 

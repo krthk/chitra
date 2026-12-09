@@ -34,7 +34,8 @@ LightAsset rowToLightAsset(sqlite3_stmt *stmt) {
 
     quint8 flags = FlagNone;
     if (sqlite3_column_int(stmt, 14) != 0) flags |= FlagFavorite;
-    if (columnText(stmt, 15) == QLatin1String("video")) flags |= FlagVideo;
+    const QString itemType = columnText(stmt, 15);
+    if (itemType == QLatin1String("video") || itemType == QLatin1String("movie")) flags |= FlagVideo;
     if (sqlite3_column_int(stmt, 16) != 0) flags |= FlagLivePhoto;
     if (sqlite3_column_int(stmt, 17) != 0) flags |= FlagEdited;
     if (a.zoneName.startsWith(QLatin1String("SharedSync"))) flags |= FlagShared;
@@ -309,7 +310,7 @@ QVector<LightAsset> CatalogDb::loadLightAssets(const QString &sourceFilter, bool
         sql += QStringLiteral(" AND a.source_id = ?1");
     if (favoritesOnly)
         sql += QStringLiteral(" AND a.is_favorite = 1");
-    sql += QStringLiteral(" ORDER BY a.capture_epoch_ms DESC, a.asset_id DESC;");
+    sql += QStringLiteral(" ORDER BY a.local_day DESC, a.capture_epoch_ms DESC, a.asset_id DESC;");
 
     const QByteArray sqlUtf8 = sql.toUtf8();
     sqlite3_stmt *stmt = nullptr;

@@ -115,10 +115,14 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if res.ok else 1
 
     if args.command == "serve":
+        # Protect the JSON-lines protocol channel so third-party prints never corrupt stdout.
+        proto_out = sys.stdout
+        sys.stdout = sys.stderr
         server = SyncServer(
             db_path=args.db,
             cache_dir=args.cache_dir,
             session_dir=args.session_dir or default_session_dir(),
+            out_stream=proto_out,
         )
         return server.run_forever()
 

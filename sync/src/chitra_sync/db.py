@@ -317,12 +317,25 @@ class SyncDatabase:
             )
             self._conn.commit()
 
+    def mark_master_deleted(self, master_id: str, source_id: str = "icloud") -> int:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE masters SET is_deleted = 1 WHERE source_id = ? AND master_id = ?",
+                (source_id, master_id),
+            )
+            cur = self._conn.execute(
+                "UPDATE assets SET is_deleted = 1 WHERE source_id = ? AND master_id = ?",
+                (source_id, master_id),
+            )
+            self._conn.commit()
+            return cur.rowcount
+
     def lookup_asset_zone(self, asset_id: str, source_id: str = "icloud") -> dict[str, Any] | None:
         with self._lock:
             row = self._conn.execute(
                 """
                 SELECT a.asset_id, a.zone_name, a.master_id, a.edited_checksum,
-                       m.filename, m.thumb_checksum, m.medium_checksum, m.original_checksum
+                       m.filename, m.item_type, m.thumb_checksum, m.medium_checksum, m.original_checksum
                 FROM assets a
                 LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id
                 WHERE a.source_id = ? AND a.asset_id = ?

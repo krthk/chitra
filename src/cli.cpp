@@ -31,8 +31,10 @@ QString findSyncExecutable(const QString &appDir) {
 
     const QStringList candidates = {
         QDir(appDir).filePath("chitra-sync"),
+        QDir(appDir).filePath("../lib/chitra/sync/.venv/bin/chitra-sync"),
         QDir(appDir).filePath("../sync/.venv/bin/chitra-sync"),
         QDir(appDir).filePath("../../sync/.venv/bin/chitra-sync"),
+        QStringLiteral("/usr/lib/chitra/sync/.venv/bin/chitra-sync"),
     };
     for (const QString &path : candidates) {
         const QFileInfo info(path);

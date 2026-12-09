@@ -33,11 +33,15 @@ add_test(NAME chitra_tests COMMAND chitra_tests)
 set_tests_properties(chitra_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
 if(EXISTS "${CMAKE_SOURCE_DIR}/sync/.venv/bin/python")
-  add_test(
-    NAME chitra_sync_tests
-    COMMAND "${CMAKE_SOURCE_DIR}/sync/.venv/bin/python" -m unittest discover -s "${CMAKE_SOURCE_DIR}/sync/tests" -v
-  )
+  set(CHITRA_SYNC_PYTHON "${CMAKE_SOURCE_DIR}/sync/.venv/bin/python")
+else()
+  set(CHITRA_SYNC_PYTHON "python3")
 endif()
+add_test(
+  NAME chitra_sync_tests
+  COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/sync/tests" -v
+)
+set_tests_properties(chitra_sync_tests PROPERTIES ENVIRONMENT "PYTHONPATH=${CMAKE_SOURCE_DIR}/sync/src")
 
 # `cmake --install build --prefix ~/.local` puts the app in the launcher
 # before it is packaged; a package installs the same files under /usr.

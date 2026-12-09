@@ -9,6 +9,18 @@
 
 namespace chitra {
 
+namespace {
+
+CacheTier parseTier(const QString &tierStr) {
+    if (tierStr == QLatin1String("display"))
+        return CacheTier::Display;
+    if (tierStr == QLatin1String("original"))
+        return CacheTier::Original;
+    return CacheTier::Thumb;
+}
+
+} // namespace
+
 ICloudSource::ICloudSource(CatalogDb *db, CacheManager *cache,
                            const QString &sessionDir, const QString &syncExecutable,
                            QObject *parent)
@@ -27,7 +39,7 @@ ICloudSource::~ICloudSource() {
     stop();
 }
 
-void ICloudSource::start() {
+void ICloudSource::start(bool autoResume) {
     if (m_process.state() != QProcess::NotRunning)
         return;
     if (m_syncExecutable.isEmpty() || !m_db || !m_cache) {
@@ -46,12 +58,14 @@ void ICloudSource::start() {
         QStringLiteral("--session-dir"), m_sessionDir,
     };
 
-    m_authState = QStringLiteral("resuming");
-    emit authRequired(m_authState, QString());
-
     m_process.start(m_syncExecutable, args, QIODevice::ReadWrite);
     sendCommand(QStringLiteral("hello"), {{QStringLiteral("protocol"), 1}});
-    sendCommand(QStringLiteral("auth_resume"), m_appleId.isEmpty() ? QJsonObject{} : QJsonObject{{QStringLiteral("apple_id"), m_appleId}});
+    if (autoResume) {
+        m_authState = QStringLiteral("resuming");
+        emit authRequired(m_authState, QString());
+        sendCommand(QStringLiteral("auth_resume"),
+                    m_appleId.isEmpty() ? QJsonObject{} : QJsonObject{{QStringLiteral("apple_id"), m_appleId}});
+    }
 }
 
 void ICloudSource::stop() {
@@ -71,17 +85,21 @@ void ICloudSource::resumeAuth(const QString &appleId) {
     if (!appleId.isEmpty())
         m_appleId = appleId.trimmed().toLower();
     if (!isRunning()) {
-        start();
+        start(true);
         return;
     }
+    m_authState = QStringLiteral("resuming");
+    emit authRequired(m_authState, QString());
     sendCommand(QStringLiteral("auth_resume"),
                 m_appleId.isEmpty() ? QJsonObject{} : QJsonObject{{QStringLiteral("apple_id"), m_appleId}});
 }
 
 void ICloudSource::signIn(const QString &appleId, const QString &password) {
     m_appleId = appleId.trimmed().toLower();
+    // Do NOT send auth_resume when starting for an explicit login, or its response
+    // can race with auth_login and clobber needs_2fa.
     if (!isRunning())
-        start();
+        start(false);
     sendCommand(QStringLiteral("auth_login"), {
         {QStringLiteral("apple_id"), m_appleId},
         {QStringLiteral("password"), password},
@@ -98,7 +116,7 @@ void ICloudSource::submit2FA(const QString &code) {
 
 void ICloudSource::refresh() {
     if (!isRunning()) {
-        start();
+        start(true);
         return;
     }
     sendCommand(QStringLiteral("sync_start"), {{QStringLiteral("mode"), QStringLiteral("incremental")}});
@@ -106,15 +124,25 @@ void ICloudSource::refresh() {
 
 void ICloudSource::refreshFull() {
     if (!isRunning())
-        start();
+        start(true);
     sendCommand(QStringLiteral("sync_start"), {{QStringLiteral("mode"), QStringLiteral("full")}});
 }
 
 void ICloudSource::requestAsset(const QString &assetId, CacheTier tier, bool highPriority) {
-    if (!isRunning() || assetId.isEmpty())
+    if (!assetId.isEmpty())
+        requestAssets({assetId}, tier, highPriority);
+}
+
+void ICloudSource::requestAssets(const QStringList &assetIds, CacheTier tier, bool highPriority) {
+    if (!isRunning() || assetIds.isEmpty())
         return;
     QJsonArray ids;
-    ids.append(assetId);
+    for (const QString &id : assetIds) {
+        if (!id.isEmpty())
+            ids.append(id);
+    }
+    if (ids.isEmpty())
+        return;
     sendCommand(QStringLiteral("fetch_assets"), {
         {QStringLiteral("tier"), cacheTierName(tier)},
         {QStringLiteral("asset_ids"), ids},
@@ -122,13 +150,14 @@ void ICloudSource::requestAsset(const QString &assetId, CacheTier tier, bool hig
     });
 }
 
-void ICloudSource::cancelAssetRequests(const QStringList &assetIds) {
+void ICloudSource::cancelAssetRequests(const QStringList &assetIds, CacheTier tier) {
     if (!isRunning() || assetIds.isEmpty())
         return;
     QJsonArray ids;
     for (const QString &id : assetIds)
         ids.append(id);
     sendCommand(QStringLiteral("cancel_fetches"), {
+        {QStringLiteral("tier"), cacheTierName(tier)},
         {QStringLiteral("asset_ids"), ids},
     });
 }
@@ -172,6 +201,8 @@ void ICloudSource::onProcessFinished(int exitCode, QProcess::ExitStatus exitStat
         return;
     m_authState = QStringLiteral("offline");
     emit authRequired(m_authState, QString());
+    emit syncProgress(sourceId(), 0, 0, QStringLiteral("idle"));
+    emit processStopped();
     if (exitStatus != QProcess::NormalExit || exitCode != 0)
         emit errorOccurred(QStringLiteral("chitra-sync exited (%1)").arg(exitCode));
 }
@@ -181,6 +212,8 @@ void ICloudSource::onProcessError(QProcess::ProcessError error) {
         return;
     m_authState = QStringLiteral("offline");
     emit authRequired(m_authState, QString());
+    emit syncProgress(sourceId(), 0, 0, QStringLiteral("idle"));
+    emit processStopped();
     emit errorOccurred(QStringLiteral("chitra-sync process error (%1)").arg(static_cast<int>(error)));
 }
 
@@ -213,22 +246,26 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
 
     if (event == QLatin1String("asset_ready")) {
         const QString assetId = obj.value(QStringLiteral("asset_id")).toString();
-        const QString tierStr = obj.value(QStringLiteral("tier")).toString();
+        const CacheTier tier = parseTier(obj.value(QStringLiteral("tier")).toString());
         const QString relPath = obj.value(QStringLiteral("rel_path")).toString();
         const QString cacheKey = obj.value(QStringLiteral("cache_key")).toString(
             sourceId() + QLatin1Char('|') + assetId);
-
-        CacheTier tier = CacheTier::Thumb;
-        if (tierStr == QLatin1String("display"))
-            tier = CacheTier::Display;
-        else if (tierStr == QLatin1String("original"))
-            tier = CacheTier::Original;
 
         QString absPath;
         if (m_cache && !relPath.isEmpty())
             absPath = m_cache->registerExistingFile(cacheKey, tier, relPath);
         if (!absPath.isEmpty())
             emit assetReady(sourceId(), assetId, tier, absPath);
+        else
+            emit assetFailed(sourceId(), assetId, tier, QStringLiteral("Cached file missing"));
+        return;
+    }
+
+    if (event == QLatin1String("asset_failed")) {
+        const QString assetId = obj.value(QStringLiteral("asset_id")).toString();
+        const CacheTier tier = parseTier(obj.value(QStringLiteral("tier")).toString());
+        const QString reason = obj.value(QStringLiteral("reason")).toString();
+        emit assetFailed(sourceId(), assetId, tier, reason);
         return;
     }
 

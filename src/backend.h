@@ -8,6 +8,7 @@
 #include <QSet>
 #include <QString>
 #include <QStringList>
+#include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
 
@@ -90,7 +91,7 @@ public:
     int viewerIndex() const { return m_viewerIndex; }
     QVariantMap viewerAsset() const;
     int focusedIndex() const { return m_focusedIndex; }
-    int selectedCount() const { return m_selectedIndices.size(); }
+    int selectedCount() const { return m_selectedKeys.size(); }
     int selectionRevision() const { return m_selectionRevision; }
     QString authState() const { return m_authState; }
     QString authHint() const { return m_authHint; }
@@ -98,7 +99,11 @@ public:
     QString syncPhase() const { return m_syncPhase; }
     int syncSynced() const { return m_syncSynced; }
     int syncTotal() const { return m_syncTotal; }
-    bool syncBusy() const { return m_syncPhase == QLatin1String("crawl") || m_syncPhase == QLatin1String("changes") || m_syncPhase == QLatin1String("scanning"); }
+    bool syncBusy() const {
+        return m_syncPhase == QLatin1String("crawl")
+            || m_syncPhase == QLatin1String("changes")
+            || m_syncPhase == QLatin1String("scanning");
+    }
     QString errorMessage() const { return m_errorMessage; }
     QString noticeMessage() const { return m_noticeMessage; }
     bool debugLogEnabled() const { return m_debugLogEnabled; }
@@ -120,16 +125,19 @@ public:
     Q_INVOKABLE void moveFocusRow(int deltaRows);
     Q_INVOKABLE void openFocused();
 
-    // Multi-select
+    // Multi-select (keyed by compositeKey so reloads never shift selection!)
     Q_INVOKABLE void toggleSelected(int flatIndex);
     Q_INVOKABLE void selectRangeTo(int flatIndex);
     Q_INVOKABLE void clearSelection();
     Q_INVOKABLE bool isSelected(int flatIndex) const;
 
-    // Actions: clipboard, export, drag-and-drop
+    // Viewport prioritization (called by QML on scroll / view settle)
+    Q_INVOKABLE void prioritizeViewport(int firstRow, int lastRow);
+
+    // Actions: clipboard, export, drag-and-drop (strictly side-effect-free lookup!)
     Q_INVOKABLE void copyAssetToClipboard(int flatIndex = -1);
     Q_INVOKABLE void exportCurrentOrSelected();
-    Q_INVOKABLE QVariantList dragUrlsForIndex(int flatIndex);
+    Q_INVOKABLE QVariantList dragUrlsForIndex(int flatIndex) const;
 
     // Sources & sync
     Q_INVOKABLE void addLocalFolder();
@@ -167,16 +175,19 @@ private:
 
     static Options defaultOptions();
     void initialize(bool autoStartICloud);
+    void scheduleCatalogReload();
     void reloadCatalog();
+    void remapKeysAfterReload();
     void rebuildSourcesList();
     void attachSource(PhotoSource *source);
     PhotoSource *sourceForId(const QString &sourceId) const;
-    QString resolveExportableFile(const LightAsset &asset);
+    QString resolveExportableFile(const LightAsset &asset) const;
     void requestAssetFromSource(const QString &sourceId, const QString &assetId, CacheTier tier, bool highPriority);
-    void cancelAssetFromSource(const QString &sourceId, const QString &assetId);
+    void cancelAssetFromSource(const QString &sourceId, const QString &assetId, CacheTier tier);
     void performSingleExport(const LightAsset &asset, const QString &destPath);
     void performBatchExport(const QVector<LightAsset> &assets, const QString &destDir);
     void copyBytesAtomically(const QString &srcPath, const QString &destPath, QString *errorOut);
+    void failPendingTransfersForSource(const QString &sourceId);
     void setNotice(const QString &msg);
     void setError(const QString &msg);
 
@@ -199,9 +210,11 @@ private:
 
     bool m_viewerOpen = false;
     int m_viewerIndex = -1;
-    int m_focusedIndex = 0;
-    QSet<int> m_selectedIndices;
-    int m_lastSelectedAnchor = -1;
+    QString m_viewerKey;
+    int m_focusedIndex = -1;
+    QString m_focusedKey;
+    QSet<QString> m_selectedKeys;
+    QString m_lastSelectedAnchorKey;
     int m_selectionRevision = 0;
 
     QString m_authState = QStringLiteral("offline");
@@ -219,10 +232,11 @@ private:
 
     PickerPurpose m_pickerPurpose = PickerPurpose::None;
     QVector<LightAsset> m_pendingExportAssets;
-    QString m_pendingExportDest;
     QHash<QString, QString> m_waitingExportFiles; // compositeKey -> destPath
     QString m_waitingClipboardKey;
     QElapsedTimer m_lastFocusRefresh;
+    QTimer m_reloadCoalesceTimer;
+    bool m_hasLoadedFirstBatch = false;
 };
 
 } // namespace chitra

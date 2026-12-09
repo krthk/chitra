@@ -241,6 +241,8 @@ def _discover_libraries(photos: Any) -> dict[str, Any]:
             continue
         try:
             zones_resp = client.zones_list()
+        except (PyiCloudPCSTimeoutException, PyiCloudAuthRequiredException):
+            raise
         except Exception:
             continue
         for zone in getattr(zones_resp, "zones", []) or []:
@@ -248,8 +250,12 @@ def _discover_libraries(photos: Any) -> dict[str, Any]:
                 continue
             zone_id = zone.zoneID.model_dump(exclude_none=True)
             zone_name = str(zone.zoneID.zoneName)
+            # Only open genuine Apple Photos zones (PrimarySync and SharedSync-*).
+            is_primary = zone_name == "PrimarySync"
             is_shared = zone_name.startswith("SharedSync") or scope_label == "shared-library"
-            key = "root" if zone_name == "PrimarySync" else (f"shared:{zone_name}" if is_shared else zone_name)
+            if not is_primary and not is_shared:
+                continue
+            key = "root" if is_primary else f"shared:{zone_name}"
             if key in discovered:
                 continue
             lib = PhotoLibrary(

@@ -26,6 +26,8 @@ jobs:
         run: pacman -Syu --noconfirm --needed git github-cli tar gzip
 
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
 
       - name: Resolve release version
         id: meta
@@ -84,11 +86,18 @@ jobs:
           cp -r "$SCRIPT_DIR/lib/chitra/sync/." "$SYNC_DEST/"
 
           if command -v uv >/dev/null 2>&1; then
-            (cd "$SYNC_DEST" && uv sync --frozen)
-            ln -sf "$SYNC_DEST/.venv/bin/chitra-sync" "$PREFIX/bin/chitra-sync"
+            (cd "$SYNC_DEST" && uv sync --frozen --no-editable)
+            cat > "$PREFIX/bin/chitra-sync" <<WRAP
+          #!/usr/bin/env bash
+          exec "$SYNC_DEST/.venv/bin/python" -m chitra_sync.cli "\$@"
+          WRAP
+            chmod 755 "$PREFIX/bin/chitra-sync"
           else
-            echo "Note: install 'uv' and run 'cd $SYNC_DEST && uv sync --frozen' to enable iCloud sync."
+            echo "Note: install 'uv' and run 'cd $SYNC_DEST && uv sync --frozen --no-editable' to enable iCloud sync."
           fi
+
+          command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$PREFIX/share/applications" || true
+          command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t -f "$PREFIX/share/icons/hicolor" || true
 
           echo "Installed Chitra to $PREFIX"
           EOF

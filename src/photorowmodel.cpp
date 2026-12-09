@@ -7,6 +7,24 @@
 
 namespace chitra {
 
+namespace {
+
+bool isPrefixPreservingAppend(const QVector<LightAsset> &oldItems, const QVector<LightAsset> &newItems) {
+    if (oldItems.isEmpty() || newItems.size() < oldItems.size())
+        return false;
+    for (int i = 0; i < oldItems.size(); ++i) {
+        const LightAsset &a = oldItems[i];
+        const LightAsset &b = newItems[i];
+        if (a.assetId != b.assetId || a.sourceId != b.sourceId
+            || a.localDay != b.localDay || a.flags != b.flags) {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
 PhotoRowModel::PhotoRowModel(QObject *parent) : QAbstractListModel(parent) {}
 
 int PhotoRowModel::rowCount(const QModelIndex &parent) const {
@@ -56,7 +74,7 @@ void PhotoRowModel::setColumns(int cols) {
     if (m_columns == clamped)
         return;
     m_columns = clamped;
-    rebuildRows();
+    applyReset(std::move(m_items));
     emit columnsChanged();
 }
 
@@ -70,38 +88,70 @@ void PhotoRowModel::setNewCutoffEpochMs(qint64 epochMs) {
 }
 
 void PhotoRowModel::setAssets(QVector<LightAsset> assets) {
-    m_items = std::move(assets);
-    m_keyToAssetIndex.clear();
-    m_keyToAssetIndex.reserve(m_items.size());
-    for (int i = 0; i < m_items.size(); ++i)
-        m_keyToAssetIndex.insert(m_items[i].compositeKey(), i);
-    rebuildRows();
+    // Fast path for newest-first crawl appends: insert only the newly appended tail rows
+    // so visible tiles in the viewport are never destroyed, recreated, or flickered!
+    if (isPrefixPreservingAppend(m_items, assets)) {
+        if (assets.size() == m_items.size())
+            return;
+
+        BuiltLayout next = buildLayout(assets);
+        const int oldRowCount = m_rows.size();
+        const int newRowCount = next.rows.size();
+
+        int commonPrefix = 0;
+        const int maxCommon = qMin(oldRowCount, newRowCount);
+        while (commonPrefix < maxCommon) {
+            const GridRow &o = m_rows[commonPrefix];
+            const GridRow &n = next.rows[commonPrefix];
+            if (o.isHeader != n.isHeader || o.localDay != n.localDay
+                || o.startIndex != n.startIndex || o.count != n.count) {
+                break;
+            }
+            ++commonPrefix;
+        }
+
+        if (newRowCount >= oldRowCount) {
+            const int oldItemCount = m_items.size();
+            m_items = std::move(assets);
+            m_keyToAssetIndex.reserve(m_items.size());
+            for (int i = oldItemCount; i < m_items.size(); ++i)
+                m_keyToAssetIndex.insert(m_items[i].compositeKey(), i);
+            m_assetToRow = std::move(next.assetToRow);
+            m_dateBuckets = std::move(next.dateBuckets);
+
+            // Update any modified trailing rows (e.g. a day header whose count grew or its partial last row).
+            for (int r = commonPrefix; r < oldRowCount; ++r)
+                m_rows[r] = next.rows[r];
+            if (commonPrefix < oldRowCount)
+                emit dataChanged(index(commonPrefix), index(oldRowCount - 1));
+
+            // Append strictly new rows at the bottom.
+            if (newRowCount > oldRowCount) {
+                beginInsertRows(QModelIndex(), oldRowCount, newRowCount - 1);
+                m_rows.reserve(newRowCount);
+                for (int r = oldRowCount; r < newRowCount; ++r)
+                    m_rows.push_back(std::move(next.rows[r]));
+                endInsertRows();
+            }
+
+            emit assetsChanged();
+            return;
+        }
+    }
+
+    applyReset(std::move(assets));
     emit assetsChanged();
 }
 
 void PhotoRowModel::reformatLabels() {
     if (m_rows.isEmpty())
         return;
-    for (GridRow &row : m_rows) {
-        if (row.isHeader)
-            row.headerLabel = formatDayLabel(row.localDay);
-    }
-    rebuildRows();
+    applyReset(std::move(m_items));
     emit assetsChanged();
 }
 
-void PhotoRowModel::notifyAssetUpdated(const QString &sourceId, const QString &assetId) {
-    const QString key = sourceId + QLatin1Char('|') + assetId;
-    const auto it = m_keyToAssetIndex.constFind(key);
-    if (it == m_keyToAssetIndex.constEnd())
-        return;
-    m_assetRevision[key] = m_assetRevision.value(key, 0) + 1;
-    const int flatIndex = it.value();
-    if (flatIndex >= 0 && flatIndex < m_assetToRow.size()) {
-        const int rowIdx = m_assetToRow.at(flatIndex);
-        if (rowIdx >= 0 && rowIdx < m_rows.size())
-            emit dataChanged(index(rowIdx), index(rowIdx), {RowTilesRole});
-    }
+int PhotoRowModel::indexForKey(const QString &compositeKey) const {
+    return m_keyToAssetIndex.value(compositeKey, -1);
 }
 
 QVariantMap PhotoRowModel::assetAt(int flatIndex) const {
@@ -136,27 +186,39 @@ int PhotoRowModel::assetIndexAt(int row, int col) const {
     return r.startIndex + col;
 }
 
-void PhotoRowModel::rebuildRows() {
+void PhotoRowModel::applyReset(QVector<LightAsset> items) {
     beginResetModel();
-    m_rows.clear();
-    m_assetToRow.resize(m_items.size());
-    m_dateBuckets.clear();
+    m_items = std::move(items);
+    m_keyToAssetIndex.clear();
+    m_keyToAssetIndex.reserve(m_items.size());
+    for (int i = 0; i < m_items.size(); ++i)
+        m_keyToAssetIndex.insert(m_items[i].compositeKey(), i);
 
-    const int n = m_items.size();
-    m_rows.reserve(n / qMax(1, m_columns) + 256);
+    BuiltLayout built = buildLayout(m_items);
+    m_rows = std::move(built.rows);
+    m_assetToRow = std::move(built.assetToRow);
+    m_dateBuckets = std::move(built.dateBuckets);
+    endResetModel();
+}
+
+PhotoRowModel::BuiltLayout PhotoRowModel::buildLayout(const QVector<LightAsset> &items) const {
+    BuiltLayout out;
+    const int n = items.size();
+    out.assetToRow.resize(n);
+    out.rows.reserve(n / qMax(1, m_columns) + 256);
 
     int currentYm = -1;
     QVariantMap currentBucket;
     int i = 0;
 
     while (i < n) {
-        const int day = m_items[i].localDay;
+        const int day = items[i].localDay;
         int dayEnd = i + 1;
-        while (dayEnd < n && m_items[dayEnd].localDay == day)
+        while (dayEnd < n && items[dayEnd].localDay == day)
             ++dayEnd;
 
         const int dayCount = dayEnd - i;
-        const int headerRowIndex = m_rows.size();
+        const int headerRowIndex = out.rows.size();
 
         GridRow header;
         header.isHeader = true;
@@ -164,20 +226,19 @@ void PhotoRowModel::rebuildRows() {
         header.headerLabel = formatDayLabel(day);
         header.startIndex = i;
         header.count = dayCount;
-        m_rows.push_back(std::move(header));
+        out.rows.push_back(std::move(header));
 
-        // Track year/month buckets for the right-edge scrubber rail.
         const int year = day / 10000;
         const int month = (day / 100) % 100;
         const int ym = year * 100 + month;
         if (ym != currentYm) {
             if (currentYm != -1)
-                m_dateBuckets.push_back(currentBucket);
+                out.dateBuckets.push_back(currentBucket);
             currentYm = ym;
             const QDate bucketDate(year, qBound(1, month, 12), 1);
             const QString monthLabel = bucketDate.isValid()
                 ? QLocale().toString(bucketDate, QStringLiteral("MMM yyyy"))
-                : QStringLiteral("Unknown");
+                : QStringLiteral("?");
             currentBucket = QVariantMap{
                 {QStringLiteral("year"), year},
                 {QStringLiteral("month"), month},
@@ -192,25 +253,25 @@ void PhotoRowModel::rebuildRows() {
 
         for (int pos = i; pos < dayEnd; pos += m_columns) {
             const int slice = qMin(m_columns, dayEnd - pos);
-            const int rowIdx = m_rows.size();
+            const int rowIdx = out.rows.size();
             GridRow tileRow;
             tileRow.isHeader = false;
             tileRow.localDay = day;
             tileRow.startIndex = pos;
             tileRow.count = slice;
-            m_rows.push_back(std::move(tileRow));
+            out.rows.push_back(std::move(tileRow));
 
             for (int k = 0; k < slice; ++k)
-                m_assetToRow[pos + k] = rowIdx;
+                out.assetToRow[pos + k] = rowIdx;
         }
 
         i = dayEnd;
     }
 
     if (currentYm != -1)
-        m_dateBuckets.push_back(currentBucket);
+        out.dateBuckets.push_back(currentBucket);
 
-    endResetModel();
+    return out;
 }
 
 QString PhotoRowModel::formatDayLabel(int localDay) const {
@@ -229,19 +290,17 @@ QString PhotoRowModel::formatDayLabel(int localDay) const {
     if (date == today.addDays(-1))
         return tr("Yesterday");
 
-    const QLocale loc;
-    if (date.year() == today.year())
-        return loc.toString(date, QStringLiteral("MMMM d"));
-    return loc.toString(date, QStringLiteral("MMMM d, yyyy"));
+    // Use QLocale::LongFormat so every language formats dates naturally (not hardcoded US order).
+    return QLocale().toString(date, QLocale::LongFormat);
 }
 
 QVariantMap PhotoRowModel::lightAssetToMap(int flatIndex) const {
     const LightAsset &a = m_items.at(flatIndex);
     const QString key = a.compositeKey();
-    const int rev = m_assetRevision.value(key, 0);
     const QString encodedKey = QString::fromUtf8(QUrl::toPercentEncoding(key));
-    const QString thumbUrl = QStringLiteral("image://chitra/thumb/%1?r=%2").arg(encodedKey).arg(rev);
-    const QString displayUrl = QStringLiteral("image://chitra/display/%1?r=%2").arg(encodedKey).arg(rev);
+    const QString revPart = a.thumbChecksum.isEmpty() ? QStringLiteral("0") : QString::fromUtf8(QUrl::toPercentEncoding(a.thumbChecksum.left(16)));
+    const QString thumbUrl = QStringLiteral("image://chitra/thumb/%1?r=%2").arg(encodedKey, revPart);
+    const QString displayUrl = QStringLiteral("image://chitra/display/%1?r=%2").arg(encodedKey, revPart);
 
     const QDateTime dt = QDateTime::fromMSecsSinceEpoch(a.captureEpochMs);
     const bool isNew = m_newCutoffEpochMs > 0 && a.addedEpochMs > m_newCutoffEpochMs;
