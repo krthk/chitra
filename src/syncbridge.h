@@ -69,6 +69,7 @@ private:
     QByteArray m_stderrBuffer;
     int m_nextId = 1;
     bool m_stopping = false;
+    bool m_schemaErrorReported = false;
     QString m_authState = QStringLiteral("offline");
     QString m_authHint;
     QString m_appleId;

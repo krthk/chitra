@@ -47,84 +47,9 @@ LightAsset rowToLightAsset(sqlite3_stmt *stmt) {
 
 } // namespace
 
-const char *CatalogDb::schemaSql() {
-    return R"SQL(
-        CREATE TABLE IF NOT EXISTS sources (
-            source_id TEXT PRIMARY KEY,
-            kind TEXT NOT NULL,
-            label TEXT NOT NULL,
-            config_json TEXT NOT NULL DEFAULT '{}',
-            last_opened_epoch_ms INTEGER NOT NULL DEFAULT 0
-        );
-
-        CREATE TABLE IF NOT EXISTS sync_zones (
-            source_id TEXT NOT NULL,
-            zone_name TEXT NOT NULL,
-            sync_token TEXT,
-            total_remote_count INTEGER NOT NULL DEFAULT 0,
-            initial_crawl_done INTEGER NOT NULL DEFAULT 0,
-            last_sync_epoch_ms INTEGER NOT NULL DEFAULT 0,
-            crawl_offset INTEGER NOT NULL DEFAULT 0,
-            PRIMARY KEY (source_id, zone_name)
-        );
-
-        CREATE TABLE IF NOT EXISTS masters (
-            source_id TEXT NOT NULL,
-            master_id TEXT NOT NULL,
-            filename TEXT NOT NULL DEFAULT '',
-            item_type TEXT NOT NULL DEFAULT 'image',
-            width INTEGER NOT NULL DEFAULT 0,
-            height INTEGER NOT NULL DEFAULT 0,
-            original_checksum TEXT NOT NULL DEFAULT '',
-            thumb_checksum TEXT NOT NULL DEFAULT '',
-            medium_checksum TEXT NOT NULL DEFAULT '',
-            resources_json TEXT NOT NULL DEFAULT '{}',
-            is_deleted INTEGER NOT NULL DEFAULT 0,
-            PRIMARY KEY (source_id, master_id)
-        );
-
-        CREATE TABLE IF NOT EXISTS assets (
-            source_id TEXT NOT NULL,
-            asset_id TEXT NOT NULL,
-            zone_name TEXT NOT NULL DEFAULT '',
-            master_id TEXT NOT NULL DEFAULT '',
-            capture_epoch_ms INTEGER NOT NULL DEFAULT 0,
-            tz_offset_sec INTEGER NOT NULL DEFAULT 0,
-            local_day INTEGER NOT NULL DEFAULT 0,
-            added_epoch_ms INTEGER NOT NULL DEFAULT 0,
-            is_favorite INTEGER NOT NULL DEFAULT 0,
-            is_hidden INTEGER NOT NULL DEFAULT 0,
-            is_deleted INTEGER NOT NULL DEFAULT 0,
-            is_live_photo INTEGER NOT NULL DEFAULT 0,
-            has_adjustments INTEGER NOT NULL DEFAULT 0,
-            edited_checksum TEXT NOT NULL DEFAULT '',
-            local_path TEXT NOT NULL DEFAULT '',
-            PRIMARY KEY (source_id, asset_id)
-        );
-
-        CREATE TABLE IF NOT EXISTS cache_entries (
-            cache_key TEXT NOT NULL,
-            tier TEXT NOT NULL,
-            rel_path TEXT NOT NULL,
-            size_bytes INTEGER NOT NULL DEFAULT 0,
-            last_access_epoch_ms INTEGER NOT NULL DEFAULT 0,
-            PRIMARY KEY (cache_key, tier)
-        );
-
-        CREATE INDEX IF NOT EXISTS idx_assets_active_localday
-            ON assets (is_deleted, is_hidden, local_day DESC, capture_epoch_ms DESC, asset_id DESC);
-        CREATE INDEX IF NOT EXISTS idx_assets_active_sort
-            ON assets (is_deleted, is_hidden, capture_epoch_ms DESC, asset_id);
-        CREATE INDEX IF NOT EXISTS idx_assets_source_sort
-            ON assets (source_id, is_deleted, is_hidden, capture_epoch_ms DESC, asset_id);
-        CREATE INDEX IF NOT EXISTS idx_assets_fav_sort
-            ON assets (is_favorite, is_deleted, is_hidden, capture_epoch_ms DESC, asset_id);
-        CREATE INDEX IF NOT EXISTS idx_cache_tier_lru
-            ON cache_entries (tier, last_access_epoch_ms ASC);
-    )SQL";
-}
-
-CatalogDb::CatalogDb(const QString &dbPath) : m_dbPath(dbPath) {}
+CatalogDb::CatalogDb(const QString &dbPath, const QString &migrationsDir)
+    : m_dbPath(dbPath),
+      m_migrationsDir(migrationsDir.isEmpty() ? SchemaMigrations::defaultDirectory() : migrationsDir) {}
 
 CatalogDb::~CatalogDb() {
     close();
@@ -161,26 +86,44 @@ bool CatalogDb::open(QString *errorOut) {
 
     sqlite3_busy_timeout(m_db, 5000);
 
-    // WAL allows chitra-sync to write concurrently while the Qt UI reads smoothly.
-    if (!execSql("PRAGMA journal_mode = WAL;", errorOut)
-        || !execSql("PRAGMA synchronous = NORMAL;", errorOut)
-        || !execSql("PRAGMA foreign_keys = ON;", errorOut)
-        || !execSql(schemaSql(), errorOut)) {
+    // The UI opens the catalog before it starts chitra-sync, so it is the process
+    // that normally applies pending migrations (before any other PRAGMA, so a
+    // too-new database is never written to).
+    QString loadErr;
+    const QVector<MigrationStep> steps = SchemaMigrations::load(m_migrationsDir, &loadErr);
+    if (steps.isEmpty()) {
+        m_migration = MigrationOutcome();
+        m_migration.error = loadErr.isEmpty() ? QStringLiteral("no migrations in %1").arg(m_migrationsDir) : loadErr;
+    } else {
+        m_migration = SchemaMigrations::migrate(m_db, m_dbPath, steps);
+    }
+    QString schemaErr;
+    if (m_migration.status == MigrationOutcome::Status::TooNew) {
+        schemaErr = tr("This photo library was made by a newer version of Chitra (schema %1; this version "
+                       "supports up to %2). Update Chitra to open it. The library was not changed.")
+                        .arg(m_migration.fromVersion)
+                        .arg(m_migration.toVersion);
+    } else if (m_migration.status == MigrationOutcome::Status::Failed) {
+        schemaErr = tr("Could not upgrade the photo library: %1. Nothing was changed.").arg(m_migration.error);
+        if (!m_migration.backupPath.isEmpty())
+            schemaErr += QLatin1Char(' ') + tr("A backup is at %1.").arg(m_migration.backupPath);
+    }
+    if (!schemaErr.isEmpty()) {
+        qWarning("catalog.db: %s", qPrintable(schemaErr));
+        if (errorOut)
+            *errorOut = schemaErr;
         sqlite3_close(m_db);
         m_db = nullptr;
         return false;
     }
 
-    // Safe migration for existing databases created before crawl_offset existed.
-    QString migErr;
-    if (!execSql("ALTER TABLE sync_zones ADD COLUMN crawl_offset INTEGER NOT NULL DEFAULT 0;", &migErr)) {
-        if (!migErr.contains(QLatin1String("duplicate column"), Qt::CaseInsensitive)) {
-            if (errorOut)
-                *errorOut = migErr;
-            sqlite3_close(m_db);
-            m_db = nullptr;
-            return false;
-        }
+    // WAL allows chitra-sync to write concurrently while the Qt UI reads smoothly.
+    if (!execSql("PRAGMA journal_mode = WAL;", errorOut)
+        || !execSql("PRAGMA synchronous = NORMAL;", errorOut)
+        || !execSql("PRAGMA foreign_keys = ON;", errorOut)) {
+        sqlite3_close(m_db);
+        m_db = nullptr;
+        return false;
     }
 
     return true;

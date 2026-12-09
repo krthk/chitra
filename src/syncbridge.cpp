@@ -50,6 +50,7 @@ void ICloudSource::start(bool autoResume) {
     }
 
     m_stopping = false;
+    m_schemaErrorReported = false;
     m_stdoutBuffer.clear();
     m_stderrBuffer.clear();
 
@@ -222,6 +223,7 @@ void ICloudSource::onReadyReadStderr() {
 }
 
 void ICloudSource::onProcessFinished(int exitCode, QProcess::ExitStatus exitStatus) {
+    onReadyReadStdout(); // A final error event may still be buffered.
     const QByteArray trailing = m_stderrBuffer.trimmed();
     m_stderrBuffer.clear();
     if (!trailing.isEmpty())
@@ -233,7 +235,8 @@ void ICloudSource::onProcessFinished(int exitCode, QProcess::ExitStatus exitStat
     emit authRequired(m_authState, QString());
     emit syncProgress(sourceId(), 0, 0, QStringLiteral("idle"));
     emit processStopped();
-    if (exitStatus != QProcess::NormalExit || exitCode != 0)
+    // A schema error event already explains why the sidecar quit; keep that message on screen.
+    if ((exitStatus != QProcess::NormalExit || exitCode != 0) && !m_schemaErrorReported)
         emit errorOccurred(QStringLiteral("chitra-sync exited (%1)").arg(exitCode));
 }
 
@@ -314,6 +317,8 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
     }
 
     if (event == QLatin1String("error")) {
+        if (obj.value(QStringLiteral("code")).toString().startsWith(QLatin1String("schema_")))
+            m_schemaErrorReported = true;
         const QString message = obj.value(QStringLiteral("message")).toString();
         if (!message.isEmpty())
             emit errorOccurred(message);
