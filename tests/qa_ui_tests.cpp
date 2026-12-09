@@ -1315,7 +1315,11 @@ private slots:
             QTRY_COMPARE(ui.window->size(), QSize(760, 540));
             QCOMPARE(named(ui.root, "addFolderButton")->isVisible(), localFolders);
             QVERIFY(inViewport(named(ui.root, "sidebarSignInButton"), ui.root));
-            QTRY_VERIFY(ui.visibleTile(localFolders ? "local:parked|parked-0" : "icloud|cloud-0") != nullptr);
+            // Wait for the reflowed tiles' real pixels, so the snapshot isn't of loading placeholders.
+            if (localFolders)
+                ui.verifyTileRenderedColor("local:parked|parked-0", isRedPixel, "narrow parked red tile");
+            else
+                ui.verifyTileRenderedColor("icloud|cloud-0", isBluePixel, "narrow iCloud blue tile");
             QVERIFY(ui.snapshot("narrow"));
         }
 
