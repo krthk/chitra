@@ -114,6 +114,7 @@ void PhotoRowModel::setColumns(int cols) {
     QVector<LightAsset> current = std::move(m_items);
     applyReset(std::move(current));
     emit columnsChanged();
+    emit assetsChanged();
 }
 
 void PhotoRowModel::setNewCutoffEpochMs(qint64 epochMs) {
