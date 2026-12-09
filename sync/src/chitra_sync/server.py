@@ -988,14 +988,9 @@ class SyncServer:
 
         is_resuming = False
         resume_base_offset = 0
-        if mode != "full" and not_done:
-            if stored_offset > 0:
-                is_resuming = True
-                resume_base_offset = stored_offset
-            elif existing_zone_count > CRAWL_PAGE_SIZE:
-                # Upgraded DB with crawl_offset == 0 but already-synced rows: bootstrap resume offset!
-                is_resuming = True
-                resume_base_offset = existing_zone_count
+        if mode != "full" and not_done and (stored_offset > 0 or existing_zone_count > CRAWL_PAGE_SIZE):
+            is_resuming = True
+            resume_base_offset = max(stored_offset, existing_zone_count)
 
         preserve_token = (
             mode != "full"
