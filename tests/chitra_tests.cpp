@@ -15,8 +15,11 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QTemporaryDir>
+#include <QThread>
+#include <QTimer>
 #include <QtTest>
 
 #include "backend.h"
@@ -24,10 +27,16 @@
 #include "catalogdb.h"
 #include "cli.h"
 #include "filepicker.h"
+#include "guiwatchdog.h"
 #include "localfoldersource.h"
 #include "photorowmodel.h"
 #include "theme.h"
 #include "translator.h"
+
+// External non-inlined symbol so -rdynamic + dladdr reliably resolve it in Debug backtraces.
+extern "C" __attribute__((noinline)) void chitraTestBlockingGuiOperation(unsigned long ms) {
+    QThread::msleep(ms);
+}
 
 namespace {
 
@@ -1216,7 +1225,56 @@ private slots:
         QCOMPARE(launch(false, &err), 0);
         QCOMPARE(localSources(), 1);
     }
+
+    void guiWatchdogDetectsStallAndCapturesBacktrace() {
+        if (!chitra::GuiWatchdog::isCompiledIn()) {
+            // Release build: watchdog compiles to a zero-overhead no-op.
+            QVERIFY(!chitra::GuiWatchdog::install(16));
+            QVERIFY(!chitra::GuiWatchdog::isActive());
+            QCOMPARE(chitra::GuiWatchdog::stallCount(), 0);
+            return;
+        }
+
+        // Debug build: watchdog catches >16 ms blocks with a symbolized backtrace
+        // and stays silent while the event loop is idle.
+        QVERIFY(chitra::GuiWatchdog::install(16));
+        const auto cleanup = qScopeGuard([] { chitra::GuiWatchdog::uninstall(); });
+        QVERIFY(chitra::GuiWatchdog::isActive());
+        QCOMPARE(chitra::GuiWatchdog::thresholdMs(), 16);
+        chitra::GuiWatchdog::setStage(QStringLiteral("unit-test"));
+        chitra::GuiWatchdog::resetStalls();
+
+        // Idle nested event loop waiting in poll() must NOT trigger false stalls.
+        QTest::qWait(70);
+        QCOMPARE(chitra::GuiWatchdog::stallCount(), 0);
+
+        // Deliberately block the GUI thread for 55 ms inside a named non-inlined function.
+        QTimer::singleShot(5, this, [] { chitraTestBlockingGuiOperation(55); });
+        QTRY_VERIFY_WITH_TIMEOUT(chitra::GuiWatchdog::stallCount() >= 1, 2000);
+        QTest::qWait(30); // let the blocking slot return and update final elapsedMs
+
+        const auto stalls = chitra::GuiWatchdog::stalls();
+        QVERIFY(!stalls.isEmpty());
+        QCOMPARE(stalls.first().stage, QStringLiteral("unit-test"));
+        QVERIFY2(stalls.first().elapsedMs >= 16.0,
+                 qPrintable(QStringLiteral("Unexpected elapsedMs: %1").arg(stalls.first().elapsedMs)));
+        QVERIFY2(!stalls.first().backtrace.isEmpty(), "Expected non-empty backtrace for GUI stall");
+        const QString joinedBt = stalls.first().backtrace.join(QLatin1Char('\n'));
+        QVERIFY2(joinedBt.contains(QLatin1String("chitraTestBlockingGuiOperation")),
+                 qPrintable(QStringLiteral("Backtrace missing blocking function:\n%1").arg(joinedBt)));
+
+        chitra::GuiWatchdog::resetStalls();
+        QCOMPARE(chitra::GuiWatchdog::stallCount(), 0);
+        chitra::GuiWatchdog::uninstall();
+        QVERIFY(!chitra::GuiWatchdog::isActive());
+    }
 };
 
-QTEST_MAIN(ChitraTests)
+int main(int argc, char *argv[]) {
+    chitra::GuiApplication app(argc, argv);
+    app.setAttribute(Qt::AA_Use96Dpi, true);
+    ChitraTests tc;
+    QTEST_SET_MAIN_SOURCE_PATH
+    return QTest::qExec(&tc, argc, argv);
+}
 #include "chitra_tests.moc"

@@ -58,6 +58,7 @@ POLICY: dict[str, dict[str, Any]] = {
     "idle_unfocused_wakeups": {"mode": "hard", "tolerance": 0.10, "slack": 10.0},
     "idle_hidden_cpu_percent": {"mode": "absolute", "limit": 0.5},
     "idle_hidden_wakeups": {"mode": "hard", "tolerance": 0.10, "slack": 10.0},
+    "gui_watchdog_stalls": {"mode": "absolute", "limit": 0, "budget": 0},
 }
 
 OFF_HOST_TOLERANCE = 0.50
@@ -151,12 +152,14 @@ def flatten(startup_docs: list[dict[str, Any]], full_doc: dict[str, Any] | None)
             "idle_unfocused_wakeups": _get(f, "idle", "unfocused", "context_switches"),
             "idle_hidden_cpu_percent": _get(f, "idle", "hidden", "cpu_percent"),
             "idle_hidden_wakeups": _get(f, "idle", "hidden", "context_switches"),
+            "gui_watchdog_stalls": (_get(f, "watchdog", "stall_count")
+                                    if _get(f, "watchdog", "enabled") else None),
         })
     return {k: _round(v) for k, v in m.items()}
 
 
 def sanity_failures(startup_docs: list[dict[str, Any]], full_doc: dict[str, Any] | None,
-                    expected_assets: int | None) -> list[str]:
+                    expected_assets: int | None, require_watchdog: bool = False) -> list[str]:
     """Problems that make a run invalid no matter what the baseline says."""
     problems: list[str] = []
     docs = list(startup_docs) + ([full_doc] if full_doc else [])
@@ -172,6 +175,18 @@ def sanity_failures(startup_docs: list[dict[str, Any]], full_doc: dict[str, Any]
             problems.append(f"{mode} run: {_get(d, 'startup', 'visible_thumb_errors')} visible thumbnails failed to load")
     if full_doc is not None and _get(full_doc, "viewer", "errors"):
         problems.append(f"viewer: {_get(full_doc, 'viewer', 'errors')} steps failed to show the display image")
+    if full_doc is not None:
+        wd = full_doc.get("watchdog") or {}
+        if require_watchdog and not wd.get("enabled"):
+            problems.append("full run: GUI-thread watchdog is not enabled (requires a Debug build)")
+        if wd.get("enabled") and (wd.get("stall_count") or 0) > 0:
+            stalls = wd.get("stalls") or []
+            stages = sorted({str(s.get("stage", "?")) for s in stalls}) or ["unknown"]
+            max_ms = max((float(s.get("elapsed_ms") or 0.0) for s in stalls), default=0.0)
+            problems.append(
+                f"full run: GUI-thread watchdog detected {wd['stall_count']} stall(s) > "
+                f"{wd.get('threshold_ms', 16)} ms (max {max_ms:.1f} ms in {', '.join(stages)})"
+            )
     return problems
 
 

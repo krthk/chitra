@@ -93,8 +93,8 @@ def app_env(run_dir: Path, platform_name: str, mode: str, out: Path, idle_ms: in
         "CHITRA_BENCH_IDLE_MS": str(idle_ms),
         "QT_QPA_PLATFORM": platform_name,
     }
-    # Lets a sanitizer build (build/qa-sanitizer) run the scenarios with its options.
-    for var in ("ASAN_OPTIONS", "UBSAN_OPTIONS"):
+    # Lets a sanitizer/debug build run with its options or test-injected stalls.
+    for var in ("ASAN_OPTIONS", "UBSAN_OPTIONS", "CHITRA_WATCHDOG_THRESHOLD_MS", "CHITRA_BENCH_TEST_STALL_MS"):
         if var in os.environ:
             env[var] = os.environ[var]
     if platform_name == "offscreen":
@@ -138,6 +138,8 @@ def main() -> int:
     ap.add_argument("--fixture-cache", type=Path,
                     default=Path(os.environ.get("CHITRA_BENCH_FIXTURE_DIR", ROOT / "build" / "bench-fixtures")))
     ap.add_argument("--keep", action="store_true", help="keep the temp run dir for inspection")
+    ap.add_argument("--require-watchdog", action="store_true",
+                    help="fail unless the Debug GUI-thread watchdog (F0.2) was active")
     args = ap.parse_args()
 
     if not args.no_build:
@@ -202,7 +204,8 @@ def main() -> int:
         "metrics": benchlib.flatten(startup_docs, full_doc),
         "samples": {"cold_start_first_grid_ms": [d.get("startup", {}).get("first_grid_frame_ms") for d in startup_docs]},
         "startup_modules": modules,
-        "sanity_failures": benchlib.sanity_failures(startup_docs, full_doc, manifest.get("visible")),
+        "sanity_failures": benchlib.sanity_failures(startup_docs, full_doc, manifest.get("visible"),
+                                                    require_watchdog=args.require_watchdog),
     }
     if full_doc is not None:
         result["raw"] = {k: v for k, v in full_doc.items() if k != "startup_modules"}

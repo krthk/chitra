@@ -17,6 +17,7 @@
 #include "backend.h"
 #include "benchprobe.h"
 #include "cli.h"
+#include "guiwatchdog.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -25,7 +26,7 @@ int main(int argc, char *argv[]) {
     if (cli::isCliInvocation(argc, argv))
         return cli::run(argc, argv);
 
-    QGuiApplication app(argc, argv);
+    chitra::GuiApplication app(argc, argv);
     app.setApplicationName("chitra");
     app.setApplicationVersion(QStringLiteral(CHITRA_VERSION));
 
@@ -113,7 +114,11 @@ int main(int argc, char *argv[]) {
         });
     }
 
+    // Debug builds enable the >16 ms GUI-thread watchdog (no-op in Release).
+    chitra::GuiWatchdog::install();
+
     const int rc = app.exec();
+    chitra::GuiWatchdog::uninstall();
     backend.detachImageProvider();
     return rc;
 }
