@@ -76,6 +76,17 @@ class QaGateTests(unittest.TestCase):
         self.assertIn("NOT_RUN", checklist)
         self.assertIn("./bin/qa desktop", checklist)
 
+    def test_bench_scorecard_states_its_scope_and_gaps(self):
+        report = {"profile": "bench", "commit": "abc", "dirty": False,
+                  "steps": [{"name": "bench", "status": "FAIL", "log": "bench.log"}]}
+        qa.write_report(self.root, report)
+        text = (self.root / "scorecard.md").read_text()
+        self.assertIn("FAIL", text)
+        self.assertIn("offscreen", text)
+        self.assertIn("baseline.json", text)
+        self.assertIn("NOT_RUN", text)
+        self.assertFalse(report["passed"])
+
     def test_build_dirs_are_isolated_and_build_type_is_specified_once(self):
         for profile in qa.PROFILES:
             build = qa.build_dir_for_profile(self.root, profile)

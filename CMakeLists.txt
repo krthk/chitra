@@ -43,6 +43,17 @@ target_link_libraries(chitra_ui_tests PRIVATE chitra_core Qt6::Test)
 add_test(NAME chitra_ui_tests COMMAND chitra_ui_tests)
 set_tests_properties(chitra_ui_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen TIMEOUT 180)
 
+# Bench harness (F0.1): the synthetic-library generator and its tests. Not installed.
+add_library(chitra_bench_fixture_lib STATIC bench/fixture.cpp bench/fixture.h)
+target_include_directories(chitra_bench_fixture_lib PUBLIC bench)
+target_link_libraries(chitra_bench_fixture_lib PUBLIC chitra_core)
+add_executable(chitra_bench_fixture bench/fixture_main.cpp)
+target_link_libraries(chitra_bench_fixture PRIVATE chitra_bench_fixture_lib)
+add_executable(chitra_bench_tests bench/tests/bench_tests.cpp)
+target_link_libraries(chitra_bench_tests PRIVATE chitra_bench_fixture_lib Qt6::Test)
+add_test(NAME chitra_bench_tests COMMAND chitra_bench_tests)
+set_tests_properties(chitra_bench_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+
 if(EXISTS "${CMAKE_SOURCE_DIR}/sync/.venv/bin/python")
   set(CHITRA_SYNC_PYTHON "${CMAKE_SOURCE_DIR}/sync/.venv/bin/python")
 else()
@@ -53,6 +64,10 @@ add_test(
   COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/sync/tests" -v
 )
 set_tests_properties(chitra_sync_tests PROPERTIES ENVIRONMENT "PYTHONPATH=${CMAKE_SOURCE_DIR}/sync/src")
+add_test(
+  NAME chitra_bench_compare_tests
+  COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/bench/tests" -p "test_*.py" -v
+)
 
 add_test(NAME chitra_qa_runner_tests
   COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p test_qa.py -v)

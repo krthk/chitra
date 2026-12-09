@@ -15,6 +15,7 @@
 #include <cstdio>
 
 #include "backend.h"
+#include "benchprobe.h"
 #include "cli.h"
 #include "theme.h"
 #include "translator.h"
@@ -77,6 +78,11 @@ int main(int argc, char *argv[]) {
                 backend.onWindowActivated();
         });
     }
+
+    // bin/bench sets CHITRA_BENCH to script the window and write metrics;
+    // without it, this one lookup is all the instrumentation costs.
+    if (qEnvironmentVariableIsSet("CHITRA_BENCH"))
+        chitra::bench::install(engine, backend);
 
     // `omarchy agent look app` runs the app offscreen with these set, to see
     // the window without a display: size it to OMARCHY_LOOK_SIZE when given,

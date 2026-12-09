@@ -1,0 +1,646 @@
+#include "benchprobe.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QGuiApplication>
+#include <QHash>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMutex>
+#include <QPointer>
+#include <QQmlApplicationEngine>
+#include <QQuickItem>
+#include <QQuickWindow>
+#include <QSGRendererInterface>
+#include <QSet>
+#include <QTimer>
+#include <QUrl>
+#include <QWindow>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <functional>
+
+#include <sys/resource.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "backend.h"
+
+namespace chitra::bench {
+
+namespace {
+
+qint64 nowNs() {
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return qint64(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
+}
+
+double ms(qint64 ns) { return double(ns) / 1e6; }
+
+QJsonObject distribution(QVector<double> values) {
+    if (values.isEmpty())
+        return QJsonObject{{QStringLiteral("count"), 0}};
+    std::sort(values.begin(), values.end());
+    // Nearest-rank percentile: always a value that was actually measured.
+    auto pct = [&values](double p) {
+        const int rank = qBound(1, int(std::ceil(p / 100.0 * values.size())), int(values.size()));
+        return values[rank - 1];
+    };
+    double sum = 0;
+    for (double v : values)
+        sum += v;
+    return QJsonObject{
+        {QStringLiteral("count"), int(values.size())},
+        {QStringLiteral("p50"), pct(50)},
+        {QStringLiteral("p95"), pct(95)},
+        {QStringLiteral("p99"), pct(99)},
+        {QStringLiteral("max"), values.last()},
+        {QStringLiteral("mean"), sum / values.size()},
+    };
+}
+
+QQuickItem *findItem(QQuickItem *from, const QString &name) {
+    if (!from)
+        return nullptr;
+    for (QQuickItem *child : from->childItems()) {
+        if (child->objectName() == name)
+            return child;
+        if (QQuickItem *hit = findItem(child, name))
+            return hit;
+    }
+    return nullptr;
+}
+
+// QQuickImage::Status without the private header.
+constexpr int kImageReady = 1;
+constexpr int kImageError = 3;
+
+void scanThumbs(QQuickItem *item, QQuickItem *grid, const QRectF &viewport, int *total, int *done, int *errors) {
+    for (QQuickItem *child : item->childItems()) {
+        if (!child->isVisible())
+            continue;
+        if (child->inherits("QQuickImage")
+            && child->property("source").toUrl().toString().startsWith(QLatin1String("image://chitra/thumb/"))) {
+            const QRectF r = child->mapRectToItem(grid, QRectF(0, 0, child->width(), child->height()));
+            if (r.intersects(viewport)) {
+                ++*total;
+                const int status = child->property("status").toInt();
+                if (status == kImageReady || status == kImageError)
+                    ++*done;
+                if (status == kImageError)
+                    ++*errors;
+            }
+        }
+        scanThumbs(child, grid, viewport, total, done, errors);
+    }
+}
+
+QJsonObject procStatusKb(const QStringList &keys) {
+    QJsonObject out;
+    QFile f(QStringLiteral("/proc/self/status"));
+    if (!f.open(QIODevice::ReadOnly))
+        return out;
+    for (const QByteArray &line : f.readAll().split('\n')) {
+        const int colon = line.indexOf(':');
+        if (colon < 0)
+            continue;
+        const QString key = QString::fromLatin1(line.left(colon));
+        if (keys.contains(key))
+            out.insert(key, line.mid(colon + 1).trimmed().split(' ').value(0).toDouble() / 1024.0); // kB -> MB
+    }
+    return out;
+}
+
+QJsonArray loadedModules() {
+    QSet<QString> paths;
+    QFile f(QStringLiteral("/proc/self/maps"));
+    if (f.open(QIODevice::ReadOnly)) {
+        for (const QByteArray &line : f.readAll().split('\n')) {
+            const int slash = line.indexOf('/');
+            if (slash < 0)
+                continue;
+            const QString path = QString::fromUtf8(line.mid(slash)).trimmed();
+            const QString base = path.section(QLatin1Char('/'), -1);
+            if (base.endsWith(QLatin1String(".so")) || base.contains(QLatin1String(".so.")))
+                paths.insert(path);
+        }
+    }
+    QStringList sorted(paths.begin(), paths.end());
+    sorted.sort();
+    return QJsonArray::fromStringList(sorted);
+}
+
+struct CpuSnapshot {
+    qint64 wallNs = 0;
+    qint64 cpuUs = 0;
+    QHash<QString, qint64> switchesByThread; // tid -> voluntary + involuntary context switches
+};
+
+CpuSnapshot cpuSnapshot() {
+    CpuSnapshot s;
+    // RUSAGE_SELF covers every thread, including ones that exited meanwhile.
+    rusage ru{};
+    getrusage(RUSAGE_SELF, &ru);
+    s.wallNs = nowNs();
+    s.cpuUs = qint64(ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) * 1000000LL + ru.ru_utime.tv_usec + ru.ru_stime.tv_usec;
+    const QDir tasks(QStringLiteral("/proc/self/task"));
+    for (const QString &tid : tasks.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        QFile f(tasks.filePath(tid + QStringLiteral("/status")));
+        if (!f.open(QIODevice::ReadOnly))
+            continue;
+        qint64 switches = 0;
+        for (const QByteArray &line : f.readAll().split('\n')) {
+            if (line.startsWith("voluntary_ctxt_switches:") || line.startsWith("nonvoluntary_ctxt_switches:"))
+                switches += line.mid(line.indexOf(':') + 1).trimmed().toLongLong();
+        }
+        s.switchesByThread.insert(tid, switches);
+    }
+    return s;
+}
+
+int threadCount() {
+    return int(QDir(QStringLiteral("/proc/self/task")).entryList(QDir::Dirs | QDir::NoDotAndDotDot).size());
+}
+
+QJsonArray childProcesses() {
+    QJsonArray out;
+    const QByteArray self = QByteArray::number(qint64(getpid()));
+    for (const QString &pid : QDir(QStringLiteral("/proc")).entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        if (!pid.front().isDigit())
+            continue;
+        QFile f(QStringLiteral("/proc/%1/stat").arg(pid));
+        if (!f.open(QIODevice::ReadOnly))
+            continue;
+        const QByteArray stat = f.readAll();
+        // pid (comm) state ppid ...; comm may contain spaces, so parse after the last ')'.
+        const QList<QByteArray> rest = stat.mid(stat.lastIndexOf(')') + 2).split(' ');
+        if (rest.value(1) == self)
+            out.append(QString::fromUtf8(stat.mid(stat.indexOf('(') + 1, stat.lastIndexOf(')') - stat.indexOf('(') - 1)));
+    }
+    return out;
+}
+
+class Probe : public QObject {
+    Q_OBJECT
+public:
+    Probe(QQuickWindow *window, Backend *backend, bool full, QString outPath)
+        : QObject(window), m_window(window), m_backend(backend), m_full(full), m_outPath(std::move(outPath)) {
+        m_installNs = nowNs();
+        bool ok = false;
+        m_t0Ns = qEnvironmentVariable("CHITRA_BENCH_T0_NS").toLongLong(&ok);
+        if (!ok || m_t0Ns <= 0 || m_t0Ns > m_installNs)
+            m_t0Ns = 0;
+        m_idleMs = qEnvironmentVariableIsSet("CHITRA_BENCH_IDLE_MS") ? qEnvironmentVariableIntValue("CHITRA_BENCH_IDLE_MS") : 30000;
+
+        m_grid = findItem(window->contentItem(), QStringLiteral("gridList"));
+        m_viewerImage = findItem(window->contentItem(), QStringLiteral("viewerImage"));
+
+        connect(window, &QQuickWindow::afterAnimating, this, [this] {
+            QMutexLocker lock(&m_mutex);
+            m_pendingStartNs = nowNs();
+        }, Qt::DirectConnection);
+        // Runs with the GUI thread blocked (threaded render loop) or on it, so reading items is safe.
+        connect(window, &QQuickWindow::beforeSynchronizing, this, &Probe::onBeforeSync, Qt::DirectConnection);
+        connect(window, &QQuickWindow::frameSwapped, this, &Probe::onFrameSwapped, Qt::DirectConnection);
+
+        PhotoRowModel *model = backend->rowModel();
+        connect(model, &QAbstractItemModel::modelAboutToBeReset, this, [this] { m_resetStartNs = nowNs(); });
+        connect(model, &PhotoRowModel::columnsChanged, this, [this] {
+            if (m_resetStartNs > 0 && m_stage == Stage::Layout)
+                m_layoutMs.push_back(ms(nowNs() - m_resetStartNs));
+            m_resetStartNs = 0;
+            m_columnsChangedNs = nowNs();
+        });
+        if (m_grid)
+            connect(m_grid, SIGNAL(movingChanged()), this, SLOT(onMovingChanged()));
+
+        // Never let a stuck scenario hang CI.
+        const int timeoutS = qEnvironmentVariableIsSet("CHITRA_BENCH_TIMEOUT_S")
+            ? qEnvironmentVariableIntValue("CHITRA_BENCH_TIMEOUT_S") : (m_full ? 240 : 60);
+        QTimer::singleShot(timeoutS * 1000, this, [this] { fail(QStringLiteral("timed out in stage %1").arg(int(m_stage))); });
+    }
+
+private slots:
+    void onMovingChanged() {
+        if (m_stage == Stage::Fling && m_grid && !m_grid->property("moving").toBool())
+            QTimer::singleShot(150, this, &Probe::nextFlick);
+    }
+
+private:
+    enum class Stage { Startup, Settle, Fling, Viewer, Layout, Steady, Idle, Done };
+    enum class StepKind { Open, Next, Prev };
+
+    struct Frame {
+        qint64 startNs = 0;
+        qint64 swapNs = 0;
+        bool gridReady = false;
+        bool viewerReady = false;
+        bool viewerError = false;
+        int flick = 0; // 1-based flick the list was moving in, 0 when still
+    };
+
+    void onBeforeSync() {
+        const qint64 now = nowNs();
+        bool gridReady = false;
+        int total = 0, done = 0, errors = 0;
+        if (m_wantGrid.loadAcquire() && m_grid) {
+            scanThumbs(m_grid, m_grid, QRectF(0, 0, m_grid->width(), m_grid->height()), &total, &done, &errors);
+            gridReady = total > 0 && done == total;
+        }
+        const int flickTag = m_flickTag.loadAcquire();
+        const int flick = (flickTag > 0 && m_grid && m_grid->property("moving").toBool()) ? flickTag : 0;
+        QMutexLocker lock(&m_mutex);
+        bool viewerReady = false, viewerError = false;
+        if (!m_wantViewerUrl.isEmpty() && m_viewerImage
+            && m_viewerImage->property("source").toUrl() == m_wantViewerUrl) {
+            const int status = m_viewerImage->property("status").toInt();
+            viewerReady = status == kImageReady;
+            viewerError = status == kImageError;
+        }
+        m_syncFrame = Frame{m_pendingStartNs > 0 ? m_pendingStartNs : now, 0, gridReady, viewerReady, viewerError, flick};
+        m_pendingStartNs = 0;
+        if (gridReady) {
+            m_visibleThumbs = total;
+            m_visibleThumbErrors = errors;
+        }
+    }
+
+    void onFrameSwapped() {
+        {
+            QMutexLocker lock(&m_mutex);
+            Frame f = m_syncFrame;
+            f.swapNs = nowNs();
+            if (f.startNs == 0)
+                f.startNs = f.swapNs;
+            m_frames.push_back(f);
+            m_syncFrame = Frame{};
+        }
+        QMetaObject::invokeMethod(this, &Probe::onFrame, Qt::QueuedConnection);
+    }
+
+    // GUI thread: advance the scenario on whatever frames arrived.
+    void onFrame() {
+        QVector<Frame> fresh;
+        {
+            QMutexLocker lock(&m_mutex);
+            fresh = m_frames.mid(m_consumed);
+            m_consumed = m_frames.size();
+        }
+        for (const Frame &f : fresh) {
+            if (m_firstFrameNs == 0)
+                m_firstFrameNs = f.swapNs;
+            if (m_stage == Stage::Startup && f.gridReady) {
+                m_firstGridFrameNs = f.swapNs;
+                m_wantGrid.storeRelease(0);
+                m_stage = Stage::Settle;
+                // QML keeps loading some imports asynchronously right after the first
+                // frame, so list modules once startup has settled.
+                QTimer::singleShot(1000, this, [this] {
+                    m_startupModules = loadedModules();
+                    m_startupThreads = threadCount();
+                    if (m_full)
+                        startFling();
+                    else
+                        finish();
+                });
+            } else if (m_stage == Stage::Viewer && m_stepStartNs > 0 && f.swapNs > m_stepStartNs
+                       && (f.viewerReady || f.viewerError)) {
+                const double latency = ms(f.swapNs - m_stepStartNs);
+                if (f.viewerError)
+                    ++m_viewerErrors;
+                else if (m_stepKind == StepKind::Open)
+                    m_viewerOpenMs = latency;
+                else
+                    (m_stepKind == StepKind::Next ? m_viewerNextMs : m_viewerPrevMs).push_back(latency);
+                m_stepStartNs = 0;
+                QTimer::singleShot(120, this, &Probe::nextViewerStep);
+            }
+        }
+    }
+
+    // Fling: kinetic flicks through the real ListView, like a trackpad fling.
+    void startFling() {
+        m_memory.insert(QStringLiteral("after_startup"), procStatusKb({QStringLiteral("VmRSS")}));
+        if (!m_grid)
+            return fail(QStringLiteral("gridList not found"));
+        m_stage = Stage::Fling;
+        m_flingStartContentY = m_grid->property("contentY").toDouble();
+        {
+            QMutexLocker lock(&m_mutex);
+            m_flingFrameBegin = m_frames.size();
+        }
+        nextFlick();
+    }
+
+    void nextFlick() {
+        if (m_stage != Stage::Fling)
+            return;
+        // Down four times, back up twice, at the ListView's top fling speed.
+        static const int pattern[] = {-1, -1, -1, -1, 1, 1};
+        if (m_flickIndex >= int(sizeof(pattern) / sizeof(pattern[0]))) {
+            {
+                QMutexLocker lock(&m_mutex);
+                m_flingFrameEnd = m_frames.size();
+            }
+            m_flickTag.storeRelease(0);
+            m_flingTravel = m_grid->property("contentY").toDouble() - m_flingStartContentY;
+            m_stage = Stage::Viewer;
+            QTimer::singleShot(500, this, &Probe::nextViewerStep);
+            return;
+        }
+        const qreal v = pattern[m_flickIndex++] * m_grid->property("maximumFlickVelocity").toReal();
+        m_flickTag.storeRelease(m_flickIndex);
+        QMetaObject::invokeMethod(m_grid, "flick", Q_ARG(qreal, 0), Q_ARG(qreal, v));
+        const int flick = m_flickIndex;
+        // If the flick didn't start (already at an end) or never settles, move on.
+        QTimer::singleShot(8000, this, [this, flick] {
+            if (m_stage == Stage::Fling && m_flickIndex == flick)
+                nextFlick();
+        });
+        if (!m_grid->property("moving").toBool())
+            QTimer::singleShot(150, this, &Probe::nextFlick);
+    }
+
+    // Viewer: open the newest photo, step forward 20 times and back 20 times.
+    // Each step is timed from the call to the first frame showing the new
+    // display image (read from the display cache, not memory, on the way forward).
+    void nextViewerStep() {
+        if (m_stage != Stage::Viewer)
+            return;
+        constexpr int kSteps = 20;
+        const int step = m_viewerStep++;
+        if (step > 2 * kSteps) {
+            m_backend->closeViewer();
+            m_stage = Stage::Layout;
+            QTimer::singleShot(500, this, &Probe::nextResize);
+            return;
+        }
+        m_stepKind = step == 0 ? StepKind::Open : step <= kSteps ? StepKind::Next : StepKind::Prev;
+        m_stepStartNs = nowNs();
+        if (m_stepKind == StepKind::Open)
+            m_backend->openViewer(0);
+        else
+            m_backend->stepViewer(m_stepKind == StepKind::Next ? 1 : -1);
+        {
+            QMutexLocker lock(&m_mutex);
+            m_wantViewerUrl = QUrl(m_backend->viewerAsset().value(QStringLiteral("displayUrl")).toString());
+        }
+        m_window->update();
+        QTimer::singleShot(5000, this, [this, step] {
+            if (m_stage == Stage::Viewer && m_viewerStep == step + 1 && m_stepStartNs > 0) {
+                ++m_viewerErrors;
+                m_stepStartNs = 0;
+                nextViewerStep();
+            }
+        });
+    }
+
+    // Layout: resize the window so the grid's column count changes, timing the
+    // model rebuild (PhotoRowModel reset) and the resize to the next frame.
+    void nextResize() {
+        if (m_stage != Stage::Layout)
+            return;
+        static const QSize sizes[] = {{1440, 900}, {960, 740}, {1700, 1000}, {1300, 800}, {800, 600}, {1120, 740}};
+        if (m_resizeIndex > 0 && m_resizeCallNs > 0) {
+            QMutexLocker lock(&m_mutex);
+            for (const Frame &f : std::as_const(m_frames)) {
+                if (f.swapNs > m_resizeCallNs && f.swapNs > m_columnsChangedNs) {
+                    m_resizeFrameMs.push_back(ms(f.swapNs - m_resizeCallNs));
+                    break;
+                }
+            }
+        }
+        if (m_resizeIndex >= int(sizeof(sizes) / sizeof(sizes[0]))) {
+            m_stage = Stage::Steady;
+            QTimer::singleShot(2000, this, &Probe::startIdle);
+            return;
+        }
+        m_columnsChangedNs = 0;
+        m_resizeCallNs = nowNs();
+        m_window->resize(sizes[m_resizeIndex++]);
+        QTimer::singleShot(600, this, &Probe::nextResize);
+    }
+
+    // Idle: the window loses focus, then is hidden. Each window just waits;
+    // CPU time and context switches show any timers or polling left running.
+    void startIdle() {
+        m_memory.insert(QStringLiteral("steady"),
+                        procStatusKb({QStringLiteral("VmRSS"), QStringLiteral("RssAnon"), QStringLiteral("RssFile"),
+                                      QStringLiteral("RssShmem"), QStringLiteral("VmHWM")}));
+        m_stage = Stage::Idle;
+        m_decoy = new QWindow();
+        m_decoy->setGeometry(0, 0, 1, 1);
+        m_decoy->show();
+        m_decoy->requestActivate();
+        QTimer::singleShot(300, this, [this] {
+            const bool active = m_window->isActive();
+            measureIdle(QStringLiteral("unfocused"), active, [this] {
+                m_window->hide();
+                QTimer::singleShot(300, this, [this] {
+                    measureIdle(QStringLiteral("hidden"), m_window->isActive(), [this] { finish(); });
+                });
+            });
+        });
+    }
+
+    void measureIdle(const QString &name, bool windowActive, std::function<void()> next) {
+        const CpuSnapshot before = cpuSnapshot();
+        QTimer::singleShot(m_idleMs, this, [this, name, windowActive, before, next = std::move(next)] {
+            const CpuSnapshot after = cpuSnapshot();
+            const double wallS = double(after.wallNs - before.wallNs) / 1e9;
+            // Wakeups of threads alive for the whole window: a timer or poller shows up
+            // here, while thread-pool workers retiring after 30 s idle don't.
+            qint64 switches = 0;
+            int exited = 0;
+            for (auto it = before.switchesByThread.cbegin(); it != before.switchesByThread.cend(); ++it) {
+                if (after.switchesByThread.contains(it.key()))
+                    switches += after.switchesByThread.value(it.key()) - it.value();
+                else
+                    ++exited;
+            }
+            m_idle.insert(name, QJsonObject{
+                {QStringLiteral("seconds"), wallS},
+                {QStringLiteral("cpu_percent"), double(after.cpuUs - before.cpuUs) / 1e4 / wallS},
+                {QStringLiteral("context_switches"), double(switches)},
+                {QStringLiteral("threads_exited"), exited},
+                {QStringLiteral("window_active"), windowActive},
+                {QStringLiteral("threads"), threadCount()},
+            });
+            next();
+        });
+    }
+
+    QJsonObject report() const {
+        QMutexLocker lock(&m_mutex);
+        QJsonObject startup{
+            {QStringLiteral("launcher_clock"), m_t0Ns > 0},
+            {QStringLiteral("qml_loaded_ms"), m_t0Ns > 0 ? ms(m_installNs - m_t0Ns) : 0.0},
+            {QStringLiteral("first_frame_ms"), m_firstFrameNs > 0 ? ms(m_firstFrameNs - (m_t0Ns > 0 ? m_t0Ns : m_installNs)) : -1.0},
+            {QStringLiteral("first_grid_frame_ms"), m_firstGridFrameNs > 0 ? ms(m_firstGridFrameNs - (m_t0Ns > 0 ? m_t0Ns : m_installNs)) : -1.0},
+            {QStringLiteral("visible_thumbs"), m_visibleThumbs},
+            {QStringLiteral("visible_thumb_errors"), m_visibleThumbErrors},
+            {QStringLiteral("threads"), m_startupThreads},
+        };
+        QJsonObject doc{
+            {QStringLiteral("probe_version"), 1},
+            {QStringLiteral("mode"), m_full ? QStringLiteral("full") : QStringLiteral("startup")},
+            {QStringLiteral("qt_version"), QString::fromLatin1(qVersion())},
+            {QStringLiteral("platform"), QGuiApplication::platformName()},
+            {QStringLiteral("scene_graph_backend"), QQuickWindow::sceneGraphBackend()},
+            {QStringLiteral("graphics_api"), m_window->rendererInterface()
+                 ? int(m_window->rendererInterface()->graphicsApi()) : -1},
+            {QStringLiteral("device_pixel_ratio"), m_window->devicePixelRatio()},
+            {QStringLiteral("assets"), m_backend->totalCount()},
+            {QStringLiteral("grid_rows"), m_backend->rowModel()->rowCount()},
+            {QStringLiteral("startup"), startup},
+            {QStringLiteral("startup_modules"), m_startupModules},
+            {QStringLiteral("child_processes"), childProcesses()},
+        };
+        if (!m_error.isEmpty())
+            doc.insert(QStringLiteral("error"), m_error);
+        if (!m_full)
+            return doc;
+
+        QVector<double> intervals, costs;
+        int overBudget = 0;
+        const qint64 budgetNs = 1000000000LL / 60;
+        // Only frames drawn while the list moves, and intervals within one flick,
+        // so the pauses between flicks don't count as dropped frames.
+        for (int i = m_flingFrameBegin; i < m_flingFrameEnd && i < m_frames.size(); ++i) {
+            const Frame &f = m_frames[i];
+            if (f.flick == 0)
+                continue;
+            costs.push_back(ms(f.swapNs - f.startNs));
+            if (i > m_flingFrameBegin && m_frames[i - 1].flick == f.flick) {
+                const qint64 dt = f.swapNs - m_frames[i - 1].swapNs;
+                intervals.push_back(ms(dt));
+                overBudget += dt > budgetNs * 3 / 2;
+            }
+        }
+        doc.insert(QStringLiteral("fling"), QJsonObject{
+            {QStringLiteral("flicks"), m_flickIndex},
+            {QStringLiteral("max_flick_velocity"), m_grid ? m_grid->property("maximumFlickVelocity").toDouble() : 0.0},
+            {QStringLiteral("travel_px"), m_flingTravel},
+            {QStringLiteral("frame_interval_ms"), distribution(intervals)},
+            {QStringLiteral("frame_cost_ms"), distribution(costs)},
+            {QStringLiteral("frames_over_1_5x_60hz"), overBudget},
+        });
+        doc.insert(QStringLiteral("viewer"), QJsonObject{
+            {QStringLiteral("open_ms"), m_viewerOpenMs},
+            {QStringLiteral("next_ms"), distribution(m_viewerNextMs)},
+            {QStringLiteral("prev_ms"), distribution(m_viewerPrevMs)},
+            {QStringLiteral("errors"), m_viewerErrors},
+        });
+        QJsonArray layoutSamples;
+        for (double v : m_layoutMs)
+            layoutSamples.append(v);
+        doc.insert(QStringLiteral("layout"), QJsonObject{
+            {QStringLiteral("recompute_ms"), distribution(m_layoutMs)},
+            {QStringLiteral("recompute_samples_ms"), layoutSamples},
+            {QStringLiteral("resize_to_frame_ms"), distribution(m_resizeFrameMs)},
+        });
+        doc.insert(QStringLiteral("memory_mb"), m_memory);
+        doc.insert(QStringLiteral("idle"), m_idle);
+        return doc;
+    }
+
+    void fail(const QString &why) {
+        if (m_stage == Stage::Done)
+            return;
+        m_error = why;
+        finish(3);
+    }
+
+    void finish(int code = 0) {
+        if (m_stage == Stage::Done)
+            return;
+        m_stage = Stage::Done;
+        const QByteArray json = QJsonDocument(report()).toJson(QJsonDocument::Indented);
+        if (m_outPath.isEmpty()) {
+            std::fwrite(json.constData(), 1, size_t(json.size()), stdout);
+            std::fflush(stdout);
+        } else {
+            QFile out(m_outPath);
+            if (!out.open(QIODevice::WriteOnly) || out.write(json) != json.size())
+                code = 4;
+        }
+        delete m_decoy;
+        m_decoy = nullptr;
+        QCoreApplication::exit(code);
+    }
+
+    QQuickWindow *m_window;
+    Backend *m_backend;
+    bool m_full;
+    QString m_outPath;
+    QQuickItem *m_grid = nullptr;
+    QQuickItem *m_viewerImage = nullptr;
+    QWindow *m_decoy = nullptr;
+    Stage m_stage = Stage::Startup;
+    QString m_error;
+    qint64 m_t0Ns = 0;
+    qint64 m_installNs = 0;
+    int m_idleMs = 30000;
+
+    mutable QMutex m_mutex; // frames are recorded on the render thread
+    QVector<Frame> m_frames;
+    Frame m_syncFrame;
+    qint64 m_pendingStartNs = 0;
+    QUrl m_wantViewerUrl;
+    QAtomicInt m_wantGrid{1};
+    QAtomicInt m_flickTag{0};
+    int m_consumed = 0;
+
+    qint64 m_firstFrameNs = 0;
+    qint64 m_firstGridFrameNs = 0;
+    int m_visibleThumbs = 0;
+    int m_visibleThumbErrors = 0;
+    int m_startupThreads = 0;
+    QJsonArray m_startupModules;
+
+    int m_flickIndex = 0;
+    int m_flingFrameBegin = 0;
+    int m_flingFrameEnd = 0;
+    double m_flingStartContentY = 0;
+    double m_flingTravel = 0;
+
+    int m_viewerStep = 0;
+    StepKind m_stepKind = StepKind::Open;
+    qint64 m_stepStartNs = 0;
+    double m_viewerOpenMs = -1;
+    QVector<double> m_viewerNextMs;
+    QVector<double> m_viewerPrevMs;
+    int m_viewerErrors = 0;
+
+    int m_resizeIndex = 0;
+    qint64 m_resizeCallNs = 0;
+    qint64 m_resetStartNs = 0;
+    qint64 m_columnsChangedNs = 0;
+    QVector<double> m_layoutMs;
+    QVector<double> m_resizeFrameMs;
+
+    QJsonObject m_memory;
+    QJsonObject m_idle;
+};
+
+} // namespace
+
+void install(QQmlApplicationEngine &engine, Backend &backend) {
+    auto *window = engine.rootObjects().isEmpty() ? nullptr : qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+    if (!window) {
+        std::fprintf(stderr, "chitra: CHITRA_BENCH set but no window to measure\n");
+        QTimer::singleShot(0, qApp, [] { QCoreApplication::exit(3); });
+        return;
+    }
+    const QString mode = qEnvironmentVariable("CHITRA_BENCH");
+    new Probe(window, &backend, mode == QLatin1String("full"), qEnvironmentVariable("CHITRA_BENCH_OUT"));
+}
+
+} // namespace chitra::bench
+
+#include "benchprobe.moc"

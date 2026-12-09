@@ -74,7 +74,7 @@ These budgets are **product requirements**, not aspirations. They are measured b
 | Scroll / fling | **No dropped frames** at display refresh (60/120 Hz) | p99 frame time < 1 frame interval during scripted fling |
 | Viewer next/prev (cached display image) | **≤ 50 ms** | Neighbors are prefetched |
 | Idle CPU (window unfocused or hidden) | **0%** (no timers, no polling) | Only event-driven wakeups |
-| RSS, browsing 300k library | **Measured baseline + 10%** (provisional ceiling 350 MB) | Calibrate in F0.1, then lock it in |
+| RSS, browsing 300k library | **≤ 608 MB** (F0.1 baseline 553 MB + 10%) | Steady-state VmRSS after fling, viewer and resize, offscreen software renderer. Gated in CI by `bin/bench --compare`. Higher than the old provisional 350 MB guess; bringing it down is F0.8 work |
 | RSS of optional modules when unused | **0 bytes** | Video player and future intelligence code load lazily and unload when done |
 | Search keystroke → results updated | **≤ 50 ms** (300k) | Indexed SQL or in-RAM filtering only |
 | Row layout recompute on resize | **≤ 10 ms** (300k) | Includes the justified layout |
@@ -124,12 +124,29 @@ These budgets are **product requirements**, not aspirations. They are measured b
 
 ### P0 — Foundations
 
-#### F0.1 Performance bench harness & CI gate — **M** `[ ]`
+#### F0.1 Performance bench harness & CI gate — **M** `[x]` (branch `feat/F0.1-bench`, commits `5140f48`, `c373769`)
 **Why:** Performance is the #1 product criterion, so it has to be measured before features pile up.
 - `bin/bench` generates a deterministic synthetic library (**300k assets**, mixed aspect ratios, ~8% video, Live Photos, Personal and Shared Library zones) into a temp data dir with pre-baked thumbnails.
 - Measures cold start to first frame, scripted fling frame times (p50/p95/p99), viewer step latency, layout recompute, search latency, RSS at steady state, idle CPU over 30 s unfocused, and the list of loaded shared libraries at startup.
 - Emits JSON; CI compares against `bench/baseline.json` and fails on a >10% regression in any budget.
 - **Done when:** CI runs it offscreen on every PR, and the baseline numbers are recorded in §2 (replacing the provisional RSS ceiling).
+- **Built:** `bin/bench` (driver), `build/chitra_bench_fixture` (300k library in ~5–9 s, cached per generator version), `src/benchprobe.cpp` (in-app probe, only when `CHITRA_BENCH` is set), `bench/benchlib.py` + `bench/baseline.json` (gate), `./bin/qa bench` profile (in the CI QA matrix). Gate policy and offscreen caveats are in the README "Benchmarking" section.
+- **Baseline (2026-12-09, i7-13700F, 24 threads, Qt 6.12.1, offscreen + software scene graph, 300,000 assets / 297,513 visible):**
+
+  | Metric | Measured | Budget | |
+  |---|---|---|---|
+  | Cold start → first grid frame with thumbnails (median of 3) | 855 ms (runs: 873 / 842 / 855) | ≤ 400 ms | ❌ ~780 ms of it is loading 300k rows and building the layout synchronously before the window exists (76 ms with 2k assets) |
+  | Fling frame interval p50 / p95 / p99 | 15.7 / 16.8 / 17.4 ms, 0 frames > 25 ms | p99 < 16.7 ms | offscreen intervals follow Qt's animation timer, not vsync; per-frame cost p99 1.2 ms. Needs `--platform wayland` to judge |
+  | Viewer next (display cache on disk) p50 / p95 | 15.1 / 18.9 ms; prev 4.2 ms; open 17.3 ms | ≤ 50 ms | ✅ |
+  | Row layout recompute on resize p50 / max | 84 / 90 ms (resize → frame 86 ms) | ≤ 10 ms | ❌ `PhotoRowModel::setColumns` resets the model and rebuilds the 300k key hash + layout |
+  | Search latency | not measured | ≤ 50 ms | search doesn't exist yet (F1.7); the metric slot is reserved |
+  | RSS after startup / steady state | 356 / 553 MB (RssAnon 498 MB) | was 350 MB provisional | now locked at 608 MB in §2 |
+  | Idle CPU, 30 s unfocused / 30 s hidden | 0.003% / 0.001% | 0% | ✅ 1 wakeup in each window (counted on threads alive for the whole window; 15 thread-pool workers retire during the unfocused one) |
+  | Startup modules | 19 Qt modules + 10 Qt/QML plugins, no Multimedia | unchanged | `libQt6Network` also maps curl, krb5 and libproxy at startup |
+
+  The two ❌ rows are existing behaviour the bench exposed, not regressions from F0.1; they are recorded under F0.8. Search latency gets measured once F1.7 exists.
+- **Zero cost when `CHITRA_BENCH` is unset** (A/B against `f37e5be`, 300k fixture, offscreen, 3 alternating runs each, load ≤ 1.2 on 24 threads): startup CPU 0.89–0.91 s vs 0.90–0.92 s, RSS 359–362 MB vs 358–359 MB, 0 idle CPU and 0 wakeups over 30 s, 4 threads and no child processes in both. Same linked libraries; the binary grows by 97 KB (the probe code).
+- **Deviation from "fails on a >10% regression in any budget":** memory, idle wakeups/CPU, the startup module set and run sanity gate everywhere; wall-clock timings gate at +10% only on the host that recorded the baseline and are advisory (warn past +50%) on other machines, CI runners included, because a different CPU says nothing about a regression. Budgets are flagged in the report but don't fail a run, since the baseline already misses two of them.
 
 #### F0.2 GUI-thread watchdog (debug builds) — **S** `[ ]`
 - Debug builds log a warning with a backtrace whenever the GUI thread is blocked for more than 16 ms, and the bench fails if any occur during scripted runs.
@@ -165,6 +182,7 @@ These budgets are **product requirements**, not aspirations. They are measured b
 
 #### F0.8 300k-scale hardening — **M** `[ ]`
 - Profile and fix any step that grows faster than linearly with library size: initial crawl resumability across restarts, thumbnail backfill throughput and ordering (newest first, on-screen first), `changes/zone` handling of very large deltas, catalog reload cost after `catalog_batch`, and SQL indexes for every filter the UI uses.
+- **Bench findings from F0.1** (see the F0.1 table): cold start at 300k is 855 ms against a 400 ms budget because `Backend` loads every `LightAsset` and builds the row layout on the GUI thread before `engine.load`; a resize that changes the column count costs ~84 ms against 10 ms because `PhotoRowModel::setColumns` does a full model reset and rebuilds the 300k-entry key hash; steady RSS is 553 MB, mostly `LightAsset` strings (RssAnon 498 MB). `QtNetwork` is only used for the Hyprland `QLocalSocket` in `theme.cpp`, yet it maps curl, krb5 and libproxy into every start; a plain socket would drop them.
 - Measure thumbnail disk use at 300k and report it in the Diagnostics dialog. Per Q14, all thumbnails stay on disk permanently by default. Add an optional `cache.thumbnail_cap_gb` setting: when set, the newest years stay permanent and older thumbnails are re-downloaded as you scroll to them.
 
 ---

@@ -21,7 +21,19 @@ iterating, then the standard gate before handoff:
 ./bin/qa sanitizer     # separate Debug ASan/UBSan build (build/qa-sanitizer)
 ./bin/qa desktop       # native Wayland/GPU UI + staged smoke (isolated synthetic catalog)
 ./bin/qa live-probe    # opt-in read-only cached iCloud recheck (never prompts for password)
+./bin/qa bench         # 300k-asset performance bench vs bench/baseline.json (build/qa-bench, bench.json)
 ```
+
+`bench` wraps `bin/bench --compare` (see README "Benchmarking"): it gates on RSS,
+idle CPU/wakeups and the startup module set everywhere, and on timings only on the
+machine that recorded the baseline. Run it on a quiet machine, not alongside other
+builds or the sanitizer profile; the scorecard's `bench.json` records the load average.
+Its 300k fixture (`build/chitra_bench_fixture`) is a performance workload: an iCloud
+source with realistic mix (video, Live Photos, shared zone, clustered dates) and
+pooled JPEG thumbnails. The release profile's 25k scale fixture in
+`tests/qa_ui_tests.cpp` is a correctness oracle instead: a local source whose known
+months carry known colours, so scrubber jumps can be checked by pixel. Keep the two
+separate; neither can stand in for the other.
 
 The runner configures/builds each profile into its own `build/qa-<profile>/`
 directory (leaving developer `build/` untouched), lints QML, runs CTest suites,
