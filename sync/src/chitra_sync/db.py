@@ -12,78 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
-SCHEMA_SQL = """
-CREATE TABLE IF NOT EXISTS sources (
-    source_id TEXT PRIMARY KEY,
-    kind TEXT NOT NULL,
-    label TEXT NOT NULL,
-    config_json TEXT NOT NULL DEFAULT '{}',
-    last_opened_epoch_ms INTEGER NOT NULL DEFAULT 0
-);
-
-CREATE TABLE IF NOT EXISTS sync_zones (
-    source_id TEXT NOT NULL,
-    zone_name TEXT NOT NULL,
-    sync_token TEXT,
-    total_remote_count INTEGER NOT NULL DEFAULT 0,
-    initial_crawl_done INTEGER NOT NULL DEFAULT 0,
-    last_sync_epoch_ms INTEGER NOT NULL DEFAULT 0,
-    crawl_offset INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (source_id, zone_name)
-);
-
-CREATE TABLE IF NOT EXISTS masters (
-    source_id TEXT NOT NULL,
-    master_id TEXT NOT NULL,
-    filename TEXT NOT NULL DEFAULT '',
-    item_type TEXT NOT NULL DEFAULT 'image',
-    width INTEGER NOT NULL DEFAULT 0,
-    height INTEGER NOT NULL DEFAULT 0,
-    original_checksum TEXT NOT NULL DEFAULT '',
-    thumb_checksum TEXT NOT NULL DEFAULT '',
-    medium_checksum TEXT NOT NULL DEFAULT '',
-    resources_json TEXT NOT NULL DEFAULT '{}',
-    is_deleted INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (source_id, master_id)
-);
-
-CREATE TABLE IF NOT EXISTS assets (
-    source_id TEXT NOT NULL,
-    asset_id TEXT NOT NULL,
-    zone_name TEXT NOT NULL DEFAULT '',
-    master_id TEXT NOT NULL DEFAULT '',
-    capture_epoch_ms INTEGER NOT NULL DEFAULT 0,
-    tz_offset_sec INTEGER NOT NULL DEFAULT 0,
-    local_day INTEGER NOT NULL DEFAULT 0,
-    added_epoch_ms INTEGER NOT NULL DEFAULT 0,
-    is_favorite INTEGER NOT NULL DEFAULT 0,
-    is_hidden INTEGER NOT NULL DEFAULT 0,
-    is_deleted INTEGER NOT NULL DEFAULT 0,
-    is_live_photo INTEGER NOT NULL DEFAULT 0,
-    has_adjustments INTEGER NOT NULL DEFAULT 0,
-    edited_checksum TEXT NOT NULL DEFAULT '',
-    local_path TEXT NOT NULL DEFAULT '',
-    PRIMARY KEY (source_id, asset_id)
-);
-
-CREATE TABLE IF NOT EXISTS cache_entries (
-    cache_key TEXT NOT NULL,
-    tier TEXT NOT NULL,
-    rel_path TEXT NOT NULL,
-    size_bytes INTEGER NOT NULL DEFAULT 0,
-    last_access_epoch_ms INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (cache_key, tier)
-);
-
-CREATE INDEX IF NOT EXISTS idx_assets_active_sort
-    ON assets (is_deleted, is_hidden, capture_epoch_ms DESC, asset_id);
-CREATE INDEX IF NOT EXISTS idx_assets_source_sort
-    ON assets (source_id, is_deleted, is_hidden, capture_epoch_ms DESC, asset_id);
-CREATE INDEX IF NOT EXISTS idx_assets_fav_sort
-    ON assets (is_favorite, is_deleted, is_hidden, capture_epoch_ms DESC, asset_id);
-CREATE INDEX IF NOT EXISTS idx_cache_tier_lru
-    ON cache_entries (tier, last_access_epoch_ms ASC);
-"""
+from . import schema
 
 
 def sharded_rel_path(tier: str, cache_key: str, ext: str) -> str:
@@ -145,6 +74,8 @@ class SyncDatabase:
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        # Raises schema.SchemaError if the catalog is too new or can't be upgraded.
+        self.migration = schema.migrate(self.db_path)
         self._lock = threading.Lock()
         self._conn = sqlite3.connect(str(self.db_path), timeout=10.0, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
@@ -153,16 +84,6 @@ class SyncDatabase:
             self._conn.execute("PRAGMA synchronous = NORMAL;")
             self._conn.execute("PRAGMA busy_timeout = 5000;")
             self._conn.execute("PRAGMA foreign_keys = ON;")
-            self._conn.executescript(SCHEMA_SQL)
-            cols = {
-                row["name"]
-                for row in self._conn.execute("PRAGMA table_info(sync_zones);").fetchall()
-            }
-            if "crawl_offset" not in cols:
-                self._conn.execute(
-                    "ALTER TABLE sync_zones ADD COLUMN crawl_offset INTEGER NOT NULL DEFAULT 0;"
-                )
-            self._conn.commit()
 
     def close(self) -> None:
         with self._lock:
@@ -478,87 +399,6 @@ class SyncDatabase:
                 for row in rows:
                     results[str(row["asset_id"])] = dict(row)
         return results
-
-    def migrate_legacy_movies(self) -> int:
-        """Migrate legacy item_type='movie' rows to 'video' and repair poster checksums from resources_json."""
-        with self._lock:
-            rows = self._conn.execute(
-                """
-                SELECT source_id, master_id, thumb_checksum, medium_checksum, resources_json
-                FROM masters
-                WHERE LOWER(item_type) = 'movie'
-                """
-            ).fetchall()
-            if not rows:
-                return 0
-
-            master_updates: list[tuple[str, str, str, str]] = []
-            asset_updates: list[tuple[str, str, str]] = []
-            for row in rows:
-                source_id = str(row["source_id"])
-                master_id = str(row["master_id"])
-                thumb_cs = str(row["thumb_checksum"] or "")
-                med_cs = str(row["medium_checksum"] or "")
-                raw_json = str(row["resources_json"] or "{}")
-
-                repaired_thumb = thumb_cs
-                repaired_med = med_cs
-                repaired_edited: str | None = None
-                try:
-                    meta = json.loads(raw_json)
-                except Exception:
-                    meta = {}
-
-                if isinstance(meta, dict):
-                    thumb_img = meta.get("thumb_image")
-                    med_img = meta.get("medium_image")
-                    thumb_img_cs = (
-                        str(thumb_img.get("checksum") or thumb_img.get("fileChecksum") or "")
-                        if isinstance(thumb_img, dict)
-                        else ""
-                    )
-                    med_img_cs = (
-                        str(med_img.get("checksum") or med_img.get("fileChecksum") or "")
-                        if isinstance(med_img, dict)
-                        else ""
-                    )
-                    if thumb_img_cs or med_img_cs:
-                        repaired_thumb = thumb_img_cs or med_img_cs
-                        repaired_med = med_img_cs or thumb_img_cs
-                        repaired_edited = repaired_med
-
-                master_updates.append((repaired_thumb, repaired_med, source_id, master_id))
-                if repaired_edited is not None:
-                    asset_updates.append((repaired_edited, source_id, master_id))
-
-            cur = self._conn.cursor()
-            cur.execute("BEGIN IMMEDIATE;")
-            try:
-                cur.executemany(
-                    """
-                    UPDATE masters
-                    SET item_type = 'video',
-                        thumb_checksum = ?,
-                        medium_checksum = ?,
-                        resources_json = '{}'
-                    WHERE source_id = ? AND master_id = ?
-                    """,
-                    master_updates,
-                )
-                if asset_updates:
-                    cur.executemany(
-                        """
-                        UPDATE assets
-                        SET edited_checksum = ?
-                        WHERE source_id = ? AND master_id = ?
-                        """,
-                        asset_updates,
-                    )
-                self._conn.commit()
-            except Exception:
-                self._conn.rollback()
-                raise
-            return len(master_updates)
 
     def list_cache_entries_for_tiers(self, tiers: tuple[str, ...]) -> list[tuple[str, str, str]]:
         if not tiers:

@@ -1,0 +1,1 @@
+../../../../share/migrations/002_sync_zones_crawl_offset.sql
