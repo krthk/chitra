@@ -15,7 +15,7 @@ import tempfile
 import time
 
 
-PROFILES = ("pr", "release", "sanitizer", "desktop", "live-probe")
+PROFILES = ("pr", "release", "sanitizer", "desktop", "live-probe", "bench")
 
 
 def build_dir_for_profile(root: Path, profile: str) -> Path:
@@ -93,6 +93,7 @@ def write_report(artifacts, report):
     scope_label = {
         "desktop": "Chitra native desktop QA (Wayland/GPU, isolated synthetic catalog)",
         "live-probe": "Chitra opt-in live iCloud probe (cached session recheck)",
+        "bench": "Chitra performance bench (300k synthetic library, offscreen software rendering)",
     }.get(profile, "Chitra offline QA")
     lines = [f"# {scope_label}", "", f"Result: **{'PASS' if report['passed'] else 'FAIL'}**",
              f"Profile: {profile}; commit: `{report['commit']}`; dirty: {report['dirty']}", "",
@@ -107,6 +108,15 @@ def write_report(artifacts, report):
             "Additional evidence: **NOT_RUN** — screenshot visual review, cross-application clipboard/drag,",
             "real portals, accessibility/screen reader, performance budgets, live iCloud, and packaged upgrade verification.",
             "Use the release checklist for applicability and evidence; this report is not release approval.", "",
+        ]
+    elif profile == "bench":
+        lines += [
+            "", "This result compares offscreen/software-rendered performance (RSS, idle CPU and wakeups,",
+            "startup modules, startup/viewer/layout/fling timings) with `bench/baseline.json`; metrics are in",
+            "[bench.json](bench.json) and the comparison table in the bench log. Timings only gate on the",
+            "baseline's host and are advisory elsewhere; check the recorded load average before trusting them.", "",
+            "Additional evidence: **NOT_RUN** — correctness tests (`./bin/qa pr`), real Wayland/GPU frame pacing",
+            "(`bin/bench --platform wayland`), performance on a real library, and visual review.", "",
         ]
     elif profile == "live-probe":
         lines += [
@@ -227,6 +237,14 @@ def main():
                                   "sys.exit(0 if p.is_file() else 'Missing sync/.venv — run: cd sync && uv sync --frozen')"]),
                 ("live-probe", [sys.executable, root / "scripts/qa_live_probe.py", build / "chitra"]),
             ]
+        elif args.profile == "bench":
+            steps = [
+                ("configure", configure),
+                ("build", ["cmake", "--build", build, "--target", "chitra", "chitra_bench_fixture", f"-j{args.jobs}"]),
+                # bin/bench builds its own clean HOME/XDG sandbox and never starts the sidecar.
+                ("bench", [sys.executable, root / "bin/bench", "--no-build", "--build-dir", build,
+                           "--compare", "--out", artifacts / "bench.json"]),
+            ]
         elif args.profile == "desktop":
             steps = [
                 ("configure", configure),
@@ -263,7 +281,7 @@ def main():
                 if failed:
                     report["steps"].append({"name": name, "status": "NOT_RUN", "log": ""})
                     continue
-                timeout = 600 if name == "build" else (240 if name in ("tests", "desktop-ui-tests") else 180)
+                timeout = 600 if name in ("build", "bench") else (240 if name in ("tests", "desktop-ui-tests") else 180)
                 result = execute_step(name, command, root, env, artifacts, timeout=timeout)
                 report["steps"].append(result)
                 failed = result["status"] != "PASS"

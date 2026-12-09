@@ -75,6 +75,11 @@ Backend::Options Backend::defaultOptions() {
     opts.syncExecutable = cli::findSyncExecutable(QCoreApplication::applicationDirPath());
     opts.autoStartICloud = qEnvironmentVariable("CHITRA_OFFLINE") != QLatin1String("1");
     opts.localFolders = readLocalFoldersFlag(opts.dataDir);
+    // The bench harness must never start the sidecar, so never touches the network.
+    if (qEnvironmentVariableIsSet("CHITRA_BENCH")) {
+        opts.syncExecutable.clear();
+        opts.autoStartICloud = false;
+    }
     return opts;
 }
 
