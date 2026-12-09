@@ -190,7 +190,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "keyring", specifier = ">=25.7.0" },
-    { name = "pyicloud", specifier = ">=2026.11.2" },
+    { name = "pyicloud", specifier = "==2026.11.2" },
 ]
 
 [[package]]

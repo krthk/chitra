@@ -20,7 +20,6 @@ ApplicationWindow {
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     property bool sidebarOpen: true
-    property bool fastScrolling: Math.abs(gridList.verticalVelocity) > 4500
 
     readonly property bool typing: signInDialog.opened || twoFactorDialog.opened || debugDialog.opened
 
@@ -68,7 +67,33 @@ ApplicationWindow {
             } else if (backend.authState === "authenticated") {
                 signInDialog.close()
                 twoFactorDialog.close()
+                viewportPrioTimer.restart()
             }
+        }
+        function onCatalogUpdated() {
+            viewportPrioTimer.restart()
+        }
+        function onViewChanged() {
+            gridList.positionViewAtBeginning()
+            viewportPrioTimer.restart()
+        }
+    }
+
+    // Prioritizes thumbnails for the exact rows currently visible in the user's viewport.
+    Timer {
+        id: viewportPrioTimer
+        interval: 120
+        repeat: false
+        onTriggered: {
+            if (gridList.count <= 0 || backend.viewerOpen)
+                return
+            let first = gridList.indexAt(16, gridList.contentY + 8)
+            if (first < 0)
+                first = 0
+            let last = gridList.indexAt(16, gridList.contentY + gridList.height - 8)
+            if (last < first)
+                last = Math.min(gridList.count - 1, first + 12)
+            backend.prioritizeViewport(first, last)
         }
     }
 
@@ -585,6 +610,8 @@ ApplicationWindow {
                                 cacheBuffer: 900
                                 model: backend.rowModel
                                 spacing: gridArea.tileGap
+                                onContentYChanged: viewportPrioTimer.restart()
+                                onCountChanged: viewportPrioTimer.restart()
 
                                 delegate: Item {
                                     id: rowDelegate
@@ -650,7 +677,7 @@ ApplicationWindow {
                                                     asynchronous: true
                                                     cache: false
                                                     fillMode: Image.PreserveAspectCrop
-                                                    source: win.fastScrolling ? "" : tile.modelData.thumbUrl
+                                                    source: tile.modelData.thumbUrl
                                                     sourceSize: Qt.size(
                                                         Math.ceil(gridArea.tileSize * Screen.devicePixelRatio),
                                                         Math.ceil(gridArea.tileSize * Screen.devicePixelRatio)
@@ -754,28 +781,42 @@ ApplicationWindow {
                                                     }
                                                 }
 
-                                                // External drag-and-drop out of the grid (file URLs)
+                                                // External drag-and-drop: populate mimeData imperatively ONLY when drag starts
+                                                // so scrolling never triggers original downloads.
                                                 Drag.dragType: Drag.Automatic
                                                 Drag.supportedActions: Qt.CopyAction
-                                                Drag.active: tileDrag.active
-                                                Drag.mimeData: {
-                                                    "text/uri-list": backend.dragUrlsForIndex(tile.flatIdx)
-                                                }
 
                                                 DragHandler {
                                                     id: tileDrag
                                                     target: null
                                                     acceptedModifiers: Qt.AltModifier | Qt.ControlModifier
+                                                    onActiveChanged: {
+                                                        if (active) {
+                                                            const urls = backend.dragUrlsForIndex(tile.flatIdx)
+                                                            if (urls.length > 0) {
+                                                                tile.Drag.mimeData = { "text/uri-list": urls }
+                                                                tile.Drag.active = true
+                                                            }
+                                                        } else {
+                                                            tile.Drag.active = false
+                                                        }
+                                                    }
                                                 }
 
                                                 MouseArea {
                                                     anchors.fill: parent
                                                     onClicked: function(mouse) {
-                                                        backend.setFocusedIndex(tile.flatIdx)
-                                                        if (mouse.modifiers & Qt.ShiftModifier)
+                                                        if (mouse.modifiers & Qt.ShiftModifier) {
                                                             backend.selectRangeTo(tile.flatIdx)
-                                                        else if (mouse.modifiers & Qt.ControlModifier)
+                                                            backend.setFocusedIndex(tile.flatIdx)
+                                                        } else if (mouse.modifiers & Qt.ControlModifier) {
                                                             backend.toggleSelected(tile.flatIdx)
+                                                            backend.setFocusedIndex(tile.flatIdx)
+                                                        } else {
+                                                            if (backend.selectedCount > 0)
+                                                                backend.clearSelection()
+                                                            backend.setFocusedIndex(tile.flatIdx)
+                                                        }
                                                     }
                                                     onDoubleClicked: backend.openViewer(tile.flatIdx)
                                                 }
@@ -976,10 +1017,23 @@ ApplicationWindow {
                             }
                         }
 
-                        // Viewer canvas with drag-out support
+                        // Viewer canvas with instant thumbnail preview and imperative drag-out
                         Item {
+                            id: viewerCanvas
                             Layout.fillWidth: true
                             Layout.fillHeight: true
+
+                            // Instant cached thumbnail preview while full-resolution display loads.
+                            Image {
+                                anchors.fill: parent
+                                anchors.margins: 16
+                                visible: backend.viewerOpen && viewerImage.status !== Image.Ready
+                                asynchronous: true
+                                cache: false
+                                fillMode: Image.PreserveAspectFit
+                                source: backend.viewerOpen && backend.viewerAsset.thumbUrl
+                                        ? backend.viewerAsset.thumbUrl : ""
+                            }
 
                             Image {
                                 id: viewerImage
@@ -1004,13 +1058,20 @@ ApplicationWindow {
 
                             Drag.dragType: Drag.Automatic
                             Drag.supportedActions: Qt.CopyAction
-                            Drag.active: viewerDrag.active
-                            Drag.mimeData: {
-                                "text/uri-list": backend.dragUrlsForIndex(backend.viewerIndex)
-                            }
                             DragHandler {
                                 id: viewerDrag
                                 target: null
+                                onActiveChanged: {
+                                    if (active) {
+                                        const urls = backend.dragUrlsForIndex(backend.viewerIndex)
+                                        if (urls.length > 0) {
+                                            viewerCanvas.Drag.mimeData = { "text/uri-list": urls }
+                                            viewerCanvas.Drag.active = true
+                                        }
+                                    } else {
+                                        viewerCanvas.Drag.active = false
+                                    }
+                                }
                             }
 
                             Button {

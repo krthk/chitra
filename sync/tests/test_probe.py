@@ -126,13 +126,16 @@ class RedactTests(unittest.TestCase):
     def test_redact_text_strips_query_tokens_and_emails(self) -> None:
         raw = (
             "GET https://cvws.icloud-content.com/x?e=123&sig=abc "
+            "https://example.com/api?secret=1 "
             "session_token=SUPERSECRET user=alice@example.com"
         )
         scrubbed = redact_text(raw)
         self.assertNotIn("SUPERSECRET", scrubbed)
         self.assertNotIn("sig=abc", scrubbed)
+        self.assertNotIn("secret=1", scrubbed)
         self.assertNotIn("alice@example.com", scrubbed)
-        self.assertIn("https://cvws.icloud-content.com/x?<redacted>", scrubbed)
+        self.assertIn("https://cvws.icloud-content.com/<redacted>", scrubbed)
+        self.assertIn("https://example.com/api?<redacted>", scrubbed)
         self.assertIn("a***@example.com", scrubbed)
 
 

@@ -22,11 +22,19 @@ public:
 
     virtual void refresh() = 0;
     virtual void requestAsset(const QString &assetId, CacheTier tier, bool highPriority) = 0;
-    virtual void cancelAssetRequests(const QStringList &assetIds) { Q_UNUSED(assetIds); }
+    virtual void requestAssets(const QStringList &assetIds, CacheTier tier, bool highPriority) {
+        for (const QString &id : assetIds)
+            requestAsset(id, tier, highPriority);
+    }
+    virtual void cancelAssetRequests(const QStringList &assetIds, CacheTier tier) {
+        Q_UNUSED(assetIds);
+        Q_UNUSED(tier);
+    }
 
 signals:
     void catalogChanged();
     void assetReady(const QString &sourceId, const QString &assetId, chitra::CacheTier tier, const QString &localPath);
+    void assetFailed(const QString &sourceId, const QString &assetId, chitra::CacheTier tier, const QString &reason);
     void syncProgress(const QString &sourceId, int synced, int total, const QString &phase);
     void authRequired(const QString &state, const QString &hint);
     void errorOccurred(const QString &message);

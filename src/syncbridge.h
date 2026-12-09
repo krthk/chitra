@@ -32,7 +32,7 @@ public:
     QString authHint() const { return m_authHint; }
     QString appleId() const { return m_appleId; }
 
-    void start();
+    void start(bool autoResume = true);
     void stop();
 
     void resumeAuth(const QString &appleId = QString());
@@ -42,10 +42,12 @@ public:
     void refresh() override;
     void refreshFull();
     void requestAsset(const QString &assetId, CacheTier tier, bool highPriority) override;
-    void cancelAssetRequests(const QStringList &assetIds) override;
+    void requestAssets(const QStringList &assetIds, CacheTier tier, bool highPriority) override;
+    void cancelAssetRequests(const QStringList &assetIds, CacheTier tier) override;
 
 signals:
     void debugLogLine(const QString &line);
+    void processStopped();
 
 private slots:
     void onReadyReadStdout();

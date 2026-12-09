@@ -3,6 +3,7 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include <QHash>
 #include <QVariantList>
 #include <QVariantMap>
 #include <QVector>
@@ -55,9 +56,9 @@ public:
     void setAssets(QVector<LightAsset> assets);
     void reformatLabels();
     const QVector<LightAsset> &assets() const { return m_items; }
+    const QVector<GridRow> &rows() const { return m_rows; }
 
-    // Notify QML that a specific asset's cached thumbnail just arrived so its tile reloads cleanly.
-    void notifyAssetUpdated(const QString &sourceId, const QString &assetId);
+    int indexForKey(const QString &compositeKey) const;
 
     Q_INVOKABLE QVariantMap assetAt(int flatIndex) const;
     Q_INVOKABLE int rowForAssetIndex(int flatIndex) const;
@@ -69,7 +70,14 @@ signals:
     void assetsChanged();
 
 private:
-    void rebuildRows();
+    struct BuiltLayout {
+        QVector<GridRow> rows;
+        QVector<int> assetToRow;
+        QVariantList dateBuckets;
+    };
+
+    BuiltLayout buildLayout(const QVector<LightAsset> &items) const;
+    void applyReset(QVector<LightAsset> items);
     QString formatDayLabel(int localDay) const;
     QVariantMap lightAssetToMap(int flatIndex) const;
 
@@ -77,7 +85,6 @@ private:
     QVector<GridRow> m_rows;
     QVector<int> m_assetToRow;
     QHash<QString, int> m_keyToAssetIndex;
-    QHash<QString, int> m_assetRevision;
     QVariantList m_dateBuckets;
     int m_columns = 5;
     qint64 m_newCutoffEpochMs = 0;

@@ -361,6 +361,109 @@ private slots:
         QCOMPARE(model.rowForAssetIndex(0), 1);
     }
 
+    void photoRowModelAppendsWithoutReset() {
+        QVector<chitra::LightAsset> initial;
+        for (int i = 0; i < 4; ++i) {
+            chitra::LightAsset a;
+            a.sourceId = "icloud";
+            a.assetId = QString("new_%1").arg(i);
+            a.localDay = 20261209;
+            a.captureEpochMs = 1700001000000LL - i * 1000;
+            initial.push_back(a);
+        }
+
+        chitra::PhotoRowModel model;
+        model.setColumns(4);
+        model.setAssets(initial);
+        QCOMPARE(model.rowCount(), 2); // 1 header + 1 row of 4
+
+        QSignalSpy resetSpy(&model, &QAbstractItemModel::modelReset);
+        QSignalSpy insertSpy(&model, &QAbstractItemModel::rowsInserted);
+
+        // Append an older day (as newest-first crawl does): must use rowsInserted, NEVER modelReset!
+        QVector<chitra::LightAsset> expanded = initial;
+        for (int i = 0; i < 3; ++i) {
+            chitra::LightAsset a;
+            a.sourceId = "icloud";
+            a.assetId = QString("old_%1").arg(i);
+            a.localDay = 20261208;
+            a.captureEpochMs = 1700000000000LL - i * 1000;
+            expanded.push_back(a);
+        }
+        model.setAssets(expanded);
+
+        QCOMPARE(resetSpy.count(), 0);
+        QCOMPARE(insertSpy.count(), 1);
+        QCOMPARE(model.rowCount(), 4);
+    }
+
+    void backendRemapsSelectionAndViewerByKeyOnReload() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("photos"));
+        QVERIFY(writeTestImage(dir.filePath("photos/older.png"), Qt::blue, 32, 24));
+
+        FakeFilePicker picker;
+        chitra::Backend::Options opts;
+        opts.dataDir = dir.filePath("data");
+        opts.cacheDir = dir.filePath("cache");
+        opts.sessionDir = dir.filePath("sess");
+        opts.autoStartICloud = false;
+
+        chitra::Backend backend(opts, &picker);
+        backend.addLocalFolderPath(dir.filePath("photos"));
+        QTRY_COMPARE(backend.totalCount(), 1);
+
+        backend.toggleSelected(0);
+        backend.openViewer(0);
+        QCOMPARE(backend.viewerAsset().value("filename").toString(), QString("older.png"));
+
+        // Add a brand-new photo at the top (newer mtime) -> older.png shifts from index 0 to index 1.
+        QTest::qWait(1100);
+        QVERIFY(writeTestImage(dir.filePath("photos/newest.png"), Qt::green, 32, 24));
+        backend.refreshNow();
+        QTRY_COMPARE(backend.totalCount(), 2);
+
+        // Viewer and selection must still point to older.png (now index 1), NOT newest.png!
+        QCOMPARE(backend.viewerIndex(), 1);
+        QCOMPARE(backend.viewerAsset().value("filename").toString(), QString("older.png"));
+        QVERIFY(backend.isSelected(1));
+        QVERIFY(!backend.isSelected(0));
+    }
+
+    void backendBatchExportHandlesDuplicateFilenamesAndRemoveLeavesNoOrphans() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("photos/sub1"));
+        QVERIFY(QDir(dir.path()).mkpath("photos/sub2"));
+        QVERIFY(QDir(dir.path()).mkpath("exports"));
+        QVERIFY(writeTestImage(dir.filePath("photos/sub1/IMG_0001.png"), Qt::red, 32, 24));
+        QVERIFY(writeTestImage(dir.filePath("photos/sub2/IMG_0001.png"), Qt::blue, 32, 24));
+
+        FakeFilePicker picker;
+        chitra::Backend::Options opts;
+        opts.dataDir = dir.filePath("data");
+        opts.cacheDir = dir.filePath("cache");
+        opts.sessionDir = dir.filePath("sess");
+        opts.autoStartICloud = false;
+
+        chitra::Backend backend(opts, &picker);
+        const QString sid = backend.addLocalFolderPath(dir.filePath("photos"));
+        QTRY_COMPARE(backend.totalCount(), 2);
+
+        backend.toggleSelected(0);
+        backend.toggleSelected(1);
+        picker.nextDirectory = dir.filePath("exports");
+        backend.exportCurrentOrSelected();
+
+        const QStringList exported = QDir(dir.filePath("exports")).entryList(QDir::Files);
+        QCOMPARE(exported.size(), 2);
+        QVERIFY(exported.contains("IMG_0001.png"));
+        QVERIFY(exported.contains("IMG_0001_1.png"));
+
+        // Removing local folder must cleanly remove all its assets with zero orphans.
+        backend.removeLocalFolder(sid);
+        QCOMPARE(backend.totalCount(), 0);
+    }
+
     void backendLocalFolderScanAndAtomicExport() {
         QTemporaryDir dir;
         QVERIFY(QDir(dir.path()).mkpath("photos"));

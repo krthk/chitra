@@ -17,15 +17,19 @@ depends=(
   'libde265'
   'sqlite'
   'python'
-  'uv'
 )
-makedepends=('cmake' 'gcc')
+optdepends=(
+  'xdg-desktop-portal: native open and save file dialogs'
+  'gnome-keyring: store Apple ID in the system keyring'
+)
+makedepends=('cmake' 'gcc' 'uv')
 checkdepends=('dbus' 'noto-fonts')
 source=("${pkgname}-${pkgver}.tar.gz::https://github.com/@REPO@/releases/download/v${pkgver}/${pkgname}-${pkgver}-src.tar.gz")
 sha256sums=('@SHA256@')
 
 build() {
   cd "${pkgname}-${pkgver}"
+  (cd sync && uv sync --frozen --no-editable)
   cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
   cmake --build build -j"$(nproc)"
 }
@@ -38,6 +42,16 @@ check() {
 package() {
   cd "${pkgname}-${pkgver}"
   DESTDIR="$pkgdir" cmake --install build
+
+  # Install the self-contained chitra-sync virtual environment and a relocatable /usr/bin wrapper.
   install -dm755 "$pkgdir/usr/lib/chitra/sync"
+  cp -a sync/.venv "$pkgdir/usr/lib/chitra/sync/.venv"
   cp -r sync/pyproject.toml sync/uv.lock sync/.python-version sync/src "$pkgdir/usr/lib/chitra/sync/"
+
+  install -dm755 "$pkgdir/usr/bin"
+  cat > "$pkgdir/usr/bin/chitra-sync" <<'EOF'
+#!/usr/bin/env bash
+exec /usr/lib/chitra/sync/.venv/bin/python -m chitra_sync.cli "$@"
+EOF
+  chmod 755 "$pkgdir/usr/bin/chitra-sync"
 }
