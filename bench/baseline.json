@@ -56,7 +56,8 @@
     "idle_unfocused_cpu_percent": 0.003,
     "idle_unfocused_wakeups": 1,
     "idle_hidden_cpu_percent": 0.001,
-    "idle_hidden_wakeups": 1
+    "idle_hidden_wakeups": 1,
+    "gui_watchdog_stalls": null
   },
   "samples": {
     "cold_start_first_grid_ms": [
