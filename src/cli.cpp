@@ -45,6 +45,14 @@ QString findSyncExecutable(const QString &appDir) {
     return QStandardPaths::findExecutable("chitra-sync");
 }
 
+const char *localFoldersDisabledMessage() {
+    return "chitra: local folders are an experimental feature and are turned off, so the folder\n"
+           "argument is ignored and your iCloud Photos library opens instead. To enable them, run\n"
+           "with CHITRA_EXPERIMENTAL_LOCAL_FOLDERS=1, or add this to ~/.local/share/chitra/settings.ini:\n"
+           "  [experimental]\n"
+           "  local_folders=true\n";
+}
+
 static void printUsage() {
     std::printf(
         "chitra " CHITRA_VERSION " — Lightweight Apple Photos viewer for Linux\n"

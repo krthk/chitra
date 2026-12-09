@@ -1,5 +1,6 @@
 #include <QColorSpace>
 #include <QDir>
+#include <QDirIterator>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QImage>
@@ -7,12 +8,14 @@
 #include <QJsonObject>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -70,6 +73,35 @@ public:
             emit cancelled();
     }
 };
+
+chitra::Backend::Options backendOptions(const QTemporaryDir &dir, bool localFolders) {
+    chitra::Backend::Options opts;
+    opts.dataDir = dir.filePath("data");
+    opts.cacheDir = dir.filePath("cache");
+    opts.sessionDir = dir.filePath("sess");
+    opts.autoStartICloud = false;
+    opts.localFolders = localFolders;
+    return opts;
+}
+
+// Every file under root with its size, sorted, to prove nothing was removed or rewritten.
+QStringList filesUnder(const QString &root) {
+    QStringList found;
+    QDirIterator it(root, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QString path = it.next();
+        found << path + ' ' + QString::number(QFileInfo(path).size());
+    }
+    found.sort();
+    return found;
+}
+
+bool hasLocalSource(const QVariantList &sources) {
+    for (const QVariant &source : sources)
+        if (source.toMap().value("kind").toString() == "local")
+            return true;
+    return false;
+}
 
 // The window's item with this objectName. What a Repeater, ListView or Loader
 // makes isn't a QObject child of the window, so findChild never finds it; walk
@@ -474,6 +506,7 @@ private slots:
         opts.cacheDir = dir.filePath("cache");
         opts.sessionDir = dir.filePath("sess");
         opts.autoStartICloud = false;
+        opts.localFolders = true;
 
         chitra::Backend backend(opts, &picker);
         backend.addLocalFolderPath(dir.filePath("photos"));
@@ -510,6 +543,7 @@ private slots:
         opts.cacheDir = dir.filePath("cache");
         opts.sessionDir = dir.filePath("sess");
         opts.autoStartICloud = false;
+        opts.localFolders = true;
 
         chitra::Backend backend(opts, &picker);
         const QString sid = backend.addLocalFolderPath(dir.filePath("photos"));
@@ -607,6 +641,7 @@ private slots:
         opts.cacheDir = dir.filePath("cache");
         opts.sessionDir = dir.filePath("sess");
         opts.autoStartICloud = false;
+        opts.localFolders = true;
 
         chitra::Backend backend(opts, &picker);
         const QString sid = backend.addLocalFolderPath(dir.filePath("photos"));
@@ -636,6 +671,147 @@ private slots:
         const QVariantList urls = backend.dragUrlsForIndex(0);
         QCOMPARE(urls.size(), 2);
         QVERIFY(urls.first().toUrl().isLocalFile());
+    }
+
+    void localFoldersFlagReadsSettingsThenEnvironment() {
+        QTemporaryDir dir;
+        const QByteArray savedEnv = qgetenv("CHITRA_EXPERIMENTAL_LOCAL_FOLDERS");
+        qunsetenv("CHITRA_EXPERIMENTAL_LOCAL_FOLDERS");
+
+        // Off by default, with or without a settings.ini.
+        QVERIFY(!chitra::Backend::readLocalFoldersFlag(dir.path()));
+        {
+            QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+            settings.setValue("originalsBudgetGb", 8);
+        }
+        QVERIFY(!chitra::Backend::readLocalFoldersFlag(dir.path()));
+
+        // [experimental] local_folders=true in settings.ini turns it on.
+        QVERIFY(write(dir.filePath("settings.ini"), "[General]\noriginalsBudgetGb=8\n\n[experimental]\nlocal_folders=true\n"));
+        QVERIFY(chitra::Backend::readLocalFoldersFlag(dir.path()));
+
+        // The environment wins over settings.ini, both ways.
+        qputenv("CHITRA_EXPERIMENTAL_LOCAL_FOLDERS", "0");
+        QVERIFY(!chitra::Backend::readLocalFoldersFlag(dir.path()));
+        QVERIFY(QFile::remove(dir.filePath("settings.ini")));
+        for (const char *on : {"1", "true", "YES", "on"}) {
+            qputenv("CHITRA_EXPERIMENTAL_LOCAL_FOLDERS", on);
+            QVERIFY2(chitra::Backend::readLocalFoldersFlag(dir.path()), on);
+        }
+        qputenv("CHITRA_EXPERIMENTAL_LOCAL_FOLDERS", "off");
+        QVERIFY(!chitra::Backend::readLocalFoldersFlag(dir.path()));
+
+        if (savedEnv.isNull())
+            qunsetenv("CHITRA_EXPERIMENTAL_LOCAL_FOLDERS");
+        else
+            qputenv("CHITRA_EXPERIMENTAL_LOCAL_FOLDERS", savedEnv);
+    }
+
+    void localFoldersFlagOffHidesLocalSourcesWithoutDeletingThem() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("photos"));
+        QVERIFY(QDir(dir.path()).mkpath("data"));
+        QVERIFY(writeTestImage(dir.filePath("photos/one.png"), Qt::red, 32, 24));
+        QVERIFY(writeTestImage(dir.filePath("photos/two.png"), Qt::blue, 32, 24));
+
+        // One iCloud photo, already in the catalog.
+        {
+            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+            QVERIFY(db.open());
+            chitra::SourceInfo src;
+            src.sourceId = "icloud";
+            src.kind = "icloud";
+            src.label = "iCloud Photos";
+            QVERIFY(db.upsertSource(src));
+            chitra::LightAsset a;
+            a.sourceId = "icloud";
+            a.assetId = "cloud-1";
+            a.filename = "IMG_0001.HEIC";
+            a.captureEpochMs = 1700000000000LL;
+            a.localDay = 20231114;
+            QVERIFY(db.syncLocalAssets("icloud", {a}));
+        }
+
+        // Flag on: a local folder is added and scanned next to it, as before F0.7.
+        QString sid;
+        {
+            FakeFilePicker picker;
+            chitra::Backend backend(backendOptions(dir, true), &picker);
+            QVERIFY(backend.localFoldersEnabled());
+            sid = backend.addLocalFolderPath(dir.filePath("photos"));
+            QVERIFY(!sid.isEmpty());
+            QTRY_COMPARE(backend.totalCount(), 3);
+            QVERIFY(hasLocalSource(backend.sources()));
+        }
+
+        // Give the local photos cached thumbnails, so there are files to lose.
+        {
+            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+            QVERIFY(db.open());
+            chitra::CacheManager cache(&db, dir.filePath("cache"));
+            const auto locals = db.loadLightAssets(sid);
+            QCOMPARE(locals.size(), 2);
+            for (const auto &a : locals)
+                QVERIFY(!cache.storeBytes(a.compositeKey(), chitra::CacheTier::Thumb, "jpg", "thumb-bytes").isEmpty());
+        }
+        const QStringList cachedFiles = filesUnder(dir.filePath("cache"));
+        const QStringList photoFiles = filesUnder(dir.filePath("photos"));
+        QVERIFY(cachedFiles.size() >= 2);
+
+        // Flag off: the local source and its photos are gone from every view and count...
+        {
+            FakeFilePicker picker;
+            picker.nextDirectory = dir.filePath("photos");
+            chitra::Backend backend(backendOptions(dir, false), &picker);
+            QVERIFY(!backend.localFoldersEnabled());
+            QCOMPARE(backend.totalCount(), 1);
+            QCOMPARE(backend.allCount(), 1);
+            QCOMPARE(backend.newSinceLastOpenCount(), 0);
+            QCOMPARE(backend.rowModel()->assets().size(), 1);
+            QCOMPARE(backend.rowModel()->assets().first().sourceId, QString("icloud"));
+            QVERIFY(!hasLocalSource(backend.sources()));
+            QCOMPARE(backend.sources().size(), 1);
+
+            // ...and none of the local-folder paths do anything, removing one included.
+            backend.setSourceFilter(sid);
+            QCOMPARE(backend.activeSourceId(), QString());
+            backend.addLocalFolder();
+            QCOMPARE(picker.directoryRequests, 0);
+            QVERIFY(backend.addLocalFolderPath(dir.filePath("photos")).isEmpty());
+            backend.removeLocalFolder(sid);
+            backend.refreshNow();
+            backend.setView("favorites");
+            backend.setView("all");
+            QTest::qWait(400);
+            QCOMPARE(backend.totalCount(), 1);
+        }
+
+        // Nothing was deleted: the catalog rows, cached files and photos are all still there.
+        {
+            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+            QVERIFY(db.open());
+            bool sourceKept = false;
+            for (const auto &source : db.listSources())
+                sourceKept = sourceKept || (source.sourceId == sid && source.kind == "local" && source.itemCount == 2);
+            QVERIFY(sourceKept);
+            QCOMPARE(db.countAssets(sid), 2);
+            QCOMPARE(db.countAssets(), 3);
+            QCOMPARE(db.countAssets(QString(), false, false), 1);
+        }
+        QCOMPARE(filesUnder(dir.filePath("cache")), cachedFiles);
+        QCOMPARE(filesUnder(dir.filePath("photos")), photoFiles);
+
+        // Flag on again: the local source and its photos come back as they were.
+        {
+            FakeFilePicker picker;
+            chitra::Backend backend(backendOptions(dir, true), &picker);
+            QTRY_COMPARE(backend.totalCount(), 3);
+            QCOMPARE(backend.allCount(), 3);
+            QVERIFY(hasLocalSource(backend.sources()));
+            backend.setSourceFilter(sid);
+            QCOMPARE(backend.activeSourceId(), sid);
+            QTRY_COMPARE(backend.totalCount(), 2);
+        }
     }
 
     void themeFallsBack() {
@@ -827,6 +1003,7 @@ private slots:
         opts.cacheDir = dir.filePath("cache");
         opts.sessionDir = dir.filePath("sess");
         opts.autoStartICloud = false;
+        opts.localFolders = true;
         chitra::Backend backend(opts, &picker);
         backend.addLocalFolderPath(dir.filePath("photos"));
         QTRY_COMPARE(backend.totalCount(), 2);
@@ -879,16 +1056,165 @@ private slots:
         QTest::keyClick(window, 'S');
         QVERIFY(sidebar->isVisible());
 
+        // With experimental.local_folders on, the local-folder entry points are all there.
+        auto *addFolder = item(window->contentItem(), "addFolderButton");
+        QVERIFY(addFolder);
+        QVERIFY(addFolder->isVisible());
+        QTest::keyClick(window, 'O');
+        QCOMPARE(picker.directoryRequests, 1);
+
         // ? opens shortcut help overlay, Escape closes it.
         auto *help = window->findChild<QObject *>("help");
         QVERIFY(help);
         QTest::keyClick(window, '?');
         QTRY_VERIFY(help->property("opened").toBool());
+        auto *shortcutRows = item(qvariant_cast<QQuickItem *>(help->property("contentItem")), "shortcutRows");
+        QVERIFY(shortcutRows);
+        QCOMPARE(shortcutRows->property("count").toInt(), 13);
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
+    }
+    void windowHidesLocalFolderEntryPointsWhenOff() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("photos"));
+        QVERIFY(writeTestImage(dir.filePath("photos/alpha.png"), Qt::darkGreen, 96, 72));
+
+        // A catalog that only holds a local folder, from before local folders were parked.
+        {
+            FakeFilePicker picker;
+            chitra::Backend backend(backendOptions(dir, true), &picker);
+            QVERIFY(!backend.addLocalFolderPath(dir.filePath("photos")).isEmpty());
+            QTRY_COMPARE(backend.totalCount(), 1);
+        }
+
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        FakeFilePicker picker;
+        chitra::Backend backend(backendOptions(dir, false), &picker);
+        QCOMPARE(backend.totalCount(), 0);
+
+        QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("chitra"), backend.createImageProvider());
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        // Sidebar: only iCloud under Sources, and no Add Local Folder button.
+        auto *addFolder = item(window->contentItem(), "addFolderButton");
+        QVERIFY(addFolder);
+        QVERIFY(!addFolder->isVisible());
+        auto *sourcesList = item(window->contentItem(), "sourcesList");
+        QVERIFY(sourcesList);
+        QCOMPARE(sourcesList->property("count").toInt(), 1);
+
+        // Empty state: an iCloud-only hint and no local-folder button.
+        auto *emptyState = item(window->contentItem(), "emptyState");
+        QVERIFY(emptyState);
+        QVERIFY(emptyState->isVisible());
+        auto *emptyHint = item(window->contentItem(), "emptyHint");
+        QVERIFY(emptyHint);
+        QCOMPARE(emptyHint->property("text").toString(), QString("Sign in to iCloud Photos to start browsing."));
+        auto *emptyAddFolder = item(window->contentItem(), "emptyAddFolderButton");
+        QVERIFY(emptyAddFolder);
+        QVERIFY(!emptyAddFolder->isVisible());
+
+        // O does nothing.
+        QTest::keyClick(window, 'O');
+        QCOMPARE(picker.directoryRequests, 0);
+
+        // The shortcuts overlay leaves O out.
+        auto *help = window->findChild<QObject *>("help");
+        QVERIFY(help);
+        QTest::keyClick(window, '?');
+        QTRY_VERIFY(help->property("opened").toBool());
+        auto *shortcutRows = item(qvariant_cast<QQuickItem *>(help->property("contentItem")), "shortcutRows");
+        QVERIFY(shortcutRows);
+        QCOMPARE(shortcutRows->property("count").toInt(), 12);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!help->property("visible").toBool());
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    // `chitra /path/to/folder`, run as the real binary offscreen: with the flag off it says
+    // why on stderr, opens the iCloud library as a normal launch and adds no source; with
+    // CHITRA_EXPERIMENTAL_LOCAL_FOLDERS=1 it opens the folder as before.
+    void cliFolderArgumentFollowsTheFlag() {
+        const QString binary = QCoreApplication::applicationDirPath() + "/chitra";
+        if (!QFileInfo(binary).isExecutable())
+            QSKIP("the chitra binary is not built next to chitra_tests");
+
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("photos"));
+        QVERIFY(QDir(dir.path()).mkpath("home"));
+        QVERIFY(writeTestImage(dir.filePath("photos/alpha.png"), Qt::darkGreen, 96, 72));
+
+        auto launch = [&](bool flagOn, QString *errOut) {
+            QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+            env.insert("HOME", dir.filePath("home"));
+            env.insert("XDG_DATA_HOME", dir.filePath("xdg-data"));
+            env.insert("XDG_CACHE_HOME", dir.filePath("xdg-cache"));
+            env.insert("XDG_CONFIG_HOME", dir.filePath("xdg-config"));
+            env.insert("CHITRA_OFFLINE", "1");
+            env.insert("QT_QPA_PLATFORM", "offscreen");
+            env.insert("QT_QUICK_BACKEND", "software");
+            env.insert("OMARCHY_LOOK_SCREENSHOT", dir.filePath("shot.png"));
+            env.insert("OMARCHY_LOOK_DELAY_MS", "300");
+            env.remove("CHITRA_EXPERIMENTAL_LOCAL_FOLDERS");
+            if (flagOn)
+                env.insert("CHITRA_EXPERIMENTAL_LOCAL_FOLDERS", "1");
+            QFile::remove(dir.filePath("shot.png"));
+            QProcess proc;
+            proc.setProcessEnvironment(env);
+            proc.start(binary, {dir.filePath("photos")});
+            if (!proc.waitForFinished(30000)) {
+                proc.kill();
+                return -1;
+            }
+            *errOut = QString::fromUtf8(proc.readAllStandardError());
+            return proc.exitStatus() == QProcess::NormalExit ? proc.exitCode() : -1;
+        };
+        auto localSources = [&] {
+            chitra::CatalogDb db(dir.filePath("xdg-data/chitra/catalog.db"));
+            int n = 0;
+            if (db.open())
+                for (const auto &source : db.listSources())
+                    n += source.kind == "local" ? 1 : 0;
+            return n;
+        };
+
+        QString err;
+        QCOMPARE(launch(false, &err), 0);
+        QVERIFY2(err.contains("local folders are an experimental feature"), qPrintable(err));
+        QVERIFY2(err.contains("CHITRA_EXPERIMENTAL_LOCAL_FOLDERS=1"), qPrintable(err));
+        QVERIFY(QFileInfo(dir.filePath("shot.png")).size() > 0);
+        QCOMPARE(localSources(), 0);
+
+        QCOMPARE(launch(true, &err), 0);
+        QVERIFY2(!err.contains("local folders are an experimental feature"), qPrintable(err));
+        QVERIFY(QFileInfo(dir.filePath("shot.png")).size() > 0);
+        QCOMPARE(localSources(), 1);
+
+        // Off again: the folder the flag-on run added is kept, not removed.
+        QCOMPARE(launch(false, &err), 0);
+        QCOMPARE(localSources(), 1);
     }
 };
 

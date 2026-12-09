@@ -33,6 +33,7 @@ class Backend : public QObject {
     Q_PROPERTY(QString activeView READ activeView NOTIFY viewChanged)
     Q_PROPERTY(QString activeSourceId READ activeSourceId NOTIFY viewChanged)
     Q_PROPERTY(QVariantList sources READ sources NOTIFY sourcesChanged)
+    Q_PROPERTY(bool localFoldersEnabled READ localFoldersEnabled CONSTANT)
     Q_PROPERTY(QVariantList dateBuckets READ dateBuckets NOTIFY catalogUpdated)
     Q_PROPERTY(int totalCount READ totalCount NOTIFY catalogUpdated)
     Q_PROPERTY(int allCount READ allCount NOTIFY catalogUpdated)
@@ -67,7 +68,16 @@ public:
         QString sessionDir;
         QString syncExecutable;
         bool autoStartICloud = true;
+        // experimental.local_folders (F0.7): local-folder browsing is parked. Off hides every
+        // local-folder entry point and leaves existing local sources out of views and counts,
+        // without touching their catalog rows or cached files.
+        bool localFolders = false;
     };
+
+    // Reads experimental.local_folders once at startup: CHITRA_EXPERIMENTAL_LOCAL_FOLDERS
+    // (1/true/yes/on or 0/false/no/off) wins over the [experimental] local_folders key in
+    // dataDir/settings.ini. Defaults to off.
+    static bool readLocalFoldersFlag(const QString &dataDir);
 
     explicit Backend(QObject *parent = nullptr);
     explicit Backend(const Options &opts, FilePicker *filePicker = nullptr, QObject *parent = nullptr);
@@ -85,6 +95,7 @@ public:
     QString activeView() const { return m_activeView; }
     QString activeSourceId() const { return m_activeSourceId; }
     QVariantList sources() const { return m_sourcesList; }
+    bool localFoldersEnabled() const { return m_opts.localFolders; }
     QVariantList dateBuckets() const { return m_rowModel.dateBuckets(); }
     int totalCount() const { return m_rowModel.totalAssets(); }
     int allCount() const { return m_allCount; }
@@ -224,6 +235,7 @@ private:
 
     std::unique_ptr<ICloudSource> m_icloudSource;
     QHash<QString, LocalFolderSource *> m_localSources;
+    bool m_hideLocalAssets = false; // flag off and the catalog holds local sources
 
     QString m_activeView = QStringLiteral("all");
     QString m_activeSourceId;
