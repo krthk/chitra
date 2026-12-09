@@ -16,6 +16,13 @@ QString columnText(sqlite3_stmt *stmt, int col) {
     return text ? QString::fromUtf8(reinterpret_cast<const char *>(text)) : QString();
 }
 
+// Leaves out assets of kind='local' sources (F0.7). The subquery is not correlated, so SQLite
+// runs it once, and NOT IN doesn't change which index drives the scan.
+QString excludeLocalSql(QLatin1String sourceIdColumn) {
+    return QStringLiteral(" AND %1 NOT IN (SELECT s.source_id FROM sources s WHERE s.kind = 'local')")
+        .arg(sourceIdColumn);
+}
+
 LightAsset rowToLightAsset(sqlite3_stmt *stmt) {
     LightAsset a;
     a.sourceId = columnText(stmt, 0);
@@ -308,7 +315,7 @@ QVector<SourceInfo> CatalogDb::listSources() const {
     return out;
 }
 
-QVector<LightAsset> CatalogDb::loadLightAssets(const QString &sourceFilter, bool favoritesOnly) const {
+QVector<LightAsset> CatalogDb::loadLightAssets(const QString &sourceFilter, bool favoritesOnly, bool includeLocal) const {
     QMutexLocker locker(&m_mutex);
     QVector<LightAsset> out;
     if (!m_db)
@@ -328,6 +335,8 @@ QVector<LightAsset> CatalogDb::loadLightAssets(const QString &sourceFilter, bool
         sql += QStringLiteral(" AND a.source_id = ?1");
     if (favoritesOnly)
         sql += QStringLiteral(" AND a.is_favorite = 1");
+    if (!includeLocal)
+        sql += excludeLocalSql(QLatin1String("a.source_id"));
     sql += QStringLiteral(" ORDER BY a.local_day DESC, a.capture_epoch_ms DESC, a.asset_id DESC;");
 
     const QByteArray sqlUtf8 = sql.toUtf8();
@@ -377,7 +386,7 @@ std::optional<LightAsset> CatalogDb::getAsset(const QString &sourceId, const QSt
     return result;
 }
 
-int CatalogDb::countAssets(const QString &sourceFilter, bool favoritesOnly) const {
+int CatalogDb::countAssets(const QString &sourceFilter, bool favoritesOnly, bool includeLocal) const {
     QMutexLocker locker(&m_mutex);
     if (!m_db)
         return 0;
@@ -387,6 +396,8 @@ int CatalogDb::countAssets(const QString &sourceFilter, bool favoritesOnly) cons
         sql += QStringLiteral(" AND source_id = ?1");
     if (favoritesOnly)
         sql += QStringLiteral(" AND is_favorite = 1");
+    if (!includeLocal)
+        sql += excludeLocalSql(QLatin1String("assets.source_id"));
     sql += QLatin1Char(';');
 
     const QByteArray sqlUtf8 = sql.toUtf8();
@@ -405,7 +416,7 @@ int CatalogDb::countAssets(const QString &sourceFilter, bool favoritesOnly) cons
     return count;
 }
 
-int CatalogDb::countNewSince(const QString &sourceFilter, qint64 sinceEpochMs) const {
+int CatalogDb::countNewSince(const QString &sourceFilter, qint64 sinceEpochMs, bool includeLocal) const {
     if (sinceEpochMs <= 0)
         return 0;
     QMutexLocker locker(&m_mutex);
@@ -416,6 +427,8 @@ int CatalogDb::countNewSince(const QString &sourceFilter, qint64 sinceEpochMs) c
         "SELECT COUNT(*) FROM assets WHERE is_deleted = 0 AND is_hidden = 0 AND added_epoch_ms > ?1");
     if (!sourceFilter.isEmpty())
         sql += QStringLiteral(" AND source_id = ?2");
+    if (!includeLocal)
+        sql += excludeLocalSql(QLatin1String("assets.source_id"));
     sql += QLatin1Char(';');
 
     const QByteArray sqlUtf8 = sql.toUtf8();

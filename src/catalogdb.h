@@ -34,12 +34,14 @@ public:
     bool markSourceOpened(const QString &sourceId, qint64 epochMs);
     QVector<SourceInfo> listSources() const;
 
-    // Asset queries (indexed, ordered capture_epoch_ms DESC)
+    // Asset queries (indexed, ordered capture_epoch_ms DESC). With includeLocal false, assets of
+    // kind='local' sources are left out (read-only filter; rows stay in the catalog).
     QVector<LightAsset> loadLightAssets(const QString &sourceFilter = QString(),
-                                        bool favoritesOnly = false) const;
+                                        bool favoritesOnly = false, bool includeLocal = true) const;
     std::optional<LightAsset> getAsset(const QString &sourceId, const QString &assetId) const;
-    int countAssets(const QString &sourceFilter = QString(), bool favoritesOnly = false) const;
-    int countNewSince(const QString &sourceFilter, qint64 sinceEpochMs) const;
+    int countAssets(const QString &sourceFilter = QString(), bool favoritesOnly = false,
+                    bool includeLocal = true) const;
+    int countNewSince(const QString &sourceFilter, qint64 sinceEpochMs, bool includeLocal = true) const;
 
     // Local source batch sync (replaces assets for sourceId atomically)
     bool syncLocalAssets(const QString &sourceId, const QVector<LightAsset> &assets);

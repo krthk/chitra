@@ -74,7 +74,19 @@ Backend::Options Backend::defaultOptions() {
     opts.sessionDir = QDir(opts.dataDir).filePath(QStringLiteral("icloud-session"));
     opts.syncExecutable = cli::findSyncExecutable(QCoreApplication::applicationDirPath());
     opts.autoStartICloud = qEnvironmentVariable("CHITRA_OFFLINE") != QLatin1String("1");
+    opts.localFolders = readLocalFoldersFlag(opts.dataDir);
     return opts;
+}
+
+bool Backend::readLocalFoldersFlag(const QString &dataDir) {
+    const QString env = qEnvironmentVariable("CHITRA_EXPERIMENTAL_LOCAL_FOLDERS").trimmed().toLower();
+    if (!env.isEmpty())
+        return env == QLatin1String("1") || env == QLatin1String("true")
+            || env == QLatin1String("yes") || env == QLatin1String("on");
+    // TODO(F0.4): move to `[experimental] local_folders` in ~/.config/chitra/config.toml.
+    // Until then it lives in settings.ini as the same [experimental] group and key.
+    QSettings settings(QDir(dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
+    return settings.value(QStringLiteral("experimental/local_folders"), false).toBool();
 }
 
 Backend::Backend(QObject *parent)
@@ -158,7 +170,11 @@ void Backend::initialize(bool autoStartICloud) {
     for (const SourceInfo &src : existingSources) {
         if (src.lastOpenedEpochMs > cutoffMs)
             cutoffMs = src.lastOpenedEpochMs;
-        if (src.kind == QLatin1String("local")) {
+        if (src.kind == QLatin1String("local") && !m_opts.localFolders) {
+            // Parked (F0.7): keep the source's rows and cached files, but don't scan,
+            // watch or show it until experimental.local_folders is turned on again.
+            m_hideLocalAssets = true;
+        } else if (src.kind == QLatin1String("local")) {
             const QJsonObject cfg = QJsonDocument::fromJson(src.configJson.toUtf8()).object();
             const QString rootPath = cfg.value(QStringLiteral("rootPath")).toString();
             if (!rootPath.isEmpty() && QDir(rootPath).exists()) {
@@ -400,10 +416,11 @@ void Backend::scheduleCatalogReload() {
 
 void Backend::reloadCatalog() {
     const bool favsOnly = (m_activeView == QLatin1String("favorites"));
-    QVector<LightAsset> items = m_db.loadLightAssets(m_activeSourceId, favsOnly);
-    const int newAllCount = m_db.countAssets(m_activeSourceId, false);
-    const int newFavoritesCount = m_db.countAssets(m_activeSourceId, true);
-    const int newSinceCount = m_db.countNewSince(m_activeSourceId, m_rowModel.newCutoffEpochMs());
+    const bool includeLocal = !m_hideLocalAssets;
+    QVector<LightAsset> items = m_db.loadLightAssets(m_activeSourceId, favsOnly, includeLocal);
+    const int newAllCount = m_db.countAssets(m_activeSourceId, false, includeLocal);
+    const int newFavoritesCount = m_db.countAssets(m_activeSourceId, true, includeLocal);
+    const int newSinceCount = m_db.countNewSince(m_activeSourceId, m_rowModel.newCutoffEpochMs(), includeLocal);
 
     const bool countsChanged = (newAllCount != m_allCount)
         || (newFavoritesCount != m_favoritesCount)
@@ -517,6 +534,8 @@ Backend::RemapResult Backend::remapKeysAfterReload(bool assetsChanged) {
 void Backend::rebuildSourcesList() {
     QVariantList list;
     for (const SourceInfo &s : m_db.listSources()) {
+        if (!m_opts.localFolders && s.kind == QLatin1String("local"))
+            continue;
         list.push_back(QVariantMap{
             {QStringLiteral("sourceId"), s.sourceId},
             {QStringLiteral("kind"), s.kind},
@@ -650,6 +669,8 @@ void Backend::setView(const QString &view) {
 
 void Backend::setSourceFilter(const QString &sourceId) {
     if (m_activeSourceId == sourceId)
+        return;
+    if (!m_opts.localFolders && sourceId.startsWith(QLatin1String("local:")))
         return;
     m_activeSourceId = sourceId;
     clearSelection();
@@ -1156,11 +1177,17 @@ QVariantList Backend::dragUrlsForIndex(int flatIndex) const {
 }
 
 void Backend::addLocalFolder() {
+    if (!m_opts.localFolders)
+        return;
     m_pickerPurpose = PickerPurpose::AddLocalFolder;
     m_filePicker->pickDirectory(tr("Choose Local Photo Folder"));
 }
 
 QString Backend::addLocalFolderPath(const QString &folderPath) {
+    if (!m_opts.localFolders) {
+        appendDebugLog(QStringLiteral("Ignored local folder: experimental.local_folders is off."));
+        return {};
+    }
     const QString cleaned = QDir::cleanPath(QFileInfo(folderPath).absoluteFilePath());
     if (cleaned.isEmpty() || !QDir(cleaned).exists()) {
         setError(tr("Folder not found: %1").arg(folderPath));
@@ -1181,6 +1208,9 @@ QString Backend::addLocalFolderPath(const QString &folderPath) {
 }
 
 void Backend::removeLocalFolder(const QString &sourceId) {
+    // Hidden local sources are never deleted (F0.7); only the flag-on sidebar removes one.
+    if (!m_opts.localFolders)
+        return;
     // Synchronously stop and destroy LocalFolderSource BEFORE removing DB rows so
     // an active scan cannot re-insert orphaned assets after removeSource().
     if (auto *local = m_localSources.take(sourceId))

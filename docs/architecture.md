@@ -492,6 +492,8 @@ stateDiagram-v2
     IdleOnline --> OfflineBrowsing : "Network lost"
 ```
 
+`LocalOnly` is only reachable with the experimental `local_folders` flag on (F0.7, off by default). With it off, `LocalFolderSource` stays compiled but isn't started, and existing local sources stay in the catalog but are left out of every view and count.
+
 ---
 
 ## 8. UI Layout, Shortcuts & Visual Rules

@@ -158,7 +158,7 @@ ApplicationWindow {
     Shortcut { sequence: "Q"; enabled: !win.typing; onActivated: Qt.quit() }
     Shortcut { sequence: "S"; enabled: !win.typing; onActivated: win.sidebarOpen = !win.sidebarOpen }
     Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.refreshNow() }
-    Shortcut { sequence: "O"; enabled: !win.typing; onActivated: backend.addLocalFolder() }
+    Shortcut { sequence: "O"; enabled: backend.localFoldersEnabled && !win.typing; onActivated: backend.addLocalFolder() }
     Shortcut { sequence: "D"; enabled: !win.typing; onActivated: debugDialog.opened ? debugDialog.close() : debugDialog.open() }
     Shortcut {
         sequence: "Escape"
@@ -467,6 +467,7 @@ ApplicationWindow {
                     SecondaryButton {
                         id: addFolderBtn
                         objectName: "addFolderButton"
+                        visible: backend.localFoldersEnabled
                         Layout.fillWidth: true
                         text: qsTr("Add Local Folder")
                         onClicked: backend.addLocalFolder()
@@ -1062,11 +1063,14 @@ ApplicationWindow {
                                 }
 
                                 Label {
+                                    objectName: "emptyHint"
                                     Layout.fillWidth: true
                                     horizontalAlignment: Text.AlignHCenter
                                     wrapMode: Text.Wrap
                                     color: theme.colors.muted || theme.foreground
-                                    text: qsTr("Sign in to iCloud Photos or add a local folder to start browsing.")
+                                    text: backend.localFoldersEnabled
+                                          ? qsTr("Sign in to iCloud Photos or add a local folder to start browsing.")
+                                          : qsTr("Sign in to iCloud Photos to start browsing.")
                                 }
 
                                 RowLayout {
@@ -1083,6 +1087,7 @@ ApplicationWindow {
 
                                     SecondaryButton {
                                         objectName: "emptyAddFolderButton"
+                                        visible: backend.localFoldersEnabled
                                         text: qsTr("Add Local Folder")
                                         onClicked: backend.addLocalFolder()
                                     }
@@ -1542,6 +1547,7 @@ ApplicationWindow {
             }
 
             Repeater {
+                objectName: "shortcutRows"
                 model: [
                     { keys: "← → ↑ ↓ / H J K L", action: qsTr("Navigate photos") },
                     { keys: "PgUp / PgDn / Home / End", action: qsTr("Jump by page or to start/end") },
@@ -1551,12 +1557,12 @@ ApplicationWindow {
                     { keys: "Ctrl+S", action: qsTr("Export original photo(s)") },
                     { keys: "R", action: qsTr("Refresh library") },
                     { keys: "S", action: qsTr("Toggle sidebar") },
-                    { keys: "O", action: qsTr("Add local folder") },
+                    { keys: "O", action: qsTr("Add local folder"), localFolders: true },
                     { keys: "D", action: qsTr("Diagnostics and cache") },
                     { keys: "Esc", action: qsTr("Close viewer or clear selection") },
                     { keys: "?", action: qsTr("Show or hide the shortcuts") },
                     { keys: "Q", action: qsTr("Quit") }
-                ]
+                ].filter(row => !row.localFolders || backend.localFoldersEnabled)
                 delegate: RowLayout {
                     required property var modelData
                     spacing: 20
