@@ -1,0 +1,510 @@
+"""iCloud Photos authentication and CloudKit library capability probe."""
+
+from __future__ import annotations
+
+import getpass
+import os
+import sys
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Callable, TextIO
+
+from pyicloud import PyiCloudService
+from pyicloud.exceptions import (
+    PyiCloud2FARequiredException,
+    PyiCloudAccountLockedException,
+    PyiCloudAPIResponseException,
+    PyiCloudAuthRequiredException,
+    PyiCloudConnectionException,
+    PyiCloudException,
+    PyiCloudFailedLoginException,
+    PyiCloudPCSTimeoutException,
+    PyiCloudSecurityKeyException,
+    PyiCloudSecurityKeyTimeoutException,
+    PyiCloudServiceNotActivatedException,
+    PyiCloudTrustedDevicePromptException,
+    PyiCloudTrustedDeviceVerificationException,
+)
+from pyicloud.services.photos.constants import DirectionEnum
+from pyicloud.services.photos.service import PhotoLibrary
+
+from .redact import redact_email, redact_text
+
+KEYRING_SERVICE = "chitra.icloud"
+KEYRING_APPLE_ID_USER = "apple_id"
+
+
+def default_session_dir() -> Path:
+    """Return the XDG data directory for iCloud session cookies (0700)."""
+    xdg_data = os.environ.get("XDG_DATA_HOME")
+    base = Path(xdg_data) if xdg_data else Path.home() / ".local" / "share"
+    return base / "chitra" / "icloud-session"
+
+
+def load_saved_apple_id() -> str | None:
+    """Read the last-used Apple ID from the OS keyring if available."""
+    try:
+        import keyring
+
+        val = keyring.get_password(KEYRING_SERVICE, KEYRING_APPLE_ID_USER)
+        return val.strip().lower() if val else None
+    except Exception:
+        return None
+
+
+def save_apple_id(apple_id: str) -> bool:
+    """Persist the Apple ID (never the password) in the OS keyring when available."""
+    try:
+        import keyring
+
+        keyring.set_password(KEYRING_SERVICE, KEYRING_APPLE_ID_USER, apple_id.strip().lower())
+        return True
+    except Exception:
+        return False
+
+
+@dataclass
+class SamplePhoto:
+    id: str
+    filename: str
+    item_type: str
+    is_live_photo: bool
+    created: str | None
+    dimensions: list[int]
+    versions: list[str]
+    has_thumb: bool
+    has_edited_jpeg: bool
+
+
+@dataclass
+class LibraryReport:
+    name: str
+    kind: str
+    zone_name: str | None
+    total_photos: int | None
+    favorites_count: int | None
+    has_sync_token: bool
+    indexing_state: str | None
+    samples: list[SamplePhoto] = field(default_factory=list)
+    thumb_download_ok: bool | None = None
+    thumb_download_bytes: int | None = None
+    error: str | None = None
+
+
+@dataclass
+class ProbeResult:
+    ok: bool
+    apple_id: str
+    reused_session: bool = False
+    trusted_session: bool = False
+    requires_2fa_completed: bool = False
+    pcs_enabled: bool | None = None
+    pcs_service_identities_included: bool | None = None
+    adp_blocked: bool = False
+    session_dir: str = ""
+    root_error: str | None = None
+    libraries: list[LibraryReport] = field(default_factory=list)
+    error: str | None = None
+    hint: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        data = asdict(self)
+        data["apple_id"] = redact_email(self.apple_id)
+        return data
+
+
+def _extract_zone_name(library: Any) -> str | None:
+    for attr in ("zone_id", "zone_name", "_zone_id"):
+        val = getattr(library, attr, None)
+        if isinstance(val, dict) and "zoneName" in val:
+            return str(val["zoneName"])
+        if isinstance(val, str) and val:
+            return val
+    return None
+
+
+def _inspect_library(name: str, library: Any, sample_limit: int = 5) -> LibraryReport:
+    is_shared_stream = type(library).__name__ == "PhotoStreamLibrary" or not hasattr(library, "all")
+    report = LibraryReport(
+        name=name,
+        kind="shared-streams" if is_shared_stream else str(getattr(library, "scope", "cloudkit")),
+        zone_name=_extract_zone_name(library),
+        total_photos=None,
+        favorites_count=None,
+        has_sync_token=False,
+        indexing_state=None,
+    )
+
+    if is_shared_stream:
+        try:
+            albums = getattr(library, "albums", {})
+            report.total_photos = len(albums)
+        except Exception as exc:
+            report.error = redact_text(f"Failed to read shared streams: {exc}")
+        return report
+
+    try:
+        indexing = getattr(library, "indexing_state", None)
+        report.indexing_state = str(indexing) if indexing is not None else None
+    except Exception:
+        pass
+
+    try:
+        token = getattr(library, "current_sync_token", None)
+        report.has_sync_token = bool(token)
+    except Exception:
+        report.has_sync_token = False
+
+    try:
+        all_album = library.all
+        report.total_photos = len(all_album)
+    except Exception as exc:
+        report.error = redact_text(f"Failed to read All Photos: {exc}")
+        return report
+
+    try:
+        albums = getattr(library, "albums", {})
+        if "Favorites" in albums:
+            report.favorites_count = len(albums["Favorites"])
+    except Exception:
+        report.favorites_count = None
+
+    try:
+        first_thumb_asset = None
+        # In CloudKit's CPLAssetAndMasterByAssetDateWithoutHiddenOrDeleted index,
+        # rank 0 is the newest item, so ASCENDING from offset 0 yields newest-first.
+        get_at = getattr(all_album, "_get_photos_at", None)
+        if callable(get_at) and sample_limit > 0:
+            sample_iter = get_at(0, DirectionEnum.ASCENDING, max(sample_limit, 10))
+        else:
+            sample_iter = all_album.photos
+
+        for idx, asset in enumerate(sample_iter):
+            if idx >= sample_limit:
+                break
+            versions_dict = getattr(asset, "versions", {}) or {}
+            version_keys = sorted(str(k) for k in versions_dict.keys())
+            has_thumb = "thumb" in versions_dict
+            has_edited = any(k in versions_dict for k in ("medium", "adjusted", "fullsize"))
+            created = getattr(asset, "created", None) or getattr(asset, "asset_date", None)
+            dims_raw = getattr(asset, "dimensions", None)
+            dims = [int(d) for d in dims_raw] if dims_raw and len(dims_raw) == 2 else []
+
+            report.samples.append(
+                SamplePhoto(
+                    id=str(getattr(asset, "id", "")),
+                    filename=str(getattr(asset, "filename", "")),
+                    item_type=str(getattr(asset, "item_type", "unknown")),
+                    is_live_photo=bool(getattr(asset, "is_live_photo", False)),
+                    created=created.isoformat() if hasattr(created, "isoformat") else (str(created) if created else None),
+                    dimensions=dims,
+                    versions=version_keys,
+                    has_thumb=has_thumb,
+                    has_edited_jpeg=has_edited,
+                )
+            )
+            if first_thumb_asset is None and has_thumb:
+                first_thumb_asset = asset
+
+        if first_thumb_asset is not None:
+            try:
+                resp = first_thumb_asset.download("thumb")
+                if resp is not None:
+                    content = resp.content if hasattr(resp, "content") else bytes(resp)
+                    report.thumb_download_ok = len(content) > 0
+                    report.thumb_download_bytes = len(content)
+                else:
+                    report.thumb_download_ok = False
+            except Exception as exc:
+                report.thumb_download_ok = False
+                report.error = redact_text(f"Thumbnail download failed: {exc}")
+    except Exception as exc:
+        report.error = redact_text(f"Failed to sample recent photos: {exc}")
+
+    return report
+
+
+def _discover_libraries(photos: Any) -> dict[str, Any]:
+    """Discover CloudKit photo zones directly (bypassing CheckIndexingState failures).
+
+    Apple can report CheckIndexingState=FAILED on PrimarySync for an unrelated
+    album-relation index while asset queries and SharedSync-* zones work fine.
+    Discovering zones via zones_list() and opening each with check_indexing=False
+    reliably finds both PrimarySync and iCloud Shared Libraries.
+    """
+    discovered: dict[str, Any] = {}
+    private_client = getattr(photos, "_private_client", None)
+    shared_client = getattr(photos, "_shared_client", None)
+
+    for scope_label, client in (("private", private_client), ("shared-library", shared_client)):
+        if client is None or not hasattr(client, "zones_list"):
+            continue
+        try:
+            zones_resp = client.zones_list()
+        except Exception:
+            continue
+        for zone in getattr(zones_resp, "zones", []) or []:
+            if getattr(zone, "deleted", False):
+                continue
+            zone_id = zone.zoneID.model_dump(exclude_none=True)
+            zone_name = str(zone.zoneID.zoneName)
+            is_shared = zone_name.startswith("SharedSync") or scope_label == "shared-library"
+            key = "root" if zone_name == "PrimarySync" else (f"shared:{zone_name}" if is_shared else zone_name)
+            if key in discovered:
+                continue
+            lib = PhotoLibrary(
+                photos,
+                zone_id=zone_id,
+                client=client,
+                scope="shared-library" if is_shared else "private",
+                check_indexing=False,
+            )
+            if getattr(zone, "syncToken", None):
+                lib.current_sync_token = zone.syncToken
+            discovered[key] = lib
+
+    if discovered:
+        return discovered
+    return dict(getattr(photos, "libraries", {}) or {})
+
+
+def _ensure_private_dir(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path, 0o700)
+    except OSError:
+        pass
+
+
+def run_probe(
+    *,
+    apple_id: str | None = None,
+    session_dir: Path | None = None,
+    recheck_only: bool = False,
+    sample_limit: int = 5,
+    service_factory: Callable[..., Any] | None = None,
+    input_fn: Callable[[str], str] = input,
+    password_fn: Callable[[str], str] = getpass.getpass,
+    err_stream: TextIO = sys.stderr,
+    save_apple_id_fn: Callable[[str], bool] = save_apple_id,
+    load_apple_id_fn: Callable[[], str | None] = load_saved_apple_id,
+) -> ProbeResult:
+    """Authenticate against iCloud and verify Photos CloudKit access."""
+    factory = service_factory or PyiCloudService
+    resolved_dir = session_dir or default_session_dir()
+    _ensure_private_dir(resolved_dir)
+
+    resolved_apple_id = (apple_id or "").strip().lower()
+    if not resolved_apple_id:
+        saved = load_apple_id_fn()
+        if saved and recheck_only:
+            resolved_apple_id = saved
+        elif saved:
+            prompt = f"Apple ID [{saved}]: "
+            entered = input_fn(prompt).strip().lower()
+            resolved_apple_id = entered or saved
+        else:
+            if recheck_only:
+                return ProbeResult(
+                    ok=False,
+                    apple_id="",
+                    session_dir=str(resolved_dir),
+                    error="No Apple ID provided or saved in keyring for --recheck.",
+                    hint="Run `chitra probe --apple-id you@example.com` first.",
+                )
+            resolved_apple_id = input_fn("Apple ID (email): ").strip().lower()
+
+    if not resolved_apple_id:
+        return ProbeResult(
+            ok=False,
+            apple_id="",
+            session_dir=str(resolved_dir),
+            error="Apple ID cannot be empty.",
+        )
+
+    result = ProbeResult(
+        ok=False,
+        apple_id=resolved_apple_id,
+        session_dir=str(resolved_dir),
+    )
+
+    api: Any = None
+    # Step 1: Try reusing an existing trusted session without prompting for a password.
+    try:
+        candidate = factory(
+            resolved_apple_id,
+            password=None,
+            cookie_directory=str(resolved_dir),
+            authenticate=False,
+        )
+        session_data = getattr(getattr(candidate, "session", None), "data", {}) or {}
+        if session_data.get("session_token"):
+            reuse_fn = getattr(candidate, "_try_reuse_cached_session", None)
+            if callable(reuse_fn) and reuse_fn(False, False):
+                update_fn = getattr(candidate, "_update_state", None)
+                if callable(update_fn):
+                    update_fn()
+                api = candidate
+                result.reused_session = True
+                result.trusted_session = bool(getattr(api, "is_trusted_session", True))
+    except Exception as exc:
+        print(f"Cached session reuse skipped: {redact_text(str(exc))}", file=err_stream)
+
+    # Step 2: If no valid cached session, either fail (--recheck) or run SRP login + 2FA.
+    if api is None:
+        if recheck_only:
+            result.error = "No valid cached iCloud session found."
+            result.hint = (
+                "Your session expired or has not been created yet. Run `chitra probe` "
+                "without --recheck to sign in and establish a trusted session."
+            )
+            return result
+
+        password = password_fn(f"Password for {resolved_apple_id} (hidden): ")
+        if not password:
+            result.error = "Password cannot be empty."
+            return result
+
+        try:
+            api = factory(
+                resolved_apple_id,
+                password=password,
+                cookie_directory=str(resolved_dir),
+            )
+        except PyiCloudPCSTimeoutException as exc:
+            result.adp_blocked = True
+            result.error = redact_text(f"Advanced Data Protection (PCS) consent timed out: {exc}")
+            result.hint = (
+                "Your account has Advanced Data Protection enabled. On your iPhone/Mac, "
+                "ensure Settings -> [Your Name] -> iCloud -> 'Access iCloud Data on the Web' "
+                "is ON, and approve the web-access prompt when it appears."
+            )
+            return result
+        except PyiCloudFailedLoginException as exc:
+            result.error = redact_text(f"Apple ID sign-in failed: {exc}")
+            result.hint = "Double-check your Apple ID (lowercase email) and password."
+            return result
+        except PyiCloudAccountLockedException as exc:
+            result.error = redact_text(f"Apple account is locked or requires recovery: {exc}")
+            return result
+        except (PyiCloudSecurityKeyException, PyiCloudSecurityKeyTimeoutException) as exc:
+            result.error = redact_text(f"Hardware security key authentication failed: {exc}")
+            return result
+        except PyiCloudConnectionException as exc:
+            result.error = redact_text(f"Could not connect to Apple iCloud: {exc}")
+            return result
+        except PyiCloudException as exc:
+            result.error = redact_text(f"iCloud authentication error: {exc}")
+            return result
+
+        # Handle 2FA / HSA2 verification interactively.
+        if getattr(api, "requires_2fa", False):
+            print("Two-factor authentication required. Check your trusted Apple device for a 6-digit code.", file=err_stream)
+            code = input_fn("6-digit verification code: ").strip()
+            try:
+                if not api.validate_2fa_code(code):
+                    result.error = "Invalid 2FA verification code."
+                    return result
+            except (
+                PyiCloudTrustedDeviceVerificationException,
+                PyiCloudTrustedDevicePromptException,
+                PyiCloud2FARequiredException,
+                PyiCloudAPIResponseException,
+            ) as exc:
+                result.error = redact_text(f"2FA verification failed: {exc}")
+                return result
+
+            result.requires_2fa_completed = True
+            if not getattr(api, "is_trusted_session", False):
+                if not api.trust_session():
+                    result.error = "2FA succeeded, but trusting this session failed."
+                    return result
+        elif getattr(api, "requires_2sa", False):
+            devices = getattr(api, "trusted_devices", [])
+            if not devices:
+                result.error = "Legacy 2SA required, but no trusted devices were returned."
+                return result
+            device = devices[0]
+            if not api.send_verification_code(device):
+                result.error = "Failed to send 2SA verification code."
+                return result
+            code = input_fn("Verification code: ").strip()
+            if not api.validate_verification_code(device, code):
+                result.error = "Failed to verify 2SA code."
+                return result
+            result.requires_2fa_completed = True
+
+        result.trusted_session = bool(getattr(api, "is_trusted_session", False))
+        save_apple_id_fn(resolved_apple_id)
+
+    # Record account-level PCS / Advanced Data Protection flags if exposed.
+    api_data = getattr(api, "data", None)
+    if isinstance(api_data, dict):
+        if "pcsEnabled" in api_data:
+            result.pcs_enabled = bool(api_data["pcsEnabled"])
+        if "pcsServiceIdentitiesIncluded" in api_data:
+            result.pcs_service_identities_included = bool(api_data["pcsServiceIdentitiesIncluded"])
+
+    # Step 3: Probe CloudKit Photos libraries (PrimarySync + any Shared Library zones).
+    try:
+        photos = api.photos
+    except PyiCloudPCSTimeoutException as exc:
+        result.adp_blocked = True
+        result.error = redact_text(f"Advanced Data Protection blocked Photos web access: {exc}")
+        result.hint = (
+            "Enable 'Access iCloud Data on the Web' in iCloud settings on a trusted Apple device "
+            "and approve the consent prompt."
+        )
+        return result
+    except PyiCloudServiceNotActivatedException as exc:
+        result.error = redact_text(f"iCloud Photos is not activated on this account: {exc}")
+        return result
+    except PyiCloudAuthRequiredException as exc:
+        result.error = redact_text(f"Session lacks Photos authorization: {exc}")
+        return result
+    except Exception as exc:
+        msg = str(exc)
+        if "pcs" in msg.lower() or "web access" in msg.lower() or "advanced data protection" in msg.lower():
+            result.adp_blocked = True
+            result.hint = (
+                "This looks like an Advanced Data Protection / Web Access restriction. "
+                "Check Settings -> [Your Name] -> iCloud -> Access iCloud Data on the Web."
+            )
+        result.error = redact_text(f"Failed to access iCloud Photos service: {exc}")
+        return result
+
+    # Probe the primary root library directly first because PhotosService.libraries
+    # silently swallows root errors whenever legacy shared streams exist.
+    get_root = getattr(photos, "_get_root_library", None)
+    if callable(get_root):
+        try:
+            get_root()
+        except Exception as exc:
+            result.root_error = redact_text(f"{type(exc).__name__}: {exc}")
+
+    try:
+        libraries = _discover_libraries(photos)
+    except Exception as exc:
+        result.error = redact_text(f"Failed to discover Photos libraries: {exc}")
+        return result
+
+    if not libraries:
+        result.error = result.root_error or "Authenticated to iCloud, but no Photos libraries were discovered."
+        return result
+
+    for name, lib in libraries.items():
+        result.libraries.append(_inspect_library(str(name), lib, sample_limit=sample_limit))
+
+    cloudkit_libs = [lib for lib in result.libraries if lib.kind != "shared-streams"]
+    result.ok = any(lib.error is None and lib.total_photos is not None for lib in cloudkit_libs)
+    if not result.ok and not result.error:
+        if result.root_error:
+            result.error = f"PrimarySync library failed: {result.root_error}"
+            if "indexing" in result.root_error.lower():
+                result.hint = (
+                    "Apple reported that iCloud Photos indexing is not FINISHED or unavailable "
+                    "on this endpoint. Check icloud.com/photos in a browser to verify your library loads."
+                )
+        else:
+            result.error = "No readable CloudKit Photos library found (only legacy shared streams were returned)."
+    return result

@@ -1,0 +1,536 @@
+# Chitra — Architecture & MVP (v0.1) Design Document
+
+**Status:** Verified via live `chitra probe` (M0 complete) — ready for M1 implementation  
+**Repository:** `~/Work/chitra`  
+**Target Platform:** Linux desktop (Omarchy / Arch / Hyprland / Wayland)  
+**Target Scale:** 65,945 verified items across `PrimarySync` (1,104) + `SharedSync-*` (64,841), optimized for quickly viewing and grabbing recent iPhone photos
+
+---
+
+## 1. Product Goal & Design Principles
+
+Chitra is a lightweight, native Apple Photos viewer for Linux. Its primary daily job is letting you open the app in under half a second, immediately see photos you just took on your iPhone, browse a 50,000+ item library smoothly, and drag/copy/export photos into Linux apps.
+
+### Core Architectural Principles
+1. **Native UI, isolated sync:** C++ / Qt Quick owns 100% of rendering, SQLite reads, image decoding, color management, and desktop integration. Unofficial Apple web auth & CloudKit sync live in an isolated out-of-process sidecar (`chitra-sync`).
+2. **Optimize Storage model:** Sync metadata + small JPEG thumbnails newest-first into a local cache (~1–2 GB for 50k items). Fetch full-resolution originals on demand inside a bounded LRU cache.
+3. **Never block the GUI thread:** All network I/O, disk hashing, thumbnail decoding, and SQLite writes happen off the GUI thread (in `chitra-sync` or a bounded `QThreadPool`).
+4. **Offline & fallback first:** The UI renders directly from local SQLite + disk cache, and ships a day-1 `LocalFolderSource` so Chitra remains useful with no network or if Apple temporarily breaks web auth.
+5. **Strictly read-only in v0.1:** No destructive or mutating calls against iCloud Photos (`CPLAsset` / `CPLAlbum` writes deferred to v0.2).
+6. **Event-driven, Omarchy-native:** Refresh on window focus and manual `R` (no background timer polling), live Omarchy theme/rounding/language following, `xdg-desktop-portal` file pickers, keyboard-first navigation.
+
+### Verified Live Probe Findings (M0)
+Running `chitra probe` and `chitra probe --recheck` against the live account confirmed end-to-end CloudKit access and surfaced four concrete protocol details baked into M1–M3:
+1. **Unattended cached sessions & PCS work cleanly:** SRP-6a + 2FA + `trust_session()` succeeded and `--recheck` reused the trusted session with `pcsEnabled=true` and `pcsServiceIdentitiesIncluded=true` (no ADP wall).
+2. **Both `PrimarySync` and `SharedSync-*` are load-bearing:** The account has **1,104 items** (20 Favorites) in `PrimarySync` and **64,841 items** (4,236 Favorites) in `SharedSync-*` (**65,945 total**). Chitra merges all non-deleted private & shared-library zones into unified `All Photos` and `Favorites` views.
+3. **Bypass `CheckIndexingState` during zone discovery:** Apple's `CheckIndexingState` returns `FAILED` on `PrimarySync` for an unrelated album-relation index (`CPLContainerRelationNotHiddenOrDeletedByAddedDate`) while asset queries and `syncToken`s work normally. `chitra-sync` discovers zones via `zones_list()` and opens each `PhotoLibrary` with `check_indexing=False`.
+4. **CloudKit sort order & thumbnail sizing:** In `CPLAssetAndMasterByAssetDateWithoutHiddenOrDeleted`, rank `0` is **newest** — crawling with `DirectionEnum.ASCENDING` from `offset=0` yields newest-first (whereas `pyicloud`'s default `all.photos` walks oldest-first). Apple's `thumb` JPEG derivative is ~80–150 KB (`PhotoAsset.download("thumb")` returns raw `bytes`), so `chitra-sync` eagerly pre-fetches only the newest ~300–500 thumbnails and fetches older thumbnails **on-demand when scrolled into view** into Tier 1.
+
+---
+
+## 2. Key Architectural Decisions & Trade-Offs
+
+| Decision | Choice | Rejected Alternative(s) | Rationale |
+|---|---|---|---|
+| **UI Stack** | **C++ / Qt Quick (CMake)** | Tauri (Rust + WebKitGTK), GTK4 | Sub-0.3s startup, GPU Scene Graph, zero IPC copy for 50k thumbnails, low RAM, native live Omarchy theme/rounding/language/launcher integration. Avoids WebKitGTK Wayland compositing overhead. |
+| **iCloud Sync Runtime** | **Python sidecar (`chitra-sync` on `pyicloud` 2026+)** | In-process C++ SRP/CloudKit; Rust sidecar on day 1 | Apple changes `idmsa.apple.com` SRP/headers ~yearly. Sync is 95%+ network-bound, so Python has negligible speed cost while inheriting community auth fixes quickly. Clean stdio JSON + SQLite WAL boundary makes a future Rust swap drop-in. |
+| **Grid Virtualization** | **C++ flattened row model (`QAbstractListModel`) + QML `ListView` (`reuseItems: true`)** | QML `GridView`; `QSqlQueryModel` | `GridView` does not support date section headers; `QSqlQueryModel` stutters on `fetchMore`. Loading ~50k lightweight structs `(id, local_day, flags)` takes ~2 MB RAM and recomputes rows in <1 ms on resize. |
+| **Disk Caching** | **Two-tier cache: pinned sharded thumbnails + separate LRU originals** | Unified LRU cache | A unified LRU causes scrolling to evict just-opened originals and vice versa. Keeping thumbnails pinned (~1–2 GB) makes 50k scrolling permanently instant while capping originals (~2–5 GB configurable). |
+| **HEIC & Color Handling** | **Apple edited JPEG derivatives first; `kimageformats`/`libheif` in-process; Display P3 → sRGB via `QColorSpace`** | Spawning `ffmpeg` per image | Apple serves edited JPEG derivatives directly for viewer/clipboard; "Export Original" is a raw byte copy. `ffmpeg` subprocesses add spawn latency and drop ICC/Display P3 profiles. |
+| **CloudKit Sync Strategy** | **Capture `syncToken` before newest-first crawl, then `changes/zone` incremental sync + tombstones** | Periodic `records/query` polling | `startRank` pagination drifts when new photos arrive and cannot detect deletions. `changes/zone` handles additions, edits, favorites, and tombstones cleanly (with stale-token full resync fallback). |
+| **Refresh Trigger** | **Window activation (focus) + manual `R`** | Periodic timer polling | Matches "I just took a photo on my phone and opened Chitra", avoids rate-limiting Apple auth, and follows Omarchy's event-driven rule. |
+| **Sidebar Scope (v0.1)** | **`All Photos` + `Favorites` + `Local Folder` source** | Full user iCloud Albums (`CPLContainerRelation`) in v0.1 | User albums require separate per-album relation queries and nested folder trees; deferring to v0.2 accelerates shipping the core recent-photos workflow. |
+
+---
+
+## 3. High-Level System Architecture & Process Boundaries
+
+Chitra is split across **two OS processes** communicating over two strict contracts:
+1. **Control plane:** newline-delimited JSON (`JSONL`) over `stdin`/`stdout` between `SyncBridge` (C++) and `chitra-sync` (Python).
+2. **Data plane:** shared **SQLite database in WAL mode** (single writer: `chitra-sync` or `LocalFolderSource`; concurrent readers: C++ UI) + atomic files in the two-tier disk cache.
+
+```mermaid
+flowchart LR
+    subgraph UIProc["Process 1: chitra (C++ / Qt Quick — Wayland)"]
+        QML["QML Window (Main.qml, Sidebar, Grid, Viewer, Scrubber)"]
+        Backend["Backend QObject (State & Actions)"]
+        RowModel["PhotoRowModel (Flattened Header + Tile Rows)"]
+        ImgProv["ThumbImageProvider (QQuickAsyncImageProvider + QCache)"]
+        CacheMgr["CacheManager (Thumb Lookup + Originals LRU)"]
+        LocalSrc["LocalFolderSource (Day-1 Offline Fallback)"]
+        SyncBridge["SyncBridge (QProcess JSONL Client)"]
+        Theme["Theme & Translator (Omarchy Live)"]
+        Portal["PortalFilePicker (xdg-desktop-portal)"]
+
+        QML --> Backend
+        QML --> RowModel
+        QML --> ImgProv
+        QML --> Theme
+        Backend --> RowModel
+        Backend --> CacheMgr
+        Backend --> LocalSrc
+        Backend --> SyncBridge
+        Backend --> Portal
+        ImgProv --> CacheMgr
+    end
+
+    subgraph Storage["Local Storage Boundary (~/.local/share & ~/.cache/chitra)"]
+        DB[("SQLite WAL DB (catalog.db)")]
+        ThumbDir["Tier 1: Pinned Sharded Thumbnails (thumbs/ab/cd/...)"]
+        OrigDir["Tier 2: Bounded LRU Originals (originals/...)"]
+        Keyring["OS Keyring (libsecret) + 0700 Session Cookies"]
+    end
+
+    subgraph SyncProc["Process 2: chitra-sync (Python Sidecar)"]
+        CLI["JSONL Loop / probe CLI"]
+        Auth["Apple SRP-6a + 2FA + PCS/ADP Handler"]
+        CKSync["CloudKit Sync Engine (PrimarySync + SharedSync)"]
+        Downloader["Concurrent Asset Downloader"]
+
+        CLI --> Auth
+        CLI --> CKSync
+        CLI --> Downloader
+    end
+
+    subgraph Apple["Apple iCloud Services (HTTPS)"]
+        IDMSA["idmsa.apple.com (SRP-6a / 2FA)"]
+        CK["ckdatabasews (CPLAsset / CPLMaster / changes)"]
+        CDN["cvws.icloud-content.com (Signed Asset CDN)"]
+    end
+
+    RowModel -- "Read-only SQL" --> DB
+    LocalSrc -- "Write SQL (local source)" --> DB
+    CacheMgr -- "Read/Write + LRU evict" --> ThumbDir
+    CacheMgr -- "Read/Write + LRU evict" --> OrigDir
+    SyncBridge <-- "Control Plane: stdio JSONL" --> CLI
+    CKSync -- "Write SQL (WAL batches)" --> DB
+    Downloader -- "Atomic rename" --> ThumbDir
+    Downloader -- "Atomic rename" --> OrigDir
+    Auth <--> Keyring
+    Auth <--> IDMSA
+    CKSync <--> CK
+    Downloader <--> CDN
+```
+
+### Why This Process Boundary Matters
+- **Zero UI stalls:** If Apple rate-limits, times out on 2FA/PCS, or `chitra-sync` crashes, the Qt Quick window stays responsive at 60/120fps and keeps browsing cached or local photos.
+- **Drop-in replaceability:** Any executable implementing the JSONL contract and writing to `catalog.db` + cache dirs can replace `chitra-sync` (e.g., a future Rust binary) with zero C++/QML changes.
+- **Redacted diagnostics:** Secrets (passwords, session cookies, signed URLs) never cross into QML and are scrubbed before hitting any log sink.
+
+---
+
+## 4. C++ & QML Component Interfaces
+
+All business logic, I/O, and caching live in C++. QML owns layout, transitions, shortcuts, and drag-and-drop gestures.
+
+```mermaid
+classDiagram
+    class PhotoSource {
+        <<interface>>
+        +sourceId() QString
+        +displayName() QString
+        +refresh() void
+        +requestThumbnail(assetId, priority) void
+        +requestDisplayImage(assetId) void
+        +requestOriginal(assetId) void
+        +catalogChanged(affectedIds) signal
+        +assetReady(assetId, tier, localPath) signal
+        +authRequired(reason) signal
+        +syncProgress(synced, total, message) signal
+    }
+
+    class ICloudSource {
+        -SyncBridge* bridge
+        +signIn(appleId, password) void
+        +submit2FA(code) void
+        +refresh() void
+        +requestThumbnail(assetId, priority) void
+        +requestDisplayImage(assetId) void
+        +requestOriginal(assetId) void
+    }
+
+    class LocalFolderSource {
+        -QString rootPath
+        -QFileSystemWatcher watcher
+        +setRootPath(path) void
+        +refresh() void
+        +requestThumbnail(assetId, priority) void
+        +requestDisplayImage(assetId) void
+        +requestOriginal(assetId) void
+    }
+
+    class Backend {
+        +Q_PROPERTY activeView
+        +Q_PROPERTY activeSource
+        +Q_PROPERTY syncState
+        +Q_PROPERTY selectedAssetIds
+        +Q_PROPERTY viewerAssetId
+        +Q_PROPERTY totalCount
+        +Q_PROPERTY newSinceLastOpenCount
+        +openAsset(assetId) void
+        +closeViewer() void
+        +nextAsset() void
+        +prevAsset() void
+        +refreshNow() void
+        +copyToClipboard(assetId) void
+        +exportAssets(assetIds) void
+        +toggleSelection(assetId) void
+        +jumpToYearMonth(year, month) int
+    }
+
+    class PhotoRowModel {
+        -QVector~LightAsset~ items
+        -QVector~GridRow~ rows
+        -int columns
+        +setColumns(cols) void
+        +setFilter(view, source) void
+        +reloadFromDb() void
+        +rowCount() int
+        +data(index, role) QVariant
+        +rowForDate(year, month) int
+    }
+
+    class ThumbImageProvider {
+        -CacheManager* cache
+        -QThreadPool decodePool
+        -QCache~QString, QImage~ memCache
+        +requestImageResponse(id, requestedSize) QQuickImageResponse*
+    }
+
+    class CacheManager {
+        -QString thumbRoot
+        -QString origRoot
+        -qint64 origBudgetBytes
+        +thumbnailPath(assetId) QString
+        +displayImagePath(assetId) QString
+        +originalPath(assetId) QString
+        +recordAccess(assetId, tier) void
+        +evictOriginalsIfNeeded() void
+    }
+
+    class CatalogDb {
+        +loadLightAssets(filter) QVector~LightAsset~
+        +getAssetDetail(assetId) AssetDetail
+        +yearMonthBuckets(filter) QVector~DateBucket~
+        +upsertLocalAssets(batch) void
+    }
+
+    PhotoSource <|.. ICloudSource
+    PhotoSource <|.. LocalFolderSource
+    Backend --> PhotoSource
+    Backend --> PhotoRowModel
+    Backend --> CacheManager
+    Backend --> CatalogDb
+    PhotoRowModel --> CatalogDb
+    ThumbImageProvider --> CacheManager
+    ThumbImageProvider --> PhotoSource
+```
+
+### Key C++ Performance Contracts (50,000+ Scale)
+- **`LightAsset` in RAM:** ~40 bytes per item (`int64 rowid`, `QString/uint64 id`, `int32 localDayYYYYMMDD`, `int64 captureEpochMs`, `uint16 width`, `uint16 height`, `uint8 flags [favorite, video, live, edited, shared]`). For 50,000 items, the entire in-memory index is **~2 MB**.
+- **Flattened `PhotoRowModel`:** Emits rows of two types: `HeaderRow(dateLabel, localDay)` and `TileRow(assetIndices[0..N-1])`. On window resize, recomputing row slices for 50k items takes **< 1 ms**.
+- **QML `ListView`:** Uses `reuseItems: true`, fixed row heights, `Image { cache: false; asynchronous: true; sourceSize: Qt.size(tilePx * dpr, tilePx * dpr) }`, and suppresses new decode requests while scroll velocity exceeds a fast-fling threshold.
+- **`ThumbImageProvider`:** Backed by a bounded `QThreadPool` (e.g. `max(2, cores/2)` threads), strictly honors `QQuickImageResponse::cancel()` when recycled tiles scroll offscreen, converts Display P3 → sRGB via `QColorSpace`, and stores decoded tiles in a byte-bounded `QCache<QString, QImage>` (150–250 MB).
+
+---
+
+## 5. Data Model & Two-Tier Cache Schema
+
+SQLite runs with `PRAGMA journal_mode = WAL;`, `PRAGMA synchronous = NORMAL;`, `PRAGMA busy_timeout = 5000;`, and `PRAGMA foreign_keys = ON;`.
+
+```mermaid
+erDiagram
+    SOURCES ||--o{ SYNC_ZONES : "owns"
+    SOURCES ||--o{ ASSETS : "provides"
+    MASTERS ||--o{ ASSETS : "referenced by"
+    ASSETS ||--o{ CACHE_ENTRIES : "cached as"
+
+    SOURCES {
+        text source_id PK "icloud or local:<hash>"
+        text kind "icloud | local"
+        text label "Display name"
+        text config_json "Root path or redacted account"
+        int last_opened_epoch_ms "Drives 'new since last open' marker"
+    }
+
+    SYNC_ZONES {
+        text source_id PK
+        text zone_name PK "PrimarySync | SharedSync-..."
+        text sync_token "CloudKit changes/zone cursor"
+        int total_remote_count "From index-count lookup"
+        int initial_crawl_done "0 or 1"
+        int last_sync_epoch_ms
+    }
+
+    MASTERS {
+        text source_id PK
+        text master_id PK "CloudKit CPLMaster recordName"
+        text filename "Decoded from filenameEnc"
+        text item_type "image | video"
+        int width
+        int height
+        text original_checksum
+        text thumb_checksum
+        text medium_checksum
+        text resources_json "Resource metadata (NO expiring URLs)"
+        int is_deleted
+    }
+
+    ASSETS {
+        text source_id PK
+        text asset_id PK "CloudKit CPLAsset recordName or local hash"
+        text zone_name "PrimarySync | SharedSync-..."
+        text master_id FK "Joins MASTERS.master_id"
+        int capture_epoch_ms "UTC capture timestamp"
+        int tz_offset_sec "Capture timezone offset"
+        int local_day "YYYYMMDD in capture-local time"
+        int added_epoch_ms "Used for 'new since last open'"
+        int is_favorite "0 or 1"
+        int is_hidden "0 or 1"
+        int is_deleted "0 or 1 (tombstone)"
+        int is_live_photo "0 or 1"
+        int has_adjustments "1 if edited derivative preferred"
+        text edited_checksum "Checksum of adjusted JPEG derivative"
+        text local_path "Non-null only for LocalFolderSource"
+    }
+
+    CACHE_ENTRIES {
+        text cache_key PK "checksum or asset_id:tier"
+        text tier "thumb | display | original"
+        text rel_path "Sharded relative path on disk"
+        int size_bytes
+        int last_access_epoch_ms "Used by originals LRU evictor"
+    }
+```
+
+### Two-Tier Cache Directory Layout
+```text
+~/.local/share/chitra/
+├── catalog.db                  # SQLite WAL metadata DB (never stores image blobs)
+├── catalog.db-wal / -shm
+└── icloud-session/             # 0700 permissions; pyicloud session & trust cookies
+
+~/.cache/chitra/
+├── thumbs/                     # Tier 1: Pinned JPEG thumbnails (sharded by checksum)
+│   └── a4/f9/a4f9...jpg        # Evicted only under explicit user action / emergency disk pressure
+├── display/                    # Tier 2a: Edited JPEG derivatives for fast viewer/clipboard
+│   └── 8c/11/8c11...jpg        # Shares Tier 2 LRU budget (default 2-5 GB, configurable)
+└── originals/                  # Tier 2b: Untouched HEIC/JPEG/MOV originals for Export Original
+    └── 3e/7b/3e7b...heic       # Shares Tier 2 LRU budget; atomic write via temp + rename
+```
+
+> **Important CloudKit Rule:** Signed asset download URLs from `cvws.icloud-content.com` expire. `MASTERS` stores `recordName` and file checksums, **never** persisted signed URLs. On any `4xx` fetch failure, `chitra-sync` re-queries `records/lookup` for fresh URLs and retries once.
+
+---
+
+## 6. Sidecar Control Plane Protocol (`chitra` ↔ `chitra-sync`)
+
+When launched in daemon mode (`chitra-sync serve --db <path> --cache-dir <path>`), `chitra-sync` reads one JSON object per line from `stdin` and writes one JSON event/response object per line to `stdout`. All stderr logs pass through `redact_text()`.
+
+### Commands (`chitra` → `chitra-sync` via `stdin`)
+
+| Command | Payload Fields | Purpose |
+|---|---|---|
+| `hello` | `{"id": 1, "cmd": "hello", "protocol": 1}` | Handshake & version check |
+| `auth_resume` | `{"id": 2, "cmd": "auth_resume", "apple_id": "..."}` | Attempt cached trusted-session reuse (no password) |
+| `auth_login` | `{"id": 3, "cmd": "auth_login", "apple_id": "...", "password": "..."}` | SRP-6a login (password kept in memory only, never logged) |
+| `auth_2fa` | `{"id": 4, "cmd": "auth_2fa", "code": "123456"}` | Submit 6-digit HSA2/SMS code + `trust_session()` |
+| `sync_start` | `{"id": 5, "cmd": "sync_start", "mode": "incremental\|full"}` | Capture `syncToken` / run newest-first crawl or `changes/zone` |
+| `fetch_assets` | `{"id": 6, "cmd": "fetch_assets", "tier": "thumb\|display\|original", "asset_ids": [...], "priority": "high\|normal"}` | Queue on-demand downloads (high-priority preempts backfill) |
+| `cancel_fetches` | `{"id": 7, "cmd": "cancel_fetches", "asset_ids": [...]}` | Drop queued offscreen thumbnail downloads during fast scroll |
+| `shutdown` | `{"id": 8, "cmd": "shutdown"}` | Flush WAL checkpoint cleanly and exit `0` |
+
+### Events (`chitra-sync` → `chitra` via `stdout`)
+
+| Event | Payload Fields | Meaning |
+|---|---|---|
+| `auth_state` | `{"event": "auth_state", "state": "authenticated\|needs_login\|needs_2fa\|adp_blocked\|session_expired", "hint": "..."}` | Drives in-GUI sign-in / 2FA banner or dialog |
+| `sync_progress` | `{"event": "sync_progress", "zone": "PrimarySync", "synced": 1200, "total": 54321, "phase": "crawl\|changes\|thumbs"}` | Updates subtle status bar progress |
+| `catalog_batch` | `{"event": "catalog_batch", "inserted": 100, "updated": 4, "deleted": 1}` | Signals C++ `PhotoRowModel` to reload lightweight index |
+| `asset_ready` | `{"event": "asset_ready", "asset_id": "...", "tier": "thumb\|display\|original", "rel_path": "..."}` | Unblocks waiting `ThumbImageProvider` or viewer/export |
+| `error` | `{"event": "error", "id": 6, "code": "rate_limited\|network\|adp\|auth", "message": "..."}` | Redacted error surfaced cleanly in the window |
+
+---
+
+## 7. Key Workflows & Lifecycle Diagrams
+
+### 7.1 Auth, Initial Sync & Incremental Refresh Flow
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant UI as "chitra (C++ / QML)"
+    participant DB as "SQLite WAL (catalog.db)"
+    participant Sync as "chitra-sync (Python)"
+    participant Apple as "iCloud (IDMSA + CloudKit)"
+
+    User->>UI: Launch chitra (window opens < 0.3s)
+    UI->>DB: Load LightAsset index (~2 MB)
+    DB-->>UI: Immediate offline grid from cached thumbs
+    UI->>Sync: spawn chitra-sync serve + auth_resume
+
+    alt Cached trusted session is valid
+        Sync->>Apple: Validate session token
+        Apple-->>Sync: 200 OK (trusted)
+        Sync-->>UI: auth_state = authenticated
+    else No session or expired (~60 days)
+        Sync-->>UI: auth_state = needs_login (or session_expired)
+        User->>UI: Enter Apple ID & password in dialog
+        UI->>Sync: auth_login
+        Sync->>Apple: SRP-6a signin/init + signin/complete
+        Apple-->>Sync: 2FA required (HSA2)
+        Sync-->>UI: auth_state = needs_2fa
+        User->>UI: Enter 6-digit code
+        UI->>Sync: auth_2fa
+        Sync->>Apple: Validate 2FA + 2sv/trust
+        Apple-->>Sync: Trusted session cookies
+        Sync-->>UI: auth_state = authenticated
+    end
+
+    UI->>Sync: sync_start (incremental)
+    alt First sync (no syncToken yet)
+        Sync->>Apple: Fetch PrimarySync + SharedSync zone syncTokens + counts
+        loop Newest-first pages (100-200 items)
+            Sync->>Apple: records/query (DESC by assetDate)
+            Apple-->>Sync: CPLAsset + CPLMaster batch
+            Sync->>DB: Upsert batch in WAL transaction
+            Sync-->>UI: catalog_batch + sync_progress
+        end
+    else Subsequent sync (on window focus or R)
+        Sync->>Apple: changes/zone (since syncToken)
+        Apple-->>Sync: New/edited records + deleted tombstones + new syncToken
+        Sync->>DB: Apply deltas & tombstones in WAL transaction
+        Sync-->>UI: catalog_batch
+    end
+```
+
+### 7.2 50k+ Grid Scroll, Viewer Open & Drag/Export Flow
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant QML as "QML ListView / Viewer"
+    participant Prov as "ThumbImageProvider"
+    participant Cache as "CacheManager (2-Tier)"
+    participant Sync as "chitra-sync"
+    participant CDN as "Apple Asset CDN"
+
+    Note over User,QML: Scrolling 50,000+ thumbnail grid
+    QML->>Prov: requestImageResponse(assetId, tileSize * dpr)
+    alt In QCache (RAM)
+        Prov-->>QML: Return QImage immediately
+    else On disk (Tier 1 pinned thumb)
+        Prov->>Cache: thumbnailPath(assetId)
+        Cache-->>Prov: Path hit
+        Prov->>Prov: Decode on QThreadPool + Display P3 -> sRGB
+        Prov-->>QML: Emit QImage
+    else Not yet downloaded
+        Prov->>Sync: fetch_assets(tier=thumb, priority=high)
+        Sync->>CDN: Download resJPEGThumbRes
+        CDN-->>Sync: JPEG bytes (~15 KB)
+        Sync->>Cache: Atomic write to thumbs/ab/cd/...
+        Sync-->>Prov: asset_ready(thumb)
+        Prov-->>QML: Decode & emit QImage
+    end
+
+    Note over User,QML: User fast-flings scrollbar past row
+    QML->>Prov: cancel() on recycled delegate
+    Prov->>Sync: cancel_fetches(offscreen asset_ids)
+
+    Note over User,QML: User clicks photo or presses Enter
+    User->>QML: Open full-window viewer
+    QML->>Prov: Request edited JPEG derivative (Tier 2a)
+    Prov->>Cache: displayImagePath(assetId)
+    opt Cache miss
+        Prov->>Sync: fetch_assets(tier=display, priority=high)
+        Sync->>CDN: Download edited/medium JPEG (re-lookup on 4xx)
+        Sync->>Cache: Atomic write + LRU check
+    end
+    Prov-->>QML: Render full-window image (P3 -> sRGB)
+
+    Note over User,QML: User drags photo out or hits Ctrl+S (Export Original)
+    User->>QML: Export / Drag original
+    QML->>Cache: requestOriginal(assetId) (Tier 2b)
+    opt Original not cached
+        Cache->>Sync: fetch_assets(tier=original, priority=high)
+        Sync->>CDN: Download untouched HEIC/JPEG bytes
+        Sync->>Cache: Atomic write + LRU evict oldest originals
+    end
+    Cache-->>QML: Byte-copy original to destination / file:// drag URL
+```
+
+### 7.3 Sync & Auth State Machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> OfflineBrowsing : "App launch (loads SQLite + local cache)"
+
+    OfflineBrowsing --> ResumingAuth : "iCloud source enabled"
+    OfflineBrowsing --> LocalOnly : "LocalFolderSource selected"
+
+    ResumingAuth --> Syncing : "Cached session valid"
+    ResumingAuth --> NeedsLogin : "No session or expired"
+    ResumingAuth --> AdpBlocked : "PCS web-access denied"
+
+    NeedsLogin --> Needs2FA : "SRP login ok, 2FA required"
+    NeedsLogin --> Syncing : "Already trusted"
+    NeedsLogin --> AdpBlocked : "PCS timeout / web access off"
+
+    Needs2FA --> Syncing : "2FA verified + trust_session ok"
+    Needs2FA --> NeedsLogin : "Invalid code / cancelled"
+
+    AdpBlocked --> ResumingAuth : "User enables web access & retries"
+    AdpBlocked --> LocalOnly : "Fallback to local folder"
+
+    Syncing --> IdleOnline : "Crawl or changes/zone complete"
+    Syncing --> RateLimited : "HTTP 429 / 503 backoff"
+    Syncing --> OfflineBrowsing : "Network lost"
+    Syncing --> NeedsLogin : "401 / session invalidated"
+
+    RateLimited --> Syncing : "Backoff elapsed"
+    IdleOnline --> Syncing : "Window focus or manual R"
+    IdleOnline --> OfflineBrowsing : "Network lost"
+```
+
+---
+
+## 8. UI Layout, Shortcuts & Visual Rules
+
+Following `omarchy-make-app` conventions:
+- **Window layout:** Two-pane split (`Sidebar` 200px collapsible + `Content Area` with header bar, virtualized chronological grid, and right-edge year/month scrubber rail). Viewer overlays the content pane cleanly on `Enter`/click and returns to the exact scroll position on `Esc`.
+- **Visual details:**
+  - Opens scrolled to **newest** with a subtle "New since last open" marker.
+  - Shows a **Video** duration/play badge and **Live Photo** badge on non-still items so the library never looks mysteriously incomplete in v0.1.
+  - Follows Omarchy live palette (`theme.background`, `theme.foreground`, `theme.accent`, `theme.accentForeground`, `theme.light`), `theme.radius` rounding, desktop font size, and Omarchy translations (`src/i18n/en.json` + `da.json`, RTL-ready).
+- **Keyboard shortcuts (all disabled while a text field has focus):**
+  - `Arrow keys` / `H J K L`: navigate grid tiles; `←`/`→` step in viewer
+  - `Enter` / `Space`: open selected photo in viewer (`Esc` returns to grid)
+  - `Shift+Click` / `X`: multi-select photos for batch export
+  - `Ctrl+C`: copy current photo (edited JPEG) to clipboard
+  - `Ctrl+S`: export original(s) via `xdg-desktop-portal`
+  - `R`: manual refresh (`changes/zone` sync)
+  - `S`: toggle sidebar
+  - `?`: shortcut help overlay
+  - `Q`: quit
+
+---
+
+## 9. Implementation Plan & Scope Boundary
+
+### v0.1 (MVP) Milestones
+| Milestone | Deliverables | Verification |
+|---|---|---|
+| **M0: Probe (Done)** | `~/Work/chitra` scaffold, `chitra-sync probe`, `chitra probe` CLI, log redaction, unit tests | `./bin/test` (23 tests passing) + live `chitra probe` & `--recheck` |
+| **M1: Core Data & Local Source** | `CatalogDb` (SQLite WAL schema), `CacheManager` (two-tier + originals LRU), `LocalFolderSource` (day-1 fallback + `kimageformats`/`libheif` HEIC decode + Display P3 → sRGB) | C++ unit tests on synthetic 50k SQLite DB + temp folder fixture |
+| **M2: High-Perf Grid & Viewer UI** | `PhotoRowModel` (flattened date headers + N-tile rows), `ThumbImageProvider` (async + cancel + `QCache`), QML `Main.qml` (sidebar, grid, year/month scrubber, viewer, multi-select, drag-and-drop, copy/export via `PortalFilePicker`) | Offscreen QML UI tests + `omarchy agent look app` (dark, light, Danish, Arabic) |
+| **M3: iCloud Sync Sidecar** | `chitra-sync serve` JSONL daemon, `SyncBridge` + `ICloudSource`, initial newest-first crawl (`PrimarySync` + `SharedSync-*`), `changes/zone` incremental sync + tombstones, on-demand thumb/display/original fetch, in-GUI sign-in/2FA/ADP dialogs, refresh-on-focus | Mocked sidecar protocol tests + end-to-end live sync & `--recheck` |
+| **M4: Polish & Install** | Offline mode verification, redacted debug log toggle, `README.md` with neutral screenshot + shortcut table, `cmake --install build --prefix ~/.local` | `bin/test` green, all `omarchy agent look app` checks green, launcher verified |
+
+### Explicitly Deferred to v0.2+ (Enabled by v0.1 Boundaries)
+- **User iCloud Albums** (`CPLContainerRelation` + nested folders) — adds `ALBUMS` & `ALBUM_ASSETS` tables in `catalog.db` + sidebar list model.
+- **Square vs. Aspect-ratio grid toggle** — `PhotoRowModel` already holds `width`/`height` in `LightAsset`, so justified-row layout is purely a second layout mode inside `PhotoRowModel`.
+- **Zoom/pan & EXIF/info drawer** — reads extra metadata from `MASTERS`/`ASSETS`.
+- **Video & Live Photo playback** — lazy-loaded Qt Multimedia `Loader` (preserving sub-0.5s startup).
+- **Write actions (Favorite, Hide, Delete/Trash, Album edits)** — adds mutating commands to the `chitra-sync` JSONL contract without changing UI architecture.
+- **Search & filtering** (date range, camera, filename, location) — SQLite FTS5 index alongside `ASSETS`.
+- **Optional Rust `chitra-sync` rewrite** — drop-in replacement implementing Section 6's JSONL contract & Section 5's SQLite schema.

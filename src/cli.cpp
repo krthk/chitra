@@ -1,0 +1,108 @@
+#include "cli.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QFileInfo>
+#include <QProcess>
+#include <QStandardPaths>
+
+#include <cstdio>
+#include <cstring>
+
+namespace cli {
+
+bool isCliInvocation(int argc, char *argv[]) {
+    if (argc < 2)
+        return false;
+    const char *cmd = argv[1];
+    return std::strcmp(cmd, "probe") == 0
+        || std::strcmp(cmd, "--help") == 0
+        || std::strcmp(cmd, "-h") == 0
+        || std::strcmp(cmd, "--version") == 0
+        || std::strcmp(cmd, "-v") == 0;
+}
+
+QString findSyncExecutable(const QString &appDir) {
+    if (const QString envBin = qEnvironmentVariable("CHITRA_SYNC_BIN"); !envBin.isEmpty()) {
+        const QFileInfo info(envBin);
+        if (info.isFile() && info.isExecutable())
+            return info.absoluteFilePath();
+    }
+
+    const QStringList candidates = {
+        QDir(appDir).filePath("chitra-sync"),
+        QDir(appDir).filePath("../sync/.venv/bin/chitra-sync"),
+        QDir(appDir).filePath("../../sync/.venv/bin/chitra-sync"),
+    };
+    for (const QString &path : candidates) {
+        const QFileInfo info(path);
+        if (info.isFile() && info.isExecutable())
+            return info.absoluteFilePath();
+    }
+
+    return QStandardPaths::findExecutable("chitra-sync");
+}
+
+static void printUsage() {
+    std::printf(
+        "chitra 0.1.0 — Lightweight Apple Photos viewer for Linux\n"
+        "\n"
+        "Usage:\n"
+        "  chitra                     Open the Chitra window\n"
+        "  chitra probe [options]     Verify Apple ID login, 2FA, ADP status, and CloudKit Photos access\n"
+        "  chitra --help              Show this help\n"
+        "  chitra --version           Show version\n"
+        "\n"
+        "Probe options:\n"
+        "  --apple-id <email>         Apple ID email (lowercase)\n"
+        "  --recheck                  Verify cached session reuse without prompting for password\n"
+        "  --samples <n>              Number of newest items to inspect (default: 5)\n"
+        "  --json                     Emit redacted JSON report\n"
+    );
+}
+
+int run(int argc, char *argv[]) {
+    QCoreApplication app(argc, argv);
+    app.setApplicationName("chitra");
+    app.setApplicationVersion("0.1.0");
+
+    const QStringList args = app.arguments();
+    const QString cmd = args.value(1);
+
+    if (cmd == "--help" || cmd == "-h") {
+        printUsage();
+        return 0;
+    }
+    if (cmd == "--version" || cmd == "-v") {
+        std::printf("chitra %s\n", qPrintable(app.applicationVersion()));
+        return 0;
+    }
+
+    if (cmd == "probe") {
+        const QString syncBin = findSyncExecutable(app.applicationDirPath());
+        if (syncBin.isEmpty()) {
+            std::fprintf(
+                stderr,
+                "chitra: could not find 'chitra-sync' sidecar.\n"
+                "Set CHITRA_SYNC_BIN or run `uv sync` inside sync/.\n"
+            );
+            return 1;
+        }
+
+        QProcess proc;
+        proc.setProcessChannelMode(QProcess::ForwardedChannels);
+        proc.setInputChannelMode(QProcess::ForwardedInputChannel);
+        proc.start(syncBin, args.mid(1));
+        if (!proc.waitForStarted()) {
+            std::fprintf(stderr, "chitra: failed to start %s\n", qPrintable(syncBin));
+            return 1;
+        }
+        proc.waitForFinished(-1);
+        return proc.exitStatus() == QProcess::NormalExit ? proc.exitCode() : 1;
+    }
+
+    printUsage();
+    return 1;
+}
+
+} // namespace cli
