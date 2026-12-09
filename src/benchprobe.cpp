@@ -15,6 +15,7 @@
 #include <QQuickWindow>
 #include <QSGRendererInterface>
 #include <QSet>
+#include <QThread>
 #include <QTimer>
 #include <QUrl>
 #include <QWindow>
@@ -29,6 +30,7 @@
 #include <unistd.h>
 
 #include "backend.h"
+#include "guiwatchdog.h"
 
 namespace chitra::bench {
 
@@ -329,6 +331,17 @@ private:
         if (!m_grid)
             return fail(QStringLiteral("gridList not found"));
         m_stage = Stage::Fling;
+        GuiWatchdog::resetStalls();
+        GuiWatchdog::setStage(QStringLiteral("fling"));
+#ifdef CHITRA_GUI_WATCHDOG
+        // Debug/test hook so bench tests can verify stall detection end-to-end.
+        if (qEnvironmentVariableIsSet("CHITRA_BENCH_TEST_STALL_MS")) {
+            bool ok = false;
+            const int stallMs = qEnvironmentVariableIntValue("CHITRA_BENCH_TEST_STALL_MS", &ok);
+            if (ok && stallMs > 0)
+                QThread::msleep(static_cast<unsigned long>(stallMs));
+        }
+#endif
         m_flingStartContentY = m_grid->property("contentY").toDouble();
         {
             QMutexLocker lock(&m_mutex);
@@ -350,6 +363,7 @@ private:
             m_flickTag.storeRelease(0);
             m_flingTravel = m_grid->property("contentY").toDouble() - m_flingStartContentY;
             m_stage = Stage::Viewer;
+            GuiWatchdog::setStage(QStringLiteral("viewer"));
             QTimer::singleShot(500, this, &Probe::nextViewerStep);
             return;
         }
@@ -377,6 +391,7 @@ private:
         if (step > 2 * kSteps) {
             m_backend->closeViewer();
             m_stage = Stage::Layout;
+            GuiWatchdog::setStage(QStringLiteral("layout"));
             QTimer::singleShot(500, this, &Probe::nextResize);
             return;
         }
@@ -433,6 +448,7 @@ private:
                         procStatusKb({QStringLiteral("VmRSS"), QStringLiteral("RssAnon"), QStringLiteral("RssFile"),
                                       QStringLiteral("RssShmem"), QStringLiteral("VmHWM")}));
         m_stage = Stage::Idle;
+        GuiWatchdog::setStage(QStringLiteral("idle"));
         m_decoy = new QWindow();
         m_decoy->setGeometry(0, 0, 1, 1);
         m_decoy->show();
@@ -501,6 +517,24 @@ private:
             {QStringLiteral("startup_modules"), m_startupModules},
             {QStringLiteral("child_processes"), childProcesses()},
         };
+        QJsonArray watchdogStalls;
+        for (const GuiStallRecord &rec : GuiWatchdog::stalls()) {
+            QJsonArray bt;
+            for (const QString &frame : rec.backtrace)
+                bt.append(frame);
+            watchdogStalls.append(QJsonObject{
+                {QStringLiteral("stage"), rec.stage},
+                {QStringLiteral("elapsed_ms"), rec.elapsedMs},
+                {QStringLiteral("detected_at_ms"), rec.detectedAtMs},
+                {QStringLiteral("backtrace"), bt},
+            });
+        }
+        doc.insert(QStringLiteral("watchdog"), QJsonObject{
+            {QStringLiteral("enabled"), GuiWatchdog::isActive()},
+            {QStringLiteral("threshold_ms"), GuiWatchdog::thresholdMs()},
+            {QStringLiteral("stall_count"), GuiWatchdog::stallCount()},
+            {QStringLiteral("stalls"), watchdogStalls},
+        });
         if (!m_error.isEmpty())
             doc.insert(QStringLiteral("error"), m_error);
         if (!m_full)

@@ -21,7 +21,9 @@ target_include_directories(chitra_core PUBLIC src)
 target_link_libraries(chitra_core PUBLIC
   Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus Qt6::Concurrent SQLite3::SQLite3)
 target_compile_options(chitra_core PUBLIC -Wall -Wextra)
-target_compile_definitions(chitra_core PUBLIC CHITRA_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(chitra_core PUBLIC
+  CHITRA_VERSION="${PROJECT_VERSION}"
+  $<$<CONFIG:Debug>:CHITRA_GUI_WATCHDOG=1>)
 
 # Schema migrations (F0.3): share/migrations/*.sql is the single source; it is
 # embedded as :/migrations/* here and shipped to chitra-sync as package data.
@@ -30,11 +32,13 @@ qt_add_resources(chitra_core chitra_migrations PREFIX /migrations BASE share/mig
 
 add_executable(chitra src/main.cpp src/resources.qrc)
 target_link_libraries(chitra PRIVATE chitra_core)
+target_link_options(chitra PRIVATE $<$<CONFIG:Debug>:-rdynamic>)
 
 # The tests load the real Main.qml, so they carry the resources too.
 enable_testing()
 add_executable(chitra_tests tests/chitra_tests.cpp src/resources.qrc)
 target_link_libraries(chitra_tests PRIVATE chitra_core Qt6::Test)
+target_link_options(chitra_tests PRIVATE $<$<CONFIG:Debug>:-rdynamic>)
 add_test(NAME chitra_tests COMMAND chitra_tests)
 set_tests_properties(chitra_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
