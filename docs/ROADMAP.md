@@ -10,7 +10,7 @@
 
 1. **Pick the lowest-numbered phase that still has open items.** Inside a phase, take items in the order listed unless an item says it is blocked.
 2. **Skip anything marked `❓`** until the matching question in [§8 Open Questions](#8-open-questions-for-the-owner) has a decision written under it. **Never build anything in [§6 Parked](#6-parked--dropped).** Don't guess on either.
-3. **Read [§1a Library model](#1a-library-model-decided) and [§2 Performance Constitution](#2-performance-constitution-non-negotiable) before writing code.** Every item has to pass the [§3 Feature Gate](#3-feature-gate-checklist-every-pr). If an item can't meet a budget, stop and record why under that item instead of shipping a regression.
+3. **Follow the repo's QA workflow** ([AGENTS.md](../AGENTS.md) and the [chitra-qa skill](../.agents/skills/chitra-qa/SKILL.md)) from planning onwards: write an acceptance-criteria table using its change-risk routing, and run `./bin/qa pr` before handing off. **Read [§1a Library model](#1a-library-model-decided) and [§2 Performance Constitution](#2-performance-constitution-non-negotiable) before writing code.** Every item has to pass the [§3 Feature Gate](#3-feature-gate-checklist-every-pr). If an item can't meet a budget, stop and record why under that item instead of shipping a regression.
 4. **One item per PR.** Use the item ID in the branch name and commit subject (for example `F1.1: viewer zoom & pan`).
 5. **When you finish an item**, change its status box from `[ ]` to `[x]`, add the PR or commit hash, and record the measured bench numbers next to it. If you find new work, add it as a new item with a new ID. Never renumber or reuse IDs; gaps in numbering are expected because some items were parked or dropped.
 6. **Keep the existing invariants:** no GUI-thread I/O, network and auth only in the sidecar, SQLite WAL with a single writer, live Omarchy theme and i18n (`en` + `da`, RTL-safe), keyboard-first, and every new string translated.
@@ -95,6 +95,8 @@ These budgets are **product requirements**, not aspirations. They are measured b
 - [ ] `bin/bench` shows no budget regression (paste before/after numbers into the PR).
 - [ ] No new work on the GUI thread (I/O, decoding, SQL writes); verified by the GUI-thread watchdog (F0.2).
 - [ ] Optional subsystems are not loaded at startup (`bin/bench --startup-modules` shows an unchanged module list).
+- [ ] Acceptance-criteria table written per the chitra-qa change-risk checklist, with evidence for each row.
+- [ ] `./bin/qa pr` passes. Report the scorecard path, plus any FAIL or NOT_RUN checks. UI changes also run `./bin/qa release` with the PNGs inspected; model, thread or image changes also run `./bin/qa sanitizer`.
 - [ ] Unit/QML tests added; `bin/test` green; `qmllint` clean. iCloud writes are tested against a mocked CloudKit.
 - [ ] Respects the §1a library model: no Chitra-only user data, and no path that deletes local data except an iCloud deletion or expiry.
 - [ ] Every new shortcut appears in the `?` overlay and the README; all new strings are in `en.json` and `da.json`.
