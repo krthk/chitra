@@ -1343,6 +1343,52 @@ private slots:
 
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
+    // Known bug, found during F0.7 QA and reproduced on f37e5be without F0.7: when a view switch
+    // moves the month count across 1, gridArea.scrubberWidth changes, computedColumns changes,
+    // and PhotoRowModel::setColumns re-emits assetsChanged synchronously. That re-triggers
+    // scrubberWidth (which reads rowModel.dateBuckets) while it is still updating, and QML logs
+    // "Binding loop detected for property scrubberWidth". It is recorded as an expected failure,
+    // so the run reports XFAIL until it is fixed and XPASS (a failure) afterwards: then delete the
+    // QEXPECT_FAIL line.
+    void knownBugScrubberBindingLoopWhenMonthCountCrossesOne() {
+        UiHarness ui;
+        QVERIFY(ui.init("known-bug-scrubber-loop", "en", false, [](const QString &dataDir, const QString &) {
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            chitra::SourceInfo icloud;
+            icloud.sourceId = "icloud";
+            icloud.kind = "icloud";
+            icloud.label = "iCloud Photos";
+            if (!db.upsertSource(icloud))
+                return false;
+            QVector<chitra::LightAsset> assets;
+            for (int i = 0; i < 6; ++i) {
+                chitra::LightAsset a;
+                a.sourceId = icloud.sourceId;
+                a.assetId = QString("loop-%1").arg(i);
+                a.filename = a.assetId + ".HEIC";
+                const QDate day = i < 3 ? QDate(2026, 12, 5) : QDate(2026, 11, 5);
+                a.localDay = day.year() * 10000 + day.month() * 100 + day.day();
+                a.captureEpochMs = QDateTime(day, QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch() - i * 1000;
+                a.flags = (i == 0) ? chitra::FlagFavorite : chitra::FlagNone;
+                a.width = 96;
+                a.height = 72;
+                assets.push_back(a);
+            }
+            return db.syncLocalAssets(icloud.sourceId, assets);
+        }));
+        QCOMPARE(ui.backend->rowModel()->dateBuckets().size(), 2);
+
+        click(ui.window, named(ui.root, "navFavorites"));
+        QTRY_COMPARE(ui.backend->totalCount(), 1);
+        QCOMPARE(ui.backend->rowModel()->dateBuckets().size(), 1);
+        click(ui.window, named(ui.root, "navAll"));
+        QTRY_COMPARE(ui.backend->totalCount(), 6);
+
+        QEXPECT_FAIL("", "Pre-existing scrubberWidth binding loop when the month count crosses 1", Abort);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
 };
 
 QTEST_MAIN(QaUiTests)
