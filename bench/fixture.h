@@ -5,6 +5,10 @@
 // asset gets its own catalog rows and cache_entries row, but those rows point
 // at a small pool of pre-baked JPEGs, so a 300k library costs a few MB of
 // images instead of 300k files.
+//
+// Not to be confused with the 25k scale fixture in tests/qa_ui_tests.cpp: that
+// one is a correctness oracle (a local source whose known months carry known
+// colours for pixel checks); this one is a realistic performance workload.
 
 #pragma once
 

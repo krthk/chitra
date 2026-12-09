@@ -199,6 +199,11 @@ def compare(current: dict[str, Any], baseline: dict[str, Any]) -> dict[str, Any]
         notes.append("different host than the baseline: timing metrics are advisory "
                      f"(warn past +{int(OFF_HOST_TOLERANCE * 100)}%), memory/idle/modules still gate")
 
+    load = _get(current, "environment", "loadavg_start")
+    cpus = _get(current, "host", "cpus")
+    if load and cpus and max(load[0], (_get(current, "environment", "loadavg_end") or [0])[0]) > cpus / 2:
+        notes.append(f"machine was loaded (load average {load[0]} on {cpus} CPUs): timing results are noisy")
+
     cur_m = current.get("metrics", {})
     base_m = baseline.get("metrics", {})
     for name, pol in POLICY.items():
