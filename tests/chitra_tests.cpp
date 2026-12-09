@@ -1,5 +1,8 @@
+#include <QColorSpace>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
+#include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocalServer>
@@ -14,7 +17,12 @@
 #include <QtTest>
 
 #include "backend.h"
+#include "cachemanager.h"
+#include "catalogdb.h"
 #include "cli.h"
+#include "filepicker.h"
+#include "localfoldersource.h"
+#include "photorowmodel.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -25,10 +33,43 @@ bool write(const QString &path, const QByteArray &contents) {
     return file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size();
 }
 
+bool writeTestImage(const QString &path, const QColor &color, int w = 32, int h = 24,
+                    QColorSpace::NamedColorSpace cs = QColorSpace::SRgb) {
+    QImage img(w, h, QImage::Format_RGBA8888);
+    img.setColorSpace(QColorSpace(cs));
+    img.fill(color);
+    return img.save(path);
+}
+
 int lines(const QString &path) {
     QFile file(path);
     return file.open(QIODevice::ReadOnly) ? file.readAll().count('\n') : 0;
 }
+
+class FakeFilePicker : public chitra::FilePicker {
+    Q_OBJECT
+public:
+    explicit FakeFilePicker(QObject *parent = nullptr) : chitra::FilePicker(parent) {}
+    QString nextDirectory;
+    QString nextSavePath;
+    int directoryRequests = 0;
+    int saveRequests = 0;
+
+    void pickDirectory(const QString &) override {
+        ++directoryRequests;
+        if (!nextDirectory.isEmpty())
+            emit directoryPicked(nextDirectory);
+        else
+            emit cancelled();
+    }
+    void saveFile(const QString &, const QString &) override {
+        ++saveRequests;
+        if (!nextSavePath.isEmpty())
+            emit savePathPicked(nextSavePath);
+        else
+            emit cancelled();
+    }
+};
 
 // The window's item with this objectName. What a Repeater, ListView or Loader
 // makes isn't a QObject child of the window, so findChild never finds it; walk
@@ -68,9 +109,7 @@ QStringList placeholders(const QString &text) {
 }
 
 // Every text the sources hand to qsTr() or tr(), and whether a call passes it
-// a count. It walks the code a token at a time, so a string never hides a
-// comment or the other way round, C++'s adjacent literals join, and QML's
-// single quotes count. A text that isn't a literal can't be in a catalog.
+// a count.
 QMap<QString, bool> translatables(const QString &folder, QStringList *problems) {
     QMap<QString, bool> found;
     for (const QFileInfo &info : QDir(folder).entryInfoList({"*.qml", "*.js", "*.cpp", "*.h"}, QDir::Files)) {
@@ -136,7 +175,6 @@ QMap<QString, bool> translatables(const QString &folder, QStringList *problems) 
                     literal(&text);
                     skipSpace();
                 } while (i < code.size() && code[i] == '"');
-                // The arguments after the text, to the call's closing parenthesis.
                 int depth = 0, commas = 0;
                 while (i < code.size()) {
                     const QChar d = code[i];
@@ -169,12 +207,6 @@ class ChitraTests : public QObject {
 
 private slots:
     void initTestCase() { QQuickStyle::setStyle("Material"); }
-
-    void primaryActionCounts() {
-        Backend backend;
-        backend.primaryAction();
-        QCOMPARE(backend.count(), 1);
-    }
 
     void cliRecognizesHeadlessCommands() {
         char prog[] = "chitra";
@@ -218,6 +250,160 @@ private slots:
         qunsetenv("CHITRA_SYNC_BIN");
     }
 
+    void catalogDbWalAndQueries() {
+        QTemporaryDir dir;
+        chitra::CatalogDb db(dir.filePath("catalog.db"));
+        QString err;
+        QVERIFY2(db.open(&err), qPrintable(err));
+
+        chitra::SourceInfo src;
+        src.sourceId = "local:test";
+        src.kind = "local";
+        src.label = "Photos";
+        QVERIFY(db.upsertSource(src));
+
+        QVector<chitra::LightAsset> items;
+        for (int i = 0; i < 3; ++i) {
+            chitra::LightAsset a;
+            a.sourceId = "local:test";
+            a.assetId = QString("a%1").arg(i);
+            a.filename = QString("IMG_%1.JPG").arg(i);
+            a.captureEpochMs = 1700000000000LL + i * 86400000LL;
+            a.addedEpochMs = 1700000000000LL + i * 1000LL;
+            a.localDay = 20261201 + i;
+            a.localPath = QString("/tmp/IMG_%1.JPG").arg(i);
+            a.flags = chitra::FlagLocal | (i == 1 ? chitra::FlagFavorite : chitra::FlagNone);
+            items.push_back(a);
+        }
+        QVERIFY(db.syncLocalAssets("local:test", items));
+
+        const auto loaded = db.loadLightAssets("local:test", false);
+        QCOMPARE(loaded.size(), 3);
+        // Ordered newest-first.
+        QCOMPARE(loaded[0].assetId, QString("a2"));
+        QCOMPARE(loaded[2].assetId, QString("a0"));
+
+        const auto favs = db.loadLightAssets("local:test", true);
+        QCOMPARE(favs.size(), 1);
+        QCOMPARE(favs[0].assetId, QString("a1"));
+        QCOMPARE(db.countNewSince("local:test", 1700000000500LL), 2);
+    }
+
+    void cacheManagerTwoTierLruPinsThumbnails() {
+        QTemporaryDir dir;
+        chitra::CatalogDb db(dir.filePath("catalog.db"));
+        QVERIFY(db.open());
+        // Budget 250 bytes for Tier 2 (display + originals); Tier 1 thumbs must stay pinned.
+        chitra::CacheManager cache(&db, dir.filePath("cache"), 250);
+
+        const QString thumbPath = cache.storeBytes("k_thumb", chitra::CacheTier::Thumb, "jpg", QByteArray(500, 'T'));
+        QVERIFY(!thumbPath.isEmpty());
+        QVERIFY(QFileInfo::exists(thumbPath));
+
+        const QString orig1 = cache.storeBytes("k_orig1", chitra::CacheTier::Original, "heic", QByteArray(150, 'A'));
+        QTest::qWait(15);
+        const QString orig2 = cache.storeBytes("k_orig2", chitra::CacheTier::Display, "jpg", QByteArray(150, 'B'));
+
+        QVERIFY(!orig1.isEmpty());
+        QVERIFY(!orig2.isEmpty());
+        // orig1 was oldest in Tier 2 and exceeded 250 bytes -> evicted from disk & DB.
+        QVERIFY(!QFileInfo::exists(orig1));
+        QVERIFY(QFileInfo::exists(orig2));
+        // Tier 1 thumbnail is untouched despite being 500 bytes (> Tier 2 budget).
+        QVERIFY(QFileInfo::exists(thumbPath));
+        QCOMPARE(cache.thumbnailsBytes(), 500);
+        QCOMPARE(cache.originalsTierBytes(), 150);
+    }
+
+    void cacheManagerConvertsDisplayP3ToSrgb() {
+        QTemporaryDir dir;
+        const QString p3File = dir.filePath("p3.png");
+        QVERIFY(writeTestImage(p3File, QColor(220, 40, 20), 64, 48, QColorSpace::DisplayP3));
+
+        const QImage decoded = chitra::CacheManager::decodeImage(p3File, QSize(32, 32));
+        QVERIFY(!decoded.isNull());
+        QCOMPARE(decoded.colorSpace(), QColorSpace(QColorSpace::SRgb));
+    }
+
+    void photoRowModelScalesToFiftyThousandAssets() {
+        QVector<chitra::LightAsset> items;
+        items.reserve(50000);
+        for (int i = 0; i < 50000; ++i) {
+            chitra::LightAsset a;
+            a.sourceId = "icloud";
+            a.assetId = QString::number(i);
+            const int dayOffset = i / 50; // 1,000 distinct days
+            const QDate d = QDate(2026, 12, 9).addDays(-dayOffset);
+            a.localDay = d.year() * 10000 + d.month() * 100 + d.day();
+            a.captureEpochMs = QDateTime(d, QTime(12, 0)).toMSecsSinceEpoch() - (i % 50) * 1000;
+            items.push_back(std::move(a));
+        }
+
+        chitra::PhotoRowModel model;
+        model.setColumns(5);
+        QElapsedTimer timer;
+        timer.start();
+        model.setAssets(std::move(items));
+        const qint64 buildMs = timer.elapsed();
+
+        QCOMPARE(model.totalAssets(), 50000);
+        // 1,000 days * (1 header + 10 rows of 5) = 11,000 flattened rows.
+        QCOMPARE(model.rowCount(), 11000);
+        QVERIFY(model.dateBuckets().size() >= 30);
+        QCOMPARE(model.rowForAssetIndex(0), 1);
+        QCOMPARE(model.rowForAssetIndex(50), 12);
+        QVERIFY2(buildMs < 1500, qPrintable(QString("50k row build took %1ms").arg(buildMs)));
+
+        // Recomputing layout on window resize must stay fast.
+        timer.restart();
+        model.setColumns(8);
+        QVERIFY2(timer.elapsed() < 500, qPrintable(QString("50k resize rebuild took %1ms").arg(timer.elapsed())));
+        QCOMPARE(model.rowForAssetIndex(0), 1);
+    }
+
+    void backendLocalFolderScanAndAtomicExport() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("photos"));
+        QVERIFY(QDir(dir.path()).mkpath("exports"));
+        QVERIFY(writeTestImage(dir.filePath("photos/one.png"), Qt::red, 64, 48));
+        QVERIFY(writeTestImage(dir.filePath("photos/two.jpg"), Qt::blue, 64, 48));
+        QVERIFY(write(dir.filePath("photos/clip.mov"), "fake-video-bytes"));
+
+        FakeFilePicker picker;
+        chitra::Backend::Options opts;
+        opts.dataDir = dir.filePath("data");
+        opts.cacheDir = dir.filePath("cache");
+        opts.sessionDir = dir.filePath("sess");
+        opts.autoStartICloud = false;
+
+        chitra::Backend backend(opts, &picker);
+        const QString sid = backend.addLocalFolderPath(dir.filePath("photos"));
+        QVERIFY(!sid.isEmpty());
+        QTRY_COMPARE(backend.totalCount(), 3);
+
+        // Single-file export via portal picker -> atomic QSaveFile copy.
+        picker.nextSavePath = dir.filePath("exports/exported_one.bin");
+        backend.setFocusedIndex(0);
+        backend.exportCurrentOrSelected();
+        QCOMPARE(picker.saveRequests, 1);
+        QVERIFY(QFileInfo::exists(picker.nextSavePath));
+
+        // Multi-select batch export into directory.
+        backend.toggleSelected(0);
+        backend.toggleSelected(1);
+        QCOMPARE(backend.selectedCount(), 2);
+        picker.nextDirectory = dir.filePath("exports/batch");
+        QVERIFY(QDir().mkpath(picker.nextDirectory));
+        backend.exportCurrentOrSelected();
+        QCOMPARE(picker.directoryRequests, 1);
+        QCOMPARE(QDir(picker.nextDirectory).entryList(QDir::Files).size(), 2);
+
+        // Drag URLs return valid file:// URLs for local items.
+        const QVariantList urls = backend.dragUrlsForIndex(0);
+        QCOMPARE(urls.size(), 2);
+        QVERIFY(urls.first().toUrl().isLocalFile());
+    }
+
     void themeFallsBack() {
         QTemporaryDir dir;
         Theme theme(dir.path());
@@ -247,15 +433,12 @@ private slots:
     }
 
     void themeAsksHyprlandAgainOnlyWhenItReloads() {
-        // The fake Hyprland lives outside the theme directory, whose changes
-        // the Theme also follows.
         QTemporaryDir dir, hypr;
         const QString command = fakeHyprctl(hypr.path());
         QVERIFY(write(hypr.filePath("response.json"), "{\"int\":4}"));
         QLocalServer events;
         QVERIFY(events.listen(hypr.filePath("events.sock")));
 
-        // Once on start, and once more when the event socket connects.
         Theme theme(dir.path(), nullptr, command, events.fullServerName());
         QTRY_VERIFY(events.hasPendingConnections());
         QLocalSocket *hyprland = events.nextPendingConnection();
@@ -265,7 +448,6 @@ private slots:
         QVERIFY(write(hypr.filePath("response.json"), "{\"int\":10}"));
         QTest::qWait(300);
         QCOMPARE(lines(hypr.filePath("calls")), 2);
-        // Events arrive in pieces; only a whole configreloaded line counts.
         hyprland->write("activewindow>>kitty,~\nconfigrel");
         hyprland->flush();
         QTest::qWait(100);
@@ -310,7 +492,6 @@ private slots:
     }
 
     void translatorSeesAFirstPick() {
-        // Before the first pick there is no ~/.config/omarchy to watch.
         QTemporaryDir dir;
         QVERIFY(write(dir.path() + "/da.json", R"({"Save": "Gem"})"));
         Translator translator(dir.path() + "/omarchy/language", dir.path());
@@ -330,14 +511,10 @@ private slots:
         QCOMPARE(translator.translate("Main", "%n clips", nullptr, 21), QString("%n клип"));
         QCOMPARE(translator.translate("Main", "%n clips", nullptr, 22), QString("%n клипа"));
         QCOMPARE(translator.translate("Main", "%n clips", nullptr, 25), QString("%n клипов"));
-        // An untranslated counted string falls back to English, with English rules.
         QCOMPARE(translator.translate("Main", "%n files", nullptr, 21), QString("%n files"));
     }
 
     void englishCatalogListsEveryString() {
-        // en.json is what translators work from: every text the sources
-        // translate is in it, as itself or, when counted, as its English
-        // plural forms, and nothing else is.
         const QString sources = QFileInfo(QFINDTESTDATA("../src/Main.qml")).absolutePath();
         QStringList problems;
         const QMap<QString, bool> used = translatables(sources, &problems);
@@ -359,9 +536,6 @@ private slots:
     }
 
     void catalogsMatchTheEnglishOne() {
-        // A catalog may lack a string (it shows in English meanwhile), but what
-        // it has translates something in en.json, with the same placeholders,
-        // and a counted string has every form its language uses.
         const QString folder = QFileInfo(QFINDTESTDATA("../src/i18n/en.json")).absolutePath();
         const QJsonObject english = readCatalog(folder + "/en.json");
         QStringList problems;
@@ -370,7 +544,6 @@ private slots:
             const QJsonObject catalog = readCatalog(file.filePath());
             if (catalog.isEmpty())
                 problems << code + ": not a JSON object, or empty";
-            // Some languages reach a form only at a million ("many" in French).
             QSet<QString> categories{"other", Translator::pluralCategory(code, 1000000)};
             for (long long n = 0; n <= 1000; ++n)
                 categories << Translator::pluralCategory(code, n);
@@ -390,7 +563,6 @@ private slots:
                     for (const QString &category : categories)
                         if (forms.value(category).toString().isEmpty())
                             problems << where + "needs its " + category + " form";
-                    // A form other than "other" may say its number in words.
                     for (auto form = forms.begin(); form != forms.end(); ++form) {
                         const QStringList has = placeholders(form.value().toString());
                         QStringList needed = wanted;
@@ -406,14 +578,27 @@ private slots:
     }
 
     void windowLoadsAndAnswersTheKeyboard() {
-        // A temp language and theme, so the test never depends on the desktop's.
         QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("photos"));
+        QVERIFY(writeTestImage(dir.filePath("photos/alpha.png"), Qt::darkGreen, 96, 72));
+        QVERIFY(writeTestImage(dir.filePath("photos/beta.png"), Qt::darkBlue, 96, 72));
+
         Translator translator(dir.path() + "/language");
         QCoreApplication::installTranslator(&translator);
         Theme theme(dir.path());
-        Backend backend;
+
+        FakeFilePicker picker;
+        chitra::Backend::Options opts;
+        opts.dataDir = dir.filePath("data");
+        opts.cacheDir = dir.filePath("cache");
+        opts.sessionDir = dir.filePath("sess");
+        opts.autoStartICloud = false;
+        chitra::Backend backend(opts, &picker);
+        backend.addLocalFolderPath(dir.filePath("photos"));
+        QTRY_COMPARE(backend.totalCount(), 2);
 
         QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("chitra"), backend.createImageProvider());
         QStringList warnings;
         connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
             for (const auto &error : errors)
@@ -430,24 +615,41 @@ private slots:
         window->requestActivate();
         QVERIFY(QTest::qWaitForWindowActive(window));
 
-        auto *count = item(window->contentItem(), "count");
-        QVERIFY(count);
-        QTest::keyClick(window, Qt::Key_Space);
-        QCOMPARE(count->property("text").toString(), QString("1 press"));
-        QTest::keyClick(window, Qt::Key_Space);
-        QCOMPARE(count->property("text").toString(), QString("2 presses"));
-        QCOMPARE(backend.count(), 2);
+        auto *countLbl = item(window->contentItem(), "photoCountLabel");
+        QVERIFY(countLbl);
+        QCOMPARE(countLbl->property("text").toString(), QString("2 photos"));
 
-        // The caption reads on the accent: black on the fallback yellow.
-        auto *button = item(window->contentItem(), "countButton");
-        QVERIFY(button);
-        QCOMPARE(button->property("contentItem").value<QQuickItem *>()->property("color").value<QColor>(),
-                 theme.accentForeground());
+        // Enter opens full-window viewer; Right steps; Escape closes viewer.
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(backend.viewerOpen());
+        QCOMPARE(backend.viewerIndex(), 0);
 
+        QTest::keyClick(window, Qt::Key_Right);
+        QCOMPARE(backend.viewerIndex(), 1);
+
+        QTest::keyClick(window, Qt::Key_Escape);
+        QVERIFY(!backend.viewerOpen());
+
+        // X toggles selection, Escape clears it.
+        QTest::keyClick(window, 'X');
+        QCOMPARE(backend.selectedCount(), 1);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QCOMPARE(backend.selectedCount(), 0);
+
+        // S toggles the sidebar.
+        auto *sidebar = item(window->contentItem(), "sidebar");
+        QVERIFY(sidebar);
+        QVERIFY(sidebar->isVisible());
+        QTest::keyClick(window, 'S');
+        QVERIFY(!sidebar->isVisible());
+        QTest::keyClick(window, 'S');
+        QVERIFY(sidebar->isVisible());
+
+        // ? opens shortcut help overlay, Escape closes it.
         auto *help = window->findChild<QObject *>("help");
+        QVERIFY(help);
         QTest::keyClick(window, '?');
         QTRY_VERIFY(help->property("opened").toBool());
-        // A Material popup animates out: `opened` drops at once, `visible` after.
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
 

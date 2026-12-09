@@ -1,20 +1,228 @@
+// Application backend exposed to QML: coordinates CatalogDb, CacheManager, PhotoSources, and export.
+
 #pragma once
 
+#include <QElapsedTimer>
+#include <QHash>
 #include <QObject>
+#include <QSet>
+#include <QString>
+#include <QStringList>
+#include <QVariantList>
+#include <QVariantMap>
+
+#include <memory>
+
+#include "cachemanager.h"
+#include "catalogdb.h"
+#include "filepicker.h"
+#include "photorowmodel.h"
+#include "syncbridge.h"
+#include "thumbimageprovider.h"
+
+namespace chitra {
+
+class LocalFolderSource;
 
 class Backend : public QObject {
     Q_OBJECT
-    Q_PROPERTY(int count READ count NOTIFY countChanged)
+    Q_PROPERTY(QObject *rowModel READ rowModelObject CONSTANT)
+    Q_PROPERTY(QString activeView READ activeView NOTIFY viewChanged)
+    Q_PROPERTY(QString activeSourceId READ activeSourceId NOTIFY viewChanged)
+    Q_PROPERTY(QVariantList sources READ sources NOTIFY sourcesChanged)
+    Q_PROPERTY(QVariantList dateBuckets READ dateBuckets NOTIFY catalogUpdated)
+    Q_PROPERTY(int totalCount READ totalCount NOTIFY catalogUpdated)
+    Q_PROPERTY(int allCount READ allCount NOTIFY catalogUpdated)
+    Q_PROPERTY(int favoritesCount READ favoritesCount NOTIFY catalogUpdated)
+    Q_PROPERTY(int newSinceLastOpenCount READ newSinceLastOpenCount NOTIFY catalogUpdated)
+    Q_PROPERTY(bool viewerOpen READ viewerOpen NOTIFY viewerChanged)
+    Q_PROPERTY(int viewerIndex READ viewerIndex NOTIFY viewerChanged)
+    Q_PROPERTY(QVariantMap viewerAsset READ viewerAsset NOTIFY viewerChanged)
+    Q_PROPERTY(int focusedIndex READ focusedIndex NOTIFY focusChanged)
+    Q_PROPERTY(int selectedCount READ selectedCount NOTIFY selectionChanged)
+    Q_PROPERTY(int selectionRevision READ selectionRevision NOTIFY selectionChanged)
+    Q_PROPERTY(QString authState READ authState NOTIFY authChanged)
+    Q_PROPERTY(QString authHint READ authHint NOTIFY authChanged)
+    Q_PROPERTY(QString appleId READ appleId NOTIFY authChanged)
+    Q_PROPERTY(QString syncPhase READ syncPhase NOTIFY syncChanged)
+    Q_PROPERTY(int syncSynced READ syncSynced NOTIFY syncChanged)
+    Q_PROPERTY(int syncTotal READ syncTotal NOTIFY syncChanged)
+    Q_PROPERTY(bool syncBusy READ syncBusy NOTIFY syncChanged)
+    Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY noticeChanged)
+    Q_PROPERTY(QString noticeMessage READ noticeMessage NOTIFY noticeChanged)
+    Q_PROPERTY(bool debugLogEnabled READ debugLogEnabled WRITE setDebugLogEnabled NOTIFY debugLogChanged)
+    Q_PROPERTY(QStringList debugLogs READ debugLogs NOTIFY debugLogChanged)
+    Q_PROPERTY(int originalsBudgetGb READ originalsBudgetGb WRITE setOriginalsBudgetGb NOTIFY cacheChanged)
+    Q_PROPERTY(double cacheThumbMb READ cacheThumbMb NOTIFY cacheChanged)
+    Q_PROPERTY(double cacheOriginalsMb READ cacheOriginalsMb NOTIFY cacheChanged)
 
 public:
-    explicit Backend(QObject *parent = nullptr) : QObject(parent) {}
+    struct Options {
+        QString dataDir;
+        QString cacheDir;
+        QString sessionDir;
+        QString syncExecutable;
+        bool autoStartICloud = true;
+    };
 
-    int count() const { return m_count; }
-    Q_INVOKABLE void primaryAction();
+    explicit Backend(QObject *parent = nullptr);
+    explicit Backend(const Options &opts, FilePicker *filePicker = nullptr, QObject *parent = nullptr);
+    ~Backend() override;
+
+    // Ownership transfers to QQmlEngine::addImageProvider.
+    ThumbImageProvider *createImageProvider();
+    void detachImageProvider() { m_imageProvider = nullptr; }
+
+    PhotoRowModel *rowModel() { return &m_rowModel; }
+    QObject *rowModelObject() { return &m_rowModel; }
+    CatalogDb *database() { return &m_db; }
+    CacheManager *cacheManager() { return &m_cache; }
+
+    QString activeView() const { return m_activeView; }
+    QString activeSourceId() const { return m_activeSourceId; }
+    QVariantList sources() const { return m_sourcesList; }
+    QVariantList dateBuckets() const { return m_rowModel.dateBuckets(); }
+    int totalCount() const { return m_rowModel.totalAssets(); }
+    int allCount() const { return m_allCount; }
+    int favoritesCount() const { return m_favoritesCount; }
+    int newSinceLastOpenCount() const { return m_newSinceLastOpenCount; }
+    bool viewerOpen() const { return m_viewerOpen; }
+    int viewerIndex() const { return m_viewerIndex; }
+    QVariantMap viewerAsset() const;
+    int focusedIndex() const { return m_focusedIndex; }
+    int selectedCount() const { return m_selectedIndices.size(); }
+    int selectionRevision() const { return m_selectionRevision; }
+    QString authState() const { return m_authState; }
+    QString authHint() const { return m_authHint; }
+    QString appleId() const { return m_appleId; }
+    QString syncPhase() const { return m_syncPhase; }
+    int syncSynced() const { return m_syncSynced; }
+    int syncTotal() const { return m_syncTotal; }
+    bool syncBusy() const { return m_syncPhase == QLatin1String("crawl") || m_syncPhase == QLatin1String("changes") || m_syncPhase == QLatin1String("scanning"); }
+    QString errorMessage() const { return m_errorMessage; }
+    QString noticeMessage() const { return m_noticeMessage; }
+    bool debugLogEnabled() const { return m_debugLogEnabled; }
+    void setDebugLogEnabled(bool enabled);
+    QStringList debugLogs() const { return m_debugLogs; }
+    int originalsBudgetGb() const { return m_originalsBudgetGb; }
+    void setOriginalsBudgetGb(int gb);
+    double cacheThumbMb() const;
+    double cacheOriginalsMb() const;
+
+    // Navigation & views
+    Q_INVOKABLE void setView(const QString &view);
+    Q_INVOKABLE void setSourceFilter(const QString &sourceId);
+    Q_INVOKABLE void openViewer(int flatIndex);
+    Q_INVOKABLE void closeViewer();
+    Q_INVOKABLE void stepViewer(int delta);
+    Q_INVOKABLE void setFocusedIndex(int flatIndex);
+    Q_INVOKABLE void moveFocus(int delta);
+    Q_INVOKABLE void moveFocusRow(int deltaRows);
+    Q_INVOKABLE void openFocused();
+
+    // Multi-select
+    Q_INVOKABLE void toggleSelected(int flatIndex);
+    Q_INVOKABLE void selectRangeTo(int flatIndex);
+    Q_INVOKABLE void clearSelection();
+    Q_INVOKABLE bool isSelected(int flatIndex) const;
+
+    // Actions: clipboard, export, drag-and-drop
+    Q_INVOKABLE void copyAssetToClipboard(int flatIndex = -1);
+    Q_INVOKABLE void exportCurrentOrSelected();
+    Q_INVOKABLE QVariantList dragUrlsForIndex(int flatIndex);
+
+    // Sources & sync
+    Q_INVOKABLE void addLocalFolder();
+    Q_INVOKABLE QString addLocalFolderPath(const QString &folderPath);
+    Q_INVOKABLE void removeLocalFolder(const QString &sourceId);
+    Q_INVOKABLE void refreshNow();
+    Q_INVOKABLE void onWindowActivated();
+    Q_INVOKABLE void signIn(const QString &appleId, const QString &password);
+    Q_INVOKABLE void submit2FA(const QString &code);
+    Q_INVOKABLE void retryAuth();
+    Q_INVOKABLE void clearNotice();
+    Q_INVOKABLE void reformatDates();
 
 signals:
-    void countChanged();
+    void viewChanged();
+    void sourcesChanged();
+    void catalogUpdated();
+    void viewerChanged();
+    void focusChanged();
+    void selectionChanged();
+    void authChanged();
+    void syncChanged();
+    void noticeChanged();
+    void debugLogChanged();
+    void cacheChanged();
+    void scrollToRowRequested(int rowIndex);
 
 private:
-    int m_count = 0;
+    enum class PickerPurpose {
+        None,
+        AddLocalFolder,
+        ExportSingleFile,
+        ExportBatchDirectory,
+    };
+
+    static Options defaultOptions();
+    void initialize(bool autoStartICloud);
+    void reloadCatalog();
+    void rebuildSourcesList();
+    void attachSource(PhotoSource *source);
+    PhotoSource *sourceForId(const QString &sourceId) const;
+    QString resolveExportableFile(const LightAsset &asset);
+    void requestAssetFromSource(const QString &sourceId, const QString &assetId, CacheTier tier, bool highPriority);
+    void cancelAssetFromSource(const QString &sourceId, const QString &assetId);
+    void performSingleExport(const LightAsset &asset, const QString &destPath);
+    void performBatchExport(const QVector<LightAsset> &assets, const QString &destDir);
+    void copyBytesAtomically(const QString &srcPath, const QString &destPath, QString *errorOut);
+    void setNotice(const QString &msg);
+    void setError(const QString &msg);
+
+    Options m_opts;
+    CatalogDb m_db;
+    CacheManager m_cache;
+    PhotoRowModel m_rowModel;
+    FilePicker *m_filePicker = nullptr;
+    ThumbImageProvider *m_imageProvider = nullptr; // non-owning; owned by QQmlEngine
+
+    std::unique_ptr<ICloudSource> m_icloudSource;
+    QHash<QString, LocalFolderSource *> m_localSources;
+
+    QString m_activeView = QStringLiteral("all");
+    QString m_activeSourceId;
+    QVariantList m_sourcesList;
+    int m_allCount = 0;
+    int m_favoritesCount = 0;
+    int m_newSinceLastOpenCount = 0;
+
+    bool m_viewerOpen = false;
+    int m_viewerIndex = -1;
+    int m_focusedIndex = 0;
+    QSet<int> m_selectedIndices;
+    int m_lastSelectedAnchor = -1;
+    int m_selectionRevision = 0;
+
+    QString m_authState = QStringLiteral("offline");
+    QString m_authHint;
+    QString m_appleId;
+    QString m_syncPhase = QStringLiteral("idle");
+    int m_syncSynced = 0;
+    int m_syncTotal = 0;
+
+    QString m_errorMessage;
+    QString m_noticeMessage;
+    bool m_debugLogEnabled = false;
+    QStringList m_debugLogs;
+    int m_originalsBudgetGb = 4;
+
+    PickerPurpose m_pickerPurpose = PickerPurpose::None;
+    QVector<LightAsset> m_pendingExportAssets;
+    QString m_pendingExportDest;
+    QHash<QString, QString> m_waitingExportFiles; // compositeKey -> destPath
+    QString m_waitingClipboardKey;
+    QElapsedTimer m_lastFocusRefresh;
 };
+
+} // namespace chitra

@@ -1,0 +1,188 @@
+#include "cachemanager.h"
+
+#include <QBuffer>
+#include <QColorSpace>
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QImageReader>
+#include <QSaveFile>
+
+#include "catalogdb.h"
+
+namespace chitra {
+
+namespace {
+
+QString tierDirName(CacheTier tier) {
+    switch (tier) {
+    case CacheTier::Thumb:    return QStringLiteral("thumbs");
+    case CacheTier::Display:  return QStringLiteral("display");
+    case CacheTier::Original: return QStringLiteral("originals");
+    }
+    return QStringLiteral("thumbs");
+}
+
+QString sanitizeExt(const QString &ext) {
+    QString cleaned = ext.trimmed().toLower();
+    if (cleaned.startsWith(QLatin1Char('.')))
+        cleaned.remove(0, 1);
+    QString safe;
+    for (QChar ch : cleaned) {
+        if (ch.isLetterOrNumber())
+            safe.append(ch);
+    }
+    return safe.isEmpty() ? QStringLiteral("bin") : safe;
+}
+
+} // namespace
+
+CacheManager::CacheManager(CatalogDb *db, const QString &cacheRoot, qint64 originalsBudgetBytes)
+    : m_db(db), m_cacheRoot(cacheRoot), m_originalsBudgetBytes(originalsBudgetBytes) {
+    QDir().mkpath(m_cacheRoot);
+}
+
+void CacheManager::setOriginalsBudgetBytes(qint64 bytes) {
+    m_originalsBudgetBytes = qMax<qint64>(0, bytes);
+    enforceOriginalsBudget();
+}
+
+QString CacheManager::shardedRelPath(CacheTier tier, const QString &cacheKey, const QString &ext) {
+    const QByteArray digest = QCryptographicHash::hash(cacheKey.toUtf8(), QCryptographicHash::Sha256).toHex();
+    const QString hex = QString::fromLatin1(digest);
+    return QStringLiteral("%1/%2/%3/%4.%5")
+        .arg(tierDirName(tier), hex.mid(0, 2), hex.mid(2, 2), hex, sanitizeExt(ext));
+}
+
+QString CacheManager::lookupPath(const QString &cacheKey, CacheTier tier, bool touchLru) const {
+    if (!m_db || cacheKey.isEmpty())
+        return {};
+    const QString rel = m_db->lookupCacheRelPath(cacheKey, tier);
+    if (rel.isEmpty())
+        return {};
+    const QString abs = QDir(m_cacheRoot).filePath(rel);
+    if (!QFileInfo::exists(abs))
+        return {};
+    if (touchLru && tier != CacheTier::Thumb)
+        m_db->touchCacheEntry(cacheKey, tier, QDateTime::currentMSecsSinceEpoch());
+    return abs;
+}
+
+QString CacheManager::storeBytes(const QString &cacheKey, CacheTier tier,
+                                 const QString &ext, const QByteArray &data, QString *errorOut) {
+    if (!m_db || cacheKey.isEmpty()) {
+        if (errorOut)
+            *errorOut = QStringLiteral("Invalid cache key or database");
+        return {};
+    }
+
+    const QString rel = shardedRelPath(tier, cacheKey, ext);
+    const QString abs = QDir(m_cacheRoot).filePath(rel);
+    const QFileInfo fi(abs);
+    if (!fi.dir().exists() && !QDir().mkpath(fi.absolutePath())) {
+        if (errorOut)
+            *errorOut = QStringLiteral("Failed to create cache directory: %1").arg(fi.absolutePath());
+        return {};
+    }
+
+    // Atomic write with QSaveFile (no direct-write fallback, per Omarchy convention).
+    QSaveFile file(abs);
+    file.setDirectWriteFallback(false);
+    if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit()) {
+        if (errorOut)
+            *errorOut = file.errorString();
+        return {};
+    }
+
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    m_db->recordCacheEntry(cacheKey, tier, rel, data.size(), now);
+    if (tier != CacheTier::Thumb)
+        enforceOriginalsBudget();
+    return abs;
+}
+
+QString CacheManager::registerExistingFile(const QString &cacheKey, CacheTier tier, const QString &relPath) {
+    if (!m_db || cacheKey.isEmpty() || relPath.isEmpty())
+        return {};
+    const QString abs = QDir(m_cacheRoot).filePath(relPath);
+    const QFileInfo fi(abs);
+    if (!fi.isFile())
+        return {};
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    m_db->recordCacheEntry(cacheKey, tier, relPath, fi.size(), now);
+    if (tier != CacheTier::Thumb)
+        enforceOriginalsBudget();
+    return abs;
+}
+
+int CacheManager::enforceOriginalsBudget() {
+    if (!m_db)
+        return 0;
+    const QStringList victims =
+        m_db->evictTiersOverBudget({CacheTier::Display, CacheTier::Original}, m_originalsBudgetBytes);
+    for (const QString &rel : victims)
+        QFile::remove(QDir(m_cacheRoot).filePath(rel));
+    return victims.size();
+}
+
+qint64 CacheManager::thumbnailsBytes() const {
+    return m_db ? m_db->tierTotalBytes(CacheTier::Thumb) : 0;
+}
+
+qint64 CacheManager::originalsTierBytes() const {
+    return m_db ? m_db->tierTotalBytes({CacheTier::Display, CacheTier::Original}) : 0;
+}
+
+QImage CacheManager::decodeImage(const QString &filePath, const QSize &targetSize) {
+    QImageReader reader(filePath);
+    reader.setAutoTransform(true);
+
+    if (targetSize.isValid() && targetSize.width() > 0 && targetSize.height() > 0) {
+        QSize srcSize = reader.size();
+        if (srcSize.isValid() && !srcSize.isEmpty()) {
+            // Account for 90/270-degree EXIF rotations before computing scaled decode bounds.
+            const auto transform = reader.transformation();
+            if (transform & QImageIOHandler::TransformationRotate90)
+                srcSize.transpose();
+            if (srcSize.width() > targetSize.width() || srcSize.height() > targetSize.height()) {
+                QSize scaled = srcSize.scaled(targetSize, Qt::KeepAspectRatioByExpanding);
+                if (transform & QImageIOHandler::TransformationRotate90)
+                    scaled.transpose();
+                reader.setScaledSize(scaled);
+            }
+        }
+    }
+
+    QImage img = reader.read();
+    if (img.isNull())
+        return {};
+
+    // Convert Display P3 / wide-gamut iPhone photos to sRGB so colors match on Linux desktops.
+    if (img.colorSpace().isValid() && img.colorSpace() != QColorSpace::SRgb)
+        img.convertToColorSpace(QColorSpace::SRgb);
+
+    return img;
+}
+
+QString CacheManager::ensureLocalThumbnail(const QString &cacheKey, const QString &localFilePath, int maxDim) {
+    if (const QString existing = lookupPath(cacheKey, CacheTier::Thumb, false); !existing.isEmpty())
+        return existing;
+
+    QImage img = decodeImage(localFilePath, QSize(maxDim, maxDim));
+    if (img.isNull())
+        return {};
+
+    if (img.width() > maxDim || img.height() > maxDim)
+        img = img.scaled(maxDim, maxDim, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+
+    QByteArray jpegBytes;
+    QBuffer buffer(&jpegBytes);
+    if (!buffer.open(QIODevice::WriteOnly) || !img.save(&buffer, "JPEG", 84))
+        return {};
+
+    return storeBytes(cacheKey, CacheTier::Thumb, QStringLiteral("jpg"), jpegBytes);
+}
+
+} // namespace chitra

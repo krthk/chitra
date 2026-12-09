@@ -1,9 +1,11 @@
 [Desktop Entry]
 Type=Application
 Name=Chitra
-Comment=One line on what it does
-Exec=chitra %f
+Name[da]=Chitra
+Comment=Lightweight Apple Photos viewer for Linux
+Comment[da]=Letvægts Apple Fotos-fremviser til Linux
+Exec=chitra %F
 Icon=chitra
 Terminal=false
-Categories=Utility;
+Categories=Graphics;Photography;Viewer;
 StartupWMClass=chitra
