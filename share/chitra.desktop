@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Chitra
+Comment=One line on what it does
+Exec=chitra %f
+Icon=chitra
+Terminal=false
+Categories=Utility;
+StartupWMClass=chitra
