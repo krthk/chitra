@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import collections
+import dataclasses
 import datetime as dt
 import gc
+import heapq
 import itertools
 import json
 import os
-import queue
 import shutil
 import sys
 import tempfile
@@ -54,6 +55,33 @@ GC_COLLECT_EVERY_PAGES = 20
 DOWNLOAD_WORKERS = 8
 STREAM_CHUNK_BYTES = 262144
 SYNC_PROGRESS_MIN_INTERVAL_SEC = 0.8
+
+# F0.8b scale limits (measured with sync/tests/scale_harness.py at 300k assets).
+# Each crawl page after the first starts this many ranks before the last one stored,
+# so a page that does not reach back to the stored frontier proves rows moved up
+# (remote deletions) and the crawl rewinds instead of skipping assets.
+CRAWL_OVERLAP = 1
+# Asset ids remembered for de-duplicating overlapping crawl pages (not the whole library).
+CRAWL_SEEN_WINDOW = 1000
+# Gap rewinds allowed per crawl before alignment checks stop (guards against a
+# remote ordering that isn't by capture date causing endless re-fetches).
+CRAWL_MAX_REWINDS = 64
+# changes/zone: changed assets resolved, converted and upserted per step, and
+# tombstones per write transaction. Memory and lock hold stay flat for any delta size.
+CHANGES_APPLY_CHUNK = 500
+TOMBSTONE_APPLY_CHUNK = 2000  # read per step; written TOMBSTONE_TXN_ROWS per transaction
+# catalog_batch: the first change goes out at once, later ones are summed and sent at
+# most this often, and anything pending is flushed before sync_progress goes idle.
+CATALOG_BATCH_MIN_INTERVAL_SEC = 1.0
+# Download queue: assets resolved via records/lookup ahead of the download workers.
+# Must stay below MAX_LIVE_ASSET_CACHE, or resolved assets are evicted before use.
+RESOLVE_AHEAD = 100
+# A failed lookup is remembered this long so queued items for it fail fast.
+RESOLVE_MISS_TTL_SEC = 10.0
+# How long a download worker waits for the resolver before looking up on its own.
+RESOLVE_WAIT_SEC = 30.0
+# Rebuild the download heap once this many cancelled/superseded entries pile up.
+QUEUE_COMPACT_MIN_STALE = 1024
 
 # Priority tiers (lower integer = higher priority in PriorityQueue).
 PRIO_VIEWER_OR_EXPORT = 0
@@ -221,6 +249,40 @@ def _cache_plan_for_info(asset_id: str, tier: str, info: dict[str, Any]) -> tupl
     return cache_key, ext, candidate_versions
 
 
+@dataclasses.dataclass(slots=True)
+class _Fetch:
+    """Live state of one (asset_id, tier) download; dropped when it finishes or is cancelled."""
+
+    gen: int
+    prio: int
+    active: bool = False
+    cancelled: bool = False
+    requeue_prio: int | None = None
+
+
+class _RecentIds:
+    """A set that forgets the oldest ids beyond ``limit`` (bounded crawl de-duplication)."""
+
+    def __init__(self, limit: int) -> None:
+        self._limit = max(1, limit)
+        self._order: collections.deque[str] = collections.deque()
+        self._set: set[str] = set()
+
+    def __contains__(self, item: str) -> bool:
+        return item in self._set
+
+    def __len__(self) -> int:
+        return len(self._set)
+
+    def add(self, item: str) -> None:
+        if item in self._set:
+            return
+        self._set.add(item)
+        self._order.append(item)
+        while len(self._order) > self._limit:
+            self._set.discard(self._order.popleft())
+
+
 def _is_auth_error(exc: Exception) -> bool:
     if isinstance(exc, PyiCloudAuthRequiredException):
         return True
@@ -275,11 +337,18 @@ class SyncServer:
         self._pinned_head_assets: collections.OrderedDict[str, tuple[str, Any]] = collections.OrderedDict()
         self._live_assets: collections.OrderedDict[str, tuple[str, Any]] = collections.OrderedDict()
 
-        # Batch resolver coordination for fetch_assets.
+        # Batch resolver coordination for fetch_assets: the resolver looks up assets at the
+        # head of the download queue (and any a worker is waiting for) in batched RPCs.
         self._resolve_cond = threading.Condition()
-        self._resolve_pending: collections.deque[tuple[str, str]] = collections.deque()
+        self._resolve_wakeup = False
+        self._awaiting: set[str] = set()
         self._resolving_assets: set[str] = set()
         self._batch_resolved_miss: dict[str, float] = {}
+
+        # Coalesced catalog_batch counts (see CATALOG_BATCH_MIN_INTERVAL_SEC).
+        self._batch_lock = threading.Lock()
+        self._batch_pending = [0, 0, 0]
+        self._batch_last_emit_mono = 0.0
 
         # Throttled sync_progress tracking.
         self._progress_lock = threading.Lock()
@@ -290,14 +359,17 @@ class SyncServer:
         # Startup maintenance & one-time migrations.
         self._run_startup_migrations()
 
-        # Priority download queue keyed by (asset_id, tier) with per-key generation counter
-        # so re-requests after cancellation are never dropped.
-        self._dl_queue: queue.PriorityQueue[tuple[int, int, str, str, int]] = queue.PriorityQueue()
+        # Priority download heap of (prio, order_key, seq, asset_id, tier, gen). Each
+        # (asset_id, tier) has at most one live _Fetch; heap entries whose gen no longer
+        # matches it (cancelled, or superseded by a higher-priority request) are stale and
+        # skipped, and the heap is compacted when they pile up. All guarded by _state_lock.
+        self._dl_heap: list[tuple[int, int, int, str, str, int]] = []
+        self._dl_cond = threading.Condition(self._state_lock)
         self._dl_seq = itertools.count()
-        self._key_gen: dict[tuple[str, str], int] = {}
-        self._cancelled_gen: dict[tuple[str, str], int] = {}
-        self._queued_or_active: set[tuple[str, str]] = set()
-        self._requeue_after_active: dict[tuple[str, str], int] = {}
+        self._dl_gen = itertools.count(1)
+        self._fetch_state: dict[tuple[str, str], _Fetch] = {}
+        self._dl_active: collections.Counter[str] = collections.Counter()  # asset ids being downloaded
+        self._dl_stale = 0
 
         self._resolve_thread = threading.Thread(
             target=self._resolve_worker_loop, name="chitra-resolver", daemon=True
@@ -458,8 +530,8 @@ class SyncServer:
         self._stop_event.set()
         with self._resolve_cond:
             self._resolve_cond.notify_all()
-        for _ in self._workers:
-            self._dl_queue.put((99, next(self._dl_seq), "", "", 0))
+        with self._dl_cond:
+            self._dl_cond.notify_all()
         if self._sync_thread and self._sync_thread.is_alive():
             self._sync_thread.join(timeout=2.0)
         if self._resolve_thread.is_alive():
@@ -529,7 +601,7 @@ class SyncServer:
             self._pinned_head_assets.clear()
             self._batch_resolved_miss.clear()
         with self._resolve_cond:
-            self._resolve_pending.clear()
+            self._awaiting.clear()
             self._resolving_assets.clear()
             self._resolve_cond.notify_all()
 
@@ -734,6 +806,7 @@ class SyncServer:
         items: list[tuple[str, str | None]],
         *,
         pin: bool = False,
+        cache: bool = True,
     ) -> dict[str, Any]:
         """O(1) batched CloudKit records/lookup replacing slow lib.all._get_photo() scans.
 
@@ -774,7 +847,8 @@ class SyncServer:
                 aid = str(getattr(asset, "asset_id", None) or getattr(asset, "id", ""))
                 if not aid:
                     continue
-                self._cache_live_asset(aid, zone_name, asset, pin=pin)
+                if cache or pin:
+                    self._cache_live_asset(aid, zone_name, asset, pin=pin)
                 found[aid] = asset
 
         # 1. Known (asset_id, master_id) pairs: 1 RPC per 25 assets (up to 50 recordNames).
@@ -876,104 +950,191 @@ class SyncServer:
 
                 self._crawl_zone_newest_first(zone_name, lib, mode=mode, existing_state=state)
         finally:
+            # The UI reloads on the idle transition; never leave coalesced changes behind it.
+            self._flush_catalog_batch()
+            self.db.checkpoint()
             self._emit_sync_progress("", 0, 0, "idle", force=True)
 
+    # ------------------------------------------------------------------
+    # catalog_batch coalescing
+    # ------------------------------------------------------------------
+    def _note_catalog_change(self, inserted: int, updated: int = 0, deleted: int = 0) -> None:
+        """Record committed catalog changes and emit a coalesced ``catalog_batch``.
+
+        The first change after a quiet period is emitted at once (the UI shows the
+        first crawl page immediately); further changes are summed and emitted at most
+        every CATALOG_BATCH_MIN_INTERVAL_SEC. Counts in an event are totals since the
+        previous event, so consumers that sum them see the same totals as before.
+        Called after every crawl page and delta step, with zeros when nothing changed,
+        so held-back changes go out within about a second even if no more arrive.
+        """
+        with self._batch_lock:
+            self._batch_pending[0] += max(0, inserted)
+            self._batch_pending[1] += max(0, updated)
+            self._batch_pending[2] += max(0, deleted)
+            if time.monotonic() - self._batch_last_emit_mono < CATALOG_BATCH_MIN_INTERVAL_SEC:
+                return
+        self._flush_catalog_batch()
+
+    def _flush_catalog_batch(self) -> None:
+        with self._batch_lock:
+            ins, upd, dels = self._batch_pending
+            if ins <= 0 and upd <= 0 and dels <= 0:
+                return
+            self._batch_pending = [0, 0, 0]
+            self._batch_last_emit_mono = time.monotonic()
+        self._emit({"event": "catalog_batch", "inserted": ins, "updated": upd, "deleted": dels})
+
+    # ------------------------------------------------------------------
+    # changes/zone
+    # ------------------------------------------------------------------
     def _sync_zone_incremental(self, zone_name: str, lib: Any, sync_token: str, known_total: int) -> bool:
+        """Apply one changes/zone delta in bounded steps.
+
+        Changes are applied as they stream in, CHANGES_APPLY_CHUNK changed assets
+        (looked up, converted, upserted, released) and TOMBSTONE_APPLY_CHUNK
+        tombstones at a time, so memory and write-lock hold times don't grow with
+        the delta. Whenever every change up to the end of a changes/zone page has
+        been applied, that page's sync token is saved, so a delta interrupted after
+        hours resumes there instead of starting over.
+        """
         self._emit_sync_progress(zone_name, 0, known_total, "changes", force=True)
         iter_changes = getattr(lib, "iter_changes", None)
         if not callable(iter_changes):
             return False
 
-        changed_asset_ids: list[str] = []
-        deleted_count = 0
+        changed: dict[str, None] = {}  # insertion-ordered set of changed asset ids
+        dead_assets: list[str] = []
+        dead_masters: list[str] = []
+        stats = {"upserted": 0, "deleted": 0, "applied": 0}
+        eager: list[tuple[int, str]] = []
+        safe_token: str | None = None  # every change up to this token has been read
+        records_read = 0
+
+        def _flush() -> None:
+            if changed:
+                ids = list(changed)
+                changed.clear()
+                known = self.db.lookup_assets_zone_batch(ids)
+                items = [(rid, (known.get(rid) or {}).get("master_id") or None) for rid in ids]
+                resolved = self._batch_lookup_assets(lib, zone_name, items, cache=False)
+                rows: list[AssetRow] = []
+                for rid in ids:
+                    asset = resolved.pop(rid, None)
+                    if asset is None:
+                        continue
+                    try:
+                        rows.append(_asset_to_row(asset, zone_name))
+                    except Exception as exc:
+                        self._log(f"Skipping malformed changed record {rid}: {exc}")
+                resolved.clear()
+                for start in range(0, len(rows), DB_COMMIT_BATCH_SIZE):
+                    u, d = self.db.upsert_asset_batch(rows[start : start + DB_COMMIT_BATCH_SIZE])
+                    self.db.pace_bulk_write()
+                    stats["upserted"] += u
+                    stats["deleted"] += d
+                    self._note_catalog_change(u, 0, d)
+                for row in rows:
+                    if not row.is_deleted and not row.is_hidden:
+                        eager.append((row.capture_epoch_ms, row.asset_id))
+                if len(eager) > EAGER_THUMB_PREFETCH:
+                    eager.sort(reverse=True)
+                    del eager[EAGER_THUMB_PREFETCH:]
+                stats["applied"] += len(ids)
+            if dead_assets or dead_masters:
+                # After the upserts: a record changed and then deleted in one delta ends deleted.
+                n = self.db.apply_tombstones(dead_assets, dead_masters)
+                stats["applied"] += len(dead_assets) + len(dead_masters)
+                dead_assets.clear()
+                dead_masters.clear()
+                stats["deleted"] += n
+                self._note_catalog_change(0, 0, n)
+            self._emit_sync_progress(zone_name, stats["applied"], known_total, "changes")
+
+        def _checkpoint(token: str | None) -> None:
+            if token and token != sync_token:
+                self.db.save_sync_token(zone_name, token)
 
         try:
-            # pyicloud 2026.11.2: iter_changes(*, since=...) is keyword-only and yields PhotoChangeEvent.
+            # pyicloud 2026.11.2: iter_changes(*, since=...) is keyword-only and yields
+            # PhotoChangeEvent; it sets lib.current_sync_token to a page's token just
+            # before yielding that page's records.
+            # Before the first record the attribute may hold a token from an unrelated
+            # query, so only a token seen during this iteration can become safe.
+            page_token: str | None = None
             for change in iter_changes(since=sync_token):
                 if self._stop_event.is_set():
                     return True
+                tok = getattr(lib, "current_sync_token", None)
+                if tok != page_token:
+                    # A new page started: every record of page_token's page has been read.
+                    if page_token is not None:
+                        safe_token = page_token
+                    page_token = tok
+                records_read += 1
                 rec_name = str(getattr(change, "record_name", "") or "")
                 rec_type = str(getattr(change, "record_type", "") or "")
-                is_deleted = bool(getattr(change, "deleted", False))
-
-                if is_deleted:
-                    if rec_type == "CPLMaster" and rec_name:
-                        deleted_count += self.db.mark_master_deleted(rec_name)
-                    elif rec_name:
-                        self.db.mark_asset_deleted(rec_name)
-                        deleted_count += 1
+                if not rec_name:
                     continue
-
-                if rec_name and (rec_type == "CPLAsset" or rec_type == ""):
-                    changed_asset_ids.append(rec_name)
+                if bool(getattr(change, "deleted", False)):
+                    if rec_type == "CPLMaster":
+                        dead_masters.append(rec_name)
+                    else:
+                        dead_assets.append(rec_name)
+                elif rec_type in ("CPLAsset", ""):
+                    changed[rec_name] = None
+                if len(changed) >= CHANGES_APPLY_CHUNK or len(dead_assets) + len(dead_masters) >= TOMBSTONE_APPLY_CHUNK:
+                    # Flushes always run before the current record joins a new page,
+                    # but the records collected so far may span the page boundary, so
+                    # only safe_token (the previous page) can be checkpointed.
+                    _flush()
+                    _checkpoint(safe_token)
+            _flush()
         except Exception as exc:
-            if _is_auth_error(exc):
+            auth = _is_auth_error(exc)
+            if not auth:
+                self._log(f"Incremental sync failed for {zone_name} after {records_read} change(s): {exc}")
+            if records_read:
+                # The token was good. Keep what was read, checkpoint the last page read in
+                # full, and let the next sync continue from there.
+                try:
+                    _flush()
+                    _checkpoint(safe_token)
+                except Exception as flush_exc:
+                    if _is_auth_error(flush_exc):
+                        auth = True
+                    else:
+                        self._log(f"Could not apply partial delta for {zone_name}: {flush_exc}")
+            self._flush_catalog_batch()
+            if auth:
                 self._emit_session_expired()
                 return True
-            self._log(f"Incremental sync failed for {zone_name}: {exc}")
-            return False
-
-        unique_changed = list(dict.fromkeys(changed_asset_ids))
-        known_db_info = self.db.lookup_assets_zone_batch(unique_changed) if unique_changed else {}
-        lookup_items: list[tuple[str, str | None]] = [
-            (rid, (known_db_info.get(rid) or {}).get("master_id") or None)
-            for rid in unique_changed
-        ]
-
-        try:
-            resolved_assets = self._batch_lookup_assets(lib, zone_name, lookup_items, pin=True)
-        except Exception as exc:
-            if _is_auth_error(exc):
-                self._emit_session_expired()
-                return True
-            self._log(f"Incremental batch lookup failed for {zone_name}: {exc}")
-            return False
-
-        upserted_total = 0
-        batch: list[AssetRow] = []
-        new_eager: list[str] = []
-
-        for rid in unique_changed:
-            if self._stop_event.is_set():
-                return True
-            asset = resolved_assets.get(rid)
-            if asset is None:
-                continue
-            try:
-                row = _asset_to_row(asset, zone_name)
-            except Exception as exc:
-                self._log(f"Skipping malformed changed record {rid}: {exc}")
-                continue
-            batch.append(row)
-            if len(new_eager) < EAGER_THUMB_PREFETCH:
-                new_eager.append(row.asset_id)
-            if len(batch) >= DB_COMMIT_BATCH_SIZE:
-                u, d = self.db.upsert_asset_batch(batch)
-                upserted_total += u
-                deleted_count += d
-                if u > 0 or d > 0:
-                    self._emit({"event": "catalog_batch", "inserted": u, "updated": 0, "deleted": d})
-                batch.clear()
-
-        if batch or deleted_count:
-            u, d = self.db.upsert_asset_batch(batch) if batch else (0, 0)
-            upserted_total += u
-            total_del = d + deleted_count
-            if u > 0 or total_del > 0:
-                self._emit({"event": "catalog_batch", "inserted": u, "updated": 0, "deleted": total_del})
+            # Failing before the first record may mean a stale token: fall back to the
+            # newest-first crawl as before (see F2.14 for reconciling deletions then).
+            return records_read > 0
 
         latest_token = getattr(lib, "current_sync_token", None) or sync_token
         self.db.upsert_zone_state(
             zone_name,
             sync_token=str(latest_token),
-            total_remote_count=max(0, known_total + upserted_total - deleted_count),
+            total_remote_count=self.db.count_zone_assets(zone_name),
             initial_crawl_done=True,
         )
+        self._flush_catalog_batch()
 
-        if new_eager:
-            self._queue_fetches(tier="thumb", asset_ids=new_eager, priority=PRIO_EAGER_NEWEST)
+        if eager:
+            eager.sort(reverse=True)
+            self._queue_fetches(
+                tier="thumb",
+                asset_ids=[aid for _, aid in eager],
+                priority=PRIO_EAGER_NEWEST,
+                order_ms={aid: ms for ms, aid in eager},
+            )
         return True
 
+    # ------------------------------------------------------------------
+    # Initial newest-first crawl
+    # ------------------------------------------------------------------
     def _crawl_zone_newest_first(
         self,
         zone_name: str,
@@ -982,6 +1143,18 @@ class SyncServer:
         mode: str = "incremental",
         existing_state: ZoneState | None = None,
     ) -> None:
+        """Crawl a zone newest first in CRAWL_PAGE_SIZE pages, resumable at any point.
+
+        Rows and ``crawl_offset`` commit together, so a crash loses at most the
+        uncommitted pages, which the next run fetches again. Offsets are only an
+        estimate of where to continue: remote deletions move later assets to lower
+        ranks. Every page after the first therefore starts CRAWL_OVERLAP ranks early
+        and must reach back to the crawl frontier (the capture time of the oldest
+        asset stored); a page that starts below it proves assets moved up, and the
+        crawl rewinds (doubling) until it overlaps again. Additions only cause
+        harmless re-fetches. The crawl ends on an empty page or a short final page,
+        never on the stale count from when it started.
+        """
         # Preserve the initial pre-crawl sync_token while initial_crawl_done == 0
         # (only capture a fresh token when missing or mode == "full").
         existing_zone_count = self.db.count_zone_assets(zone_name)
@@ -990,9 +1163,11 @@ class SyncServer:
 
         is_resuming = False
         resume_base_offset = 0
+        frontier: int | None = None
         if mode != "full" and not_done and (stored_offset > 0 or existing_zone_count > CRAWL_PAGE_SIZE):
             is_resuming = True
             resume_base_offset = max(stored_offset, existing_zone_count)
+            frontier = self.db.zone_crawl_frontier_ms(zone_name)
 
         preserve_token = (
             mode != "full"
@@ -1021,12 +1196,13 @@ class SyncServer:
         )
 
         get_at = getattr(all_album, "_get_photos_at", None)
-        seen: set[str] = set()
+        seen = _RecentIds(CRAWL_SEEN_WINDOW)
         eager_queued = 0
         pinned_count = 0
         pages_fetched = 0
+        rewinds = 0
         pending_rows: list[AssetRow] = []
-        pending_eager: list[str] = []
+        pending_eager: list[tuple[str, int]] = []
         pending_commit_offset: int | None = None
 
         def _flush_pending(commit_offset: int | None) -> None:
@@ -1038,20 +1214,25 @@ class SyncServer:
                 crawl_offset=commit_offset,
             )
             pending_rows.clear()
-            if upserted > 0 or dels > 0:
-                self._emit({"event": "catalog_batch", "inserted": upserted, "updated": 0, "deleted": dels})
+            self._note_catalog_change(upserted, 0, dels)
             if pending_eager:
-                self._queue_fetches(tier="thumb", asset_ids=list(pending_eager), priority=PRIO_EAGER_NEWEST)
+                self._queue_fetches(
+                    tier="thumb",
+                    asset_ids=[aid for aid, _ in pending_eager],
+                    priority=PRIO_EAGER_NEWEST,
+                    order_ms=dict(pending_eager),
+                )
                 pending_eager.clear()
 
-        def _fetch_page(page_offset: int) -> list[Any] | None:
+        def _fetch_page(page_offset: int) -> list[tuple[AssetRow, Any]] | None:
             try:
                 if callable(get_at):
                     # Rank 0 is newest in CloudKit's CPLAssetAndMasterByAssetDateWithoutHiddenOrDeleted.
-                    return list(get_at(page_offset, DirectionEnum.ASCENDING, CRAWL_PAGE_SIZE))
-                if page_offset > 0:
-                    return []
-                return list(all_album.photos)
+                    raw = list(get_at(page_offset, DirectionEnum.ASCENDING, CRAWL_PAGE_SIZE))
+                elif page_offset > 0:
+                    raw = []
+                else:
+                    raw = list(all_album.photos)
             except Exception as exc:
                 if _is_auth_error(exc):
                     self._emit_session_expired()
@@ -1059,33 +1240,58 @@ class SyncServer:
                     code = "rate_limited" if isinstance(exc, PyiCloudAPIResponseException) else "network"
                     self._emit({"event": "error", "code": code, "message": redact_text(f"Crawl error: {exc}")})
                 return None
-
-        def _ingest_page(page_assets: list[Any], *, pin_head: bool) -> None:
-            nonlocal eager_queued, pinned_count
-            for asset in page_assets:
+            page: list[tuple[AssetRow, Any]] = []
+            for asset in raw:
                 try:
-                    row = _asset_to_row(asset, zone_name)
+                    page.append((_asset_to_row(asset, zone_name), asset))
                 except Exception as exc:
                     self._log(f"Skipping malformed asset in {zone_name}: {exc}")
-                    continue
+            return page
+
+        def _fetch_aligned(want: int) -> tuple[list[tuple[AssetRow, Any]] | None, int]:
+            """Fetch the page continuing the crawl at rank ``want``, rewinding over gaps."""
+            nonlocal rewinds
+            start = max(0, want - CRAWL_OVERLAP) if frontier is not None else want
+            back = CRAWL_PAGE_SIZE
+            while True:
+                page = _fetch_page(start)
+                if page is None or start == 0 or frontier is None or rewinds >= CRAWL_MAX_REWINDS:
+                    return page, start
+                first_ms = page[0][0].capture_epoch_ms if page else -1
+                if page and (first_ms <= 0 or first_ms >= frontier):
+                    return page, start
+                # The page starts below the frontier (or past the end): rows moved up.
+                rewinds += 1
+                self._log(f"Crawl gap in {zone_name} at rank {start}; rewinding {back}")
+                start = max(0, start - back)
+                back *= 2
+
+        def _ingest_page(page: list[tuple[AssetRow, Any]], *, pin_head: bool) -> None:
+            nonlocal eager_queued, pinned_count, frontier
+            for row, asset in page:
+                if row.capture_epoch_ms > 0 and (frontier is None or row.capture_epoch_ms < frontier):
+                    frontier = row.capture_epoch_ms
                 if not row.asset_id or row.asset_id in seen:
                     continue
                 seen.add(row.asset_id)
                 should_pin = pin_head and pinned_count < PINNED_HEAD_ASSET_LIMIT
-                self._cache_live_asset(row.asset_id, zone_name, asset, pin=should_pin)
+                is_eager = eager_queued < EAGER_THUMB_PREFETCH
+                # Only assets about to be downloaded are kept in memory; caching every
+                # crawled asset would just churn the LRU (and evict resolved downloads).
+                if should_pin or is_eager:
+                    self._cache_live_asset(row.asset_id, zone_name, asset, pin=should_pin)
                 if should_pin:
                     pinned_count += 1
                 pending_rows.append(row)
-                if eager_queued < EAGER_THUMB_PREFETCH:
-                    pending_eager.append(row.asset_id)
+                if is_eager:
+                    pending_eager.append((row.asset_id, row.capture_epoch_ms))
                     eager_queued += 1
 
         offset = 0
         skip_backfill = False
 
         # On resume (or upgraded DB bootstrap): fetch page 0 first (newest items) so fresh
-        # phone photos appear immediately, then resume backfill from
-        # max(CRAWL_PAGE_SIZE, resume_base_offset - CRAWL_PAGE_SIZE).
+        # phone photos appear immediately, then continue just before the stored position.
         if is_resuming:
             self._emit_sync_progress(
                 zone_name,
@@ -1105,33 +1311,34 @@ class SyncServer:
                 offset = len(page0)
                 skip_backfill = True
             else:
-                resume_offset = max(CRAWL_PAGE_SIZE, resume_base_offset - CRAWL_PAGE_SIZE)
                 # Page 0 already fetched [0, len(page0)); never re-fetch page 0 twice.
-                offset = max(len(page0), resume_offset)
+                offset = max(len(page0), resume_base_offset)
 
         while not skip_backfill and not self._stop_event.is_set():
-            if total > 0 and offset >= total:
-                break
-
             synced = max(offset, existing_zone_count)
-            self._emit_sync_progress(zone_name, synced, total, "crawl")
+            self._emit_sync_progress(zone_name, min(synced, total) if total > 0 else synced, total, "crawl")
 
-            page_assets = _fetch_page(offset)
-            if page_assets is None:
+            page, start = _fetch_aligned(offset)
+            if page is None:
                 if pending_rows or pending_commit_offset is not None:
                     _flush_pending(commit_offset=pending_commit_offset)
                 return
 
-            if not page_assets:
+            if not page:
                 break
 
             pages_fetched += 1
-            is_first_page = offset == 0
-            pin_head = offset < PINNED_HEAD_ASSET_LIMIT
-            _ingest_page(page_assets, pin_head=pin_head)
-            page_len = len(page_assets)
-            page_assets = []
-            offset += page_len
+            is_first_page = start == 0
+            _ingest_page(page, pin_head=start < PINNED_HEAD_ASSET_LIMIT)
+            page_len = len(page)
+            page = []
+            wanted = offset
+            offset = start + page_len
+            if page_len < CRAWL_PAGE_SIZE and offset <= wanted:
+                # A short page that didn't get past the overlap: nothing exists past the
+                # frontier. (A full page that ends before `wanted` follows a rewind.)
+                offset = max(offset, wanted)
+                break
             pending_commit_offset = offset
 
             if is_first_page or len(pending_rows) >= DB_COMMIT_BATCH_SIZE:
@@ -1140,16 +1347,18 @@ class SyncServer:
 
             if pages_fetched % GC_COLLECT_EVERY_PAGES == 0:
                 gc.collect()
+            self._note_catalog_change(0)  # send held-back changes once they are due
 
             if not callable(get_at):
                 break
-            if page_len < max(1, CRAWL_PAGE_SIZE // 2):
-                break
-            if total > 0 and offset >= total:
+            # A short page is the end unless the album still reports more assets; then
+            # one more (empty or not) page decides.
+            if page_len < max(1, CRAWL_PAGE_SIZE // 2) and (total <= 0 or offset >= total):
                 break
 
         if pending_rows or pending_commit_offset is not None:
             _flush_pending(commit_offset=pending_commit_offset)
+        self._flush_catalog_batch()
 
         if not self._stop_event.is_set():
             # Save initial_token (captured pre-crawl) so anything arriving during crawl is replayed.
@@ -1170,155 +1379,240 @@ class SyncServer:
                 crawl_offset=max(offset, total),
                 preserve_sync_token=preserve_token,
             )
+            if rewinds:
+                self._log(f"Crawl of {zone_name} rewound {rewinds} time(s) over remote deletions")
 
-    def _queue_fetches(self, *, tier: str, asset_ids: list[str], priority: int) -> None:
-        to_resolve: list[tuple[str, str]] = []
-        with self._state_lock:
-            for aid in asset_ids:
-                if aid not in self._pinned_head_assets and aid not in self._live_assets:
-                    to_resolve.append((aid, tier))
+    # ------------------------------------------------------------------
+    # Download queue
+    # ------------------------------------------------------------------
+    def _queue_fetches(
+        self,
+        *,
+        tier: str,
+        asset_ids: list[str],
+        priority: int,
+        order_ms: dict[str, int] | None = None,
+    ) -> None:
+        """Queue downloads; a re-request at a higher priority moves the item up at once.
 
-        if to_resolve:
-            with self._resolve_cond:
-                added = False
-                for aid, t in to_resolve:
-                    if aid not in self._resolving_assets:
-                        self._resolving_assets.add(aid)
-                        self._resolve_pending.append((aid, t))
-                        added = True
-                if added:
-                    self._resolve_cond.notify_all()
-
-        with self._state_lock:
-            for aid in asset_ids:
+        Viewer/export and on-screen requests are served first-come first-served;
+        eager and background thumbnails newest capture first.
+        """
+        ids = list(dict.fromkeys(a for a in asset_ids if a))
+        if not ids:
+            return
+        if priority >= PRIO_EAGER_NEWEST and order_ms is None:
+            infos = self.db.lookup_assets_zone_batch(ids)
+            order_ms = {aid: int((infos.get(aid) or {}).get("capture_epoch_ms") or 0) for aid in ids}
+        with self._dl_cond:
+            for aid in ids:
                 key = (aid, tier)
-                gen = self._key_gen.get(key, 0) + 1
-                self._key_gen[key] = gen
-                self._cancelled_gen.pop(key, None)
-
-                if key in self._queued_or_active:
-                    # Already running/queued (possibly under an older cancelled gen): mark to
-                    # re-enqueue at this priority once the in-flight worker finishes.
-                    prev_p = self._requeue_after_active.get(key)
-                    if prev_p is None or priority < prev_p:
-                        self._requeue_after_active[key] = priority
-                    continue
-
-                self._queued_or_active.add(key)
-                self._dl_queue.put((priority, next(self._dl_seq), aid, tier, gen))
+                order = -int((order_ms or {}).get(aid, 0)) if priority >= PRIO_EAGER_NEWEST else 0
+                st = self._fetch_state.get(key)
+                if st is None:
+                    st = _Fetch(gen=next(self._dl_gen), prio=priority)
+                    self._fetch_state[key] = st
+                    heapq.heappush(self._dl_heap, (priority, order, next(self._dl_seq), aid, tier, st.gen))
+                elif st.active:
+                    if st.cancelled:
+                        # Cancelled mid-download and wanted again: the worker may already be
+                        # abandoning it, so queue it once more when it finishes.
+                        st.cancelled = False
+                        st.requeue_prio = priority if st.requeue_prio is None else min(priority, st.requeue_prio)
+                elif priority < st.prio:
+                    # Supersede the queued entry; the old heap entry becomes stale.
+                    st.gen = next(self._dl_gen)
+                    st.prio = priority
+                    heapq.heappush(self._dl_heap, (priority, order, next(self._dl_seq), aid, tier, st.gen))
+                    self._dl_stale += 1
+            self._compact_heap_locked()
+            self._dl_cond.notify_all()
+        self._wake_resolver()
 
     def _cancel_fetches(self, *, tier: str, asset_ids: list[str]) -> None:
-        with self._state_lock:
+        with self._dl_cond:
             for aid in asset_ids:
                 key = (aid, tier)
-                gen = self._key_gen.get(key, 0)
-                if gen > 0:
-                    self._cancelled_gen[key] = gen
-                    self._requeue_after_active.pop(key, None)
+                st = self._fetch_state.get(key)
+                if st is None:
+                    continue
+                if st.active:
+                    st.cancelled = True
+                    st.requeue_prio = None
+                else:
+                    del self._fetch_state[key]
+                    self._dl_stale += 1
+            self._compact_heap_locked()
+
+    def _compact_heap_locked(self) -> None:
+        if self._dl_stale < QUEUE_COMPACT_MIN_STALE or self._dl_stale < len(self._fetch_state):
+            return
+        live = []
+        for entry in self._dl_heap:
+            st = self._fetch_state.get((entry[3], entry[4]))
+            if st is not None and not st.active and st.gen == entry[5]:
+                live.append(entry)
+        heapq.heapify(live)
+        self._dl_heap = live
+        self._dl_stale = 0
+
+    def _pop_fetch_locked(self) -> tuple[str, str, int] | None:
+        while self._dl_heap:
+            _prio, _order, _seq, aid, tier, gen = heapq.heappop(self._dl_heap)
+            st = self._fetch_state.get((aid, tier))
+            if st is None or st.active or st.gen != gen:
+                self._dl_stale = max(0, self._dl_stale - 1)
+                continue
+            st.active = True
+            self._dl_active[aid] += 1
+            return aid, tier, gen
+        return None
+
+    def _queue_head_ids_locked(self, limit: int) -> list[str]:
+        """Assets being downloaded, then the next ``limit`` queued, in the order served."""
+        out: list[str] = list(self._dl_active)
+        for entry in heapq.nsmallest(limit + min(self._dl_stale, limit), self._dl_heap):
+            st = self._fetch_state.get((entry[3], entry[4]))
+            if st is not None and not st.active and st.gen == entry[5]:
+                out.append(entry[3])
+                if len(out) >= limit + len(self._dl_active):
+                    break
+        return out
+
+    def fetches_pending(self) -> int:
+        """Queued or active downloads (bounded by what the UI asked for and didn't cancel)."""
+        with self._dl_cond:
+            return len(self._fetch_state)
 
     def _is_cancelled(self, asset_id: str, tier: str, gen: int) -> bool:
         with self._state_lock:
-            return self._cancelled_gen.get((asset_id, tier), 0) >= gen
+            st = self._fetch_state.get((asset_id, tier))
+            return st is not None and (st.gen != gen or st.cancelled)
+
+    def _wake_resolver(self) -> None:
+        with self._resolve_cond:
+            self._resolve_wakeup = True
+            self._resolve_cond.notify_all()
 
     def _resolve_worker_loop(self) -> None:
-        """Batch-resolve missing asset_ids for fetch_assets in 1-2 CloudKit lookup RPCs."""
+        """Resolve assets for downloads in batched records/lookup RPCs.
+
+        Each round takes the assets download workers are waiting for, then the head
+        of the download queue in priority order, up to RESOLVE_AHEAD ahead, so the
+        assets resolved fit the live-asset cache until they are downloaded and an
+        on-screen request is never stuck behind a background backlog.
+        """
         while not self._stop_event.is_set():
             if not self._wait_for_auth():
                 break
-
-            batch_items: list[tuple[str, str]] = []
             with self._resolve_cond:
-                while not self._resolve_pending and not self._stop_event.is_set():
+                while not self._resolve_wakeup and not self._awaiting and not self._stop_event.is_set():
                     self._resolve_cond.wait(timeout=0.2)
                 if self._stop_event.is_set():
                     break
-                while self._resolve_pending and len(batch_items) < LOOKUP_BATCH_ASSETS * 2:
-                    batch_items.append(self._resolve_pending.popleft())
+                self._resolve_wakeup = False
+                awaiting = list(self._awaiting)
+            with self._dl_cond:
+                head = self._queue_head_ids_locked(RESOLVE_AHEAD)
 
-            if not batch_items:
+            now = time.monotonic()
+            with self._state_lock:
+                for aid in [a for a, ts in self._batch_resolved_miss.items() if now - ts > RESOLVE_MISS_TTL_SEC]:
+                    del self._batch_resolved_miss[aid]
+                misses = dict(self._batch_resolved_miss)
+            awaited = set(awaiting)
+            batch_ids: list[str] = []
+            with self._resolve_cond:
+                for aid in dict.fromkeys(awaiting + head):
+                    if len(batch_ids) >= LOOKUP_BATCH_ASSETS * 2:
+                        self._resolve_wakeup = True  # more to do next round
+                        break
+                    if aid in self._resolving_assets or (aid not in awaited and aid in misses):
+                        continue
+                    if self._get_cached_live_asset(aid) is not None:
+                        continue
+                    self._resolving_assets.add(aid)
+                    batch_ids.append(aid)
+            if not batch_ids:
                 continue
 
-            drained_ids = [aid for aid, _ in batch_items]
             try:
-                if not self._auth_ready.is_set():
-                    # Re-queue for after re-auth.
-                    with self._resolve_cond:
-                        for item in reversed(batch_items):
-                            self._resolve_pending.appendleft(item)
-                    continue
-
-                # Skip assets already resolved into memory.
-                need_lookup: list[tuple[str, str]] = []
-                for aid, tier in batch_items:
-                    if self._get_cached_live_asset(aid) is None:
-                        need_lookup.append((aid, tier))
-
-                if need_lookup:
-                    infos = self.db.lookup_assets_zone_batch([aid for aid, _ in need_lookup])
-                    by_zone: dict[str, list[tuple[str, str | None]]] = {}
-                    for aid, tier in need_lookup:
-                        info = infos.get(aid)
-                        if not info:
-                            continue
-                        # Skip CloudKit lookup when already present on disk!
-                        cache_key, ext, _ = _cache_plan_for_info(aid, tier, info)
-                        abs_path = self.cache_dir / sharded_rel_path(tier, cache_key, ext)
-                        if abs_path.is_file() and abs_path.stat().st_size > 0:
-                            continue
-                        zone_name = str(info.get("zone_name") or "")
-                        if not zone_name:
-                            continue
-                        by_zone.setdefault(zone_name, []).append((aid, info.get("master_id") or None))
-
-                    if by_zone:
-                        libs = self._ensure_libraries()
-                        lib_by_zone: dict[str, Any] = {}
-                        for lib in libs.values():
-                            zid = getattr(lib, "zone_id", None)
-                            zname = str(zid["zoneName"]) if isinstance(zid, dict) and "zoneName" in zid else ""
-                            if zname:
-                                lib_by_zone[zname] = lib
-
-                        for zone_name, pairs in by_zone.items():
-                            target_lib = lib_by_zone.get(zone_name)
-                            if target_lib is None:
-                                continue
-                            try:
-                                resolved = self._batch_lookup_assets(target_lib, zone_name, pairs)
-                            except Exception as exc:
-                                if _is_auth_error(exc):
-                                    self._emit_session_expired()
-                                    break
-                                self._log(f"Batch resolve failed for {zone_name}: {exc}")
-                                resolved = {}
-
-                            now = time.monotonic()
-                            with self._state_lock:
-                                for aid, _ in pairs:
-                                    if aid not in resolved and aid not in self._live_assets and aid not in self._pinned_head_assets:
-                                        self._batch_resolved_miss[aid] = now
+                self._resolve_batch(batch_ids, awaited)
             finally:
                 with self._resolve_cond:
-                    pending_set = {aid for aid, _ in self._resolve_pending}
-                    for aid in drained_ids:
-                        if aid not in pending_set:
-                            self._resolving_assets.discard(aid)
+                    for aid in batch_ids:
+                        self._resolving_assets.discard(aid)
                     self._resolve_cond.notify_all()
+
+    def _resolve_batch(self, batch_ids: list[str], awaited: set[str]) -> None:
+        infos = self.db.lookup_assets_zone_batch(batch_ids)
+        by_zone: dict[str, list[tuple[str, str | None]]] = {}
+        unresolvable: list[str] = []
+        for aid in batch_ids:
+            info = infos.get(aid)
+            zone_name = str((info or {}).get("zone_name") or "")
+            if not info or not zone_name:
+                unresolvable.append(aid)
+                continue
+            if aid not in awaited:
+                # Skip the CloudKit lookup when every tier this asset is queued for is on disk.
+                with self._state_lock:
+                    tiers = [t for t in ("thumb", "display", "original") if (aid, t) in self._fetch_state]
+                on_disk = bool(tiers)
+                for tier in tiers:
+                    cache_key, ext, _ = _cache_plan_for_info(aid, tier, info)
+                    abs_path = self.cache_dir / sharded_rel_path(tier, cache_key, ext)
+                    if not (abs_path.is_file() and abs_path.stat().st_size > 0):
+                        on_disk = False
+                        break
+                if on_disk:
+                    continue
+            by_zone.setdefault(zone_name, []).append((aid, info.get("master_id") or None))
+
+        now = time.monotonic()
+        if by_zone:
+            libs = self._ensure_libraries()
+            lib_by_zone: dict[str, Any] = {}
+            for lib in libs.values():
+                zid = getattr(lib, "zone_id", None)
+                zname = str(zid["zoneName"]) if isinstance(zid, dict) and "zoneName" in zid else ""
+                if zname:
+                    lib_by_zone[zname] = lib
+            for zone_name, pairs in by_zone.items():
+                target_lib = lib_by_zone.get(zone_name)
+                resolved: dict[str, Any] = {}
+                if target_lib is not None:
+                    try:
+                        resolved = self._batch_lookup_assets(target_lib, zone_name, pairs)
+                    except Exception as exc:
+                        if _is_auth_error(exc):
+                            self._emit_session_expired()
+                            return
+                        self._log(f"Batch resolve failed for {zone_name}: {exc}")
+                with self._state_lock:
+                    for aid, _ in pairs:
+                        if aid not in resolved and aid not in self._live_assets and aid not in self._pinned_head_assets:
+                            self._batch_resolved_miss[aid] = now
+        if unresolvable:
+            with self._state_lock:
+                for aid in unresolvable:
+                    self._batch_resolved_miss[aid] = now
 
     def _download_worker_loop(self) -> None:
         while not self._stop_event.is_set():
             if not self._wait_for_auth():
                 break
-            try:
-                _prio, _seq, aid, tier, gen = self._dl_queue.get(timeout=0.2)
-            except queue.Empty:
+            item: tuple[str, str, int] | None = None
+            with self._dl_cond:
+                while not self._stop_event.is_set() and self._auth_ready.is_set():
+                    item = self._pop_fetch_locked()
+                    if item is not None:
+                        break
+                    self._dl_cond.wait(timeout=0.2)
+            if item is None or self._stop_event.is_set():
                 continue
-            if not aid or self._stop_event.is_set():
-                continue
-            if not self._auth_ready.is_set():
-                # Session expired right after dequeue; put it back and wait for re-auth.
-                self._dl_queue.put((_prio, _seq, aid, tier, gen))
-                continue
+            aid, tier, gen = item
+            self._wake_resolver()  # the queue head moved
             self._download_one(aid, tier, gen)
 
     def _lookup_live_asset(self, asset_id: str, force_refresh: bool = False) -> tuple[str, Any] | None:
@@ -1327,20 +1621,29 @@ class SyncServer:
             if found is not None:
                 return found
 
-            # If a batch lookup is already in flight for this asset_id, wait for it!
-            waited = False
+            # Let the resolver batch this lookup with the rest of the queue head.
+            asked = time.monotonic()
+            with self._state_lock:
+                miss_ts = self._batch_resolved_miss.get(asset_id, 0.0)
+            if miss_ts and asked - miss_ts < RESOLVE_MISS_TTL_SEC:
+                return None
             with self._resolve_cond:
-                while asset_id in self._resolving_assets and not self._stop_event.is_set():
-                    waited = True
-                    self._resolve_cond.wait(timeout=0.2)
-            if waited:
-                found = self._get_cached_live_asset(asset_id)
-                if found is not None:
-                    return found
-                with self._state_lock:
-                    miss_ts = self._batch_resolved_miss.get(asset_id, 0.0)
-                    if miss_ts and (time.monotonic() - miss_ts) < 2.0:
-                        return None
+                self._awaiting.add(asset_id)
+                self._resolve_wakeup = True
+                self._resolve_cond.notify_all()
+                try:
+                    while not self._stop_event.is_set() and time.monotonic() - asked < RESOLVE_WAIT_SEC:
+                        if self._get_cached_live_asset(asset_id) is not None:
+                            break
+                        with self._state_lock:
+                            if self._batch_resolved_miss.get(asset_id, 0.0) >= asked:
+                                return None
+                        self._resolve_cond.wait(timeout=0.2)
+                finally:
+                    self._awaiting.discard(asset_id)
+            found = self._get_cached_live_asset(asset_id)
+            if found is not None:
+                return found
 
         info = self.db.lookup_asset_zone(asset_id)
         if not info:
@@ -1427,13 +1730,22 @@ class SyncServer:
                 "reason": redact_text(str(exc)),
             })
         finally:
-            with self._state_lock:
-                requeue_prio = self._requeue_after_active.pop(key, None)
-                if requeue_prio is not None and not self._stop_event.is_set():
-                    next_gen = self._key_gen.get(key, 0)
-                    self._dl_queue.put((requeue_prio, next(self._dl_seq), asset_id, tier, next_gen))
-                else:
-                    self._queued_or_active.discard(key)
+            with self._dl_cond:
+                st = self._fetch_state.get(key)
+                if st is not None and st.active and st.gen == gen:
+                    self._dl_active[asset_id] -= 1
+                    if self._dl_active[asset_id] <= 0:
+                        del self._dl_active[asset_id]
+                    if st.requeue_prio is not None and not self._stop_event.is_set():
+                        st.active = False
+                        st.cancelled = False
+                        st.prio = st.requeue_prio
+                        st.requeue_prio = None
+                        st.gen = next(self._dl_gen)
+                        heapq.heappush(self._dl_heap, (st.prio, 0, next(self._dl_seq), asset_id, tier, st.gen))
+                        self._dl_cond.notify_all()
+                    else:
+                        del self._fetch_state[key]
 
     def _open_asset_download(self, asset: Any, version: str) -> Any:
         """Open a streaming response when possible, falling back to asset.download(version)."""

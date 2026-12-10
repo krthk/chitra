@@ -372,9 +372,18 @@ When launched in daemon mode (`chitra-sync serve --db <path> --cache-dir <path>`
 |---|---|---|
 | `auth_state` | `{"event": "auth_state", "state": "authenticated\|needs_login\|needs_2fa\|adp_blocked\|session_expired", "hint": "..."}` | Drives in-GUI sign-in / 2FA banner or dialog |
 | `sync_progress` | `{"event": "sync_progress", "zone": "PrimarySync", "synced": 1200, "total": 54321, "phase": "crawl\|changes\|thumbs"}` | Updates subtle status bar progress |
-| `catalog_batch` | `{"event": "catalog_batch", "inserted": 100, "updated": 4, "deleted": 1}` | Signals C++ to read new rows (`rowid` delta) into the grid snapshot off the GUI thread and apply them as row inserts; a verify pass on `sync_progress` idle catches updates and deletes |
+| `catalog_batch` | `{"event": "catalog_batch", "inserted": 100, "updated": 4, "deleted": 1}` | Signals C++ to read new rows (`rowid` delta) into the grid snapshot off the GUI thread and apply them as row inserts; a verify pass on `sync_progress` idle catches updates and deletes. Coalesced by the sidecar (F0.8b), see below |
 | `asset_ready` | `{"event": "asset_ready", "asset_id": "...", "tier": "thumb\|display\|original", "rel_path": "..."}` | Unblocks waiting `ThumbImageProvider` or viewer/export |
 | `error` | `{"event": "error", "id": 6, "code": "rate_limited\|network\|adp\|auth", "message": "..."}` | Redacted error surfaced cleanly in the window |
+
+**`catalog_batch` coalescing (F0.8b, backward compatible).** The sidecar sends `catalog_batch` only after the changes it reports are committed. The first change after a quiet period is sent at once, so the first crawl page still appears immediately; after that, changes are summed and sent at most once per second (`CATALOG_BATCH_MIN_INTERVAL_SEC`). Anything pending is always sent before `sync_progress` with `phase: "idle"`, including when a sync stops on an error, so a reload on the idle transition sees every change. The counts in an event are totals since the previous event. `deleted` counts rows that went from shown to deleted exactly once each; `inserted` and `updated` stay approximate, as before (`updated` is always 0 and changed rows count as `inserted`). The UI only uses the event as a reload signal, and a consumer that sums the counts gets the same totals as before. At 300k assets the initial crawl sends 7–8 events instead of 1,501.
+
+**Scale behaviour of the sidecar (F0.8b).** Measured with `bin/sync-scale` (fake CloudKit, 300k assets):
+
+- *Initial crawl* stores newest-first pages of 100 assets, 200 rows per write transaction, with `crawl_offset` committed in the same transaction, so a crash at any point loses at most one uncommitted batch. Offsets are only estimates of where to continue. Every page after the first starts one rank before the last stored asset and must reach back to the crawl frontier (the capture time of the oldest stored asset). If it doesn't, remote deletions moved assets up, and the crawl rewinds (doubling) instead of skipping them. The crawl ends on an empty or short final page, not on the album count read when it started, so photos added during a crawl don't push the oldest assets past the end. De-duplication remembers only the last 1,000 ids, and only assets about to be downloaded are kept in memory.
+- *`changes/zone`* is applied while it streams: 500 changed assets are looked up, converted and upserted at a time, and tombstones are applied in transactions of 500 rows. Memory and lock hold stay flat for any delta size. After each applied step, the token of the last `changes/zone` page read in full is saved, so a delta that fails part way keeps its progress and the next sync continues there. A delta that fails before its first record still falls back to the newest-first crawl, as in v0.1. Tombstones only mark rows `is_deleted = 1`; the sidecar never removes rows. A deleted `CPLMaster` record marks its assets deleted, with one table scan per 500 masters (there is no `assets.master_id` index).
+- *Write lock:* every sidecar write is one `BEGIN IMMEDIATE` transaction. Bulk writers (tombstones and delta upserts) pause about as long as they held the lock, up to 50 ms, before the next transaction. Back-to-back transactions would otherwise starve the UI's writers, whose SQLite busy handler sleeps up to 100 ms between retries. A PASSIVE WAL checkpoint runs at the end of each sync.
+- *Download queue:* a heap ordered by priority. Viewer/export requests come first, then on-screen thumbnails in request order, then eager and background thumbnails newest capture first. Each `(asset, tier)` has at most one live entry. Re-requesting an item at a higher priority moves it up at once; before F0.8b it waited at its old priority. `cancel_fetches` drops queued items and their state immediately, and cancelled heap entries are compacted, so memory follows what the UI is currently asking for rather than everything it ever asked for. The resolver batch-resolves (`records/lookup`, 25 assets per RPC) only what workers are downloading plus the next 100 queued items. That always fits the 200-entry live-asset cache, so each asset is looked up once instead of being evicted and looked up again.
 
 ---
 
@@ -416,17 +425,20 @@ sequenceDiagram
     UI->>Sync: sync_start (incremental)
     alt First sync (no syncToken yet)
         Sync->>Apple: Fetch PrimarySync + SharedSync zone syncTokens + counts
-        loop Newest-first pages (100-200 items)
+        loop Newest-first pages (100 items, each overlapping the stored frontier by one)
             Sync->>Apple: records/query (DESC by assetDate)
             Apple-->>Sync: CPLAsset + CPLMaster batch
-            Sync->>DB: Upsert batch in WAL transaction
-            Sync-->>UI: catalog_batch + sync_progress
+            Sync->>DB: Upsert 200 rows + crawl_offset in one WAL transaction
+            Sync-->>UI: catalog_batch (coalesced) + sync_progress
         end
     else Subsequent sync (on window focus or R)
-        Sync->>Apple: changes/zone (since syncToken)
-        Apple-->>Sync: New/edited records + deleted tombstones + new syncToken
-        Sync->>DB: Apply deltas & tombstones in WAL transaction
-        Sync-->>UI: catalog_batch
+        loop Each changes/zone page (bounded steps, F0.8b)
+            Sync->>Apple: changes/zone (since syncToken)
+            Apple-->>Sync: New/edited records + deleted tombstones + page syncToken
+            Sync->>Apple: records/lookup for changed assets (500 per step)
+            Sync->>DB: Upsert + tombstones in short WAL transactions, then save page token
+        end
+        Sync-->>UI: catalog_batch (coalesced, flushed before idle)
     end
 ```
 
