@@ -42,6 +42,12 @@ class Backend : public QObject {
     Q_PROPERTY(bool viewerOpen READ viewerOpen NOTIFY viewerChanged)
     Q_PROPERTY(int viewerIndex READ viewerIndex NOTIFY viewerChanged)
     Q_PROPERTY(QVariantMap viewerAsset READ viewerAsset NOTIFY viewerChanged)
+    Q_PROPERTY(QString viewerMediaUrl READ viewerMediaUrl NOTIFY viewerMediaChanged)
+    Q_PROPERTY(bool viewerMediaLoading READ viewerMediaLoading NOTIFY viewerMediaChanged)
+    Q_PROPERTY(QString viewerMediaError READ viewerMediaError NOTIFY viewerMediaChanged)
+    Q_PROPERTY(bool viewerLivePlaying READ viewerLivePlaying NOTIFY viewerMediaChanged)
+    Q_PROPERTY(double viewerMediaReceivedMb READ viewerMediaReceivedMb NOTIFY viewerMediaChanged)
+    Q_PROPERTY(double viewerMediaTotalMb READ viewerMediaTotalMb NOTIFY viewerMediaChanged)
     Q_PROPERTY(int focusedIndex READ focusedIndex NOTIFY focusChanged)
     Q_PROPERTY(int selectedCount READ selectedCount NOTIFY selectionChanged)
     Q_PROPERTY(int selectionRevision READ selectionRevision NOTIFY selectionChanged)
@@ -104,6 +110,12 @@ public:
     bool viewerOpen() const { return m_viewerOpen; }
     int viewerIndex() const { return m_viewerIndex; }
     QVariantMap viewerAsset() const;
+    QString viewerMediaUrl() const { return m_viewerMediaUrl; }
+    bool viewerMediaLoading() const { return m_viewerMediaLoading; }
+    QString viewerMediaError() const { return m_viewerMediaError; }
+    bool viewerLivePlaying() const { return m_viewerLivePlaying; }
+    double viewerMediaReceivedMb() const { return static_cast<double>(m_viewerMediaReceivedBytes) / (1024.0 * 1024.0); }
+    double viewerMediaTotalMb() const { return static_cast<double>(m_viewerMediaTotalBytes) / (1024.0 * 1024.0); }
     int focusedIndex() const { return m_focusedIndex; }
     int selectedCount() const { return m_selectedKeys.size(); }
     int selectionRevision() const { return m_selectionRevision; }
@@ -135,6 +147,10 @@ public:
     Q_INVOKABLE void openViewer(int flatIndex);
     Q_INVOKABLE void closeViewer();
     Q_INVOKABLE void stepViewer(int delta);
+    Q_INVOKABLE void retryViewerMedia();
+    Q_INVOKABLE void startLivePhotoPlayback();
+    Q_INVOKABLE void stopLivePhotoPlayback();
+    Q_INVOKABLE void toggleLivePhotoPlayback();
     Q_INVOKABLE void setFocusedIndex(int flatIndex);
     Q_INVOKABLE void moveFocus(int delta);
     Q_INVOKABLE void moveFocusRow(int deltaRows);
@@ -177,6 +193,7 @@ signals:
     void sourcesChanged();
     void catalogUpdated();
     void viewerChanged();
+    void viewerMediaChanged();
     void focusChanged();
     void selectionChanged();
     void authChanged();
@@ -211,6 +228,11 @@ private:
     void attachSource(PhotoSource *source);
     PhotoSource *sourceForId(const QString &sourceId) const;
     QString resolveExportableFile(const LightAsset &asset) const;
+    QString resolveVideoFile(const LightAsset &asset) const;
+    void prepareViewerMedia();
+    void clearViewerMedia(bool cancelPending = true);
+    void cancelViewerVideoRequest();
+    void cancelActiveViewportThumbs();
     void requestAssetFromSource(const QString &sourceId, const QString &assetId, CacheTier tier, bool highPriority);
     void cancelAssetFromSource(const QString &sourceId, const QString &assetId, CacheTier tier);
     void performSingleExport(const LightAsset &asset, const QString &destPath);
@@ -247,6 +269,17 @@ private:
     bool m_viewerOpen = false;
     int m_viewerIndex = -1;
     QString m_viewerKey;
+    QString m_viewerMediaUrl;
+    bool m_viewerMediaLoading = false;
+    QString m_viewerMediaError;
+    bool m_viewerLivePlaying = false;
+    bool m_pendingLivePlay = false;
+    qint64 m_viewerMediaReceivedBytes = 0;
+    qint64 m_viewerMediaTotalBytes = 0;
+    QString m_waitingVideoKey;
+    QString m_waitingVideoSourceId;
+    QString m_waitingVideoAssetId;
+    QSet<QString> m_activeViewportThumbIds;
     int m_focusedIndex = -1;
     QString m_focusedKey;
     QSet<QString> m_selectedKeys;

@@ -313,6 +313,29 @@ void LocalFolderSource::requestAsset(const QString &assetId, CacheTier tier, boo
         return;
 
     const LightAsset asset = *assetOpt;
+    if (tier == CacheTier::Video) {
+        if (asset.isVideo()) {
+            emit assetReady(m_sourceId, assetId, tier, asset.localPath);
+            return;
+        }
+        if (asset.isLivePhoto()) {
+            const QFileInfo fi(asset.localPath);
+            const QString stem = fi.dir().filePath(fi.completeBaseName());
+            static const QStringList kCompanionExts = {
+                QStringLiteral(".mov"), QStringLiteral(".MOV"),
+                QStringLiteral(".mp4"), QStringLiteral(".MP4"),
+            };
+            for (const QString &ext : kCompanionExts) {
+                const QString candidate = stem + ext;
+                if (QFileInfo::exists(candidate)) {
+                    emit assetReady(m_sourceId, assetId, tier, candidate);
+                    return;
+                }
+            }
+        }
+        emit assetFailed(m_sourceId, assetId, tier, QStringLiteral("No playable video clip for local asset"));
+        return;
+    }
     if (tier == CacheTier::Original || tier == CacheTier::Display) {
         emit assetReady(m_sourceId, assetId, tier, asset.localPath);
         return;

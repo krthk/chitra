@@ -23,6 +23,7 @@ enum class CacheTier {
     Thumb,
     Display,
     Original,
+    Video,
 };
 
 inline QString cacheTierName(CacheTier tier) {
@@ -30,6 +31,7 @@ inline QString cacheTierName(CacheTier tier) {
     case CacheTier::Thumb:    return QStringLiteral("thumb");
     case CacheTier::Display:  return QStringLiteral("display");
     case CacheTier::Original: return QStringLiteral("original");
+    case CacheTier::Video:    return QStringLiteral("video");
     }
     return QStringLiteral("thumb");
 }

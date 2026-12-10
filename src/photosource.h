@@ -34,6 +34,7 @@ public:
 signals:
     void catalogChanged();
     void assetReady(const QString &sourceId, const QString &assetId, chitra::CacheTier tier, const QString &localPath);
+    void assetProgress(const QString &sourceId, const QString &assetId, chitra::CacheTier tier, qint64 receivedBytes, qint64 totalBytes);
     void assetFailed(const QString &sourceId, const QString &assetId, chitra::CacheTier tier, const QString &reason);
     void syncProgress(const QString &sourceId, int synced, int total, const QString &phase);
     void authRequired(const QString &state, const QString &hint);

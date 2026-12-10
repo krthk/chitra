@@ -11,6 +11,7 @@
 #include <QGuiApplication>
 #include <QImage>
 #include <QJSValue>
+#include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQueue>
@@ -19,6 +20,7 @@
 #include <QQuickWindow>
 #include <QSGRendererInterface>
 #include <QScopeGuard>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTimeZone>
 #include <QWheelEvent>
@@ -1264,7 +1266,7 @@ private slots:
         auto *helpContent = qvariant_cast<QQuickItem *>(help->property("contentItem"));
         auto *shortcutRows = named(helpContent, "shortcutRows");
         QVERIFY(shortcutRows);
-        QCOMPARE(shortcutRows->property("count").toInt(), localFolders ? 13 : 12);
+        QCOMPARE(shortcutRows->property("count").toInt(), localFolders ? 16 : 15);
         const QString addLocalText = tr("Add local folder");
         auto *addLocalRow = findItem(helpContent, [&](QQuickItem *i) {
             return i->property("text").toString() == addLocalText && i->isVisible();
@@ -1391,6 +1393,218 @@ private slots:
         QTRY_COMPARE(ui.backend->totalCount(), 6);
 
         QEXPECT_FAIL("", "Pre-existing scrubberWidth binding loop when the month count crosses 1", Abort);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // 7. In-app video & Live Photo playback: lazy Loader, play/pause/mute/frame-step, offline fallback,
+    //    Live Photo button + Shift+Space + auto-return on end-of-clip + press-and-hold.
+    void videoAndLivePhotoViewerPlayback() {
+        const QString ffmpegBin = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
+        QVERIFY2(!ffmpegBin.isEmpty(), "ffmpeg is required (dependency of qt6-multimedia-ffmpeg)");
+
+        auto makeTestMp4 = [&](const QString &outPath, const QString &colorHex, const QString &durationSec) {
+            QProcess p;
+            p.start(ffmpegBin, {
+                QStringLiteral("-y"),
+                QStringLiteral("-loglevel"), QStringLiteral("error"),
+                QStringLiteral("-f"), QStringLiteral("lavfi"),
+                QStringLiteral("-i"), QStringLiteral("color=c=%1:s=160x120:r=15:d=%2").arg(colorHex, durationSec),
+                QStringLiteral("-c:v"), QStringLiteral("mpeg4"),
+                QStringLiteral("-pix_fmt"), QStringLiteral("yuv420p"),
+                QStringLiteral("-movflags"), QStringLiteral("+faststart"),
+                outPath,
+            });
+            return p.waitForFinished(15000) && p.exitStatus() == QProcess::NormalExit && p.exitCode() == 0
+                && QFileInfo(outPath).size() > 0;
+        };
+
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+
+        const QString vidMp4Path = ui.dir.filePath("sample_video.mp4");
+        const QString liveMp4Path = ui.dir.filePath("sample_live.mp4");
+        QVERIFY(makeTestMp4(vidMp4Path, QStringLiteral("0x1e88e5"), QStringLiteral("3.0")));
+        QVERIFY(makeTestMp4(liveMp4Path, QStringLiteral("0x43a047"), QStringLiteral("0.5")));
+
+        QFile vidFile(vidMp4Path);
+        QVERIFY(vidFile.open(QIODevice::ReadOnly));
+        const QByteArray vidBytes = vidFile.readAll();
+        QFile liveFile(liveMp4Path);
+        QVERIFY(liveFile.open(QIODevice::ReadOnly));
+        const QByteArray liveBytes = liveFile.readAll();
+
+        QVERIFY(ui.init("video-live-playback", "en", false, [&](const QString &dataDir, const QString &rootDir) {
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
+            chitra::SourceInfo icloud{"icloud", "icloud", "iCloud Photos", "{}", 0, 0};
+            if (!db.upsertSource(icloud))
+                return false;
+
+            auto solidPngBytes = [](const QColor &c) {
+                QImage img(160, 120, QImage::Format_RGB32);
+                img.fill(c);
+                QByteArray bytes;
+                QBuffer buf(&bytes);
+                buf.open(QIODevice::WriteOnly);
+                img.save(&buf, "PNG");
+                return bytes;
+            };
+            const QByteArray posterBlue = solidPngBytes(QColor("#2060c8"));
+            const QByteArray posterRed = solidPngBytes(QColor("#c83030"));
+            const QByteArray liveGreen = solidPngBytes(QColor("#2e8b57"));
+            const QByteArray stillAmber = solidPngBytes(QColor("#c88a20"));
+
+            QVector<chitra::LightAsset> assets;
+            auto addCloud = [&](const QString &id, const QString &name, qint64 ts, quint8 flags,
+                                const QByteArray &imgBytes, const QByteArray *videoClip) -> bool {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = id;
+                a.filename = name;
+                a.captureEpochMs = ts;
+                a.localDay = 20261209;
+                a.width = 160;
+                a.height = 120;
+                a.flags = flags;
+                a.thumbChecksum = "th_" + id;
+                assets.push_back(a);
+                if (cache.storeBytes(a.thumbChecksum, chitra::CacheTier::Thumb, "png", imgBytes).isEmpty())
+                    return false;
+                if (cache.storeBytes(a.compositeKey(), chitra::CacheTier::Display, "png", imgBytes).isEmpty())
+                    return false;
+                if (videoClip && cache.storeBytes(a.compositeKey(), chitra::CacheTier::Video, "mp4", *videoClip).isEmpty())
+                    return false;
+                return true;
+            };
+
+            if (!addCloud("vid-cached", "CLIP_01.MP4", 1796800004000LL, chitra::FlagVideo, posterBlue, &vidBytes))
+                return false;
+            if (!addCloud("vid-offline", "OFFLINE_02.MOV", 1796800003000LL, chitra::FlagVideo, posterRed, nullptr))
+                return false;
+            if (!addCloud("live-cached", "LIVE_03.HEIC", 1796800002000LL, chitra::FlagLivePhoto, liveGreen, &liveBytes))
+                return false;
+            if (!addCloud("still-04", "STILL_04.JPG", 1796800001000LL, chitra::FlagNone, stillAmber, nullptr))
+                return false;
+            if (!db.syncLocalAssets("icloud", assets))
+                return false;
+
+            sqlite3 *raw = nullptr;
+            if (sqlite3_open(QDir(dataDir).filePath("catalog.db").toUtf8().constData(), &raw) != SQLITE_OK)
+                return false;
+            const int rc = sqlite3_exec(raw, "UPDATE assets SET is_live_photo = 1 WHERE asset_id = 'live-cached';",
+                                        nullptr, nullptr, nullptr);
+            sqlite3_close(raw);
+            return rc == SQLITE_OK;
+        }));
+
+        // Before opening any video/Live Photo, the QtMultimedia Loader MUST stay inactive (zero startup cost).
+        auto *loader = named(ui.root, "videoPlayerLoader");
+        QVERIFY(loader);
+        QVERIFY(!loader->property("active").toBool());
+
+        // 1. Open cached video (index 0) via real double-click on the grid tile.
+        QTRY_VERIFY(ui.visibleTile("icloud|vid-cached") != nullptr);
+        doubleClick(ui.window, ui.visibleTile("icloud|vid-cached"));
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("vid-cached"));
+        QTRY_VERIFY(loader->property("active").toBool());
+
+        QQuickItem *playerView = nullptr;
+        QTRY_VERIFY((playerView = named(ui.root, "videoPlayerView")) != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(playerView->property("playing").toBool(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(playerView->property("durationMs").toInt() > 0, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(playerView->property("frameReady").toBool(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(playerView->property("positionMs").toInt() > 0, 5000);
+
+        auto *controlsBar = named(playerView, "videoControlsBar");
+        auto *playPauseBtn = named(playerView, "videoPlayPauseButton");
+        auto *seekSlider = named(playerView, "videoSeekSlider");
+        auto *muteBtn = named(playerView, "videoMuteButton");
+        QVERIFY(controlsBar && controlsBar->isVisible() && inViewport(controlsBar, ui.root));
+        QVERIFY(playPauseBtn && playPauseBtn->isVisible() && inViewport(playPauseBtn, ui.root));
+        QVERIFY(seekSlider && seekSlider->isVisible() && inViewport(seekSlider, ui.root));
+        QVERIFY(muteBtn && muteBtn->isVisible() && inViewport(muteBtn, ui.root));
+        QVERIFY(ui.snapshot("video-viewer"));
+
+        // Space pauses and resumes video playback (does NOT close the viewer!).
+        pressKey(ui.window, Qt::Key_Space);
+        QTRY_VERIFY(playerView->property("paused").toBool());
+        QVERIFY(ui.backend->viewerOpen());
+        pressKey(ui.window, Qt::Key_Space);
+        QTRY_VERIFY(playerView->property("playing").toBool());
+
+        // M mutes, clicking Mute button unmutes.
+        QVERIFY(!playerView->property("muted").toBool());
+        pressChar(ui.window, 'M');
+        QTRY_VERIFY(playerView->property("muted").toBool());
+        click(ui.window, muteBtn);
+        QTRY_VERIFY(!playerView->property("muted").toBool());
+
+        // '.' pauses and steps a frame forward.
+        const int beforeStep = playerView->property("positionMs").toInt();
+        pressChar(ui.window, '.');
+        QTRY_VERIFY(playerView->property("paused").toBool());
+        QVERIFY(playerView->property("positionMs").toInt() >= beforeStep);
+
+        // 2. Step to offline uncached video (index 1): Loader unloads, non-blocking status pill + Retry appear.
+        click(ui.window, named(ui.root, "viewerNextButton"));
+        QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("vid-offline"));
+        QTRY_VERIFY(!loader->property("active").toBool());
+        auto *statusPill = named(ui.root, "viewerMediaStatusPill");
+        auto *retryBtn = named(ui.root, "viewerMediaRetryButton");
+        QVERIFY(statusPill && statusPill->isVisible() && inViewport(statusPill, ui.root));
+        QVERIFY(retryBtn && retryBtn->isVisible() && inViewport(retryBtn, ui.root));
+        auto *viewerImg = named(ui.root, "viewerImage");
+        QVERIFY(viewerImg);
+        QTRY_COMPARE(viewerImg->property("status").toInt(), 1);
+
+        // 3. Step to cached Live Photo (index 2): Loader stays inactive until user triggers playback.
+        click(ui.window, named(ui.root, "viewerNextButton"));
+        QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("live-cached"));
+        QVERIFY(!loader->property("active").toBool());
+        QVERIFY(!ui.backend->viewerLivePlaying());
+        auto *liveBtn = named(ui.root, "viewerLiveButton");
+        QVERIFY(liveBtn && liveBtn->isVisible() && inViewport(liveBtn, ui.root));
+        QTRY_COMPARE(viewerImg->property("status").toInt(), 1);
+        QVERIFY(ui.snapshot("live-photo-still"));
+
+        // Click LIVE button -> plays the 0.5 s Live Photo clip, then automatically returns to still on end.
+        click(ui.window, liveBtn);
+        QTRY_VERIFY(ui.backend->viewerLivePlaying());
+        QTRY_VERIFY(loader->property("active").toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->viewerLivePlaying(), 5000);
+        QTRY_VERIFY(!loader->property("active").toBool());
+
+        // Shift+Space triggers Live Photo playback as well.
+        QTest::keyClick(ui.window, Qt::Key_Space, Qt::ShiftModifier);
+        QTRY_VERIFY(ui.backend->viewerLivePlaying());
+        QTRY_VERIFY(loader->property("active").toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->viewerLivePlaying(), 5000);
+
+        // Press-and-hold on viewerLiveHoldArea starts Live Photo playback and stops on release.
+        auto *holdArea = named(ui.root, "viewerLiveHoldArea");
+        QVERIFY(holdArea);
+        const QPoint center = holdArea->mapToScene(QPointF(holdArea->width() / 2.0, holdArea->height() / 2.0)).toPoint();
+        QTest::mousePress(ui.window, Qt::LeftButton, Qt::NoModifier, center);
+        QTRY_VERIFY_WITH_TIMEOUT(ui.backend->viewerLivePlaying(), 1500);
+        QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, center);
+        QTRY_VERIFY(!ui.backend->viewerLivePlaying());
+        QTRY_VERIFY(!loader->property("active").toBool());
+
+        // 4. Step to plain still photo (index 3) and close viewer with Space (still quick-look close works!).
+        click(ui.window, named(ui.root, "viewerNextButton"));
+        QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("still-04"));
+        QVERIFY(!liveBtn->isVisible());
+        QVERIFY(!loader->property("active").toBool());
+        pressKey(ui.window, Qt::Key_Space);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+        QVERIFY(!loader->property("active").toBool());
+
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 };

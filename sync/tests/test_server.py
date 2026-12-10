@@ -1053,6 +1053,300 @@ class SyncServerTests(unittest.TestCase):
             finally:
                 srv.shutdown()
 
+    def test_video_and_live_photo_downloads_adjusted_videos_and_live_detection(self) -> None:
+        now = dt.datetime(2026, 12, 9, 16, 0, tzinfo=dt.timezone.utc)
+        mp4_payload = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom" + b"\x00" * 64
+        mov_payload = b"\x00\x00\x00\x14ftypqt  \x00\x00\x02\x00qt  " + b"\x00" * 64
+        slomo_payload = b"\x00\x00\x00\x18ftypisom\x00\x00\x00\x00isom" + b"\x00" * 64
+
+        # 1. Standard iCloud video: video tier downloads medium stream and allows MP4 ftyp header.
+        vid = _FakeAsset(
+            "asset-video-1",
+            "CLIP_0001.MOV",
+            now,
+            item_type="movie",
+            payload_override=mp4_payload,
+        )
+
+        # 2. Adjusted/slo-mo iCloud video: CPLAsset has rendered resVidMedRes downloadURL.
+        slomo = _FakeAsset(
+            "asset-slomo-1",
+            "SLOMO_0002.MOV",
+            now - dt.timedelta(minutes=1),
+            item_type="movie",
+        )
+        slomo.asset_record["fields"]["adjustmentType"] = {"value": "com.apple.video.slomo"}
+        slomo.asset_record["fields"]["resVidMedRes"] = {
+            "value": {"downloadURL": "https://cdn.example.invalid/slomo-rendered.mp4"}
+        }
+
+        class _FakeSession:
+            def get(self, url: str, **_kwargs):
+                assert url == "https://cdn.example.invalid/slomo-rendered.mp4"
+                return _StreamingResponse([slomo_payload])
+
+        slomo._service = SimpleNamespace(session=_FakeSession())
+
+        # 3. Live Photo: is_live_photo detected from master_record resOriginalVidComplRes even if
+        #    asset.is_live_photo is False; video tier downloads original_video as .mov into videos/.
+        live = _FakeAsset(
+            "asset-live-1",
+            "IMG_0003.HEIC",
+            now - dt.timedelta(minutes=2),
+            item_type="image",
+            versions={
+                "thumb": {"checksum": "cs_live_thumb", "size": 12},
+                "medium": {"checksum": "cs_live_med", "size": 24},
+                "original": {"checksum": "cs_live_heic", "size": 36},
+                "original_video": {"checksum": "cs_live_mov", "size": 128},
+                "medium_video": {"checksum": "cs_live_mov_med", "size": 64},
+            },
+            payload_override=mov_payload,
+        )
+        live.is_live_photo = False
+        live.master_record = {
+            "fields": {
+                "resOriginalVidComplRes": {"value": {"downloadURL": "https://cdn.example.invalid/live.mov"}}
+            }
+        }
+
+        # 4. Plain still photo with no companion video: video tier emits asset_failed.
+        still = _FakeAsset(
+            "asset-still-1",
+            "IMG_0004.JPG",
+            now - dt.timedelta(minutes=3),
+            item_type="image",
+        )
+        still.is_live_photo = False
+
+        lib = _FakeLibrary("PrimarySync", [vid, slomo, live, still])
+        fake_api = _FakeService({"root": lib})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / "cache"
+            db_path = Path(tmp) / "catalog.db"
+            out = io.StringIO()
+            srv = SyncServer(
+                db_path=db_path,
+                cache_dir=cache_dir,
+                session_dir=Path(tmp) / "session",
+                out_stream=out,
+                err_stream=io.StringIO(),
+                service_factory=lambda *a, **kw: fake_api,
+                load_apple_id_fn=lambda: "alice@example.com",
+                save_apple_id_fn=lambda _: True,
+            )
+            try:
+                srv._do_auth_resume("alice@example.com")
+                srv._run_sync("incremental")
+
+                conn = sqlite3.connect(db_path)
+                live_flag = conn.execute(
+                    "SELECT is_live_photo FROM assets WHERE asset_id = 'asset-live-1'"
+                ).fetchone()[0]
+                self.assertEqual(live_flag, 1)
+
+                # Regular video download.
+                srv._download_one("asset-video-1", "video")
+                # Adjusted slo-mo video prefers CPLAsset rendered derivative (no master download).
+                slomo_calls_before = slomo.download_calls
+                srv._download_one("asset-slomo-1", "video")
+                # Live Photo companion video downloads into videos/*.mov.
+                srv._download_one("asset-live-1", "video")
+                # Plain still photo has no video resource -> asset_failed.
+                srv._download_one("asset-still-1", "video")
+
+                events = _parse_events(out)
+                ready_by_id = {
+                    e["asset_id"]: e
+                    for e in events
+                    if e.get("event") == "asset_ready" and e.get("tier") == "video"
+                }
+                self.assertIn("asset-video-1", ready_by_id)
+                self.assertTrue(ready_by_id["asset-video-1"]["rel_path"].startswith("videos/"))
+                self.assertEqual((cache_dir / ready_by_id["asset-video-1"]["rel_path"]).read_bytes(), mp4_payload)
+
+                self.assertIn("asset-slomo-1", ready_by_id)
+                self.assertEqual((cache_dir / ready_by_id["asset-slomo-1"]["rel_path"]).read_bytes(), slomo_payload)
+                self.assertEqual(slomo.download_calls, slomo_calls_before)
+
+                self.assertIn("asset-live-1", ready_by_id)
+                self.assertTrue(ready_by_id["asset-live-1"]["rel_path"].endswith(".mov"))
+                self.assertEqual((cache_dir / ready_by_id["asset-live-1"]["rel_path"]).read_bytes(), mov_payload)
+
+                still_failed = [
+                    e for e in events
+                    if e.get("event") == "asset_failed"
+                    and e.get("asset_id") == "asset-still-1"
+                    and e.get("tier") == "video"
+                ]
+                self.assertEqual(len(still_failed), 1)
+                conn.close()
+            finally:
+                srv.shutdown()
+
+    def test_viewer_preempts_thumb_backlog_and_cancelled_thumbs_are_pruned(self) -> None:
+        now = dt.datetime(2026, 12, 9, 16, 0, tzinfo=dt.timezone.utc)
+        old_thumbs = [
+            _FakeAsset(f"thumb-{i:03d}", f"IMG_{i:03d}.JPG", now - dt.timedelta(days=500 + i))
+            for i in range(40)
+        ]
+        target_vid = _FakeAsset(
+            "old-video-target",
+            "OLD_CLIP.MOV",
+            now - dt.timedelta(days=900),
+            item_type="movie",
+        )
+        orig_download = target_vid.download
+
+        def _vid_download(version: str = "original"):
+            if version in ("medium", "original", "thumb"):
+                return _StreamingResponse([b"\x00\x00\x00\x18ftypmp42" + b"X" * 1024, b"Y" * 1024])
+            return orig_download(version)
+
+        target_vid.download = _vid_download  # type: ignore[method-assign]
+        lib = _FakeLibrary("PrimarySync", [*old_thumbs, target_vid])
+        fake_api = _FakeService({"root": lib})
+
+        # Seed DB cold (nothing in _live_assets or _pinned_head_assets).
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "catalog.db"
+            cache_dir = Path(tmp) / "cache"
+            out = io.StringIO()
+            srv = SyncServer(
+                db_path=db_path,
+                cache_dir=cache_dir,
+                session_dir=Path(tmp) / "session",
+                out_stream=out,
+                err_stream=io.StringIO(),
+                service_factory=lambda *a, **kw: fake_api,
+                load_apple_id_fn=lambda: "alice@example.com",
+                save_apple_id_fn=lambda _: True,
+            )
+            try:
+                srv._do_auth_resume("alice@example.com")
+                # Insert all rows directly in DB without populating in-memory _live_assets.
+                from chitra_sync.server import _asset_to_row
+                srv.db.upsert_asset_batch([_asset_to_row(a, "PrimarySync") for a in [*old_thumbs, target_vid]])
+
+                # Pause auth briefly to enqueue 40 thumbs, cancel 35 of them, and enqueue viewer video + display.
+                srv._auth_ready.clear()
+                srv.handle_command({
+                    "cmd": "fetch_assets",
+                    "tier": "thumb",
+                    "asset_ids": [a.asset_id for a in old_thumbs],
+                    "priority": "normal",
+                })
+                cancelled_ids = [a.asset_id for a in old_thumbs[:35]]
+                srv.handle_command({
+                    "cmd": "cancel_fetches",
+                    "tier": "thumb",
+                    "asset_ids": cancelled_ids,
+                })
+                # Cancelled thumbnails must already be pruned from _resolve_pending.
+                with srv._resolve_cond:
+                    pending_ids = {aid for aid, _ in srv._resolve_pending}
+                self.assertTrue(pending_ids.isdisjoint(set(cancelled_ids)))
+
+                # Enqueue high-priority viewer video + display for an older asset.
+                srv.handle_command({
+                    "cmd": "fetch_assets",
+                    "tier": "video",
+                    "asset_ids": ["old-video-target"],
+                    "priority": "high",
+                })
+                srv.handle_command({
+                    "cmd": "fetch_assets",
+                    "tier": "display",
+                    "asset_ids": ["old-video-target"],
+                    "priority": "high",
+                })
+                srv._auth_ready.set()
+
+                deadline = time.monotonic() + 5.0
+                ready_tiers: set[str] = set()
+                while time.monotonic() < deadline and ready_tiers != {"video", "display"}:
+                    for e in _parse_events(out):
+                        if e.get("event") == "asset_ready" and e.get("asset_id") == "old-video-target":
+                            ready_tiers.add(e["tier"])
+                    if ready_tiers != {"video", "display"}:
+                        time.sleep(0.02)
+
+                self.assertEqual(ready_tiers, {"video", "display"})
+                # Cancelled thumbnails must never have been looked up in CloudKit.
+                looked_up = {
+                    rn
+                    for names, _ in lib.all._client.lookup_calls
+                    for rn in names
+                }
+                self.assertTrue(looked_up.isdisjoint(set(cancelled_ids)))
+            finally:
+                srv.shutdown()
+
+    def test_cdn_403_expired_url_retries_via_lookup_without_expiring_session(self) -> None:
+        now = dt.datetime(2026, 12, 9, 16, 0, tzinfo=dt.timezone.utc)
+        mp4_payload = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom" + b"\x00" * 64
+        attempts = {"count": 0}
+
+        class _ExpiringSession:
+            def get(self, url: str, **_kwargs):
+                attempts["count"] += 1
+                if attempts["count"] == 1:
+                    return SimpleNamespace(status_code=403, close=lambda: None)
+                return _StreamingResponse([mp4_payload])
+
+        vid = _FakeAsset("asset-cdn-403", "EXPIRING.MOV", now, item_type="movie")
+        vid._service = SimpleNamespace(session=_ExpiringSession())
+        vid.download_url = lambda _v: "https://cvws.icloud-content.com/signed-url"
+
+        lib = _FakeLibrary("PrimarySync", [vid])
+        fake_api = _FakeService({"root": lib})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / "cache"
+            out = io.StringIO()
+            srv = SyncServer(
+                db_path=Path(tmp) / "catalog.db",
+                cache_dir=cache_dir,
+                session_dir=Path(tmp) / "session",
+                out_stream=out,
+                err_stream=io.StringIO(),
+                service_factory=lambda *a, **kw: fake_api,
+                load_apple_id_fn=lambda: "alice@example.com",
+                save_apple_id_fn=lambda _: True,
+            )
+            try:
+                srv._do_auth_resume("alice@example.com")
+                srv._run_sync("incremental")
+                # Wait briefly for any eager thumb fetch triggered by sync, then reset counters.
+                time.sleep(0.1)
+                lib.all._client.lookup_calls.clear()
+                attempts["count"] = 0
+
+                srv._download_one("asset-cdn-403", "video")
+                events = _parse_events(out)
+
+                # Must NOT emit session_expired or clear _auth_ready!
+                self.assertTrue(srv._auth_ready.is_set())
+                self.assertFalse(
+                    any(e.get("event") == "auth_state" and e.get("state") == "session_expired" for e in events)
+                )
+                # Must have refreshed URL via CloudKit records/lookup and succeeded on attempt 2.
+                self.assertEqual(attempts["count"], 2)
+                self.assertTrue(
+                    any("asset-cdn-403" in names for names, _ in lib.all._client.lookup_calls)
+                )
+                ready = [
+                    e for e in events
+                    if e.get("event") == "asset_ready"
+                    and e.get("asset_id") == "asset-cdn-403"
+                    and e.get("tier") == "video"
+                ]
+                self.assertEqual(len(ready), 1)
+                self.assertEqual((cache_dir / ready[0]["rel_path"]).read_bytes(), mp4_payload)
+            finally:
+                srv.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

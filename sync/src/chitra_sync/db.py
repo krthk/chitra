@@ -17,7 +17,7 @@ from . import schema
 
 def sharded_rel_path(tier: str, cache_key: str, ext: str) -> str:
     """Match C++ CacheManager::shardedRelPath byte-for-byte."""
-    tier_dir = {"thumb": "thumbs", "display": "display", "original": "originals"}.get(tier, "thumbs")
+    tier_dir = {"thumb": "thumbs", "display": "display", "original": "originals", "video": "videos"}.get(tier, "thumbs")
     safe_ext = "".join(ch for ch in ext.strip().lower().lstrip(".") if ch.isalnum()) or "bin"
     digest = hashlib.sha256(cache_key.encode("utf-8")).hexdigest()
     return f"{tier_dir}/{digest[:2]}/{digest[2:4]}/{digest}.{safe_ext}"
@@ -366,6 +366,7 @@ class SyncDatabase:
             row = self._conn.execute(
                 """
                 SELECT a.asset_id, a.zone_name, a.master_id, a.edited_checksum,
+                       a.is_live_photo, a.has_adjustments,
                        m.filename, m.item_type, m.thumb_checksum, m.medium_checksum, m.original_checksum
                 FROM assets a
                 LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id
@@ -389,6 +390,7 @@ class SyncDatabase:
                 rows = self._conn.execute(
                     f"""
                     SELECT a.asset_id, a.zone_name, a.master_id, a.edited_checksum,
+                           a.is_live_photo, a.has_adjustments,
                            m.filename, m.item_type, m.thumb_checksum, m.medium_checksum, m.original_checksum
                     FROM assets a
                     LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id

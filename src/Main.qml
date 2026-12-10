@@ -20,7 +20,11 @@ ApplicationWindow {
 
     readonly property bool rightToLeft: Application.layoutDirection === Qt.RightToLeft
     property bool sidebarOpen: true
+    property bool videoMuted: false
 
+    readonly property bool viewerIsVideo: backend.viewerOpen && Boolean(backend.viewerAsset.isVideo)
+    readonly property bool viewerIsLivePhoto: backend.viewerOpen && Boolean(backend.viewerAsset.isLivePhoto && !backend.viewerAsset.isVideo)
+    readonly property var activeVideoPlayer: videoPlayerLoader.item
     readonly property bool dialogTyping: signInDialog.opened || twoFactorDialog.opened || debugDialog.opened
     readonly property bool typing: dialogTyping || help.opened
 
@@ -133,6 +137,10 @@ ApplicationWindow {
             gridArea.updateActiveMonth()
             viewportPrioTimer.restart()
         }
+        function onViewerChanged() {
+            if (!backend.viewerOpen)
+                viewportPrioTimer.restart()
+        }
     }
 
     // Prioritizes thumbnails for the exact rows currently visible in the user's viewport.
@@ -182,17 +190,62 @@ ApplicationWindow {
     Shortcut {
         sequence: "Space"
         enabled: !win.typing && backend.totalCount > 0
-        onActivated: backend.viewerOpen ? backend.closeViewer() : backend.openFocused()
+        onActivated: {
+            if (!backend.viewerOpen) {
+                backend.openFocused()
+            } else if (win.viewerIsVideo) {
+                if (win.activeVideoPlayer)
+                    win.activeVideoPlayer.togglePlayPause()
+                else if (backend.viewerMediaError !== "")
+                    backend.retryViewerMedia()
+            } else {
+                backend.closeViewer()
+            }
+        }
+    }
+    Shortcut {
+        sequence: "Shift+Space"
+        enabled: !win.typing && win.viewerIsLivePhoto
+        onActivated: backend.toggleLivePhotoPlayback()
+    }
+    Shortcut {
+        sequence: "M"
+        enabled: !win.typing && (win.viewerIsVideo || win.viewerIsLivePhoto)
+        onActivated: win.videoMuted = !win.videoMuted
+    }
+    Shortcut {
+        sequence: ","
+        enabled: !win.typing && win.viewerIsVideo && Boolean(win.activeVideoPlayer)
+        onActivated: win.activeVideoPlayer.stepFrame(-1)
+    }
+    Shortcut {
+        sequence: "."
+        enabled: !win.typing && win.viewerIsVideo && Boolean(win.activeVideoPlayer)
+        onActivated: win.activeVideoPlayer.stepFrame(1)
     }
     Shortcut {
         sequence: "Left"
         enabled: !win.typing && backend.totalCount > 0
-        onActivated: backend.viewerOpen ? backend.stepViewer(-1) : backend.moveFocus(-1)
+        onActivated: {
+            if (win.viewerIsVideo && win.activeVideoPlayer && win.activeVideoPlayer.playing)
+                win.activeVideoPlayer.seekBy(-5000)
+            else if (backend.viewerOpen)
+                backend.stepViewer(-1)
+            else
+                backend.moveFocus(-1)
+        }
     }
     Shortcut {
         sequence: "Right"
         enabled: !win.typing && backend.totalCount > 0
-        onActivated: backend.viewerOpen ? backend.stepViewer(1) : backend.moveFocus(1)
+        onActivated: {
+            if (win.viewerIsVideo && win.activeVideoPlayer && win.activeVideoPlayer.playing)
+                win.activeVideoPlayer.seekBy(5000)
+            else if (backend.viewerOpen)
+                backend.stepViewer(1)
+            else
+                backend.moveFocus(1)
+        }
     }
     Shortcut {
         sequence: "Up"
@@ -1187,6 +1240,170 @@ ApplicationWindow {
                                 )
                             }
 
+                            // Lazy-loaded QtMultimedia video / Live Photo player (zero startup/idle cost).
+                            Loader {
+                                id: videoPlayerLoader
+                                objectName: "videoPlayerLoader"
+                                anchors.fill: parent
+                                anchors.margins: 16
+                                active: backend.viewerOpen
+                                        && backend.viewerMediaUrl !== ""
+                                        && (win.viewerIsVideo || (win.viewerIsLivePhoto && backend.viewerLivePlaying))
+                                source: "qrc:/VideoPlayerView.qml"
+                                onLoaded: {
+                                    const p = win.activeVideoPlayer
+                                    if (!p)
+                                        return
+                                    p.mediaSource = Qt.binding(() => backend.viewerMediaUrl)
+                                    p.livePhotoMode = Qt.binding(() => win.viewerIsLivePhoto)
+                                    p.muted = Qt.binding(() => win.videoMuted)
+                                    p.surfaceColor = Qt.binding(() => theme.colors.lighter_background || theme.background)
+                                    p.foregroundColor = Qt.binding(() => theme.foreground)
+                                    p.accentColor = Qt.binding(() => theme.accent)
+                                    p.accentForegroundColor = Qt.binding(() => theme.accentForeground)
+                                    p.mutedColor = Qt.binding(() => theme.colors.muted || theme.foreground)
+                                    p.borderColor = Qt.binding(() => theme.colors.selection || theme.foreground)
+                                    p.cornerRadius = Qt.binding(() => theme.radius)
+                                    p.livePlaybackFinished.connect(() => backend.stopLivePhotoPlayback())
+                                    p.muteRequested.connect(m => { win.videoMuted = m })
+                                }
+                            }
+
+                            // Press-and-hold anywhere on a Live Photo still to play its motion clip.
+                            MouseArea {
+                                id: viewerLiveHoldArea
+                                objectName: "viewerLiveHoldArea"
+                                anchors.fill: parent
+                                enabled: win.viewerIsLivePhoto
+                                pressAndHoldInterval: 220
+                                property bool holdingLive: false
+                                onPressAndHold: {
+                                    holdingLive = true
+                                    backend.startLivePhotoPlayback()
+                                }
+                                onReleased: {
+                                    if (holdingLive) {
+                                        holdingLive = false
+                                        backend.stopLivePhotoPlayback()
+                                    }
+                                }
+                                onCanceled: {
+                                    if (holdingLive) {
+                                        holdingLive = false
+                                        backend.stopLivePhotoPlayback()
+                                    }
+                                }
+                            }
+
+                            // Interactive Live Photo badge in the viewer corner (click or Shift+Space to play).
+                            Button {
+                                id: viewerLiveBtn
+                                objectName: "viewerLiveButton"
+                                visible: win.viewerIsLivePhoto
+                                anchors.top: parent.top
+                                anchors.left: parent.left
+                                anchors.margins: 24
+                                z: 5
+                                implicitHeight: 30
+                                leftPadding: 10
+                                rightPadding: 10
+                                focusPolicy: Qt.NoFocus
+                                Accessible.role: Accessible.Button
+                                Accessible.name: backend.viewerLivePlaying
+                                                 ? qsTr("Stop Live Photo")
+                                                 : qsTr("Play Live Photo")
+                                onClicked: backend.toggleLivePhotoPlayback()
+                                background: Rectangle {
+                                    radius: Math.max(4, Math.min(8, theme.radius))
+                                    color: backend.viewerLivePlaying
+                                           ? theme.accent
+                                           : (viewerLiveBtn.hovered ? "#CC000000" : "#99000000")
+                                    border.color: backend.viewerLivePlaying ? theme.accent : "#55FFFFFF"
+                                    border.width: 1
+                                }
+                                contentItem: Label {
+                                    text: backend.viewerMediaLoading
+                                          ? qsTr("LIVE…")
+                                          : qsTr("LIVE")
+                                    font.pixelSize: 11
+                                    font.bold: true
+                                    color: backend.viewerLivePlaying ? theme.accentForeground : "#FFFFFF"
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                            }
+
+                            // Video / Live Photo download progress or error status pill.
+                            Rectangle {
+                                id: viewerMediaStatusPill
+                                objectName: "viewerMediaStatusPill"
+                                visible: backend.viewerOpen
+                                         && (win.viewerIsVideo || win.viewerIsLivePhoto)
+                                         && (backend.viewerMediaLoading || backend.viewerMediaError !== "")
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                anchors.bottom: parent.bottom
+                                anchors.bottomMargin: 20
+                                z: 5
+                                width: Math.min(parent.width - 48, mediaStatusRow.implicitWidth + 24)
+                                height: Math.max(40, mediaStatusRow.implicitHeight + 14)
+                                radius: Math.max(6, Math.min(12, theme.radius + 4))
+                                color: theme.colors.lighter_background || theme.background
+                                border.width: 1
+                                border.color: backend.viewerMediaError !== ""
+                                              ? (theme.colors.red || theme.accent)
+                                              : (theme.colors.selection || theme.accent)
+
+                                RowLayout {
+                                    id: mediaStatusRow
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 12
+                                    anchors.rightMargin: 10
+                                    spacing: 10
+
+                                    BusyIndicator {
+                                        visible: backend.viewerMediaLoading
+                                        running: visible
+                                        implicitWidth: 18
+                                        implicitHeight: 18
+                                    }
+
+                                    Label {
+                                        objectName: "viewerMediaStatusLabel"
+                                        font.pixelSize: 13
+                                        color: backend.viewerMediaError !== ""
+                                               ? (theme.colors.red || theme.foreground)
+                                               : theme.foreground
+                                        text: {
+                                            const _lang = translator.language
+                                            if (!backend.viewerMediaLoading)
+                                                return backend.viewerMediaError
+                                            if (win.viewerIsLivePhoto)
+                                                return qsTr("Loading Live Photo…")
+                                            if (backend.viewerMediaTotalMb > 0.05) {
+                                                return qsTr("Downloading video… %1 / %2 MB")
+                                                    .arg(backend.viewerMediaReceivedMb.toLocaleString(Qt.locale(), 'f', 1))
+                                                    .arg(backend.viewerMediaTotalMb.toLocaleString(Qt.locale(), 'f', 1))
+                                            }
+                                            if (backend.viewerMediaReceivedMb > 0.05) {
+                                                return qsTr("Downloading video… %1 MB")
+                                                    .arg(backend.viewerMediaReceivedMb.toLocaleString(Qt.locale(), 'f', 1))
+                                            }
+                                            return qsTr("Downloading video…")
+                                        }
+                                    }
+
+                                    SecondaryButton {
+                                        objectName: "viewerMediaRetryButton"
+                                        visible: !backend.viewerMediaLoading && backend.viewerMediaError !== ""
+                                        implicitHeight: 28
+                                        leftPadding: 10
+                                        rightPadding: 10
+                                        text: qsTr("Retry")
+                                        onClicked: backend.retryViewerMedia()
+                                    }
+                                }
+                            }
+
                             BusyIndicator {
                                 anchors.centerIn: parent
                                 running: backend.viewerOpen && viewerImage.status === Image.Loading
@@ -1551,7 +1768,10 @@ ApplicationWindow {
                 model: [
                     { keys: "← → ↑ ↓ / H J K L", action: qsTr("Navigate photos") },
                     { keys: "PgUp / PgDn / Home / End", action: qsTr("Jump by page or to start/end") },
-                    { keys: "Enter / Space", action: qsTr("Open or close viewer") },
+                    { keys: "Enter / Space", action: qsTr("Open, close, or play/pause video") },
+                    { keys: "Shift+Space", action: qsTr("Play Live Photo") },
+                    { keys: "← → / , .", action: qsTr("Seek video or step frames") },
+                    { keys: "M", action: qsTr("Mute or unmute video") },
                     { keys: "X / Shift+Click", action: qsTr("Select photos for batch export") },
                     { keys: "Ctrl+C", action: qsTr("Copy photo to clipboard") },
                     { keys: "Ctrl+S", action: qsTr("Export original photo(s)") },
