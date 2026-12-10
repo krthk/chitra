@@ -458,6 +458,8 @@ Item {
 
                             Text {
                                 text: lblRoot.labelText
+                                // Hinted glyphs: the default distance-field text looks soft at label sizes.
+                                renderType: Text.NativeRendering
                                 horizontalAlignment: Text.AlignHCenter
                                 x: Math.round(-implicitWidth * 0.5)
                                 y: lblRoot.isCity
@@ -467,21 +469,21 @@ Item {
                                 styleColor: lblRoot.isMarine ? root.oceanHaloColor : root.landHaloColor
                                 font.italic: lblRoot.isMarine || lblRoot.isLandform
                                 font.weight: {
-                                    if (lblRoot.isCountry) return Font.DemiBold
+                                    if (lblRoot.isCountry) return Font.Medium
                                     if (lblRoot.isCity && lblRoot.labelSize === 0) return Font.DemiBold
                                     if (lblRoot.isState || lblRoot.isMarine || lblRoot.isLandform) return Font.Medium
                                     return Font.Normal
                                 }
                                 font.pixelSize: {
-                                    if (lblRoot.isCountry) return lblRoot.labelSize === 0 ? 13 : (lblRoot.labelSize === 1 ? 11 : 10)
+                                    if (lblRoot.isCountry) return lblRoot.labelSize === 0 ? 11 : (lblRoot.labelSize === 1 ? 10 : 9)
                                     if (lblRoot.isMarine) return lblRoot.labelSize === 0 ? 12 : 10
                                     if (lblRoot.isLandform) return lblRoot.labelSize === 0 ? 11 : 10
-                                    if (lblRoot.isState) return 10
-                                    return lblRoot.labelSize === 0 ? 13 : (lblRoot.labelSize === 1 ? 12 : 11)
+                                    if (lblRoot.isState) return 9
+                                    return lblRoot.labelSize === 0 ? 12 : 11
                                 }
                                 font.letterSpacing: {
                                     if (lblRoot.isMarine) return lblRoot.labelSize === 0 ? 1.8 : 1.0
-                                    if (lblRoot.isCountry) return 1.1
+                                    if (lblRoot.isCountry) return 0.6
                                     if (lblRoot.isLandform) return 0.9
                                     if (lblRoot.isState) return 0.7
                                     return 0.0
