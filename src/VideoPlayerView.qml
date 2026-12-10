@@ -30,6 +30,8 @@ Item {
         || player.mediaStatus === MediaPlayer.BufferingMedia
         || player.mediaStatus === MediaPlayer.EndOfMedia
     )
+    // True once a decoded frame can cover the still underneath (sourceRect is empty until then).
+    readonly property bool showingFrame: frameReady && !hasError && videoOut.sourceRect.width > 0
     readonly property int positionMs: player.position
     readonly property int durationMs: player.duration
     readonly property bool shouldLoop: !root.livePhotoMode && player.duration > 0 && player.duration <= 15000

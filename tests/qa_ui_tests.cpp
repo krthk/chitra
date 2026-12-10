@@ -2165,13 +2165,14 @@ private slots:
         const QString ffmpegBin = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
         QVERIFY2(!ffmpegBin.isEmpty(), "ffmpeg is required (dependency of qt6-multimedia-ffmpeg)");
 
-        auto makeTestMp4 = [&](const QString &outPath, const QString &colorHex, const QString &durationSec) {
+        auto makeTestMp4 = [&](const QString &outPath, const QString &colorHex, const QString &durationSec,
+                               const QString &size) {
             QProcess p;
             p.start(ffmpegBin, {
                 QStringLiteral("-y"),
                 QStringLiteral("-loglevel"), QStringLiteral("error"),
                 QStringLiteral("-f"), QStringLiteral("lavfi"),
-                QStringLiteral("-i"), QStringLiteral("color=c=%1:s=160x120:r=15:d=%2").arg(colorHex, durationSec),
+                QStringLiteral("-i"), QStringLiteral("color=c=%1:s=%2:r=15:d=%3").arg(colorHex, size, durationSec),
                 QStringLiteral("-c:v"), QStringLiteral("mpeg4"),
                 QStringLiteral("-pix_fmt"), QStringLiteral("yuv420p"),
                 QStringLiteral("-movflags"), QStringLiteral("+faststart"),
@@ -2189,8 +2190,9 @@ private slots:
 
         const QString vidMp4Path = ui.dir.filePath("sample_video.mp4");
         const QString liveMp4Path = ui.dir.filePath("sample_live.mp4");
-        QVERIFY(makeTestMp4(vidMp4Path, QStringLiteral("0x1e88e5"), QStringLiteral("3.0")));
-        QVERIFY(makeTestMp4(liveMp4Path, QStringLiteral("0x43a047"), QStringLiteral("0.5")));
+        QVERIFY(makeTestMp4(vidMp4Path, QStringLiteral("0x1e88e5"), QStringLiteral("3.0"), QStringLiteral("160x120")));
+        // Real motion clips are often cropped differently from their still: square clip, 4:3 still.
+        QVERIFY(makeTestMp4(liveMp4Path, QStringLiteral("0xd81b60"), QStringLiteral("2.0"), QStringLiteral("120x120")));
 
         QFile vidFile(vidMp4Path);
         QVERIFY(vidFile.open(QIODevice::ReadOnly));
@@ -2336,7 +2338,7 @@ private slots:
         QTRY_COMPARE(viewerImg->property("status").toInt(), 1);
         QVERIFY(ui.snapshot("live-photo-still"));
 
-        // Click LIVE button -> plays the 0.5 s Live Photo clip, then automatically returns to still on end.
+        // Click LIVE button -> plays the 2 s Live Photo clip, then automatically returns to still on end.
         click(ui.window, liveBtn);
         QTRY_VERIFY(ui.backend->viewerLivePlaying());
         QTRY_VERIFY(loader->property("active").toBool());
@@ -2353,11 +2355,29 @@ private slots:
         auto *holdArea = named(ui.root, "viewerLiveHoldArea");
         QVERIFY(holdArea);
         const QPoint center = holdArea->mapToScene(QPointF(holdArea->width() / 2.0, holdArea->height() / 2.0)).toPoint();
+        // A point inside the still but left of the square clip once both are fitted to the viewer.
+        auto *zoom = named(ui.root, "viewerZoom");
+        QVERIFY(zoom);
+        const qreal fit = zoom->property("zoomScale").toReal();
+        const QPoint stillEdge = zoom->mapToScene(QPointF(zoom->property("originX").toReal() + 8 * fit,
+                                                          zoom->property("originY").toReal() + 30 * fit)).toPoint();
+        auto pixel = [&](const QPoint &at) {
+            const QImage frame = ui.window->grabWindow();
+            return frame.pixelColor(at * frame.devicePixelRatio());
+        };
+        auto isStill = [](const QColor &c) { return c.green() > 110 && c.red() < 80 && c.blue() < 120; };
+        QTRY_VERIFY(isStill(pixel(stillEdge)));
+
         QTest::mousePress(ui.window, Qt::LeftButton, Qt::NoModifier, center);
         QTRY_VERIFY_WITH_TIMEOUT(ui.backend->viewerLivePlaying(), 1500);
+        // While the clip plays, nothing of the still may frame it. (The offscreen renderer draws
+        // no video frames, so the oracle is that the still's pixels are gone.)
+        QTRY_VERIFY_WITH_TIMEOUT(!isStill(pixel(stillEdge)), 1500);
+        QVERIFY(ui.snapshot("live-photo-playing"));
         QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, center);
         QTRY_VERIFY(!ui.backend->viewerLivePlaying());
         QTRY_VERIFY(!loader->property("active").toBool());
+        QTRY_VERIFY(isStill(pixel(stillEdge)));
 
         // 4. Step to plain still photo (index 3) and close viewer with Space (still quick-look close works!).
         click(ui.window, named(ui.root, "viewerNextButton"));
