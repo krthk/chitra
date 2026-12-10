@@ -160,7 +160,8 @@ Item {
                 spacing: 2
 
                 Repeater {
-                    model: root.yearBuckets
+                    // Only the visible style builds its per-year delegates (~10 MB at 300k).
+                    model: root.isHeatmap ? [] : root.yearBuckets
 
                     delegate: Rectangle {
                         id: yearBand
@@ -492,7 +493,7 @@ Item {
                     spacing: 2
 
                     Repeater {
-                        model: root.yearBuckets.length > 0 ? root.yearBuckets[0].months : []
+                        model: root.isHeatmap && root.yearBuckets.length > 0 ? root.yearBuckets[0].months : []
                         delegate: Label {
                             required property var modelData
                             Layout.fillWidth: true
@@ -513,7 +514,7 @@ Item {
                 spacing: 2
 
                 Repeater {
-                    model: root.yearBuckets
+                    model: root.isHeatmap ? root.yearBuckets : []
 
                     delegate: Rectangle {
                         id: hmYearRow
