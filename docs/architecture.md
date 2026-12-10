@@ -328,7 +328,9 @@ The schema is defined only by the numbered SQL files in `share/migrations/NNN_na
 │   └── a4/f9/a4f9...jpg        # Evicted only under explicit user action / emergency disk pressure
 ├── display/                    # Tier 2a: Edited JPEG derivatives for fast viewer/clipboard
 │   └── 8c/11/8c11...jpg        # Shares Tier 2 LRU budget (default 2-5 GB, configurable)
-└── originals/                  # Tier 2b: Untouched HEIC/JPEG/MOV originals for Export Original
+├── videos/                     # Tier 2b: Playable video & Live Photo clips (lazy QtMultimedia)
+│   └── 5f/2a/5f2a...mp4        # Shares Tier 2 LRU budget; atomic write via temp + rename
+└── originals/                  # Tier 2c: Untouched HEIC/JPEG/MOV originals for Export Original
     └── 3e/7b/3e7b...heic       # Shares Tier 2 LRU budget; atomic write via temp + rename
 ```
 
@@ -349,7 +351,7 @@ When launched in daemon mode (`chitra-sync serve --db <path> --cache-dir <path>`
 | `auth_login` | `{"id": 3, "cmd": "auth_login", "apple_id": "...", "password": "..."}` | SRP-6a login (password kept in memory only, never logged) |
 | `auth_2fa` | `{"id": 4, "cmd": "auth_2fa", "code": "123456"}` | Submit 6-digit HSA2/SMS code + `trust_session()` |
 | `sync_start` | `{"id": 5, "cmd": "sync_start", "mode": "incremental\|full"}` | Capture `syncToken` / run newest-first crawl or `changes/zone` |
-| `fetch_assets` | `{"id": 6, "cmd": "fetch_assets", "tier": "thumb\|display\|original", "asset_ids": [...], "priority": "high\|normal"}` | Queue on-demand downloads (high-priority preempts backfill) |
+| `fetch_assets` | `{"id": 6, "cmd": "fetch_assets", "tier": "thumb\|display\|original\|video", "asset_ids": [...], "priority": "high\|normal"}` | Queue on-demand downloads (high-priority preempts backfill) |
 | `cancel_fetches` | `{"id": 7, "cmd": "cancel_fetches", "asset_ids": [...]}` | Drop queued offscreen thumbnail downloads during fast scroll |
 | `shutdown` | `{"id": 8, "cmd": "shutdown"}` | Flush WAL checkpoint cleanly and exit `0` |
 
@@ -360,7 +362,7 @@ When launched in daemon mode (`chitra-sync serve --db <path> --cache-dir <path>`
 | `auth_state` | `{"event": "auth_state", "state": "authenticated\|needs_login\|needs_2fa\|adp_blocked\|session_expired", "hint": "..."}` | Drives in-GUI sign-in / 2FA banner or dialog |
 | `sync_progress` | `{"event": "sync_progress", "zone": "PrimarySync", "synced": 1200, "total": 54321, "phase": "crawl\|changes\|thumbs"}` | Updates subtle status bar progress |
 | `catalog_batch` | `{"event": "catalog_batch", "inserted": 100, "updated": 4, "deleted": 1}` | Signals C++ `PhotoRowModel` to reload lightweight index |
-| `asset_ready` | `{"event": "asset_ready", "asset_id": "...", "tier": "thumb\|display\|original", "rel_path": "..."}` | Unblocks waiting `ThumbImageProvider` or viewer/export |
+| `asset_ready` | `{"event": "asset_ready", "asset_id": "...", "tier": "thumb\|display\|original\|video", "rel_path": "..."}` | Unblocks waiting `ThumbImageProvider`, viewer video player, or export |
 | `error` | `{"event": "error", "id": 6, "code": "rate_limited\|network\|adp\|auth", "message": "..."}` | Redacted error surfaced cleanly in the window |
 
 ---

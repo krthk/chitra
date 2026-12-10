@@ -17,6 +17,8 @@ CacheTier parseTier(const QString &tierStr) {
         return CacheTier::Display;
     if (tierStr == QLatin1String("original"))
         return CacheTier::Original;
+    if (tierStr == QLatin1String("video"))
+        return CacheTier::Video;
     return CacheTier::Thumb;
 }
 
@@ -305,6 +307,16 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
             emit assetReady(sourceId(), assetId, tier, absPath);
         else
             emit assetFailed(sourceId(), assetId, tier, QStringLiteral("Cached file missing"));
+        return;
+    }
+
+    if (event == QLatin1String("asset_progress")) {
+        const QString assetId = obj.value(QStringLiteral("asset_id")).toString();
+        const CacheTier tier = parseTier(obj.value(QStringLiteral("tier")).toString());
+        const qint64 received = static_cast<qint64>(obj.value(QStringLiteral("received")).toDouble(0));
+        const qint64 total = static_cast<qint64>(obj.value(QStringLiteral("total")).toDouble(0));
+        if (!assetId.isEmpty())
+            emit assetProgress(sourceId(), assetId, tier, received, total);
         return;
     }
 

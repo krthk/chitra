@@ -11,7 +11,7 @@ Chitra opens in under half a second, syncs your iCloud Photos library (`PrimaryS
 - **Native C++ / Qt Quick UI:** GPU-accelerated Scene Graph, virtualized date-grouped flattened row model built for 50k+ items, right-edge year/month scrubber, and live Omarchy theme, window rounding, and language integration.
 - **Direct iCloud Photos Sync (`chitra-sync`):** Isolated Python sidecar over stdio JSON-lines + SQLite WAL. Supports Apple SRP-6a login, 2FA + trusted sessions, `PrimarySync` + `SharedSync-*` Shared Libraries, newest-first initial crawl, and `changes/zone` incremental updates with tombstones.
 - **Two-Tier Disk Cache:** Keeps grid thumbnails pinned in sharded directories while capping downloaded display/original files under a configurable LRU budget.
-- **Native HEIC & Color Management:** Uses Apple's edited JPEG derivatives for viewing/clipboard, decodes local HEIC/HEIF natively via `kimageformats` + `libheif`, and converts Display P3 to sRGB.
+- **Native HEIC, Video & Live Photo Playback:** Uses Apple's edited JPEG derivatives for viewing/clipboard, decodes local HEIC/HEIF natively via `kimageformats` + `libheif` with Display P3 to sRGB conversion, and plays iCloud/local videos and Live Photos in-app via a lazy-loaded Qt Multimedia (FFmpeg) player with zero startup or idle cost.
 - **Quick Linux Workflows:** Copy to clipboard (`Ctrl+C`), export originals via `xdg-desktop-portal` (`Ctrl+S`, single or multi-select batch), and drag-and-drop file URLs out of the viewer or grid.
 - **Experimental: local folders (off by default).** Browsing local folders is parked while Chitra focuses on iCloud. To turn it back on, set `CHITRA_EXPERIMENTAL_LOCAL_FOLDERS=1`, or add `local_folders=true` under `[experimental]` in `~/.local/share/chitra/settings.ini`. That brings back `O`, the sidebar's local folders and `chitra /path/to/folder`. Turning it off only hides local folders; it never deletes them or their cached files.
 
@@ -22,7 +22,10 @@ See [docs/architecture.md](docs/architecture.md) for the full architecture, Merm
 | Shortcut | Action |
 |---|---|
 | `←` `→` `↑` `↓` / `H` `J` `K` `L` | Navigate photos (grid or viewer) |
-| `Enter` / `Space` | Open or close full-window viewer |
+| `Enter` / `Space` | Open or close viewer; play/pause video |
+| `Shift+Space` / press-and-hold | Play Live Photo motion clip in viewer |
+| `←` `→` (while playing) / `,` `.` | Seek video (±5 s) or step frames |
+| `M` | Mute or unmute video |
 | `X` / `Shift+Click` / `Ctrl+Click` | Multi-select photos for batch export |
 | `Ctrl+C` | Copy photo to clipboard |
 | `Ctrl+S` | Export original photo(s) |
@@ -41,6 +44,7 @@ See [docs/architecture.md](docs/architecture.md) for the full architecture, Merm
 ```bash
 sudo pacman -S --needed base-devel cmake sqlite \
   qt6-base qt6-declarative qt6-svg qt6-wayland qt6-imageformats \
+  qt6-multimedia qt6-multimedia-ffmpeg \
   kimageformats libheif libde265 python uv
 ```
 

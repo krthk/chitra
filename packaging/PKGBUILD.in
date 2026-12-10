@@ -12,6 +12,8 @@ depends=(
   'qt6-svg'
   'qt6-wayland'
   'qt6-imageformats'
+  'qt6-multimedia'
+  'qt6-multimedia-ffmpeg'
   'kimageformats'
   'libheif'
   'libde265'

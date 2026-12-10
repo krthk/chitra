@@ -51,9 +51,12 @@ LOOKUP_BATCH_ASSETS = 25
 PINNED_HEAD_ASSET_LIMIT = 80
 MAX_LIVE_ASSET_CACHE = 200
 GC_COLLECT_EVERY_PAGES = 20
-DOWNLOAD_WORKERS = 8
+THUMB_DOWNLOAD_WORKERS = 6
+VIEWER_DOWNLOAD_WORKERS = 2
+DOWNLOAD_WORKERS = THUMB_DOWNLOAD_WORKERS + VIEWER_DOWNLOAD_WORKERS
 STREAM_CHUNK_BYTES = 262144
 SYNC_PROGRESS_MIN_INTERVAL_SEC = 0.8
+ASSET_PROGRESS_MIN_INTERVAL_SEC = 0.25
 
 # Priority tiers (lower integer = higher priority in PriorityQueue).
 PRIO_VIEWER_OR_EXPORT = 0
@@ -67,6 +70,29 @@ VIDEO_FTYP_BRANDS = (b"mp42", b"isom", b"iso2", b"mp41", b"qt  ", b"M4V ")
 
 class _VideoInImageTierError(RuntimeError):
     """Raised when a video container stream is returned for a thumb/display image tier."""
+
+
+class _ExpiredAssetUrlError(RuntimeError):
+    """Raised when an asset CDN URL returns 401/403/410 (signed URL expired, retry via lookup)."""
+
+
+def _configure_session_pool(api: Any) -> None:
+    """Enlarge requests.Session connection pools so resolver + download workers don't contend."""
+    session = getattr(api, "session", None)
+    adapters = getattr(session, "adapters", None)
+    if not isinstance(adapters, dict):
+        return
+    try:
+        from requests.adapters import HTTPAdapter
+    except Exception:
+        return
+    for prefix in ("https://", "http://"):
+        existing = adapters.get(prefix)
+        if existing is None or type(existing) is HTTPAdapter:
+            try:
+                session.mount(prefix, HTTPAdapter(pool_connections=16, pool_maxsize=24))
+            except Exception:
+                pass
 
 
 def _is_video_ftyp_header(hdr: bytes) -> bool:
@@ -119,8 +145,20 @@ def _normalize_item_type(raw_type: Any) -> str:
     return "image"
 
 
+def _extract_record_download_url(record: Any, field_name: str) -> str | None:
+    token = _field_val(record, field_name, None)
+    if token is None:
+        return None
+    if isinstance(token, dict):
+        url = token.get("downloadURL")
+        return str(url) if url else None
+    url = getattr(token, "downloadURL", None)
+    return str(url) if url else None
+
+
 def _asset_to_row(asset: Any, zone_name: str, source_id: str = "icloud") -> AssetRow:
     asset_rec = getattr(asset, "asset_record", None) or {}
+    master_rec = getattr(asset, "master_record", None) or {}
 
     created = getattr(asset, "created", None) or getattr(asset, "asset_date", None)
     if isinstance(created, dt.datetime):
@@ -174,6 +212,15 @@ def _asset_to_row(asset: Any, zone_name: str, source_id: str = "icloud") -> Asse
     asset_id = str(getattr(asset, "asset_id", None) or getattr(asset, "id", ""))
     master_id = str(getattr(asset, "master_id", None) or asset_id)
 
+    is_live = bool(getattr(asset, "is_live_photo", False)) or (
+        item_type == "image"
+        and (
+            _field_val(master_rec, "resOriginalVidComplRes", None) is not None
+            or _field_val(master_rec, "resOriginalVidComplFileType", None) is not None
+            or bool(_field_val(asset_rec, "vidComplDurValue", 0))
+        )
+    )
+
     return AssetRow(
         source_id=source_id,
         asset_id=asset_id,
@@ -190,7 +237,7 @@ def _asset_to_row(asset: Any, zone_name: str, source_id: str = "icloud") -> Asse
         is_favorite=is_fav,
         is_hidden=is_hidden,
         is_deleted=is_deleted,
-        is_live_photo=bool(getattr(asset, "is_live_photo", False)),
+        is_live_photo=is_live,
         has_adjustments=has_adj,
         thumb_checksum=thumb_cs,
         medium_checksum=medium_cs,
@@ -213,6 +260,15 @@ def _cache_plan_for_info(asset_id: str, tier: str, info: dict[str, Any]) -> tupl
         cache_key = str(info.get("edited_checksum") or f"icloud|{asset_id}")
         ext = "jpg"
         candidate_versions = ("medium_image", "thumb_image") if is_video else ("alternative", "medium", "original", "thumb")
+    elif tier == "video":
+        cache_key = f"icloud|{asset_id}"
+        if is_video:
+            suffix = Path(filename).suffix.lstrip(".").lower()
+            ext = suffix if suffix in ("mp4", "mov", "m4v", "mkv", "webm") else "mp4"
+            candidate_versions = ("medium", "original", "thumb")
+        else:
+            ext = "mov"
+            candidate_versions = ("original_video", "medium_video", "thumb_video")
     else:
         cache_key = str(info.get("original_checksum") or f"icloud|{asset_id}")
         ext = Path(filename).suffix.lstrip(".") or ("mov" if is_video else "heic")
@@ -222,6 +278,8 @@ def _cache_plan_for_info(asset_id: str, tier: str, info: dict[str, Any]) -> tupl
 
 
 def _is_auth_error(exc: Exception) -> bool:
+    if isinstance(exc, _ExpiredAssetUrlError):
+        return False
     if isinstance(exc, PyiCloudAuthRequiredException):
         return True
     msg = str(exc).lower()
@@ -290,14 +348,17 @@ class SyncServer:
         # Startup maintenance & one-time migrations.
         self._run_startup_migrations()
 
-        # Priority download queue keyed by (asset_id, tier) with per-key generation counter
-        # so re-requests after cancellation are never dropped.
+        # Priority download queues keyed by (asset_id, tier) with per-key generation counter
+        # so re-requests after cancellation are never dropped. Viewer/export tiers use a
+        # dedicated queue and worker pool so thumbnail bursts never starve viewer loads.
         self._dl_queue: queue.PriorityQueue[tuple[int, int, str, str, int]] = queue.PriorityQueue()
+        self._viewer_queue: queue.PriorityQueue[tuple[int, int, str, str, int]] = queue.PriorityQueue()
         self._dl_seq = itertools.count()
         self._key_gen: dict[tuple[str, str], int] = {}
         self._cancelled_gen: dict[tuple[str, str], int] = {}
         self._queued_or_active: set[tuple[str, str]] = set()
         self._requeue_after_active: dict[tuple[str, str], int] = {}
+        self._active_resolve_ids: set[str] = set()
 
         self._resolve_thread = threading.Thread(
             target=self._resolve_worker_loop, name="chitra-resolver", daemon=True
@@ -305,8 +366,22 @@ class SyncServer:
         self._resolve_thread.start()
 
         self._workers: list[threading.Thread] = []
-        for idx in range(DOWNLOAD_WORKERS):
-            t = threading.Thread(target=self._download_worker_loop, name=f"chitra-dl-{idx}", daemon=True)
+        for idx in range(THUMB_DOWNLOAD_WORKERS):
+            t = threading.Thread(
+                target=self._download_worker_loop,
+                args=(self._dl_queue,),
+                name=f"chitra-dl-{idx}",
+                daemon=True,
+            )
+            t.start()
+            self._workers.append(t)
+        for idx in range(VIEWER_DOWNLOAD_WORKERS):
+            t = threading.Thread(
+                target=self._download_worker_loop,
+                args=(self._viewer_queue,),
+                name=f"chitra-viewer-dl-{idx}",
+                daemon=True,
+            )
             t.start()
             self._workers.append(t)
 
@@ -503,7 +578,7 @@ class SyncServer:
             tier = str(msg.get("tier") or "thumb")
             asset_ids = [str(x) for x in (msg.get("asset_ids") or []) if x]
             priority = str(msg.get("priority") or "normal")
-            if tier in ("display", "original"):
+            if tier in ("display", "original", "video"):
                 prio = PRIO_VIEWER_OR_EXPORT
             elif priority == "high":
                 prio = PRIO_VIEWPORT_THUMB
@@ -575,6 +650,7 @@ class SyncServer:
                 update_fn = getattr(candidate, "_update_state", None)
                 if callable(update_fn):
                     update_fn()
+                _configure_session_pool(candidate)
                 with self._state_lock:
                     self._api = candidate
                     self._libraries.clear()
@@ -632,6 +708,7 @@ class SyncServer:
             self._emit({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
             return
 
+        _configure_session_pool(api)
         with self._state_lock:
             self._api = api
             self._libraries.clear()
@@ -1171,43 +1248,82 @@ class SyncServer:
                 preserve_sync_token=preserve_token,
             )
 
-    def _queue_fetches(self, *, tier: str, asset_ids: list[str], priority: int) -> None:
-        to_resolve: list[tuple[str, str]] = []
+    def _queue_for_tier(self, tier: str) -> queue.PriorityQueue[tuple[int, int, str, str, int]]:
+        return self._dl_queue if tier == "thumb" else self._viewer_queue
+
+    def _has_active_request(self, asset_id: str, tier: str) -> bool:
+        key = (asset_id, tier)
         with self._state_lock:
-            for aid in asset_ids:
-                if aid not in self._pinned_head_assets and aid not in self._live_assets:
-                    to_resolve.append((aid, tier))
+            if key not in self._queued_or_active:
+                return False
+            gen = self._key_gen.get(key, 0)
+            return gen > 0 and self._cancelled_gen.get(key, 0) < gen
 
-        if to_resolve:
-            with self._resolve_cond:
-                added = False
-                for aid, t in to_resolve:
-                    if aid not in self._resolving_assets:
-                        self._resolving_assets.add(aid)
-                        self._resolve_pending.append((aid, t))
-                        added = True
-                if added:
-                    self._resolve_cond.notify_all()
+    def _queue_fetches(self, *, tier: str, asset_ids: list[str], priority: int) -> None:
+        # Only batch-resolve thumbnails in the background resolver. Viewer/export tiers
+        # (display, video, original) resolve directly on their dedicated workers so a
+        # backlog of scrolled thumbnails can never stall opening a photo or video.
+        if tier == "thumb":
+            to_resolve: list[tuple[str, str]] = []
+            with self._state_lock:
+                for aid in asset_ids:
+                    if aid not in self._pinned_head_assets and aid not in self._live_assets:
+                        to_resolve.append((aid, tier))
 
+            if to_resolve:
+                front = priority <= PRIO_VIEWPORT_THUMB
+                with self._resolve_cond:
+                    added = False
+                    if front:
+                        promote_ids = {aid for aid, _ in to_resolve}
+                        if self._resolve_pending:
+                            self._resolve_pending = collections.deque(
+                                item for item in self._resolve_pending if item[0] not in promote_ids
+                            )
+                        for aid, t in reversed(to_resolve):
+                            if aid not in self._active_resolve_ids:
+                                self._resolving_assets.add(aid)
+                                self._resolve_pending.appendleft((aid, t))
+                                added = True
+                    else:
+                        for aid, t in to_resolve:
+                            if aid not in self._resolving_assets:
+                                self._resolving_assets.add(aid)
+                                self._resolve_pending.append((aid, t))
+                                added = True
+                    if added:
+                        self._resolve_cond.notify_all()
+
+        target_q = self._queue_for_tier(tier)
         with self._state_lock:
             for aid in asset_ids:
                 key = (aid, tier)
+                was_cancelled = (
+                    key in self._cancelled_gen
+                    and self._cancelled_gen[key] >= self._key_gen.get(key, 0)
+                )
+
+                if key in self._queued_or_active and not was_cancelled:
+                    # Already queued or actively downloading with a live generation — do not
+                    # bump generation or trigger a redundant duplicate download.
+                    continue
+
                 gen = self._key_gen.get(key, 0) + 1
                 self._key_gen[key] = gen
                 self._cancelled_gen.pop(key, None)
 
                 if key in self._queued_or_active:
-                    # Already running/queued (possibly under an older cancelled gen): mark to
-                    # re-enqueue at this priority once the in-flight worker finishes.
+                    # An older cancelled generation is still unwinding: re-enqueue once it exits.
                     prev_p = self._requeue_after_active.get(key)
                     if prev_p is None or priority < prev_p:
                         self._requeue_after_active[key] = priority
                     continue
 
                 self._queued_or_active.add(key)
-                self._dl_queue.put((priority, next(self._dl_seq), aid, tier, gen))
+                target_q.put((priority, next(self._dl_seq), aid, tier, gen))
 
     def _cancel_fetches(self, *, tier: str, asset_ids: list[str]) -> None:
+        cancel_set = set(asset_ids)
         with self._state_lock:
             for aid in asset_ids:
                 key = (aid, tier)
@@ -1216,12 +1332,28 @@ class SyncServer:
                     self._cancelled_gen[key] = gen
                     self._requeue_after_active.pop(key, None)
 
+        if tier == "thumb" and cancel_set:
+            # Immediately prune cancelled thumbnails from the pending batch resolver so
+            # fast scrolling never leaves stale lookup RPCs ahead of the current viewport.
+            with self._resolve_cond:
+                if self._resolve_pending:
+                    kept: collections.deque[tuple[str, str]] = collections.deque()
+                    for item in self._resolve_pending:
+                        aid, t = item
+                        if t == "thumb" and aid in cancel_set:
+                            if aid not in self._active_resolve_ids:
+                                self._resolving_assets.discard(aid)
+                            continue
+                        kept.append(item)
+                    self._resolve_pending = kept
+                self._resolve_cond.notify_all()
+
     def _is_cancelled(self, asset_id: str, tier: str, gen: int) -> bool:
         with self._state_lock:
             return self._cancelled_gen.get((asset_id, tier), 0) >= gen
 
     def _resolve_worker_loop(self) -> None:
-        """Batch-resolve missing asset_ids for fetch_assets in 1-2 CloudKit lookup RPCs."""
+        """Batch-resolve missing asset_ids for thumb fetch_assets in 1-2 CloudKit lookup RPCs."""
         while not self._stop_event.is_set():
             if not self._wait_for_auth():
                 break
@@ -1233,7 +1365,9 @@ class SyncServer:
                 if self._stop_event.is_set():
                     break
                 while self._resolve_pending and len(batch_items) < LOOKUP_BATCH_ASSETS * 2:
-                    batch_items.append(self._resolve_pending.popleft())
+                    item = self._resolve_pending.popleft()
+                    batch_items.append(item)
+                    self._active_resolve_ids.add(item[0])
 
             if not batch_items:
                 continue
@@ -1247,9 +1381,11 @@ class SyncServer:
                             self._resolve_pending.appendleft(item)
                     continue
 
-                # Skip assets already resolved into memory.
+                # Skip cancelled or already-resolved assets before hitting CloudKit.
                 need_lookup: list[tuple[str, str]] = []
                 for aid, tier in batch_items:
+                    if not self._has_active_request(aid, tier):
+                        continue
                     if self._get_cached_live_asset(aid) is None:
                         need_lookup.append((aid, tier))
 
@@ -1301,46 +1437,66 @@ class SyncServer:
                 with self._resolve_cond:
                     pending_set = {aid for aid, _ in self._resolve_pending}
                     for aid in drained_ids:
+                        self._active_resolve_ids.discard(aid)
                         if aid not in pending_set:
                             self._resolving_assets.discard(aid)
                     self._resolve_cond.notify_all()
 
-    def _download_worker_loop(self) -> None:
+    def _download_worker_loop(
+        self,
+        work_queue: queue.PriorityQueue[tuple[int, int, str, str, int]],
+    ) -> None:
         while not self._stop_event.is_set():
             if not self._wait_for_auth():
                 break
             try:
-                _prio, _seq, aid, tier, gen = self._dl_queue.get(timeout=0.2)
+                _prio, _seq, aid, tier, gen = work_queue.get(timeout=0.2)
             except queue.Empty:
                 continue
             if not aid or self._stop_event.is_set():
                 continue
             if not self._auth_ready.is_set():
                 # Session expired right after dequeue; put it back and wait for re-auth.
-                self._dl_queue.put((_prio, _seq, aid, tier, gen))
+                work_queue.put((_prio, _seq, aid, tier, gen))
                 continue
             self._download_one(aid, tier, gen)
 
-    def _lookup_live_asset(self, asset_id: str, force_refresh: bool = False) -> tuple[str, Any] | None:
+    def _lookup_live_asset(
+        self,
+        asset_id: str,
+        force_refresh: bool = False,
+        *,
+        wait_for_batch: bool = True,
+        tier: str = "thumb",
+        gen: int = 0,
+    ) -> tuple[str, Any] | None:
         if not force_refresh:
             found = self._get_cached_live_asset(asset_id)
             if found is not None:
                 return found
 
-            # If a batch lookup is already in flight for this asset_id, wait for it!
-            waited = False
-            with self._resolve_cond:
-                while asset_id in self._resolving_assets and not self._stop_event.is_set():
-                    waited = True
-                    self._resolve_cond.wait(timeout=0.2)
-            if waited:
-                found = self._get_cached_live_asset(asset_id)
-                if found is not None:
-                    return found
-                with self._state_lock:
-                    miss_ts = self._batch_resolved_miss.get(asset_id, 0.0)
-                    if miss_ts and (time.monotonic() - miss_ts) < 2.0:
-                        return None
+            # Thumbnail workers coalesce on the batch resolver; viewer/export workers
+            # bypass it (wait_for_batch=False) so opening a photo/video never stalls.
+            if wait_for_batch:
+                waited = False
+                with self._resolve_cond:
+                    while (
+                        asset_id in self._resolving_assets
+                        and not self._stop_event.is_set()
+                        and not (gen > 0 and self._is_cancelled(asset_id, tier, gen))
+                    ):
+                        waited = True
+                        self._resolve_cond.wait(timeout=0.2)
+                if gen > 0 and self._is_cancelled(asset_id, tier, gen):
+                    return None
+                if waited:
+                    found = self._get_cached_live_asset(asset_id)
+                    if found is not None:
+                        return found
+                    with self._state_lock:
+                        miss_ts = self._batch_resolved_miss.get(asset_id, 0.0)
+                        if miss_ts and (time.monotonic() - miss_ts) < 2.0:
+                            return None
 
         info = self.db.lookup_asset_zone(asset_id)
         if not info:
@@ -1431,32 +1587,59 @@ class SyncServer:
                 requeue_prio = self._requeue_after_active.pop(key, None)
                 if requeue_prio is not None and not self._stop_event.is_set():
                     next_gen = self._key_gen.get(key, 0)
-                    self._dl_queue.put((requeue_prio, next(self._dl_seq), asset_id, tier, next_gen))
+                    self._queue_for_tier(tier).put((requeue_prio, next(self._dl_seq), asset_id, tier, next_gen))
                 else:
                     self._queued_or_active.discard(key)
+
+    def _open_url_download(self, asset: Any, url: str) -> Any:
+        service = getattr(asset, "_service", None)
+        session = getattr(service, "session", None)
+        if session is not None and callable(getattr(session, "get", None)):
+            resp = session.get(url, stream=True, timeout=(15, 120))
+            status = getattr(resp, "status_code", 200)
+            if isinstance(status, int) and status in (401, 403, 410):
+                close_fn = getattr(resp, "close", None)
+                if callable(close_fn):
+                    close_fn()
+                # Apple's signed CDN URLs return 401/403/410 when expired; retry via
+                # CloudKit records/lookup instead of tearing down the iCloud session.
+                raise _ExpiredAssetUrlError(f"HTTP {status} expired CDN URL")
+            if isinstance(status, int) and status >= 400:
+                close_fn = getattr(resp, "close", None)
+                if callable(close_fn):
+                    close_fn()
+                raise RuntimeError(f"HTTP {status} on asset GET")
+            return resp
+        return None
 
     def _open_asset_download(self, asset: Any, version: str) -> Any:
         """Open a streaming response when possible, falling back to asset.download(version)."""
         dl_url_fn = getattr(asset, "download_url", None)
-        service = getattr(asset, "_service", None)
-        session = getattr(service, "session", None)
-        if callable(dl_url_fn) and session is not None and callable(getattr(session, "get", None)):
+        if callable(dl_url_fn):
             url = dl_url_fn(version)
             if url:
-                resp = session.get(url, stream=True, timeout=(15, 120))
-                status = getattr(resp, "status_code", 200)
-                if isinstance(status, int) and status in (401, 403):
-                    close_fn = getattr(resp, "close", None)
-                    if callable(close_fn):
-                        close_fn()
-                    raise PyiCloudAuthRequiredException(f"HTTP {status}: unauthorized")
-                if isinstance(status, int) and status >= 400:
-                    close_fn = getattr(resp, "close", None)
-                    if callable(close_fn):
-                        close_fn()
-                    raise RuntimeError(f"HTTP {status} on asset GET")
-                return resp
+                resp = self._open_url_download(asset, url)
+                if resp is not None:
+                    return resp
         return asset.download(version)
+
+    def _adjusted_video_urls(self, asset: Any) -> list[tuple[str, str]]:
+        """Return rendered video URLs from CPLAsset (e.g. edited/slo-mo videos and Live Photos)."""
+        asset_rec = getattr(asset, "asset_record", None)
+        if not asset_rec:
+            return []
+        is_video = _normalize_item_type(getattr(asset, "item_type", "image")) == "video"
+        fields = (
+            ("resVidMedRes", "resVidFullRes", "resVidSmallRes")
+            if is_video
+            else ("resVidComplRes", "resVidMedRes", "resVidSmallRes")
+        )
+        urls: list[tuple[str, str]] = []
+        for field in fields:
+            url = _extract_record_download_url(asset_rec, field)
+            if url:
+                urls.append((field, url))
+        return urls
 
     def _stream_response_to_file(
         self,
@@ -1469,6 +1652,16 @@ class SyncServer:
     ) -> int:
         """Stream response chunks into a temp file and atomically replace target."""
         guard_video = tier in ("thumb", "display")
+        emit_progress = tier == "video"
+        expected_total = 0
+        if emit_progress:
+            headers = getattr(resp, "headers", None)
+            if headers is not None and hasattr(headers, "get"):
+                try:
+                    expected_total = max(0, int(headers.get("content-length") or 0))
+                except (TypeError, ValueError):
+                    expected_total = 0
+        last_progress_mono = 0.0
         target.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp_name = tempfile.mkstemp(prefix=".chitra_", dir=str(target.parent))
         total_bytes = 0
@@ -1494,6 +1687,17 @@ class SyncServer:
                                     )
                         handle.write(chunk)
                         total_bytes += len(chunk)
+                        if emit_progress:
+                            now_mono = time.monotonic()
+                            if now_mono - last_progress_mono >= ASSET_PROGRESS_MIN_INTERVAL_SEC:
+                                last_progress_mono = now_mono
+                                self._emit({
+                                    "event": "asset_progress",
+                                    "asset_id": asset_id,
+                                    "tier": tier,
+                                    "received": total_bytes,
+                                    "total": expected_total,
+                                })
                 else:
                     raw = resp.content if hasattr(resp, "content") else bytes(resp)
                     if not raw:
@@ -1534,32 +1738,86 @@ class SyncServer:
         gen: int,
     ) -> int:
         for attempt in range(2):
-            found = self._lookup_live_asset(asset_id, force_refresh=(attempt == 1))
+            found = self._lookup_live_asset(
+                asset_id,
+                force_refresh=(attempt == 1),
+                wait_for_batch=(tier == "thumb"),
+                tier=tier,
+                gen=gen,
+            )
             if found is None:
                 return 0
             _, asset = found
-            versions = getattr(asset, "versions", {}) or {}
-            chosen = next((v for v in candidate_versions if v in versions), None)
-            if chosen is None:
-                return 0
-            try:
-                resp = self._open_asset_download(asset, chosen)
-                if resp is None:
-                    return 0
-                return self._stream_response_to_file(
-                    resp,
-                    target=target,
-                    asset_id=asset_id,
-                    tier=tier,
-                    gen=gen,
-                )
-            except _VideoInImageTierError:
-                raise
-            except Exception as exc:
-                self._log(f"Asset download attempt {attempt + 1} failed ({asset_id}/{chosen}): {exc}")
-                if _is_auth_error(exc):
-                    raise
-                if attempt == 0:
+
+            # For rendered/adjusted videos (including slo-mo and trimmed clips), prefer
+            # CPLAsset's rendered video derivatives before falling back to CPLMaster.
+            if tier == "video":
+                expired_adj = False
+                for field_name, url in self._adjusted_video_urls(asset):
+                    try:
+                        resp = self._open_url_download(asset, url)
+                        if resp is None:
+                            continue
+                        written = self._stream_response_to_file(
+                            resp,
+                            target=target,
+                            asset_id=asset_id,
+                            tier=tier,
+                            gen=gen,
+                        )
+                        if written > 0:
+                            return written
+                        if self._stop_event.is_set() or (gen > 0 and self._is_cancelled(asset_id, tier, gen)):
+                            return 0
+                    except _ExpiredAssetUrlError as exc:
+                        self._log(
+                            f"Adjusted video URL expired on attempt {attempt + 1} ({asset_id}/{field_name}): {exc}"
+                        )
+                        expired_adj = True
+                        if attempt == 0:
+                            break
+                    except Exception as exc:
+                        self._log(
+                            f"Adjusted video download attempt {attempt + 1} failed ({asset_id}/{field_name}): {exc}"
+                        )
+                        if _is_auth_error(exc):
+                            raise
+                if expired_adj and attempt == 0:
                     continue
+
+            versions = getattr(asset, "versions", {}) or {}
+            available = [v for v in candidate_versions if v in versions]
+            if not available:
                 return 0
+            # On attempt 0 try only the preferred version so an expired signed URL
+            # triggers a fresh CloudKit records/lookup instead of falling back to a
+            # secondary/larger version. On attempt 1 (fresh URLs), try fallbacks too.
+            to_try = available[:1] if attempt == 0 else available
+            for chosen in to_try:
+                try:
+                    resp = self._open_asset_download(asset, chosen)
+                    if resp is None:
+                        continue
+                    written = self._stream_response_to_file(
+                        resp,
+                        target=target,
+                        asset_id=asset_id,
+                        tier=tier,
+                        gen=gen,
+                    )
+                    if written > 0:
+                        return written
+                    if self._stop_event.is_set() or (gen > 0 and self._is_cancelled(asset_id, tier, gen)):
+                        return 0
+                except _VideoInImageTierError:
+                    raise
+                except _ExpiredAssetUrlError as exc:
+                    self._log(f"Asset URL expired on attempt {attempt + 1} ({asset_id}/{chosen}): {exc}")
+                except Exception as exc:
+                    self._log(f"Asset download attempt {attempt + 1} failed ({asset_id}/{chosen}): {exc}")
+                    if _is_auth_error(exc):
+                        raise
+            if attempt == 0:
+                continue
+            return 0
         return 0

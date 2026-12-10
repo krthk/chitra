@@ -21,6 +21,7 @@
 #include <QThread>
 #include <QTimer>
 #include <QtTest>
+#include <sqlite3.h>
 
 #include "backend.h"
 #include "cachemanager.h"
@@ -1079,7 +1080,7 @@ private slots:
         QTRY_VERIFY(help->property("opened").toBool());
         auto *shortcutRows = item(qvariant_cast<QQuickItem *>(help->property("contentItem")), "shortcutRows");
         QVERIFY(shortcutRows);
-        QCOMPARE(shortcutRows->property("count").toInt(), 13);
+        QCOMPARE(shortcutRows->property("count").toInt(), 16);
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
 
@@ -1154,7 +1155,7 @@ private slots:
         QTRY_VERIFY(help->property("opened").toBool());
         auto *shortcutRows = item(qvariant_cast<QQuickItem *>(help->property("contentItem")), "shortcutRows");
         QVERIFY(shortcutRows);
-        QCOMPARE(shortcutRows->property("count").toInt(), 12);
+        QCOMPARE(shortcutRows->property("count").toInt(), 15);
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
 
@@ -1267,6 +1268,217 @@ private slots:
         QCOMPARE(chitra::GuiWatchdog::stallCount(), 0);
         chitra::GuiWatchdog::uninstall();
         QVERIFY(!chitra::GuiWatchdog::isActive());
+    }
+
+    void cacheManagerVideoTierSharesOriginalsLruBudget() {
+        QTemporaryDir dir;
+        chitra::CatalogDb db(dir.filePath("catalog.db"));
+        QVERIFY(db.open());
+        chitra::CacheManager cache(&db, dir.filePath("cache"), 350);
+
+        const QString thumb = cache.storeBytes("k_thumb", chitra::CacheTier::Thumb, "jpg", QByteArray(500, 'T'));
+        QVERIFY(QFileInfo::exists(thumb));
+        const QString vid1 = cache.storeBytes("icloud|v1", chitra::CacheTier::Video, "mp4", QByteArray(200, 'V'));
+        QVERIFY(vid1.contains("/videos/"));
+        QVERIFY(QFileInfo::exists(vid1));
+        QCOMPARE(cache.originalsTierBytes(), 200);
+
+        QTest::qWait(5);
+        const QString vid2 = cache.storeBytes("icloud|v2", chitra::CacheTier::Video, "mov", QByteArray(200, 'M'));
+        QVERIFY(QFileInfo::exists(vid2));
+        // vid1 should be evicted to keep Tier 2 (Display + Original + Video) <= 350, while Thumb stays pinned.
+        QVERIFY(!QFileInfo::exists(vid1));
+        QVERIFY(QFileInfo::exists(thumb));
+        QCOMPARE(cache.originalsTierBytes(), 200);
+
+        // clearOriginalsTier removes Video tier entries too, while keeping Thumb pinned.
+        QCOMPARE(cache.clearOriginalsTier(), 1);
+        QVERIFY(!QFileInfo::exists(vid2));
+        QVERIFY(QFileInfo::exists(thumb));
+        QCOMPARE(cache.originalsTierBytes(), 0);
+    }
+
+    void backendVideoAndLivePhotoViewerLifecycle() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("data"));
+        QVERIFY(QDir(dir.path()).mkpath("cache"));
+        QVERIFY(QDir(dir.path()).mkpath("local"));
+
+        // Local video + local Live Photo (still + companion .mov).
+        const QString localVidPath = dir.filePath("local/clip.mp4");
+        const QString localLiveImg = dir.filePath("local/IMG_1001.png");
+        const QString localLiveMov = dir.filePath("local/IMG_1001.mov");
+        QVERIFY(write(localVidPath, "fake-local-mp4"));
+        QVERIFY(writeTestImage(localLiveImg, Qt::darkCyan, 64, 48));
+        QVERIFY(write(localLiveMov, "fake-local-live-mov"));
+
+        // Seed iCloud video + iCloud Live Photo + local video + local Live Photo.
+        {
+            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+            QVERIFY(db.open());
+            chitra::SourceInfo icloud{"icloud", "icloud", "iCloud Photos", "{}", 0, 0};
+            chitra::SourceInfo local{"local:vid", "local", "Local", R"({"rootPath":"/nonexistent"})", 0, 0};
+            QVERIFY(db.upsertSource(icloud));
+            QVERIFY(db.upsertSource(local));
+
+            chitra::LightAsset cloudVid;
+            cloudVid.sourceId = "icloud";
+            cloudVid.assetId = "vid-cloud";
+            cloudVid.filename = "CLOUD.MOV";
+            cloudVid.captureEpochMs = 1760000004000LL;
+            cloudVid.localDay = 20251009;
+            cloudVid.originalChecksum = "orig_vid_cs";
+            cloudVid.flags = chitra::FlagVideo;
+
+            chitra::LightAsset cloudLive;
+            cloudLive.sourceId = "icloud";
+            cloudLive.assetId = "live-cloud";
+            cloudLive.filename = "LIVE.HEIC";
+            cloudLive.captureEpochMs = 1760000003000LL;
+            cloudLive.localDay = 20251009;
+            cloudLive.flags = chitra::FlagLivePhoto;
+
+            chitra::LightAsset localVid;
+            localVid.sourceId = "local:vid";
+            localVid.assetId = "vid-local";
+            localVid.filename = "clip.mp4";
+            localVid.localPath = localVidPath;
+            localVid.captureEpochMs = 1760000002000LL;
+            localVid.localDay = 20251009;
+            localVid.flags = chitra::FlagLocal | chitra::FlagVideo;
+
+            chitra::LightAsset localLive;
+            localLive.sourceId = "local:vid";
+            localLive.assetId = "live-local";
+            localLive.filename = "IMG_1001.png";
+            localLive.localPath = localLiveImg;
+            localLive.captureEpochMs = 1760000001000LL;
+            localLive.localDay = 20251009;
+            localLive.flags = chitra::FlagLocal | chitra::FlagLivePhoto;
+
+            QVERIFY(db.syncLocalAssets("icloud", {cloudVid, cloudLive}));
+            QVERIFY(db.syncLocalAssets("local:vid", {localVid, localLive}));
+
+            // Mark is_live_photo = 1 in SQLite (syncLocalAssets defaults is_live_photo to 0).
+            sqlite3 *raw = nullptr;
+            QCOMPARE(sqlite3_open(dir.filePath("data/catalog.db").toUtf8().constData(), &raw), SQLITE_OK);
+            QCOMPARE(sqlite3_exec(raw, "UPDATE assets SET is_live_photo = 1 WHERE asset_id IN ('live-cloud', 'live-local');",
+                                  nullptr, nullptr, nullptr), SQLITE_OK);
+            sqlite3_close(raw);
+        }
+
+        // Fake sidecar: fails first video fetch for vid-cloud, succeeds on retry; succeeds for live-cloud;
+        // logs every command so we can verify cancel_fetches(tier="video") too.
+        const QString cmdLogPath = dir.filePath("sidecar_cmds.jsonl");
+        const QString fakeSync = dir.filePath("fake-sync");
+        const QByteArray script = QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
+            "args = sys.argv[1:]\n"
+            "cache_dir = Path(args[args.index('--cache-dir') + 1])\n"
+            "log_path = Path(") + QByteArray("\"" + cmdLogPath.toUtf8() + "\"") + QByteArray(")\n"
+            "vid_attempts = 0\n"
+            "def emit(obj):\n"
+            "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
+            "    sys.stdout.flush()\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    with open(log_path, 'a') as f:\n"
+            "        f.write(json.dumps(msg) + '\\n')\n"
+            "    cmd = msg.get('cmd')\n"
+            "    if cmd == 'hello':\n"
+            "        emit({'event': 'hello', 'id': msg.get('id'), 'ok': True})\n"
+            "    elif cmd == 'auth_resume':\n"
+            "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com', 'hint': ''})\n"
+            "    elif cmd == 'fetch_assets':\n"
+            "        tier = msg.get('tier')\n"
+            "        for aid in msg.get('asset_ids', []):\n"
+            "            if tier == 'video' and aid == 'vid-cloud':\n"
+            "                vid_attempts += 1\n"
+            "                if vid_attempts == 1:\n"
+            "                    emit({'event': 'asset_failed', 'asset_id': aid, 'tier': 'video', 'reason': 'Transient CDN error'})\n"
+            "                else:\n"
+            "                    emit({'event': 'asset_progress', 'asset_id': aid, 'tier': 'video', 'received': 5242880, 'total': 10485760})\n"
+            "                    rel = 'videos/aa/bb/vid-cloud.mp4'\n"
+            "                    p = cache_dir / rel\n"
+            "                    p.parent.mkdir(parents=True, exist_ok=True)\n"
+            "                    p.write_bytes(b'fake-mp4-data')\n"
+            "                    emit({'event': 'asset_ready', 'asset_id': aid, 'tier': 'video', 'cache_key': 'icloud|vid-cloud', 'rel_path': rel})\n"
+            "            elif tier == 'video' and aid == 'live-cloud':\n"
+            "                rel = 'videos/cc/dd/live-cloud.mov'\n"
+            "                p = cache_dir / rel\n"
+            "                p.parent.mkdir(parents=True, exist_ok=True)\n"
+            "                p.write_bytes(b'fake-live-mov')\n"
+            "                emit({'event': 'asset_ready', 'asset_id': aid, 'tier': 'video', 'cache_key': 'icloud|live-cloud', 'rel_path': rel})\n"
+            "    elif cmd == 'shutdown':\n"
+            "        emit({'event': 'shutdown', 'ok': True})\n"
+            "        break\n");
+        QVERIFY(write(fakeSync, script));
+        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+
+        chitra::Backend::Options opts = backendOptions(dir, true);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = fakeSync;
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QCOMPARE(backend.totalCount(), 4);
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+
+        // Prioritize grid viewport thumbs first, then open viewer -> stale viewport thumbs are cancelled.
+        backend.prioritizeViewport(0, backend.rowModel()->rowCount() - 1);
+
+        // 1. Open iCloud video (index 0): fails first attempt -> viewerMediaError set; retry -> succeeds!
+        backend.openViewer(0);
+        QTRY_COMPARE(backend.viewerMediaError(), QString("Transient CDN error"));
+        QVERIFY(!backend.viewerMediaLoading());
+        QVERIFY(backend.viewerMediaUrl().isEmpty());
+
+        QTRY_VERIFY(QFileInfo::exists(cmdLogPath));
+        {
+            QFile logFile(cmdLogPath);
+            QVERIFY(logFile.open(QIODevice::ReadOnly));
+            const QByteArray logged = logFile.readAll();
+            QVERIFY2(logged.contains("\"cmd\": \"cancel_fetches\"") && logged.contains("\"tier\": \"thumb\""),
+                     logged.constData());
+        }
+
+        backend.retryViewerMedia();
+        QTRY_VERIFY(!backend.viewerMediaUrl().isEmpty());
+        QVERIFY(backend.viewerMediaError().isEmpty());
+        QVERIFY(!backend.viewerMediaLoading());
+        QVERIFY(backend.viewerMediaUrl().endsWith("vid-cloud.mp4"));
+
+        // 2. Step to iCloud Live Photo (index 1): stays paused until user triggers Live playback.
+        backend.stepViewer(1);
+        QVERIFY(!backend.viewerLivePlaying());
+        QTRY_VERIFY(backend.viewerMediaUrl().endsWith("live-cloud.mov"));
+        QVERIFY(!backend.viewerLivePlaying());
+        backend.startLivePhotoPlayback();
+        QVERIFY(backend.viewerLivePlaying());
+        backend.stopLivePhotoPlayback();
+        QVERIFY(!backend.viewerLivePlaying());
+
+        // 3. Step to local video (index 2): resolves local file immediately.
+        backend.stepViewer(1);
+        QCOMPARE(backend.viewerMediaUrl(), QUrl::fromLocalFile(localVidPath).toString());
+        QVERIFY(backend.viewerMediaError().isEmpty());
+
+        // 4. Step to local Live Photo (index 3): resolves sibling .mov and plays on toggle.
+        backend.stepViewer(1);
+        QCOMPARE(backend.viewerMediaUrl(), QUrl::fromLocalFile(localLiveMov).toString());
+        QVERIFY(!backend.viewerLivePlaying());
+        backend.toggleLivePhotoPlayback();
+        QVERIFY(backend.viewerLivePlaying());
+        backend.toggleLivePhotoPlayback();
+        QVERIFY(!backend.viewerLivePlaying());
+
+        // 5. Close viewer clears media state completely.
+        backend.closeViewer();
+        QVERIFY(backend.viewerMediaUrl().isEmpty());
+        QVERIFY(!backend.viewerLivePlaying());
+        QVERIFY(!backend.viewerMediaLoading());
+        QVERIFY(backend.viewerMediaError().isEmpty());
     }
 };
 

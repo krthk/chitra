@@ -295,6 +295,25 @@ void Backend::attachSource(PhotoSource *source) {
                     startAsyncFileCopy(localPath, destPath);
                 }
 
+                if (tier == CacheTier::Video && m_viewerOpen && key == m_viewerKey) {
+                    m_waitingVideoKey.clear();
+                    m_waitingVideoSourceId.clear();
+                    m_waitingVideoAssetId.clear();
+                    m_viewerMediaUrl = QUrl::fromLocalFile(localPath).toString();
+                    m_viewerMediaLoading = false;
+                    m_viewerMediaReceivedBytes = 0;
+                    m_viewerMediaTotalBytes = 0;
+                    m_viewerMediaError.clear();
+                    if (m_pendingLivePlay) {
+                        m_pendingLivePlay = false;
+                        m_viewerLivePlaying = true;
+                    }
+                    emit viewerMediaChanged();
+                }
+
+                if (tier == CacheTier::Thumb && sourceId == QLatin1String("icloud"))
+                    m_activeViewportThumbIds.remove(assetId);
+
                 if (tier != CacheTier::Thumb)
                     scheduleOriginalsBudgetEnforce();
 
@@ -305,6 +324,19 @@ void Backend::attachSource(PhotoSource *source) {
                     m_lastOriginalsBytes = origBytes;
                     emit cacheChanged();
                 }
+            });
+
+    connect(source, &PhotoSource::assetProgress, this,
+            [this](const QString &sourceId, const QString &assetId, CacheTier tier,
+                   qint64 receivedBytes, qint64 totalBytes) {
+                if (tier != CacheTier::Video || !m_viewerOpen)
+                    return;
+                const QString key = sourceId + QLatin1Char('|') + assetId;
+                if (key != m_viewerKey)
+                    return;
+                m_viewerMediaReceivedBytes = qMax<qint64>(0, receivedBytes);
+                m_viewerMediaTotalBytes = qMax<qint64>(0, totalBytes);
+                emit viewerMediaChanged();
             });
 
     connect(source, &PhotoSource::assetFailed, this,
@@ -324,6 +356,24 @@ void Backend::attachSource(PhotoSource *source) {
                 if (tier == CacheTier::Original && m_waitingExportFiles.contains(key)) {
                     m_waitingExportFiles.remove(key);
                     setError(reason.isEmpty() ? tr("Download failed.") : reason);
+                }
+                if (tier == CacheTier::Thumb && sourceId == QLatin1String("icloud"))
+                    m_activeViewportThumbIds.remove(assetId);
+                if (tier == CacheTier::Video && m_viewerOpen && key == m_viewerKey) {
+                    m_waitingVideoKey.clear();
+                    m_waitingVideoSourceId.clear();
+                    m_waitingVideoAssetId.clear();
+                    const bool showErr = m_pendingLivePlay || m_viewerMediaLoading
+                        || (m_viewerIndex >= 0 && m_viewerIndex < m_rowModel.totalAssets()
+                            && m_rowModel.assets().at(m_viewerIndex).isVideo());
+                    m_viewerMediaLoading = false;
+                    m_viewerMediaReceivedBytes = 0;
+                    m_viewerMediaTotalBytes = 0;
+                    m_pendingLivePlay = false;
+                    m_viewerLivePlaying = false;
+                    if (showErr)
+                        m_viewerMediaError = reason.isEmpty() ? tr("Could not load video.") : reason;
+                    emit viewerMediaChanged();
                 }
             });
 
@@ -395,6 +445,22 @@ void Backend::failPendingTransfersForSource(const QString &sourceId) {
     }
     if (hadExports)
         setError(tr("Sync stopped before export completed."));
+
+    if (m_waitingVideoKey.startsWith(prefix)) {
+        const bool showErr = m_viewerOpen && m_viewerKey == m_waitingVideoKey
+            && (m_pendingLivePlay || m_viewerMediaLoading
+                || (m_viewerIndex >= 0 && m_viewerIndex < m_rowModel.totalAssets()
+                    && m_rowModel.assets().at(m_viewerIndex).isVideo()));
+        m_waitingVideoKey.clear();
+        m_waitingVideoSourceId.clear();
+        m_waitingVideoAssetId.clear();
+        m_viewerMediaLoading = false;
+        m_pendingLivePlay = false;
+        m_viewerLivePlaying = false;
+        if (showErr)
+            m_viewerMediaError = tr("Sync stopped before video finished downloading.");
+        emit viewerMediaChanged();
+    }
 }
 
 PhotoSource *Backend::sourceForId(const QString &sourceId) const {
@@ -436,7 +502,12 @@ void Backend::reloadCatalog() {
 
     const bool assetsChanged = m_rowModel.setAssets(std::move(items));
     rebuildSourcesList();
+    const QString prevViewerKey = m_viewerKey;
+    const bool prevViewerOpen = m_viewerOpen;
     const RemapResult remap = remapKeysAfterReload(assetsChanged);
+
+    if (prevViewerOpen && (!m_viewerOpen || m_viewerKey != prevViewerKey))
+        prepareViewerMedia();
 
     if (assetsChanged || countsChanged) {
         emit catalogUpdated();
@@ -664,6 +735,7 @@ void Backend::setView(const QString &view) {
     if (m_activeView == normalized)
         return;
     m_activeView = normalized;
+    cancelActiveViewportThumbs();
     clearSelection();
     closeViewer();
     m_focusedIndex = -1;
@@ -678,6 +750,7 @@ void Backend::setSourceFilter(const QString &sourceId) {
     if (!m_opts.localFolders && sourceId.startsWith(QLatin1String("local:")))
         return;
     m_activeSourceId = sourceId;
+    cancelActiveViewportThumbs();
     clearSelection();
     closeViewer();
     m_focusedIndex = -1;
@@ -689,6 +762,7 @@ void Backend::setSourceFilter(const QString &sourceId) {
 void Backend::openViewer(int flatIndex) {
     if (flatIndex < 0 || flatIndex >= m_rowModel.totalAssets())
         return;
+    cancelActiveViewportThumbs();
     m_viewerOpen = true;
     m_viewerIndex = flatIndex;
     m_focusedIndex = flatIndex;
@@ -700,6 +774,7 @@ void Backend::openViewer(int flatIndex) {
     if (!a.isLocal())
         requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Display, true);
 
+    prepareViewerMedia();
     emit viewerChanged();
     emit focusChanged();
 }
@@ -709,6 +784,7 @@ void Backend::closeViewer() {
         return;
     m_viewerOpen = false;
     m_viewerKey.clear();
+    clearViewerMedia(true);
     emit viewerChanged();
 }
 
@@ -727,11 +803,203 @@ void Backend::stepViewer(int delta) {
     if (!a.isLocal())
         requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Display, true);
 
+    prepareViewerMedia();
     emit viewerChanged();
     emit focusChanged();
     const int row = m_rowModel.rowForAssetIndex(next);
     if (row >= 0)
         emit scrollToRowRequested(row);
+}
+
+QString Backend::resolveVideoFile(const LightAsset &asset) const {
+    if (asset.isLocal()) {
+        if (asset.isVideo())
+            return QFileInfo::exists(asset.localPath) ? asset.localPath : QString();
+        if (asset.isLivePhoto()) {
+            if (const QString cached = m_cache.lookupPath(asset.compositeKey(), CacheTier::Video, true); !cached.isEmpty())
+                return cached;
+            if (!asset.localPath.isEmpty()) {
+                const QFileInfo fi(asset.localPath);
+                const QString stem = fi.dir().filePath(fi.completeBaseName());
+                static const QStringList kCompanionExts = {
+                    QStringLiteral(".mov"), QStringLiteral(".MOV"),
+                    QStringLiteral(".mp4"), QStringLiteral(".MP4"),
+                };
+                for (const QString &ext : kCompanionExts) {
+                    const QString candidate = stem + ext;
+                    if (QFileInfo::exists(candidate))
+                        return candidate;
+                }
+            }
+        }
+        return {};
+    }
+
+    if (const QString cached = m_cache.lookupPath(asset.compositeKey(), CacheTier::Video, true); !cached.isEmpty())
+        return cached;
+    if (asset.isVideo()) {
+        if (!asset.originalChecksum.isEmpty()) {
+            if (const QString orig = m_cache.lookupPath(asset.originalChecksum, CacheTier::Original, true); !orig.isEmpty())
+                return orig;
+        }
+        if (const QString orig = m_cache.lookupPath(asset.compositeKey(), CacheTier::Original, true); !orig.isEmpty())
+            return orig;
+    }
+    return {};
+}
+
+void Backend::cancelViewerVideoRequest() {
+    if (m_waitingVideoKey.isEmpty())
+        return;
+    cancelAssetFromSource(m_waitingVideoSourceId, m_waitingVideoAssetId, CacheTier::Video);
+    m_waitingVideoKey.clear();
+    m_waitingVideoSourceId.clear();
+    m_waitingVideoAssetId.clear();
+}
+
+void Backend::clearViewerMedia(bool cancelPending) {
+    if (cancelPending)
+        cancelViewerVideoRequest();
+    const bool hadState = !m_viewerMediaUrl.isEmpty() || m_viewerMediaLoading
+        || !m_viewerMediaError.isEmpty() || m_viewerLivePlaying || m_pendingLivePlay
+        || m_viewerMediaReceivedBytes != 0 || m_viewerMediaTotalBytes != 0;
+    m_viewerMediaUrl.clear();
+    m_viewerMediaLoading = false;
+    m_viewerMediaReceivedBytes = 0;
+    m_viewerMediaTotalBytes = 0;
+    m_viewerMediaError.clear();
+    m_viewerLivePlaying = false;
+    m_pendingLivePlay = false;
+    if (hadState)
+        emit viewerMediaChanged();
+}
+
+void Backend::cancelActiveViewportThumbs() {
+    if (m_activeViewportThumbIds.isEmpty())
+        return;
+    if (m_icloudSource && m_icloudSource->isRunning()) {
+        const QStringList ids(m_activeViewportThumbIds.cbegin(), m_activeViewportThumbIds.cend());
+        m_icloudSource->cancelAssetRequests(ids, CacheTier::Thumb);
+    }
+    m_activeViewportThumbIds.clear();
+}
+
+void Backend::prepareViewerMedia() {
+    clearViewerMedia(true);
+    if (!m_viewerOpen || m_viewerIndex < 0 || m_viewerIndex >= m_rowModel.totalAssets())
+        return;
+
+    const LightAsset &a = m_rowModel.assets().at(m_viewerIndex);
+    if (!a.isVideo() && !a.isLivePhoto())
+        return;
+
+    const QString existing = resolveVideoFile(a);
+    if (!existing.isEmpty()) {
+        m_viewerMediaUrl = QUrl::fromLocalFile(existing).toString();
+        emit viewerMediaChanged();
+        return;
+    }
+
+    if (a.isVideo()) {
+        if (a.isLocal()) {
+            m_viewerMediaError = tr("Video file not found.");
+        } else if (m_icloudSource && m_icloudSource->isRunning()) {
+            m_viewerMediaLoading = true;
+            m_waitingVideoKey = a.compositeKey();
+            m_waitingVideoSourceId = a.sourceId;
+            m_waitingVideoAssetId = a.assetId;
+            requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Video, true);
+        } else {
+            m_viewerMediaError = tr("Video not cached while offline.");
+        }
+        emit viewerMediaChanged();
+        return;
+    }
+
+    // Live Photo: silently prefetch the small companion clip when online so press-and-hold
+    // or Shift+Space starts immediately, without showing a spinner until requested.
+    if (a.isLivePhoto() && !a.isLocal() && m_icloudSource && m_icloudSource->isRunning()
+        && m_authState == QLatin1String("authenticated")) {
+        m_waitingVideoKey = a.compositeKey();
+        m_waitingVideoSourceId = a.sourceId;
+        m_waitingVideoAssetId = a.assetId;
+        requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Video, true);
+    }
+}
+
+void Backend::retryViewerMedia() {
+    if (!m_viewerOpen || m_viewerIndex < 0 || m_viewerIndex >= m_rowModel.totalAssets())
+        return;
+    const LightAsset &a = m_rowModel.assets().at(m_viewerIndex);
+    if (a.isVideo())
+        prepareViewerMedia();
+    else if (a.isLivePhoto())
+        startLivePhotoPlayback();
+}
+
+void Backend::startLivePhotoPlayback() {
+    if (!m_viewerOpen || m_viewerIndex < 0 || m_viewerIndex >= m_rowModel.totalAssets())
+        return;
+    const LightAsset &a = m_rowModel.assets().at(m_viewerIndex);
+    if (!a.isLivePhoto() || a.isVideo())
+        return;
+
+    if (m_viewerMediaUrl.isEmpty()) {
+        const QString existing = resolveVideoFile(a);
+        if (!existing.isEmpty())
+            m_viewerMediaUrl = QUrl::fromLocalFile(existing).toString();
+    }
+    if (!m_viewerMediaUrl.isEmpty()) {
+        m_viewerMediaError.clear();
+        m_viewerMediaLoading = false;
+        m_pendingLivePlay = false;
+        if (!m_viewerLivePlaying) {
+            m_viewerLivePlaying = true;
+            emit viewerMediaChanged();
+        }
+        return;
+    }
+
+    if (a.isLocal()) {
+        m_viewerMediaError = tr("Live Photo video clip not found.");
+        emit viewerMediaChanged();
+        return;
+    }
+
+    if (m_icloudSource && m_icloudSource->isRunning()) {
+        m_pendingLivePlay = true;
+        m_viewerMediaLoading = true;
+        m_viewerMediaError.clear();
+        if (m_waitingVideoKey != a.compositeKey()) {
+            cancelViewerVideoRequest();
+            m_waitingVideoKey = a.compositeKey();
+            m_waitingVideoSourceId = a.sourceId;
+            m_waitingVideoAssetId = a.assetId;
+            requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Video, true);
+        }
+    } else {
+        m_viewerMediaError = tr("Live Photo clip is not cached while offline.");
+    }
+    emit viewerMediaChanged();
+}
+
+void Backend::stopLivePhotoPlayback() {
+    if (!m_viewerLivePlaying && !m_pendingLivePlay && !m_viewerMediaLoading)
+        return;
+    m_viewerLivePlaying = false;
+    m_pendingLivePlay = false;
+    if (m_viewerOpen && m_viewerIndex >= 0 && m_viewerIndex < m_rowModel.totalAssets()
+        && !m_rowModel.assets().at(m_viewerIndex).isVideo()) {
+        m_viewerMediaLoading = false;
+    }
+    emit viewerMediaChanged();
+}
+
+void Backend::toggleLivePhotoPlayback() {
+    if (m_viewerLivePlaying || m_pendingLivePlay)
+        stopLivePhotoPlayback();
+    else
+        startLivePhotoPlayback();
 }
 
 void Backend::setFocusedIndex(int flatIndex) {
@@ -879,6 +1147,7 @@ void Backend::prioritizeViewport(int firstRow, int lastRow) {
         return;
 
     QStringList missingICloudIds;
+    QSet<QString> currentMissingSet;
     const auto &items = m_rowModel.assets();
     for (int r = lo; r <= hi; ++r) {
         const auto &row = rows[r];
@@ -892,10 +1161,25 @@ void Backend::prioritizeViewport(int firstRow, int lastRow) {
             if (a.isLocal() || a.sourceId != QLatin1String("icloud"))
                 continue;
             const QString thumbKey = a.thumbChecksum.isEmpty() ? a.compositeKey() : a.thumbChecksum;
-            if (m_cache.lookupPath(thumbKey, CacheTier::Thumb, false).isEmpty())
+            if (m_cache.lookupPath(thumbKey, CacheTier::Thumb, false).isEmpty()) {
                 missingICloudIds.push_back(a.assetId);
+                currentMissingSet.insert(a.assetId);
+            }
         }
     }
+
+    // Cancel thumbnails from a previous viewport that scrolled offscreen so
+    // chitra-sync never spends minutes draining stale batches.
+    if (!m_activeViewportThumbIds.isEmpty()) {
+        QStringList staleIds;
+        for (const QString &oldId : std::as_const(m_activeViewportThumbIds)) {
+            if (!currentMissingSet.contains(oldId))
+                staleIds.push_back(oldId);
+        }
+        if (!staleIds.isEmpty())
+            m_icloudSource->cancelAssetRequests(staleIds, CacheTier::Thumb);
+    }
+    m_activeViewportThumbIds = std::move(currentMissingSet);
 
     if (!missingICloudIds.isEmpty())
         m_icloudSource->requestAssets(missingICloudIds, CacheTier::Thumb, true);
@@ -915,7 +1199,7 @@ void Backend::copyAssetToClipboard(int flatIndex) {
         path = m_cache.lookupPath(displayKey, CacheTier::Display, true);
         if (path.isEmpty())
             path = m_cache.lookupPath(a.compositeKey(), CacheTier::Display, true);
-        if (path.isEmpty() && !a.originalChecksum.isEmpty())
+        if (path.isEmpty() && !a.isVideo() && !a.originalChecksum.isEmpty())
             path = m_cache.lookupPath(a.originalChecksum, CacheTier::Original, true);
     }
 

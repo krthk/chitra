@@ -21,6 +21,7 @@ QString tierDirName(CacheTier tier) {
     case CacheTier::Thumb:    return QStringLiteral("thumbs");
     case CacheTier::Display:  return QStringLiteral("display");
     case CacheTier::Original: return QStringLiteral("originals");
+    case CacheTier::Video:    return QStringLiteral("videos");
     }
     return QStringLiteral("thumbs");
 }
@@ -128,7 +129,7 @@ int CacheManager::enforceOriginalsBudget(const QString &excludeKey,
         return 0;
     const qint64 budget = m_originalsBudgetBytes.load(std::memory_order_relaxed);
     const QStringList victims = m_db->evictTiersOverBudget(
-        {CacheTier::Display, CacheTier::Original}, budget, excludeKey, excludeTier);
+        {CacheTier::Display, CacheTier::Original, CacheTier::Video}, budget, excludeKey, excludeTier);
     for (const QString &rel : victims) {
         if (!rel.isEmpty())
             QFile::remove(QDir(m_cacheRoot).filePath(rel));
@@ -139,7 +140,7 @@ int CacheManager::enforceOriginalsBudget(const QString &excludeKey,
 int CacheManager::clearOriginalsTier() {
     if (!m_db)
         return 0;
-    const QStringList removed = m_db->clearTiers({CacheTier::Display, CacheTier::Original});
+    const QStringList removed = m_db->clearTiers({CacheTier::Display, CacheTier::Original, CacheTier::Video});
     for (const QString &rel : removed) {
         if (!rel.isEmpty())
             QFile::remove(QDir(m_cacheRoot).filePath(rel));
@@ -152,7 +153,7 @@ qint64 CacheManager::thumbnailsBytes() const {
 }
 
 qint64 CacheManager::originalsTierBytes() const {
-    return m_db ? m_db->tierTotalBytes({CacheTier::Display, CacheTier::Original}) : 0;
+    return m_db ? m_db->tierTotalBytes({CacheTier::Display, CacheTier::Original, CacheTier::Video}) : 0;
 }
 
 QImage CacheManager::decodeImage(const QString &filePath, const QSize &targetSize) {

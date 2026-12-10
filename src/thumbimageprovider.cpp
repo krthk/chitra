@@ -238,7 +238,7 @@ QString ThumbImageProvider::resolveDiskPath(const LightAsset &asset, CacheTier t
         if (const QString p = m_cache->lookupPath(asset.compositeKey(), tier, tier != CacheTier::Thumb); !p.isEmpty())
             return p;
     }
-    if (tier == CacheTier::Display) {
+    if (tier == CacheTier::Display && !asset.isVideo()) {
         if (!asset.originalChecksum.isEmpty()) {
             if (const QString orig = m_cache->lookupPath(asset.originalChecksum, CacheTier::Original, true); !orig.isEmpty())
                 return orig;
