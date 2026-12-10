@@ -21,6 +21,8 @@ Item {
     property bool lightTheme: false
     property int cornerRadius: 8
     property string languageKey: "en"
+    // Shown after a link out of a photo's context (Show on map) lands here.
+    property string backText: ""
 
     property var searchResults: []
     property bool searchPopupOpen: false
@@ -76,6 +78,8 @@ Item {
         root.searchPopupOpen = false
         placeSearchInput.text = item.name
         placeSearchInput.focus = false
+        if (root.backendRef)
+            root.backendRef.recordNavigation()
         root.controller.jumpToPlace(item.lat, item.lon, item.zoom)
     }
 
@@ -95,6 +99,58 @@ Item {
                 anchors.leftMargin: 16
                 anchors.rightMargin: 16
                 spacing: 10
+
+                // The way back to the photo (or grid) the user came from; Alt+← does the same.
+                Button {
+                    id: mapBackChip
+                    objectName: "mapBackChip"
+                    readonly property string thumbUrl: root.backendRef && root.backendRef.backTarget.thumbUrl
+                                                       ? String(root.backendRef.backTarget.thumbUrl) : ""
+                    visible: Boolean(root.backendRef && root.backendRef.backOffered)
+                    Layout.maximumWidth: 260
+                    implicitHeight: 32
+                    leftPadding: thumbUrl !== "" ? 4 : 10
+                    rightPadding: 12
+                    topPadding: 0
+                    bottomPadding: 0
+                    focusPolicy: Qt.NoFocus
+                    text: root.backText
+                    Accessible.name: text
+                    onClicked: root.backendRef.goBack()
+                    background: Rectangle {
+                        radius: Math.min(16, root.cornerRadius * 2)
+                        color: mapBackChip.down ? root.selectionColor : root.hudBg
+                        border.color: mapBackChip.hovered ? root.accentColor : root.hudBorder
+                        border.width: 1
+                    }
+                    contentItem: RowLayout {
+                        spacing: 8
+                        Image {
+                            objectName: "mapBackChipThumb"
+                            visible: mapBackChip.thumbUrl !== ""
+                            source: mapBackChip.thumbUrl
+                            Layout.preferredWidth: 24
+                            Layout.preferredHeight: 24
+                            sourceSize.width: 48
+                            sourceSize.height: 48
+                            fillMode: Image.PreserveAspectCrop
+                            asynchronous: true
+                        }
+                        Label {
+                            // ← in left-to-right languages, → in right-to-left ones.
+                            text: Application.layoutDirection === Qt.RightToLeft ? "→" : "←"
+                            color: root.foregroundColor
+                            font.pixelSize: 14
+                        }
+                        Label {
+                            text: mapBackChip.text
+                            color: root.foregroundColor
+                            font.pixelSize: 13
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                        }
+                    }
+                }
 
                 Label {
                     objectName: "mapHeading"

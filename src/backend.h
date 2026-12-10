@@ -31,6 +31,7 @@
 #include "infopanel.h"
 #include "mapcontroller.h"
 #include "maptileprovider.h"
+#include "navhistory.h"
 #include "photorowmodel.h"
 #include "syncbridge.h"
 #include "thumbimageprovider.h"
@@ -116,6 +117,13 @@ class Backend : public QObject {
     Q_PROPERTY(bool heatmapPinned READ heatmapPinned WRITE setHeatmapPinned NOTIFY heatmapPinnedChanged)
     Q_PROPERTY(QVariantList yearSummaries READ yearSummaries NOTIFY summariesChanged)
     Q_PROPERTY(QVariantList monthSummaries READ monthSummaries NOTIFY summariesChanged)
+    // Browser-style history (Alt+←/→, mouse side buttons). backTarget describes where Back
+    // goes ({kind: photo|places|favorites|album|all, title, thumbUrl}); backOffered is true
+    // when the user arrived by a link out of a photo's context and the UI shows the way back.
+    Q_PROPERTY(bool canGoBack READ canGoBack NOTIFY navigationChanged)
+    Q_PROPERTY(bool canGoForward READ canGoForward NOTIFY navigationChanged)
+    Q_PROPERTY(QVariantMap backTarget READ backTarget NOTIFY navigationChanged)
+    Q_PROPERTY(bool backOffered READ backOffered NOTIFY navigationChanged)
 
 public:
     struct Options {
@@ -236,10 +244,25 @@ public:
     void setHeatmapPinned(bool pinned);
     QVariantList yearSummaries() const { return m_yearSummaries; }
     QVariantList monthSummaries() const { return m_monthSummaries; }
+    bool canGoBack() const { return m_nav.canGoBack(); }
+    bool canGoForward() const { return m_nav.canGoForward(); }
+    QVariantMap backTarget() const;
+    bool backOffered() const { return m_nav.canGoBack() && m_nav.current() && m_nav.current()->jump; }
+    const NavHistory &navHistory() const { return m_nav; }
 
     // Navigation & views
     Q_INVOKABLE void setView(const QString &view);
     Q_INVOKABLE void setSourceFilter(const QString &sourceId);
+    // The sidebar's library rows: All Photos (empty id) or one source, as one history step.
+    Q_INVOKABLE void showSource(const QString &sourceId);
+    Q_INVOKABLE void goBack();
+    Q_INVOKABLE void goForward();
+    // Records the current place as a history step before a jump the UI performs itself
+    // (timeline rail, opening a year or month, a Places search result).
+    Q_INVOKABLE void recordNavigation();
+    // The grid reports what's at its top as it scrolls (row, or -1 in Years/Months, and the
+    // date there), so the place can be saved when the user leaves it.
+    Q_INVOKABLE void noteViewportTop(int row, int year, int month);
     Q_INVOKABLE void openAlbum(const QString &sourceId, const QString &albumId);
     Q_INVOKABLE void toggleAlbumFolder(const QString &albumId);
     Q_INVOKABLE void openMap();
@@ -347,6 +370,10 @@ signals:
     void assetThumbReady(const QString &compositeKey);
     void dragOutChanged();
     void scrollToRowRequested(int rowIndex);
+    void navigationChanged();
+    // Back/Forward restoring a grid position: put `row` at the top, or in Years/Months
+    // (row -1) scroll to year/month.
+    void navigationPositionRequested(int row, int year, int month);
 
 private:
     SyncCapabilities syncCapabilities() const {
@@ -388,6 +415,21 @@ private:
     // Points the info panel at the viewer photo, the focused photo or the selection.
     void updateInfoSubject();
     void openMapView(bool autoFit);
+    // Switches the grid to a view and filter without touching history.
+    void applyGridView(const QString &view, const QString &sourceId, const QString &albumSourceId,
+                       const QString &albumId, const QString &albumTitle);
+    void openViewerAt(int flatIndex);
+    // Opens the viewer on a list of photos (Places), or detached on one grid photo while the
+    // grid it belongs to is still loading after Back/Forward.
+    void showViewerAssets(QVector<LightAsset> assets, int index, bool detached);
+    NavEntry captureNav() const;
+    AssetLocator viewportTopLocator() const;
+    void commitNavigation(const NavEntry &leaving, bool jump = false);
+    void stepHistory(int delta);
+    bool navEntryReachable(const NavEntry &e) const;
+    void restoreNav(const NavEntry &target, const NavEntry &leaving);
+    // Applies the restored grid position as far as the loaded snapshot allows.
+    void resolveNavPending(bool loadDone);
     static constexpr double kShowOnMapZoom = 12.0;
     void scheduleInfoUpdate();
     static QVariantMap lightAssetToViewerMap(const LightAsset &a);
@@ -462,7 +504,8 @@ private:
     bool m_viewerOpen = false;
     int m_viewerIndex = -1;
     AssetLocator m_viewer;
-    QVector<LightAsset> m_mapViewerAssets; // non-empty only when viewer was opened from Map
+    QVector<LightAsset> m_mapViewerAssets; // non-empty when opened from Map, or detached (below)
+    bool m_viewerDetached = false;         // a grid photo shown before its grid has loaded
     QString m_viewerMediaUrl;
     bool m_viewerMediaLoading = false;
     QString m_viewerMediaError;
@@ -536,6 +579,23 @@ private:
     bool m_hasLoadedFirstBatch = false;
     bool m_budgetEnforceRunning = false;
     bool m_budgetEnforcePending = false;
+    NavHistory m_nav;
+    int m_viewportTopRow = -1;
+    int m_viewportYear = 0;
+    int m_viewportMonth = 0;
+    // A Back/Forward grid position waiting for its photos to load.
+    struct NavPending {
+        bool active = false;
+        bool scrolled = false;
+        bool focusDone = false;
+        bool viewerDone = false;
+        AssetLocator top;
+        AssetLocator focus;
+        AssetLocator viewer;
+        int topYear = 0;
+        int topMonth = 0;
+    };
+    NavPending m_navPending;
     QString m_activeMonthLabel;
     QString m_gridGranularity = QStringLiteral("days");
     QString m_timelineStyle = QStringLiteral("fisheye");

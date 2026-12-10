@@ -1630,6 +1630,187 @@ private slots:
         QCOMPARE(chitra::InfoPanel::offsetText(0), QString("GMT"));
     }
 
+    void navHistoryKeepsHowPlacesWereReachedAndCapsLength() {
+        chitra::NavHistory h;
+        QVERIFY(!h.canGoBack() && !h.canGoForward());
+        chitra::NavEntry grid;
+        chitra::NavEntry map;
+        map.view = "map";
+        map.jump = true;
+        h.navigate(grid, map);
+        QCOMPARE(h.size(), 2);
+        QVERIFY(h.canGoBack() && !h.canGoForward());
+        QVERIFY(h.current()->jump);
+
+        // Leaving a place saves where the user is in it, but not how they got there.
+        chitra::NavEntry panned = map;
+        panned.jump = false;
+        panned.mapZoom = 9;
+        auto back = h.back(panned);
+        QVERIFY(back && back->view == "all");
+        QVERIFY(h.canGoForward() && !h.canGoBack());
+        QVERIFY(!h.back(*back));
+        auto fwd = h.forward(*back);
+        QVERIFY(fwd && fwd->jump);
+        QCOMPARE(fwd->mapZoom, 9.0);
+
+        // A new step drops the forward ones.
+        h.back(*fwd);
+        chitra::NavEntry favorites;
+        favorites.view = "favorites";
+        h.navigate(grid, favorites);
+        QCOMPARE(h.size(), 2);
+        QVERIFY(!h.canGoForward());
+        QCOMPARE(h.current()->view, QString("favorites"));
+        QVERIFY(!h.current()->jump);
+
+        for (int i = 0; i < 3 * chitra::NavHistory::kMaxEntries; ++i)
+            h.navigate(favorites, favorites);
+        QCOMPARE(h.size(), chitra::NavHistory::kMaxEntries);
+        QCOMPARE(h.index(), chitra::NavHistory::kMaxEntries - 1);
+        QVERIFY(!h.forward(favorites));
+    }
+
+    void photoRowModelLocatesPlacesBeforeTheyLoad() {
+        // Two days of three and two photos; only the first day has loaded.
+        auto snap = std::make_shared<chitra::CatalogSnapshot>();
+        snap->setSkeleton({{20250315, 3}, {20250310, 2}});
+        QVector<chitra::LightAsset> assets;
+        for (int i = 0; i < 5; ++i) {
+            chitra::LightAsset a;
+            a.sourceId = "icloud";
+            a.assetId = QString("p%1").arg(i);
+            a.localDay = i < 3 ? 20250315 : 20250310;
+            a.captureEpochMs = 1000000 - i * 1000;
+            assets.push_back(a);
+        }
+        for (int i = 0; i < 3; ++i)
+            snap->items[i] = chitra::GridAsset::fromLightAsset(assets[i]);
+        snap->loaded = 3;
+        chitra::PhotoRowModel model;
+        model.resetSnapshot(snap);
+        const auto locator = [&](int i) {
+            return chitra::AssetLocator{"icloud|" + assets[i].assetId, assets[i].localDay, assets[i].captureEpochMs};
+        };
+
+        QVERIFY(model.isLoadedThrough(locator(1)));
+        QCOMPARE(model.findAsset(locator(1)), 1);
+        QVERIFY(!model.isLoadedThrough(locator(2))); // the next photo might share its time
+        QVERIFY(!model.isLoadedThrough(locator(4)));
+        QCOMPARE(model.indexNear(locator(4)), 3);    // its day, from the skeleton alone
+        QCOMPARE(model.indexNear({QString(), 20250312, 0}), 3);   // a day that's gone: the next older one
+        QCOMPARE(model.indexNear({QString(), 20240101, 0}), 4);   // older than everything
+        QCOMPARE(model.indexNear({QString(), 20260101, 0}), 0);   // newer than everything
+        QCOMPARE(model.indexNear({QString(), 20250315, 1000000 - 1500}), 2); // within a loaded day, by time
+    }
+
+    void backendHistoryReturnsToPhotosPlacesAndGridPositions() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir, false);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        // More photos than the first part of a load: Back has to wait for later chunks.
+        const QVector<SyncRow> rows = syncRows("nav", QDate(2025, 3, 15), 500, 5);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        QVERIFY(execSql(dbPath,
+            "INSERT INTO albums (source_id, album_id, kind, title) VALUES ('icloud', 'al1', 'album', 'Lisbon 2025');"
+            "INSERT INTO album_assets (source_id, album_id, asset_id) VALUES ('icloud', 'al1', '" + rows[0].id.toUtf8()
+            + "'), ('icloud', 'al1', '" + rows[1].id.toUtf8() + "');"));
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        std::unique_ptr<chitra::MapTileProvider> tiles(backend.createMapTileProvider());
+        auto detach = qScopeGuard([&backend] { backend.detachMapTileProvider(); });
+        chitra::PhotoRowModel *model = backend.rowModel();
+        QTRY_COMPARE(model->loadedCount(), 2500);
+        QVERIFY(!backend.canGoBack() && !backend.canGoForward());
+        const auto key = [&](int i) { return "icloud|" + rows[i].id; };
+        const auto viewerKey = [&] { return backend.viewerAsset().value("compositeKey").toString(); };
+
+        // A photo deep in the library, then its place on the map.
+        backend.openViewer(2398);
+        backend.stepViewer(1);
+        QCOMPARE(viewerKey(), key(2399));
+        QCOMPARE(backend.backTarget().value("kind").toString(), QString("all"));
+        QVERIFY(!backend.backOffered()); // opening a photo isn't a jump out of its context
+        backend.showOnMap(38.7139, -9.1334);
+        QCOMPARE(backend.activeView(), QString("map"));
+        QVERIFY(!backend.viewerOpen());
+        QVERIFY(backend.backOffered());
+        QCOMPARE(backend.backTarget().value("kind").toString(), QString("photo"));
+        QVERIFY(backend.backTarget().value("thumbUrl").toString().startsWith("image://chitra/thumb/"));
+
+        // Back: the photo shows at once, then rejoins its grid (←/→) once that has loaded.
+        backend.goBack();
+        QCOMPARE(backend.activeView(), QString("all"));
+        QVERIFY(backend.viewerOpen());
+        QCOMPARE(viewerKey(), key(2399));
+        QTRY_COMPARE(backend.viewerTotalCount(), 2500);
+        QCOMPARE(backend.viewerIndex(), 2399);
+        QCOMPARE(backend.focusedIndex(), 2399);
+        QVERIFY(!backend.backOffered());
+        QVERIFY(backend.canGoForward());
+        backend.stepViewer(1);
+        QCOMPARE(viewerKey(), key(2400));
+
+        // Forward: the same place on the map, still offering the way back.
+        backend.goForward();
+        QCOMPARE(backend.activeView(), QString("map"));
+        QVERIFY(!backend.viewerOpen());
+        QVERIFY(backend.backOffered());
+        QCOMPARE(qRound(backend.mapController()->centerLat() * 1000), 38714);
+        QCOMPARE(qRound(backend.mapController()->centerLon() * 1000), -9133);
+
+        // Back to the photo you were on, and back again to the grid on that photo.
+        backend.goBack();
+        QTRY_COMPARE(backend.viewerTotalCount(), 2500);
+        QCOMPARE(viewerKey(), key(2400));
+        backend.goBack();
+        QVERIFY(!backend.viewerOpen());
+        QCOMPARE(model->compositeKeyAt(backend.focusedIndex()), key(2400));
+        QVERIFY(!backend.canGoBack());
+        QVERIFY(backend.canGoForward());
+
+        // The grid's position comes back by photo after a round trip through an album.
+        int topRow = model->rowForAssetIndex(1500);
+        backend.noteViewportTop(topRow, 2024, 6);
+        if (model->rowAt(topRow).isHeader)
+            ++topRow;
+        int expectedRow = model->rowForAssetIndex(model->rowAt(topRow).startIndex);
+        if (expectedRow > 0 && model->rowAt(expectedRow - 1).isHeader)
+            --expectedRow;
+        backend.openAlbum("icloud", "al1");
+        QVERIFY(!backend.canGoForward()); // a new step drops the forward ones
+        QTRY_COMPARE(backend.totalCount(), 2);
+        QCOMPARE(backend.backTarget().value("kind").toString(), QString("all"));
+        QSignalSpy positions(&backend, &chitra::Backend::navigationPositionRequested);
+        backend.goBack();
+        QCOMPARE(backend.activeView(), QString("all"));
+        QTRY_COMPARE(model->loadedCount(), 2500);
+        QTRY_COMPARE(model->compositeKeyAt(backend.focusedIndex()), key(2400));
+        QCOMPARE(positions.count(), 1);
+        QCOMPARE(positions.at(0).at(0).toInt(), expectedRow);
+        backend.goForward();
+        QCOMPARE(backend.activeAlbumId(), QString("al1"));
+        QTRY_COMPARE(backend.totalCount(), 2);
+        QCOMPARE(backend.backTarget().value("kind").toString(), QString("all"));
+
+        // From Places, a photo comes back with the list it was opened from.
+        backend.openMap();
+        QCOMPARE(backend.backTarget().value("kind").toString(), QString("album"));
+        QCOMPARE(backend.backTarget().value("title").toString(), QString("Lisbon 2025"));
+        backend.openViewerForKeys({key(5), key(6), key(7)}, 1);
+        QCOMPARE(backend.viewerTotalCount(), 3);
+        QCOMPARE(backend.backTarget().value("kind").toString(), QString("places"));
+        backend.goBack();
+        QCOMPARE(backend.activeView(), QString("map"));
+        QVERIFY(!backend.viewerOpen());
+        backend.goForward();
+        QVERIFY(backend.viewerOpen());
+        QCOMPARE(backend.viewerTotalCount(), 3);
+        QCOMPARE(backend.viewerIndex(), 1);
+        QCOMPARE(viewerKey(), key(6));
+    }
+
     void backendRemapsSelectionAndViewerByKeyOnReload() {
         QTemporaryDir dir;
         QVERIFY(QDir(dir.path()).mkpath("photos"));
@@ -3040,7 +3221,7 @@ private slots:
         QTRY_VERIFY(help->property("opened").toBool());
         auto *shortcutRows = item(qvariant_cast<QQuickItem *>(help->property("contentItem")), "shortcutRows");
         QVERIFY(shortcutRows);
-        QCOMPARE(shortcutRows->property("count").toInt(), 21);
+        QCOMPARE(shortcutRows->property("count").toInt(), 22);
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
 
@@ -3115,7 +3296,7 @@ private slots:
         QTRY_VERIFY(help->property("opened").toBool());
         auto *shortcutRows = item(qvariant_cast<QQuickItem *>(help->property("contentItem")), "shortcutRows");
         QVERIFY(shortcutRows);
-        QCOMPARE(shortcutRows->property("count").toInt(), 20);
+        QCOMPARE(shortcutRows->property("count").toInt(), 21);
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
 

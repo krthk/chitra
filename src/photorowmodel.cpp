@@ -452,6 +452,36 @@ int PhotoRowModel::findAsset(const AssetLocator &locator) const {
     return -1;
 }
 
+bool PhotoRowModel::isLoadedThrough(const AssetLocator &locator) const {
+    if (!m_snap)
+        return false;
+    if (m_snap->fullyLoaded())
+        return true;
+    if (m_snap->loaded == 0)
+        return false;
+    const GridAsset &last = m_snap->items.at(m_snap->loaded - 1);
+    return last.localDay < locator.localDay
+        || (last.localDay == locator.localDay && last.captureEpochMs < locator.captureEpochMs);
+}
+
+int PhotoRowModel::indexNear(const AssetLocator &locator) const {
+    if (!m_snap || m_snap->items.isEmpty())
+        return -1;
+    const auto &days = m_snap->days;
+    const auto day = std::lower_bound(days.cbegin(), days.cend(), locator.localDay,
+                                      [](const DayGroup &d, int localDay) { return d.localDay > localDay; });
+    if (day == days.cend())
+        return m_snap->size() - 1;
+    if (day->localDay != locator.localDay)
+        return day->first;
+    const int end = std::min(day->first + day->count, m_snap->loaded);
+    for (int i = day->first; i < end; ++i) {
+        if (m_snap->items.at(i).captureEpochMs <= locator.captureEpochMs)
+            return i;
+    }
+    return std::max(day->first, end - 1);
+}
+
 int PhotoRowModel::indexForKey(const QString &compositeKey) const {
     QByteArray src, id;
     if (!m_snap || !splitKey(compositeKey, &src, &id))

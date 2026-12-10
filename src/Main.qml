@@ -31,6 +31,26 @@ ApplicationWindow {
     readonly property bool dialogTyping: signInDialog.opened || twoFactorDialog.opened || debugDialog.opened
     readonly property bool typing: dialogTyping || help.opened || (albumSortCombo.popup && albumSortCombo.popup.visible)
 
+    // Closing the viewer is a step back in history, so Forward reopens the photo.
+    function leaveViewer() {
+        if (backend.canGoBack)
+            backend.goBack()
+        else
+            backend.closeViewer()
+    }
+
+    function backText(target) {
+        const _lang = translator.language
+        switch (target ? target.kind : "") {
+        case "photo": return qsTr("Back to photo")
+        case "places": return qsTr("Back to Places")
+        case "favorites": return qsTr("Back to Favorites")
+        case "album": return qsTr("Back to %1").arg(target.title)
+        case "all": return qsTr("Back to All Photos")
+        default: return qsTr("Back")
+        }
+    }
+
     FontLoader {
         id: mediaGlyphFont
         objectName: "mediaGlyphFont"
@@ -125,6 +145,26 @@ ApplicationWindow {
 
     Connections {
         target: backend
+        function onNavigationPositionRequested(row, year, month) {
+            if (gridArea.isCompressedView) {
+                Qt.callLater(() => {
+                    if (win.activeCompressedView)
+                        win.activeCompressedView.scrollToYearMonth(year, month)
+                })
+                return
+            }
+            gridWheelHandler.stop()
+            gridList.cancelFlick()
+            if (row < gridList.count)
+                gridList.positionViewAtIndex(row, ListView.Beginning)
+            // Again once delegates have laid out, as for a timeline jump.
+            Qt.callLater(() => {
+                if (!gridArea.isCompressedView && row < gridList.count)
+                    gridList.positionViewAtIndex(row, ListView.Beginning)
+                gridArea.updateActiveMonth()
+                viewportPrioTimer.restart()
+            })
+        }
         function onScrollToRowRequested(rowIndex) {
             if (!gridArea.isCompressedView && rowIndex >= 0 && rowIndex < gridList.count)
                 gridList.positionViewAtIndex(rowIndex, ListView.Contain)
@@ -190,8 +230,18 @@ ApplicationWindow {
     Shortcut {
         sequence: "P"
         enabled: !win.typing && !backend.viewerOpen
-        onActivated: backend.activeView === "map" ? backend.setView("all") : backend.openMap()
+        onActivated: {
+            if (backend.activeView !== "map")
+                backend.openMap()
+            else if (["all", "favorites", "album"].includes(backend.backTarget.kind))
+                backend.goBack() // back to where you were in the grid
+            else
+                backend.setView("all")
+        }
     }
+    // Browser-style history; the mouse's side buttons do the same (see historyMouse).
+    Shortcut { sequence: "Alt+Left"; enabled: !win.typing; onActivated: backend.goBack() }
+    Shortcut { sequence: "Alt+Right"; enabled: !win.typing; onActivated: backend.goForward() }
     Shortcut {
         sequence: "+"
         enabled: !win.typing && (win.inMap || (backend.viewerOpen && !win.viewerIsVideo))
@@ -233,7 +283,7 @@ ApplicationWindow {
             else if (backend.viewerOpen && viewerZoom.userZoomed)
                 viewerZoom.resetToFit()
             else if (backend.viewerOpen)
-                backend.closeViewer()
+                win.leaveViewer()
             else if (win.inMap && backend.mapController.drawerOpen)
                 backend.mapController.closeDrawer()
             else if (backend.selectedCount > 0)
@@ -259,7 +309,7 @@ ApplicationWindow {
                 else if (backend.viewerMediaError !== "")
                     backend.retryViewerMedia()
             } else {
-                backend.closeViewer()
+                win.leaveViewer()
             }
         }
     }
@@ -504,10 +554,7 @@ ApplicationWindow {
                                 }
                                 MouseArea {
                                     anchors.fill: parent
-                                    onClicked: {
-                                        backend.setSourceFilter("")
-                                        backend.setView("all")
-                                    }
+                                    onClicked: backend.showSource("")
                                 }
                             }
 
@@ -963,10 +1010,7 @@ ApplicationWindow {
 
                                     MouseArea {
                                         anchors.fill: parent
-                                        onClicked: {
-                                            backend.setView("all")
-                                            backend.setSourceFilter(sourceDelegate.modelData.sourceId)
-                                        }
+                                        onClicked: backend.showSource(sourceDelegate.modelData.sourceId)
                                     }
 
                                     RowLayout {
@@ -1381,6 +1425,7 @@ ApplicationWindow {
                                 activeMonthLabel = backend.rowModel.monthLabelForRow(first)
                                 activeYear = backend.rowModel.yearForRow(first)
                                 activeMonth = backend.rowModel.monthForRow(first)
+                                backend.noteViewportTop(first, activeYear, activeMonth)
                             }
 
                             function jumpGridToYearMonth(year, month, label) {
@@ -1847,6 +1892,7 @@ ApplicationWindow {
                                     v.languageKey = Qt.binding(() => translator.language)
                                     v.backendRef = Qt.binding(() => backend)
                                     v.openYearRequested.connect(function(year) {
+                                        backend.recordNavigation()
                                         backend.gridGranularity = "months"
                                         Qt.callLater(() => {
                                             if (win.activeCompressedView)
@@ -1854,6 +1900,7 @@ ApplicationWindow {
                                         })
                                     })
                                     v.openMonthRequested.connect(function(year, month) {
+                                        backend.recordNavigation()
                                         backend.gridGranularity = "days"
                                         Qt.callLater(() => gridArea.jumpGridToYearMonth(year, month, ""))
                                     })
@@ -1861,6 +1908,7 @@ ApplicationWindow {
                                         gridArea.activeYear = year
                                         gridArea.activeMonth = month
                                         gridArea.activeMonthLabel = label
+                                        backend.noteViewportTop(-1, year, month)
                                     })
                                     Qt.callLater(() => v.syncActiveFromView())
                                 }
@@ -1885,6 +1933,9 @@ ApplicationWindow {
                                 languageKey: translator.language
 
                                 onJumpToYearMonthRequested: function(year, month, label) {
+                                    // One history step per press or click, not per month dragged across.
+                                    if (!scrubberRail.fisheyeDragging && !scrubberRail.heatmapDragging)
+                                        backend.recordNavigation()
                                     if (gridArea.isCompressedView) {
                                         if (win.activeCompressedView)
                                             win.activeCompressedView.scrollToYearMonth(year, month)
@@ -1893,6 +1944,7 @@ ApplicationWindow {
                                     }
                                 }
                                 onJumpToYearRequested: function(year) {
+                                    backend.recordNavigation()
                                     if (gridArea.isCompressedView) {
                                         if (win.activeCompressedView)
                                             win.activeCompressedView.scrollToYear(year)
@@ -1982,8 +2034,10 @@ ApplicationWindow {
 
                                 SecondaryButton {
                                     objectName: "viewerBackButton"
-                                    text: qsTr("Back")
-                                    onClicked: backend.closeViewer()
+                                    text: win.backText(backend.backTarget)
+                                    Layout.maximumWidth: 240
+                                    Accessible.name: text
+                                    onClicked: win.leaveViewer()
                                 }
 
                                 // When and where, for everyone; the rest is behind Info (I).
@@ -2767,6 +2821,7 @@ ApplicationWindow {
                             m.lightTheme = Qt.binding(() => theme.light)
                             m.cornerRadius = Qt.binding(() => theme.radius)
                             m.languageKey = Qt.binding(() => translator.language)
+                            m.backText = Qt.binding(() => win.backText(backend.backTarget))
                         }
                     }
                 }
@@ -3224,6 +3279,7 @@ ApplicationWindow {
                     { keys: "Ctrl+S", action: qsTr("Export original photo(s)") },
                     { keys: "R", action: qsTr("Refresh library") },
                     { keys: "P", action: qsTr("Open or close Places map") },
+                    { keys: "Alt+← / Alt+→", action: qsTr("Go back or forward (or the mouse side buttons)") },
                     { keys: "+ / - / 0 / 1", action: qsTr("Zoom a photo or the map") },
                     { keys: "1 / 2 / 3 / 4", action: qsTr("Switch Years / Months / Days / All Photos") },
                     { keys: "T", action: qsTr("Switch timeline style") },
@@ -3256,6 +3312,23 @@ ApplicationWindow {
                 font.pixelSize: 12
                 color: theme.colors.muted || theme.foreground
             }
+        }
+    }
+
+    // The mouse's back and forward side buttons, anywhere in the window, as in a browser.
+    // Only those buttons: clicks and the wheel pass through to what's underneath.
+    MouseArea {
+        id: historyMouse
+        objectName: "historyMouse"
+        anchors.fill: parent
+        z: 10000
+        acceptedButtons: Qt.BackButton | Qt.ForwardButton
+        enabled: !win.dialogTyping
+        onPressed: mouse => {
+            if (mouse.button === Qt.BackButton)
+                backend.goBack()
+            else
+                backend.goForward()
         }
     }
 }
