@@ -77,6 +77,15 @@ DOWNLOAD_WORKERS = THUMB_DOWNLOAD_WORKERS + VIEWER_DOWNLOAD_WORKERS
 STREAM_CHUNK_BYTES = 262144
 SYNC_PROGRESS_MIN_INTERVAL_SEC = 0.8
 ASSET_PROGRESS_MIN_INTERVAL_SEC = 0.25
+# Sync Protocol version this sidecar speaks (docs/sync-protocol.md). Versions only add
+# events, commands and fields, so a peer on an older version keeps working.
+PROTOCOL_VERSION = 2
+# The iCloud writes the UI can offer, in the order of the `capabilities` event.
+CAPABILITY_KEYS = ("canFavorite", "canHide", "canDelete", "canUpload", "canAlbums")
+# Which writes this sidecar has a command for. A capability is only ever reported true
+# for a write it can actually perform, so these stay False until the P2 write commands
+# land (favorite/hide #23, delete #24, upload #3, albums #33).
+WRITE_SUPPORT: dict[str, bool] = {key: False for key in CAPABILITY_KEYS}
 
 # F0.8b scale limits (measured with sync/tests/scale_harness.py at 300k assets).
 # Each crawl page after the first starts this many ranks before the last one stored,
@@ -561,6 +570,8 @@ class SyncServer:
         self._lib_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._auth_ready = threading.Event()
+        # The UI's `icloud.writes` switch, sent with `hello`. Off until the UI turns it on.
+        self._icloud_writes = False
         self._sync_thread: threading.Thread | None = None
 
         self._api: Any = None
@@ -719,9 +730,24 @@ class SyncServer:
             "phase": phase,
         })
 
+    def _emit_auth_state(self, payload: dict[str, Any]) -> None:
+        """Emits an auth_state transition, then the capabilities it leaves the UI with."""
+        self._emit(payload)
+        self._emit_capabilities()
+
+    def capabilities(self) -> dict[str, bool]:
+        """What the UI may offer right now: the `icloud.writes` switch, combined with a
+        usable session (signed in, not expired, offline or ADP-blocked) and a write
+        command this sidecar implements."""
+        usable = self._icloud_writes and self._auth_ready.is_set()
+        return {key: bool(usable and WRITE_SUPPORT.get(key, False)) for key in CAPABILITY_KEYS}
+
+    def _emit_capabilities(self) -> None:
+        self._emit({"event": "capabilities", **self.capabilities()})
+
     def _emit_session_expired(self) -> None:
         self._auth_ready.clear()
-        self._emit({"event": "auth_state", "state": "session_expired", "apple_id": self._apple_id, "hint": ""})
+        self._emit_auth_state({"event": "auth_state", "state": "session_expired", "apple_id": self._apple_id, "hint": ""})
 
     def _log(self, message: str) -> None:
         with self._out_lock:
@@ -803,7 +829,10 @@ class SyncServer:
         req_id = msg.get("id")
 
         if cmd == "hello":
-            self._emit({"event": "hello", "id": req_id, "protocol": 1, "ok": True})
+            # A v1 UI sends no icloud_writes, so writes stay off for it.
+            self._icloud_writes = msg.get("icloud_writes") is True
+            self._emit({"event": "hello", "id": req_id, "protocol": PROTOCOL_VERSION, "ok": True})
+            self._emit_capabilities()
             return
         if cmd == "shutdown":
             self._stop_event.set()
@@ -886,14 +915,14 @@ class SyncServer:
         except Exception as exc:
             self._log(f"Could not clear saved Apple ID from keyring: {exc}")
 
-        self._emit({"event": "auth_state", "state": "needs_login", "apple_id": "", "hint": ""})
+        self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": "", "hint": ""})
 
     def _do_auth_resume(self, apple_id: str) -> None:
         try:
             resolved = apple_id or (self._load_apple_id() or "")
             if not resolved:
                 self._auth_ready.clear()
-                self._emit({"event": "auth_state", "state": "needs_login", "hint": ""})
+                self._emit_auth_state({"event": "auth_state", "state": "needs_login", "hint": ""})
                 return
 
             self._apple_id = resolved
@@ -920,11 +949,11 @@ class SyncServer:
                 self._auth_ready.set()
                 self.db.ensure_icloud_source(redact_email(resolved))
                 self._log(f"Resumed cached iCloud session for {resolved}")
-                self._emit({"event": "auth_state", "state": "authenticated", "apple_id": resolved, "hint": ""})
+                self._emit_auth_state({"event": "auth_state", "state": "authenticated", "apple_id": resolved, "hint": ""})
                 return
         except PyiCloudPCSTimeoutException as exc:
             self._auth_ready.clear()
-            self._emit({
+            self._emit_auth_state({
                 "event": "auth_state",
                 "state": "adp_blocked",
                 "apple_id": self._apple_id,
@@ -934,7 +963,7 @@ class SyncServer:
         except PyiCloudConnectionException as exc:
             self._auth_ready.clear()
             self._log(f"Offline during auth_resume: {exc}")
-            self._emit({"event": "auth_state", "state": "offline", "apple_id": self._apple_id, "hint": ""})
+            self._emit_auth_state({"event": "auth_state", "state": "offline", "apple_id": self._apple_id, "hint": ""})
             return
         except Exception as exc:
             self._log(f"Cached session check failed: {exc}")
@@ -944,7 +973,7 @@ class SyncServer:
     def _do_auth_login(self, apple_id: str, password: str) -> None:
         if not apple_id or not password:
             self._auth_ready.clear()
-            self._emit({"event": "auth_state", "state": "needs_login", "hint": "Apple ID and password required."})
+            self._emit_auth_state({"event": "auth_state", "state": "needs_login", "hint": "Apple ID and password required."})
             return
         self._apple_id = apple_id
         self._auth_ready.clear()
@@ -955,7 +984,7 @@ class SyncServer:
                 cookie_directory=str(self.session_dir),
             )
         except PyiCloudPCSTimeoutException:
-            self._emit({
+            self._emit_auth_state({
                 "event": "auth_state",
                 "state": "adp_blocked",
                 "apple_id": apple_id,
@@ -964,11 +993,11 @@ class SyncServer:
             return
         except PyiCloudFailedLoginException as exc:
             self._emit({"event": "error", "code": "auth", "message": redact_text(f"Sign-in failed: {exc}")})
-            self._emit({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
+            self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
             return
         except Exception as exc:
             self._emit({"event": "error", "code": "auth", "message": redact_text(f"iCloud sign-in error: {exc}")})
-            self._emit({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
+            self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
             return
 
         _configure_session_pool(api)
@@ -985,7 +1014,7 @@ class SyncServer:
             self._log(f"Could not save Apple ID in keyring: {exc}")
 
         if getattr(api, "requires_2fa", False):
-            self._emit({
+            self._emit_auth_state({
                 "event": "auth_state",
                 "state": "needs_2fa",
                 "apple_id": apple_id,
@@ -995,20 +1024,20 @@ class SyncServer:
 
         self._auth_ready.set()
         self.db.ensure_icloud_source(redact_email(apple_id))
-        self._emit({"event": "auth_state", "state": "authenticated", "apple_id": apple_id, "hint": ""})
+        self._emit_auth_state({"event": "auth_state", "state": "authenticated", "apple_id": apple_id, "hint": ""})
 
     def _do_auth_2fa(self, code: str) -> None:
         with self._state_lock:
             api = self._api
         if api is None:
             self._auth_ready.clear()
-            self._emit({"event": "auth_state", "state": "needs_login", "hint": "Sign in first."})
+            self._emit_auth_state({"event": "auth_state", "state": "needs_login", "hint": "Sign in first."})
             return
         try:
             ok = bool(api.validate_2fa_code(code))
             if not ok:
                 self._emit({"event": "error", "code": "auth", "message": "Invalid 2FA verification code."})
-                self._emit({"event": "auth_state", "state": "needs_2fa", "apple_id": self._apple_id, "hint": ""})
+                self._emit_auth_state({"event": "auth_state", "state": "needs_2fa", "apple_id": self._apple_id, "hint": ""})
                 return
             if not getattr(api, "is_trusted_session", False):
                 api.trust_session()
@@ -1021,16 +1050,16 @@ class SyncServer:
             PyiCloudException,
         ) as exc:
             self._emit({"event": "error", "code": "auth", "message": redact_text(f"2FA failed: {exc}")})
-            self._emit({"event": "auth_state", "state": "needs_2fa", "apple_id": self._apple_id, "hint": ""})
+            self._emit_auth_state({"event": "auth_state", "state": "needs_2fa", "apple_id": self._apple_id, "hint": ""})
             return
         except Exception as exc:
             self._emit({"event": "error", "code": "auth", "message": redact_text(f"2FA error: {exc}")})
-            self._emit({"event": "auth_state", "state": "needs_2fa", "apple_id": self._apple_id, "hint": ""})
+            self._emit_auth_state({"event": "auth_state", "state": "needs_2fa", "apple_id": self._apple_id, "hint": ""})
             return
 
         self._auth_ready.set()
         self.db.ensure_icloud_source(redact_email(self._apple_id))
-        self._emit({"event": "auth_state", "state": "authenticated", "apple_id": self._apple_id, "hint": ""})
+        self._emit_auth_state({"event": "auth_state", "state": "authenticated", "apple_id": self._apple_id, "hint": ""})
 
     def _start_sync(self, *, mode: str) -> None:
         with self._state_lock:
@@ -1206,7 +1235,7 @@ class SyncServer:
                 libs = self._ensure_libraries(force_refresh=True)
             except PyiCloudPCSTimeoutException:
                 self._auth_ready.clear()
-                self._emit({
+                self._emit_auth_state({
                     "event": "auth_state",
                     "state": "adp_blocked",
                     "apple_id": self._apple_id,

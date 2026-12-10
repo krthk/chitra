@@ -19,6 +19,7 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQueue>
+#include <QtQuickTest/quicktest.h>
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
@@ -92,8 +93,18 @@ bool inViewport(QQuickItem *item, QQuickItem *viewport) {
     return viewport->contains(point);
 }
 
+// Layouts position items in the polish pass before the next frame. Until it runs, an
+// item that just appeared still reports its old (often zero) position, and an input
+// event aimed at its centre lands on something else. That lost the Sign In click in
+// icloudAuthSyncBannerAndMediaBadges on a loaded machine: the banner had just become
+// visible and the test clicked before the layout ran. Read positions only after it has.
+void settle(QQuickWindow *window) {
+    QVERIFY2(QQuickTest::qWaitForPolish(window), "window still has items waiting for polish");
+}
+
 void click(QQuickWindow *window, QQuickItem *item, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
     QVERIFY2(item != nullptr, "Attempted to click null QQuickItem");
+    settle(window);
     QVERIFY2(item->isVisible() && item->width() > 0 && item->height() > 0,
              qPrintable(QStringLiteral("Item not clickable: %1").arg(item->objectName())));
     const QPoint point = item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint();
@@ -104,6 +115,7 @@ void click(QQuickWindow *window, QQuickItem *item, Qt::KeyboardModifiers modifie
 // Presses at the item's centre and moves by delta in steps, leaving the button held: a drag
 // that has not been released yet. Release with QTest::mouseRelease at the returned point.
 QPoint pressAndDrag(QQuickWindow *window, QQuickItem *item, const QPoint &delta) {
+    settle(window);
     const QPoint start = item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint();
     QTest::mouseMove(window, start);
     QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, start);
@@ -117,6 +129,7 @@ QPoint pressAndDrag(QQuickWindow *window, QQuickItem *item, const QPoint &delta)
 
 void doubleClick(QQuickWindow *window, QQuickItem *item) {
     QVERIFY2(item != nullptr, "Attempted to double-click null QQuickItem");
+    settle(window);
     const QPoint point = item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint();
     QTest::mouseMove(window, point);
     QTest::mouseDClick(window, Qt::LeftButton, Qt::NoModifier, point);
@@ -124,6 +137,7 @@ void doubleClick(QQuickWindow *window, QQuickItem *item) {
 
 void wheel(QQuickWindow *window, QQuickItem *item, int delta) {
     QVERIFY2(item != nullptr, "Attempted to wheel null QQuickItem");
+    settle(window);
     const QPointF pos = item->mapToScene(QPointF(item->width() / 2, item->height() / 2));
     QWheelEvent event(pos, window->mapToGlobal(pos.toPoint()), QPoint(), QPoint(0, delta),
                       Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);

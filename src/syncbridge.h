@@ -12,6 +12,25 @@
 
 namespace chitra {
 
+// Sync Protocol version this UI speaks (docs/sync-protocol.md).
+inline constexpr int kSyncProtocolVersion = 2;
+
+// The iCloud writes the sidecar says the UI may offer right now (`capabilities` event).
+// Everything is off until a v2 sidecar says otherwise, and again whenever it stops.
+struct SyncCapabilities {
+    bool favorite = false;
+    bool hide = false;
+    bool remove = false; // canDelete
+    bool upload = false;
+    bool albums = false;
+
+    bool operator==(const SyncCapabilities &o) const {
+        return favorite == o.favorite && hide == o.hide && remove == o.remove
+            && upload == o.upload && albums == o.albums;
+    }
+    bool operator!=(const SyncCapabilities &o) const { return !(*this == o); }
+};
+
 class CacheManager;
 class CatalogDb;
 
@@ -20,7 +39,7 @@ class ICloudSource : public PhotoSource {
 public:
     ICloudSource(CatalogDb *db, CacheManager *cache,
                  const QString &sessionDir, const QString &syncExecutable,
-                 QObject *parent = nullptr);
+                 bool icloudWrites = false, QObject *parent = nullptr);
     ~ICloudSource() override;
 
     QString sourceId() const override { return QStringLiteral("icloud"); }
@@ -31,6 +50,7 @@ public:
     QString authState() const { return m_authState; }
     QString authHint() const { return m_authHint; }
     QString appleId() const { return m_appleId; }
+    SyncCapabilities capabilities() const { return m_capabilities; }
 
     void start(bool autoResume = true);
     void stop();
@@ -51,6 +71,7 @@ signals:
     void processStopped();
     void albumsChanged();
     void locationsChanged();
+    void capabilitiesChanged();
 
 private slots:
     void onReadyReadStdout();
@@ -61,6 +82,7 @@ private slots:
 private:
     void sendCommand(const QString &cmd, const QJsonObject &extra = {});
     void handleMessage(const QJsonObject &obj);
+    void setCapabilities(const SyncCapabilities &caps);
 
     CatalogDb *m_db = nullptr;
     CacheManager *m_cache = nullptr;
@@ -75,6 +97,8 @@ private:
     QString m_authState = QStringLiteral("offline");
     QString m_authHint;
     QString m_appleId;
+    bool m_icloudWrites = false;
+    SyncCapabilities m_capabilities;
 };
 
 } // namespace chitra

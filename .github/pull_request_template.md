@@ -13,7 +13,7 @@ never a real photo library. Write "N/A (no visual change)" otherwise.
 ## Verification
 
 - Relevant fixture/state, regression test, and failure/recovery case:
-- `./bin/qa pr` result and scorecard/CI artifact link, plus extra profiles run for this change type (or documentation-only rationale):
+- `./bin/qa ci` result and scorecard/CI artifact link, plus extra profiles run for this change type (or documentation-only rationale):
 - Commit tested and whether the tree was dirty:
 - UI screenshots opened/reviewed, if applicable:
 - Desktop, accessibility, performance, packaging or live-account checks: PASS / FAIL / NOT_RUN / N/A with evidence/reason:
