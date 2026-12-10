@@ -331,7 +331,8 @@ private:
     void applyCounts(const CatalogCounts &counts, bool assetsChanged);
     CatalogFilter currentFilter() const;
     RemapResult remapKeysAfterReload(bool assetsChanged);
-    void rebuildSourcesList();
+    void rebuildSourcesList(const QVector<SourceInfo> &sources);
+    // Sorts and nests m_albums (read by the loader) into the sidebar lists; no SQL.
     void rebuildAlbumsLists();
     void requestMissingAlbumCovers();
     std::optional<LightAsset> currentViewerLightAsset() const;
@@ -386,6 +387,8 @@ private:
     QString m_activeAlbumId;
     QString m_activeAlbumTitle;
     QVariantList m_sourcesList;
+    QVector<AlbumInfo> m_albums; // last CatalogLoader::startAlbumsRead result
+    bool m_albumsRead = false;
     QVariantList m_userAlbumsList;
     QVariantList m_sharedAlbumsList;
     QString m_albumSortOrder = QStringLiteral("recent");

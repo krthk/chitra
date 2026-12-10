@@ -20,7 +20,8 @@ namespace chitra::bench {
 
 // Bump whenever the generated rows, the image pool or the schema they are
 // written against change: bin/bench keys its fixture cache on this.
-constexpr int kFixtureVersion = 1;
+// v2: albums, an album folder and a Shared Albums source; Display P3 images like an iPhone's.
+constexpr int kFixtureVersion = 2;
 
 constexpr int kDefaultAssetCount = 300000;
 constexpr quint64 kDefaultSeed = 0xC417A2026ULL;
@@ -48,6 +49,9 @@ struct FixtureStats {
     int thumbPoolFiles = 0;
     int displayPoolFiles = 0;
     int displayEntries = 0;
+    int albums = 0;            // user and shared albums (folders not counted)
+    int albumMemberships = 0;  // album_assets rows
+    int sharedAlbumAssets = 0; // photos only in Shared Albums: never in the library grid
     qint64 minCaptureMs = 0;
     qint64 maxCaptureMs = 0;
     QString contentHash; // SHA-256 over every generated row, for determinism checks

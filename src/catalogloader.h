@@ -29,7 +29,7 @@ class CatalogLoader : public QObject {
     Q_OBJECT
 public:
     struct Message {
-        enum class Kind { FirstPart, Chunk, LoadDone, Update, Failed };
+        enum class Kind { FirstPart, Chunk, LoadDone, Update, Albums, Failed };
         Kind kind = Kind::Failed;
         int generation = 0;
         SnapshotPtr snapshot;      // FirstPart (owned by the GUI from here on), Update
@@ -40,7 +40,8 @@ public:
         bool changed = false;      // Update: any photo added, removed or changed
         bool consistent = true;    // LoadDone: rows matched the skeleton
         CatalogCounts counts;      // FirstPart, Update
-        QString error;             // Failed
+        QVector<AlbumInfo> albums; // Albums: every active album with live counts (unsorted)
+        QString error;             // Failed, Albums (the list could not be read)
     };
     using Handler = std::function<void(Message &&)>;
 
@@ -58,6 +59,10 @@ public:
     void startFullLoad(int generation, const CatalogFilter &filter, qint64 newCutoffMs);
     // base must be fully loaded; it is only read.
     void startUpdate(int generation, const CatalogFilter &filter, qint64 newCutoffMs, SnapshotPtr base, bool verify);
+    // Reads the album list on its own thread and connection, so a full load's first
+    // screen never waits for it (~115 ms at 300k photos and 100k album entries) and
+    // grid updates during sync don't pay for it. Posts Albums; not tied to a view.
+    void startAlbumsRead();
     // Work for older generations stops at its next row and posts nothing more.
     void cancelBefore(int generation) { m_minGeneration.store(generation); }
 
@@ -75,6 +80,9 @@ private:
     QString m_dbPath;
     std::unique_ptr<CatalogDb> m_db; // used only on the pool thread
     QThreadPool m_pool;
+    std::unique_ptr<CatalogDb> m_albumDb; // used only on the album pool thread
+    QThreadPool m_albumPool;
+    std::atomic<bool> m_albumsQueued{false};
     std::atomic<int> m_minGeneration{0};
     Handler m_handler;
 

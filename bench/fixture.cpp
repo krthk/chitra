@@ -1,6 +1,7 @@
 #include "fixture.h"
 
 #include <QColor>
+#include <QColorSpace>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFileInfo>
@@ -259,6 +260,9 @@ QImage makePhoto(int w, int h, Rng &rng) {
             line[xx] = qRgb(qBound(0, qRed(px) + n, 255), qBound(0, qGreen(px) + n, 255), qBound(0, qBlue(px) + n, 255));
         }
     }
+    // iPhone thumbnails and display images carry a Display P3 profile, which the app
+    // converts to sRGB on every decode; the fixture pays the same cost.
+    img.setColorSpace(QColorSpace::DisplayP3);
     return img;
 }
 
@@ -320,6 +324,9 @@ QJsonObject FixtureStats::toJson() const {
         {QStringLiteral("thumb_pool_files"), thumbPoolFiles},
         {QStringLiteral("display_pool_files"), displayPoolFiles},
         {QStringLiteral("display_entries"), displayEntries},
+        {QStringLiteral("albums"), albums},
+        {QStringLiteral("album_memberships"), albumMemberships},
+        {QStringLiteral("shared_album_assets"), sharedAlbumAssets},
         {QStringLiteral("min_capture_ms"), double(minCaptureMs)},
         {QStringLiteral("max_capture_ms"), double(maxCaptureMs)},
         {QStringLiteral("content_hash"), contentHash},
@@ -475,6 +482,127 @@ bool generateFixture(const FixtureOptions &opts, FixtureStats *stats, QString *e
         s.maxCaptureMs = qMax(s.maxCaptureMs, a.captureMs);
     }
     s.days = days.size();
+
+    // Albums (v2): user albums from a dozen photos to about 28k, three of them in a
+    // folder, half a trip (consecutive photos) and half picked across the years; and a
+    // Shared Albums source whose photos stay out of the library grid. Opening albums,
+    // the album list and its sort are measured at 300k with these.
+    {
+        Rng albumRng(opts.seed ^ 0x5A17B0D5ULL);
+        QVector<int> visibleIdx;
+        visibleIdx.reserve(assets.size());
+        for (int i = 0; i < assets.size(); ++i) {
+            if (!assets[i].hidden && !assets[i].deleted)
+                visibleIdx.push_back(i);
+        }
+        Stmt album(db,
+                   "INSERT INTO albums (source_id, album_id, zone_name, kind, title, parent_id, position, "
+                   "sort_ascending, cover_asset_id, item_count, updated_epoch_ms, is_deleted) "
+                   "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?9, ?10, 0);");
+        Stmt member(db,
+                    "INSERT OR IGNORE INTO album_assets (source_id, album_id, asset_id, position, added_epoch_ms) "
+                    "VALUES (?1, ?2, ?3, ?4, ?5);");
+        if (!album.ok() || !member.ok())
+            return fail(QString::fromUtf8(sqlite3_errmsg(db)));
+        auto addAlbum = [&](const QString &sourceId, const QString &albumId, const QString &zone,
+                            const QString &kind, const QString &title, const QString &parent, int position,
+                            const QString &cover, int count) {
+            hash.addData(QStringLiteral("album|%1|%2|%3|%4|%5|%6|%7\n")
+                             .arg(sourceId, albumId, kind, title, parent, cover)
+                             .arg(position)
+                             .toUtf8());
+            return album.text(1, sourceId).text(2, albumId).text(3, zone).text(4, kind).text(5, title)
+                .text(6, parent).integer(7, position).text(8, cover).integer(9, count).integer(10, kEndMs).step();
+        };
+        auto addMembers = [&](const QString &sourceId, const QString &albumId, const QVector<const GenAsset *> &members) {
+            int pos = 0;
+            for (const GenAsset *a : members) {
+                hash.addData(QStringLiteral("member|%1|%2\n").arg(albumId, a->assetId).toUtf8());
+                if (!member.text(1, sourceId).text(2, albumId).text(3, a->assetId).integer(4, pos++)
+                         .integer(5, a->addedMs).step())
+                    return false;
+                ++s.albumMemberships;
+            }
+            return true;
+        };
+
+        if (!addAlbum(QStringLiteral("icloud"), QStringLiteral("bench-folder"), QStringLiteral("PrimarySync"),
+                      QStringLiteral("folder"), QStringLiteral("Trips"), QString(), 0, QString(), 0))
+            return fail(QString::fromUtf8(sqlite3_errmsg(db)));
+        constexpr int kUserAlbums = 24;
+        for (int i = 0; i < kUserAlbums && !visibleIdx.isEmpty(); ++i) {
+            const int size = qMin(int(visibleIdx.size()), int(std::lround(12.0 * std::pow(1.4, i))));
+            QVector<const GenAsset *> members;
+            members.reserve(size);
+            if (i % 2 == 0) {
+                const int start = albumRng.below(qMax(1, int(visibleIdx.size()) - size + 1));
+                for (int k = 0; k < size; ++k)
+                    members.push_back(&assets[visibleIdx[start + k]]);
+            } else {
+                QSet<int> picked;
+                while (picked.size() < size)
+                    picked.insert(visibleIdx[albumRng.below(int(visibleIdx.size()))]);
+                QList<int> sorted(picked.begin(), picked.end());
+                std::sort(sorted.begin(), sorted.end());
+                for (int idx : sorted)
+                    members.push_back(&assets[idx]);
+            }
+            const QString id = QStringLiteral("bench-album-%1").arg(i, 2, 10, QLatin1Char('0'));
+            if (!addAlbum(QStringLiteral("icloud"), id, QStringLiteral("PrimarySync"), QStringLiteral("album"),
+                          QStringLiteral("Album %1").arg(QChar(QLatin1Char('A' + i))),
+                          i < 3 ? QStringLiteral("bench-folder") : QString(), i + 1,
+                          members.first()->assetId, size)
+                || !addMembers(QStringLiteral("icloud"), id, members))
+                return fail(QString::fromUtf8(sqlite3_errmsg(db)));
+            ++s.albums;
+        }
+
+        // Shared Albums: their own source and photos, each album in its own zone.
+        Stmt sharedMaster(db,
+                          "INSERT INTO masters (source_id, master_id, filename, item_type, width, height, "
+                          "original_checksum, thumb_checksum, medium_checksum, resources_json, is_deleted) "
+                          "VALUES ('icloud_shared', ?1, ?2, ?3, ?4, ?5, ?6, ?7, '', '{}', 0);");
+        Stmt sharedAsset(db,
+                         "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, "
+                         "tz_offset_sec, local_day, added_epoch_ms, is_favorite, is_hidden, is_deleted, "
+                         "is_live_photo, has_adjustments, edited_checksum, local_path) "
+                         "VALUES ('icloud_shared', ?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 0, 0, ?8, 0, '', '');");
+        Stmt sharedSource(db,
+                          "INSERT OR REPLACE INTO sources (source_id, kind, label, config_json, last_opened_epoch_ms) "
+                          "VALUES ('icloud_shared', 'icloud_shared', 'Shared Albums', '{}', 0);");
+        if (!sharedMaster.ok() || !sharedAsset.ok() || !sharedSource.ok() || !sharedSource.step())
+            return fail(QString::fromUtf8(sqlite3_errmsg(db)));
+        static const int sharedSizes[] = {300, 900, 1500};
+        for (int i = 0; i < int(sizeof(sharedSizes) / sizeof(sharedSizes[0])); ++i) {
+            const QVector<GenAsset> photos = generateAssets(albumRng, sharedSizes[i]);
+            const QString id = QStringLiteral("bench-shared-%1").arg(i);
+            const QString zone = QStringLiteral("SharedStream:") + id;
+            QVector<const GenAsset *> members;
+            for (const GenAsset &a : photos) {
+                const Aspect &asp = kAspects[a.aspect];
+                const int variant = a.thumbVariant % variants;
+                sharedMaster.text(1, a.masterId).text(2, a.filename)
+                    .text(3, a.video ? QStringLiteral("video") : QStringLiteral("image"))
+                    .integer(4, asp.width).integer(5, asp.height)
+                    .text(6, a.originalChecksum).text(7, a.thumbChecksum);
+                sharedAsset.text(1, a.assetId).text(2, zone).text(3, a.masterId).integer(4, a.captureMs)
+                    .integer(5, a.tzOffset).integer(6, a.localDay).integer(7, a.addedMs).integer(8, a.live);
+                cache.text(1, a.thumbChecksum).text(2, QStringLiteral("thumb")).text(3, thumbRel[a.aspect][variant])
+                    .integer(4, thumbSize[a.aspect][variant]).integer(5, kEndMs);
+                if (!sharedMaster.step() || !sharedAsset.step() || !cache.step())
+                    return fail(QString::fromUtf8(sqlite3_errmsg(db)));
+                hash.addData(QStringLiteral("shared|%1|%2|%3\n").arg(a.assetId, a.thumbChecksum).arg(a.captureMs).toUtf8());
+                members.push_back(&a);
+                ++s.sharedAlbumAssets;
+            }
+            if (!addAlbum(QStringLiteral("icloud_shared"), id, zone, QStringLiteral("shared"),
+                          QStringLiteral("Shared %1").arg(i + 1), QString(), i, members.first()->assetId,
+                          int(members.size()))
+                || !addMembers(QStringLiteral("icloud_shared"), id, members))
+                return fail(QString::fromUtf8(sqlite3_errmsg(db)));
+            ++s.albums;
+        }
+    }
 
     {
         Stmt zone(db,

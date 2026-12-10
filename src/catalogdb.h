@@ -41,7 +41,8 @@ public:
     bool upsertSource(const SourceInfo &source);
     bool removeSource(const QString &sourceId);
     bool markSourceOpened(const QString &sourceId, qint64 epochMs);
-    QVector<SourceInfo> listSources() const;
+    // withCounts=false leaves itemCount at 0 and skips counting every photo per source.
+    QVector<SourceInfo> listSources(bool withCounts = true) const;
 
     // Asset queries (indexed, ordered capture_epoch_ms DESC). With includeLocal false, assets of
     // kind='local' sources are left out (read-only filter; rows stay in the catalog).
@@ -87,6 +88,8 @@ public:
     bool touchCacheEntry(const QString &cacheKey, CacheTier tier, qint64 nowEpochMs);
     qint64 tierTotalBytes(CacheTier tier) const;
     qint64 tierTotalBytes(const QVector<CacheTier> &tiers) const;
+    // Longest wait for the write lock before an eviction pass gives up (it is retried).
+    static constexpr int kEvictLockWaitMs = 100;
     // Removes oldest cache_entries across tiers until total <= budgetBytes; returns evicted rel_paths.
     QStringList evictTiersOverBudget(const QVector<CacheTier> &tiers, qint64 budgetBytes,
                                      const QString &excludeKey = QString(),

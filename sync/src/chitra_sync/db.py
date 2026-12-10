@@ -624,7 +624,9 @@ class SyncDatabase:
                 """
                 SELECT al.album_id,
                        COALESCE((SELECT COUNT(*) FROM album_assets aa
-                                 JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id
+                                 -- CROSS JOIN pins the order (memberships, then assets by
+                                 -- primary key); otherwise SQLite scans the library per album.
+                                 CROSS JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id
                                  WHERE aa.source_id = al.source_id AND aa.album_id = al.album_id
                                    AND a.is_deleted = 0 AND a.is_hidden = 0), al.item_count) AS cnt
                 FROM albums al
