@@ -17,15 +17,25 @@ jobs:
   release:
     name: Build, verify, and publish release
     runs-on: ubuntu-latest
-    container: archlinux:latest
+    container: archlinux:base
     defaults:
       run:
         shell: bash
     steps:
-      - name: Install git and GitHub CLI
-        run: pacman -Syu --noconfirm --needed git github-cli tar gzip
+      # Without git, checkout downloads a tarball: enough to read ci/ before git is
+      # installed from the pinned snapshot (see test.yml). The second checkout clones.
+      - name: Fetch CI environment definition
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
 
-      - uses: actions/checkout@v4
+      - name: Install pinned Arch snapshot and GitHub CLI
+        run: |
+          ci/setup-arch.sh
+          pacman -S --noconfirm --needed github-cli
+
+      - name: Check out release tag
+        uses: actions/checkout@v4
         with:
           ref: ${{ github.event.inputs.tag || github.ref }}
 
@@ -50,21 +60,10 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
-      - name: Install build and test dependencies
-        run: |
-          pacman -S --noconfirm --needed \
-            base-devel cmake dbus sqlite \
-            qt6-base qt6-declarative qt6-svg qt6-wayland qt6-imageformats \
-            qt6-multimedia qt6-multimedia-ffmpeg \
-            kimageformats libheif libde265 \
-            python uv noto-fonts
-
-      - name: Create non-root builder and locale
+      - name: Create non-root builder
         run: |
           useradd -m builder
           chown -R builder .
-          sed -i 's/^#en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen
-          locale-gen
 
       - name: Run release QA gate
         run: |

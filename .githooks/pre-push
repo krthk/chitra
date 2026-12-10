@@ -1,0 +1,4 @@
+#!/bin/sh
+# Installed with `git config core.hooksPath .githooks` (see docs/qa.md).
+# Keeps red commits off master until the repository can use branch protection.
+exec python3 "$(git rev-parse --show-toplevel)/scripts/qa_guard.py" pre-push "$@"

@@ -1,0 +1,7 @@
+# The environment CI runs in, for running the same QA profiles locally:
+#   bin/qa --container pr
+# scripts/qa.py builds and tags this image from the contents of ci/, so editing
+# any file here (for example bumping ci/arch-snapshot) builds a fresh image.
+FROM docker.io/library/archlinux:base
+COPY arch-snapshot packages.txt setup-arch.sh /ci/
+RUN /ci/setup-arch.sh && rm -rf /var/cache/pacman/pkg/*

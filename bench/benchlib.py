@@ -13,9 +13,12 @@ Gating policy (see POLICY below and README "Benchmarking"):
                ``off_host_tolerance``, because a different CPU says nothing
                about a regression.
 * ``absolute`` fail above a fixed ``limit`` regardless of baseline (idle CPU %, and
-               how long one album switch or sort blocks the GUI thread: these
-               should take a few ms on any machine, so a limit catches a slow
-               query that a CI host would otherwise only warn about).
+               the median time one album switch or sort blocks the GUI thread).
+               A timing limit must sit between the healthy value on a loaded
+               2-vCPU CI runner and the bug it guards against, and must use a
+               median: the max of a handful of calls on a shared runner is
+               preemption noise (one sort call took 225-293 ms on CI while the
+               median stayed at 11-42 ms).
 * ``info``     reported, never gated.
 
 Constitution budgets (docs/product.md, "Performance constitution") are shown next to each metric
@@ -59,9 +62,13 @@ POLICY: dict[str, dict[str, Any]] = {
     # Album open / back to the library -> first frame with the visible thumbnails drawn.
     "album_open_p95_ms": {"mode": "timing", "tolerance": 0.25, "slack": 10.0},
     "album_back_to_library_p95_ms": {"mode": "timing", "tolerance": 0.25, "slack": 20.0},
-    # Time the GUI thread is blocked inside one album switch or album sort change.
-    "album_switch_call_max_ms": {"mode": "absolute", "limit": 50.0},
-    "album_sort_call_max_ms": {"mode": "absolute", "limit": 50.0},
+    # Time the GUI thread is blocked inside one album switch or album sort change. The
+    # regression this guards made every call take 4-5 s at 300k (420 ms on a 66k
+    # library); healthy medians are a few ms locally and 11-42 ms on CI runners.
+    "album_switch_call_p50_ms": {"mode": "absolute", "limit": 250.0},
+    "album_sort_call_p50_ms": {"mode": "absolute", "limit": 250.0},
+    "album_switch_call_max_ms": {"mode": "info"},
+    "album_sort_call_max_ms": {"mode": "info"},
     "search_latency_ms": {"mode": "info", "budget": 50},
     "rss_after_startup_mb": {"mode": "info"},
     "rss_steady_mb": {"mode": "hard", "tolerance": 0.10, "slack": 0.0},
@@ -159,6 +166,8 @@ def flatten(startup_docs: list[dict[str, Any]], full_doc: dict[str, Any] | None)
             "scroll_thumbs_ready_p95_ms": _get(f, "scroll", "thumbs_ready_ms", "p95"),
             "album_open_p95_ms": _get(f, "albums", "open_ms", "p95"),
             "album_back_to_library_p95_ms": _get(f, "albums", "back_to_library_ms", "p95"),
+            "album_switch_call_p50_ms": _get(f, "albums", "switch_call_ms", "p50"),
+            "album_sort_call_p50_ms": _get(f, "albums", "sort_call_ms", "p50"),
             "album_switch_call_max_ms": _get(f, "albums", "switch_call_ms", "max"),
             "album_sort_call_max_ms": _get(f, "albums", "sort_call_ms", "max"),
             # Search doesn't exist yet (F1.7); the slot is here so the budget shows up.

@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# A new push to a PR cancels its older run; every master push still runs to the end.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   validate:
     name: QA (${{ matrix.profile }}, Arch Linux)
@@ -16,33 +21,44 @@ jobs:
       matrix:
         profile: [pr, sanitizer, bench]
     runs-on: ubuntu-latest
-    container: archlinux:latest
+    # ci/setup-arch.sh moves every package to the snapshot in ci/arch-snapshot, so the
+    # tag only decides how much is downloaded. `bin/qa --container` uses the same setup.
+    container: archlinux:base
     defaults:
       run:
         shell: bash
+    env:
+      CCACHE_MAXSIZE: 400M
     steps:
-      - name: Install git for checkout
-        run: pacman -Syu --noconfirm --needed git
+      # Without git, checkout downloads a tarball: enough to read ci/ before git is
+      # installed from the pinned snapshot. The second checkout below makes a real clone.
+      - name: Fetch CI environment definition
+        uses: actions/checkout@v4
 
-      - uses: actions/checkout@v4
+      - name: Restore pinned packages
+        uses: actions/cache@v4
+        with:
+          path: /var/cache/pacman/pkg
+          key: arch-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}
 
-      - name: Install Arch build, runtime, and test dependencies
-        run: |
-          pacman -S --noconfirm --needed \
-            base-devel cmake dbus sqlite \
-            qt6-base qt6-declarative qt6-svg qt6-wayland qt6-imageformats \
-            qt6-multimedia qt6-multimedia-ffmpeg \
-            kimageformats libheif libde265 \
-            python uv noto-fonts
+      - name: Install pinned Arch snapshot
+        run: ci/setup-arch.sh && echo "Arch snapshot $(cat /etc/chitra-ci-snapshot)"
 
-      - name: Create non-root test user and locale
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Restore compiler cache
+        uses: actions/cache@v4
+        with:
+          path: build/ccache
+          key: ccache-${{ matrix.profile }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ github.sha }}
+          restore-keys: ccache-${{ matrix.profile }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
+
+      - name: Create non-root test user
         run: |
           useradd -m tester
-          groupadd other
-          usermod -aG other tester
+          mkdir -p build/ccache
           chown -R tester .
-          sed -i 's/^#en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen
-          locale-gen
 
       - name: Sync chitra-sync Python sidecar environment
         run: su tester -c 'cd sync && uv sync --frozen --no-editable'
