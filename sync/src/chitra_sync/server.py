@@ -333,17 +333,17 @@ MAX_VIDEO_DURATION_MS = 48 * 3600 * 1000
 
 
 def _extract_duration_ms(asset_rec: Any) -> int:
-    """Video runtime from CPLAsset ``duration`` (seconds, int or float) in ms; 0 if unknown."""
+    """Video runtime from CPLAsset ``duration`` (milliseconds, int or float); 0 if unknown."""
     raw = _field_val(asset_rec, "duration", None)
     if isinstance(raw, bool) or raw is None:
         return 0
     try:
-        secs = float(raw)
+        ms = float(raw)
     except (TypeError, ValueError):
         return 0
-    if not math.isfinite(secs) or secs <= 0:
+    if not math.isfinite(ms) or ms <= 0:
         return 0
-    ms = int(round(secs * 1000))
+    ms = int(round(ms))
     return ms if 0 < ms <= MAX_VIDEO_DURATION_MS else 0
 
 
@@ -1310,6 +1310,9 @@ class SyncServer:
                     initial_crawl_done=False,
                 )
                 self._crawl_zone_newest_first(zone_name, lib, mode=mode, existing_state=state)
+                refreshed = self.db.get_zone_state(zone_name)
+                if refreshed and refreshed.initial_crawl_done and not refreshed.durations_backfilled:
+                    zones_for_duration_backfill.append((zone_name, lib, refreshed))
                 albums_need_sync = True
 
             # Sync user iCloud Albums & folders (PrimarySync) when initial crawl ran,
@@ -1793,7 +1796,9 @@ class SyncServer:
                 crawl_offset=max(offset, total),
                 preserve_sync_token=preserve_token,
                 locations_backfilled=True,
-                durations_backfilled=True,
+                # A resumed pre-upgrade crawl can contain videos the old parser
+                # rejected. Finishing later pages must not discard their repair.
+                durations_backfilled=not (existing_state and not existing_state.durations_backfilled),
             )
             if rewinds:
                 self._log(f"Crawl of {zone_name} rewound {rewinds} time(s) over remote deletions")
