@@ -1052,9 +1052,13 @@ class SyncServerTests(unittest.TestCase):
                 srv._run_sync("incremental")
                 srv._download_one("asset-bad", "display")
                 events = _parse_events(out)
-                failed = [e for e in events if e.get("event") == "asset_failed" and e.get("asset_id") == "asset-bad"]
+                # The crawl's eager thumbnail prefetch of the same asset may fail too, on
+                # a worker thread; this test is about the display download.
+                failed = [
+                    e for e in events
+                    if e.get("event") == "asset_failed" and e.get("asset_id") == "asset-bad" and e.get("tier") == "display"
+                ]
                 self.assertEqual(len(failed), 1)
-                self.assertEqual(failed[0]["tier"], "display")
             finally:
                 srv.shutdown()
 
