@@ -1,31 +1,279 @@
 # Working on Chitra
 
-Chitra is a C++/Qt Quick Linux desktop application with a Python iCloud sidecar.
-Read `docs/architecture.md` for the current design. If `docs/ROADMAP.md` is present,
-read its library model, performance constitution and feature gate before roadmap
-work; report unavailable measurement tools rather than claiming those gates pass.
+Chitra is iCloud Photos for Linux: a native C++17 / Qt 6 Quick desktop app for
+Omarchy / Hyprland / Wayland, with an out-of-process Python sidecar
+(`chitra-sync`) that does all iCloud auth and sync. It competes on **speed, focus
+and trust**, not feature count.
+
+This file is the entry point for every coding agent (Claude, Codex, Antigravity,
+Gemini, …). `CLAUDE.md` is a symlink to it; `GEMINI.md` points here.
+
+## Read before you start
+
+| When | Read |
+|---|---|
+| Any code change | [docs/architecture.md](docs/architecture.md): process boundary, schema, sidecar protocol |
+| Roadmap or feature work | [docs/ROADMAP.md](docs/ROADMAP.md) §0 (how to pick work), §1a library model, §2 Performance Constitution, §3 Feature Gate, §6 parked, §7 non-goals |
+| Planning *any* app change (feature, fix, refactor, release) | [chitra-qa skill](.agents/skills/chitra-qa/SKILL.md) and its [change-risk table](.agents/skills/chitra-qa/checklists/change-risk.md). Read it **while planning**, not just before handoff |
+| QA commands and profiles | [docs/qa.md](docs/qa.md) |
+| Open requests from the owner | `gh issue list`: issues name their roadmap ID where one exists |
+
+Agents that don't auto-discover `.agents/skills` must open the skill file directly.
+
+## Product guardrails (decided by the owner; don't relitigate)
+
+- **iCloud is the home of every photo.** Local disk is a cache. No Chitra-only user
+  data (albums, tags, ratings, captions, edits) for iCloud photos: if iCloud can't
+  store it, Chitra doesn't offer it. Derived caches/indexes are fine.
+- **Local data survives broken sync.** Only an explicit iCloud deletion or expiry
+  removes local data. Expired sessions, API breakage, outages, sign-out or bugs
+  never wipe the cache; Chitra keeps working read-only offline.
+- **Scope is an iCloud Photos client.** Local folders are parked behind
+  `experimental.local_folders` (F0.7). Never build anything in ROADMAP §6 (parked/dropped)
+  or §7 (non-goals: editor, default image viewer, background daemon/polling,
+  Electron/WebView, social features…). Push back if asked, and ask the owner.
+- Items marked `❓` in the roadmap wait for an owner decision. Don't guess.
+- Writes to iCloud (favorite, hide, delete, albums, upload) are approved but must
+  be tested against a mocked CloudKit and guarded (F2.14 mass-delete guard).
+- Target scale is **300k+ assets** (the owner has ~60k today).
+
+## Performance is the first requirement
+
+The owner's top priority: the app must always feel instant, use little memory and
+CPU, and never lag while navigating. If a feature needs a performance trade-off,
+**stop and discuss it** instead of shipping a regression. Budgets are in ROADMAP §2
+and gated by `bin/bench --compare` / `./bin/qa bench`. Invariants:
+
+- **Nothing blocking on the GUI thread**: no file/network I/O, image decoding or
+  SQLite writes. Use the bounded thread pools; debug builds run a GUI-thread watchdog.
+- **Network and auth live only in the sidecar.** The UI process never talks to Apple.
+- **No polling, zero idle CPU.** Sync runs on window focus, `R`, and explicit actions.
+- **Lazy-load optional subsystems** (video, map, future ML) via `Loader`/on first
+  use: zero startup modules, zero RSS when unused. `bin/bench --startup-modules`
+  must not grow.
+- **RAM holds only `LightAsset`.** New metadata goes into new SQLite tables/columns read
+  on demand, not the in-memory struct, unless grid layout or filtering needs it.
+- SQLite runs in WAL mode. The sidecar does bulk sync writes; UI-side writes stay off
+  the GUI thread with short transactions so neither process stalls the other.
+- Use the GPU where available; never assume it (offscreen/software must still work).
+- **New dependencies and binary growth need a written justification** (size,
+  startup, idle cost, why no in-tree option works). Tell the owner the size impact
+  *before* implementing anything that adds > 1 MB. They will often accept growth
+  that adds real value, e.g. the 9.4 MiB offline basemap.
+- Offline first: features degrade gracefully without network. Avoid services that
+  need API keys or accounts (that's why the map ships an offline basemap).
+
+## Repository map
+
+| Path | What |
+|---|---|
+| `src/*.cpp, *.h` | C++ core (`chitra_core` static lib, globbed by CMake; new files need no CMake edit). `backend.*` is the QML-facing facade; `catalogdb`/`catalogloader`/`catalogsnapshot` read SQLite; `photorowmodel` is the virtualized grid model; `thumbimageprovider`/`cachemanager`/`thumbnailcap` handle images and cache; `syncbridge` talks to the sidecar; `basemap`/`mapcontroller`/`maptileprovider` drive Places |
+| `src/*.qml` | UI: `Main.qml`, `TimelineRail.qml`, `CompressedViews.qml`, `MapView.qml`, `VideoPlayerView.qml` (listed in `src/resources.qrc`) |
+| `src/i18n/{en,da}.json` | Translations (keys are the English `qsTr` source; plurals via `%Ln` objects) |
+| `share/migrations/NNN_name.sql` | The **only** schema definition, shared by C++ and the sidecar |
+| `share/basemap/world.cbm` | Offline map, built by `tools/basemap/build_basemap.py` |
+| `sync/` | `chitra-sync` sidecar (uv project): `server.py` (protocol + sync), `db.py`, `schema.py`, `probe.py`; tests in `sync/tests` with a fake CloudKit |
+| `tests/` | `chitra_tests.cpp` (backend/model), `qa_ui_tests.cpp` (real window input against `Main.qml`), `migration_tests.cpp`, `test_qa.py` |
+| `bench/` | 300k synthetic fixture generator, bench lib, `baseline.json` |
+| `bin/` | `build`, `test`, `qa`, `bench`, `sync-scale` entry points |
+| `scripts/` | QA runner implementation (`qa.py`, smoke, lint, migrations, live probe) |
+| `packaging/`, `.github/workflows/` | PKGBUILD template, CI (`pr`, `sanitizer`, `bench` profiles), tag-driven release |
+
+## Build and test
+
+```bash
+cd sync && uv sync --frozen && cd ..   # once; the QA runner never installs deps
+./bin/build                            # Release build into build/
+./bin/test                             # full ctest suite (C++, QML UI, sidecar, migrations, runner)
+./bin/qa pr                            # the gate before commit-to-master / handoff
+```
+
+## Testing pyramid: what to run when
+
+Test continuously but cheaply while you work, and save the broad, slow profiles
+for the points where work lands. Small checks catch a wrong turn within minutes,
+when it is cheap to undo. Re-running heavy profiles after every edit burns time
+and context window without adding confidence. Times below are typical on the
+owner's machine with a warm build; a profile's first run builds from scratch.
+
+| Tier | When | Run | Typical time |
+|---|---|---|---|
+| **1. Compile & lint** | After every meaningful edit | Build only what you touched: `cmake --build build --target chitra_core` (or `chitra_tests`, `chitra_ui_tests`). For QML: `/usr/lib/qt6/bin/qmllint src/<File>.qml`. For Python: `python -m py_compile` on the file | seconds |
+| **2. Focused tests** | After each logical step, and before every WIP commit on your branch | Only the tests for the area you changed, including the new regression test. Qt: `QT_QPA_PLATFORM=offscreen build/chitra_tests <testFunction>` (list them with `-functions`; same for `build/chitra_ui_tests`). Sidecar: `cd sync && PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_server.py' -k <name>`. Migrations: `build/chitra_migration_tests` | < 15 s |
+| **3. Full suite** | When a feature or fix is functionally complete, after a rebase/merge from `master`, and before asking for review | `./bin/test > build/test.log 2>&1; tail -15 build/test.log` | ~35–50 s |
+| **4. Gate** | Once, before committing or merging to `master`, pushing, or handing off. Also once more if you change source after running it | `./bin/qa pr`, plus the extras below that match the change. Read only `scorecard.md` | ~1–1.5 min |
+| **5. Release / on request** | Before tagging a release, or when the owner asks | `./bin/qa release` + the [release checklist](.agents/skills/chitra-qa/checklists/release.md); `./bin/qa desktop` (opens real windows on the owner's Wayland session); `./bin/qa live-probe` (real cached iCloud session) | minutes, plus manual checks |
+
+**Extras at tier 4, chosen by what changed:**
+
+| Change | Also run | Time |
+|---|---|---|
+| QML layout, visuals, strings, theme | `./bin/qa release` (theme/language/RTL matrix, 25k fixture). Review ≤ 3 relevant PNGs | ~2–2.5 min |
+| C++ threading, object lifetime, models, image decoding, cache | `./bin/qa sanitizer` | ~1–1.5 min |
+| Startup, scrolling, layout, memory, new modules or dependencies | `./bin/qa bench` on a quiet machine, never alongside other builds | ~2 min |
+| Sidecar crawl, `changes/zone`, download queue, catalog writes | `bin/sync-scale` | a few minutes |
+| Schema migration | Tier 4 covers it (`chitra_migration_tests`, `test_schema.py`, installed-migrations); also open an old synthetic catalog | — |
+| Docs only | No tests; review content and links | — |
+
+Rules that keep this cheap and honest:
+
+- **Fix at the lowest tier that reproduces the failure.** When a gate fails, find
+  the failing test in the logs, reproduce it with a tier 2 command, fix it, then run
+  the gate once more. Never loop the heavy profile while debugging.
+- **Keep output out of the context window.** Redirect builds and test runs to a
+  file and read the summary (`tail`, `grep -E 'FAIL|Error|error:'`). Use
+  `-V`/verbose output only for the one test you are debugging.
+- Don't run two heavy profiles at once on the same machine (they compete for
+  CPU, and bench numbers become meaningless). `release` already includes
+  everything in `pr`, so if you need `release`, you don't need a separate `pr` run.
+- A passing tier never excuses a skipped higher tier at its trigger point. Report
+  what you didn't run as NOT_RUN with the reason.
+
+## Coding conventions
+
+- **Schema changes** ship as a new numbered `share/migrations/NNN_name.sql` plus its
+  relative symlink in `sync/src/chitra_sync/migrations/`. Never edit a migration
+  that has been merged. Migrations must work from old synthetic catalogs.
+- **Every user-visible string** is `qsTr(...)` with entries in both `en.json` and
+  `da.json`. Layouts must stay RTL-safe (the release matrix renders Arabic RTL).
+- **Every new shortcut** appears in the `?` overlay and the README shortcut table.
+  Keyboard-first: new controls need keyboard operation and focus handling.
+- Follow the live Omarchy theme (dark *and* light) and window rounding via the
+  theme object; avoid new hard-coded UI colors (map cartography and test fixtures
+  are intentional exceptions).
+- Give interactive QML items a stable `objectName` so UI tests can find them
+  (`objectName` is for tests, not accessibility: also set `Accessible.*`).
+- Settings currently live in `~/.local/share/chitra/settings.ini`, with `CHITRA_*`
+  env overrides; they move to `~/.config/chitra/config.toml` with F0.4 (issue #6).
+  Offer new behaviour toggles there rather than inventing a new mechanism.
+- Sidecar protocol (stdio JSON lines) changes must update `architecture.md` §6 and
+  both ends' tests. Keep new events backward-compatible.
+- Match the surrounding style. Don't introduce new `-Wall -Wextra` warnings;
+  `qmllint` runs in the QA gate. Test helpers stay in `tests/`, not `src/`.
+- User-facing docs: update README (features, shortcuts, settings) and
+  `architecture.md` when a contract changes; update the roadmap status when you
+  finish a roadmap item.
 
 ## Plan → implement → verify → hand off
 
-For application features, bug fixes, refactors and release preparation, read
-[the Chitra QA skill](.agents/skills/chitra-qa/SKILL.md) **during planning**, before
-choosing tests. It also applies when another agent hands you implementation work.
-It is a role/runbook any coding agent can perform, not a separate required service.
+For application features, bug fixes, refactors and release prep (including work
+handed to you by another agent):
 
-- Plans include observable acceptance criteria, relevant risks, fixture/state,
-  automated checks, and any additional desktop/live checks. Keep scope proportional.
-- Implement regression tests with the behavior. For a bug, demonstrate that the
-  test detects the faulty behavior; don't use UI labels as the only oracle.
-- Before handing back application changes, run `./bin/qa pr`. Investigate failures;
-  do not retry until green, silently skip checks, or weaken assertions to ship.
-- Before releases, run `./bin/qa release` and complete applicable items in the
-  skill's release checklist. An offline PASS alone is not release approval.
-- Hand off the commit/dirty state, change summary, verification command and
-  scorecard path, plus remaining failures, skips, and desktop/live gaps. Mark
-  features complete only when their acceptance criteria have evidence.
-- Preserve unrelated changes. QA never authorizes publishing, installing packages,
-  changing the user's desktop settings, or using real iCloud credentials.
+1. **Plan.** Write an acceptance-criteria table from the change-risk routing:
+   user-observable outcome, fixture/state, automated check, and any desktop/live
+   evidence needed. Include failure and recovery paths. Keep scope proportional.
+   When there are real design choices or trade-offs (UX, binary size,
+   performance, new dependencies), **present options and a recommendation and
+   wait for the owner** before writing code. For visual/UX choices, a quick web
+   prototype of 2–3 options in a separate worktree has worked well.
+2. **Implement** with regression tests at the lowest useful layer
+   (model/DB/sidecar first; real window events for input/layout/focus). For bugs,
+   show the test fails without the fix. Never use UI labels as the only oracle:
+   assert asset identity and rendered pixels from known fixtures.
+3. **Verify** following the [testing pyramid](#testing-pyramid-what-to-run-when):
+   tiers 1–2 continuously while implementing, tier 3 when the change is complete,
+   and the tier 4 gate (plus matching extras) once before it lands. Investigate
+   every failure. Don't retry until green, skip checks
+   or weaken assertions. "It builds" is not verification: if a feature draws
+   something (map, video, thumbnails), confirm it actually renders.
+4. **Hand off** with: commit and dirty state, change summary, acceptance criteria
+   covered, commands and results, scorecard path, and remaining FAIL / NOT_RUN /
+   desktop or live-account gaps. Mark a roadmap item done only with evidence.
 
-Documentation-only edits need link/content review; the full application gate is
-optional. Agents that do not auto-discover `.agents/skills` must read the linked
-file directly. CI runs the executable gate independently of agent compliance.
+Documentation-only edits need content and link review instead of the app gate.
+
+**Be token-efficient with QA evidence.** Read `build/qa/<run>/scorecard.md` first and
+stop there if it passes. Open logs only for failures (search/tail them). Open at most
+3 screenshots, only when the change affects what is drawn, and say which ones you
+reviewed.
+
+## Working alongside other agents
+
+The owner often runs several agents (Claude, Codex, Antigravity) on this repo at
+the same time, and hands unfinished work from one to another.
+
+- **Expect a dirty `master`.** Before editing, run `git status` and `git worktree list`.
+  Uncommitted changes you didn't make belong to someone else: leave them alone,
+  never revert, stash or reformat them, and never sweep them into your commit.
+  Stage files explicitly (`git add <paths>`; no `git add -A` / `-a`). If you are
+  asked to commit pending work of unknown origin, review it and summarize what it
+  does first.
+- **Use a worktree for anything bigger than a small fix**:
+  `git worktree add .worktrees/<id> -b feat/<id>-<slug>` (`.worktrees/` is
+  git-excluded). Parallel subagents each get their own worktree and branch, and
+  must not touch the same files without a plan for merging.
+- Before starting a roadmap item, check it isn't already claimed (`[~]` status,
+  an existing branch/worktree, or an active agent). Wait or pick another unclaimed item.
+- When resuming another agent's half-finished work, rebuild and test it as if
+  it were new; don't trust its claims of completion.
+- Prune worktrees and branches you created once they're merged.
+
+## Commits, branches, PRs and issues
+
+- **One roadmap item per branch/PR.** Branch `feat/<ID>-<slug>`
+  (e.g. `feat/F1.1-viewer-zoom`); prototypes use `proto/<slug>`.
+- **Titles of commits and PRs are [Conventional Commits](https://www.conventionalcommits.org/):**
+  `type(scope): summary`. Types: `feat`, `fix`, `refactor`, `perf`, `test`,
+  `docs`, `style`, `chore` (plus `build`/`ci` for build or CI-only changes).
+  Scope is the area touched: `viewer`, `grid`, `timeline`, `map`, `albums`,
+  `sync`, `catalog`, `cache`, `qa`, `bench`, `i18n`, `packaging`, `roadmap`, …
+  The summary is a short, imperative, lowercase description of the change, with no
+  trailing period, ideally ≤ 72 characters in total. Examples:
+  `feat(viewer): add mouse-wheel zoom and drag to pan`,
+  `fix(sync): keep shared album pages from refetching expired URLs`,
+  `perf(grid): lay out rows per day off the GUI thread`,
+  `docs(agents): adopt conventional commit titles`.
+  Merge commits use the same form: `feat(viewer): merge zoom and pan (F1.1)`.
+- **Body explains why**: the problem, the user-visible effect, and the reasoning
+  behind non-obvious choices or trade-offs. Don't narrate what the diff already
+  shows (files touched, functions renamed). Leave out details that go stale,
+  such as test counts, line counts or "all tests pass". Keep measurements that
+  justify the change (e.g. RSS or startup before/after, binary size growth).
+  Put the roadmap ID and issues in the footer: `Roadmap: F1.1`, `Closes #4`.
+- **Screenshots for visual changes.** When a PR adds or changes something visible
+  (new view, control, layout, map styling), include screenshots that clearly
+  show it, before/after when it changes existing UI. Take them from the
+  synthetic QA fixture (`build/qa/<run>/*.png`) or a disposable test catalog,
+  never from the owner's real library. If you can't attach images yourself, say
+  in the PR which PNG paths should be added.
+- Keep commits focused: separate unrelated fixes, and don't mix roadmap items.
+- PRs follow [.github/pull_request_template.md](.github/pull_request_template.md)
+  and the ROADMAP §3 Feature Gate (bench numbers, QA scorecard, screenshots reviewed).
+  The template's sections hold verification evidence; the description above them
+  still follows the why-not-what rule.
+- The owner frequently asks to merge straight to `master` and push. Do that only
+  when asked. Never force-push `master`, rewrite published history, or tag a
+  release without being asked. Releases are cut by pushing a `v*` tag after
+  `./bin/qa release` and the [release checklist](.agents/skills/chitra-qa/checklists/release.md).
+- Deferred phases and feature requests become GitHub issues (`gh issue create`)
+  with the roadmap ID in the title where one exists.
+
+## Safety and privacy
+
+- **Never commit personal information**: no Apple ID/email, names, real photo
+  metadata, locations, session files, tokens or screenshots of the owner's real
+  library. Fixtures are synthetic. Check diffs and QA artifacts before pushing.
+- Never use real iCloud credentials or trigger a login/2FA prompt in automated work.
+  `./bin/qa live-probe` (cached session, read-only) only when asked.
+- Never write to the owner's real catalog or cache (`~/.local/share/chitra`,
+  `~/.cache/chitra`). You *may* read it for diagnosis when the owner allows it, and
+  use copies for experiments.
+- The owner's installed app is **decoupled from this checkout**: it is installed
+  only when the owner runs `~/.local/bin/chitra-update` (builds the latest pushed
+  `master` from GitHub). Don't install from your working tree into `~/.local`,
+  and don't make that script run automatically. "Is my installed app current?"
+  means comparing its release commit with `origin/master`.
+- QA never authorizes publishing, installing system packages, changing desktop
+  settings, or using root. If root is needed, follow the user's global agent
+  instructions (`nod` / `agent-jit`).
+
+## Working with the owner
+
+- Desktop with a **mouse, no trackpad**: design and test wheel/drag interactions
+  for a mouse first; trackpad gestures are a bonus.
+- Reference points for UX are Apple Photos (Mac) and Google Photos. Keyboard-first,
+  minimal chrome, no flicker or half-loaded states (prioritize the visible
+  viewport and newest items).
+- When asked to "think like a PM" or brainstorm, produce a prioritized list with
+  explicit questions for the owner, and write decisions back into ROADMAP §8.
+- Keep reports short: what changed, how it was verified, what is still unverified.
