@@ -1,5 +1,8 @@
 #include "maptileprovider.h"
 
+#include "basemap.h"
+
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -63,9 +66,13 @@ void MapTileResponse::finishEmpty(const QString &error) {
     emit finished();
 }
 
-MapTileProvider::MapTileProvider(const QString &cacheRoot, bool offline, const QString &customUrlTemplate)
+MapTileProvider::MapTileProvider(const QString &cacheRoot,
+                                 bool offline,
+                                 const QString &customUrlTemplate,
+                                 const QString &basemapPath)
     : m_tilesRoot(QDir(cacheRoot).filePath(QStringLiteral("maptiles"))),
       m_offline(offline),
+      m_basemap(std::make_unique<Basemap>(basemapPath)),
       m_customUrlTemplate(customUrlTemplate.trimmed()),
       m_memCache(kMemCacheBytes) {
     m_diskPool.setMaxThreadCount(2);
@@ -96,12 +103,21 @@ MapTileProvider::~MapTileProvider() {
 }
 
 void MapTileProvider::setTilesEnabled(bool enabled) {
-    m_tilesEnabled.store(!m_offline && enabled);
+    const bool next = !m_offline && enabled;
+    const bool prev = m_tilesEnabled.exchange(next);
+    if (prev != next) {
+        QMutexLocker locker(&m_mutex);
+        m_memCache.clear();
+    }
 }
 
 void MapTileProvider::setCustomUrlTemplate(const QString &urlTemplate) {
     QMutexLocker locker(&m_mutex);
-    m_customUrlTemplate = urlTemplate.trimmed();
+    const QString trimmed = urlTemplate.trimmed();
+    if (m_customUrlTemplate == trimmed)
+        return;
+    m_customUrlTemplate = trimmed;
+    m_memCache.clear();
 }
 
 QString MapTileProvider::customUrlTemplate() const {
@@ -109,9 +125,18 @@ QString MapTileProvider::customUrlTemplate() const {
     return m_customUrlTemplate;
 }
 
-void MapTileProvider::clearMemoryCache() {
+bool MapTileProvider::hasCustomUrlTemplate() const {
     QMutexLocker locker(&m_mutex);
-    m_memCache.clear();
+    return !m_customUrlTemplate.isEmpty();
+}
+
+void MapTileProvider::clearMemoryCache() {
+    {
+        QMutexLocker locker(&m_mutex);
+        m_memCache.clear();
+    }
+    if (m_basemap)
+        m_basemap->unload();
 }
 
 MapTileProvider::TileCoord MapTileProvider::parseTileId(const QString &id) {
@@ -140,9 +165,22 @@ MapTileProvider::TileCoord MapTileProvider::parseTileId(const QString &id) {
     return out;
 }
 
+QString MapTileProvider::customUrlNamespace(const QString &urlTemplate) {
+    const QByteArray hash = QCryptographicHash::hash(urlTemplate.toUtf8(), QCryptographicHash::Sha256);
+    return QString::fromLatin1(hash.toHex().left(12));
+}
+
 QString MapTileProvider::tileDiskPath(const QString &style, int z, int x, int y) const {
+    QString tpl;
+    {
+        QMutexLocker locker(&m_mutex);
+        tpl = m_customUrlTemplate;
+    }
+    if (tpl.isEmpty())
+        return QString();
+    const QString ns = customUrlNamespace(tpl);
     return QDir(m_tilesRoot)
-        .filePath(QStringLiteral("%1/%2/%3/%4.png").arg(style).arg(z).arg(x).arg(y));
+        .filePath(QStringLiteral("%1/%2/%3/%4/%5.png").arg(ns, style).arg(z).arg(x).arg(y));
 }
 
 QString MapTileProvider::tileUrl(const QString &style, int z, int x, int y) const {
@@ -151,12 +189,8 @@ QString MapTileProvider::tileUrl(const QString &style, int z, int x, int y) cons
         QMutexLocker locker(&m_mutex);
         tpl = m_customUrlTemplate;
     }
-    if (tpl.isEmpty()) {
-        if (style == QLatin1String("dark"))
-            tpl = QStringLiteral("https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png");
-        else
-            tpl = QStringLiteral("https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png");
-    }
+    if (tpl.isEmpty())
+        return QString();
     tpl.replace(QStringLiteral("{z}"), QString::number(z));
     tpl.replace(QStringLiteral("{x}"), QString::number(x));
     tpl.replace(QStringLiteral("{y}"), QString::number(y));
@@ -166,8 +200,17 @@ QString MapTileProvider::tileUrl(const QString &style, int z, int x, int y) cons
 
 QQuickImageResponse *MapTileProvider::requestImageResponse(const QString &id, const QSize &) {
     const TileCoord coord = parseTileId(id);
+
+    QString customUrl;
+    {
+        QMutexLocker locker(&m_mutex);
+        customUrl = m_customUrlTemplate;
+    }
+    const bool useCustom = !customUrl.isEmpty() && m_tilesEnabled.load();
+    const QString modePrefix = useCustom ? (QStringLiteral("c:") + customUrlNamespace(customUrl) + QLatin1Char(':'))
+                                         : QStringLiteral("b:");
     const QString key = coord.valid
-        ? QStringLiteral("%1/%2/%3/%4").arg(coord.style).arg(coord.z).arg(coord.x).arg(coord.y)
+        ? (modePrefix + QStringLiteral("%1/%2/%3/%4").arg(coord.style).arg(coord.z).arg(coord.x).arg(coord.y))
         : id;
     auto *resp = new MapTileResponse(this, key);
 
@@ -193,27 +236,43 @@ QQuickImageResponse *MapTileProvider::requestImageResponse(const QString &id, co
             return resp;
     }
 
-    const QString diskPath = tileDiskPath(coord.style, coord.z, coord.x, coord.y);
-    m_diskPool.start([this, key, coord, diskPath] {
+    const QString diskPath = useCustom ? tileDiskPath(coord.style, coord.z, coord.x, coord.y) : QString();
+    const QString urlStr = useCustom ? tileUrl(coord.style, coord.z, coord.x, coord.y) : QString();
+
+    m_diskPool.start([this, key, coord, useCustom, diskPath, urlStr] {
         if (m_stopping.load()) {
             deliverTile(key, QImage(), QString());
             return;
         }
-        if (QFileInfo::exists(diskPath)) {
+        if (useCustom && !diskPath.isEmpty() && QFileInfo::exists(diskPath)) {
             QImage img;
             if (img.load(diskPath) && !img.isNull()) {
                 deliverTile(key, img, QString());
                 return;
             }
         }
-        if (!m_tilesEnabled.load() || m_offline) {
-            deliverTile(key, QImage(), QString());
+        if (useCustom && !m_offline && !urlStr.isEmpty()) {
+            startNetworkFetch(key, coord, urlStr, diskPath);
             return;
         }
-        startNetworkFetch(key, coord);
+        renderOfflineAndDeliver(key, coord);
     });
 
     return resp;
+}
+
+void MapTileProvider::renderOfflineAndDeliver(const QString &key, const TileCoord &coord) {
+    {
+        QMutexLocker locker(&m_mutex);
+        if (m_stopping.load() || m_waiters.value(key).isEmpty()) {
+            m_inFlightNet.remove(key);
+            return;
+        }
+    }
+    QImage rendered;
+    if (m_basemap)
+        rendered = m_basemap->renderTile(coord.style, coord.z, coord.x, coord.y);
+    deliverTile(key, rendered, QString());
 }
 
 void MapTileProvider::detachWaiter(const QString &key, MapTileResponse *response) {
@@ -237,24 +296,22 @@ void MapTileProvider::ensureNetworkWorker() {
     m_netThread->start();
 }
 
-void MapTileProvider::startNetworkFetch(const QString &key, const TileCoord &coord) {
+void MapTileProvider::startNetworkFetch(const QString &key, const TileCoord &coord,
+                                        const QString &urlStr, const QString &diskPath) {
     {
         QMutexLocker locker(&m_mutex);
-        if (m_stopping.load() || m_waiters.value(key).isEmpty()) {
+        if (m_stopping.load() || m_waiters.value(key).isEmpty())
             return;
-        }
         if (m_inFlightNet.contains(key))
             return;
         m_inFlightNet.insert(key);
     }
 
     ensureNetworkWorker();
-    const QString urlStr = tileUrl(coord.style, coord.z, coord.x, coord.y);
-    const QString diskPath = tileDiskPath(coord.style, coord.z, coord.x, coord.y);
 
     QMetaObject::invokeMethod(
         m_netWorker,
-        [this, key, urlStr, diskPath] {
+        [this, key, coord, urlStr, diskPath] {
             if (m_stopping.load()) {
                 deliverTile(key, QImage(), QString());
                 return;
@@ -265,34 +322,42 @@ void MapTileProvider::startNetworkFetch(const QString &key, const TileCoord &coo
             QNetworkRequest req{QUrl(urlStr)};
             req.setTransferTimeout(12000);
             req.setHeader(QNetworkRequest::UserAgentHeader,
-                          QStringLiteral("Chitra/%1 (+https://github.com/chitra)").arg(QStringLiteral(CHITRA_VERSION)));
+                          QStringLiteral("Chitra/%1 (+https://github.com/krthk/chitra)").arg(QStringLiteral(CHITRA_VERSION)));
             req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                              QNetworkRequest::NoLessSafeRedirectPolicy);
 
             QNetworkReply *reply = m_nam->get(req);
-            QObject::connect(reply, &QNetworkReply::finished, m_netWorker, [this, reply, key, diskPath] {
+            QObject::connect(reply, &QNetworkReply::finished, m_netWorker, [this, reply, key, coord, diskPath] {
                 reply->deleteLater();
                 const QByteArray body = (reply->error() == QNetworkReply::NoError) ? reply->readAll() : QByteArray();
                 const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 
-                if (m_stopping.load() || body.isEmpty() || status >= 400) {
+                if (m_stopping.load()) {
                     deliverTile(key, QImage(), QString());
                     return;
                 }
 
+                if (body.isEmpty() || status >= 400) {
+                    // Fall back to the bundled offline basemap instead of leaving blank tiles.
+                    m_diskPool.start([this, key, coord] { renderOfflineAndDeliver(key, coord); });
+                    return;
+                }
+
                 // Decode and write to disk off the network thread so downloads stay snappy.
-                m_diskPool.start([this, key, body, diskPath] {
+                m_diskPool.start([this, key, coord, body, diskPath] {
                     QImage img;
                     if (!img.loadFromData(body) || img.isNull()) {
-                        deliverTile(key, QImage(), QString());
+                        renderOfflineAndDeliver(key, coord);
                         return;
                     }
-                    const QFileInfo fi(diskPath);
-                    QDir().mkpath(fi.absolutePath());
-                    QSaveFile out(diskPath);
-                    if (out.open(QIODevice::WriteOnly)) {
-                        out.write(body);
-                        out.commit();
+                    if (!diskPath.isEmpty()) {
+                        const QFileInfo fi(diskPath);
+                        QDir().mkpath(fi.absolutePath());
+                        QSaveFile out(diskPath);
+                        if (out.open(QIODevice::WriteOnly)) {
+                            out.write(body);
+                            out.commit();
+                        }
                     }
                     deliverTile(key, img, QString());
                 });

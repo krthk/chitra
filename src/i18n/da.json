@@ -31,6 +31,7 @@
   "Could not open file chooser: %1": "Kunne ikke åbne filvælger: %1",
   "Could not play this video.": "Kunne ikke afspille denne video.",
   "Could not upgrade the photo library: %1. Nothing was changed.": "Kunne ikke opgradere fotobiblioteket: %1. Intet blev ændret.",
+  "Custom map tiles": "Tilpassede kortfliser",
   "Desktop portal D-Bus session is unavailable.": "Desktopportalens D-Bus-session er ikke tilgængelig.",
   "Diagnostics & Cache": "Diagnostik og cache",
   "Diagnostics and cache": "Diagnostik og cache",
