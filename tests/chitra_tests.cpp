@@ -24,6 +24,12 @@
 #include <QTimer>
 #include <QtTest>
 
+#include <malloc.h>
+#include <sqlite3.h>
+#include <unistd.h>
+
+#include <cstring>
+
 #include "backend.h"
 #include "catalogloader.h"
 #include "cachemanager.h"
@@ -32,7 +38,10 @@
 #include "filepicker.h"
 #include "guiwatchdog.h"
 #include "localfoldersource.h"
+#include "memorytuning.h"
 #include "photorowmodel.h"
+#include "thumbimageprovider.h"
+#include "thumbnailcap.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -64,6 +73,96 @@ int lines(const QString &path) {
     QFile file(path);
     return file.open(QIODevice::ReadOnly) ? file.readAll().count('\n') : 0;
 }
+
+// F0.8c thumbnail cap fixture: 5 iCloud photos per year in 2026 (the newest year),
+// 2025, 2024 and 2023, one per day, each with a 1000-byte cached thumbnail; plus an
+// orphan thumbnail, a display image, an original, and a thumb row whose rel_path
+// points at the original (which eviction must never remove). Returns thumb paths by
+// asset id ("orphan", "display", "original" and "evil" too).
+QHash<QString, QString> seedCapLibrary(const QString &dataDir, const QString &cacheDir) {
+    QHash<QString, QString> paths;
+    QDir().mkpath(dataDir);
+    chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+    if (!db.open())
+        return paths;
+    chitra::SourceInfo icloud;
+    icloud.sourceId = "icloud";
+    icloud.kind = "icloud";
+    icloud.label = "iCloud Photos";
+    db.upsertSource(icloud);
+    chitra::CacheManager cache(&db, cacheDir);
+    QVector<chitra::LightAsset> assets;
+    for (int year : {2026, 2025, 2024, 2023}) {
+        for (int d = 1; d <= 5; ++d) {
+            chitra::LightAsset a;
+            a.sourceId = "icloud";
+            a.assetId = QString("a%1-%2").arg(year).arg(d);
+            a.filename = a.assetId + ".HEIC";
+            a.thumbChecksum = "t-" + a.assetId;
+            a.localDay = year * 10000 + 300 + d;
+            a.captureEpochMs = QDateTime(QDate(year, 3, d), QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch();
+            a.width = 96;
+            a.height = 72;
+            assets.push_back(a);
+            paths.insert(a.assetId, cache.storeBytes(a.thumbChecksum, chitra::CacheTier::Thumb, "jpg", QByteArray(1000, 'x')));
+        }
+    }
+    if (!db.syncLocalAssets("icloud", assets))
+        return {};
+    paths.insert("orphan", cache.storeBytes("t-orphan", chitra::CacheTier::Thumb, "jpg", QByteArray(1000, 'o')));
+    paths.insert("display", cache.storeBytes("icloud|a2023-1", chitra::CacheTier::Display, "jpg", QByteArray(5000, 'd')));
+    paths.insert("original", cache.storeBytes("o-a2023-1", chitra::CacheTier::Original, "heic", QByteArray(5000, 'O')));
+    const QString originalRel = QDir(cacheDir).relativeFilePath(paths.value("original"));
+    db.recordCacheEntry("t-evil", chitra::CacheTier::Thumb, originalRel, 1000, 1);
+    paths.insert("evil", paths.value("original"));
+    return paths;
+}
+
+int catalogRows(const QString &dbPath, const char *table) {
+    sqlite3 *raw = nullptr;
+    int count = -1;
+    if (sqlite3_open_v2(dbPath.toUtf8().constData(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK) {
+        sqlite3_stmt *stmt = nullptr;
+        const QByteArray sql = QByteArray("SELECT COUNT(*) FROM ") + table + ";";
+        if (sqlite3_prepare_v2(raw, sql.constData(), -1, &stmt, nullptr) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_ROW)
+            count = sqlite3_column_int(stmt, 0);
+        sqlite3_finalize(stmt);
+    }
+    sqlite3_close(raw);
+    return count;
+}
+
+// Requests an image and waits until the response finishes.
+std::unique_ptr<QQuickImageResponse> requestImage(QQuickAsyncImageProvider *provider, const QString &id,
+                                                  const QSize &size) {
+    std::unique_ptr<QQuickImageResponse> response(provider->requestImageResponse(id, size));
+    QSignalSpy finished(response.get(), &QQuickImageResponse::finished);
+    if (finished.isEmpty())
+        finished.wait(5000);
+    return response;
+}
+
+// Runs before main() when CHITRA_TEST_ALLOCATOR_PROBE is set, in a process with a
+// fresh heap: frees an 8 MiB block (raising glibc's dynamic mmap threshold), then
+// exits 0 if a 4 MiB block still gets its own mapping, 1 if it came from the heap.
+const int allocatorProbe = [] {
+    const char *mode = getenv("CHITRA_TEST_ALLOCATOR_PROBE");
+    if (!mode)
+        return 0;
+    if (strcmp(mode, "tuned") == 0)
+        chitra::memory::tuneAllocator();
+    auto *big = static_cast<char *>(malloc(8 << 20));
+    memset(big, 1, 8 << 20);
+    asm volatile("" : : "r"(big) : "memory");
+    free(big);
+    const size_t before = mallinfo2().hblks;
+    auto *block = static_cast<char *>(malloc(4 << 20));
+    memset(block, 1, 4 << 20);
+    asm volatile("" : : "r"(block) : "memory");
+    const size_t during = mallinfo2().hblks;
+    free(block);
+    _exit(during == before + 1 ? 0 : 1);
+}();
 
 class FakeFilePicker : public chitra::FilePicker {
     Q_OBJECT
@@ -1345,6 +1444,224 @@ private slots:
         }
     }
 
+    // F0.8c / Q14: with a cap, the newest thumbnails stay and the oldest go first; the
+    // newest year always stays; only Tier 1 files under thumbs/ are ever removed, and
+    // no catalog row changes.
+    void thumbnailCapEvictsOldestFirstAndKeepsTheNewestYear() {
+        QTemporaryDir dir;
+        const QString dataDir = dir.filePath("data"), cacheDir = dir.filePath("cache");
+        const auto paths = seedCapLibrary(dataDir, cacheDir);
+        QCOMPARE(paths.size(), 24);
+        const QString dbPath = QDir(dataDir).filePath("catalog.db");
+        const QStringList catalogBefore{QString::number(catalogRows(dbPath, "assets")),
+                                        QString::number(catalogRows(dbPath, "masters")),
+                                        QString::number(catalogRows(dbPath, "sources"))};
+
+        const auto usage = chitra::ThumbnailCap::measure(dbPath);
+        QVERIFY(usage.ok);
+        QCOMPARE(usage.thumbFiles, 22);
+        QCOMPARE(usage.thumbBytes, qint64(22000));
+        QCOMPARE(usage.originalsBytes, qint64(10000));
+
+        // Fits: nothing is scanned or removed.
+        auto fits = chitra::ThumbnailCap::enforce(dbPath, cacheDir, 22000);
+        QVERIFY(!fits.ran);
+        QCOMPARE(fits.evicted, 0);
+
+        // 12000 B cap -> down to 10800 B newest-first: 2026 and 2025 fit (10000 B), 2024, 2023
+        // and the orphan go. The "evil" row is over the line too, but points outside thumbs/.
+        auto capped = chitra::ThumbnailCap::enforce(dbPath, cacheDir, 12000);
+        QVERIFY2(capped.error.isEmpty(), qPrintable(capped.error));
+        QVERIFY(capped.ran);
+        QCOMPARE(capped.evicted, 11);
+        QCOMPARE(capped.evictedBytes, qint64(11000));
+        QCOMPARE(capped.keptSinceDay, 20250301);
+        for (int year : {2026, 2025})
+            for (int d = 1; d <= 5; ++d)
+                QVERIFY2(QFileInfo::exists(paths.value(QString("a%1-%2").arg(year).arg(d))), qPrintable(QString::number(year)));
+        for (int year : {2024, 2023})
+            for (int d = 1; d <= 5; ++d)
+                QVERIFY2(!QFileInfo::exists(paths.value(QString("a%1-%2").arg(year).arg(d))), qPrintable(QString::number(year)));
+        QVERIFY(!QFileInfo::exists(paths.value("orphan")));
+        QVERIFY(QFileInfo::exists(paths.value("display")));
+        QVERIFY(QFileInfo::exists(paths.value("original")));
+        auto after = chitra::ThumbnailCap::measure(dbPath);
+        QCOMPARE(after.thumbFiles, 11); // 10 kept + the evil row, left alone
+        QCOMPARE(after.originalsBytes, qint64(10000));
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            chitra::CacheManager cache(&db, cacheDir);
+            QVERIFY(cache.lookupPath("t-a2023-1", chitra::CacheTier::Thumb, false).isEmpty());
+            QVERIFY(!cache.lookupPath("t-a2025-1", chitra::CacheTier::Thumb, false).isEmpty());
+            QVERIFY(!cache.lookupPath("icloud|a2023-1", chitra::CacheTier::Display, false).isEmpty());
+            QVERIFY(!cache.lookupPath("o-a2023-1", chitra::CacheTier::Original, false).isEmpty());
+            QVERIFY(db.hasCacheEntry("t-evil", chitra::CacheTier::Thumb));
+        }
+
+        // A cap smaller than the newest year still keeps all of it.
+        auto tiny = chitra::ThumbnailCap::enforce(dbPath, cacheDir, 2000);
+        QVERIFY(tiny.ran);
+        QCOMPARE(tiny.evicted, 5);
+        QCOMPARE(tiny.keptSinceDay, 20260301);
+        for (int d = 1; d <= 5; ++d) {
+            QVERIFY(QFileInfo::exists(paths.value(QString("a2026-%1").arg(d))));
+            QVERIFY(!QFileInfo::exists(paths.value(QString("a2025-%1").arg(d))));
+        }
+        QVERIFY(QFileInfo::exists(paths.value("original")));
+        QCOMPARE((QStringList{QString::number(catalogRows(dbPath, "assets")),
+                              QString::number(catalogRows(dbPath, "masters")),
+                              QString::number(catalogRows(dbPath, "sources"))}),
+                 catalogBefore);
+    }
+
+    void thumbnailCapSettingIsOptional() {
+        QTemporaryDir dir;
+        QVERIFY(!chitra::ThumbnailCap::readCapBytes(dir.path()).has_value());
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        for (const char *off : {"0", "-1", "abc", ""}) {
+            settings.setValue("cache/thumbnail_cap_gb", off);
+            settings.sync();
+            QVERIFY2(!chitra::ThumbnailCap::readCapBytes(dir.path()).has_value(), off);
+        }
+        settings.setValue("cache/thumbnail_cap_gb", "2.5");
+        settings.sync();
+        QCOMPARE(chitra::ThumbnailCap::readCapBytes(dir.path()).value_or(0), qint64(2.5 * 1024 * 1024 * 1024));
+    }
+
+    // Unset (the default) keeps every thumbnail; set, the Backend applies it off the GUI
+    // thread at startup and reports what it kept in the Diagnostics properties.
+    void backendAppliesTheThumbnailCapOnlyWhenSet() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir, false);
+        const auto paths = seedCapLibrary(opts.dataDir, opts.cacheDir);
+        QCOMPARE(paths.size(), 24);
+        {
+            chitra::Backend backend(opts, new FakeFilePicker);
+            QCOMPARE(backend.thumbnailCapGb(), 0.0);
+            QTRY_COMPARE(backend.thumbnailFiles(), 22);
+            QCOMPARE(backend.cacheThumbMb(), 22000.0 / (1024 * 1024));
+            QCOMPARE(backend.thumbnailProjectedMb(), 22000.0 / (1024 * 1024)); // 20 photos, 22 files
+            QVERIFY(!backend.thumbnailsKeptSince().isValid());
+        }
+        for (const QString &path : paths)
+            QVERIFY2(QFileInfo::exists(path), qPrintable(path));
+
+        QSettings settings(QDir(opts.dataDir).filePath("settings.ini"), QSettings::IniFormat);
+        settings.setValue("cache/thumbnail_cap_gb", QString::number(12000.0 / (1024.0 * 1024 * 1024), 'g', 17));
+        settings.sync();
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QVERIFY(backend.thumbnailCapGb() > 0);
+        QTRY_VERIFY(!QFileInfo::exists(paths.value("a2023-5")));
+        QTRY_COMPARE(backend.thumbnailFiles(), 11);
+        QCOMPARE(backend.thumbnailsKeptSince(), QDate(2025, 3, 1));
+        QVERIFY(QFileInfo::exists(paths.value("a2026-1")));
+        QVERIFY(QFileInfo::exists(paths.value("original")));
+        QVERIFY(QFileInfo::exists(paths.value("display")));
+        QCOMPARE(backend.totalCount(), 20);
+    }
+
+    // F0.8c: decoded thumbnails are bounded by a byte budget the grid sizes from its
+    // viewport, viewer images live apart and go when the viewer closes, and a hidden
+    // window drops them all.
+    void decodedImageMemoryFollowsTheViewport() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir, true);
+        QDir().mkpath(opts.dataDir);
+        {
+            chitra::CatalogDb db(QDir(opts.dataDir).filePath("catalog.db"));
+            QVERIFY(db.open());
+            chitra::SourceInfo source;
+            source.sourceId = "local:mem";
+            source.kind = "local";
+            source.label = "Memory";
+            source.configJson = "{}";
+            QVERIFY(db.upsertSource(source));
+            const QString png = dir.filePath("photo.png");
+            QVERIFY(writeTestImage(png, QColor("#2050d0"), 400, 300));
+            QVector<chitra::LightAsset> assets;
+            for (int i = 0; i < 40; ++i) {
+                chitra::LightAsset a;
+                a.sourceId = source.sourceId;
+                a.assetId = QString("p%1").arg(i);
+                a.filename = a.assetId + ".png";
+                a.localPath = png;
+                a.localDay = 20260301;
+                a.captureEpochMs = 1772366400000LL - i * 1000;
+                a.flags = chitra::FlagLocal;
+                a.width = 400;
+                a.height = 300;
+                assets.push_back(a);
+            }
+            QVERIFY(db.syncLocalAssets(source.sourceId, assets));
+        }
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QTRY_COMPARE(backend.totalCount(), 40);
+        std::unique_ptr<chitra::ThumbImageProvider> provider(backend.createImageProvider());
+        const auto detach = qScopeGuard([&] { backend.detachImageProvider(); });
+        using P = chitra::ThumbImageProvider;
+
+        // 60 tiles of 166 px: 60 * 166^2 * 4 bytes * 4/3 (aspect) * 3 viewports.
+        backend.setThumbnailViewport(60, 166);
+        QCOMPARE(provider->thumbnailBudget(), qint64(26453760));
+        backend.setThumbnailViewport(10, 100);
+        QCOMPARE(provider->thumbnailBudget(), P::kMinThumbBudgetBytes);
+        backend.setThumbnailViewport(400, 1000);
+        QCOMPARE(provider->thumbnailBudget(), P::kMaxThumbBudgetBytes);
+        backend.setThumbnailViewport(2, 300);
+        QCOMPARE(provider->thumbnailBudget(), P::kMinThumbBudgetBytes);
+
+        // 40 thumbnails of 400x300 (480,000 B each, 19.2 MB) against the 8 MiB floor.
+        for (int i = 0; i < 40; ++i) {
+            auto response = requestImage(provider.get(), QString("thumb/local%3Amem%7Cp%1?r=0").arg(i), QSize(300, 300));
+            QVERIFY(response->errorString().isEmpty());
+        }
+        const qint64 thumbs = provider->thumbnailCacheBytes();
+        QVERIFY2(thumbs <= P::kMinThumbBudgetBytes && thumbs > P::kMinThumbBudgetBytes - 480000,
+                 qPrintable(QString::number(thumbs)));
+
+        // A new tile size drops what was decoded for the old one.
+        backend.setThumbnailViewport(10, 120);
+        QCOMPARE(provider->thumbnailCacheBytes(), qint64(0));
+        auto again = requestImage(provider.get(), "thumb/local%3Amem%7Cp0?r=0", QSize(120, 120));
+        QVERIFY(provider->thumbnailCacheBytes() > 0);
+
+        // Viewer images go into their own cache, emptied when the viewer closes.
+        backend.openViewer(0);
+        auto display = requestImage(provider.get(), "display/local%3Amem%7Cp0?r=0", QSize(2560, 2560));
+        QVERIFY(display->errorString().isEmpty());
+        QCOMPARE(provider->displayCacheBytes(), qint64(400 * 300 * 4));
+        const qint64 thumbsBefore = provider->thumbnailCacheBytes();
+        backend.closeViewer();
+        QCOMPARE(provider->displayCacheBytes(), qint64(0));
+        QCOMPARE(provider->thumbnailCacheBytes(), thumbsBefore);
+
+        // Hidden window.
+        backend.releaseMemory();
+        QCOMPARE(provider->memoryCacheBytes(), qint64(0));
+    }
+
+    // F0.8c: once the heap has no room, blocks of 64 KiB and up get their own mapping
+    // (and go back to the OS when freed) instead of growing the heap, even after a big
+    // block was freed, which raises glibc's default threshold. Checked in a fresh
+    // process (see allocatorProbe above), with and without the tuning.
+    void allocatorGivesLargeBlocksTheirOwnMapping() {
+#if defined(__SANITIZE_ADDRESS__)
+        QSKIP("AddressSanitizer replaces malloc, so glibc's mmap threshold doesn't apply");
+#endif
+        auto run = [](const char *mode) {
+            QProcess child;
+            auto env = QProcessEnvironment::systemEnvironment();
+            env.insert("CHITRA_TEST_ALLOCATOR_PROBE", mode);
+            child.setProcessEnvironment(env);
+            child.start(QCoreApplication::applicationFilePath(), {"-silent"});
+            child.waitForFinished(10000);
+            return child.exitCode();
+        };
+        QCOMPARE(run("tuned"), 0);   // the 4 MiB block was mmapped
+        QCOMPARE(run("default"), 1); // without tuning it grew the heap: the probe discriminates
+    }
+
     void themeFallsBack() {
         QTemporaryDir dir;
         Theme theme(dir.path());
@@ -1371,6 +1688,29 @@ private slots:
         QCOMPARE(theme.foreground(), QColor("#202020"));
         QCOMPARE(theme.colors().value("red").value<QColor>(), QColor("#aa0000"));
         QVERIFY(theme.light());
+    }
+
+    // F0.8c: QML reads theme.colors in many bindings, so the map is built once per
+    // palette and shared, and a theme switch still replaces it.
+    void themeColorMapIsCachedUntilTheThemeChanges() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("theme"));
+        QVERIFY(write(dir.path() + "/theme/colors.toml", "accent = \"#112233\"\nbackground = \"#101010\"\n"));
+        Theme theme(dir.path());
+        const QVariantMap first = theme.colors();
+        QCOMPARE(first.value("accent").value<QColor>(), QColor("#112233"));
+        QCOMPARE(first.value("cyan").value<QColor>(), QColor("#7dcfff")); // fallback keys still present
+        QVERIFY2(first.isSharedWith(theme.colors()), "colors() rebuilt the map on a plain read");
+
+        QSignalSpy changed(&theme, &Theme::changed);
+        QVERIFY(write(dir.path() + "/theme/colors.toml", "accent = \"#445566\"\nbackground = \"#fafafa\"\n"));
+        QTRY_VERIFY(changed.count() >= 1);
+        const QVariantMap second = theme.colors();
+        QCOMPARE(second.value("accent").value<QColor>(), QColor("#445566"));
+        QCOMPARE(second.value("background").value<QColor>(), QColor("#fafafa"));
+        QVERIFY(!second.isSharedWith(first));
+        QVERIFY(second.isSharedWith(theme.colors()));
+        QCOMPARE(first.value("accent").value<QColor>(), QColor("#112233")); // old copies are untouched
     }
 
     void themeAsksHyprlandAgainOnlyWhenItReloads() {

@@ -37,7 +37,25 @@ public:
                        CacheTier tier, const QString &reason);
     void failAllWaitersForSource(const QString &sourceId);
 
+    // Decoded images are kept in memory so scrolling back or stepping back in the
+    // viewer doesn't decode again. Grid thumbnails get a byte budget that the
+    // grid sizes from what it shows (setThumbnailBudget); viewer images get a
+    // small separate one, dropped when the viewer closes.
+    static constexpr qint64 kDefaultThumbBudgetBytes = 24 * 1024 * 1024;
+    static constexpr qint64 kMinThumbBudgetBytes = 8 * 1024 * 1024;
+    static constexpr qint64 kMaxThumbBudgetBytes = 128 * 1024 * 1024;
+    static constexpr qint64 kDisplayBudgetBytes = 48 * 1024 * 1024;
+    void setThumbnailBudget(qint64 bytes);
+    qint64 thumbnailBudget() const;
+    void clearThumbnailCache();
+    // Drops thumbnails decoded for a square tile of this many device pixels.
+    int dropThumbnailsOfSize(int tilePixels);
+    void releaseDisplayCache();
     void clearMemoryCache();
+    // Bytes of decoded images held in memory, thumbnails and viewer images.
+    qint64 memoryCacheBytes() const;
+    qint64 thumbnailCacheBytes() const;
+    qint64 displayCacheBytes() const;
 
     struct ResponseState;
 
@@ -60,9 +78,10 @@ private:
     CancelCallback m_cancelCb;
     QThreadPool m_pool;
 
-    // Byte-bounded decoded image cache (64 MiB) so 50k browsing never bloats RAM.
+    // Byte-bounded decoded image caches; m_memMutex guards both.
     mutable QMutex m_memMutex;
-    QCache<QString, QImage> m_memCache;
+    QCache<QString, QImage> m_memCache;     // grid thumbnails
+    QCache<QString, QImage> m_displayCache; // viewer images
 
     QMutex m_waitMutex;
     QMultiHash<QString, WaiterEntry> m_waiters;

@@ -11,6 +11,9 @@
 #include <QGuiApplication>
 #include <QImage>
 #include <QJSValue>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQueue>
@@ -19,18 +22,21 @@
 #include <QQuickWindow>
 #include <QSGRendererInterface>
 #include <QScopeGuard>
+#include <QSettings>
 #include <QTemporaryDir>
 #include <QTimeZone>
 #include <QWheelEvent>
 #include <QtTest>
 #include <functional>
 #include <memory>
+#include <tuple>
 #include <sqlite3.h>
 
 #include "backend.h"
 #include "catalogdb.h"
 #include "filepicker.h"
 #include "theme.h"
+#include "thumbnailcap.h"
 #include "thumbimageprovider.h"
 #include "translator.h"
 
@@ -458,6 +464,69 @@ bool seedICloudWithParkedLocalFolder(const QString &dataDir, const QString &root
     }
     return db.syncLocalAssets(icloud.sourceId, cloud) && db.syncLocalAssets(parked.sourceId, local);
 }
+
+// F0.8c fixture: 4 iCloud photos from Nov 2026 (green cached thumbnails) and 4 from
+// Jun 2015 (blue cached thumbnails), with a tiny thumbnail cap in settings.ini. The cap
+// is applied here, before the window exists, so 2015's thumbnails are already gone
+// when tiles first ask for them; the newest year stays whatever the cap.
+bool seedCappedICloud(const QString &dataDir, const QString &rootDir) {
+    const QString dbPath = QDir(dataDir).filePath("catalog.db");
+    const QString cacheDir = QDir(rootDir).filePath("cache");
+    QStringList oldThumbs;
+    {
+        chitra::CatalogDb db(dbPath);
+        if (!db.open())
+            return false;
+        chitra::SourceInfo icloud;
+        icloud.sourceId = "icloud";
+        icloud.kind = "icloud";
+        icloud.label = "iCloud Photos";
+        if (!db.upsertSource(icloud))
+            return false;
+        chitra::CacheManager cache(&db, cacheDir);
+        QVector<chitra::LightAsset> assets;
+        for (const auto &[prefix, day, color] : {std::tuple{QString("new"), QDate(2026, 11, 15), QColor("#208050")},
+                                                 std::tuple{QString("old"), QDate(2015, 6, 15), QColor("#2050d0")}}) {
+            QImage img(96, 72, QImage::Format_RGB32);
+            img.fill(color);
+            QByteArray png;
+            QBuffer buffer(&png);
+            if (!buffer.open(QIODevice::WriteOnly) || !img.save(&buffer, "PNG"))
+                return false;
+            for (int i = 0; i < 4; ++i) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = QString("%1-%2").arg(prefix).arg(i);
+                a.filename = a.assetId + ".HEIC";
+                a.thumbChecksum = "t-" + a.assetId;
+                a.localDay = day.year() * 10000 + day.month() * 100 + day.day();
+                a.captureEpochMs = QDateTime(day, QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch() - i * 1000;
+                a.width = 96;
+                a.height = 72;
+                assets.push_back(a);
+                const QString path = cache.storeBytes(a.thumbChecksum, chitra::CacheTier::Thumb, "png", png);
+                if (path.isEmpty())
+                    return false;
+                if (prefix == "old")
+                    oldThumbs << path;
+            }
+        }
+        if (!db.syncLocalAssets("icloud", assets))
+            return false;
+    }
+    QSettings settings(QDir(dataDir).filePath("settings.ini"), QSettings::IniFormat);
+    settings.setValue("cache/thumbnail_cap_gb", "0.000000001");
+    settings.sync();
+    const auto result = chitra::ThumbnailCap::enforce(dbPath, cacheDir, 1);
+    if (result.evicted != 4)
+        return false;
+    for (const QString &path : oldThumbs)
+        if (QFileInfo::exists(path))
+            return false;
+    return true;
+}
+
+bool isGreenPixel(const QColor &c) { return c.green() > 100 && c.red() < 80 && c.blue() < 110; }
 
 bool isRedPixel(const QColor &c) { return c.red() > 150 && c.green() < 100 && c.blue() < 110; }
 bool isBluePixel(const QColor &c) { return c.blue() > 150 && c.red() < 100; }
@@ -1116,6 +1185,157 @@ private slots:
         QVERIFY2(cmds.contains("\"auth_resume\""), qPrintable(cmds));
         QVERIFY2(cmds.contains("\"sign_out\""), qPrintable(cmds));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // 8. F0.8c thumbnail cap: a thumbnail the cap removed is fetched again through the
+    //    sidecar's unchanged fetch_assets when its tile shows, and Diagnostics reports
+    //    the cap and what it kept (screenshots for the dark/light/da/RTL matrix).
+    void thumbnailCapRefetchesEvictedThumbnails_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("light");
+        QTest::newRow("dark-en") << QString("en") << false;
+        if (qEnvironmentVariable("CHITRA_QA_MATRIX") == "full") {
+            QTest::newRow("light-en") << QString("en") << true;
+            QTest::newRow("dark-da") << QString("da") << false;
+            QTest::newRow("light-ar-rtl") << QString("ar") << true;
+        }
+    }
+
+    void thumbnailCapRefetchesEvictedThumbnails() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        QTemporaryDir scriptDir;
+        QVERIFY(scriptDir.isValid());
+        const QString cmdLogPath = scriptDir.filePath("commands.jsonl");
+        const QString redPath = scriptDir.filePath("red.png");
+        QVERIFY(saveSolidPng(redPath, QColor("#d02040")));
+        const QString mockPath = scriptDir.filePath("mock_sidecar.py");
+
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        // The mock serves each thumbnail fetch with a red image written into the cache,
+        // as chitra-sync does: file first, then asset_ready with its rel_path.
+        const QByteArray mockScript = QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, os, shutil, sys\n"
+            "log_path, red, cache = ") + QStringLiteral("\"%1\", \"%2\", \"%3\"\n")
+                .arg(cmdLogPath, redPath, ui.dir.filePath("cache")).toUtf8() + QByteArray(
+            "def emit(obj):\n"
+            "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
+            "    sys.stdout.flush()\n"
+            "for line in sys.stdin:\n"
+            "    line = line.strip()\n"
+            "    if not line:\n"
+            "        continue\n"
+            "    msg = json.loads(line)\n"
+            "    with open(log_path, 'a') as f:\n"
+            "        f.write(json.dumps(msg) + '\\n')\n"
+            "    cmd = msg.get('cmd')\n"
+            "    if cmd == 'auth_resume':\n"
+            "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'qa@example.com'})\n"
+            "    elif cmd == 'fetch_assets' and msg.get('tier') == 'thumb':\n"
+            "        for aid in msg.get('asset_ids', []):\n"
+            "            rel = 'thumbs/qa/' + aid + '.png'\n"
+            "            os.makedirs(os.path.join(cache, 'thumbs/qa'), exist_ok=True)\n"
+            "            shutil.copy(red, os.path.join(cache, rel))\n"
+            "            emit({'event': 'asset_ready', 'asset_id': aid, 'tier': 'thumb', 'rel_path': rel, 'cache_key': 't-' + aid})\n"
+            "    elif cmd == 'shutdown':\n"
+            "        break\n");
+        QVERIFY(writeFile(mockPath, mockScript));
+        QVERIFY(QFile::setPermissions(mockPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+
+        QVERIFY(ui.init("thumbnail-cap-" + QString::fromLatin1(QTest::currentDataTag()), language, light,
+                        seedCappedICloud, mockPath, true));
+        QCOMPARE(ui.backend->totalCount(), 8);
+
+        ui.verifyTileRenderedColor("icloud|new-0", isGreenPixel, "kept 2026 thumbnail, from disk");
+        for (int i = 0; i < 4; ++i)
+            ui.verifyTileRenderedColor(QString("icloud|old-%1").arg(i), isRedPixel, "evicted 2015 thumbnail, refetched");
+
+        QFile logFile(cmdLogPath);
+        QVERIFY(logFile.open(QIODevice::ReadOnly));
+        QStringList fetched;
+        for (const QByteArray &line : logFile.readAll().split('\n')) {
+            const QJsonObject msg = QJsonDocument::fromJson(line).object();
+            if (msg.value("cmd").toString() == "fetch_assets" && msg.value("tier").toString() == "thumb")
+                for (const QJsonValue &id : msg.value("asset_ids").toArray())
+                    fetched << id.toString();
+        }
+        fetched.sort();
+        fetched.removeDuplicates();
+        QCOMPARE(fetched, (QStringList{"old-0", "old-1", "old-2", "old-3"}));
+
+        // Diagnostics: disk use and the cap. The newest year was kept whatever the cap.
+        QTRY_COMPARE(ui.backend->thumbnailsKeptSince(), QDate(2026, 11, 15));
+        pressChar(ui.window, 'D');
+        auto *diagnostics = ui.window->findChild<QObject *>("debugDialog");
+        QVERIFY(diagnostics);
+        QTRY_VERIFY(diagnostics->property("opened").toBool());
+        QTRY_COMPARE(ui.backend->thumbnailFiles(), 8);
+        auto *label = named(ui.root, "thumbnailDiskLabel");
+        QVERIFY(label);
+        QTRY_VERIFY(label->property("text").toString().contains("2026"));
+        QVERIFY(label->isVisible() && label->height() > 0);
+        QVERIFY(ui.snapshot("diagnostics"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!diagnostics->property("visible").toBool());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // 9. F0.8c offline: with no sidecar, an evicted thumbnail's tile shows its placeholder
+    //    background (no stale or broken image), is asked for once, and is not retried in a loop.
+    void thumbnailCapOfflineShowsPlaceholderWithoutRetrying() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("thumbnail-cap-offline", "en", false, seedCappedICloud));
+        ui.verifyTileRenderedColor("icloud|new-0", isGreenPixel, "kept 2026 thumbnail, offline");
+
+        auto failures = [&] {
+            int n = 0;
+            for (const QString &line : ui.backend->debugLogs())
+                n += line.contains("Download failed (icloud|old-") ? 1 : 0;
+            return n;
+        };
+        for (int i = 0; i < 4; ++i) {
+            const QString key = QString("icloud|old-%1").arg(i);
+            QTRY_VERIFY(ui.visibleTile(key) != nullptr);
+            auto *tile = ui.visibleTile(key);
+            auto *image = findItem(tile, [](QQuickItem *it) {
+                return it->property("source").isValid() && it->property("status").isValid();
+            });
+            QVERIFY(image);
+            QTRY_COMPARE(image->property("status").toInt(), 3); // Image.Error
+            QVERIFY(tile->isVisible());
+
+            QSignalSpy rendered(ui.window, &QQuickWindow::frameSwapped);
+            ui.window->update();
+            rendered.wait(1500);
+            const QImage frame = ui.window->grabWindow();
+            const QPointF pos = tile->mapToScene(QPointF(tile->width() / 2, tile->height() / 2));
+            const QColor pixel = frame.pixelColor((pos * frame.devicePixelRatio()).toPoint());
+            const QColor placeholder = tile->property("color").value<QColor>();
+            QVERIFY2(qAbs(pixel.red() - placeholder.red()) < 8 && qAbs(pixel.green() - placeholder.green()) < 8
+                         && qAbs(pixel.blue() - placeholder.blue()) < 8,
+                     qPrintable(QString("tile %1 shows %2, placeholder is %3").arg(key, pixel.name(), placeholder.name())));
+        }
+        // Each tile asks while the initial layout settles (at most twice: its source size
+        // settles once), then never again.
+        QTRY_VERIFY(failures() >= 4);
+        QTest::qWait(500);
+        const int settled = failures();
+        QVERIFY2(settled <= 8, qPrintable(QString::number(settled)));
+        const int warningsAfter = ui.warnings.size();
+        QTest::qWait(1500);
+        QCOMPARE(failures(), settled); // no retry loop
+        QCOMPARE(ui.warnings.size(), warningsAfter);
+        for (const QString &warning : std::as_const(ui.warnings))
+            QVERIFY2(warning.contains("iCloud sync is offline"), qPrintable(warning));
     }
 
     // 7. Large-library scale fixture (release / CHITRA_QA_SCALE=1):
