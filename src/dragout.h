@@ -1,0 +1,65 @@
+// Drag-out (#2): which file another app receives when photos are dragged out of Chitra,
+// what it is called, and how it is staged next to the cache.
+
+#pragma once
+
+#include <QColor>
+#include <QImage>
+#include <QSet>
+#include <QString>
+
+#include "types.h"
+
+namespace chitra {
+
+class CacheManager;
+
+// A leaf filename safe to create in a directory; falls back to "<assetId>.jpg".
+// Shared with Export.
+QString sanitizeExportFilename(const QString &raw, const QString &fallbackAssetId);
+
+namespace dragout {
+
+// The file one dragged asset becomes.
+struct Source {
+    QString path;                         // file to hand out; empty until it is downloaded
+    CacheTier fetchTier = CacheTier::Display; // what to download while path is empty
+    QString fileName;                     // the name the receiving app sees
+    bool stage = true;                    // false: hand out path itself (local files already have real names)
+};
+
+// Formats that browsers, chat apps and web uploads accept as images.
+bool isWebFriendlyImage(const QString &suffix);
+
+// Picks the file for an asset from what is cached (lookups only, never downloads):
+//  - local-folder files go out as they are;
+//  - videos: the cached original, else the playback copy (fetching the playback copy);
+//  - unedited JPEG/PNG/GIF/WebP photos: the original;
+//  - everything else (HEIC, RAW, edited photos, Live Photo stills): iCloud's display JPEG,
+//    which includes edits, renamed to <stem>.jpg.
+Source resolveSource(const LightAsset &asset, const CacheManager &cache);
+
+// File extension from the first bytes of a file ("jpg", "png", "heic", ...), or empty.
+QString sniffImageSuffix(const QString &path);
+
+// fileName with its extension corrected to what the file at path really is, so a HEIC that
+// iCloud served in place of a display JPEG is not dropped as ".jpg". Other files keep the name.
+QString nameMatchingContent(const QString &fileName, const QString &path);
+
+// Returns name, or name_1, name_2, ... so no two staged files collide; records the result.
+QString uniqueName(const QString &name, QSet<QString> &claimed);
+
+// Puts src at dest without using extra space where possible: a reflink (btrfs/xfs), else a
+// hard link, else a copy. dest must not exist.
+bool placeFile(const QString &src, const QString &dest, QString *error = nullptr);
+
+// Removes staged drag batches under root that are older than maxAgeSecs (all of them for 0).
+// Other apps may still be reading a recent batch after the drop, so they stay for a while.
+int pruneStaging(const QString &root, qint64 maxAgeSecs);
+
+// The drag image: the first photo's thumbnail, stacked cards and a count badge for several.
+QImage composePreview(const QString &thumbPath, int count, const QColor &accent,
+                      const QColor &accentText, qreal devicePixelRatio);
+
+} // namespace dragout
+} // namespace chitra

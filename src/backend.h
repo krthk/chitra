@@ -2,9 +2,11 @@
 
 #pragma once
 
+#include <QColor>
 #include <QDate>
 #include <QElapsedTimer>
 #include <QHash>
+#include <QImage>
 #include <QObject>
 #include <QPointer>
 #include <QSet>
@@ -12,16 +14,19 @@
 #include <QStringList>
 #include <QThreadPool>
 #include <QTimer>
+#include <QUrl>
 #include <QVariantList>
 #include <QVariantMap>
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <optional>
 
 #include "cachemanager.h"
 #include "catalogloader.h"
 #include "catalogdb.h"
+#include "dragout.h"
 #include "filepicker.h"
 #include "mapcontroller.h"
 #include "maptileprovider.h"
@@ -53,6 +58,8 @@ class Backend : public QObject {
     Q_PROPERTY(int geoCount READ geoCount NOTIFY catalogUpdated)
     Q_PROPERTY(int newSinceLastOpenCount READ newSinceLastOpenCount NOTIFY catalogUpdated)
     Q_PROPERTY(bool viewerOpen READ viewerOpen NOTIFY viewerChanged)
+    Q_PROPERTY(bool dragOutPreparing READ dragOutPreparing NOTIFY dragOutChanged)
+    Q_PROPERTY(int dragOutCount READ dragOutCount NOTIFY dragOutChanged)
     Q_PROPERTY(int viewerIndex READ viewerIndex NOTIFY viewerChanged)
     Q_PROPERTY(int viewerTotalCount READ viewerTotalCount NOTIFY viewerChanged)
     Q_PROPERTY(QVariantMap viewerAsset READ viewerAsset NOTIFY viewerChanged)
@@ -236,10 +243,25 @@ public:
     Q_INVOKABLE void releaseMemory();
     qint64 decodedThumbnailBudget() const { return m_thumbBudgetBytes; }
 
-    // Actions: clipboard, export, drag-and-drop (strictly side-effect-free lookup!)
+    // Actions: clipboard, export, drag-and-drop
     Q_INVOKABLE void copyAssetToClipboard(int flatIndex = -1);
     Q_INVOKABLE void exportCurrentOrSelected();
-    Q_INVOKABLE QVariantList dragUrlsForIndex(int flatIndex) const;
+
+    // Drag-out (#2). A press on a tile prefetches what dragging it would hand out. When the
+    // press becomes a drag, beginDragOut collects the photos (the whole selection when the
+    // tile is selected; flatIndex -1 is the viewer's photo), downloads any that are missing,
+    // stages them under their real names and starts the system drag once all are on disk,
+    // if the button is still held. endDragGesture reports the release.
+    Q_INVOKABLE void prefetchDragSource(int flatIndex);
+    Q_INVOKABLE void beginDragOut(int flatIndex, const QColor &accent = QColor(),
+                                  const QColor &accentText = QColor());
+    Q_INVOKABLE void endDragGesture();
+    bool dragOutPreparing() const { return m_dragOut.active; }
+    int dragOutCount() const { return m_dragOut.active ? int(m_dragOut.sources.size()) : 0; }
+    // Starts the platform drag. Tests replace it; the default runs QDrag with text/uri-list.
+    using DragLauncher = std::function<void(const QList<QUrl> &urls, const QImage &preview)>;
+    void setDragLauncher(DragLauncher launcher) { m_dragLauncher = std::move(launcher); }
+    QString dragStagingRoot() const;
 
     // Sources & sync
     Q_INVOKABLE void addLocalFolder();
@@ -278,6 +300,7 @@ signals:
     void heatmapPinnedChanged();
     void summariesChanged();
     void assetThumbReady(const QString &compositeKey);
+    void dragOutChanged();
     void scrollToRowRequested(int rowIndex);
 
 private:
@@ -337,6 +360,12 @@ private:
     void rebuildSummariesIfActive();
     void setNotice(const QString &msg);
     void setError(const QString &msg);
+    void onDragAssetReady(const QString &key, CacheTier tier, const QString &localPath);
+    void onDragAssetFailed(const QString &key, CacheTier tier, const QString &reason);
+    void stageDragOut();
+    void resetDragOut();
+    void setDragBusyCursor(bool busy);
+    void launchSystemDrag(const QList<QUrl> &urls, const QImage &preview);
 
     Options m_opts;
     CatalogDb m_db;
@@ -404,6 +433,20 @@ private:
     QVector<LightAsset> m_pendingExportAssets;
     QHash<QString, QString> m_waitingExportFiles; // compositeKey -> destPath
     QString m_waitingClipboardKey;
+
+    struct DragOut {
+        bool active = false;         // button held, files not handed to the system drag yet
+        int id = 0;                  // stale staging results are dropped by id
+        QVector<dragout::Source> sources;
+        QHash<QString, int> pending; // compositeKey -> index in sources, awaiting download
+        QString thumbPath;
+        QColor accent;
+        QColor accentText;
+    };
+    DragOut m_dragOut;
+    int m_dragOutSeq = 0;
+    bool m_dragBusyCursor = false;
+    DragLauncher m_dragLauncher;
     QElapsedTimer m_lastFocusRefresh;
     QTimer m_reloadCoalesceTimer;
     QTimer m_budgetTimer;

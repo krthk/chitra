@@ -100,6 +100,20 @@ void click(QQuickWindow *window, QQuickItem *item, Qt::KeyboardModifiers modifie
     QTest::mouseClick(window, Qt::LeftButton, modifiers, point);
 }
 
+// Presses at the item's centre and moves by delta in steps, leaving the button held: a drag
+// that has not been released yet. Release with QTest::mouseRelease at the returned point.
+QPoint pressAndDrag(QQuickWindow *window, QQuickItem *item, const QPoint &delta) {
+    const QPoint start = item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint();
+    QTest::mouseMove(window, start);
+    QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, start);
+    constexpr int steps = 6;
+    for (int i = 1; i <= steps; ++i) {
+        QTest::mouseMove(window, start + delta * i / steps);
+        QTest::qWait(10);
+    }
+    return start + delta;
+}
+
 void doubleClick(QQuickWindow *window, QQuickItem *item) {
     QVERIFY2(item != nullptr, "Attempted to double-click null QQuickItem");
     const QPoint point = item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint();
@@ -797,6 +811,137 @@ private slots:
         // Click Back -> closes viewer.
         click(ui.window, named(ui.root, "viewerBackButton"));
         QTRY_VERIFY(!ui.backend->viewerOpen());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #2: a plain mouse drag on a tile drags it out (no modifier), a selected tile drags the
+    // selection, a drag is not a click and never scrolls the grid, and the viewer drags its photo.
+    void plainDragOnTileDragsPhotosOut() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("workflow-drag-out", "en", false, seedMultiYearCatalog));
+        QList<QStringList> launched;
+        ui.backend->setDragLauncher([&](const QList<QUrl> &urls, const QImage &) {
+            QStringList names;
+            for (const QUrl &url : urls)
+                names << QFileInfo(url.toLocalFile()).fileName();
+            launched << names;
+        });
+
+        auto *marchItem = ui.scrollScrubberToMonth(2019, 3);
+        QVERIFY(marchItem);
+        click(ui.window, marchItem);
+        QTRY_VERIFY(ui.visibleTile("local:qa|2019-03-0"));
+        QTRY_VERIFY(ui.visibleTile("local:qa|2019-03-2"));
+        auto *grid = named(ui.root, "gridList");
+        QVERIFY(grid);
+        const qreal contentY = grid->property("contentY").toReal();
+
+        // The local fixture's files are the photos themselves (the seed names them by month).
+        QPoint end = pressAndDrag(ui.window, ui.visibleTile("local:qa|2019-03-1"), QPoint(60, 40));
+        QTRY_COMPARE(launched.size(), 1);
+        QCOMPARE(launched.at(0), QStringList({"2019-03.png"}));
+        QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, end);
+        QCOMPARE(grid->property("contentY").toReal(), contentY);
+        QCOMPARE(ui.backend->selectedCount(), 0);
+        QVERIFY(!ui.backend->dragOutPreparing());
+
+        click(ui.window, ui.visibleTile("local:qa|2019-03-0"), Qt::ControlModifier);
+        click(ui.window, ui.visibleTile("local:qa|2019-03-2"), Qt::ControlModifier);
+        QCOMPARE(ui.backend->selectedCount(), 2);
+        end = pressAndDrag(ui.window, ui.visibleTile("local:qa|2019-03-2"), QPoint(-50, 30));
+        QTRY_COMPARE(launched.size(), 2);
+        QCOMPARE(launched.at(1).size(), 2);
+        QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, end);
+        QCOMPARE(ui.backend->selectedCount(), 2);
+        QCOMPARE(grid->property("contentY").toReal(), contentY);
+
+        // A plain click still clears the selection and focuses the tile.
+        click(ui.window, ui.visibleTile("local:qa|2019-03-1"));
+        QCOMPARE(ui.backend->selectedCount(), 0);
+        QCOMPARE(launched.size(), 2);
+
+        doubleClick(ui.window, ui.visibleTile("local:qa|2019-03-0"));
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        auto *viewerImg = named(ui.root, "viewerImage");
+        QVERIFY(viewerImg);
+        QTRY_COMPARE(viewerImg->property("status").toInt(), 1);
+        ui.window->update();
+        QTRY_VERIFY(viewerImg->width() > 100 && viewerImg->height() > 100); // laid out, hit-testable
+        end = pressAndDrag(ui.window, viewerImg, QPoint(80, 20));
+        QTRY_COMPARE(launched.size(), 3);
+        QCOMPARE(launched.at(2), QStringList({"2019-03.png"}));
+        QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, end);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #2: while an uncached photo downloads, a placeholder with its thumbnail follows the pointer
+    // (with a count for a selection); releasing early hides it and says to drag again.
+    void dragOutPlaceholderWhileDownloading() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        // A signed-in sidecar that never answers, so the display JPEGs these drags ask for
+        // stay downloading.
+        const QString fakeSync = ui.dir.filePath("fake-sync");
+        QVERIFY(writeFile(fakeSync,
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    if msg.get('cmd') == 'hello':\n"
+            "        print(json.dumps({'event': 'hello', 'id': msg.get('id'), 'ok': True}), flush=True)\n"
+            "    elif msg.get('cmd') == 'auth_resume':\n"
+            "        print(json.dumps({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'qa@example.com', 'hint': ''}), flush=True)\n"
+            "    elif msg.get('cmd') == 'shutdown':\n"
+            "        break\n"));
+        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(ui.init("workflow-drag-out-wait", "en", false, seedICloudWithParkedLocalFolder, fakeSync, true));
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        int launches = 0;
+        ui.backend->setDragLauncher([&](const QList<QUrl> &, const QImage &) { ++launches; });
+        QTRY_VERIFY(ui.visibleTile("icloud|cloud-0"));
+        QTRY_VERIFY(ui.visibleTile("icloud|cloud-1"));
+
+        auto *ghost = named(ui.root, "dragOutGhost");
+        auto *badge = named(ui.root, "dragOutGhostBadge");
+        QVERIFY(ghost && badge);
+        QPoint end = pressAndDrag(ui.window, ui.visibleTile("icloud|cloud-0"), QPoint(70, 50));
+        QVERIFY(ui.backend->dragOutPreparing());
+        QTRY_VERIFY(ghost->isVisible());
+        QVERIFY(!badge->isVisible());
+        const QPointF ghostCenter = ghost->mapToScene(QPointF(ghost->width() / 2, ghost->height() / 2));
+        QVERIFY2(QLineF(ghostCenter, end).length() < 2, qPrintable(QStringLiteral("ghost at %1,%2").arg(ghostCenter.x()).arg(ghostCenter.y())));
+        {
+            // The cached thumbnail is blue: the placeholder shows it, not an empty card.
+            const QImage frame = ui.window->grabWindow();
+            const qreal dpr = frame.devicePixelRatio();
+            const QPointF probe = ghost->mapToScene(QPointF(22, 22)) * dpr;
+            const QColor c = frame.pixelColor(probe.toPoint());
+            QVERIFY2(c.blue() > c.red() + 40 && c.blue() > c.green() + 20, qPrintable(c.name()));
+        }
+        QVERIFY(ui.snapshot("drag-placeholder"));
+        QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, end);
+        QTRY_VERIFY(!ghost->isVisible());
+        QVERIFY(!ui.backend->dragOutPreparing());
+        QVERIFY(ui.backend->noticeMessage().contains("Still downloading"));
+
+        click(ui.window, ui.visibleTile("icloud|cloud-0"), Qt::ControlModifier);
+        click(ui.window, ui.visibleTile("icloud|cloud-1"), Qt::ControlModifier);
+        end = pressAndDrag(ui.window, ui.visibleTile("icloud|cloud-1"), QPoint(40, 60));
+        QTRY_VERIFY(ghost->isVisible());
+        QVERIFY(badge->isVisible());
+        auto *countLabel = badge->childItems().value(0);
+        QVERIFY(countLabel);
+        QCOMPARE(countLabel->property("text").toString(), QString("2"));
+        QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, end);
+        QTRY_VERIFY(!ghost->isVisible());
+        QCOMPARE(launches, 0);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

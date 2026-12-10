@@ -36,6 +36,7 @@
 #include "heropicker.h"
 #include "cachemanager.h"
 #include "catalogdb.h"
+#include "dragout.h"
 #include "cli.h"
 #include "filepicker.h"
 #include "guiwatchdog.h"
@@ -73,6 +74,11 @@ bool writeTestImage(const QString &path, const QColor &color, int w = 32, int h 
     img.setColorSpace(QColorSpace(cs));
     img.fill(color);
     return img.save(path);
+}
+
+QByteArray readFile(const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
 }
 
 int lines(const QString &path) {
@@ -1303,10 +1309,322 @@ private slots:
         QTRY_VERIFY(!backend.noticeMessage().isEmpty());
         QTRY_COMPARE(QDir(picker.nextDirectory).entryList(QDir::Files).size(), 2);
 
-        // Drag URLs return valid file:// URLs for local items.
-        const QVariantList urls = backend.dragUrlsForIndex(0);
-        QCOMPARE(urls.size(), 2);
-        QVERIFY(urls.first().toUrl().isLocalFile());
+        // Dragging the selection hands out the local files themselves, unstaged.
+        QList<QUrl> dragged;
+        backend.setDragLauncher([&](const QList<QUrl> &urls, const QImage &) { dragged = urls; });
+        backend.beginDragOut(0);
+        QTRY_COMPARE(dragged.size(), 2);
+        for (const QUrl &url : std::as_const(dragged)) {
+            QVERIFY(url.isLocalFile());
+            QVERIFY2(url.toLocalFile().startsWith(dir.filePath("photos/")), qPrintable(url.toString()));
+        }
+    }
+
+    // #2: what each kind of photo becomes when dragged out, and what is downloaded when missing.
+    void dragOutPicksFormatsAndNames() {
+        using chitra::CacheTier;
+        using chitra::dragout::resolveSource;
+        QTemporaryDir dir;
+        chitra::CatalogDb db(dir.filePath("catalog.db"));
+        QVERIFY(db.open());
+        chitra::CacheManager cache(&db, dir.filePath("cache"));
+        const auto cloud = [](const char *id, const char *name, quint8 flags = chitra::FlagNone) {
+            chitra::LightAsset a;
+            a.sourceId = "icloud";
+            a.assetId = id;
+            a.filename = name;
+            a.flags = flags;
+            return a;
+        };
+
+        // HEIC: the display JPEG under the photo's own name, even when the HEIC is cached.
+        chitra::LightAsset heic = cloud("heic", "IMG_0001.HEIC");
+        const QString heicDisplay = cache.storeBytes(heic.compositeKey(), CacheTier::Display, "jpg", "display");
+        QVERIFY(!heicDisplay.isEmpty());
+        heic.originalChecksum = "orig_heic";
+        QVERIFY(!cache.storeBytes("orig_heic", CacheTier::Original, "HEIC", "heic").isEmpty());
+        chitra::dragout::Source s = resolveSource(heic, cache);
+        QCOMPARE(s.path, heicDisplay);
+        QCOMPARE(s.fileName, QString("IMG_0001.jpg"));
+        QVERIFY(s.stage);
+
+        s = resolveSource(cloud("heic2", "IMG_0002.HEIC"), cache);
+        QVERIFY(s.path.isEmpty());
+        QCOMPARE(s.fetchTier, CacheTier::Display);
+        QCOMPARE(s.fileName, QString("IMG_0002.jpg"));
+
+        // Unedited JPEG: the original bytes, downloaded as an original when missing.
+        chitra::LightAsset jpg = cloud("jpg", "IMG_0003.JPG");
+        jpg.originalChecksum = "orig_jpg";
+        s = resolveSource(jpg, cache);
+        QVERIFY(s.path.isEmpty());
+        QCOMPARE(s.fetchTier, CacheTier::Original);
+        QCOMPARE(s.fileName, QString("IMG_0003.JPG"));
+        const QString jpgOriginal = cache.storeBytes("orig_jpg", CacheTier::Original, "JPG", "jpeg");
+        QCOMPARE(resolveSource(jpg, cache).path, jpgOriginal);
+
+        // Edited JPEG: the display rendition, which carries the edit.
+        chitra::LightAsset edited = cloud("edited", "IMG_0004.JPG", chitra::FlagEdited);
+        edited.originalChecksum = "orig_jpg";
+        edited.editedChecksum = "edit_cs";
+        const QString editedDisplay = cache.storeBytes("edit_cs", CacheTier::Display, "jpg", "edited");
+        s = resolveSource(edited, cache);
+        QCOMPARE(s.path, editedDisplay);
+        QCOMPARE(s.fileName, QString("IMG_0004.jpg"));
+
+        // Live Photo: the still.
+        s = resolveSource(cloud("live", "IMG_0005.HEIC", chitra::FlagLivePhoto), cache);
+        QCOMPARE(s.fetchTier, CacheTier::Display);
+        QCOMPARE(s.fileName, QString("IMG_0005.jpg"));
+
+        // Video: the original when cached, else the playback copy, else download the playback copy.
+        chitra::LightAsset video = cloud("vid", "CLIP.MOV", chitra::FlagVideo);
+        s = resolveSource(video, cache);
+        QVERIFY(s.path.isEmpty());
+        QCOMPARE(s.fetchTier, CacheTier::Video);
+        QCOMPARE(s.fileName, QString("CLIP.MOV"));
+        const QString playback = cache.storeBytes(video.compositeKey(), CacheTier::Video, "mp4", "playback");
+        s = resolveSource(video, cache);
+        QCOMPARE(s.path, playback);
+        QCOMPARE(s.fileName, QString("CLIP.mp4"));
+        video.originalChecksum = "orig_vid";
+        const QString videoOriginal = cache.storeBytes("orig_vid", CacheTier::Original, "MOV", "original");
+        s = resolveSource(video, cache);
+        QCOMPARE(s.path, videoOriginal);
+        QCOMPARE(s.fileName, QString("CLIP.MOV"));
+
+        // Local-folder files go out as they are.
+        chitra::LightAsset local;
+        local.sourceId = "local:x";
+        local.assetId = "a";
+        local.filename = "pic.heic";
+        local.localPath = dir.filePath("pics/pic.heic");
+        local.flags = chitra::FlagLocal;
+        s = resolveSource(local, cache);
+        QCOMPARE(s.path, local.localPath);
+        QVERIFY(!s.stage);
+
+        // A catalog filename never names a path outside the staging folder.
+        QCOMPARE(resolveSource(cloud("evil", "../../etc/IMG.HEIC"), cache).fileName, QString("IMG.jpg"));
+    }
+
+    void dragOutStagingNamesFilesAndPreview() {
+        using namespace chitra::dragout;
+        QTemporaryDir dir;
+
+        QSet<QString> claimed;
+        QCOMPARE(uniqueName("IMG_1.jpg", claimed), QString("IMG_1.jpg"));
+        QCOMPARE(uniqueName("IMG_1.jpg", claimed), QString("IMG_1_1.jpg"));
+        QCOMPARE(uniqueName("IMG_1.jpg", claimed), QString("IMG_1_2.jpg"));
+
+        // iCloud sometimes serves the HEIC itself as the display rendition.
+        const QString servedHeic = dir.filePath("served.jpg");
+        QVERIFY(write(servedHeic, QByteArray("\0\0\0\x18" "ftypheic", 12) + QByteArray(32, 'x')));
+        QCOMPARE(nameMatchingContent("IMG_7.jpg", servedHeic), QString("IMG_7.heic"));
+        const QString realJpeg = dir.filePath("real.jpg");
+        QVERIFY(writeTestImage(realJpeg, Qt::red, 64, 48));
+        QCOMPARE(nameMatchingContent("IMG_8.JPEG", realJpeg), QString("IMG_8.JPEG"));
+        const QString unknown = dir.filePath("unknown.bin");
+        QVERIFY(write(unknown, "not an image"));
+        QCOMPARE(nameMatchingContent("IMG_9.jpg", unknown), QString("IMG_9.jpg"));
+
+        // Staged files have the cached bytes; removing one leaves the cache alone.
+        QVERIFY(QDir().mkpath(dir.filePath("stage")));
+        const QString cached = dir.filePath("cached.bin");
+        QVERIFY(write(cached, "cached-bytes"));
+        const QString staged = dir.filePath("stage/IMG_1.jpg");
+        QString err;
+        QVERIFY2(placeFile(cached, staged, &err), qPrintable(err));
+        QCOMPARE(readFile(staged), QByteArray("cached-bytes"));
+        QVERIFY(!placeFile(cached, staged, &err));
+        QVERIFY(QFile::remove(staged));
+        QCOMPARE(readFile(cached), QByteArray("cached-bytes"));
+
+        // Fresh batches survive the sweep on each drag; the sweep at startup removes all.
+        const QString root = dir.filePath("drag");
+        QVERIFY(QDir().mkpath(root + "/1-1"));
+        QVERIFY(write(root + "/1-1/a.jpg", "x"));
+        QCOMPARE(pruneStaging(root, 3600), 0);
+        QVERIFY(QFileInfo::exists(root + "/1-1/a.jpg"));
+        QCOMPARE(pruneStaging(root, 0), 1);
+        QVERIFY(!QFileInfo::exists(root + "/1-1"));
+
+        // Preview: the thumbnail, with a count badge in the accent colour only for several.
+        const QColor accent("#22aa44");
+        const auto accentPixels = [&](const QImage &img) {
+            int n = 0;
+            for (int y = 0; y < img.height(); ++y)
+                for (int x = 0; x < img.width(); ++x)
+                    n += img.pixelColor(x, y) == accent ? 1 : 0;
+            return n;
+        };
+        const QImage single = composePreview(realJpeg, 1, accent, Qt::white, 2.0);
+        QVERIFY(!single.isNull());
+        QCOMPARE(single.devicePixelRatio(), 2.0);
+        const QColor middle = single.pixelColor(single.width() / 2, single.height() / 2);
+        QVERIFY2(middle.red() > 200 && middle.green() < 60 && middle.blue() < 60, qPrintable(middle.name()));
+        QCOMPARE(accentPixels(single), 0);
+        QVERIFY(accentPixels(composePreview(realJpeg, 3, accent, Qt::white, 2.0)) > 100);
+        QVERIFY(!composePreview(QString(), 2, accent, Qt::white, 1.0).isNull());
+    }
+
+    // #2: with iCloud sync offline, dragging an uncached photo says so instead of doing nothing.
+    void backendDragOutOfflineSaysWhy() {
+        QTemporaryDir dir;
+        {
+            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+            QVERIFY(QDir().mkpath(dir.filePath("data")));
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            chitra::LightAsset a;
+            a.sourceId = "icloud";
+            a.assetId = "a";
+            a.filename = "IMG_0001.HEIC";
+            a.captureEpochMs = 1760000010000LL;
+            a.localDay = 20251009;
+            QVERIFY(db.syncLocalAssets("icloud", {a}));
+        }
+        FakeFilePicker picker;
+        chitra::Backend backend(backendOptions(dir, false), &picker);
+        QCOMPARE(backend.totalCount(), 1);
+        int launches = 0;
+        backend.setDragLauncher([&](const QList<QUrl> &, const QImage &) { ++launches; });
+        backend.beginDragOut(0);
+        QTRY_COMPARE(backend.errorMessage(), QString("iCloud sync is offline."));
+        QVERIFY(!backend.dragOutPreparing());
+        backend.endDragGesture();
+        QCOMPARE(launches, 0);
+    }
+
+    // #2 with a fake sidecar: a selection drag waits for its missing photo and goes out in grid
+    // order under real, unique names; releasing early or a failed download never starts a drag.
+    void backendDragOutDownloadsStagesAndRecovers() {
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(dir.filePath("data")));
+        QVERIFY(QDir().mkpath(dir.filePath("cache")));
+        {
+            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            QVector<chitra::LightAsset> assets;
+            const char *rows[][2] = {{"a", "IMG_0001.HEIC"}, {"b", "IMG_0002.HEIC"}, {"c", "IMG_0001.HEIC"},
+                                     {"slow", "IMG_0004.HEIC"}, {"bad", "IMG_0005.HEIC"}};
+            qint64 capture = 1760000010000LL;
+            for (const auto &row : rows) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = row[0];
+                a.filename = row[1];
+                a.captureEpochMs = capture--;
+                a.localDay = 20251009;
+                assets.push_back(a);
+            }
+            QVERIFY(db.syncLocalAssets("icloud", assets));
+            chitra::CacheManager cache(&db, dir.filePath("cache"));
+            QVERIFY(!cache.storeBytes("icloud|a", chitra::CacheTier::Display, "jpg", "display-a").isEmpty());
+            QVERIFY(!cache.storeBytes("icloud|c", chitra::CacheTier::Display, "jpg", "display-c").isEmpty());
+        }
+
+        const QString fakeSync = dir.filePath("fake-sync");
+        QVERIFY(write(fakeSync, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys, time\n"
+            "from pathlib import Path\n"
+            "args = sys.argv[1:]\n"
+            "cache_dir = Path(args[args.index('--cache-dir') + 1])\n"
+            "def emit(obj):\n"
+            "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
+            "    sys.stdout.flush()\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    cmd = msg.get('cmd')\n"
+            "    if cmd == 'hello':\n"
+            "        emit({'event': 'hello', 'id': msg.get('id'), 'ok': True})\n"
+            "    elif cmd == 'auth_resume':\n"
+            "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com', 'hint': ''})\n"
+            "    elif cmd == 'fetch_assets' and msg.get('tier') == 'display':\n"
+            "        for aid in msg.get('asset_ids', []):\n"
+            "            if aid == 'bad':\n"
+            "                emit({'event': 'asset_failed', 'asset_id': aid, 'tier': 'display', 'reason': 'CDN said no'})\n"
+            "                continue\n"
+            "            if aid == 'slow':\n"
+            "                time.sleep(1.0)\n"
+            "            rel = 'display/dd/ee/' + aid + '.jpg'\n"
+            "            p = cache_dir / rel\n"
+            "            p.parent.mkdir(parents=True, exist_ok=True)\n"
+            "            p.write_bytes(('display-' + aid).encode())\n"
+            "            emit({'event': 'asset_ready', 'asset_id': aid, 'tier': 'display', 'cache_key': 'icloud|' + aid, 'rel_path': rel})\n"
+            "    elif cmd == 'shutdown':\n"
+            "        emit({'event': 'shutdown', 'ok': True})\n"
+            "        break\n")));
+        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+
+        chitra::Backend::Options opts = backendOptions(dir, false);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = fakeSync;
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QCOMPARE(backend.totalCount(), 5);
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+
+        QList<QList<QUrl>> launched;
+        backend.setDragLauncher([&](const QList<QUrl> &urls, const QImage &preview) {
+            QVERIFY(!preview.isNull());
+            launched.push_back(urls);
+        });
+        const auto stagedFiles = [&](int drag) {
+            QStringList out;
+            for (const QUrl &url : launched.at(drag)) {
+                const QString path = url.toLocalFile();
+                if (!path.startsWith(backend.dragStagingRoot() + "/"))
+                    out << QStringLiteral("unstaged:") + path;
+                else
+                    out << QFileInfo(path).fileName() + "=" + QString::fromUtf8(readFile(path));
+            }
+            return out;
+        };
+
+        // Pressing a selected tile drags the whole selection, once "b" has downloaded.
+        backend.toggleSelected(0);
+        backend.toggleSelected(1);
+        backend.toggleSelected(2);
+        backend.beginDragOut(1);
+        QVERIFY(backend.dragOutPreparing());
+        QCOMPARE(backend.dragOutCount(), 3);
+        QTRY_COMPARE(launched.size(), 1);
+        QVERIFY(!backend.dragOutPreparing());
+        QCOMPARE(stagedFiles(0), QStringList({"IMG_0001.jpg=display-a", "IMG_0002.jpg=display-b",
+                                              "IMG_0001_1.jpg=display-c"}));
+        backend.endDragGesture(); // the release after the system drag ends changes nothing
+        QVERIFY(!backend.noticeMessage().contains("Still downloading"));
+
+        // An unselected tile drags only itself.
+        backend.clearSelection();
+        backend.beginDragOut(1);
+        QTRY_COMPARE(launched.size(), 2);
+        QCOMPARE(stagedFiles(1), QStringList({"IMG_0002.jpg=display-b"}));
+
+        // Released before the download lands: a notice, and no drag when it does land.
+        backend.clearNotice();
+        backend.beginDragOut(3);
+        QVERIFY(backend.dragOutPreparing());
+        backend.endDragGesture();
+        QVERIFY(!backend.dragOutPreparing());
+        QVERIFY(backend.noticeMessage().contains("Still downloading"));
+        QTRY_VERIFY(QFileInfo::exists(dir.filePath("cache/display/dd/ee/slow.jpg")));
+        QTest::qWait(300);
+        QCOMPARE(launched.size(), 2);
+        // It kept downloading, so the next drag of it goes out.
+        backend.beginDragOut(3);
+        QTRY_COMPARE(launched.size(), 3);
+        QCOMPARE(stagedFiles(2), QStringList({"IMG_0004.jpg=display-slow"}));
+
+        // A failed download shows its reason and leaves nothing waiting.
+        backend.beginDragOut(4);
+        QTRY_COMPARE(backend.errorMessage(), QString("CDN said no"));
+        QVERIFY(!backend.dragOutPreparing());
+        QTest::qWait(100);
+        QCOMPARE(launched.size(), 3);
     }
 
     void localFoldersFlagReadsSettingsThenEnvironment() {
