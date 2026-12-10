@@ -1,6 +1,6 @@
 {
   "bench_version": 1,
-  "created": "2026-12-09T22:23:28+00:00",
+  "created": "2026-12-10T04:02:08+00:00",
   "host": {
     "id": "4468f3a6866e",
     "cpu": "13th Gen Intel(R) Core(TM) i7-13700F",
@@ -12,6 +12,16 @@
     "scene_graph_backend": "software",
     "qt_version": "6.12.1",
     "idle_seconds": 30,
+    "loadavg_start": [
+      0.41,
+      0.93,
+      1.1
+    ],
+    "loadavg_end": [
+      0.27,
+      0.79,
+      1.03
+    ],
     "startup_runs": 3
   },
   "fixture": {
@@ -32,38 +42,38 @@
     "thumb_pool_files": 64,
     "videos": 24095,
     "visible": 297513,
-    "generated_in_s": 9.11
+    "generated_in_s": 10.71
   },
   "metrics": {
-    "cold_start_first_grid_ms": 855.222,
-    "cold_start_first_frame_ms": 849.163,
-    "fling_frame_interval_p50_ms": 15.666,
-    "fling_frame_interval_p95_ms": 16.829,
-    "fling_frame_interval_p99_ms": 17.406,
-    "fling_frame_cost_p99_ms": 1.154,
+    "cold_start_first_grid_ms": 127.258,
+    "cold_start_first_frame_ms": 122.886,
+    "fling_frame_interval_p50_ms": 15.667,
+    "fling_frame_interval_p95_ms": 16.813,
+    "fling_frame_interval_p99_ms": 17.266,
+    "fling_frame_cost_p99_ms": 1.169,
     "fling_dropped_frames": 0,
-    "viewer_open_ms": 17.332,
-    "viewer_next_p50_ms": 15.12,
-    "viewer_next_p95_ms": 18.874,
-    "viewer_prev_p50_ms": 4.206,
-    "layout_recompute_p50_ms": 83.631,
-    "layout_recompute_max_ms": 89.625,
-    "resize_to_frame_p50_ms": 86.493,
+    "viewer_open_ms": 16.983,
+    "viewer_next_p50_ms": 16.224,
+    "viewer_next_p95_ms": 20.254,
+    "viewer_prev_p50_ms": 5.153,
+    "layout_recompute_p50_ms": 1.971,
+    "layout_recompute_max_ms": 3.358,
+    "resize_to_frame_p50_ms": 8.616,
     "search_latency_ms": null,
-    "rss_after_startup_mb": 355.613,
-    "rss_steady_mb": 553.035,
-    "rss_anon_mb": 498.281,
+    "rss_after_startup_mb": 146.492,
+    "rss_steady_mb": 152.285,
+    "rss_anon_mb": 97.68,
     "idle_unfocused_cpu_percent": 0.003,
     "idle_unfocused_wakeups": 1,
-    "idle_hidden_cpu_percent": 0.001,
+    "idle_hidden_cpu_percent": 0.0,
     "idle_hidden_wakeups": 1,
     "gui_watchdog_stalls": null
   },
   "samples": {
     "cold_start_first_grid_ms": [
-      873.385777,
-      841.839795,
-      855.22175
+      127.257688,
+      127.065073,
+      130.618549
     ]
   },
   "startup_modules": {
@@ -93,7 +103,6 @@
       "qml/QtQuick/Controls/Basic/libqtquickcontrols2basicstyleplugin.so",
       "qml/QtQuick/Controls/Material/impl/libqtquickcontrols2materialstyleimplplugin.so",
       "qml/QtQuick/Controls/Material/libqtquickcontrols2materialstyleplugin.so",
-      "qml/QtQuick/Controls/impl/libqtquickcontrols2implplugin.so",
       "qml/QtQuick/Controls/libqtquickcontrols2plugin.so",
       "qml/QtQuick/Layouts/libqquicklayoutsplugin.so",
       "qml/QtQuick/Templates/libqtquicktemplates2plugin.so",
