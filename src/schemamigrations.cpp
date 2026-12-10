@@ -9,6 +9,8 @@
 #include <sqlite3.h>
 
 #include <algorithm>
+#include <chrono>
+#include <thread>
 
 namespace chitra {
 
@@ -23,6 +25,28 @@ QString exec(sqlite3 *db, const QByteArray &sql) {
     const QString err = QString::fromUtf8(errmsg ? errmsg : sqlite3_errmsg(db));
     sqlite3_free(errmsg);
     return err.isEmpty() ? QStringLiteral("unknown SQLite error") : err;
+}
+
+// PRAGMA journal_mode = WAL, waiting out other openers doing the same. SQLite doesn't
+// call the busy handler for every lock this pragma takes: when another connection holds
+// RESERVED on a rollback-journal database, the switch fails at once with SQLITE_BUSY.
+// Retry with a short backoff for up to timeoutMs (mirrors chitra_sync.schema._switch_to_wal).
+QString switchToWal(sqlite3 *db, int timeoutMs) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    auto delay = std::chrono::milliseconds(5);
+    for (;;) {
+        char *errmsg = nullptr;
+        const int rc = sqlite3_exec(db, "PRAGMA journal_mode = WAL;", nullptr, nullptr, &errmsg);
+        if (rc == SQLITE_OK)
+            return QString();
+        const QString err = QString::fromUtf8(errmsg ? errmsg : sqlite3_errmsg(db));
+        sqlite3_free(errmsg);
+        const int primary = rc & 0xff;
+        if ((primary != SQLITE_BUSY && primary != SQLITE_LOCKED) || std::chrono::steady_clock::now() >= deadline)
+            return err.isEmpty() ? QStringLiteral("unknown SQLite error") : err;
+        std::this_thread::sleep_for(delay);
+        delay = std::min(delay * 2, std::chrono::milliseconds(100));
+    }
 }
 
 // Runs a query and reports whether it returned a row.
@@ -204,8 +228,8 @@ MigrationOutcome SchemaMigrations::migrate(sqlite3 *db, const QString &dbPath, c
 
     // The backup reader must not block on the migrating writer, so switch to WAL
     // first; journal_mode can't change inside a transaction.
-    if (const QString err = exec(db, "PRAGMA journal_mode = WAL;"); !err.isEmpty()) {
-        out.error = err;
+    if (const QString err = switchToWal(db, kLockTimeoutMs); !err.isEmpty()) {
+        out.error = QStringLiteral("could not lock the database (%1); another process may be using it").arg(err);
         return out;
     }
     if (const QString err = exec(db, "BEGIN IMMEDIATE;"); !err.isEmpty()) {

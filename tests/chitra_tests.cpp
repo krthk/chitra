@@ -1,3 +1,4 @@
+#include <QAbstractItemModelTester>
 #include <QColorSpace>
 #include <QDir>
 #include <QDirIterator>
@@ -19,20 +20,35 @@
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QTimeZone>
 #include <QTimer>
 #include <QtTest>
 #include <sqlite3.h>
 
+#include <malloc.h>
+#include <sqlite3.h>
+#include <unistd.h>
+
+#include <cstring>
+
 #include "backend.h"
+#include "catalogloader.h"
 #include "cachemanager.h"
 #include "catalogdb.h"
 #include "cli.h"
 #include "filepicker.h"
 #include "guiwatchdog.h"
 #include "localfoldersource.h"
+#include "memorytuning.h"
 #include "photorowmodel.h"
+#include "thumbimageprovider.h"
+#include "thumbnailcap.h"
 #include "theme.h"
 #include "translator.h"
+
+#include <sqlite3.h>
+
+#include <algorithm>
 
 // External non-inlined symbol so -rdynamic + dladdr reliably resolve it in Debug backtraces.
 extern "C" __attribute__((noinline)) void chitraTestBlockingGuiOperation(unsigned long ms) {
@@ -58,6 +74,96 @@ int lines(const QString &path) {
     QFile file(path);
     return file.open(QIODevice::ReadOnly) ? file.readAll().count('\n') : 0;
 }
+
+// F0.8c thumbnail cap fixture: 5 iCloud photos per year in 2026 (the newest year),
+// 2025, 2024 and 2023, one per day, each with a 1000-byte cached thumbnail; plus an
+// orphan thumbnail, a display image, an original, and a thumb row whose rel_path
+// points at the original (which eviction must never remove). Returns thumb paths by
+// asset id ("orphan", "display", "original" and "evil" too).
+QHash<QString, QString> seedCapLibrary(const QString &dataDir, const QString &cacheDir) {
+    QHash<QString, QString> paths;
+    QDir().mkpath(dataDir);
+    chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+    if (!db.open())
+        return paths;
+    chitra::SourceInfo icloud;
+    icloud.sourceId = "icloud";
+    icloud.kind = "icloud";
+    icloud.label = "iCloud Photos";
+    db.upsertSource(icloud);
+    chitra::CacheManager cache(&db, cacheDir);
+    QVector<chitra::LightAsset> assets;
+    for (int year : {2026, 2025, 2024, 2023}) {
+        for (int d = 1; d <= 5; ++d) {
+            chitra::LightAsset a;
+            a.sourceId = "icloud";
+            a.assetId = QString("a%1-%2").arg(year).arg(d);
+            a.filename = a.assetId + ".HEIC";
+            a.thumbChecksum = "t-" + a.assetId;
+            a.localDay = year * 10000 + 300 + d;
+            a.captureEpochMs = QDateTime(QDate(year, 3, d), QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch();
+            a.width = 96;
+            a.height = 72;
+            assets.push_back(a);
+            paths.insert(a.assetId, cache.storeBytes(a.thumbChecksum, chitra::CacheTier::Thumb, "jpg", QByteArray(1000, 'x')));
+        }
+    }
+    if (!db.syncLocalAssets("icloud", assets))
+        return {};
+    paths.insert("orphan", cache.storeBytes("t-orphan", chitra::CacheTier::Thumb, "jpg", QByteArray(1000, 'o')));
+    paths.insert("display", cache.storeBytes("icloud|a2023-1", chitra::CacheTier::Display, "jpg", QByteArray(5000, 'd')));
+    paths.insert("original", cache.storeBytes("o-a2023-1", chitra::CacheTier::Original, "heic", QByteArray(5000, 'O')));
+    const QString originalRel = QDir(cacheDir).relativeFilePath(paths.value("original"));
+    db.recordCacheEntry("t-evil", chitra::CacheTier::Thumb, originalRel, 1000, 1);
+    paths.insert("evil", paths.value("original"));
+    return paths;
+}
+
+int catalogRows(const QString &dbPath, const char *table) {
+    sqlite3 *raw = nullptr;
+    int count = -1;
+    if (sqlite3_open_v2(dbPath.toUtf8().constData(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK) {
+        sqlite3_stmt *stmt = nullptr;
+        const QByteArray sql = QByteArray("SELECT COUNT(*) FROM ") + table + ";";
+        if (sqlite3_prepare_v2(raw, sql.constData(), -1, &stmt, nullptr) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_ROW)
+            count = sqlite3_column_int(stmt, 0);
+        sqlite3_finalize(stmt);
+    }
+    sqlite3_close(raw);
+    return count;
+}
+
+// Requests an image and waits until the response finishes.
+std::unique_ptr<QQuickImageResponse> requestImage(QQuickAsyncImageProvider *provider, const QString &id,
+                                                  const QSize &size) {
+    std::unique_ptr<QQuickImageResponse> response(provider->requestImageResponse(id, size));
+    QSignalSpy finished(response.get(), &QQuickImageResponse::finished);
+    if (finished.isEmpty())
+        finished.wait(5000);
+    return response;
+}
+
+// Runs before main() when CHITRA_TEST_ALLOCATOR_PROBE is set, in a process with a
+// fresh heap: frees an 8 MiB block (raising glibc's dynamic mmap threshold), then
+// exits 0 if a 4 MiB block still gets its own mapping, 1 if it came from the heap.
+const int allocatorProbe = [] {
+    const char *mode = getenv("CHITRA_TEST_ALLOCATOR_PROBE");
+    if (!mode)
+        return 0;
+    if (strcmp(mode, "tuned") == 0)
+        chitra::memory::tuneAllocator();
+    auto *big = static_cast<char *>(malloc(8 << 20));
+    memset(big, 1, 8 << 20);
+    asm volatile("" : : "r"(big) : "memory");
+    free(big);
+    const size_t before = mallinfo2().hblks;
+    auto *block = static_cast<char *>(malloc(4 << 20));
+    memset(block, 1, 4 << 20);
+    asm volatile("" : : "r"(block) : "memory");
+    const size_t during = mallinfo2().hblks;
+    free(block);
+    _exit(during == before + 1 ? 0 : 1);
+}();
 
 class FakeFilePicker : public chitra::FilePicker {
     Q_OBJECT
@@ -241,6 +347,147 @@ QMap<QString, bool> translatables(const QString &folder, QStringList *problems) 
     }
     return found;
 }
+
+
+// --- F0.8 grid index helpers -------------------------------------------------------------
+
+// One synthetic iCloud photo, written the way chitra_sync.db upserts it.
+struct SyncRow {
+    QString id;
+    int localDay = 0;
+    qint64 captureMs = 0;
+    bool favorite = false;
+    bool deleted = false;
+};
+
+int dayNumber(const QDate &d) { return d.year() * 10000 + d.month() * 100 + d.day(); }
+
+// perDay photos on each of `days` days counting back from `newest`, newest first.
+QVector<SyncRow> syncRows(const QString &prefix, const QDate &newest, int days, int perDay) {
+    QVector<SyncRow> rows;
+    for (int d = 0; d < days; ++d) {
+        const QDate day = newest.addDays(-d);
+        for (int k = 0; k < perDay; ++k) {
+            SyncRow r;
+            r.id = QStringLiteral("%1-%2-%3").arg(prefix).arg(d, 4, 10, QLatin1Char('0')).arg(k, 3, 10, QLatin1Char('0'));
+            r.localDay = dayNumber(day);
+            r.captureMs = QDateTime(day, QTime(20, 0), QTimeZone::UTC).toMSecsSinceEpoch() - k * 60000LL;
+            rows.push_back(r);
+        }
+    }
+    return rows;
+}
+
+// The sidecar's upsert (masters then assets, ON CONFLICT DO UPDATE) in one transaction.
+QByteArray syncUpsertSql(const QVector<SyncRow> &rows) {
+    QByteArray sql = "BEGIN;\n";
+    for (const SyncRow &r : rows) {
+        const QByteArray id = r.id.toUtf8();
+        sql += "INSERT INTO masters (source_id, master_id, filename, item_type, width, height, original_checksum, "
+               "thumb_checksum, medium_checksum, resources_json, is_deleted) VALUES ('icloud', 'm-" + id + "', '" + id
+            + ".HEIC', 'image', 4032, 3024, 'o-" + id + "', 't-" + id + "', '', '{}', 0) "
+               "ON CONFLICT(source_id, master_id) DO NOTHING;\n";
+        sql += "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, tz_offset_sec, local_day, "
+               "added_epoch_ms, is_favorite, is_hidden, is_deleted, is_live_photo, has_adjustments, edited_checksum, local_path) "
+               "VALUES ('icloud', '" + id + "', 'PrimarySync', 'm-" + id + "', " + QByteArray::number(r.captureMs) + ", 0, "
+            + QByteArray::number(r.localDay) + ", 1, " + QByteArray::number(int(r.favorite)) + ", 0, "
+            + QByteArray::number(int(r.deleted)) + ", 0, 0, '', '') "
+               "ON CONFLICT(source_id, asset_id) DO UPDATE SET is_favorite = excluded.is_favorite, "
+               "is_deleted = excluded.is_deleted WHERE excluded.is_favorite IS NOT assets.is_favorite "
+               "OR excluded.is_deleted IS NOT assets.is_deleted;\n";
+    }
+    return sql + "COMMIT;\n";
+}
+
+bool execSql(const QString &dbPath, const QByteArray &sql) {
+    sqlite3 *db = nullptr;
+    if (sqlite3_open(dbPath.toUtf8().constData(), &db) != SQLITE_OK)
+        return false;
+    sqlite3_busy_timeout(db, 5000);
+    char *err = nullptr;
+    const int rc = sqlite3_exec(db, sql.constData(), nullptr, nullptr, &err);
+    if (err) {
+        qWarning("sql: %s", err);
+        sqlite3_free(err);
+    }
+    sqlite3_close(db);
+    return rc == SQLITE_OK;
+}
+
+// A migrated catalog with an iCloud source and these photos.
+bool seedICloudCatalog(const QString &dbPath, const QVector<SyncRow> &rows) {
+    chitra::CatalogDb db(dbPath);
+    if (!db.open())
+        return false;
+    chitra::SourceInfo icloud;
+    icloud.sourceId = "icloud";
+    icloud.kind = "icloud";
+    icloud.label = "iCloud Photos";
+    if (!db.upsertSource(icloud))
+        return false;
+    db.close();
+    return execSql(dbPath, syncUpsertSql(rows));
+}
+
+// Every row as text (header: day/count; tile row: day/start and each photo's key and flags),
+// to compare an incrementally updated model with one built from scratch.
+QStringList modelRows(const chitra::PhotoRowModel &m) {
+    QStringList out;
+    for (int r = 0; r < m.rowCount(); ++r) {
+        const QModelIndex i = m.index(r);
+        const bool header = m.data(i, chitra::PhotoRowModel::IsHeaderRole).toBool();
+        QString line = QStringLiteral("%1 %2 %3 %4")
+                           .arg(header ? "H" : "T")
+                           .arg(m.data(i, chitra::PhotoRowModel::LocalDayRole).toInt())
+                           .arg(m.data(i, chitra::PhotoRowModel::RowStartIndexRole).toInt())
+                           .arg(m.data(i, chitra::PhotoRowModel::RowTileCountRole).toInt());
+        if (header)
+            line += ' ' + m.data(i, chitra::PhotoRowModel::HeaderLabelRole).toString();
+        for (const QVariant &t : m.data(i, chitra::PhotoRowModel::RowTilesRole).toList()) {
+            const QVariantMap tile = t.toMap();
+            line += ' ' + tile.value("compositeKey").toString() + (tile.value("isFavorite").toBool() ? "*" : "")
+                + '@' + QString::number(tile.value("flatIndex").toInt());
+        }
+        out << line;
+    }
+    return out;
+}
+
+QStringList referenceRows(const QVector<chitra::LightAsset> &assets, int columns) {
+    chitra::PhotoRowModel ref;
+    ref.setColumns(columns);
+    ref.setAssets(assets);
+    return modelRows(ref);
+}
+
+chitra::LightAsset lightAsset(const QString &id, int localDay, qint64 captureMs, bool favorite = false) {
+    chitra::LightAsset a;
+    a.sourceId = QStringLiteral("icloud");
+    a.assetId = id;
+    a.localDay = localDay;
+    a.captureEpochMs = captureMs;
+    a.thumbChecksum = QStringLiteral("t-") + id;
+    a.flags = favorite ? chitra::FlagFavorite : chitra::FlagNone;
+    return a;
+}
+
+// Lays out `assets` in grid order (local_day DESC, capture DESC, asset_id DESC).
+void sortGridOrder(QVector<chitra::LightAsset> &assets) {
+    std::sort(assets.begin(), assets.end(), [](const chitra::LightAsset &a, const chitra::LightAsset &b) {
+        if (a.localDay != b.localDay)
+            return a.localDay > b.localDay;
+        if (a.captureEpochMs != b.captureEpochMs)
+            return a.captureEpochMs > b.captureEpochMs;
+        return a.assetId.toUtf8() > b.assetId.toUtf8();
+    });
+}
+
+// Release builds hold the constitution budget; Debug and sanitizer builds get slack.
+#ifdef NDEBUG
+constexpr double kLayoutBudgetMs = 10.0;
+#else
+constexpr double kLayoutBudgetMs = 50.0;
+#endif
 
 } // namespace
 
@@ -505,6 +752,380 @@ private slots:
         QCOMPARE(model.moveRowPreservingColumn(9, 1), 12);
     }
 
+
+    // F0.8: a column change at 300k recomputes the layout in under the 10 ms budget without a
+    // model reset, and the rows it produces match the layout's definition.
+    void photoRowModelColumnChangeIsIncrementalAt300k() {
+        constexpr int kAssets = 300000;
+        QVector<chitra::LightAsset> items;
+        items.reserve(kAssets);
+        // Uneven days (1..120 photos) over ~13 years, like the bench library.
+        QDate day(2026, 12, 9);
+        int dayIndex = 0;
+        while (items.size() < kAssets) {
+            const int perDay = qMin(1 + (dayIndex * 37) % 120, kAssets - int(items.size()));
+            for (int k = 0; k < perDay; ++k) {
+                chitra::LightAsset a;
+                a.sourceId = QStringLiteral("icloud");
+                a.assetId = QString::number(items.size());
+                a.localDay = dayNumber(day);
+                a.captureEpochMs = qint64(dayIndex) * -86400000LL - k;
+                items.push_back(std::move(a));
+            }
+            day = day.addDays(-1 - (dayIndex % 3));
+            ++dayIndex;
+        }
+        // Day sizes, for the reference layout below.
+        QVector<int> dayCounts;
+        for (int i = 0; i < items.size(); ++i) {
+            if (i == 0 || items[i].localDay != items[i - 1].localDay)
+                dayCounts.push_back(0);
+            ++dayCounts.last();
+        }
+
+        chitra::PhotoRowModel model;
+        model.setColumns(5);
+        model.setAssets(items);
+        QCOMPARE(model.totalAssets(), kAssets);
+
+        QSignalSpy resets(&model, &QAbstractItemModel::modelReset);
+        QVector<double> timings;
+        for (int cols : {8, 3, 7, 6, 4, 9, 5}) {
+            QElapsedTimer timer;
+            timer.start();
+            model.setColumns(cols);
+            timings.push_back(timer.nsecsElapsed() / 1e6);
+
+            int expectedRows = 0;
+            for (int n : dayCounts)
+                expectedRows += 1 + (n + cols - 1) / cols;
+            QCOMPARE(model.rowCount(), expectedRows);
+            // Spot-check asset -> row -> asset round trips across the library.
+            for (int i : {0, 1, 4, 5, 1234, 150000, 299998, kAssets - 1}) {
+                const int row = model.rowForAssetIndex(i);
+                QVERIFY(row > 0);
+                const int start = model.data(model.index(row), chitra::PhotoRowModel::RowStartIndexRole).toInt();
+                QCOMPARE(model.assetIndexAt(row, i - start), i);
+                QVERIFY(!model.data(model.index(row), chitra::PhotoRowModel::IsHeaderRole).toBool());
+            }
+        }
+        QCOMPARE(resets.count(), 0);
+        std::sort(timings.begin(), timings.end());
+        QVERIFY2(timings.last() < kLayoutBudgetMs,
+                 qPrintable(QStringLiteral("300k column change took %1 ms (max), budget %2 ms")
+                                .arg(timings.last()).arg(kLayoutBudgetMs)));
+    }
+
+    // F0.8: catalog changes become inserts/removes at the right rows, never a reset; every
+    // intermediate state is consistent; the result equals a model built from scratch.
+    void photoRowModelIncrementalUpdatesMatchFullRebuild() {
+        constexpr int kColumns = 4;
+        QVector<chitra::LightAsset> current;
+        for (int d = 0; d < 12; ++d) {
+            for (int k = 0; k < 1 + (d * 5) % 9; ++k)
+                current.push_back(lightAsset(QStringLiteral("p%1-%2").arg(d).arg(k), 20261130 - d, 1000000 - d * 100 - k));
+        }
+        chitra::PhotoRowModel model;
+        model.setColumns(kColumns);
+        model.setAssets(current);
+        QAbstractItemModelTester tester(&model, QAbstractItemModelTester::FailureReportingMode::QtTest);
+
+        // Between any two signals, every row must resolve to real data.
+        int inconsistent = 0;
+        auto checkAll = [&] {
+            for (int r = 0; r < model.rowCount(); ++r) {
+                if (!model.data(model.index(r), chitra::PhotoRowModel::LocalDayRole).isValid())
+                    ++inconsistent;
+            }
+        };
+        connect(&model, &QAbstractItemModel::rowsInserted, this, checkAll);
+        connect(&model, &QAbstractItemModel::rowsRemoved, this, checkAll);
+        connect(&model, &QAbstractItemModel::rowsAboutToBeInserted, this, checkAll);
+        connect(&model, &QAbstractItemModel::rowsAboutToBeRemoved, this, checkAll);
+        QSignalSpy resets(&model, &QAbstractItemModel::modelReset);
+        QSignalSpy inserted(&model, &QAbstractItemModel::rowsInserted);
+        QSignalSpy removed(&model, &QAbstractItemModel::rowsRemoved);
+
+        auto step = [&](const char *what, const std::function<void(QVector<chitra::LightAsset> &)> &change) {
+            change(current);
+            sortGridOrder(current);
+            inserted.clear();
+            removed.clear();
+            QVERIFY2(model.setAssets(current), what);
+            QCOMPARE(modelRows(model), referenceRows(current, kColumns));
+            QVERIFY2(inconsistent == 0, what);
+        };
+
+        // A crawl page: two older days at the end -> one insert at the old row count.
+        const int rowsBefore = model.rowCount();
+        step("older days appended", [](auto &v) {
+            for (int k = 0; k < 6; ++k)
+                v.push_back(lightAsset(QStringLiteral("old-%1").arg(k), 20261001 - k / 3, 500 - k));
+        });
+        QCOMPARE(inserted.count(), 1);
+        QCOMPARE(inserted.first().at(1).toInt(), rowsBefore);
+
+        // New photos on a new newest day -> rows inserted at the very top.
+        step("new day at the top", [](auto &v) {
+            for (int k = 0; k < 5; ++k)
+                v.push_back(lightAsset(QStringLiteral("new-%1").arg(k), 20261205, 9000000 - k));
+        });
+        QCOMPARE(inserted.count(), 1);
+        QCOMPARE(inserted.first().at(1).toInt(), 0); // header + 2 tile rows at row 0
+        QCOMPARE(inserted.first().at(2).toInt(), 2);
+        QCOMPARE(removed.count(), 0);
+
+        // One more photo on that day -> it grows by one tile row inside the day.
+        step("photo added to a day", [](auto &v) { v.push_back(lightAsset("new-5", 20261205, 8999000)); });
+        QCOMPARE(inserted.count(), 0); // 6 photos still fit 2 rows of 4
+        step("two more", [](auto &v) {
+            v.push_back(lightAsset("new-6", 20261205, 8998000));
+            v.push_back(lightAsset("new-7", 20261205, 8997000));
+            v.push_back(lightAsset("new-8", 20261205, 8996000));
+        });
+        QCOMPARE(inserted.count(), 1);
+        QCOMPARE(inserted.first().at(1).toInt(), 3);
+
+        // A favorite flag changes in the middle: data only, no structure.
+        step("favorite flag", [](auto &v) {
+            for (auto &a : v)
+                if (a.assetId == "p5-0")
+                    a.flags = chitra::FlagFavorite;
+        });
+        QCOMPARE(inserted.count() + removed.count(), 0);
+
+        // A whole day deleted in the middle, and a photo removed from another day.
+        step("day removed and photo removed", [](auto &v) {
+            v.erase(std::remove_if(v.begin(), v.end(), [](const chitra::LightAsset &a) {
+                        return a.assetId.startsWith("p3-") || a.assetId == "p7-0";
+                    }), v.end());
+        });
+        QVERIFY(removed.count() >= 1);
+
+        // Several separate changes at once.
+        step("mixed", [](auto &v) {
+            v.push_back(lightAsset("mix-a", 20261128, 999000));
+            v.push_back(lightAsset("mix-b", 20261120, 999000));
+            v.erase(std::remove_if(v.begin(), v.end(), [](const chitra::LightAsset &a) {
+                        return a.assetId.startsWith("p9-");
+                    }), v.end());
+        });
+        QCOMPARE(resets.count(), 0);
+    }
+
+    // F0.8: the loader posts the full day skeleton, counts and newest rows first, fills the
+    // rest without moving any row, and finds inserts (rowid delta), updates (verify) and
+    // deletes (count check) against the database.
+    void catalogLoaderSkeletonFirstThenDeltaAndVerify() {
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db");
+        const QVector<SyncRow> seed = syncRows("a", QDate(2026, 11, 30), 100, 50); // 5,000 photos
+        QVERIFY(seedICloudCatalog(dbPath, seed));
+
+        chitra::CatalogLoader loader(dbPath);
+        QVector<chitra::CatalogLoader::Message> messages;
+        loader.setHandler([&](chitra::CatalogLoader::Message &&m) { messages.push_back(std::move(m)); });
+        chitra::PhotoRowModel model;
+        model.setColumns(6);
+        const chitra::CatalogFilter all;
+
+        loader.startFullLoad(1, all, 0);
+        QVERIFY(loader.waitAndDeliver(10000));
+        QCOMPARE(messages.first().kind, chitra::CatalogLoader::Message::Kind::FirstPart);
+        chitra::SnapshotPtr snap = messages.first().snapshot;
+        QCOMPARE(snap->size(), 5000);
+        QCOMPARE(snap->days.size(), 100);
+        QCOMPARE(snap->loaded, chitra::CatalogLoader::kFirstPartRows);
+        QCOMPARE(messages.first().counts.all, 5000);
+        model.resetSnapshot(snap);
+        const int rows = model.rowCount();
+        const QVariantList buckets = model.dateBuckets();
+        // Keys and navigation work across rows that haven't loaded yet.
+        QVERIFY(model.moveRowPreservingColumn(0, 600) > chitra::CatalogLoader::kFirstPartRows);
+        QVERIFY(!model.isLoaded(4999));
+
+        QSignalSpy structure(&model, &QAbstractItemModel::rowsInserted);
+        QSignalSpy removedRows(&model, &QAbstractItemModel::rowsRemoved);
+        QSignalSpy resets(&model, &QAbstractItemModel::modelReset);
+        QTRY_VERIFY(std::any_of(messages.cbegin(), messages.cend(), [](const auto &m) {
+            return m.kind == chitra::CatalogLoader::Message::Kind::LoadDone;
+        }));
+        for (auto &m : messages) {
+            if (m.kind == chitra::CatalogLoader::Message::Kind::Chunk)
+                model.fillLoaded(m.from, std::move(m.chunk));
+            if (m.kind == chitra::CatalogLoader::Message::Kind::LoadDone)
+                QVERIFY(m.consistent);
+        }
+        QCOMPARE(model.loadedCount(), 5000);
+        QCOMPARE(model.rowCount(), rows);
+        QCOMPARE(model.dateBuckets(), buckets);
+        QCOMPARE(structure.count() + removedRows.count() + resets.count(), 0);
+
+        chitra::CatalogDb db(dbPath);
+        QVERIFY(db.open());
+        QCOMPARE(modelRows(model), referenceRows(db.loadLightAssets(), 6));
+
+        auto update = [&](bool verify) {
+            messages.clear();
+            loader.startUpdate(1, all, 0, model.snapshot(), verify);
+            if (!loader.waitAndDeliver(10000) || messages.isEmpty())
+                return chitra::CatalogLoader::Message();
+            chitra::CatalogLoader::Message m = std::move(messages.first());
+            if (m.changed)
+                model.applyUpdate(m.snapshot, m.runs, m.reset);
+            else
+                model.adoptEquivalentSnapshot(m.snapshot);
+            return m;
+        };
+
+        // Inserts (a crawl page and photos from today) come through the rowid delta.
+        QVector<SyncRow> fresh = syncRows("b", QDate(2026, 12, 8), 2, 3);
+        fresh += syncRows("c", QDate(2026, 6, 1), 1, 4);
+        QVERIFY(execSql(dbPath, syncUpsertSql(fresh)));
+        auto m = update(false);
+        QVERIFY(m.changed);
+        QVERIFY(!m.reset);
+        QCOMPARE(m.counts.all, 5010);
+        QCOMPARE(modelRows(model), referenceRows(db.loadLightAssets(), 6));
+
+        // An in-place update keeps its rowid and the count: the delta doesn't see it...
+        SyncRow fav = seed.at(10);
+        fav.favorite = true;
+        QVERIFY(execSql(dbPath, syncUpsertSql({fav})));
+        m = update(false);
+        QVERIFY(!m.changed);
+        QCOMPARE(m.counts.favorites, 1);
+        // ...and the verify pass (sync idle, local rescans) does.
+        m = update(true);
+        QVERIFY(m.changed);
+        QVERIFY(!m.reset);
+        QCOMPARE(modelRows(model), referenceRows(db.loadLightAssets(), 6));
+
+        // A tombstone changes the count, so even a delta falls back to reading everything.
+        SyncRow gone = seed.at(20);
+        gone.deleted = true;
+        QVERIFY(execSql(dbPath, syncUpsertSql({gone})));
+        m = update(false);
+        QVERIFY(m.changed);
+        QCOMPARE(model.totalAssets(), 5009);
+        QCOMPARE(modelRows(model), referenceRows(db.loadLightAssets(), 6));
+        QCOMPARE(resets.count(), 0);
+    }
+
+    // F0.8 end to end: catalog_batch from a (mock) sidecar updates the grid in place while
+    // the selection, focus and viewer stay on their photos.
+    void backendAppliesCatalogBatchesIncrementally() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("data"));
+        const QString dbPath = dir.filePath("data/catalog.db");
+        const QVector<SyncRow> seed = syncRows("a", QDate(2026, 11, 30), 100, 25); // 2,500 photos
+        QVERIFY(seedICloudCatalog(dbPath, seed));
+
+        // Answers auth_resume as signed in; each sync_start runs the next batch-N.sql (if the
+        // test wrote one) between a 'changes' and an 'idle' progress event.
+        const QString mock = dir.filePath("mock_sidecar.py");
+        QVERIFY(write(mock, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sqlite3, sys\n"
+            "db_path, batch_dir = sys.argv[sys.argv.index('--db') + 1], sys.argv[sys.argv.index('--batches') + 1]\n"
+            "n = 1\n"
+            "def emit(o):\n"
+            "    sys.stdout.write(json.dumps(o) + '\\n'); sys.stdout.flush()\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line or '{}')\n"
+            "    cmd = msg.get('cmd')\n"
+            "    if cmd == 'auth_resume':\n"
+            "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'qa@example.com'})\n"
+            "    elif cmd == 'sync_start':\n"
+            "        emit({'event': 'sync_progress', 'phase': 'changes', 'synced': 0, 'total': 0})\n"
+            "        path = os.path.join(batch_dir, 'batch-%d.sql' % n)\n"
+            "        if os.path.exists(path):\n"
+            "            n += 1\n"
+            "            con = sqlite3.connect(db_path, isolation_level=None)\n"
+            "            con.executescript(open(path).read())\n"
+            "            con.close()\n"
+            "            emit({'event': 'catalog_batch', 'inserted': 1, 'updated': 0, 'deleted': 0})\n"
+            "        emit({'event': 'sync_progress', 'phase': 'idle', 'synced': 0, 'total': 0})\n"
+            "    elif cmd == 'shutdown':\n"
+            "        break\n")));
+        QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const QString launcher = dir.filePath("chitra-sync");
+        QVERIFY(write(launcher, ("#!/bin/bash\nexec python3 '" + mock + "' --db '" + dbPath + "' --batches '"
+                                 + dir.path() + "' \"$@\"\n").toUtf8()));
+        QVERIFY(QFile::setPermissions(launcher, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+
+        chitra::Backend::Options opts = backendOptions(dir, false);
+        opts.syncExecutable = launcher;
+        opts.autoStartICloud = true;
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        // Counts and rows are final before the window could exist; photos fill in behind.
+        QCOMPARE(backend.totalCount(), 2500);
+        QCOMPARE(backend.allCount(), 2500);
+        QTRY_COMPARE(backend.rowModel()->loadedCount(), 2500);
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        QTRY_COMPARE(backend.syncPhase(), QString("idle"));
+
+        chitra::PhotoRowModel *model = backend.rowModel();
+        model->setColumns(5);
+        QAbstractItemModelTester tester(model, QAbstractItemModelTester::FailureReportingMode::QtTest);
+        QSignalSpy resets(model, &QAbstractItemModel::modelReset);
+        QSignalSpy inserted(model, &QAbstractItemModel::rowsInserted);
+
+        backend.openViewer(40); // also focuses 40
+        backend.toggleSelected(30);
+        backend.toggleSelected(31);
+        backend.setFocusedIndex(31);
+        const QString selectedA = model->compositeKeyAt(30);
+        const QString selectedB = model->compositeKeyAt(31);
+        const QString viewerKey = model->compositeKeyAt(40);
+
+        // Batch 1: three photos from today (a new top day) and a crawl page of older days.
+        QVector<SyncRow> batch = syncRows("today", QDate(2026, 12, 8), 1, 3);
+        batch += syncRows("old", QDate(2026, 6, 1), 4, 10);
+        QVERIFY(write(dir.filePath("batch-1.sql"), syncUpsertSql(batch)));
+        backend.refreshNow();
+        QTRY_COMPARE(backend.totalCount(), 2543);
+        QTRY_COMPARE(backend.syncPhase(), QString("idle"));
+        QCOMPARE(resets.count(), 0);
+        QVERIFY(!inserted.isEmpty());
+        QCOMPARE(inserted.first().at(1).toInt(), 0); // the new day went in at the top
+        QVERIFY(backend.isSelected(33) && backend.isSelected(34));
+        QCOMPARE(model->compositeKeyAt(33), selectedA);
+        QCOMPARE(backend.focusedIndex(), 34);
+        QVERIFY(backend.viewerOpen());
+        QCOMPARE(backend.viewerIndex(), 43);
+        QCOMPARE(model->compositeKeyAt(43), viewerKey);
+
+        chitra::CatalogDb db(dbPath);
+        QVERIFY(db.open());
+        QCOMPARE(modelRows(*model), referenceRows(db.loadLightAssets(), 5));
+
+        // Batch 2: a favorite set on the phone. An update keeps its rowid and the count, so
+        // only the verify pass when the sync goes idle can show it.
+        SyncRow fav = seed.at(0);
+        fav.favorite = true;
+        QVERIFY(write(dir.filePath("batch-2.sql"), syncUpsertSql({fav})));
+        backend.refreshNow();
+        QTRY_COMPARE(backend.favoritesCount(), 1);
+        const int favIndex = model->indexForKey("icloud|" + fav.id);
+        QTRY_VERIFY(model->assetAt(favIndex).value("isFavorite").toBool());
+        QCOMPARE(modelRows(*model), referenceRows(db.loadLightAssets(), 5));
+
+        // Batch 3: a selected photo deleted on the phone (a tombstone): it leaves the grid
+        // and the selection.
+        SyncRow gone = seed.at(30);
+        gone.deleted = true;
+        QVERIFY(write(dir.filePath("batch-3.sql"), syncUpsertSql({gone})));
+        backend.refreshNow();
+        QTRY_COMPARE(backend.totalCount(), 2542);
+        QCOMPARE(resets.count(), 0);
+        QCOMPARE(backend.selectedCount(), 1);
+        QVERIFY(backend.isSelected(model->indexForKey(selectedB)));
+        QCOMPARE(model->compositeKeyAt(backend.viewerIndex()), viewerKey);
+        QCOMPARE(modelRows(*model), referenceRows(db.loadLightAssets(), 5));
+    }
+
     void backendRemapsSelectionAndViewerByKeyOnReload() {
         QTemporaryDir dir;
         QVERIFY(QDir(dir.path()).mkpath("photos"));
@@ -573,7 +1194,7 @@ private slots:
 
         // Removing local folder must cleanly remove all its assets with zero orphans.
         backend.removeLocalFolder(sid);
-        QCOMPARE(backend.totalCount(), 0);
+        QTRY_COMPARE(backend.totalCount(), 0); // the reload runs off the GUI thread (F0.8)
     }
 
     void backendSanitizesPathTraversalExportFilenames() {
@@ -777,8 +1398,8 @@ private slots:
             QCOMPARE(backend.totalCount(), 1);
             QCOMPARE(backend.allCount(), 1);
             QCOMPARE(backend.newSinceLastOpenCount(), 0);
-            QCOMPARE(backend.rowModel()->assets().size(), 1);
-            QCOMPARE(backend.rowModel()->assets().first().sourceId, QString("icloud"));
+            QCOMPARE(backend.rowModel()->loadedCount(), 1);
+            QCOMPARE(backend.rowModel()->assetDetail(0).sourceId, QString("icloud"));
             QVERIFY(!hasLocalSource(backend.sources()));
             QCOMPARE(backend.sources().size(), 1);
 
@@ -824,6 +1445,224 @@ private slots:
         }
     }
 
+    // F0.8c / Q14: with a cap, the newest thumbnails stay and the oldest go first; the
+    // newest year always stays; only Tier 1 files under thumbs/ are ever removed, and
+    // no catalog row changes.
+    void thumbnailCapEvictsOldestFirstAndKeepsTheNewestYear() {
+        QTemporaryDir dir;
+        const QString dataDir = dir.filePath("data"), cacheDir = dir.filePath("cache");
+        const auto paths = seedCapLibrary(dataDir, cacheDir);
+        QCOMPARE(paths.size(), 24);
+        const QString dbPath = QDir(dataDir).filePath("catalog.db");
+        const QStringList catalogBefore{QString::number(catalogRows(dbPath, "assets")),
+                                        QString::number(catalogRows(dbPath, "masters")),
+                                        QString::number(catalogRows(dbPath, "sources"))};
+
+        const auto usage = chitra::ThumbnailCap::measure(dbPath);
+        QVERIFY(usage.ok);
+        QCOMPARE(usage.thumbFiles, 22);
+        QCOMPARE(usage.thumbBytes, qint64(22000));
+        QCOMPARE(usage.originalsBytes, qint64(10000));
+
+        // Fits: nothing is scanned or removed.
+        auto fits = chitra::ThumbnailCap::enforce(dbPath, cacheDir, 22000);
+        QVERIFY(!fits.ran);
+        QCOMPARE(fits.evicted, 0);
+
+        // 12000 B cap -> down to 10800 B newest-first: 2026 and 2025 fit (10000 B), 2024, 2023
+        // and the orphan go. The "evil" row is over the line too, but points outside thumbs/.
+        auto capped = chitra::ThumbnailCap::enforce(dbPath, cacheDir, 12000);
+        QVERIFY2(capped.error.isEmpty(), qPrintable(capped.error));
+        QVERIFY(capped.ran);
+        QCOMPARE(capped.evicted, 11);
+        QCOMPARE(capped.evictedBytes, qint64(11000));
+        QCOMPARE(capped.keptSinceDay, 20250301);
+        for (int year : {2026, 2025})
+            for (int d = 1; d <= 5; ++d)
+                QVERIFY2(QFileInfo::exists(paths.value(QString("a%1-%2").arg(year).arg(d))), qPrintable(QString::number(year)));
+        for (int year : {2024, 2023})
+            for (int d = 1; d <= 5; ++d)
+                QVERIFY2(!QFileInfo::exists(paths.value(QString("a%1-%2").arg(year).arg(d))), qPrintable(QString::number(year)));
+        QVERIFY(!QFileInfo::exists(paths.value("orphan")));
+        QVERIFY(QFileInfo::exists(paths.value("display")));
+        QVERIFY(QFileInfo::exists(paths.value("original")));
+        auto after = chitra::ThumbnailCap::measure(dbPath);
+        QCOMPARE(after.thumbFiles, 11); // 10 kept + the evil row, left alone
+        QCOMPARE(after.originalsBytes, qint64(10000));
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            chitra::CacheManager cache(&db, cacheDir);
+            QVERIFY(cache.lookupPath("t-a2023-1", chitra::CacheTier::Thumb, false).isEmpty());
+            QVERIFY(!cache.lookupPath("t-a2025-1", chitra::CacheTier::Thumb, false).isEmpty());
+            QVERIFY(!cache.lookupPath("icloud|a2023-1", chitra::CacheTier::Display, false).isEmpty());
+            QVERIFY(!cache.lookupPath("o-a2023-1", chitra::CacheTier::Original, false).isEmpty());
+            QVERIFY(db.hasCacheEntry("t-evil", chitra::CacheTier::Thumb));
+        }
+
+        // A cap smaller than the newest year still keeps all of it.
+        auto tiny = chitra::ThumbnailCap::enforce(dbPath, cacheDir, 2000);
+        QVERIFY(tiny.ran);
+        QCOMPARE(tiny.evicted, 5);
+        QCOMPARE(tiny.keptSinceDay, 20260301);
+        for (int d = 1; d <= 5; ++d) {
+            QVERIFY(QFileInfo::exists(paths.value(QString("a2026-%1").arg(d))));
+            QVERIFY(!QFileInfo::exists(paths.value(QString("a2025-%1").arg(d))));
+        }
+        QVERIFY(QFileInfo::exists(paths.value("original")));
+        QCOMPARE((QStringList{QString::number(catalogRows(dbPath, "assets")),
+                              QString::number(catalogRows(dbPath, "masters")),
+                              QString::number(catalogRows(dbPath, "sources"))}),
+                 catalogBefore);
+    }
+
+    void thumbnailCapSettingIsOptional() {
+        QTemporaryDir dir;
+        QVERIFY(!chitra::ThumbnailCap::readCapBytes(dir.path()).has_value());
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        for (const char *off : {"0", "-1", "abc", ""}) {
+            settings.setValue("cache/thumbnail_cap_gb", off);
+            settings.sync();
+            QVERIFY2(!chitra::ThumbnailCap::readCapBytes(dir.path()).has_value(), off);
+        }
+        settings.setValue("cache/thumbnail_cap_gb", "2.5");
+        settings.sync();
+        QCOMPARE(chitra::ThumbnailCap::readCapBytes(dir.path()).value_or(0), qint64(2.5 * 1024 * 1024 * 1024));
+    }
+
+    // Unset (the default) keeps every thumbnail; set, the Backend applies it off the GUI
+    // thread at startup and reports what it kept in the Diagnostics properties.
+    void backendAppliesTheThumbnailCapOnlyWhenSet() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir, false);
+        const auto paths = seedCapLibrary(opts.dataDir, opts.cacheDir);
+        QCOMPARE(paths.size(), 24);
+        {
+            chitra::Backend backend(opts, new FakeFilePicker);
+            QCOMPARE(backend.thumbnailCapGb(), 0.0);
+            QTRY_COMPARE(backend.thumbnailFiles(), 22);
+            QCOMPARE(backend.cacheThumbMb(), 22000.0 / (1024 * 1024));
+            QCOMPARE(backend.thumbnailProjectedMb(), 22000.0 / (1024 * 1024)); // 20 photos, 22 files
+            QVERIFY(!backend.thumbnailsKeptSince().isValid());
+        }
+        for (const QString &path : paths)
+            QVERIFY2(QFileInfo::exists(path), qPrintable(path));
+
+        QSettings settings(QDir(opts.dataDir).filePath("settings.ini"), QSettings::IniFormat);
+        settings.setValue("cache/thumbnail_cap_gb", QString::number(12000.0 / (1024.0 * 1024 * 1024), 'g', 17));
+        settings.sync();
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QVERIFY(backend.thumbnailCapGb() > 0);
+        QTRY_VERIFY(!QFileInfo::exists(paths.value("a2023-5")));
+        QTRY_COMPARE(backend.thumbnailFiles(), 11);
+        QCOMPARE(backend.thumbnailsKeptSince(), QDate(2025, 3, 1));
+        QVERIFY(QFileInfo::exists(paths.value("a2026-1")));
+        QVERIFY(QFileInfo::exists(paths.value("original")));
+        QVERIFY(QFileInfo::exists(paths.value("display")));
+        QCOMPARE(backend.totalCount(), 20);
+    }
+
+    // F0.8c: decoded thumbnails are bounded by a byte budget the grid sizes from its
+    // viewport, viewer images live apart and go when the viewer closes, and a hidden
+    // window drops them all.
+    void decodedImageMemoryFollowsTheViewport() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir, true);
+        QDir().mkpath(opts.dataDir);
+        {
+            chitra::CatalogDb db(QDir(opts.dataDir).filePath("catalog.db"));
+            QVERIFY(db.open());
+            chitra::SourceInfo source;
+            source.sourceId = "local:mem";
+            source.kind = "local";
+            source.label = "Memory";
+            source.configJson = "{}";
+            QVERIFY(db.upsertSource(source));
+            const QString png = dir.filePath("photo.png");
+            QVERIFY(writeTestImage(png, QColor("#2050d0"), 400, 300));
+            QVector<chitra::LightAsset> assets;
+            for (int i = 0; i < 40; ++i) {
+                chitra::LightAsset a;
+                a.sourceId = source.sourceId;
+                a.assetId = QString("p%1").arg(i);
+                a.filename = a.assetId + ".png";
+                a.localPath = png;
+                a.localDay = 20260301;
+                a.captureEpochMs = 1772366400000LL - i * 1000;
+                a.flags = chitra::FlagLocal;
+                a.width = 400;
+                a.height = 300;
+                assets.push_back(a);
+            }
+            QVERIFY(db.syncLocalAssets(source.sourceId, assets));
+        }
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QTRY_COMPARE(backend.totalCount(), 40);
+        std::unique_ptr<chitra::ThumbImageProvider> provider(backend.createImageProvider());
+        const auto detach = qScopeGuard([&] { backend.detachImageProvider(); });
+        using P = chitra::ThumbImageProvider;
+
+        // 60 tiles of 166 px: 60 * 166^2 * 4 bytes * 4/3 (aspect) * 3 viewports.
+        backend.setThumbnailViewport(60, 166);
+        QCOMPARE(provider->thumbnailBudget(), qint64(26453760));
+        backend.setThumbnailViewport(10, 100);
+        QCOMPARE(provider->thumbnailBudget(), P::kMinThumbBudgetBytes);
+        backend.setThumbnailViewport(400, 1000);
+        QCOMPARE(provider->thumbnailBudget(), P::kMaxThumbBudgetBytes);
+        backend.setThumbnailViewport(2, 300);
+        QCOMPARE(provider->thumbnailBudget(), P::kMinThumbBudgetBytes);
+
+        // 40 thumbnails of 400x300 (480,000 B each, 19.2 MB) against the 8 MiB floor.
+        for (int i = 0; i < 40; ++i) {
+            auto response = requestImage(provider.get(), QString("thumb/local%3Amem%7Cp%1?r=0").arg(i), QSize(300, 300));
+            QVERIFY(response->errorString().isEmpty());
+        }
+        const qint64 thumbs = provider->thumbnailCacheBytes();
+        QVERIFY2(thumbs <= P::kMinThumbBudgetBytes && thumbs > P::kMinThumbBudgetBytes - 480000,
+                 qPrintable(QString::number(thumbs)));
+
+        // A new tile size drops what was decoded for the old one.
+        backend.setThumbnailViewport(10, 120);
+        QCOMPARE(provider->thumbnailCacheBytes(), qint64(0));
+        auto again = requestImage(provider.get(), "thumb/local%3Amem%7Cp0?r=0", QSize(120, 120));
+        QVERIFY(provider->thumbnailCacheBytes() > 0);
+
+        // Viewer images go into their own cache, emptied when the viewer closes.
+        backend.openViewer(0);
+        auto display = requestImage(provider.get(), "display/local%3Amem%7Cp0?r=0", QSize(2560, 2560));
+        QVERIFY(display->errorString().isEmpty());
+        QCOMPARE(provider->displayCacheBytes(), qint64(400 * 300 * 4));
+        const qint64 thumbsBefore = provider->thumbnailCacheBytes();
+        backend.closeViewer();
+        QCOMPARE(provider->displayCacheBytes(), qint64(0));
+        QCOMPARE(provider->thumbnailCacheBytes(), thumbsBefore);
+
+        // Hidden window.
+        backend.releaseMemory();
+        QCOMPARE(provider->memoryCacheBytes(), qint64(0));
+    }
+
+    // F0.8c: once the heap has no room, blocks of 64 KiB and up get their own mapping
+    // (and go back to the OS when freed) instead of growing the heap, even after a big
+    // block was freed, which raises glibc's default threshold. Checked in a fresh
+    // process (see allocatorProbe above), with and without the tuning.
+    void allocatorGivesLargeBlocksTheirOwnMapping() {
+#if defined(__SANITIZE_ADDRESS__)
+        QSKIP("AddressSanitizer replaces malloc, so glibc's mmap threshold doesn't apply");
+#endif
+        auto run = [](const char *mode) {
+            QProcess child;
+            auto env = QProcessEnvironment::systemEnvironment();
+            env.insert("CHITRA_TEST_ALLOCATOR_PROBE", mode);
+            child.setProcessEnvironment(env);
+            child.start(QCoreApplication::applicationFilePath(), {"-silent"});
+            child.waitForFinished(10000);
+            return child.exitCode();
+        };
+        QCOMPARE(run("tuned"), 0);   // the 4 MiB block was mmapped
+        QCOMPARE(run("default"), 1); // without tuning it grew the heap: the probe discriminates
+    }
+
     void themeFallsBack() {
         QTemporaryDir dir;
         Theme theme(dir.path());
@@ -850,6 +1689,29 @@ private slots:
         QCOMPARE(theme.foreground(), QColor("#202020"));
         QCOMPARE(theme.colors().value("red").value<QColor>(), QColor("#aa0000"));
         QVERIFY(theme.light());
+    }
+
+    // F0.8c: QML reads theme.colors in many bindings, so the map is built once per
+    // palette and shared, and a theme switch still replaces it.
+    void themeColorMapIsCachedUntilTheThemeChanges() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("theme"));
+        QVERIFY(write(dir.path() + "/theme/colors.toml", "accent = \"#112233\"\nbackground = \"#101010\"\n"));
+        Theme theme(dir.path());
+        const QVariantMap first = theme.colors();
+        QCOMPARE(first.value("accent").value<QColor>(), QColor("#112233"));
+        QCOMPARE(first.value("cyan").value<QColor>(), QColor("#7dcfff")); // fallback keys still present
+        QVERIFY2(first.isSharedWith(theme.colors()), "colors() rebuilt the map on a plain read");
+
+        QSignalSpy changed(&theme, &Theme::changed);
+        QVERIFY(write(dir.path() + "/theme/colors.toml", "accent = \"#445566\"\nbackground = \"#fafafa\"\n"));
+        QTRY_VERIFY(changed.count() >= 1);
+        const QVariantMap second = theme.colors();
+        QCOMPARE(second.value("accent").value<QColor>(), QColor("#445566"));
+        QCOMPARE(second.value("background").value<QColor>(), QColor("#fafafa"));
+        QVERIFY(!second.isSharedWith(first));
+        QVERIFY(second.isSharedWith(theme.colors()));
+        QCOMPARE(first.value("accent").value<QColor>(), QColor("#112233")); // old copies are untouched
     }
 
     void themeAsksHyprlandAgainOnlyWhenItReloads() {

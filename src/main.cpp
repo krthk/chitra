@@ -18,10 +18,14 @@
 #include "benchprobe.h"
 #include "cli.h"
 #include "guiwatchdog.h"
+#include "memorytuning.h"
 #include "theme.h"
 #include "translator.h"
 
 int main(int argc, char *argv[]) {
+    // Before any thread exists, so every arena uses the same threshold (F0.8c).
+    chitra::memory::tuneAllocator();
+
     // Handle headless commands before QGuiApplication connects to a display.
     if (cli::isCliInvocation(argc, argv))
         return cli::run(argc, argv);
@@ -77,6 +81,11 @@ int main(int argc, char *argv[]) {
         QObject::connect(window, &QWindow::activeChanged, &backend, [window, &backend] {
             if (window->isActive())
                 backend.onWindowActivated();
+        });
+        // A hidden or minimized window gives back its decoded images and free heap (F0.8c).
+        QObject::connect(window, &QWindow::visibilityChanged, &backend, [&backend](QWindow::Visibility v) {
+            if (v == QWindow::Hidden || v == QWindow::Minimized)
+                backend.releaseMemory();
         });
     }
 

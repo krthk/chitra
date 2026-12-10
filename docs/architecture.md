@@ -35,7 +35,7 @@ Running `chitra probe` and `chitra probe --recheck` against a real iCloud accoun
 | **UI Stack** | **C++ / Qt Quick (CMake)** | Tauri (Rust + WebKitGTK), GTK4 | Sub-0.3s startup, GPU Scene Graph, zero IPC copy for 50k thumbnails, low RAM, native live Omarchy theme/rounding/language/launcher integration. Avoids WebKitGTK Wayland compositing overhead. |
 | **iCloud Sync Runtime** | **Python sidecar (`chitra-sync` on `pyicloud` 2026+)** | In-process C++ SRP/CloudKit; Rust sidecar on day 1 | Apple changes `idmsa.apple.com` SRP/headers ~yearly. Sync is 95%+ network-bound, so Python has negligible speed cost while inheriting community auth fixes quickly. Clean stdio JSON + SQLite WAL boundary makes a future Rust swap drop-in. |
 | **Grid Virtualization** | **C++ flattened row model (`QAbstractListModel`) + QML `ListView` (`reuseItems: true`)** | QML `GridView`; `QSqlQueryModel` | `GridView` does not support date section headers; `QSqlQueryModel` stutters on `fetchMore`. Loading ~50k lightweight structs `(id, local_day, flags)` takes ~2 MB RAM and recomputes rows in <1 ms on resize. |
-| **Disk Caching** | **Two-tier cache: pinned sharded thumbnails + separate LRU originals** | Unified LRU cache | A unified LRU causes scrolling to evict just-opened originals and vice versa. Keeping thumbnails pinned (~1–2 GB) makes 50k scrolling permanently instant while capping originals (~2–5 GB configurable). |
+| **Disk Caching** | **Two-tier cache: pinned sharded thumbnails + separate LRU originals** | Unified LRU cache | A unified LRU causes scrolling to evict just-opened originals and vice versa. Keeping thumbnails pinned makes scrolling permanently instant while capping originals (~2–5 GB configurable). Measured in F0.8c: real iCloud thumbnails average ~100 KB, so ~5 GB per 50k and ~30 GB at 300k; an optional `cache/thumbnail_cap_gb` keeps the newest thumbnails (always the newest year) and removes the oldest first, which re-download when shown (`ThumbnailCap`). |
 | **HEIC & Color Handling** | **Apple edited JPEG derivatives first; `kimageformats`/`libheif` in-process; Display P3 → sRGB via `QColorSpace`** | Spawning `ffmpeg` per image | Apple serves edited JPEG derivatives directly for viewer/clipboard; "Export Original" is a raw byte copy. `ffmpeg` subprocesses add spawn latency and drop ICC/Display P3 profiles. |
 | **CloudKit Sync Strategy** | **Capture `syncToken` before newest-first crawl, then `changes/zone` incremental sync + tombstones** | Periodic `records/query` polling | `startRank` pagination drifts when new photos arrive and cannot detect deletions. `changes/zone` handles additions, edits, favorites, and tombstones cleanly (with stale-token full resync fallback). |
 | **Refresh Trigger** | **Window activation (focus) + manual `R`** | Periodic timer polling | Matches "I just took a photo on my phone and opened Chitra", avoids rate-limiting Apple auth, and follows Omarchy's event-driven rule. |
@@ -179,15 +179,24 @@ classDiagram
     }
 
     class PhotoRowModel {
-        -QVector~LightAsset~ items
-        -QVector~GridRow~ rows
+        -SnapshotPtr snapshot
+        -QVector~int~ firstRowOfDay
         -int columns
         +setColumns(cols) void
-        +setFilter(view, source) void
-        +reloadFromDb() void
+        +resetSnapshot(snapshot) void
+        +applyUpdate(snapshot, dayRuns, reset) void
+        +fillLoaded(from, chunk) void
         +rowCount() int
         +data(index, role) QVariant
         +rowForDate(year, month) int
+    }
+
+    class CatalogLoader {
+        -CatalogDb ownConnection
+        -QThreadPool one worker
+        +startFullLoad(generation, filter) void
+        +startUpdate(generation, filter, base, verify) void
+        +waitAndDeliver(timeoutMs) bool
     }
 
     class ThumbImageProvider {
@@ -209,6 +218,8 @@ classDiagram
     }
 
     class CatalogDb {
+        +loadDayCounts(filter) QVector~DayCount~
+        +streamGridAssets(filter, afterRowid, sink) bool
         +loadLightAssets(filter) QVector~LightAsset~
         +getAssetDetail(assetId) AssetDetail
         +yearMonthBuckets(filter) QVector~DateBucket~
@@ -221,16 +232,18 @@ classDiagram
     Backend --> PhotoRowModel
     Backend --> CacheManager
     Backend --> CatalogDb
-    PhotoRowModel --> CatalogDb
+    Backend --> CatalogLoader
+    CatalogLoader --> CatalogDb
     ThumbImageProvider --> CacheManager
     ThumbImageProvider --> PhotoSource
 ```
 
 ### Key C++ Performance Contracts (50,000+ Scale)
-- **`LightAsset` in RAM:** ~40 bytes per item (`int64 rowid`, `QString/uint64 id`, `int32 localDayYYYYMMDD`, `int64 captureEpochMs`, `uint16 width`, `uint16 height`, `uint8 flags [favorite, video, live, edited, shared]`). For 50,000 items, the entire in-memory index is **~2 MB**.
-- **Flattened `PhotoRowModel`:** Emits rows of two types: `HeaderRow(dateLabel, localDay)` and `TileRow(assetIndices[0..N-1])`. On window resize, recomputing row slices for 50k items takes **< 1 ms**.
+- **`GridAsset` in RAM (F0.8):** the grid's in-memory index is an immutable `CatalogSnapshot` of `GridAsset`s in grid order (`local_day DESC, capture DESC, asset_id DESC`): three `int64`/`int32` sort and day fields, width, height, flags, and all text (source id, asset id, filename, checksums, local path) packed into one UTF-8 `QByteArray`. That is roughly 200 bytes per photo including the strings (an estimate, about 60 MB at 300k; the bench's steady RSS at 300k is 276 MB, down from 553 MB). `LightAsset` remains the detail type the actions (open, export, drag) build on demand from one `GridAsset`. There is no per-photo key hash: lookups by key go through `(local_day, capture)` binary search.
+- **Snapshot loading off the GUI thread (F0.8):** `CatalogLoader` owns its own read-only `CatalogDb` connection on a one-thread pool. A full load runs in one read transaction: it first posts the day skeleton (`GROUP BY local_day` on the covering grid index, ~10 ms at 300k), the counts and the newest 2,000 photos, then streams the rest in 25,000-row chunks that only fill already-placed slots. Rows, counts, the scrubber and keyboard navigation are therefore final from the first frame; at startup `Backend` waits only for that first part before `engine.load` (at 300k the first part arrives 16–20 ms after the request, the remaining rows by 410–430 ms; first grid frame 148 ms in the bench), so the window shows real thumbnails without a blank or jumping grid. After `catalog_batch`, the loader reads only `rowid > snapshot.maxRowid` (sidecar upserts add rows; in-place updates keep their rowid) and merges; if the visible count from the database disagrees with the merge (a tombstone), or when the sync goes idle and after local-folder rescans, it does a verify pass that reads everything and compares day by day. Either way the GUI receives a new snapshot plus the list of changed day runs, never 300k rows to diff. Superseded loads are dropped by generation number.
+- **Flattened `PhotoRowModel`:** rows are a header per day plus `ceil(dayCount / columns)` tile rows, derived from per-day first-row offsets (`O(days)` to recompute; row lookup is a binary search), never materialized per row. A column change is `O(days)` with inserts or removes at the tail and `dataChanged` for the rest, never a model reset (1.9 ms p50 / 3.2 ms max at 300k in the bench). A catalog update turns each changed day run into `beginInsertRows`/`beginRemoveRows` at that day's rows plus `dataChanged`; during the signals the model answers `rowCount()`/`data()` from a consistent mix of the old and new snapshots, so `QAbstractItemModelTester` holds. The QML grid captures the photo at the top of the viewport (and the focused tile, if visible) before a column change and restores it afterwards; inserts above the viewport keep visible rows in place.
 - **QML `ListView`:** Uses `reuseItems: true`, fixed row heights, `Image { cache: false; asynchronous: true; sourceSize: Qt.size(tilePx * dpr, tilePx * dpr) }`, and suppresses new decode requests while scroll velocity exceeds a fast-fling threshold.
-- **`ThumbImageProvider`:** Backed by a bounded `QThreadPool` (e.g. `max(2, cores/2)` threads), strictly honors `QQuickImageResponse::cancel()` when recycled tiles scroll offscreen, converts Display P3 → sRGB via `QColorSpace`, and stores decoded tiles in a byte-bounded `QCache<QString, QImage>` (150–250 MB).
+- **`ThumbImageProvider`:** Backed by a bounded `QThreadPool` (e.g. `max(2, cores/2)` threads), strictly honors `QQuickImageResponse::cancel()` when recycled tiles scroll offscreen, converts Display P3 → sRGB via `QColorSpace`, and stores decoded tiles in a byte-bounded `QCache<QString, QImage>`. Since F0.8c the grid reports its live tile count and tile size (`Backend::setThumbnailViewport`) and the thumbnail cache holds about three viewports of decoded tiles (8–128 MiB); viewer images use a separate 48 MiB cache emptied when the viewer closes, and a hidden window drops both. `main()` fixes glibc's mmap threshold at 64 KiB (`memory::tuneAllocator`) so freed images return to the OS instead of fragmenting thread arenas.
 
 ---
 
@@ -325,7 +338,7 @@ The schema is defined only by the numbered SQL files in `share/migrations/NNN_na
 
 ~/.cache/chitra/
 ├── thumbs/                     # Tier 1: Pinned JPEG thumbnails (sharded by checksum)
-│   └── a4/f9/a4f9...jpg        # Evicted only under explicit user action / emergency disk pressure
+│   └── a4/f9/a4f9...jpg        # Kept by default; with cache/thumbnail_cap_gb, oldest capture dates evicted first
 ├── display/                    # Tier 2a: Edited JPEG derivatives for fast viewer/clipboard
 │   └── 8c/11/8c11...jpg        # Shares Tier 2 LRU budget (default 2-5 GB, configurable)
 ├── videos/                     # Tier 2b: Playable video & Live Photo clips (lazy QtMultimedia)
@@ -361,9 +374,18 @@ When launched in daemon mode (`chitra-sync serve --db <path> --cache-dir <path>`
 |---|---|---|
 | `auth_state` | `{"event": "auth_state", "state": "authenticated\|needs_login\|needs_2fa\|adp_blocked\|session_expired", "hint": "..."}` | Drives in-GUI sign-in / 2FA banner or dialog |
 | `sync_progress` | `{"event": "sync_progress", "zone": "PrimarySync", "synced": 1200, "total": 54321, "phase": "crawl\|changes\|thumbs"}` | Updates subtle status bar progress |
-| `catalog_batch` | `{"event": "catalog_batch", "inserted": 100, "updated": 4, "deleted": 1}` | Signals C++ `PhotoRowModel` to reload lightweight index |
+| `catalog_batch` | `{"event": "catalog_batch", "inserted": 100, "updated": 4, "deleted": 1}` | Signals C++ to read new rows (`rowid` delta) into the grid snapshot off the GUI thread and apply them as row inserts; a verify pass on `sync_progress` idle catches updates and deletes. Coalesced by the sidecar (F0.8b), see below |
 | `asset_ready` | `{"event": "asset_ready", "asset_id": "...", "tier": "thumb\|display\|original\|video", "rel_path": "..."}` | Unblocks waiting `ThumbImageProvider`, viewer video player, or export |
 | `error` | `{"event": "error", "id": 6, "code": "rate_limited\|network\|adp\|auth", "message": "..."}` | Redacted error surfaced cleanly in the window |
+
+**`catalog_batch` coalescing (F0.8b, backward compatible).** The sidecar sends `catalog_batch` only after the changes it reports are committed. The first change after a quiet period is sent at once, so the first crawl page still appears immediately; after that, changes are summed and sent at most once per second (`CATALOG_BATCH_MIN_INTERVAL_SEC`). Anything pending is always sent before `sync_progress` with `phase: "idle"`, including when a sync stops on an error, so a reload on the idle transition sees every change. The counts in an event are totals since the previous event. `deleted` counts rows that went from shown to deleted exactly once each; `inserted` and `updated` stay approximate, as before (`updated` is always 0 and changed rows count as `inserted`). The UI only uses the event as a reload signal, and a consumer that sums the counts gets the same totals as before. At 300k assets the initial crawl sends 7–8 events instead of 1,501.
+
+**Scale behaviour of the sidecar (F0.8b).** Measured with `bin/sync-scale` (fake CloudKit, 300k assets):
+
+- *Initial crawl* stores newest-first pages of 100 assets, 200 rows per write transaction, with `crawl_offset` committed in the same transaction, so a crash at any point loses at most one uncommitted batch. Offsets are only estimates of where to continue. Every page after the first starts one rank before the last stored asset and must reach back to the crawl frontier (the capture time of the oldest stored asset). If it doesn't, remote deletions moved assets up, and the crawl rewinds (doubling) instead of skipping them. The crawl ends on an empty or short final page, not on the album count read when it started, so photos added during a crawl don't push the oldest assets past the end. De-duplication remembers only the last 1,000 ids, and only assets about to be downloaded are kept in memory.
+- *`changes/zone`* is applied while it streams: 500 changed assets are looked up, converted and upserted at a time, and tombstones are applied in transactions of 500 rows. Memory and lock hold stay flat for any delta size. After each applied step, the token of the last `changes/zone` page read in full is saved, so a delta that fails part way keeps its progress and the next sync continues there. A delta that fails before its first record still falls back to the newest-first crawl, as in v0.1. Tombstones only mark rows `is_deleted = 1`; the sidecar never removes rows. A deleted `CPLMaster` record marks its assets deleted, with one table scan per 500 masters (there is no `assets.master_id` index).
+- *Write lock:* every sidecar write is one `BEGIN IMMEDIATE` transaction. Bulk writers (tombstones and delta upserts) pause about as long as they held the lock, up to 50 ms, before the next transaction. Back-to-back transactions would otherwise starve the UI's writers, whose SQLite busy handler sleeps up to 100 ms between retries. A PASSIVE WAL checkpoint runs at the end of each sync.
+- *Download queue:* a heap ordered by priority. Viewer/export requests come first, then on-screen thumbnails in request order, then eager and background thumbnails newest capture first. Each `(asset, tier)` has at most one live entry. Re-requesting an item at a higher priority moves it up at once; before F0.8b it waited at its old priority. `cancel_fetches` drops queued items and their state immediately, and cancelled heap entries are compacted, so memory follows what the UI is currently asking for rather than everything it ever asked for. The resolver batch-resolves (`records/lookup`, 25 assets per RPC) only what workers are downloading plus the next 100 queued items. That always fits the 200-entry live-asset cache, so each asset is looked up once instead of being evicted and looked up again.
 
 ---
 
@@ -380,7 +402,7 @@ sequenceDiagram
     participant Apple as "iCloud (IDMSA + CloudKit)"
 
     User->>UI: Launch chitra (window opens < 0.3s)
-    UI->>DB: Load LightAsset index (~2 MB)
+    UI->>DB: Day skeleton + counts + newest 2,000 photos (worker thread); rest streams in
     DB-->>UI: Immediate offline grid from cached thumbs
     UI->>Sync: spawn chitra-sync serve + auth_resume
 
@@ -405,17 +427,20 @@ sequenceDiagram
     UI->>Sync: sync_start (incremental)
     alt First sync (no syncToken yet)
         Sync->>Apple: Fetch PrimarySync + SharedSync zone syncTokens + counts
-        loop Newest-first pages (100-200 items)
+        loop Newest-first pages (100 items, each overlapping the stored frontier by one)
             Sync->>Apple: records/query (DESC by assetDate)
             Apple-->>Sync: CPLAsset + CPLMaster batch
-            Sync->>DB: Upsert batch in WAL transaction
-            Sync-->>UI: catalog_batch + sync_progress
+            Sync->>DB: Upsert 200 rows + crawl_offset in one WAL transaction
+            Sync-->>UI: catalog_batch (coalesced) + sync_progress
         end
     else Subsequent sync (on window focus or R)
-        Sync->>Apple: changes/zone (since syncToken)
-        Apple-->>Sync: New/edited records + deleted tombstones + new syncToken
-        Sync->>DB: Apply deltas & tombstones in WAL transaction
-        Sync-->>UI: catalog_batch
+        loop Each changes/zone page (bounded steps, F0.8b)
+            Sync->>Apple: changes/zone (since syncToken)
+            Apple-->>Sync: New/edited records + deleted tombstones + page syncToken
+            Sync->>Apple: records/lookup for changed assets (500 per step)
+            Sync->>DB: Upsert + tombstones in short WAL transactions, then save page token
+        end
+        Sync-->>UI: catalog_batch (coalesced, flushed before idle)
     end
 ```
 

@@ -24,6 +24,15 @@ iterating, then the standard gate before handoff:
 ./bin/qa bench         # 300k-asset performance bench vs bench/baseline.json (build/qa-bench, bench.json)
 ```
 
+For sidecar (`sync/`) changes that affect crawl, `changes/zone`, the download queue or
+catalog writes, also run `bin/sync-scale` (F0.8b). It drives the real `chitra-sync` code
+against a deterministic fake CloudKit zone with 300k assets in temp directories, and
+reports crawl time, peak RSS, write-lock hold times seen by a separate "UI" process,
+SIGKILL/resume correctness, large-delta and mass-delete costs, and thumbnail backfill
+ordering, latency and cancellation. It is opt-in and takes a few minutes. Its
+small-scale counterpart, `sync/tests/test_sync_scale.py`, runs in every `bin/qa pr`.
+Record the load average it prints next to any numbers you quote.
+
 `bench` wraps `bin/bench --compare` (see README "Benchmarking"): it gates on RSS,
 idle CPU/wakeups and the startup module set everywhere, and on timings only on the
 machine that recorded the baseline. Run it on a quiet machine, not alongside other

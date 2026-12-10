@@ -27,6 +27,7 @@ import datetime as dt
 import os
 import re
 import sqlite3
+import time
 from dataclasses import dataclass, field
 from importlib import resources
 from importlib.resources.abc import Traversable
@@ -189,6 +190,29 @@ def _write_backup(db_path: Path, from_version: int, max_backups: int) -> Path:
     return target
 
 
+def _switch_to_wal(conn: sqlite3.Connection, timeout_sec: float) -> None:
+    """``PRAGMA journal_mode = WAL``, waiting out other openers doing the same.
+
+    SQLite does not call the busy handler for every lock this pragma takes:
+    when several processes open a new database at once, the losers can get
+    "database is locked" at once instead of waiting (about 6% of 6-way races).
+    Retry with a short backoff for up to ``timeout_sec``.
+    """
+    deadline = time.monotonic() + timeout_sec
+    delay = 0.005
+    while True:
+        try:
+            conn.execute("PRAGMA journal_mode = WAL")
+            return
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc).lower() or time.monotonic() >= deadline:
+                raise MigrationError(
+                    f"Could not lock the photo library to upgrade it ({exc}); another process may be using it."
+                ) from exc
+            time.sleep(delay)
+            delay = min(delay * 2, 0.1)
+
+
 def migrate(
     db_path: Path,
     *,
@@ -216,7 +240,7 @@ def migrate(
 
         # The backup reader must not block on the migrating writer, so switch to
         # WAL first; journal_mode can't change inside a transaction.
-        conn.execute("PRAGMA journal_mode = WAL")
+        _switch_to_wal(conn, lock_timeout_sec)
         try:
             conn.execute("BEGIN IMMEDIATE")
         except sqlite3.OperationalError as exc:

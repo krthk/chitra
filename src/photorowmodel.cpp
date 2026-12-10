@@ -5,88 +5,120 @@
 #include <QLocale>
 #include <QUrl>
 
+#include <algorithm>
+
 namespace chitra {
 
 namespace {
 
-bool assetEquals(const LightAsset &a, const LightAsset &b) {
-    return a.assetId == b.assetId
-        && a.sourceId == b.sourceId
-        && a.localDay == b.localDay
-        && a.flags == b.flags
-        && a.thumbChecksum == b.thumbChecksum
-        && a.editedChecksum == b.editedChecksum
-        && a.originalChecksum == b.originalChecksum
-        && a.filename == b.filename
-        && a.localPath == b.localPath
-        && a.captureEpochMs == b.captureEpochMs
-        && a.addedEpochMs == b.addedEpochMs
-        && a.width == b.width
-        && a.height == b.height;
-}
+const QVector<int> kNoRows{0};
 
-bool assetsEqual(const QVector<LightAsset> &a, const QVector<LightAsset> &b) {
-    if (a.size() != b.size())
+bool splitKey(const QString &compositeKey, QByteArray *sourceId, QByteArray *assetId) {
+    const int bar = int(compositeKey.indexOf(QLatin1Char('|')));
+    if (bar < 0)
         return false;
-    for (int i = 0; i < a.size(); ++i) {
-        if (!assetEquals(a[i], b[i]))
-            return false;
-    }
+    *sourceId = compositeKey.left(bar).toUtf8();
+    *assetId = compositeKey.mid(bar + 1).toUtf8();
     return true;
 }
 
-bool isPrefixPreservingAppend(const QVector<LightAsset> &oldItems, const QVector<LightAsset> &newItems) {
-    if (oldItems.isEmpty() || newItems.size() < oldItems.size())
-        return false;
-    for (int i = 0; i < oldItems.size(); ++i) {
-        if (!assetEquals(oldItems[i], newItems[i]))
-            return false;
-    }
-    return true;
-}
-
-bool rowsIdentical(const PhotoRowModel::GridRow &a, const QVector<LightAsset> &oldItems,
-                   const PhotoRowModel::GridRow &b, const QVector<LightAsset> &newItems) {
-    if (a.isHeader != b.isHeader || a.localDay != b.localDay
-        || a.startIndex != b.startIndex || a.count != b.count) {
-        return false;
-    }
-    if (a.isHeader)
-        return a.headerLabel == b.headerLabel;
-    for (int k = 0; k < a.count; ++k) {
-        if (!assetEquals(oldItems[a.startIndex + k], newItems[b.startIndex + k]))
-            return false;
-    }
-    return true;
+std::string_view view(const QByteArray &b) {
+    return std::string_view(b.constData(), size_t(b.size()));
 }
 
 } // namespace
 
-PhotoRowModel::PhotoRowModel(QObject *parent) : QAbstractListModel(parent) {}
+PhotoRowModel::PhotoRowModel(QObject *parent) : QAbstractListModel(parent), m_firstRow(kNoRows) {}
+
+QVector<int> PhotoRowModel::computeFirstRows(const CatalogSnapshot &snap, int cols) const {
+    QVector<int> out;
+    out.resize(snap.days.size() + 1);
+    int row = 0;
+    for (int d = 0; d < snap.days.size(); ++d) {
+        out[d] = row;
+        row += 1 + (snap.days[d].count + cols - 1) / cols;
+    }
+    out[snap.days.size()] = row;
+    return out;
+}
+
+int PhotoRowModel::structuralRowCount() const {
+    if (!m_transition.active)
+        return m_firstRow.last();
+    const auto &oldRows = m_transition.oldFirstRow;
+    return m_firstRow[m_transition.newDay] + (oldRows.last() - oldRows[m_transition.oldDay]);
+}
+
+PhotoRowModel::Located PhotoRowModel::locateIn(const Layout &layout, int row) {
+    Located out;
+    const QVector<int> &fr = *layout.firstRow;
+    if (!layout.snap || row < 0 || row >= fr.last() || fr.size() < 2)
+        return out;
+    auto it = std::upper_bound(fr.cbegin(), fr.cend() - 1, row);
+    out.snap = layout.snap;
+    out.day = int(it - fr.cbegin()) - 1;
+    out.tile = row - fr[out.day] - 1;
+    return out;
+}
+
+PhotoRowModel::Located PhotoRowModel::locate(int row) const {
+    if (!m_transition.active)
+        return locateIn(Layout{m_snap.get(), &m_firstRow}, row);
+    const int newPrefix = m_firstRow[m_transition.newDay];
+    if (row < newPrefix)
+        return locateIn(Layout{m_snap.get(), &m_firstRow}, row);
+    const int oldRow = row - newPrefix + m_transition.oldFirstRow[m_transition.oldDay];
+    return locateIn(Layout{m_transition.oldSnap.get(), &m_transition.oldFirstRow}, oldRow);
+}
+
+PhotoRowModel::GridRow PhotoRowModel::rowAt(int row) const {
+    GridRow out;
+    const Located loc = locate(row);
+    if (!loc.snap)
+        return out;
+    const DayGroup &day = loc.snap->days[loc.day];
+    out.localDay = day.localDay;
+    if (loc.tile < 0) {
+        out.isHeader = true;
+        out.startIndex = day.first;
+        out.count = day.count;
+    } else {
+        const int offset = loc.tile * m_columns;
+        out.startIndex = day.first + offset;
+        out.count = qMin(m_columns, day.count - offset);
+    }
+    return out;
+}
 
 int PhotoRowModel::rowCount(const QModelIndex &parent) const {
-    return parent.isValid() ? 0 : m_rows.size();
+    return parent.isValid() ? 0 : structuralRowCount();
 }
 
 QVariant PhotoRowModel::data(const QModelIndex &index, int role) const {
-    if (!index.isValid() || index.row() < 0 || index.row() >= m_rows.size())
+    if (!index.isValid() || index.row() < 0 || index.row() >= structuralRowCount())
         return {};
+    const Located loc = locate(index.row());
+    if (!loc.snap)
+        return {};
+    const DayGroup &day = loc.snap->days[loc.day];
+    const bool header = loc.tile < 0;
+    const int start = header ? day.first : day.first + loc.tile * m_columns;
+    const int count = header ? day.count : qMin(m_columns, day.count - loc.tile * m_columns);
 
-    const GridRow &row = m_rows.at(index.row());
     switch (role) {
-    case IsHeaderRole:      return row.isHeader;
-    case LocalDayRole:      return row.localDay;
-    case HeaderLabelRole:   return row.headerLabel;
-    case HeaderCountRole:   return row.count;
-    case RowStartIndexRole: return row.startIndex;
-    case RowTileCountRole:  return row.count;
+    case IsHeaderRole:      return header;
+    case LocalDayRole:      return day.localDay;
+    case HeaderLabelRole:   return header ? formatDayLabel(day.localDay) : QString();
+    case HeaderCountRole:   return count;
+    case RowStartIndexRole: return start;
+    case RowTileCountRole:  return count;
     case RowTilesRole: {
-        if (row.isHeader)
+        if (header)
             return QVariantList{};
         QVariantList tiles;
-        tiles.reserve(row.count);
-        for (int i = 0; i < row.count; ++i)
-            tiles.push_back(lightAssetToMap(row.startIndex + i, false));
+        tiles.reserve(count);
+        for (int i = 0; i < count; ++i)
+            tiles.push_back(lightAssetToMap(*loc.snap, start + i, false));
         return tiles;
     }
     default:
@@ -110,9 +142,38 @@ void PhotoRowModel::setColumns(int cols) {
     const int clamped = qBound(1, cols, 24);
     if (m_columns == clamped)
         return;
-    m_columns = clamped;
-    QVector<LightAsset> current = std::move(m_items);
-    applyReset(std::move(current));
+    emit columnsAboutToChange();
+    if (!m_snap || m_snap->days.isEmpty()) {
+        m_columns = clamped;
+        if (m_snap)
+            m_firstRow = computeFirstRows(*m_snap, m_columns);
+        emit columnsChanged();
+        return;
+    }
+
+    // Same photos, same days: only the number of tile rows per day changes. The rows keep
+    // their delegates (no reset), the tail grows or shrinks, and every row's data changes.
+    const int oldCount = m_firstRow.last();
+    QVector<int> next = computeFirstRows(*m_snap, clamped);
+    const int newCount = next.last();
+    if (newCount > oldCount) {
+        beginInsertRows(QModelIndex(), oldCount, newCount - 1);
+        m_columns = clamped;
+        m_firstRow = std::move(next);
+        endInsertRows();
+    } else if (newCount < oldCount) {
+        beginRemoveRows(QModelIndex(), newCount, oldCount - 1);
+        m_columns = clamped;
+        m_firstRow = std::move(next);
+        endRemoveRows();
+    } else {
+        m_columns = clamped;
+        m_firstRow = std::move(next);
+    }
+    const int kept = qMin(oldCount, newCount);
+    if (kept > 0)
+        emit dataChanged(index(0), index(kept - 1));
+    rebuildBucketsIfChanged();
     emit columnsChanged();
     emit assetsChanged();
 }
@@ -121,96 +182,137 @@ void PhotoRowModel::setNewCutoffEpochMs(qint64 epochMs) {
     if (m_newCutoffEpochMs == epochMs)
         return;
     m_newCutoffEpochMs = epochMs;
-    if (!m_rows.isEmpty())
-        emit dataChanged(index(0), index(m_rows.size() - 1), {RowTilesRole});
+    const int rows = rowCount();
+    if (rows > 0)
+        emit dataChanged(index(0), index(rows - 1), {RowTilesRole});
     emit assetsChanged();
 }
 
-bool PhotoRowModel::setAssets(QVector<LightAsset> assets) {
-    // Fast no-op path: skip all layout & signal churn when nothing actually changed.
-    if (assetsEqual(m_items, assets))
-        return false;
+void PhotoRowModel::resetSnapshot(SnapshotPtr snap) {
+    beginResetModel();
+    m_transition = Transition();
+    m_snap = std::move(snap);
+    m_firstRow = m_snap ? computeFirstRows(*m_snap, m_columns) : kNoRows;
+    endResetModel();
+    rebuildBuckets();
+    emit assetsChanged();
+}
 
-    // Transitioning to or from empty has no existing delegates to preserve.
-    if (m_rows.isEmpty() || assets.isEmpty()) {
-        applyReset(std::move(assets));
+void PhotoRowModel::applyUpdate(SnapshotPtr next, const QVector<DayRun> &runs, bool reset) {
+    if (!next)
+        return;
+    const bool emptyEitherSide = !m_snap || m_snap->items.isEmpty() || next->items.isEmpty();
+    bool runsFit = !runs.isEmpty();
+    if (runsFit && m_snap) {
+        int prevOld = 0, prevNew = 0;
+        for (const DayRun &r : runs) {
+            if (r.oldBegin < prevOld || r.newBegin < prevNew || r.oldEnd < r.oldBegin || r.newEnd < r.newBegin
+                || r.oldEnd > m_snap->days.size() || r.newEnd > next->days.size()
+                || (r.oldBegin - prevOld) != (r.newBegin - prevNew)) {
+                runsFit = false;
+                break;
+            }
+            prevOld = r.oldEnd;
+            prevNew = r.newEnd;
+        }
+        runsFit = runsFit && (m_snap->days.size() - prevOld) == (next->days.size() - prevNew);
+    }
+    if (reset || emptyEitherSide || !runsFit) {
+        resetSnapshot(std::move(next));
+        return;
+    }
+
+    const int oldTotal = m_snap->size();
+    m_transition.active = true;
+    m_transition.oldFirstRow = m_firstRow;
+    m_transition.oldSnap = std::move(m_snap);
+    m_transition.newDay = 0;
+    m_transition.oldDay = 0;
+    m_snap = std::move(next);
+    m_firstRow = computeFirstRows(*m_snap, m_columns);
+
+    int firstChanged = -1;
+    for (const DayRun &run : runs) {
+        // Days before the run are the same in both snapshots, so moving the boundary over
+        // them changes no row.
+        m_transition.newDay = run.newBegin;
+        m_transition.oldDay = run.oldBegin;
+        const int start = m_firstRow[run.newBegin];
+        const int oldRows = m_transition.oldFirstRow[run.oldEnd] - m_transition.oldFirstRow[run.oldBegin];
+        const int newRows = m_firstRow[run.newEnd] - m_firstRow[run.newBegin];
+        if (firstChanged < 0)
+            firstChanged = start;
+        if (newRows > oldRows) {
+            beginInsertRows(QModelIndex(), start + oldRows, start + newRows - 1);
+            m_transition.newDay = run.newEnd;
+            m_transition.oldDay = run.oldEnd;
+            endInsertRows();
+        } else if (newRows < oldRows) {
+            beginRemoveRows(QModelIndex(), start + newRows, start + oldRows - 1);
+            m_transition.newDay = run.newEnd;
+            m_transition.oldDay = run.oldEnd;
+            endRemoveRows();
+        } else {
+            m_transition.newDay = run.newEnd;
+            m_transition.oldDay = run.oldEnd;
+        }
+    }
+    m_transition = Transition();
+
+    // Photos inside changed days moved between rows, and every later row's flat indices
+    // shifted: refresh from the first changed row down. Only instantiated delegates read it.
+    const int rows = rowCount();
+    if (firstChanged >= 0 && firstChanged < rows)
+        emit dataChanged(index(firstChanged), index(rows - 1));
+    const bool bucketsChanged = rebuildBucketsIfChanged();
+    if (bucketsChanged || oldTotal != m_snap->size() || firstChanged >= 0)
         emit assetsChanged();
+}
+
+void PhotoRowModel::adoptEquivalentSnapshot(SnapshotPtr snap) {
+    if (!snap)
+        return;
+    if (!m_snap || m_snap->size() != snap->size() || m_snap->days.size() != snap->days.size()) {
+        resetSnapshot(std::move(snap));
+        return;
+    }
+    m_snap = std::move(snap);
+}
+
+void PhotoRowModel::fillLoaded(int from, QVector<GridAsset> &&chunk) {
+    if (!m_snap || chunk.isEmpty() || from < 0 || from + chunk.size() > m_snap->items.size())
+        return;
+    const int end = from + int(chunk.size());
+    for (int k = 0; k < chunk.size(); ++k)
+        m_snap->items[from + k] = std::move(chunk[k]);
+    m_snap->loaded = qMax(m_snap->loaded, end);
+    const int firstRow = qMax(0, rowForAssetIndex(from) - 1);
+    const int lastRow = rowForAssetIndex(end - 1);
+    if (lastRow >= firstRow)
+        emit dataChanged(index(firstRow), index(lastRow), {RowTilesRole});
+}
+
+bool PhotoRowModel::setAssets(const QVector<LightAsset> &assets) {
+    auto next = std::make_shared<CatalogSnapshot>();
+    next->items.reserve(assets.size());
+    for (const LightAsset &a : assets)
+        next->items.push_back(GridAsset::fromLightAsset(a));
+    next->loaded = next->size();
+    next->rebuildDays();
+    if (m_snap) {
+        next->maxRowid = m_snap->maxRowid;
+        if (m_snap->items == next->items)
+            return false;
+    } else if (next->items.isEmpty()) {
+        return false;
+    }
+    if (!m_snap || m_snap->items.isEmpty() || next->items.isEmpty()
+        || !m_snap->daysMonotonic() || !next->daysMonotonic()) {
+        resetSnapshot(std::move(next));
         return true;
     }
-
-    const bool prefixAppend = isPrefixPreservingAppend(m_items, assets);
-    BuiltLayout next = buildLayout(assets);
-    const int oldRowCount = m_rows.size();
-    const int newRowCount = next.rows.size();
-
-    int commonPrefix = 0;
-    const int maxCommon = qMin(oldRowCount, newRowCount);
-    while (commonPrefix < maxCommon) {
-        const bool same = prefixAppend
-            ? (m_rows[commonPrefix].isHeader == next.rows[commonPrefix].isHeader
-               && m_rows[commonPrefix].localDay == next.rows[commonPrefix].localDay
-               && m_rows[commonPrefix].startIndex == next.rows[commonPrefix].startIndex
-               && m_rows[commonPrefix].count == next.rows[commonPrefix].count)
-            : rowsIdentical(m_rows[commonPrefix], m_items, next.rows[commonPrefix], assets);
-        if (!same)
-            break;
-        ++commonPrefix;
-    }
-
-    auto commitItems = [&](QVector<LightAsset> &&incoming) {
-        if (prefixAppend) {
-            const int oldItemCount = m_items.size();
-            m_items = std::move(incoming);
-            m_keyToAssetIndex.reserve(m_items.size());
-            for (int i = oldItemCount; i < m_items.size(); ++i)
-                m_keyToAssetIndex.insert(m_items[i].compositeKey(), i);
-        } else {
-            m_items = std::move(incoming);
-            m_keyToAssetIndex.clear();
-            m_keyToAssetIndex.reserve(m_items.size());
-            for (int i = 0; i < m_items.size(); ++i)
-                m_keyToAssetIndex.insert(m_items[i].compositeKey(), i);
-        }
-        m_assetToRow = std::move(next.assetToRow);
-        m_dateBuckets = std::move(next.dateBuckets);
-    };
-
-    // Zero-reset incremental updates for pure tail appends, timezone inversions,
-    // multi-zone (PrimarySync + SharedSync-*) inserts, metadata edits, and deletions.
-    if (newRowCount > oldRowCount) {
-        commitItems(std::move(assets));
-        for (int r = commonPrefix; r < oldRowCount; ++r)
-            m_rows[r] = std::move(next.rows[r]);
-        if (commonPrefix < oldRowCount)
-            emit dataChanged(index(commonPrefix), index(oldRowCount - 1));
-
-        beginInsertRows(QModelIndex(), oldRowCount, newRowCount - 1);
-        m_rows.reserve(newRowCount);
-        for (int r = oldRowCount; r < newRowCount; ++r)
-            m_rows.push_back(std::move(next.rows[r]));
-        endInsertRows();
-    } else if (newRowCount == oldRowCount) {
-        int lastChanged = newRowCount - 1;
-        while (lastChanged > commonPrefix
-               && rowsIdentical(m_rows[lastChanged], m_items, next.rows[lastChanged], assets)) {
-            --lastChanged;
-        }
-        commitItems(std::move(assets));
-        for (int r = commonPrefix; r <= lastChanged; ++r)
-            m_rows[r] = std::move(next.rows[r]);
-        if (commonPrefix <= lastChanged)
-            emit dataChanged(index(commonPrefix), index(lastChanged));
-    } else {
-        beginRemoveRows(QModelIndex(), newRowCount, oldRowCount - 1);
-        commitItems(std::move(assets));
-        m_rows = std::move(next.rows);
-        endRemoveRows();
-
-        if (commonPrefix < newRowCount)
-            emit dataChanged(index(commonPrefix), index(newRowCount - 1));
-    }
-
-    emit assetsChanged();
+    const QVector<DayRun> runs = dayRuns(m_snap->days, next->days, changedDays(*m_snap, *next));
+    applyUpdate(std::move(next), runs, runs.size() > 256);
     return true;
 }
 
@@ -218,169 +320,179 @@ void PhotoRowModel::reformatLabels() {
     m_dayLabelCache.clear();
     m_monthLabelCache.clear();
     m_dayLabelCacheDate = QDate();
-    if (m_rows.isEmpty())
+    const int rows = rowCount();
+    if (rows == 0)
         return;
-    QVector<LightAsset> current = std::move(m_items);
-    applyReset(std::move(current));
+    emit dataChanged(index(0), index(rows - 1));
+    rebuildBuckets();
     emit assetsChanged();
 }
 
+LightAsset PhotoRowModel::assetDetail(int flatIndex) const {
+    if (!m_snap || flatIndex < 0 || flatIndex >= m_snap->items.size())
+        return {};
+    return m_snap->items.at(flatIndex).toLightAsset();
+}
+
+QString PhotoRowModel::compositeKeyAt(int flatIndex) const {
+    if (!isLoaded(flatIndex))
+        return {};
+    return m_snap->items.at(flatIndex).compositeKey();
+}
+
+AssetLocator PhotoRowModel::locatorAt(int flatIndex) const {
+    if (!isLoaded(flatIndex))
+        return {};
+    const GridAsset &a = m_snap->items.at(flatIndex);
+    return AssetLocator{a.compositeKey(), a.localDay, a.captureEpochMs};
+}
+
+int PhotoRowModel::findAsset(const AssetLocator &locator) const {
+    QByteArray src, id;
+    if (!m_snap || !locator.isValid() || !splitKey(locator.key, &src, &id))
+        return -1;
+    const auto &items = m_snap->items;
+    const auto begin = items.cbegin();
+    const auto end = items.cbegin() + m_snap->loaded;
+    // Grid order is (localDay DESC, captureEpochMs DESC, ...): find the first photo at the
+    // locator's position, then check the few that share it.
+    auto it = std::lower_bound(begin, end, locator, [](const GridAsset &a, const AssetLocator &l) {
+        if (a.localDay != l.localDay)
+            return a.localDay > l.localDay;
+        return a.captureEpochMs > l.captureEpochMs;
+    });
+    for (; it != end && it->localDay == locator.localDay && it->captureEpochMs == locator.captureEpochMs; ++it) {
+        if (it->hasKey(view(src), view(id)))
+            return int(it - begin);
+    }
+    // The photo's date changed (or it is gone): look everywhere.
+    for (auto scan = begin; scan != end; ++scan) {
+        if (scan->hasKey(view(src), view(id)))
+            return int(scan - begin);
+    }
+    return -1;
+}
+
 int PhotoRowModel::indexForKey(const QString &compositeKey) const {
-    return m_keyToAssetIndex.value(compositeKey, -1);
+    QByteArray src, id;
+    if (!m_snap || !splitKey(compositeKey, &src, &id))
+        return -1;
+    for (int i = 0; i < m_snap->loaded; ++i) {
+        if (m_snap->items[i].hasKey(view(src), view(id)))
+            return i;
+    }
+    return -1;
 }
 
 QVariantMap PhotoRowModel::assetAt(int flatIndex) const {
-    if (flatIndex < 0 || flatIndex >= m_items.size())
+    if (!isLoaded(flatIndex))
         return {};
-    return lightAssetToMap(flatIndex, true);
+    return lightAssetToMap(*m_snap, flatIndex, true);
 }
 
 int PhotoRowModel::rowForAssetIndex(int flatIndex) const {
-    if (flatIndex < 0 || flatIndex >= m_assetToRow.size())
+    if (!m_snap)
         return -1;
-    return m_assetToRow.at(flatIndex);
+    const int d = m_snap->dayOfAsset(flatIndex);
+    if (d < 0)
+        return -1;
+    return m_firstRow[d] + 1 + (flatIndex - m_snap->days[d].first) / m_columns;
 }
 
 int PhotoRowModel::firstRowForYearMonth(int year, int month) const {
-    for (const QVariant &v : m_dateBuckets) {
-        const QVariantMap m = v.toMap();
-        if (m.value(QStringLiteral("year")).toInt() == year
-            && m.value(QStringLiteral("month")).toInt() == month) {
-            return m.value(QStringLiteral("firstRow")).toInt();
-        }
+    if (!m_snap)
+        return 0;
+    const int ym = year * 100 + month;
+    for (int d = 0; d < m_snap->days.size(); ++d) {
+        if (m_snap->days[d].localDay / 100 == ym)
+            return m_firstRow[d];
     }
     return 0;
 }
 
 int PhotoRowModel::assetIndexAt(int row, int col) const {
-    if (row < 0 || row >= m_rows.size())
+    if (row < 0 || row >= rowCount())
         return -1;
-    const GridRow &r = m_rows.at(row);
+    const GridRow r = rowAt(row);
     if (r.isHeader || col < 0 || col >= r.count)
         return -1;
     return r.startIndex + col;
 }
 
 QString PhotoRowModel::monthLabelForRow(int rowIndex) const {
-    if (rowIndex < 0 || rowIndex >= m_rows.size())
+    if (rowIndex < 0 || rowIndex >= rowCount())
         return {};
-    const int day = m_rows.at(rowIndex).localDay;
-    const int year = day / 10000;
-    const int month = (day / 100) % 100;
-    return formatMonthLabel(year, month);
+    const int day = rowAt(rowIndex).localDay;
+    return formatMonthLabel(day / 10000, (day / 100) % 100);
 }
 
 int PhotoRowModel::moveRowPreservingColumn(int currentFlatIndex, int deltaRows) const {
-    if (m_items.isEmpty() || m_rows.isEmpty())
+    const int total = totalAssets();
+    const int rows = rowCount();
+    if (total == 0 || rows == 0)
         return -1;
-    const int idx = (currentFlatIndex < 0) ? 0 : qBound(0, currentFlatIndex, m_items.size() - 1);
+    const int idx = (currentFlatIndex < 0) ? 0 : qBound(0, currentFlatIndex, total - 1);
     if (deltaRows == 0)
         return idx;
 
     const int startRow = rowForAssetIndex(idx);
-    if (startRow < 0 || startRow >= m_rows.size())
+    if (startRow < 0 || startRow >= rows)
         return idx;
 
-    const int col = idx - m_rows.at(startRow).startIndex;
+    const int col = idx - rowAt(startRow).startIndex;
     int targetRow = startRow;
     int remaining = qAbs(deltaRows);
     const int dir = (deltaRows > 0) ? 1 : -1;
-    for (int probe = startRow + dir; probe >= 0 && probe < m_rows.size() && remaining > 0; probe += dir) {
-        if (!m_rows.at(probe).isHeader && m_rows.at(probe).count > 0) {
+    for (int probe = startRow + dir; probe >= 0 && probe < rows && remaining > 0; probe += dir) {
+        const GridRow r = rowAt(probe);
+        if (!r.isHeader && r.count > 0) {
             targetRow = probe;
             --remaining;
         }
     }
 
-    const GridRow &dest = m_rows.at(targetRow);
+    const GridRow dest = rowAt(targetRow);
     if (dest.isHeader || dest.count <= 0)
         return idx;
     return dest.startIndex + qBound(0, col, dest.count - 1);
 }
 
-void PhotoRowModel::applyReset(QVector<LightAsset> items) {
-    beginResetModel();
-    m_items = std::move(items);
-    m_keyToAssetIndex.clear();
-    m_keyToAssetIndex.reserve(m_items.size());
-    for (int i = 0; i < m_items.size(); ++i)
-        m_keyToAssetIndex.insert(m_items[i].compositeKey(), i);
-
-    BuiltLayout built = buildLayout(m_items);
-    m_rows = std::move(built.rows);
-    m_assetToRow = std::move(built.assetToRow);
-    m_dateBuckets = std::move(built.dateBuckets);
-    endResetModel();
+void PhotoRowModel::rebuildBuckets() {
+    QVariantList buckets;
+    if (m_snap) {
+        int currentYm = -1;
+        QVariantMap bucket;
+        for (int d = 0; d < m_snap->days.size(); ++d) {
+            const DayGroup &day = m_snap->days[d];
+            const int year = day.localDay / 10000;
+            const int month = (day.localDay / 100) % 100;
+            const int ym = year * 100 + month;
+            if (ym != currentYm) {
+                if (currentYm != -1)
+                    buckets.push_back(bucket);
+                currentYm = ym;
+                bucket = QVariantMap{
+                    {QStringLiteral("year"), year},
+                    {QStringLiteral("month"), month},
+                    {QStringLiteral("label"), formatMonthLabel(year, month)},
+                    {QStringLiteral("yearLabel"), year > 0 ? QString::number(year) : QStringLiteral("?")},
+                    {QStringLiteral("count"), day.count},
+                    {QStringLiteral("firstRow"), m_firstRow[d]},
+                };
+            } else {
+                bucket[QStringLiteral("count")] = bucket[QStringLiteral("count")].toInt() + day.count;
+            }
+        }
+        if (currentYm != -1)
+            buckets.push_back(bucket);
+    }
+    m_dateBuckets = std::move(buckets);
 }
 
-PhotoRowModel::BuiltLayout PhotoRowModel::buildLayout(const QVector<LightAsset> &items) const {
-    BuiltLayout out;
-    const int n = items.size();
-    out.assetToRow.resize(n);
-    out.rows.reserve(n / qMax(1, m_columns) + 256);
-
-    int currentYm = -1;
-    QVariantMap currentBucket;
-    int i = 0;
-
-    while (i < n) {
-        const int day = items[i].localDay;
-        int dayEnd = i + 1;
-        while (dayEnd < n && items[dayEnd].localDay == day)
-            ++dayEnd;
-
-        const int dayCount = dayEnd - i;
-        const int headerRowIndex = out.rows.size();
-
-        GridRow header;
-        header.isHeader = true;
-        header.localDay = day;
-        header.headerLabel = formatDayLabel(day);
-        header.startIndex = i;
-        header.count = dayCount;
-        out.rows.push_back(std::move(header));
-
-        const int year = day / 10000;
-        const int month = (day / 100) % 100;
-        const int ym = year * 100 + month;
-        if (ym != currentYm) {
-            if (currentYm != -1)
-                out.dateBuckets.push_back(currentBucket);
-            currentYm = ym;
-            const QString monthLabel = formatMonthLabel(year, month);
-            currentBucket = QVariantMap{
-                {QStringLiteral("year"), year},
-                {QStringLiteral("month"), month},
-                {QStringLiteral("label"), monthLabel},
-                {QStringLiteral("yearLabel"), year > 0 ? QString::number(year) : QStringLiteral("?")},
-                {QStringLiteral("count"), dayCount},
-                {QStringLiteral("firstRow"), headerRowIndex},
-            };
-        } else {
-            currentBucket[QStringLiteral("count")] = currentBucket[QStringLiteral("count")].toInt() + dayCount;
-        }
-
-        for (int pos = i; pos < dayEnd; pos += m_columns) {
-            const int slice = qMin(m_columns, dayEnd - pos);
-            const int rowIdx = out.rows.size();
-            GridRow tileRow;
-            tileRow.isHeader = false;
-            tileRow.localDay = day;
-            tileRow.startIndex = pos;
-            tileRow.count = slice;
-            out.rows.push_back(std::move(tileRow));
-
-            for (int k = 0; k < slice; ++k)
-                out.assetToRow[pos + k] = rowIdx;
-        }
-
-        i = dayEnd;
-    }
-
-    if (currentYm != -1)
-        out.dateBuckets.push_back(currentBucket);
-
-    return out;
+bool PhotoRowModel::rebuildBucketsIfChanged() {
+    const QVariantList before = m_dateBuckets;
+    rebuildBuckets();
+    return before != m_dateBuckets;
 }
 
 QString PhotoRowModel::formatDayLabel(int localDay) const {
@@ -433,11 +545,21 @@ QString PhotoRowModel::formatMonthLabel(int year, int month) const {
     return label;
 }
 
-QVariantMap PhotoRowModel::lightAssetToMap(int flatIndex, bool includeDateText) const {
-    const LightAsset &a = m_items.at(flatIndex);
+QVariantMap PhotoRowModel::lightAssetToMap(const CatalogSnapshot &snap, int flatIndex, bool includeDateText) const {
+    const GridAsset &a = snap.items.at(flatIndex);
+    if (!a.isLoaded()) {
+        // Not read yet (startup fill): an empty tile in the right place, filled in shortly.
+        return QVariantMap{
+            {QStringLiteral("flatIndex"), flatIndex},
+            {QStringLiteral("compositeKey"), QString()},
+            {QStringLiteral("thumbUrl"), QString()},
+            {QStringLiteral("displayUrl"), QString()},
+        };
+    }
     const QString key = a.compositeKey();
     const QString encodedKey = QString::fromUtf8(QUrl::toPercentEncoding(key));
-    const QString revPart = a.thumbChecksum.isEmpty() ? QStringLiteral("0") : QString::fromUtf8(QUrl::toPercentEncoding(a.thumbChecksum.left(16)));
+    const QString thumbChecksum = a.string(GridAsset::ThumbChecksum);
+    const QString revPart = thumbChecksum.isEmpty() ? QStringLiteral("0") : QString::fromUtf8(QUrl::toPercentEncoding(thumbChecksum.left(16)));
     const QString thumbUrl = QStringLiteral("image://chitra/thumb/%1?r=%2").arg(encodedKey, revPart);
     const QString displayUrl = QStringLiteral("image://chitra/display/%1?r=%2").arg(encodedKey, revPart);
 
@@ -445,10 +567,10 @@ QVariantMap PhotoRowModel::lightAssetToMap(int flatIndex, bool includeDateText) 
 
     QVariantMap map{
         {QStringLiteral("flatIndex"), flatIndex},
-        {QStringLiteral("sourceId"), a.sourceId},
-        {QStringLiteral("assetId"), a.assetId},
+        {QStringLiteral("sourceId"), a.sourceId()},
+        {QStringLiteral("assetId"), a.assetId()},
         {QStringLiteral("compositeKey"), key},
-        {QStringLiteral("filename"), a.filename},
+        {QStringLiteral("filename"), a.string(GridAsset::Filename)},
         {QStringLiteral("localDay"), a.localDay},
         {QStringLiteral("width"), a.width},
         {QStringLiteral("height"), a.height},
@@ -459,7 +581,7 @@ QVariantMap PhotoRowModel::lightAssetToMap(int flatIndex, bool includeDateText) 
         {QStringLiteral("isShared"), a.isShared()},
         {QStringLiteral("isLocal"), a.isLocal()},
         {QStringLiteral("isNew"), isNew},
-        {QStringLiteral("localPath"), a.localPath},
+        {QStringLiteral("localPath"), a.string(GridAsset::LocalPath)},
         {QStringLiteral("thumbUrl"), thumbUrl},
         {QStringLiteral("displayUrl"), displayUrl},
     };

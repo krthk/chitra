@@ -384,6 +384,29 @@ private slots:
         QCOMPARE(userVersion(path), latestVersion());
     }
 
+    void walSwitchWaitsForAnotherWriter() {
+        // A rollback-journal catalog whose RESERVED lock is held by another connection:
+        // the WAL switch must wait for it instead of failing with "database is locked".
+        QTemporaryDir dir;
+        const QString path = dir.filePath("catalog.db");
+        sqlite3 *holder = nullptr;
+        QCOMPARE(sqlite3_open(path.toUtf8().constData(), &holder), SQLITE_OK);
+        QVERIFY(sqlite3_exec(holder, "PRAGMA journal_mode = DELETE; CREATE TABLE held(x);"
+                             " BEGIN IMMEDIATE; INSERT INTO held VALUES (1);", nullptr, nullptr, nullptr) == SQLITE_OK);
+        QFuture<MigrationOutcome> run = QtConcurrent::run([path] {
+            CatalogDb db(path);
+            db.open();
+            return db.migrationOutcome();
+        });
+        QThread::msleep(300);
+        QVERIFY2(!run.isFinished(), "the migration gave up while another writer held the lock");
+        QCOMPARE(sqlite3_exec(holder, "COMMIT;", nullptr, nullptr, nullptr), SQLITE_OK);
+        sqlite3_close(holder);
+        const MigrationOutcome outcome = run.result();
+        QVERIFY2(outcome.status == MigrationOutcome::Status::Migrated, qPrintable(outcome.error));
+        QCOMPARE(userVersion(path), latestVersion());
+    }
+
     void pythonRunnerProducesTheSameDatabase() {
         // Both runners on a fresh file and on a v0.1 file must end up byte-for-byte
         // equal in schema and data, or the two processes disagree about the catalog.

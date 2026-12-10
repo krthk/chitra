@@ -730,10 +730,57 @@ ApplicationWindow {
                                 activeMonthLabel = backend.rowModel.monthLabelForRow(first)
                             }
 
-                            onComputedColumnsChanged: backend.rowModel.columns = computedColumns
+                            // The photo at the top of the viewport (and the focused one, if it
+                            // was visible) stays in view when the column count changes.
+                            function viewAnchor() {
+                                if (gridList.count <= 0)
+                                    return null
+                                const row = gridList.indexAt(16, gridList.contentY + 8)
+                                if (row < 0)
+                                    return null
+                                const header = backend.rowModel.assetIndexAt(row, 0) < 0
+                                const asset = header ? backend.rowModel.assetIndexAt(row + 1, 0)
+                                                     : backend.rowModel.assetIndexAt(row, 0)
+                                const focused = backend.focusedIndex
+                                const focusedRow = focused >= 0 ? backend.rowModel.rowForAssetIndex(focused) : -1
+                                const lastRow = gridList.indexAt(16, gridList.contentY + gridList.height - 8)
+                                const focusVisible = focusedRow >= row && (lastRow < 0 || focusedRow <= lastRow)
+                                return { asset: asset, header: header, focused: focusVisible ? focused : -1,
+                                         atTop: gridList.atYBeginning }
+                            }
+                            function restoreViewAnchor(anchor) {
+                                if (!anchor || anchor.asset < 0 || gridList.count <= 0)
+                                    return
+                                if (anchor.atTop) {
+                                    gridList.positionViewAtBeginning()
+                                } else {
+                                    const row = backend.rowModel.rowForAssetIndex(anchor.asset)
+                                    gridList.positionViewAtIndex(anchor.header ? row - 1 : row, ListView.Beginning)
+                                }
+                                if (anchor.focused >= 0)
+                                    gridList.positionViewAtIndex(backend.rowModel.rowForAssetIndex(anchor.focused), ListView.Contain)
+                            }
+
+                            onComputedColumnsChanged: {
+                                const anchor = viewAnchor()
+                                backend.rowModel.columns = computedColumns
+                                restoreViewAnchor(anchor)
+                            }
+
+                            // Tiles kept alive (visible rows plus the ListView cacheBuffer) and their
+                            // device-pixel size size the decoded-thumbnail memory budget.
+                            readonly property int liveTiles: computedColumns
+                                * (Math.ceil((height + 2 * gridList.cacheBuffer) / Math.max(1, tileSize + tileGap)) + 1)
+                            readonly property int tilePixels: Math.ceil(tileSize * Screen.devicePixelRatio)
+                            function reportThumbnailViewport() {
+                                backend.setThumbnailViewport(liveTiles, tilePixels)
+                            }
+                            onLiveTilesChanged: Qt.callLater(gridArea.reportThumbnailViewport)
+                            onTilePixelsChanged: Qt.callLater(gridArea.reportThumbnailViewport)
                             Component.onCompleted: {
                                 backend.rowModel.columns = computedColumns
                                 Qt.callLater(gridArea.updateActiveMonth)
+                                Qt.callLater(gridArea.reportThumbnailViewport)
                             }
 
                             ListView {
@@ -852,21 +899,26 @@ ApplicationWindow {
                                                     )
                                                 }
 
-                                                // Subtle centered play indicator on blank video tiles while loading or on error
-                                                Rectangle {
-                                                    visible: Boolean(tile.tileData && tile.tileData.isVideo) && tileImg.status !== Image.Ready
-                                                    anchors.centerIn: parent
-                                                    width: 40
-                                                    height: 40
-                                                    radius: 20
-                                                    color: "#66000000"
+                                                // Badges below are Loaders: most tiles show none, and a tile row creates a tile per column,
+                                                // so creating only what is shown keeps resizes and new rows cheap (F0.8).
 
-                                                    Label {
-                                                        anchors.centerIn: parent
-                                                        anchors.horizontalCenterOffset: 2
-                                                        text: "▶"
-                                                        font.pixelSize: 16
-                                                        color: "#CCFFFFFF"
+                                                // Subtle centered play indicator on blank video tiles while loading or on error
+                                                Loader {
+                                                    active: Boolean(tile.tileData && tile.tileData.isVideo) && tileImg.status !== Image.Ready
+                                                    anchors.centerIn: parent
+                                                    sourceComponent: Rectangle {
+                                                        width: 40
+                                                        height: 40
+                                                        radius: 20
+                                                        color: "#66000000"
+
+                                                        Label {
+                                                            anchors.centerIn: parent
+                                                            anchors.horizontalCenterOffset: 2
+                                                            text: "▶"
+                                                            font.pixelSize: 16
+                                                            color: "#CCFFFFFF"
+                                                        }
                                                     }
                                                 }
 
@@ -903,21 +955,23 @@ ApplicationWindow {
                                                 }
 
                                                 // Multi-select checkmark badge
-                                                Rectangle {
-                                                    visible: tile.isTileSelected
+                                                Loader {
+                                                    active: tile.isTileSelected
                                                     anchors.top: parent.top
                                                     anchors.right: parent.right
                                                     anchors.margins: 6
-                                                    width: 20
-                                                    height: 20
-                                                    radius: 10
-                                                    color: theme.accent
-                                                    Label {
-                                                        anchors.centerIn: parent
-                                                        text: "✓"
-                                                        font.pixelSize: 12
-                                                        font.bold: true
-                                                        color: theme.accentForeground
+                                                    sourceComponent: Rectangle {
+                                                        width: 20
+                                                        height: 20
+                                                        radius: 10
+                                                        color: theme.accent
+                                                        Label {
+                                                            anchors.centerIn: parent
+                                                            text: "✓"
+                                                            font.pixelSize: 12
+                                                            font.bold: true
+                                                            color: theme.accentForeground
+                                                        }
                                                     }
                                                 }
 
@@ -928,53 +982,42 @@ ApplicationWindow {
                                                     anchors.margins: 5
                                                     spacing: 4
 
-                                                    Rectangle {
-                                                        visible: Boolean(tile.tileData && tile.tileData.isVideo)
-                                                        radius: Math.min(4, theme.radius)
-                                                        color: "#B3000000"
-                                                        width: vidLbl.implicitWidth + 10
-                                                        height: 18
-                                                        Label {
-                                                            id: vidLbl
-                                                            anchors.centerIn: parent
-                                                            text: qsTr("VIDEO")
-                                                            font.pixelSize: 10
-                                                            font.bold: true
-                                                            color: "#FFFFFF"
-                                                        }
-                                                    }
-
-                                                    Rectangle {
-                                                        visible: Boolean(tile.tileData && tile.tileData.isLivePhoto && !tile.tileData.isVideo)
-                                                        radius: Math.min(4, theme.radius)
-                                                        color: "#B3000000"
-                                                        width: liveLbl.implicitWidth + 10
-                                                        height: 18
-                                                        Label {
-                                                            id: liveLbl
-                                                            anchors.centerIn: parent
-                                                            text: qsTr("LIVE")
-                                                            font.pixelSize: 10
-                                                            font.bold: true
-                                                            color: "#FFFFFF"
+                                                    Loader {
+                                                        active: Boolean(tile.tileData && (tile.tileData.isVideo || tile.tileData.isLivePhoto))
+                                                        visible: active
+                                                        sourceComponent: Rectangle {
+                                                            radius: Math.min(4, theme.radius)
+                                                            color: "#B3000000"
+                                                            width: kindLbl.implicitWidth + 10
+                                                            height: 18
+                                                            Label {
+                                                                id: kindLbl
+                                                                anchors.centerIn: parent
+                                                                text: tile.tileData && tile.tileData.isVideo ? qsTr("VIDEO") : qsTr("LIVE")
+                                                                font.pixelSize: 10
+                                                                font.bold: true
+                                                                color: "#FFFFFF"
+                                                            }
                                                         }
                                                     }
                                                 }
 
-                                                Rectangle {
-                                                    visible: Boolean(tile.tileData && tile.tileData.isFavorite)
+                                                Loader {
+                                                    active: Boolean(tile.tileData && tile.tileData.isFavorite)
                                                     anchors.bottom: parent.bottom
                                                     anchors.right: parent.right
                                                     anchors.margins: 5
-                                                    width: 20
-                                                    height: 20
-                                                    radius: 10
-                                                    color: "#B3000000"
-                                                    Label {
-                                                        anchors.centerIn: parent
-                                                        text: "♥"
-                                                        font.pixelSize: 11
-                                                        color: "#FFFFFF"
+                                                    sourceComponent: Rectangle {
+                                                        width: 20
+                                                        height: 20
+                                                        radius: 10
+                                                        color: "#B3000000"
+                                                        Label {
+                                                            anchors.centerIn: parent
+                                                            text: "♥"
+                                                            font.pixelSize: 11
+                                                            color: "#FFFFFF"
+                                                        }
                                                     }
                                                 }
 
@@ -1652,7 +1695,10 @@ ApplicationWindow {
             radius: theme.radius
         }
         standardButtons: Dialog.Close
-        onOpened: budgetSpinBox.value = backend.originalsBudgetGb
+        onOpened: {
+            budgetSpinBox.value = backend.originalsBudgetGb
+            backend.refreshCacheStats()
+        }
 
         ColumnLayout {
             implicitWidth: 520
@@ -1672,6 +1718,38 @@ ApplicationWindow {
                         .arg(backend.cacheThumbMb.toLocaleString(Qt.locale(), 'f', 1))
                         .arg(backend.cacheOriginalsMb.toLocaleString(Qt.locale(), 'f', 1))
                         .arg(backend.originalsBudgetGb)
+                }
+            }
+
+            // Thumbnail disk use (F0.8c): files on disk, the whole library at today's
+            // average size, and the optional cap from settings.ini.
+            Label {
+                objectName: "thumbnailDiskLabel"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                font.pixelSize: 12
+                color: theme.colors.muted || theme.foreground
+                text: {
+                    const _lang = translator.language
+                    if (!debugDialog.opened)
+                        return ""
+                    const loc = Qt.locale()
+                    let lines = []
+                    if (backend.thumbnailFiles > 0)
+                        lines.push(qsTr("%1 thumbnails on disk; all %2 photos would take about %3 GB")
+                            .arg(backend.thumbnailFiles.toLocaleString(loc, 'f', 0))
+                            .arg(Math.max(backend.allCount, backend.thumbnailFiles).toLocaleString(loc, 'f', 0))
+                            .arg((backend.thumbnailProjectedMb / 1024).toLocaleString(loc, 'f', 1)))
+                    if (backend.thumbnailCapGb <= 0)
+                        lines.push(qsTr("Thumbnail cap: none, every thumbnail stays on disk"))
+                    else if (!isNaN(backend.thumbnailsKeptSince.getTime()))
+                        lines.push(qsTr("Thumbnail cap: %1 GB. Thumbnails from %2 on stay on disk; older ones download again when shown")
+                            .arg(backend.thumbnailCapGb.toLocaleString(loc, 'f', 1))
+                            .arg(backend.thumbnailsKeptSince.toLocaleDateString(loc, "MMMM yyyy")))
+                    else
+                        lines.push(qsTr("Thumbnail cap: %1 GB, not reached")
+                            .arg(backend.thumbnailCapGb.toLocaleString(loc, 'f', 1)))
+                    return lines.join("\n")
                 }
             }
 

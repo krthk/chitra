@@ -1,4 +1,5 @@
 {
+  "%1 thumbnails on disk; all %2 photos would take about %3 GB": "%1 miniaturer på disken; alle %2 fotos ville fylde omkring %3 GB",
   "%Ln items": { "one": "%Ln element", "other": "%Ln elementer" },
   "%Ln new": { "one": "%Ln ny", "other": "%Ln nye" },
   "%Ln photos": { "one": "%Ln foto", "other": "%Ln fotos" },
@@ -99,6 +100,9 @@
   "Syncing library…": "Synkroniserer bibliotek…",
   "The desktop file picker closed unexpectedly.": "Filvælgeren lukkede uventet.",
   "This photo library was made by a newer version of Chitra (schema %1; this version supports up to %2). Update Chitra to open it. The library was not changed.": "Dette fotobibliotek blev lavet af en nyere version af Chitra (skema %1; denne version understøtter op til %2). Opdater Chitra for at åbne det. Biblioteket blev ikke ændret.",
+  "Thumbnail cap: %1 GB, not reached": "Grænse for miniaturer: %1 GB, ikke nået",
+  "Thumbnail cap: %1 GB. Thumbnails from %2 on stay on disk; older ones download again when shown": "Grænse for miniaturer: %1 GB. Miniaturer fra %2 og frem bliver på disken; ældre hentes igen, når de vises",
+  "Thumbnail cap: none, every thumbnail stays on disk": "Grænse for miniaturer: ingen, alle miniaturer bliver på disken",
   "Thumbnails: %1 MB · Originals: %2 MB / %3 GB": "Miniaturer: %1 MB · Originaler: %2 MB / %3 GB",
   "Today": "I dag",
   "Toggle sidebar": "Vis eller skjul sidepanel",
