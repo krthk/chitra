@@ -275,8 +275,9 @@ the same time, and hands unfinished work from one to another.
   (new view, control, layout, map styling), include screenshots that clearly
   show it, before/after when it changes existing UI. Take them from the
   synthetic QA fixture (`build/qa/<run>/*.png`) or a disposable test catalog,
-  never from the owner's real library. If you can't attach images yourself, say
-  in the PR which PNG paths should be added.
+  never from the owner's real library. Attach them with
+  `gh pr create|edit|comment --attach <png>` (gh ≥ 2.99). If the upload fails,
+  quote the error and list the PNG paths in the PR.
 - Keep commits focused: separate unrelated fixes, and don't mix issues.
 - PRs follow [.github/pull_request_template.md](.github/pull_request_template.md)
   and the feature gate in `docs/product.md` (bench numbers, QA scorecard, screenshots reviewed).
