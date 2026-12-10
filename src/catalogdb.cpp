@@ -830,6 +830,50 @@ int CatalogDb::countGeoAssets(bool includeLocal) const {
     return count;
 }
 
+CatalogDb::AssetExtras CatalogDb::loadAssetExtras(const QString &sourceId, const QString &assetId,
+                                                 bool withAlbums) const {
+    QMutexLocker locker(&m_mutex);
+    AssetExtras out;
+    if (!m_db)
+        return out;
+    const QByteArray s = sourceId.toUtf8();
+    const QByteArray a = assetId.toUtf8();
+
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db,
+                           "SELECT latitude, longitude FROM assets WHERE source_id = ?1 AND asset_id = ?2 LIMIT 1;",
+                           -1, &stmt, nullptr) != SQLITE_OK)
+        return out;
+    sqlite3_bind_text(stmt, 1, s.constData(), s.size(), SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, a.constData(), a.size(), SQLITE_TRANSIENT);
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+        out.found = true;
+        if (sqlite3_column_type(stmt, 0) != SQLITE_NULL && sqlite3_column_type(stmt, 1) != SQLITE_NULL) {
+            out.latitude = sqlite3_column_double(stmt, 0);
+            out.longitude = sqlite3_column_double(stmt, 1);
+        }
+    }
+    sqlite3_finalize(stmt);
+    if (!out.found || !withAlbums)
+        return out;
+
+    // idx_album_assets_asset covers (source_id, asset_id).
+    if (sqlite3_prepare_v2(m_db,
+                           "SELECT al.title FROM album_assets aa "
+                           "JOIN albums al ON al.source_id = aa.source_id AND al.album_id = aa.album_id "
+                           "WHERE aa.source_id = ?1 AND aa.asset_id = ?2 AND al.is_deleted = 0 "
+                           "  AND al.kind != 'folder' AND al.title != '' "
+                           "ORDER BY al.title COLLATE NOCASE;",
+                           -1, &stmt, nullptr) != SQLITE_OK)
+        return out;
+    sqlite3_bind_text(stmt, 1, s.constData(), s.size(), SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, a.constData(), a.size(), SQLITE_TRANSIENT);
+    while (sqlite3_step(stmt) == SQLITE_ROW)
+        out.albumTitles.push_back(columnText(stmt, 0));
+    sqlite3_finalize(stmt);
+    return out;
+}
+
 QVector<GeoAsset> CatalogDb::loadGeoAssets(bool includeLocal) const {
     QMutexLocker locker(&m_mutex);
     QVector<GeoAsset> out;

@@ -39,7 +39,9 @@
 #include <sqlite3.h>
 
 #include "backend.h"
+#include "cachemanager.h"
 #include "catalogdb.h"
+#include "infopanel.h"
 #include "filepicker.h"
 #include "theme.h"
 #include "thumbnailcap.h"
@@ -720,6 +722,62 @@ bool seedZoomCatalog(const QString &dataDir, const QString &rootDir) {
     other.width = 96;
     other.height = 72;
     return db.syncLocalAssets(source.sourceId, {zoom, other});
+}
+
+// Three iCloud photos on one day: the newest in Lisbon with an iPhone's EXIF in its thumbnail
+// (as Apple's derivatives keep it), the others without location or camera tags.
+bool seedInfoCatalog(const QString &dataDir, const QString &rootDir) {
+    chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+    if (!db.open())
+        return false;
+    chitra::SourceInfo icloud;
+    icloud.sourceId = "icloud";
+    icloud.kind = "icloud";
+    icloud.label = "iCloud Photos";
+    if (!db.upsertSource(icloud))
+        return false;
+    chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
+
+    // Big-endian TIFF: IFD0 with Make and Model, nothing else.
+    QByteArray tiff("MM\x00\x2a\x00\x00\x00\x08", 8);
+    const QByteArray make("Apple\0", 6), model("iPhone 16 Pro\0", 14);
+    const quint32 dataAt = 8 + 2 + 2 * 12 + 4;
+    auto be16 = [](quint16 v) { return QByteArray(1, char(v >> 8)) + QByteArray(1, char(v & 0xff)); };
+    auto be32 = [&](quint32 v) { return be16(quint16(v >> 16)) + be16(quint16(v & 0xffff)); };
+    tiff += be16(2);
+    tiff += be16(0x010F) + be16(2) + be32(quint32(make.size())) + be32(dataAt);
+    tiff += be16(0x0110) + be16(2) + be32(quint32(model.size())) + be32(dataAt + quint32(make.size()));
+    tiff += be32(0) + make + model;
+
+    QVector<chitra::LightAsset> assets;
+    const QList<QColor> colors{QColor("#d04040"), QColor("#40a060"), QColor("#4060d0")};
+    for (int i = 0; i < 3; ++i) {
+        chitra::LightAsset a;
+        a.sourceId = "icloud";
+        a.assetId = QString("info-%1").arg(i);
+        a.filename = QString("IMG_48%1.HEIC").arg(21 + i);
+        a.thumbChecksum = "t-" + a.assetId;
+        a.localDay = 20250315;
+        a.captureEpochMs = QDateTime(QDate(2025, 3, 15), QTime(18, 42 - i), QTimeZone::UTC).toMSecsSinceEpoch();
+        a.width = 4032;
+        a.height = 3024;
+        assets.push_back(a);
+
+        QImage img(96, 72, QImage::Format_RGB32);
+        img.fill(colors.at(i));
+        QByteArray jpeg;
+        QBuffer buf(&jpeg);
+        buf.open(QIODevice::WriteOnly);
+        if (!img.save(&buf, "JPEG"))
+            return false;
+        if (i == 0) {
+            const QByteArray payload = QByteArray("Exif\0\0", 6) + tiff;
+            jpeg = jpeg.left(2) + QByteArray("\xff\xe1", 2) + be16(quint16(payload.size() + 2)) + payload + jpeg.mid(2);
+        }
+        if (cache.storeBytes(a.thumbChecksum, chitra::CacheTier::Thumb, "jpg", jpeg).isEmpty())
+            return false;
+    }
+    return db.syncLocalAssets("icloud", assets) && db.setAssetLocation("icloud", "info-0", 38.7139, -9.1334);
 }
 
 } // namespace
@@ -1972,7 +2030,7 @@ private slots:
         auto *helpContent = qvariant_cast<QQuickItem *>(help->property("contentItem"));
         auto *shortcutRows = named(helpContent, "shortcutRows");
         QVERIFY(shortcutRows);
-        QCOMPARE(shortcutRows->property("count").toInt(), localFolders ? 20 : 19);
+        QCOMPARE(shortcutRows->property("count").toInt(), localFolders ? 21 : 20);
         const QString addLocalText = tr("Add local folder");
         auto *addLocalRow = findItem(helpContent, [&](QQuickItem *i) {
             return i->property("text").toString() == addLocalText && i->isVisible();
@@ -3205,6 +3263,94 @@ private slots:
 
     // #10: wheel zooms at the cursor, keys and double-click fit/100%, zoomed drag pans
     // without drag-out, arrows pan, and a settled zoom decodes the fixture's real pixels.
+    // Info drawer (F1.4): I opens it beside the grid (right of the timeline rail), it follows
+    // focus, stays open into the viewer, the viewer header shows where and when, and a held I peeks.
+    void infoDrawerBesideGridAndViewer_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("light");
+        QTest::newRow("dark-en") << QString("en") << false;
+        if (qEnvironmentVariable("CHITRA_QA_MATRIX") == "full") {
+            QTest::newRow("light-en") << QString("en") << true;
+            QTest::newRow("dark-da") << QString("da") << false;
+            QTest::newRow("light-ar-rtl") << QString("ar") << true;
+        }
+    }
+
+    void infoDrawerBesideGridAndViewer() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        ui.localFolders = false;
+        QVERIFY(ui.init(QStringLiteral("info-drawer-%1").arg(QTest::currentDataTag()), language, light,
+                        seedInfoCatalog));
+        chitra::InfoPanel *info = ui.backend->info();
+        info->setPeekHoldMs(60 * 60 * 1000); // key clicks below are taps, however slow the machine
+
+        // The drawer is built only while shown: nothing at startup.
+        auto *gridArea = named(ui.root, "gridArea");
+        QVERIFY(gridArea);
+        QVERIFY(!named(ui.root, "infoPanel"));
+        auto *first = ui.visibleTile("icloud|info-0");
+        QVERIFY(first);
+        click(ui.window, first);
+        QTRY_COMPARE(ui.backend->focusedIndex(), 0);
+        const qreal gridWidth = gridArea->width();
+
+        QTest::keyClick(ui.window, Qt::Key_I);
+        QTRY_VERIFY(named(ui.root, "infoPanel"));
+        auto *drawer = named(ui.root, "infoPanel");
+        QTRY_VERIFY(drawer->isVisible() && drawer->width() > 200);
+        QTRY_VERIFY(gridArea->width() < gridWidth - 200); // the grid shrinks; nothing is covered
+        const QRectF drawerRect = drawer->mapRectToScene(QRectF(0, 0, drawer->width(), drawer->height()));
+        const QRectF gridRect = gridArea->mapRectToScene(QRectF(0, 0, gridArea->width(), gridArea->height()));
+        // On the grid's far side from the sidebar (left of it in RTL), never over it or its rail.
+        const bool rtl = QGuiApplication::layoutDirection() == Qt::RightToLeft;
+        QVERIFY2(rtl ? drawerRect.right() <= gridRect.left() + 1 : drawerRect.left() >= gridRect.right() - 1,
+                 "drawer overlaps the grid or its timeline rail");
+        auto *title = named(drawer, "infoTitle");
+        QVERIFY(title);
+        QTRY_COMPARE(title->property("text").toString(), QString("Lisbon"));
+        auto *camera = named(drawer, "infoCamera");
+        QTRY_VERIFY(camera && camera->isVisible());
+        QVERIFY(named(drawer, "infoMap")->isVisible());
+        QCOMPARE(named(drawer, "infoFilename")->property("text").toString(), QString("IMG_4821.HEIC"));
+        QVERIFY(ui.snapshot("grid"));
+
+        // Focus moves, the drawer follows; a photo without camera tags hides that section.
+        QTest::keyClick(ui.window, Qt::Key_Right);
+        QTRY_COMPARE(named(drawer, "infoFilename")->property("text").toString(), QString("IMG_4822.HEIC"));
+        QTRY_VERIFY(!camera->isVisible());
+        QVERIFY(!named(drawer, "infoMap")->isVisible());
+
+        // Into the viewer: the drawer stays, the header says where and when.
+        QTest::keyClick(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QVERIFY(drawer->isVisible());
+        QTest::keyClick(ui.window, Qt::Key_Left);
+        QTRY_COMPARE(ui.backend->viewerIndex(), 0);
+        auto *viewerTitle = named(ui.root, "viewerTitle");
+        auto *viewerSubtitle = named(ui.root, "viewerSubtitle");
+        QVERIFY(viewerTitle && viewerSubtitle);
+        QTRY_COMPARE(viewerTitle->property("text").toString(), QString("Lisbon"));
+        QVERIFY(!viewerSubtitle->property("text").toString().isEmpty());
+        QVERIFY(ui.snapshot("viewer"));
+
+        // Tap I closes; a held I peeks (shown while down) and puts it back on release.
+        QTest::keyClick(ui.window, Qt::Key_I);
+        QTRY_VERIFY(!named(ui.root, "infoPanel"));
+        QVERIFY(viewerTitle->property("text").toString() == QStringLiteral("Lisbon")); // header needs no drawer
+        info->setPeekHoldMs(0);
+        QTest::keyPress(ui.window, Qt::Key_I);
+        QTRY_VERIFY(named(ui.root, "infoPanel") && named(ui.root, "infoPanel")->isVisible());
+        QTest::keyRelease(ui.window, Qt::Key_I);
+        QTRY_VERIFY(!named(ui.root, "infoPanel"));
+        QVERIFY(!info->isOpen());
+    }
+
     void viewerZoomsAtCursorAndPans() {
         UiHarness ui;
         const auto failureShot = qScopeGuard([&] {

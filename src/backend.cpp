@@ -115,6 +115,7 @@ Backend::~Backend() {
     m_reloadCoalesceTimer.stop();
     m_loader.reset(); // stops and joins the catalog reader before anything it reports to goes
     m_mapController.reset();
+    m_info.reset(); // joins its worker before m_db and m_cache go
     m_budgetTimer.stop();
     m_noticeTimer.stop();
     if (m_icloudSource) {
@@ -194,6 +195,18 @@ void Backend::initialize(bool autoStartICloud) {
             this, &Backend::openViewerForKeys);
     connect(m_mapController.get(), &MapController::mapThumbnailsNeeded,
             this, &Backend::requestMapThumbnails);
+
+    m_info = std::make_unique<InfoPanel>(&m_db, &m_cache,
+                                         QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")));
+    // The viewer header shows the place, so the subject follows a step at once (no frame with
+    // stale text); selections can be large, so their summary is coalesced.
+    connect(this, &Backend::viewerChanged, this, &Backend::updateInfoSubject);
+    connect(this, &Backend::focusChanged, this, &Backend::updateInfoSubject);
+    connect(this, &Backend::viewChanged, this, &Backend::updateInfoSubject);
+    connect(m_info.get(), &InfoPanel::openChanged, this, &Backend::updateInfoSubject);
+    connect(this, &Backend::selectionChanged, this, &Backend::scheduleInfoUpdate);
+    connect(this, &Backend::catalogUpdated, this, &Backend::scheduleInfoUpdate);
+    connect(this, &Backend::assetThumbReady, m_info.get(), &InfoPanel::thumbnailArrived);
 
     // Trigger one background budget enforcement pass now that the database is open.
     runOriginalsBudgetEnforce();
@@ -330,12 +343,16 @@ MapTileProvider *Backend::createMapTileProvider() {
     }
     auto *provider = new MapTileProvider(m_opts.cacheDir, offline, customUrl);
     m_mapTileProvider = provider;
+    if (m_info)
+        m_info->setBasemap(provider->basemap());
     if (m_mapController)
         m_mapController->setTileProvider(provider);
     return provider;
 }
 
 void Backend::detachMapTileProvider() {
+    if (m_info)
+        m_info->setBasemap(nullptr);
     if (m_mapController)
         m_mapController->setTileProvider(nullptr);
     m_mapTileProvider = nullptr;
@@ -1127,6 +1144,71 @@ std::optional<LightAsset> Backend::currentViewerLightAsset() const {
     return m_rowModel.assetDetail(m_viewerIndex);
 }
 
+void Backend::scheduleInfoUpdate() {
+    if (m_infoUpdatePending)
+        return;
+    m_infoUpdatePending = true;
+    QMetaObject::invokeMethod(
+        this,
+        [this] {
+            m_infoUpdatePending = false;
+            updateInfoSubject();
+        },
+        Qt::QueuedConnection);
+}
+
+void Backend::updateInfoSubject() {
+    if (!m_info)
+        return;
+    auto loadedAt = [this](int idx) -> std::optional<LightAsset> {
+        if (idx < 0)
+            return std::nullopt;
+        if (!m_mapViewerAssets.isEmpty() && m_viewerOpen)
+            return idx < m_mapViewerAssets.size() ? std::optional<LightAsset>(m_mapViewerAssets.at(idx)) : std::nullopt;
+        if (idx >= m_rowModel.totalAssets() || !m_rowModel.isLoaded(idx))
+            return std::nullopt;
+        return m_rowModel.assetDetail(idx);
+    };
+    auto describe = [&](int idx) {
+        const auto asset = loadedAt(idx);
+        if (!asset) {
+            m_info->clearSubject();
+            return;
+        }
+        QVector<LightAsset> neighbours;
+        for (int n : {idx + 1, idx - 1})
+            if (const auto a = loadedAt(n))
+                neighbours.push_back(*a);
+        m_info->setSubject(*asset, neighbours, true);
+    };
+
+    // The viewer header always shows the place; the grid needs details only with the drawer open.
+    if (m_viewerOpen) {
+        describe(m_viewerIndex);
+        return;
+    }
+    if (!m_info->isOpen() || m_activeView == QLatin1String("map")) {
+        m_info->clearSubject();
+        return;
+    }
+    if (m_selectedKeys.size() > 1) {
+        QList<int> indices;
+        for (const AssetLocator &locator : std::as_const(m_selectedKeys)) {
+            const int idx = m_rowModel.findAsset(locator);
+            if (idx >= 0 && m_rowModel.isLoaded(idx))
+                indices.push_back(idx);
+        }
+        std::sort(indices.begin(), indices.end());
+        QVector<LightAsset> assets;
+        assets.reserve(indices.size());
+        for (int idx : std::as_const(indices))
+            assets.push_back(m_rowModel.assetDetail(idx));
+        m_info->setSelection(assets);
+        return;
+    }
+    describe(m_focusedIndex);
+}
+
 QVariantMap Backend::lightAssetToViewerMap(const LightAsset &a) {
     const QString key = a.compositeKey();
     const QString encodedKey = QString::fromUtf8(QUrl::toPercentEncoding(key));
@@ -1431,6 +1513,24 @@ void Backend::toggleAlbumFolder(const QString &albumId) {
 void Backend::openMap() {
     if (m_activeView == QLatin1String("map"))
         return;
+    openMapView(true);
+}
+
+void Backend::showOnMap(double latitude, double longitude) {
+    if (m_activeView == QLatin1String("map"))
+        closeViewer(); // a photo opened from Places
+    else
+        openMapView(false); // a fit to all photos would land after, and undo, the jump
+    if (m_mapController)
+        m_mapController->jumpToPlace(latitude, longitude, kShowOnMapZoom);
+}
+
+void Backend::copyInfoCoordinates() {
+    if (m_info && m_info->copyCoordinates())
+        setNotice(tr("Copied coordinates"));
+}
+
+void Backend::openMapView(bool autoFit) {
     m_activeView = QStringLiteral("map");
     m_activeSourceId.clear();
     m_activeAlbumSourceId.clear();
@@ -1440,7 +1540,7 @@ void Backend::openMap() {
     clearSelection();
     closeViewer();
     if (m_mapController)
-        m_mapController->loadFromCatalog(!m_hideLocalAssets, true);
+        m_mapController->loadFromCatalog(!m_hideLocalAssets, autoFit);
     emit viewChanged();
 }
 

@@ -49,7 +49,7 @@ ApplicationWindow {
         background: Rectangle {
             implicitHeight: 34
             radius: Math.min(6, theme.radius)
-            color: secBtn.down ? theme.colors.selection : theme.background
+            color: secBtn.down || secBtn.checked ? theme.colors.selection : theme.background
             border.color: secBtn.hovered ? (theme.colors.muted || theme.foreground) : theme.colors.selection
             border.width: 1
         }
@@ -184,6 +184,8 @@ ApplicationWindow {
     Shortcut { sequence: "?"; enabled: !win.dialogTyping; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequence: "Q"; enabled: !win.typing; onActivated: Qt.quit() }
     Shortcut { sequence: "S"; enabled: !win.typing; onActivated: win.sidebarOpen = !win.sidebarOpen }
+    // Tap I to show or hide photo info; hold it to peek (InfoPanel sees the release).
+    Shortcut { sequence: "I"; autoRepeat: false; enabled: !win.typing && !win.inMap; onActivated: backend.info.keyPressed() }
     Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.refreshNow() }
     Shortcut {
         sequence: "P"
@@ -1225,6 +1227,15 @@ ApplicationWindow {
                                 }
 
                                 SecondaryButton {
+                                    objectName: "gridInfoButton"
+                                    visible: backend.totalCount > 0
+                                    text: qsTr("Info")
+                                    checked: backend.info.open
+                                    Accessible.name: qsTr("Photo info")
+                                    onClicked: backend.info.toggle()
+                                }
+
+                                SecondaryButton {
                                     id: exportBtn
                                     objectName: "exportButton"
                                     visible: backend.totalCount > 0
@@ -1980,18 +1991,32 @@ ApplicationWindow {
                                     onClicked: backend.closeViewer()
                                 }
 
-                                Label {
-                                    objectName: "viewerFilename"
-                                    text: backend.viewerAsset.filename || ""
-                                    font.bold: true
-                                    elide: Text.ElideMiddle
+                                // When and where, for everyone; the rest is behind Info (I).
+                                ColumnLayout {
+                                    id: viewerTitleBlock
+                                    readonly property var info: backend.info.details.key === backend.viewerAsset.compositeKey
+                                        ? backend.info.details : ({})
                                     Layout.fillWidth: true
-                                }
+                                    spacing: 0
 
-                                Label {
-                                    text: backend.viewerAsset.dateText || ""
-                                    font.pixelSize: 12
-                                    color: theme.colors.muted || theme.foreground
+                                    Label {
+                                        objectName: "viewerTitle"
+                                        text: viewerTitleBlock.info.place || viewerTitleBlock.info.dateText
+                                            || backend.viewerAsset.dateText || ""
+                                        font.bold: true
+                                        elide: Text.ElideRight
+                                        Layout.fillWidth: true
+                                    }
+                                    Label {
+                                        objectName: "viewerSubtitle"
+                                        readonly property var i: viewerTitleBlock.info
+                                        text: [i.place ? i.dateText : "", i.timeText].filter(p => !!p).join(" · ")
+                                        visible: text !== ""
+                                        font.pixelSize: 12
+                                        color: theme.colors.muted || theme.foreground
+                                        elide: Text.ElideRight
+                                        Layout.fillWidth: true
+                                    }
                                 }
 
                                 SecondaryButton {
@@ -2005,6 +2030,14 @@ ApplicationWindow {
                                     objectName: "viewerExportButton"
                                     text: qsTr("Export Original")
                                     onClicked: backend.exportCurrentOrSelected()
+                                }
+
+                                SecondaryButton {
+                                    objectName: "viewerInfoButton"
+                                    text: qsTr("Info")
+                                    checked: backend.info.open
+                                    Accessible.name: qsTr("Photo info")
+                                    onClicked: backend.info.toggle()
                                 }
                             }
                         }
@@ -2738,6 +2771,26 @@ ApplicationWindow {
                     }
                 }
             }
+
+            // Photo info (F1.4): beside the grid (right of its timeline rail) or the viewer,
+            // so the photos shrink instead of being covered. One instance for both pages, built
+            // only while shown: nothing at startup or while closed.
+            Loader {
+                id: infoDrawer
+                objectName: "infoDrawerLoader"
+                active: backend.info.open && !win.inMap
+                visible: active
+                Layout.fillHeight: true
+                Layout.preferredWidth: Math.round(Math.max(240, Math.min(300, win.width * 0.24)))
+                sourceComponent: InfoPanel {
+                    details: backend.info.details
+                    themeObj: theme
+                    lightTheme: theme.light
+                    languageKey: translator.language
+                    onCopyCoordinates: backend.copyInfoCoordinates()
+                    onShowOnMap: (latitude, longitude) => backend.showOnMap(latitude, longitude)
+                }
+            }
         }
 
         // Window-level floating toast pill for transient notices/errors (visible in both Grid and Viewer)
@@ -3174,6 +3227,7 @@ ApplicationWindow {
                     { keys: "+ / - / 0 / 1", action: qsTr("Zoom a photo or the map") },
                     { keys: "1 / 2 / 3 / 4", action: qsTr("Switch Years / Months / Days / All Photos") },
                     { keys: "T", action: qsTr("Switch timeline style") },
+                    { keys: "I", action: qsTr("Show or hide photo info; hold to peek") },
                     { keys: "S", action: qsTr("Toggle sidebar") },
                     { keys: "O", action: qsTr("Add local folder"), localFolders: true },
                     { keys: "D", action: qsTr("Diagnostics and cache") },

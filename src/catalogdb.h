@@ -64,6 +64,15 @@ public:
     QVector<GeoAsset> loadGeoAssets(bool includeLocal = true) const;
     bool setAssetLocation(const QString &sourceId, const QString &assetId, double latitude, double longitude);
 
+    // Info panel (F1.4): what the in-RAM LightAsset leaves out. Read on demand, off the GUI thread.
+    struct AssetExtras {
+        bool found = false;
+        std::optional<double> latitude;
+        std::optional<double> longitude;
+        QStringList albumTitles; // user and shared albums (not folders), by title
+    };
+    AssetExtras loadAssetExtras(const QString &sourceId, const QString &assetId, bool withAlbums = true) const;
+
     // Grid index reads (F0.8), run by CatalogLoader on its own connection. beginRead/endRead
     // wrap several reads in one WAL snapshot so the day skeleton, counts and rows agree.
     bool beginRead();
