@@ -213,7 +213,7 @@ void PhotoRowModel::setColumns(int cols) {
             emit dataChanged(index(0), index(kept - 1));
         rebuildBucketsIfChanged();
         emit columnsChanged();
-        emit assetsChanged();
+        notifyAssetsChanged();
         return;
     }
 
@@ -241,7 +241,7 @@ void PhotoRowModel::setColumns(int cols) {
         emit dataChanged(index(0), index(kept - 1));
     rebuildBucketsIfChanged();
     emit columnsChanged();
-    emit assetsChanged();
+    notifyAssetsChanged();
 }
 
 void PhotoRowModel::setDenseMode(bool dense) {
@@ -253,7 +253,7 @@ void PhotoRowModel::setDenseMode(bool dense) {
     endResetModel();
     rebuildBuckets();
     emit denseModeChanged();
-    emit assetsChanged();
+    notifyAssetsChanged();
 }
 
 void PhotoRowModel::setNewCutoffEpochMs(qint64 epochMs) {
@@ -263,7 +263,7 @@ void PhotoRowModel::setNewCutoffEpochMs(qint64 epochMs) {
     const int rows = rowCount();
     if (rows > 0)
         emit dataChanged(index(0), index(rows - 1), {RowTilesRole});
-    emit assetsChanged();
+    notifyAssetsChanged();
 }
 
 void PhotoRowModel::resetSnapshot(SnapshotPtr snap) {
@@ -273,7 +273,7 @@ void PhotoRowModel::resetSnapshot(SnapshotPtr snap) {
     m_firstRow = m_snap ? computeFirstRows(*m_snap, m_columns) : kNoRows;
     endResetModel();
     rebuildBuckets();
-    emit assetsChanged();
+    notifyAssetsChanged();
 }
 
 void PhotoRowModel::applyUpdate(SnapshotPtr next, const QVector<DayRun> &runs, bool reset) {
@@ -344,7 +344,7 @@ void PhotoRowModel::applyUpdate(SnapshotPtr next, const QVector<DayRun> &runs, b
         emit dataChanged(index(firstChanged), index(rows - 1));
     const bool bucketsChanged = rebuildBucketsIfChanged();
     if (bucketsChanged || oldTotal != m_snap->size() || firstChanged >= 0)
-        emit assetsChanged();
+        notifyAssetsChanged();
 }
 
 void PhotoRowModel::adoptEquivalentSnapshot(SnapshotPtr snap) {
@@ -404,7 +404,7 @@ void PhotoRowModel::reformatLabels() {
         return;
     emit dataChanged(index(0), index(rows - 1));
     rebuildBuckets();
-    emit assetsChanged();
+    notifyAssetsChanged();
 }
 
 LightAsset PhotoRowModel::assetDetail(int flatIndex) const {
@@ -700,6 +700,9 @@ void PhotoRowModel::rebuildBuckets() {
         });
     }
 
+    // Signalled with the next assetsChanged, once the model change in progress is done.
+    m_bucketCountsDirty = m_bucketCountsDirty || buckets.size() != m_dateBuckets.size()
+                          || yearList.size() != m_yearBuckets.size();
     m_dateBuckets = std::move(buckets);
     // Year buckets hold no row numbers, so column changes leave them equal and the
     // timeline rail keeps its delegates.
@@ -707,6 +710,14 @@ void PhotoRowModel::rebuildBuckets() {
         m_yearBuckets = std::move(yearList);
         emit yearBucketsChanged();
     }
+}
+
+void PhotoRowModel::notifyAssetsChanged() {
+    if (m_bucketCountsDirty) {
+        m_bucketCountsDirty = false;
+        emit bucketCountsChanged();
+    }
+    emit assetsChanged();
 }
 
 QVariantList PhotoRowModel::buildYearSummaries() const {
