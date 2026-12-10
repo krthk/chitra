@@ -1280,7 +1280,10 @@ ApplicationWindow {
                             property int activeYear: 0
                             property int activeMonth: 0
 
-                            function updateActiveMonth() {
+                            function retryActiveMonth() {
+                                updateActiveMonth(true)
+                            }
+                            function updateActiveMonth(isRetry) {
                                 if (isCompressedView) {
                                     if (win.activeCompressedView)
                                         win.activeCompressedView.syncActiveFromView()
@@ -1293,8 +1296,16 @@ ApplicationWindow {
                                     return
                                 }
                                 let first = gridList.indexAt(16, gridList.contentY + 8)
+                                // The probe can fall in the gap between rows, or on rows not built yet
+                                // after a long jump: look past the gap, else keep the current month and
+                                // check again after layout. Row 0 here flashed the newest year on the rail.
                                 if (first < 0)
-                                    first = 0
+                                    first = gridList.indexAt(16, gridList.contentY + 8 + gridList.spacing + 1)
+                                if (first < 0) {
+                                    if (isRetry !== true)
+                                        Qt.callLater(gridArea.retryActiveMonth)
+                                    return
+                                }
                                 activeMonthLabel = backend.rowModel.monthLabelForRow(first)
                                 activeYear = backend.rowModel.yearForRow(first)
                                 activeMonth = backend.rowModel.monthForRow(first)
@@ -1418,39 +1429,10 @@ ApplicationWindow {
                                     viewportPrioTimer.restart()
                                 }
 
-                                // Faster desktop mouse-wheel scrolling with rapid-spin acceleration.
-                                WheelHandler {
+                                // Web-page-like wheel scrolling: eased, faster the faster the wheel spins.
+                                WheelScroller {
                                     id: gridWheelHandler
-                                    orientation: Qt.Vertical
-                                    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-                                    property double lastWheelMs: 0
-                                    property int spinStreak: 0
-                                    onWheel: function(event) {
-                                        const now = Date.now()
-                                        const dt = now - lastWheelMs
-                                        lastWheelMs = now
-
-                                        let stepPx = 0
-                                        if (event.pixelDelta.y !== 0) {
-                                            stepPx = -event.pixelDelta.y * 2.2
-                                        } else {
-                                            const notches = -event.angleDelta.y / 120.0
-                                            if (dt < 150)
-                                                spinStreak = Math.min(8, spinStreak + 1)
-                                            else if (dt > 320)
-                                                spinStreak = 0
-                                            else
-                                                spinStreak = Math.max(0, spinStreak - 1)
-                                            const pxPerNotch = 340 + spinStreak * 50
-                                            stepPx = notches * pxPerNotch
-                                        }
-
-                                        const minY = gridList.originY
-                                        const maxY = Math.max(minY, gridList.originY + gridList.contentHeight - gridList.height)
-                                        gridList.cancelFlick()
-                                        gridList.contentY = Math.max(minY, Math.min(maxY, gridList.contentY + stepPx))
-                                        event.accepted = true
-                                    }
+                                    flickable: gridList
                                 }
 
                                 delegate: Item {

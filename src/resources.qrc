@@ -5,6 +5,7 @@
         <file alias="VideoPlayerView.qml">VideoPlayerView.qml</file>
         <file alias="TimelineRail.qml">TimelineRail.qml</file>
         <file alias="CompressedViews.qml">CompressedViews.qml</file>
+        <file alias="WheelScroller.qml">WheelScroller.qml</file>
         <file alias="chitra.svg">../share/chitra.svg</file>
         <file alias="i18n/en.json">i18n/en.json</file>
         <file alias="i18n/da.json">i18n/da.json</file>

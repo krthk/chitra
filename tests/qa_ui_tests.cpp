@@ -28,6 +28,7 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTimeZone>
+#include <QPointingDevice>
 #include <QWheelEvent>
 #include <QtTest>
 #include <functional>
@@ -127,6 +128,31 @@ void wheel(QQuickWindow *window, QQuickItem *item, int delta) {
     QWheelEvent event(pos, window->mapToGlobal(pos.toPoint()), QPoint(), QPoint(0, delta),
                       Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
     event.setTimestamp(QTest::lastMouseTimestamp += 10);
+    QCoreApplication::sendEvent(window, &event);
+}
+
+// A physical wheel notch as Qt Wayland delivers it: angleDelta from axis_value120 and a
+// pixelDelta from the compositor's axis value (15 px per notch with libinput), with no
+// scroll phase. Touchpads instead send ScrollBegin/Update/End phases.
+// On compositors with pointer gestures (Hyprland) Qt registers only a "touchpad" device on
+// the seat, and wheel events carry the seat's primary device: that touchpad, even for a mouse.
+const QPointingDevice *waylandSeatDevice() {
+    static QPointingDevice *device = [] {
+        auto *d = new QPointingDevice(QStringLiteral("touchpad"), 0, QInputDevice::DeviceType::TouchPad,
+                                      QPointingDevice::PointerType::Finger,
+                                      QInputDevice::Capability::Position, 5, 0);
+        return d;
+    }();
+    return device;
+}
+
+void waylandWheel(QQuickWindow *window, QQuickItem *item, int notches, int gapMs = 10) {
+    QVERIFY2(item != nullptr, "Attempted to wheel null QQuickItem");
+    const QPointF pos = item->mapToScene(QPointF(item->width() / 2, item->height() / 2));
+    QWheelEvent event(pos, window->mapToGlobal(pos.toPoint()), QPoint(0, 15 * notches),
+                      QPoint(0, 120 * notches), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase,
+                      false, Qt::MouseEventNotSynthesized, waylandSeatDevice());
+    event.setTimestamp(QTest::lastMouseTimestamp += gapMs);
     QCoreApplication::sendEvent(window, &event);
 }
 
@@ -2434,37 +2460,125 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
-    // 13. Fast desktop mouse-wheel scrolling: a single standard -120 notch moves swiftly
-    //     (>= 250 px, catching default sluggish Qt ListView ~80 px), consecutive rapid ticks
-    //     accelerate smoothly, and clamping holds cleanly at top and bottom bounds.
-    void fastMouseWheelScrollAndBounds() {
+    // 13. Mouse-wheel scrolling behaves like a web page. A notch as Wayland delivers it
+    //     (angleDelta 120 plus a ~15 px pixelDelta, no phase, from the seat's "touchpad"
+    //     device) must scroll a full notch, not the 33 px of the touchpad path; it eases over
+    //     several frames instead of jumping; fast spins go further per notch than slow ones;
+    //     reversing turns straight around; and the top bound holds.
+    void wheelScrollsLikeAWebPage() {
         UiHarness ui;
-        QVERIFY(ui.init("fast-wheel", "en", false, seedMultiYearCatalog));
+        QVERIFY(ui.init("wheel-scroll", "en", false, seedMultiYearCatalog));
         auto *grid = named(ui.root, "gridList");
         QVERIFY(grid);
         QTRY_VERIFY(grid->property("count").toInt() > 50);
+        auto y = [grid] { return grid->property("contentY").toReal(); };
+        auto settle = [&] {
+            qreal last = -1e9;
+            for (int i = 0; i < 100 && qAbs(y() - last) > 0.01; ++i) {
+                last = y();
+                QTest::qWait(30);
+            }
+            QTest::qWait(300); // let the next wheel event start a new, separate spin
+        };
 
-        const qreal y0 = grid->property("contentY").toReal();
+        // One slow notch: a full step, reached through intermediate frames.
+        const qreal y0 = y();
+        waylandWheel(ui.window, grid, -1);
+        QSet<int> intermediate;
+        for (int i = 0; i < 40; ++i) {
+            QTest::qWait(8);
+            intermediate.insert(int(y()));
+        }
+        settle();
+        const qreal notch = y() - y0;
+        QVERIFY2(notch >= 100.0, qPrintable(QStringLiteral("Wayland wheel notch moved only %1 px").arg(notch)));
+        intermediate.remove(int(y0));
+        intermediate.remove(int(y()));
+        QVERIFY2(intermediate.size() >= 3,
+                 qPrintable(QStringLiteral("Wheel step jumped instead of easing (%1 intermediate positions)")
+                                .arg(intermediate.size())));
+
+        // An X11-style notch (angleDelta only) scrolls the same way.
+        const qreal y1 = y();
         wheel(ui.window, grid, -120);
-        QTest::qWait(20);
-        const qreal y1 = grid->property("contentY").toReal();
-        const qreal firstStep = y1 - y0;
-        QVERIFY2(firstStep >= 250.0,
-                 qPrintable(QStringLiteral("Expected fast wheel step >= 250px, got %1").arg(firstStep)));
+        settle();
+        QVERIFY2(qAbs((y() - y1) - notch) < 1.0,
+                 qPrintable(QStringLiteral("angle-only notch %1 px vs Wayland notch %2 px").arg(y() - y1).arg(notch)));
 
-        // Rapid consecutive notch accelerates above the first step.
-        wheel(ui.window, grid, -120);
-        QTest::qWait(20);
-        const qreal y2 = grid->property("contentY").toReal();
-        const qreal secondStep = y2 - y1;
-        QVERIFY2(secondStep > firstStep,
-                 qPrintable(QStringLiteral("Expected rapid wheel acceleration (%1 > %2)").arg(secondStep).arg(firstStep)));
+        // Six slow notches vs six fast ones: spin speed sets scroll speed.
+        const qreal slowStart = y();
+        for (int i = 0; i < 6; ++i) {
+            waylandWheel(ui.window, grid, -1, 300);
+            QTest::qWait(300);
+        }
+        settle();
+        const qreal slow = y() - slowStart;
+        const qreal fastStart = y();
+        for (int i = 0; i < 6; ++i) {
+            waylandWheel(ui.window, grid, -1, 15);
+            QTest::qWait(15);
+        }
+        settle();
+        const qreal fast = y() - fastStart;
+        QVERIFY2(slow >= 5 * notch, qPrintable(QStringLiteral("slow spin moved %1 px").arg(slow)));
+        QVERIFY2(fast >= 2 * slow,
+                 qPrintable(QStringLiteral("fast spin %1 px should go much further than slow %2 px").arg(fast).arg(slow)));
 
-        // Scrolling back up clamps cleanly to originY (never overshoots negative).
-        for (int i = 0; i < 6; ++i)
-            wheel(ui.window, grid, 120);
-        QTest::qWait(30);
+        // Reversing mid-ease turns around at once instead of finishing the downward ease.
+        for (int i = 0; i < 4; ++i) {
+            waylandWheel(ui.window, grid, -1, 15);
+            QTest::qWait(15);
+        }
+        const qreal beforeReverse = y();
+        waylandWheel(ui.window, grid, 1, 15);
+        settle();
+        QVERIFY2(y() < beforeReverse,
+                 qPrintable(QStringLiteral("reverse notch ended at %1, below %2").arg(y()).arg(beforeReverse)));
+
+        // Spinning back up stops exactly at the top, never past it.
+        for (int i = 0; i < 80; ++i) {
+            waylandWheel(ui.window, grid, 1, 15);
+            QTest::qWait(15);
+            QVERIFY(y() >= grid->property("originY").toReal() - 0.5);
+        }
         QTRY_VERIFY(grid->property("atYBeginning").toBool());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // 13b. Scrolling down never flashes the newest year on the timeline rail. The rail
+    //      follows the row at the top of the viewport; when that probe fell in the gap
+    //      between two rows it used to fall back to row 0 (the newest year).
+    void scrollingDownNeverFlashesNewestYear() {
+        UiHarness ui;
+        QVERIFY(ui.init("wheel-rail-flicker", "en", false, seedMultiYearCatalog));
+        auto *rail = named(ui.root, "scrubberRail");
+        QVERIFY(rail);
+        const struct { const char *list; const char *button; } views[] = {
+            {"gridList", nullptr}, {"yearsList", "granularity_years"}, {"monthsList", "granularity_months"}};
+        for (const auto &view : views) {
+            if (view.button) {
+                click(ui.window, named(ui.root, view.button));
+                QTRY_VERIFY(named(ui.root, view.list) && named(ui.root, view.list)->isVisible());
+            }
+            auto *list = named(ui.root, view.list);
+            QTRY_VERIFY(list->property("count").toInt() > 3);
+            const qreal origin = list->property("originY").toReal();
+            const qreal maxY = origin + list->property("contentHeight").toReal() - list->height();
+            QVERIFY2(maxY - origin > 700, view.list);
+            // A long jump lands on rows the view has not built yet; once it has, the rail
+            // must show the year actually at the top (not keep the old one).
+            list->setProperty("contentY", origin);
+            QTRY_COMPARE(rail->property("activeYear").toInt(), 2026);
+            int lastYear = rail->property("activeYear").toInt();
+            for (int dy = 1; dy < 700; ++dy) {
+                list->setProperty("contentY", origin + dy);
+                const int year = rail->property("activeYear").toInt();
+                QVERIFY2(year <= lastYear,
+                         qPrintable(QStringLiteral("%1 at contentY %2: rail jumped from %3 back to %4")
+                                        .arg(view.list).arg(origin + dy).arg(lastYear).arg(year)));
+                lastYear = year;
+            }
+        }
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
