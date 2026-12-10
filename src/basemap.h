@@ -1,8 +1,9 @@
-// Bundled offline vector basemap reader and Slippy Map tile renderer.
+// Bundled offline vector + shaded-relief basemap reader and Slippy Map renderer.
 //
-// Reads the pre-compiled Natural Earth pyramid (share/basemap/world.cbm) lazily on
-// first tile render — zero startup cost, zero network traffic, and zero RSS when
-// Places is not open (call clearCache() / unload() on close).
+// Reads the pre-compiled Natural Earth + GeoNames CBM2 bundle (embedded uncompressed
+// as :/basemap/world.cbm or loaded via CHITRA_BASEMAP_PATH / share dirs) lazily on
+// first use — zero startup cost, zero network traffic, and zero RSS when Places is
+// not open (call unload() on close).
 
 #pragma once
 
@@ -10,6 +11,7 @@
 #include <QImage>
 #include <QMutex>
 #include <QString>
+#include <QVariantList>
 #include <QVector>
 
 #include <cstdint>
@@ -19,45 +21,67 @@ namespace chitra {
 
 class Basemap {
 public:
-    static constexpr int kDefaultTilePixels = 512; // 2x retina tiles for crisp lines and text
+    static constexpr int kDefaultTilePixels = 512;
     static constexpr qint64 kDecodedTileCacheBytes = 8LL * 1024LL * 1024LL;
+    static constexpr qint64 kReliefTileCacheBytes = 4LL * 1024LL * 1024LL;
 
     enum Layer : quint8 {
-        LayerLand = 0,
-        LayerUrban = 1,
-        LayerLake = 2,
-        LayerRiver = 3,
-        LayerRoad = 4,
-        LayerState = 5,
-        LayerCountry = 6,
+        LayerBathy200 = 0,
+        LayerBathy2000 = 1,
+        LayerBathy4000 = 2,
+        LayerLand = 3,
+        LayerGlacier = 4,
+        LayerUrban = 5,
+        LayerLake = 6,
+        LayerRiver = 7,
+        LayerRoad = 8,
+        LayerState = 9,
+        LayerCountry = 10,
     };
 
     enum LabelKind : quint8 {
         LabelCountry = 0,
         LabelState = 1,
         LabelCity = 2,
+        LabelMarine = 3,
+        LabelLandform = 4,
+    };
+
+    struct LabelItem {
+        quint8 kind = 0;
+        quint8 sizeClass = 0;
+        double worldX = 0.0; // [0, 1)
+        double worldY = 0.0; // [0, 1)
+        QString name;
     };
 
     explicit Basemap(QString filePath = QString());
     ~Basemap();
 
-    // Locates share/basemap/world.cbm via CHITRA_BASEMAP_PATH, installed prefix,
-    // build/source directories, or XDG data dirs. Returns empty if not found.
+    // Locates world.cbm via CHITRA_BASEMAP_PATH, external share/stage dirs,
+    // or the embedded :/basemap/world.cbm resource.
     static QString findBasemapFile(const QString &appDir = QString());
 
-    // Ensures header, tile index, and label table are loaded. Thread-safe.
     bool ensureLoaded();
     bool isValid() const;
     QString filePath() const;
 
-    // Renders a Slippy Map tile (style = "dark" or "light") at (z, x, y).
-    // Returns a null QImage if the basemap is missing or corrupt. Thread-safe.
+    // Renders a Slippy Map vector + shaded-relief tile (without labels, which are
+    // rendered at native screen DPR by MapLabelsItem). Thread-safe.
     QImage renderTile(const QString &style, int z, int x, int y,
                       int pixelSize = kDefaultTilePixels);
 
-    // Drops cached decoded vector tiles (keeps header/labels if still in Map view).
+    // Returns collision-free labels visible in the given Web Mercator viewport.
+    QVector<LabelItem> visibleLabels(double centerWorldX, double centerWorldY, double zoom,
+                                     double viewportWidth, double viewportHeight);
+
+    // Offline reverse geocoding: returns nearest city/town (within maxKm) or state/country.
+    QString nearestPlaceName(double lat, double lon, double maxKm = 90.0);
+
+    // Offline place search across countries, states, and cities.
+    QVariantList searchPlaces(const QString &query, int limit = 8);
+
     void clearCache();
-    // Drops everything (decoded tiles, index, labels) for 0 bytes idle RSS.
     void unload();
 
 private:
@@ -99,6 +123,7 @@ private:
 
     bool loadLocked();
     std::shared_ptr<const DecodedTile> loadSourceTile(int levelIdx, int srcX, int srcY);
+    std::shared_ptr<const QImage> loadReliefTile(int reliefLevelIdx, int rx, int ry);
     static std::shared_ptr<DecodedTile> decodeTileBlob(const QByteArray &raw);
 
     QString m_configuredPath;
@@ -109,9 +134,11 @@ private:
     int m_extent = 4096;
     int m_buffer = 128;
     QVector<LevelIndex> m_levels;
+    QVector<LevelIndex> m_reliefLevels;
     QVector<Label> m_labels; // sorted by worldX
 
     QCache<quint64, std::shared_ptr<const DecodedTile>> m_tileCache;
+    QCache<quint64, std::shared_ptr<const QImage>> m_reliefCache;
 };
 
 } // namespace chitra

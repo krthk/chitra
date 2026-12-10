@@ -22,11 +22,27 @@ Item {
     property int cornerRadius: 8
     property string languageKey: "en"
 
-    property int thumbRetryRev: 0
+    property var searchResults: []
+    property bool searchPopupOpen: false
 
     readonly property string tileStyle: root.lightTheme ? "light" : "dark"
-    readonly property color oceanColor: root.lightTheme ? "#D8E5F0" : "#121C26"
-    readonly property color gridLineColor: root.lightTheme ? "#22000000" : "#22FFFFFF"
+    readonly property color oceanColor: root.lightTheme ? "#CBDCED" : "#101B29"
+    readonly property color hudBg: root.lightTheme ? "#EBFFFFFF" : "#E6161C24"
+    readonly property color drawerBg: root.lightTheme ? "#F7FFFFFF" : "#F5161C24"
+    readonly property color hudBorder: root.lightTheme ? "#260F172A" : "#29FFFFFF"
+    readonly property color landHaloColor: root.lightTheme ? "#C2F2F0EB" : "#C41B222A"
+    readonly property color oceanHaloColor: root.lightTheme ? "#B8C8DBEC" : "#BA0D1622"
+
+    // Request tiles matched to the display's physical DPR and max 1.414x nearest-zoom scale,
+    // snapped to clean buckets (384 / 512 / 768 / 1024) so every screen/DPI stays crisp.
+    readonly property int tileRequestPx: {
+        const dpr = Math.max(1.0, Screen.devicePixelRatio || 1.0)
+        const target = Math.ceil(256.0 * dpr * 1.42)
+        if (target <= 448) return 384
+        if (target <= 640) return 512
+        if (target <= 896) return 768
+        return 1024
+    }
 
     function formatClusterCount(n) {
         if (n >= 1000000)
@@ -36,11 +52,31 @@ Item {
         return String(n)
     }
 
-    Connections {
-        target: root.backendRef
-        function onAssetThumbReady(key) {
-            root.thumbRetryRev += 1
+    function placeKindLabel(kind) {
+        const _l = root.languageKey
+        if (kind === "country") return qsTr("Country")
+        if (kind === "state") return qsTr("Region")
+        return qsTr("City")
+    }
+
+    function runPlaceSearch(text) {
+        if (!root.controller || !text || text.trim().length < 2) {
+            root.searchResults = []
+            root.searchPopupOpen = false
+            return
         }
+        const hits = root.controller.searchPlaces(text)
+        root.searchResults = hits
+        root.searchPopupOpen = hits.length > 0
+    }
+
+    function jumpToSearchResult(item) {
+        if (!root.controller || !item)
+            return
+        root.searchPopupOpen = false
+        placeSearchInput.text = item.name
+        placeSearchInput.focus = false
+        root.controller.jumpToPlace(item.lat, item.lon, item.zoom)
     }
 
     ColumnLayout {
@@ -52,6 +88,7 @@ Item {
             Layout.fillWidth: true
             Layout.preferredHeight: 48
             color: root.backgroundColor
+            z: 60
 
             RowLayout {
                 anchors.fill: parent
@@ -72,6 +109,7 @@ Item {
 
                 Label {
                     objectName: "mapCountLabel"
+                    visible: root.width >= 680
                     text: {
                         const _l = root.languageKey
                         return qsTr("%Ln geotagged photos", "", root.controller ? root.controller.totalGeoCount : 0)
@@ -117,12 +155,157 @@ Item {
 
                 Item { Layout.fillWidth: true }
 
+                // Offline place search (backed by bundled Natural Earth + GeoNames labels)
+                Item {
+                    id: searchContainer
+                    Layout.preferredWidth: Math.min(240, Math.max(140, root.width * 0.24))
+                    Layout.preferredHeight: 30
+                    visible: root.width >= 520
+
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: Math.min(8, root.cornerRadius)
+                        color: root.lightTheme ? "#FFFFFF" : root.surfaceColor
+                        border.color: placeSearchInput.activeFocus ? root.accentColor : root.hudBorder
+                        border.width: 1
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 9
+                            anchors.rightMargin: 6
+                            spacing: 4
+
+                            TextField {
+                                id: placeSearchInput
+                                objectName: "mapSearchInput"
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                padding: 0
+                                leftPadding: 0
+                                rightPadding: 0
+                                topPadding: 0
+                                bottomPadding: 0
+                                font.pixelSize: 12
+                                color: root.foregroundColor
+                                placeholderTextColor: root.mutedColor
+                                placeholderText: {
+                                    const _l = root.languageKey
+                                    return qsTr("Search places…")
+                                }
+                                Accessible.role: Accessible.EditableText
+                                Accessible.name: placeholderText
+                                background: Item {}
+                                onTextEdited: root.runPlaceSearch(text)
+                                onAccepted: {
+                                    if (root.searchResults.length > 0)
+                                        root.jumpToSearchResult(root.searchResults[0])
+                                }
+                                Keys.onEscapePressed: {
+                                    root.searchPopupOpen = false
+                                    focus = false
+                                }
+                            }
+
+                            Button {
+                                visible: placeSearchInput.text.length > 0
+                                implicitWidth: 18
+                                implicitHeight: 18
+                                padding: 0
+                                focusPolicy: Qt.NoFocus
+                                text: "×"
+                                Accessible.role: Accessible.Button
+                                Accessible.name: qsTr("Close")
+                                onClicked: {
+                                    placeSearchInput.text = ""
+                                    root.searchResults = []
+                                    root.searchPopupOpen = false
+                                }
+                                background: Item {}
+                                contentItem: Label {
+                                    text: "×"
+                                    font.pixelSize: 13
+                                    color: root.mutedColor
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                            }
+                        }
+                    }
+
+                    // Search results dropdown
+                    Rectangle {
+                        objectName: "mapSearchResults"
+                        visible: root.searchPopupOpen && root.searchResults.length > 0
+                        anchors.top: parent.bottom
+                        anchors.topMargin: 6
+                        anchors.right: parent.right
+                        width: Math.max(parent.width, 230)
+                        height: Math.min(260, searchResultsCol.implicitHeight + 8)
+                        radius: Math.min(10, root.cornerRadius + 2)
+                        color: root.hudBg
+                        border.color: root.hudBorder
+                        border.width: 1
+                        z: 80
+
+                        Column {
+                            id: searchResultsCol
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 4
+                            spacing: 2
+
+                            Repeater {
+                                model: root.searchResults
+                                delegate: Rectangle {
+                                    id: srItem
+                                    required property var modelData
+                                    required property int index
+                                    objectName: "mapSearchResult_" + index
+                                    width: searchResultsCol.width
+                                    height: 30
+                                    radius: 6
+                                    color: srMouse.containsMouse ? root.selectionColor : "transparent"
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 10
+                                        anchors.rightMargin: 10
+                                        spacing: 8
+
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: srItem.modelData.name
+                                            font.pixelSize: 12
+                                            color: root.foregroundColor
+                                            elide: Text.ElideRight
+                                        }
+                                        Label {
+                                            text: root.placeKindLabel(srItem.modelData.kind)
+                                            font.pixelSize: 10
+                                            color: root.mutedColor
+                                        }
+                                    }
+
+                                    MouseArea {
+                                        id: srMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: root.jumpToSearchResult(srItem.modelData)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Button {
                     id: tilesToggleBtn
                     objectName: "mapTilesToggleButton"
                     visible: root.controller && root.controller.hasCustomTileSource
                     enabled: root.controller && !root.controller.offline
-                    implicitHeight: 32
+                    implicitHeight: 30
                     leftPadding: 10
                     rightPadding: 10
                     focusPolicy: Qt.NoFocus
@@ -152,39 +335,6 @@ Item {
                         verticalAlignment: Text.AlignVCenter
                     }
                 }
-
-                Button {
-                    id: fitAllBtn
-                    objectName: "mapFitAllButton"
-                    visible: root.controller && root.controller.totalGeoCount > 0
-                    implicitHeight: 32
-                    leftPadding: 10
-                    rightPadding: 10
-                    focusPolicy: Qt.NoFocus
-                    Accessible.role: Accessible.Button
-                    Accessible.name: text
-                    text: {
-                        const _l = root.languageKey
-                        return qsTr("Fit All")
-                    }
-                    onClicked: {
-                        if (root.controller)
-                            root.controller.fitAllPhotos()
-                    }
-                    background: Rectangle {
-                        radius: Math.min(6, root.cornerRadius)
-                        color: fitAllBtn.down ? root.selectionColor : root.backgroundColor
-                        border.color: fitAllBtn.hovered ? root.mutedColor : root.selectionColor
-                        border.width: 1
-                    }
-                    contentItem: Label {
-                        text: fitAllBtn.text
-                        font.pixelSize: 12
-                        color: root.foregroundColor
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
-                }
             }
         }
 
@@ -195,7 +345,7 @@ Item {
             color: root.selectionColor
         }
 
-        // Map viewport + slide-up cluster photo drawer
+        // Full-bleed Map viewport with overlay photo tray (never shrinks mapViewport -> zero jump!)
         Item {
             id: mapStage
             Layout.fillWidth: true
@@ -206,105 +356,25 @@ Item {
             Item {
                 id: mapViewport
                 objectName: "mapViewport"
-                anchors.top: parent.top
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.bottom: clusterDrawer.visible ? clusterDrawer.top : parent.bottom
+                anchors.fill: parent
                 clip: true
 
-                onWidthChanged: {
-                    if (root.controller && width > 0)
-                        root.controller.viewportWidth = width
-                    graticuleCanvas.requestPaint()
-                }
-                onHeightChanged: {
-                    if (root.controller && height > 0)
-                        root.controller.viewportHeight = height
-                    graticuleCanvas.requestPaint()
-                }
-                Component.onCompleted: {
-                    if (root.controller) {
-                        if (width > 0)
-                            root.controller.viewportWidth = width
-                        if (height > 0)
-                            root.controller.viewportHeight = height
-                    }
+                function syncMetrics() {
+                    if (root.controller && width > 0 && height > 0)
+                        root.controller.setDisplayMetrics(width, height, Math.max(1.0, Screen.devicePixelRatio || 1.0))
                 }
 
-                // Ocean/base backdrop
+                onWidthChanged: syncMetrics()
+                onHeightChanged: syncMetrics()
+                Component.onCompleted: syncMetrics()
+
+                // Ocean backdrop matching bathymetry palette seamlessly
                 Rectangle {
                     anchors.fill: parent
                     color: root.oceanColor
                 }
 
-                // Crisp offline / loading graticule backdrop
-                Canvas {
-                    id: graticuleCanvas
-                    anchors.fill: parent
-                    renderStrategy: Canvas.Cooperative
-
-                    Connections {
-                        target: root.controller
-                        function onViewportChanged() {
-                            graticuleCanvas.requestPaint()
-                        }
-                    }
-
-                    onPaint: {
-                        const ctx = getContext("2d")
-                        ctx.clearRect(0, 0, width, height)
-                        if (!root.controller || width <= 0 || height <= 0)
-                            return
-
-                        const z = root.controller.zoom
-                        const worldPx = 256.0 * Math.pow(2.0, z)
-                        const centerLat = root.controller.centerLat
-                        const centerLon = root.controller.centerLon
-                        const rad = Math.max(-85.0511, Math.min(85.0511, centerLat)) * Math.PI / 180.0
-                        const s = Math.sin(rad)
-                        const centerWY = 0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)
-                        const centerWX = (centerLon + 180.0) / 360.0
-
-                        // Pick clean degree spacing based on zoom level
-                        let stepDeg = 30
-                        if (z >= 12) stepDeg = 0.05
-                        else if (z >= 9) stepDeg = 0.5
-                        else if (z >= 6) stepDeg = 2
-                        else if (z >= 4) stepDeg = 10
-
-                        ctx.strokeStyle = root.gridLineColor
-                        ctx.lineWidth = 1
-                        ctx.beginPath()
-
-                        // Vertical meridians
-                        const halfDegLon = Math.min(180, (width / worldPx) * 180.0 + stepDeg)
-                        const startLon = Math.floor((centerLon - halfDegLon) / stepDeg) * stepDeg
-                        const endLon = centerLon + halfDegLon
-                        for (let lon = startLon; lon <= endLon; lon += stepDeg) {
-                            const wx = (lon + 180.0) / 360.0
-                            const sx = width * 0.5 + (wx - centerWX) * worldPx
-                            if (sx >= -2 && sx <= width + 2) {
-                                ctx.moveTo(Math.round(sx) + 0.5, 0)
-                                ctx.lineTo(Math.round(sx) + 0.5, height)
-                            }
-                        }
-
-                        // Horizontal parallels
-                        for (let lat = -80; lat <= 80; lat += stepDeg) {
-                            const lrad = lat * Math.PI / 180.0
-                            const ls = Math.sin(lrad)
-                            const wy = 0.5 - Math.log((1 + ls) / (1 - ls)) / (4 * Math.PI)
-                            const sy = height * 0.5 + (wy - centerWY) * worldPx
-                            if (sy >= -2 && sy <= height + 2) {
-                                ctx.moveTo(0, Math.round(sy) + 0.5)
-                                ctx.lineTo(width, Math.round(sy) + 0.5)
-                            }
-                        }
-                        ctx.stroke()
-                    }
-                }
-
-                // Slippy Map tile layer (bundled offline basemap by default; optional custom online tiles)
+                // Stable Slippy Map tile layer (QAbstractListModel: zero delegate destroy/reload on pan!)
                 Item {
                     id: tileLayer
                     objectName: "mapTileLayer"
@@ -312,23 +382,119 @@ Item {
                     visible: root.controller !== null
 
                     Repeater {
-                        model: root.controller ? root.controller.visibleTiles : []
+                        model: root.controller ? root.controller.tileModel : null
                         delegate: Image {
-                            required property var modelData
-                            readonly property int pxX: Math.round(modelData.screenX)
-                            readonly property int pxY: Math.round(modelData.screenY)
+                            required property int tileZ
+                            required property int tileX
+                            required property int tileY
+                            required property double screenX
+                            required property double screenY
+                            required property double tileSize
+                            readonly property int pxX: Math.round(screenX)
+                            readonly property int pxY: Math.round(screenY)
                             x: pxX
                             y: pxY
-                            width: Math.max(1, Math.round(modelData.screenX + modelData.tileSize) - pxX)
-                            height: Math.max(1, Math.round(modelData.screenY + modelData.tileSize) - pxY)
+                            width: Math.max(1, Math.round(screenX + tileSize) - pxX)
+                            height: Math.max(1, Math.round(screenY + tileSize) - pxY)
                             asynchronous: true
                             cache: false
+                            retainWhileLoading: true
+                            mipmap: true
                             smooth: true
                             fillMode: Image.Stretch
+                            sourceSize: Qt.size(root.tileRequestPx, root.tileRequestPx)
                             source: "image://maptile/" + root.tileStyle + "/"
-                                    + modelData.z + "/" + modelData.x + "/" + modelData.y
+                                    + tileZ + "/" + tileX + "/" + tileY
                                     + (root.controller && root.controller.tileRevision > 0
                                        ? "?v=" + root.controller.tileRevision : "")
+                        }
+                    }
+                }
+
+                // Native screen-DPI cartographic labels overlay (countries, states, cities, oceans, landforms)
+                Item {
+                    id: labelLayer
+                    objectName: "mapLabelLayer"
+                    anchors.fill: parent
+                    visible: root.controller && !root.controller.usingCustomOnlineTiles
+                    z: 8
+
+                    Repeater {
+                        model: (root.controller && !root.controller.usingCustomOnlineTiles)
+                               ? root.controller.labelModel : null
+                        delegate: Item {
+                            id: lblRoot
+                            required property int labelKind
+                            required property int labelSize
+                            required property double screenX
+                            required property double screenY
+                            required property string labelText
+
+                            readonly property bool isCountry: labelKind === 0
+                            readonly property bool isState: labelKind === 1
+                            readonly property bool isCity: labelKind === 2
+                            readonly property bool isMarine: labelKind === 3
+                            readonly property bool isLandform: labelKind === 4
+
+                            x: Math.round(screenX)
+                            y: Math.round(screenY)
+                            width: 0
+                            height: 0
+                            z: isCity ? 4 : (isCountry ? 3 : (isState ? 2 : 1))
+
+                            // Crisp city dot anchored right on coordinates
+                            Rectangle {
+                                visible: lblRoot.isCity
+                                readonly property real dotSize: lblRoot.labelSize === 0 ? 5.5 : (lblRoot.labelSize === 1 ? 4.5 : 3.5)
+                                width: dotSize
+                                height: dotSize
+                                radius: dotSize * 0.5
+                                x: -width * 0.5
+                                y: -height * 0.5
+                                color: root.lightTheme ? "#3C4A58" : "#B5C8DB"
+                                border.color: root.lightTheme ? "#F2F0EB" : "#232A32"
+                                border.width: 1
+                            }
+
+                            Text {
+                                text: lblRoot.labelText
+                                horizontalAlignment: Text.AlignHCenter
+                                x: Math.round(-implicitWidth * 0.5)
+                                y: lblRoot.isCity
+                                   ? Math.round(-implicitHeight - (lblRoot.labelSize === 0 ? 5 : 4))
+                                   : Math.round(-implicitHeight * 0.5)
+                                style: Text.Outline
+                                styleColor: lblRoot.isMarine ? root.oceanHaloColor : root.landHaloColor
+                                font.italic: lblRoot.isMarine || lblRoot.isLandform
+                                font.weight: {
+                                    if (lblRoot.isCountry) return Font.DemiBold
+                                    if (lblRoot.isCity && lblRoot.labelSize === 0) return Font.DemiBold
+                                    if (lblRoot.isState || lblRoot.isMarine || lblRoot.isLandform) return Font.Medium
+                                    return Font.Normal
+                                }
+                                font.pixelSize: {
+                                    if (lblRoot.isCountry) return lblRoot.labelSize === 0 ? 13 : (lblRoot.labelSize === 1 ? 11 : 10)
+                                    if (lblRoot.isMarine) return lblRoot.labelSize === 0 ? 12 : 10
+                                    if (lblRoot.isLandform) return lblRoot.labelSize === 0 ? 11 : 10
+                                    if (lblRoot.isState) return 10
+                                    return lblRoot.labelSize === 0 ? 13 : (lblRoot.labelSize === 1 ? 12 : 11)
+                                }
+                                font.letterSpacing: {
+                                    if (lblRoot.isMarine) return lblRoot.labelSize === 0 ? 1.8 : 1.0
+                                    if (lblRoot.isCountry) return 1.1
+                                    if (lblRoot.isLandform) return 0.9
+                                    if (lblRoot.isState) return 0.7
+                                    return 0.0
+                                }
+                                color: {
+                                    if (lblRoot.isMarine) return root.lightTheme ? "#9E486C90" : "#96769CC0"
+                                    if (lblRoot.isLandform) return root.lightTheme ? "#946C767E" : "#8C8A98A6"
+                                    if (lblRoot.isCountry) return root.lightTheme ? "#4B5968" : "#A5B8CC"
+                                    if (lblRoot.isState) return root.lightTheme ? "#6E7D8C" : "#798DA2"
+                                    if (lblRoot.labelSize === 0) return root.lightTheme ? "#1E2833" : "#DCE6F0"
+                                    return root.lightTheme ? "#465361" : "#A5B7C9"
+                                }
+                            }
                         }
                     }
                 }
@@ -341,11 +507,14 @@ Item {
                     acceptedButtons: Qt.LeftButton
                     hoverEnabled: false
                     cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                    z: 10
 
                     property real lastX: 0
                     property real lastY: 0
 
                     onPressed: function(mouse) {
+                        root.searchPopupOpen = false
+                        placeSearchInput.focus = false
                         lastX = mouse.x
                         lastY = mouse.y
                     }
@@ -376,11 +545,12 @@ Item {
                     }
                 }
 
-                // Clustered Photo Pins layer (Apple Photos / Google Photos style)
+                // Clustered Photo Pins layer (per-pin thumbnail retry -> zero flicker!)
                 Item {
                     id: pinsLayer
                     objectName: "mapPinsLayer"
                     anchors.fill: parent
+                    z: 15
 
                     Repeater {
                         id: pinsRepeater
@@ -396,9 +566,11 @@ Item {
                             readonly property bool isCluster: modelData.count > 1
                             readonly property bool isSelected: Boolean(modelData.selected)
                             readonly property bool isHovered: pinMouse.containsMouse
+                            readonly property int framePx: isCluster ? 52 : 44
+                            property int thumbRetryRev: 0
 
-                            width: 62
-                            height: 68
+                            width: framePx + 8
+                            height: framePx + 14
                             x: Math.round(modelData.x - width * 0.5)
                             y: Math.round(modelData.y - height)
                             z: isHovered ? 20 : (isSelected ? 15 : (isCluster ? 5 : 2))
@@ -417,27 +589,46 @@ Item {
                                 NumberAnimation { duration: 110; easing.type: Easing.OutCubic }
                             }
 
+                            Connections {
+                                target: root.backendRef
+                                enabled: pinRoot.visible && pinThumbImg.status !== Image.Ready
+                                function onAssetThumbReady(key) {
+                                    if (key === pinRoot.modelData.coverKey && pinThumbImg.status !== Image.Ready)
+                                        pinRoot.thumbRetryRev += 1
+                                }
+                            }
+
+                            // Soft drop shadow
+                            Rectangle {
+                                x: 4
+                                y: 8
+                                width: pinRoot.framePx
+                                height: pinRoot.framePx
+                                radius: Math.min(10, root.cornerRadius + 3)
+                                color: "#4D000000"
+                            }
+
                             // Subtle stacked card behind multi-photo clusters
                             Rectangle {
                                 visible: pinRoot.isCluster
                                 x: 6
-                                y: 0
-                                width: 54
-                                height: 54
-                                radius: Math.min(10, root.cornerRadius + 4)
+                                y: 1
+                                width: pinRoot.framePx - 2
+                                height: pinRoot.framePx - 2
+                                radius: Math.min(10, root.cornerRadius + 3)
                                 color: root.surfaceColor
-                                border.color: "#88FFFFFF"
+                                border.color: "#B3FFFFFF"
                                 border.width: 1.5
                                 rotation: 5
-                                opacity: 0.9
+                                opacity: 0.92
                             }
 
                             // Pointer triangle anchored at bottom center
                             Rectangle {
                                 anchors.horizontalCenter: parent.horizontalCenter
-                                y: 54
-                                width: 12
-                                height: 12
+                                y: pinRoot.framePx + 1
+                                width: 10
+                                height: 10
                                 rotation: 45
                                 color: pinRoot.isSelected ? root.accentColor : "#FFFFFF"
                                 border.color: "#44000000"
@@ -447,11 +638,11 @@ Item {
                             // Main photo thumbnail frame
                             Rectangle {
                                 id: pinFrame
-                                x: 3
+                                x: 4
                                 y: 4
-                                width: 56
-                                height: 56
-                                radius: Math.min(10, root.cornerRadius + 4)
+                                width: pinRoot.framePx
+                                height: pinRoot.framePx
+                                radius: Math.min(10, root.cornerRadius + 3)
                                 color: root.surfaceColor
                                 border.color: pinRoot.isSelected ? root.accentColor : "#FFFFFF"
                                 border.width: pinRoot.isSelected ? 3 : 2.5
@@ -464,16 +655,18 @@ Item {
                                     color: root.selectionColor
 
                                     Image {
+                                        id: pinThumbImg
                                         anchors.fill: parent
                                         asynchronous: true
                                         cache: false
+                                        retainWhileLoading: true
                                         fillMode: Image.PreserveAspectCrop
                                         source: pinRoot.modelData.coverThumbUrl
-                                                ? (pinRoot.modelData.coverThumbUrl + (root.thumbRetryRev > 0 ? "?v=" + root.thumbRetryRev : ""))
+                                                ? (pinRoot.modelData.coverThumbUrl + (pinRoot.thumbRetryRev > 0 ? "?v=" + pinRoot.thumbRetryRev : ""))
                                                 : ""
                                         sourceSize: Qt.size(
-                                            Math.ceil(56 * Screen.devicePixelRatio),
-                                            Math.ceil(56 * Screen.devicePixelRatio)
+                                            Math.ceil(pinRoot.framePx * Math.max(1.0, Screen.devicePixelRatio || 1.0)),
+                                            Math.ceil(pinRoot.framePx * Math.max(1.0, Screen.devicePixelRatio || 1.0))
                                         )
                                     }
 
@@ -498,7 +691,7 @@ Item {
                                 }
                             }
 
-                            // Multi-photo cluster count badge pill
+                            // High-contrast dark pill count badge (accent when selected)
                             Rectangle {
                                 visible: pinRoot.isCluster
                                 anchors.top: parent.top
@@ -506,8 +699,8 @@ Item {
                                 height: 20
                                 width: Math.max(22, countBadgeLabel.implicitWidth + 10)
                                 radius: 10
-                                color: root.accentColor
-                                border.color: "#FFFFFF"
+                                color: pinRoot.isSelected ? root.accentColor : "#EB0F141C"
+                                border.color: "#F2FFFFFF"
                                 border.width: 1.5
 
                                 Label {
@@ -516,7 +709,7 @@ Item {
                                     text: root.formatClusterCount(pinRoot.modelData.count)
                                     font.pixelSize: 10
                                     font.bold: true
-                                    color: root.accentForegroundColor
+                                    color: pinRoot.isSelected ? root.accentForegroundColor : "#FFFFFF"
                                 }
                             }
 
@@ -534,19 +727,20 @@ Item {
                     }
                 }
 
-                // Floating Zoom + Fit controls (bottom-right)
+                // Floating Zoom + Fit controls (bottom-right; shifts cleanly above overlay drawer)
                 Rectangle {
                     id: zoomControls
                     objectName: "mapZoomControls"
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
-                    anchors.margins: 16
+                    anchors.rightMargin: 16
+                    anchors.bottomMargin: clusterDrawer.visible ? (clusterDrawer.height + 26) : 16
                     z: 30
                     width: 38
                     height: 114
-                    radius: Math.min(8, root.cornerRadius + 2)
-                    color: root.backgroundColor
-                    border.color: root.selectionColor
+                    radius: Math.min(10, root.cornerRadius + 2)
+                    color: root.hudBg
+                    border.color: root.hudBorder
                     border.width: 1
 
                     ColumnLayout {
@@ -567,7 +761,7 @@ Item {
                                     root.controller.zoomIn()
                             }
                             background: Rectangle {
-                                radius: Math.min(7, root.cornerRadius + 1)
+                                radius: Math.min(9, root.cornerRadius + 1)
                                 color: zoomInBtn.down ? root.selectionColor : (zoomInBtn.hovered ? root.surfaceColor : "transparent")
                             }
                             contentItem: Label {
@@ -583,7 +777,7 @@ Item {
                         Rectangle {
                             Layout.fillWidth: true
                             Layout.preferredHeight: 1
-                            color: root.selectionColor
+                            color: root.hudBorder
                         }
 
                         Button {
@@ -615,7 +809,7 @@ Item {
                         Rectangle {
                             Layout.fillWidth: true
                             Layout.preferredHeight: 1
-                            color: root.selectionColor
+                            color: root.hudBorder
                         }
 
                         Button {
@@ -632,7 +826,7 @@ Item {
                                     root.controller.fitAllPhotos()
                             }
                             background: Rectangle {
-                                radius: Math.min(7, root.cornerRadius + 1)
+                                radius: Math.min(9, root.cornerRadius + 1)
                                 color: zoomFitBtn.down ? root.selectionColor : (zoomFitBtn.hovered ? root.surfaceColor : "transparent")
                             }
                             contentItem: Label {
@@ -646,30 +840,89 @@ Item {
                     }
                 }
 
-                // Subtle basemap attribution badge
-                Rectangle {
-                    visible: root.controller !== null
+                // Bottom-left scale bar + attribution (shifts cleanly above overlay drawer)
+                Row {
                     anchors.left: parent.left
                     anchors.bottom: parent.bottom
-                    anchors.margins: 10
+                    anchors.leftMargin: 12
+                    anchors.bottomMargin: clusterDrawer.visible ? (clusterDrawer.height + 24) : 12
+                    spacing: 8
                     z: 25
-                    radius: 4
-                    color: root.lightTheme ? "#CCFFFFFF" : "#AA000000"
-                    width: attrLabel.implicitWidth + 12
-                    height: attrLabel.implicitHeight + 6
+                    visible: root.controller !== null
 
-                    Label {
-                        id: attrLabel
-                        objectName: "mapAttributionLabel"
-                        anchors.centerIn: parent
-                        text: {
-                            const _l = root.languageKey
-                            if (root.controller && root.controller.hasCustomTileSource && root.controller.tilesEnabled)
-                                return qsTr("Custom map tiles")
-                            return "Natural Earth"
+                    // Metric scale bar
+                    Rectangle {
+                        objectName: "mapScaleBar"
+                        radius: 5
+                        color: root.hudBg
+                        border.color: root.hudBorder
+                        border.width: 1
+                        width: Math.max(scaleText.implicitWidth, root.controller ? root.controller.scaleBarPixels : 72) + 14
+                        height: 24
+
+                        Column {
+                            anchors.centerIn: parent
+                            spacing: 2
+
+                            Label {
+                                id: scaleText
+                                text: root.controller ? root.controller.scaleBarText : ""
+                                font.pixelSize: 10
+                                color: root.mutedColor
+                                anchors.horizontalCenter: parent.horizontalCenter
+                            }
+
+                            Item {
+                                width: root.controller ? root.controller.scaleBarPixels : 72
+                                height: 4
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                Rectangle {
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.bottom: parent.bottom
+                                    height: 1.5
+                                    color: root.mutedColor
+                                }
+                                Rectangle {
+                                    anchors.left: parent.left
+                                    anchors.top: parent.top
+                                    anchors.bottom: parent.bottom
+                                    width: 1.5
+                                    color: root.mutedColor
+                                }
+                                Rectangle {
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.bottom: parent.bottom
+                                    width: 1.5
+                                    color: root.mutedColor
+                                }
+                            }
                         }
-                        font.pixelSize: 10
-                        color: root.lightTheme ? "#333333" : "#CCCCCC"
+                    }
+
+                    // Attribution pill
+                    Rectangle {
+                        radius: 5
+                        color: root.hudBg
+                        border.color: root.hudBorder
+                        border.width: 1
+                        width: attrLabel.implicitWidth + 14
+                        height: 24
+
+                        Label {
+                            id: attrLabel
+                            objectName: "mapAttributionLabel"
+                            anchors.centerIn: parent
+                            text: {
+                                const _l = root.languageKey
+                                if (root.controller && root.controller.usingCustomOnlineTiles)
+                                    return qsTr("Custom map tiles")
+                                return "Natural Earth · GeoNames"
+                            }
+                            font.pixelSize: 10
+                            color: root.mutedColor
+                        }
                     }
                 }
 
@@ -681,8 +934,8 @@ Item {
                     anchors.topMargin: 16
                     z: 35
                     radius: 16
-                    color: root.surfaceColor
-                    border.color: root.selectionColor
+                    color: root.hudBg
+                    border.color: root.hudBorder
                     border.width: 1
                     width: loadingRow.implicitWidth + 24
                     height: 34
@@ -716,8 +969,8 @@ Item {
                     width: Math.min(380, parent.width - 48)
                     height: emptyCol.implicitHeight + 36
                     radius: Math.min(12, root.cornerRadius + 4)
-                    color: root.backgroundColor
-                    border.color: root.selectionColor
+                    color: root.hudBg
+                    border.color: root.hudBorder
                     border.width: 1
 
                     ColumnLayout {
@@ -753,7 +1006,7 @@ Item {
                 }
             }
 
-            // Bottom Cluster Photo Drawer (opens when clicking a cluster or "View in area")
+            // Floating overlay Cluster Photo Tray (overlays mapViewport -> zero map jump/flicker!)
             Rectangle {
                 id: clusterDrawer
                 objectName: "mapClusterDrawer"
@@ -761,24 +1014,28 @@ Item {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
-                height: Math.min(236, Math.max(170, parent.height * 0.38))
-                color: root.backgroundColor
+                anchors.margins: 12
+                height: Math.min(220, Math.max(162, parent.height * 0.34))
+                radius: Math.min(14, root.cornerRadius + 6)
+                color: root.drawerBg
+                border.color: root.hudBorder
+                border.width: 1
                 z: 40
 
-                Rectangle {
-                    anchors.top: parent.top
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    height: 1
-                    color: root.selectionColor
+                onVisibleChanged: {
+                    if (root.controller)
+                        root.controller.bottomInset = visible ? (height + 24) : 0
+                }
+                onHeightChanged: {
+                    if (root.controller && visible)
+                        root.controller.bottomInset = height + 24
                 }
 
                 ColumnLayout {
                     anchors.fill: parent
-                    anchors.topMargin: 1
                     spacing: 0
 
-                    // Drawer header bar
+                    // Tray header bar with reverse-geocoded place title + photo count & date span
                     RowLayout {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 38
@@ -792,8 +1049,22 @@ Item {
                             font.pixelSize: 13
                             font.bold: true
                             color: root.foregroundColor
+                            elide: Text.ElideRight
+                        }
+
+                        Label {
+                            objectName: "mapDrawerSubtitle"
+                            visible: text.length > 0
+                            text: root.controller ? root.controller.drawerSubtitle : ""
+                            font.pixelSize: 12
+                            color: root.mutedColor
                             Layout.fillWidth: true
                             elide: Text.ElideRight
+                        }
+
+                        Item {
+                            visible: !(root.controller && root.controller.drawerSubtitle.length > 0)
+                            Layout.fillWidth: true
                         }
 
                         Button {
@@ -823,7 +1094,13 @@ Item {
                         }
                     }
 
-                    // Horizontal strip / grid of photos inside the selected cluster
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 1
+                        color: root.hudBorder
+                    }
+
+                    // Horizontal filmstrip of photos inside the selected cluster (per-tile thumb retry -> zero flicker!)
                     ListView {
                         id: drawerList
                         objectName: "mapDrawerList"
@@ -831,6 +1108,7 @@ Item {
                         Layout.fillHeight: true
                         Layout.leftMargin: 12
                         Layout.rightMargin: 12
+                        Layout.topMargin: 8
                         Layout.bottomMargin: 10
                         orientation: ListView.Horizontal
                         clip: true
@@ -843,9 +1121,11 @@ Item {
                             required property int index
                             objectName: "mapDrawerTile_" + index
 
-                            width: Math.max(96, ListView.view.height - 8)
-                            height: ListView.view.height - 4
-                            radius: Math.min(6, root.cornerRadius)
+                            property int thumbRetryRev: 0
+
+                            width: Math.max(96, Math.round(ListView.view.height * 1.08))
+                            height: Math.max(72, ListView.view.height - 2)
+                            radius: Math.min(8, root.cornerRadius)
                             clip: true
                             color: root.surfaceColor
                             border.color: drawerTileMouse.containsMouse ? root.accentColor : root.selectionColor
@@ -854,26 +1134,37 @@ Item {
                             Accessible.role: Accessible.Button
                             Accessible.name: modelData.filename || qsTr("Open photo")
 
+                            Connections {
+                                target: root.backendRef
+                                enabled: drawerTile.visible && drawerImg.status !== Image.Ready
+                                function onAssetThumbReady(key) {
+                                    if (key === drawerTile.modelData.compositeKey && drawerImg.status !== Image.Ready)
+                                        drawerTile.thumbRetryRev += 1
+                                }
+                            }
+
                             Image {
+                                id: drawerImg
                                 anchors.fill: parent
                                 asynchronous: true
                                 cache: false
+                                retainWhileLoading: true
                                 fillMode: Image.PreserveAspectCrop
                                 source: drawerTile.modelData.thumbUrl
-                                        ? (drawerTile.modelData.thumbUrl + (root.thumbRetryRev > 0 ? "?v=" + root.thumbRetryRev : ""))
+                                        ? (drawerTile.modelData.thumbUrl + (drawerTile.thumbRetryRev > 0 ? "?v=" + drawerTile.thumbRetryRev : ""))
                                         : ""
                                 sourceSize: Qt.size(
-                                    Math.ceil(drawerTile.width * Screen.devicePixelRatio),
-                                    Math.ceil(drawerTile.height * Screen.devicePixelRatio)
+                                    Math.ceil(drawerTile.width * Math.max(1.0, Screen.devicePixelRatio || 1.0)),
+                                    Math.ceil(drawerTile.height * Math.max(1.0, Screen.devicePixelRatio || 1.0))
                                 )
                             }
 
-                            // Subtle bottom gradient caption
+                            // Subtle bottom caption
                             Rectangle {
                                 anchors.left: parent.left
                                 anchors.right: parent.right
                                 anchors.bottom: parent.bottom
-                                height: 24
+                                height: 22
                                 color: "#99000000"
 
                                 Label {

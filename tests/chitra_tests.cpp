@@ -2495,16 +2495,36 @@ private slots:
         QVERIFY(offlineProv.tileUrl("dark", 2, 1, 1).isEmpty());
         QVERIFY(offlineProv.tileDiskPath("dark", 2, 1, 1).isEmpty());
 
-        std::unique_ptr<QQuickImageResponse> baseResp(offlineProv.requestImageResponse("dark/2/1/1", QSize(256, 256)));
+        std::unique_ptr<QQuickImageResponse> baseResp(offlineProv.requestImageResponse("dark/2/1/1", QSize(384, 384)));
         QSignalSpy baseDone(baseResp.get(), &QQuickImageResponse::finished);
         QTRY_COMPARE(baseDone.count(), 1);
         std::unique_ptr<QQuickTextureFactory> baseTex(baseResp->textureFactory());
         QVERIFY(baseTex != nullptr);
         const QImage baseImg = baseTex->image();
-        QCOMPARE(baseImg.width(), chitra::Basemap::kDefaultTilePixels);
-        QCOMPARE(baseImg.height(), chitra::Basemap::kDefaultTilePixels);
+        QCOMPARE(baseImg.width(), 384);
+        QCOMPARE(baseImg.height(), 384);
         // Must NOT load the legacy magenta tile planted at maptiles/dark/2/1/1.png.
         QVERIFY(baseImg.pixelColor(10, 10) != QColor("#ff00ff"));
+
+        // Verify DPR-aware tile snapping across laptop/desktop resolutions.
+        QCOMPARE(chitra::MapTileProvider::snapTilePixels(QSize(256, 256)), 256);
+        QCOMPARE(chitra::MapTileProvider::snapTilePixels(QSize(384, 384)), 384);
+        QCOMPARE(chitra::MapTileProvider::snapTilePixels(QSize(512, 512)), 512);
+        QCOMPARE(chitra::MapTileProvider::snapTilePixels(QSize(768, 768)), 768);
+        QCOMPARE(chitra::MapTileProvider::snapTilePixels(QSize(1024, 1024)), 1024);
+
+        // Verify MapTileModel and MapLabelModel uphold Qt model contracts across pan/zoom/clear.
+        map.setTileProvider(&offlineProv);
+        QAbstractItemModelTester tileModelTester(qobject_cast<QAbstractItemModel *>(map.tileModel()),
+                                                 QAbstractItemModelTester::FailureReportingMode::Fatal);
+        QAbstractItemModelTester labelModelTester(qobject_cast<QAbstractItemModel *>(map.labelModel()),
+                                                  QAbstractItemModelTester::FailureReportingMode::Fatal);
+        map.setCenterAndZoom(37.7749, -122.4194, 4.2);
+        map.panByPixels(60.0, -40.0);
+        map.zoomIn();
+        QVERIFY(qobject_cast<QAbstractItemModel *>(map.tileModel())->rowCount() > 0);
+        QVERIFY(qobject_cast<QAbstractItemModel *>(map.labelModel())->rowCount() > 0);
+        map.setTileProvider(nullptr);
 
         // Optional custom URL template namespaces disk cache per URL and falls back to bundled basemap on miss.
         const QString urlA = QStringLiteral("https://tiles-a.example/{style}/{z}/{x}/{y}.png");
@@ -2541,12 +2561,12 @@ private slots:
 
         // Cache miss with custom URL while offline falls back cleanly to bundled basemap.
         chitra::MapTileProvider customOffline(dir.path(), /*offline=*/true, urlA);
-        std::unique_ptr<QQuickImageResponse> missResp(customOffline.requestImageResponse("dark/2/3/3", QSize(256, 256)));
+        std::unique_ptr<QQuickImageResponse> missResp(customOffline.requestImageResponse("dark/2/3/3", QSize(512, 512)));
         QSignalSpy missDone(missResp.get(), &QQuickImageResponse::finished);
         QTRY_COMPARE(missDone.count(), 1);
         std::unique_ptr<QQuickTextureFactory> missTex(missResp->textureFactory());
         QVERIFY(missTex != nullptr);
-        QCOMPARE(missTex->image().width(), chitra::Basemap::kDefaultTilePixels);
+        QCOMPARE(missTex->image().width(), 512);
 
         std::unique_ptr<QQuickImageResponse> cancelResp(offlineProv.requestImageResponse("light/2/0/0", QSize(256, 256)));
         cancelResp->cancel();
@@ -2575,14 +2595,16 @@ private slots:
             return false;
         };
 
-        // 1. Dark and light ocean tile (South Pacific: z=4, x=1, y=10)
+        // 1. Dark and light ocean tile (South Pacific: z=4, x=1, y=10) renders bathymetry ocean
         const QImage darkOcean = bm.renderTile("dark", 4, 1, 10, 256);
         const QImage lightOcean = bm.renderTile("light", 4, 1, 10, 256);
         QVERIFY(bm.isValid());
         QCOMPARE(darkOcean.size(), QSize(256, 256));
         QCOMPARE(lightOcean.size(), QSize(256, 256));
-        QCOMPARE(darkOcean.pixelColor(128, 128), QColor("#121C26"));
-        QCOMPARE(lightOcean.pixelColor(128, 128), QColor("#D8E5F0"));
+        QVERIFY(darkOcean.pixelColor(128, 128).blue() > darkOcean.pixelColor(128, 128).red());
+        QVERIFY(darkOcean.pixelColor(128, 128).lightness() < 55);
+        QVERIFY(lightOcean.pixelColor(128, 128).blue() > lightOcean.pixelColor(128, 128).red());
+        QVERIFY(lightOcean.pixelColor(128, 128).lightness() > 175);
 
         // 1b. Standalone embedded resource fallback: works even when the binary is copied
         //     into an isolated directory with no external share/ directory nearby.
@@ -2594,26 +2616,48 @@ private slots:
         chitra::Basemap embeddedBm(QStringLiteral(":/basemap/world.cbm"));
         const QImage embeddedSf = embeddedBm.renderTile("dark", 6, 10, 24, 256);
         QVERIFY(!embeddedSf.isNull());
-        QVERIFY(hasColorNear(embeddedSf, QColor("#121C26")));
-        QVERIFY(hasColorNear(embeddedSf, QColor("#1E252D")));
+        QVERIFY(hasColorNear(embeddedSf, QColor("#132030"), 14));
+        QVERIFY(hasColorNear(embeddedSf, QColor("#232A32"), 12));
 
         // 2. San Francisco Bay Area coastal tile at z=6 (x=10, y=24) has BOTH ocean & land
-        //    plus coastline/border/label detail in both dark and light themes.
+        //    plus bathymetry/relief/border detail in both dark and light themes.
         const QImage sfDark = bm.renderTile("dark", 6, 10, 24, 512);
         const QImage sfLight = bm.renderTile("light", 6, 10, 24, 512);
         QVERIFY(!sfDark.isNull());
         QVERIFY(!sfLight.isNull());
-        QVERIFY(hasColorNear(sfDark, QColor("#121C26")));  // ocean
-        QVERIFY(hasColorNear(sfDark, QColor("#1E252D")));  // land
-        QVERIFY(hasColorNear(sfLight, QColor("#D8E5F0"))); // ocean
-        QVERIFY(hasColorNear(sfLight, QColor("#F2F0EB"))); // land
+        QVERIFY(hasColorNear(sfDark, QColor("#132030"), 14));  // dark ocean
+        QVERIFY(hasColorNear(sfDark, QColor("#232A32"), 12));  // dark land
+        QVERIFY(hasColorNear(sfLight, QColor("#D4E3F0"), 16)); // light ocean
+        QVERIFY(hasColorNear(sfLight, QColor("#F2F0EB"), 12)); // light land
         QVERIFY(sfDark != sfLight);
 
         // 3. Overzoomed city-level tile (San Francisco z=10, x=163, y=395) still renders land + water
         const QImage sfZ10 = bm.renderTile("dark", 10, 163, 395, 512);
         QVERIFY(!sfZ10.isNull());
-        QVERIFY(hasColorNear(sfZ10, QColor("#121C26")));
-        QVERIFY(hasColorNear(sfZ10, QColor("#1E252D")));
+        QVERIFY(hasColorNear(sfZ10, QColor("#132030"), 14));
+        QVERIFY(hasColorNear(sfZ10, QColor("#232A32"), 12));
+
+        // 3b. Screen-space labels include marine oceans + GeoNames towns, offline reverse geocoding
+        //     and offline place search return accurate results.
+        const auto worldLabels = bm.visibleLabels(0.5, 0.45, 2.0, 1280, 800);
+        bool sawCountry = false;
+        bool sawMarine = false;
+        for (const auto &l : worldLabels) {
+            if (l.kind == chitra::Basemap::LabelCountry)
+                sawCountry = true;
+            if (l.kind == chitra::Basemap::LabelMarine)
+                sawMarine = true;
+        }
+        QVERIFY(sawCountry);
+        QVERIFY(sawMarine);
+        QCOMPARE(bm.nearestPlaceName(37.7749, -122.4194), QString("San Francisco"));
+        const QVariantList tokyoHits = bm.searchPlaces(QStringLiteral("Tokyo"), 5);
+        QVERIFY(!tokyoHits.isEmpty());
+        QCOMPARE(tokyoHits.first().toMap().value("name").toString(), QString("Tokyo"));
+        // Verify GeoNames cities15000 town lookup works (e.g. Palo Alto)
+        const QVariantList paHits = bm.searchPlaces(QStringLiteral("Palo Alto"), 5);
+        QVERIFY(!paHits.isEmpty());
+        QCOMPARE(paHits.first().toMap().value("name").toString(), QString("Palo Alto"));
 
         // 4. Unload releases memory and transparently reloads on next render
         bm.unload();

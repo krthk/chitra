@@ -1,5 +1,9 @@
 #include "mapcontroller.h"
 
+#include "basemap.h"
+#include "catalogdb.h"
+#include "maptileprovider.h"
+
 #include <QDateTime>
 #include <QDir>
 #include <QEventLoopLocker>
@@ -13,26 +17,24 @@
 
 #include <algorithm>
 #include <cmath>
-
-#include "catalogdb.h"
-#include "maptileprovider.h"
+#include <memory>
 
 namespace chitra {
 
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
-constexpr double kMaxMercatorLat = 85.05112877980659;
-constexpr int kMaxDrawerPhotos = 400;
+constexpr double kMaxMercatorLat = 85.05112878;
+constexpr int kMaxDrawerPhotos = 160;
 
 struct CellKey {
-    int cx = 0;
-    int cy = 0;
-    bool operator==(const CellKey &o) const { return cx == o.cx && cy == o.cy; }
+    int gx = 0;
+    int gy = 0;
+    bool operator==(const CellKey &o) const { return gx == o.gx && gy == o.gy; }
 };
 
 size_t qHash(const CellKey &k, size_t seed = 0) {
-    return ::qHash((quint64(quint32(k.cx)) << 32) | quint64(quint32(k.cy)), seed);
+    return ::qHash((quint64(quint32(k.gx)) << 32) | quint32(k.gy), seed);
 }
 
 double clampLat(double lat) {
@@ -40,6 +42,215 @@ double clampLat(double lat) {
 }
 
 } // namespace
+
+// ---------------------------------------------------------------------------
+// MapTileModel
+
+MapTileModel::MapTileModel(QObject *parent)
+    : QAbstractListModel(parent) {}
+
+int MapTileModel::rowCount(const QModelIndex &parent) const {
+    return parent.isValid() ? 0 : int(m_tiles.size());
+}
+
+QVariant MapTileModel::data(const QModelIndex &index, int role) const {
+    if (!index.isValid() || index.row() < 0 || index.row() >= m_tiles.size())
+        return QVariant();
+    const MapTileEntry &t = m_tiles.at(index.row());
+    switch (role) {
+    case ZRole: return t.z;
+    case XRole: return t.x;
+    case YRole: return t.y;
+    case ScreenXRole: return t.screenX;
+    case ScreenYRole: return t.screenY;
+    case TileSizeRole: return t.tileSize;
+    case TileKeyRole: return t.tileKey;
+    default: return QVariant();
+    }
+}
+
+QHash<int, QByteArray> MapTileModel::roleNames() const {
+    return {
+        {ZRole, "tileZ"},
+        {XRole, "tileX"},
+        {YRole, "tileY"},
+        {ScreenXRole, "screenX"},
+        {ScreenYRole, "screenY"},
+        {TileSizeRole, "tileSize"},
+        {TileKeyRole, "tileKey"},
+    };
+}
+
+void MapTileModel::syncTiles(QVector<MapTileEntry> nextTiles) {
+    if (nextTiles.isEmpty()) {
+        clear();
+        return;
+    }
+
+    QHash<QString, int> nextIndex;
+    nextIndex.reserve(nextTiles.size());
+    for (int i = 0; i < nextTiles.size(); ++i)
+        nextIndex.insert(nextTiles.at(i).tileKey, i);
+
+    // 1. Remove tiles no longer in the viewport (iterate backwards to preserve indices).
+    for (int i = int(m_tiles.size()) - 1; i >= 0; --i) {
+        if (!nextIndex.contains(m_tiles.at(i).tileKey)) {
+            beginRemoveRows(QModelIndex(), i, i);
+            m_tiles.removeAt(i);
+            endRemoveRows();
+        }
+    }
+
+    // 2. Update screen positions of surviving tiles in place (zero delegate destruction!).
+    QSet<QString> present;
+    present.reserve(m_tiles.size());
+    int firstChanged = -1;
+    int lastChanged = -1;
+    for (int i = 0; i < m_tiles.size(); ++i) {
+        const auto it = nextIndex.constFind(m_tiles.at(i).tileKey);
+        present.insert(m_tiles.at(i).tileKey);
+        if (it == nextIndex.constEnd())
+            continue;
+        const MapTileEntry &src = nextTiles.at(it.value());
+        MapTileEntry &dst = m_tiles[i];
+        if (std::abs(dst.screenX - src.screenX) > 0.05
+            || std::abs(dst.screenY - src.screenY) > 0.05
+            || std::abs(dst.tileSize - src.tileSize) > 0.05) {
+            dst.screenX = src.screenX;
+            dst.screenY = src.screenY;
+            dst.tileSize = src.tileSize;
+            if (firstChanged < 0)
+                firstChanged = i;
+            lastChanged = i;
+        }
+    }
+    if (firstChanged >= 0) {
+        emit dataChanged(index(firstChanged), index(lastChanged),
+                         {ScreenXRole, ScreenYRole, TileSizeRole});
+    }
+
+    // 3. Append newly visible tiles in one batch.
+    QVector<MapTileEntry> toAdd;
+    for (const MapTileEntry &entry : nextTiles) {
+        if (!present.contains(entry.tileKey))
+            toAdd.push_back(entry);
+    }
+    if (!toAdd.isEmpty()) {
+        const int start = int(m_tiles.size());
+        beginInsertRows(QModelIndex(), start, start + int(toAdd.size()) - 1);
+        for (MapTileEntry &e : toAdd)
+            m_tiles.push_back(std::move(e));
+        endInsertRows();
+    }
+}
+
+void MapTileModel::clear() {
+    if (m_tiles.isEmpty())
+        return;
+    beginRemoveRows(QModelIndex(), 0, int(m_tiles.size()) - 1);
+    m_tiles.clear();
+    endRemoveRows();
+}
+
+// ---------------------------------------------------------------------------
+// MapLabelModel
+
+MapLabelModel::MapLabelModel(QObject *parent)
+    : QAbstractListModel(parent) {}
+
+int MapLabelModel::rowCount(const QModelIndex &parent) const {
+    return parent.isValid() ? 0 : int(m_labels.size());
+}
+
+QVariant MapLabelModel::data(const QModelIndex &index, int role) const {
+    if (!index.isValid() || index.row() < 0 || index.row() >= m_labels.size())
+        return QVariant();
+    const MapLabelEntry &l = m_labels.at(index.row());
+    switch (role) {
+    case KindRole: return l.kind;
+    case SizeClassRole: return l.sizeClass;
+    case ScreenXRole: return l.screenX;
+    case ScreenYRole: return l.screenY;
+    case TextRole: return l.text;
+    default: return QVariant();
+    }
+}
+
+QHash<int, QByteArray> MapLabelModel::roleNames() const {
+    return {
+        {KindRole, "labelKind"},
+        {SizeClassRole, "labelSize"},
+        {ScreenXRole, "screenX"},
+        {ScreenYRole, "screenY"},
+        {TextRole, "labelText"},
+    };
+}
+
+void MapLabelModel::syncLabels(QVector<MapLabelEntry> nextLabels) {
+    if (nextLabels.isEmpty()) {
+        clear();
+        return;
+    }
+
+    QHash<QString, int> nextIndex;
+    nextIndex.reserve(nextLabels.size());
+    for (int i = 0; i < nextLabels.size(); ++i)
+        nextIndex.insert(nextLabels.at(i).key, i);
+
+    for (int i = int(m_labels.size()) - 1; i >= 0; --i) {
+        if (!nextIndex.contains(m_labels.at(i).key)) {
+            beginRemoveRows(QModelIndex(), i, i);
+            m_labels.removeAt(i);
+            endRemoveRows();
+        }
+    }
+
+    QSet<QString> present;
+    present.reserve(m_labels.size());
+    int firstChanged = -1;
+    int lastChanged = -1;
+    for (int i = 0; i < m_labels.size(); ++i) {
+        const auto it = nextIndex.constFind(m_labels.at(i).key);
+        present.insert(m_labels.at(i).key);
+        if (it == nextIndex.constEnd())
+            continue;
+        const MapLabelEntry &src = nextLabels.at(it.value());
+        MapLabelEntry &dst = m_labels[i];
+        if (std::abs(dst.screenX - src.screenX) > 0.25 || std::abs(dst.screenY - src.screenY) > 0.25) {
+            dst.screenX = src.screenX;
+            dst.screenY = src.screenY;
+            if (firstChanged < 0)
+                firstChanged = i;
+            lastChanged = i;
+        }
+    }
+    if (firstChanged >= 0)
+        emit dataChanged(index(firstChanged), index(lastChanged), {ScreenXRole, ScreenYRole});
+
+    QVector<MapLabelEntry> toAdd;
+    for (const MapLabelEntry &e : nextLabels) {
+        if (!present.contains(e.key))
+            toAdd.push_back(e);
+    }
+    if (!toAdd.isEmpty()) {
+        const int start = int(m_labels.size());
+        beginInsertRows(QModelIndex(), start, start + int(toAdd.size()) - 1);
+        for (MapLabelEntry &e : toAdd)
+            m_labels.push_back(std::move(e));
+        endInsertRows();
+    }
+}
+
+void MapLabelModel::clear() {
+    if (m_labels.isEmpty())
+        return;
+    beginRemoveRows(QModelIndex(), 0, int(m_labels.size()) - 1);
+    m_labels.clear();
+    endRemoveRows();
+}
+
+// ---------------------------------------------------------------------------
+// MapController
 
 MapController::MapController(const QString &dbPath,
                              const QString &dataDir,
@@ -52,8 +263,8 @@ MapController::MapController(const QString &dbPath,
       m_ioPool(ioPool),
       m_offline(offline) {
     QSettings settings(QDir(m_dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
-    // Map tiles are enabled by default (user decision), unless running offline.
     m_tilesEnabled = !m_offline && settings.value(QStringLiteral("map/tiles_enabled"), true).toBool();
+    recomputeScaleBar();
 }
 
 MapController::~MapController() {
@@ -62,13 +273,28 @@ MapController::~MapController() {
 
 void MapController::setTileProvider(MapTileProvider *provider) {
     m_tileProvider = provider;
-    if (m_tileProvider)
+    if (m_tileProvider) {
         m_tileProvider->setTilesEnabled(m_tilesEnabled);
+        m_tileProvider->setViewportPixels(int(std::ceil(m_viewportWidth * m_devicePixelRatio)),
+                                          int(std::ceil(m_viewportHeight * m_devicePixelRatio)));
+    }
     emit tilesEnabledChanged();
+}
+
+Basemap *MapController::basemap() const {
+    return m_tileProvider ? m_tileProvider->basemap() : nullptr;
 }
 
 bool MapController::hasCustomTileSource() const {
     return m_tileProvider && m_tileProvider->hasCustomUrlTemplate();
+}
+
+bool MapController::usingCustomOnlineTiles() const {
+    return hasCustomTileSource() && m_tilesEnabled;
+}
+
+double MapController::effectiveMaxZoom() const {
+    return usingCustomOnlineTiles() ? kMaxZoom : kMaxOfflineZoom;
 }
 
 double MapController::lonToWorldX(double lon) {
@@ -106,6 +332,10 @@ void MapController::setViewportWidth(double w) {
     if (std::abs(m_viewportWidth - clamped) < 0.5)
         return;
     m_viewportWidth = clamped;
+    if (m_tileProvider) {
+        m_tileProvider->setViewportPixels(int(std::ceil(m_viewportWidth * m_devicePixelRatio)),
+                                          int(std::ceil(m_viewportHeight * m_devicePixelRatio)));
+    }
     recomputeViewport();
 }
 
@@ -114,7 +344,37 @@ void MapController::setViewportHeight(double h) {
     if (std::abs(m_viewportHeight - clamped) < 0.5)
         return;
     m_viewportHeight = clamped;
+    if (m_tileProvider) {
+        m_tileProvider->setViewportPixels(int(std::ceil(m_viewportWidth * m_devicePixelRatio)),
+                                          int(std::ceil(m_viewportHeight * m_devicePixelRatio)));
+    }
     recomputeViewport();
+}
+
+void MapController::setDisplayMetrics(double viewportWidth, double viewportHeight, double devicePixelRatio) {
+    const double clampedW = std::max(100.0, viewportWidth);
+    const double clampedH = std::max(100.0, viewportHeight);
+    const double clampedDpr = std::clamp(devicePixelRatio, 1.0, 4.0);
+    const bool sizeChanged = std::abs(m_viewportWidth - clampedW) >= 0.5
+        || std::abs(m_viewportHeight - clampedH) >= 0.5;
+    const bool dprChanged = std::abs(m_devicePixelRatio - clampedDpr) >= 0.01;
+    m_viewportWidth = clampedW;
+    m_viewportHeight = clampedH;
+    m_devicePixelRatio = clampedDpr;
+    if ((sizeChanged || dprChanged) && m_tileProvider) {
+        m_tileProvider->setViewportPixels(int(std::ceil(m_viewportWidth * m_devicePixelRatio)),
+                                          int(std::ceil(m_viewportHeight * m_devicePixelRatio)));
+    }
+    if (sizeChanged)
+        recomputeViewport();
+}
+
+void MapController::setBottomInset(double inset) {
+    const double clamped = std::max(0.0, inset);
+    if (std::abs(m_bottomInset - clamped) < 0.5)
+        return;
+    m_bottomInset = clamped;
+    emit bottomInsetChanged();
 }
 
 void MapController::setTilesEnabled(bool enabled) {
@@ -129,9 +389,10 @@ void MapController::setTilesEnabled(bool enabled) {
         QSettings settings(QDir(m_dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
         settings.setValue(QStringLiteral("map/tiles_enabled"), enabled);
     }
+    if (m_zoom > effectiveMaxZoom())
+        m_zoom = effectiveMaxZoom();
     emit tilesEnabledChanged();
-    recomputeTiles();
-    emit viewportChanged();
+    recomputeViewport();
 }
 
 void MapController::loadFromCatalog(bool includeLocal, bool autoFit) {
@@ -202,6 +463,8 @@ void MapController::clear() {
     m_loadGen.fetch_add(1);
     if (m_tileProvider)
         m_tileProvider->clearMemoryCache();
+    m_tileModel.clear();
+    m_labelModel.clear();
     if (m_points.isEmpty() && m_clusters.isEmpty() && !m_drawerOpen && !m_loading && m_visibleTiles.isEmpty())
         return;
     m_loading = false;
@@ -230,7 +493,7 @@ void MapController::panByPixels(double dx, double dy) {
 }
 
 void MapController::zoomAt(double deltaZoom, double anchorX, double anchorY) {
-    const double nextZoom = std::clamp(m_zoom + deltaZoom, kMinZoom, kMaxZoom);
+    const double nextZoom = std::clamp(m_zoom + deltaZoom, kMinZoom, effectiveMaxZoom());
     if (std::abs(nextZoom - m_zoom) < 1e-6)
         return;
 
@@ -253,17 +516,17 @@ void MapController::zoomAt(double deltaZoom, double anchorX, double anchorY) {
 }
 
 void MapController::zoomIn() {
-    zoomAt(1.0, m_viewportWidth * 0.5, m_viewportHeight * 0.5);
+    zoomAt(1.0, m_viewportWidth * 0.5, (m_viewportHeight - m_bottomInset) * 0.5);
 }
 
 void MapController::zoomOut() {
-    zoomAt(-1.0, m_viewportWidth * 0.5, m_viewportHeight * 0.5);
+    zoomAt(-1.0, m_viewportWidth * 0.5, (m_viewportHeight - m_bottomInset) * 0.5);
 }
 
 void MapController::setCenterAndZoom(double lat, double lon, double zoom) {
     m_centerLat = std::clamp(lat, -82.0, 82.0);
     m_centerLon = wrapLon(lon);
-    m_zoom = std::clamp(zoom, kMinZoom, kMaxZoom);
+    m_zoom = std::clamp(zoom, kMinZoom, effectiveMaxZoom());
     recomputeViewport();
 }
 
@@ -284,9 +547,11 @@ void MapController::fitAllPhotos() {
 }
 
 void MapController::fitBounds(double minLat, double maxLat, double minLon, double maxLon) {
-    // Keep pins comfortably inside the map viewport and clear of the floating zoom controls.
-    const double padW = std::max(120.0, m_viewportWidth - 220.0);
-    const double padH = std::max(120.0, m_viewportHeight - 220.0);
+    // Keep pins comfortably inside the visible map area (above any open overlay drawer)
+    // and clear of the floating zoom controls.
+    const double usableH = std::max(140.0, m_viewportHeight - m_bottomInset);
+    const double padW = std::max(120.0, m_viewportWidth - 200.0);
+    const double padH = std::max(120.0, usableH - 160.0);
 
     const double x0 = lonToWorldX(minLon);
     const double x1 = lonToWorldX(maxLon);
@@ -296,14 +561,17 @@ void MapController::fitBounds(double minLat, double maxLat, double minLon, doubl
     const double dx = std::abs(x1 - x0);
     const double dy = std::abs(y1 - y0);
 
-    double targetZoom = 14.5;
+    const double maxFitZoom = std::min(effectiveMaxZoom(), 16.0);
+    double targetZoom = std::min(maxFitZoom, 11.5);
     if (dx > 1e-6 || dy > 1e-6) {
-        double zx = (dx > 1e-7) ? std::log2(padW / (kTileSizePx * dx)) : kMaxZoom;
-        double zy = (dy > 1e-7) ? std::log2(padH / (kTileSizePx * dy)) : kMaxZoom;
-        targetZoom = std::clamp(std::min(zx, zy), kMinZoom, 16.0);
+        const double zx = (dx > 1e-7) ? std::log2(padW / (kTileSizePx * dx)) : maxFitZoom;
+        const double zy = (dy > 1e-7) ? std::log2(padH / (kTileSizePx * dy)) : maxFitZoom;
+        targetZoom = std::clamp(std::min(zx, zy), kMinZoom, maxFitZoom);
     }
 
-    const double midY = (y0 + y1) * 0.5;
+    const double worldPx = kTileSizePx * std::pow(2.0, targetZoom);
+    // Offset map center downward by bottomInset/2 so the pins sit centered above the drawer!
+    const double midY = std::clamp((y0 + y1) * 0.5 + (m_bottomInset * 0.5) / worldPx, 0.02, 0.98);
     const double midX = (x0 + x1) * 0.5;
     m_centerLat = std::clamp(worldYToLat(midY), -82.0, 82.0);
     m_centerLon = worldXToLon(midX);
@@ -313,13 +581,65 @@ void MapController::fitBounds(double minLat, double maxLat, double minLon, doubl
 
 void MapController::recomputeViewport() {
     recomputeTiles();
+    recomputeLabels();
+    recomputeScaleBar();
     recomputeClusters();
     emit viewportChanged();
 }
 
+void MapController::recomputeLabels() {
+    if (usingCustomOnlineTiles() || m_viewportWidth <= 0.0 || m_viewportHeight <= 0.0) {
+        m_labelModel.clear();
+        return;
+    }
+    Basemap *bm = basemap();
+    if (!bm) {
+        m_labelModel.clear();
+        return;
+    }
+
+    const double worldPx = kTileSizePx * std::pow(2.0, m_zoom);
+    const double centerWX = lonToWorldX(m_centerLon);
+    const double centerWY = latToWorldY(m_centerLat);
+    const QVector<Basemap::LabelItem> raw =
+        bm->visibleLabels(centerWX, centerWY, m_zoom, m_viewportWidth, m_viewportHeight);
+
+    const double halfW = (m_viewportWidth * 0.5 + 160.0) / worldPx;
+    const int minCopy = int(std::floor(centerWX - halfW));
+    const int maxCopy = int(std::ceil(centerWX + halfW));
+
+    QVector<MapLabelEntry> entries;
+    entries.reserve(raw.size());
+    for (const Basemap::LabelItem &lbl : raw) {
+        const double sy = m_viewportHeight * 0.5 + (lbl.worldY - centerWY) * worldPx;
+        if (sy < -32.0 || sy > m_viewportHeight + 32.0)
+            continue;
+        QString text = lbl.name;
+        if (lbl.kind == Basemap::LabelCountry || lbl.kind == Basemap::LabelState)
+            text = text.toUpper();
+
+        for (int copy = minCopy; copy <= maxCopy; ++copy) {
+            const double sx = m_viewportWidth * 0.5 + ((lbl.worldX + double(copy)) - centerWX) * worldPx;
+            if (sx < -140.0 || sx > m_viewportWidth + 140.0)
+                continue;
+            const QString key = QStringLiteral("%1:%2:%3:%4")
+                                    .arg(lbl.kind)
+                                    .arg(int(std::round(lbl.worldX * 100000.0)))
+                                    .arg(copy)
+                                    .arg(lbl.name);
+            entries.push_back(MapLabelEntry{key, lbl.kind, lbl.sizeClass, sx, sy, text});
+        }
+    }
+    m_labelModel.syncLabels(std::move(entries));
+}
+
 void MapController::recomputeTiles() {
-    QVariantList tiles;
-    const int tileZ = std::clamp(int(std::floor(m_zoom)), 1, 18);
+    QVariantList tilesVariant;
+    QVector<MapTileEntry> entries;
+
+    // Nearest integer tile zoom keeps scaling in [0.707, 1.414] instead of stretching 2x!
+    const int maxTileZ = int(std::ceil(effectiveMaxZoom()));
+    const int tileZ = std::clamp(int(std::floor(m_zoom + 0.5)), 1, std::max(1, maxTileZ));
     const double scale = std::pow(2.0, m_zoom - double(tileZ));
     const double drawTileSize = kTileSizePx * scale;
     const int numTiles = 1 << tileZ;
@@ -335,6 +655,10 @@ void MapController::recomputeTiles() {
     const int minTy = std::max(0, int(std::floor(originPxY / drawTileSize)) - 1);
     const int maxTy = std::min(numTiles - 1, int(std::floor((originPxY + m_viewportHeight) / drawTileSize)) + 1);
 
+    const int approxCount = std::max(0, (maxTy - minTy + 1) * (maxTx - minTx + 1));
+    entries.reserve(approxCount);
+    tilesVariant.reserve(approxCount);
+
     for (int ty = minTy; ty <= maxTy; ++ty) {
         const double sy = ty * drawTileSize - originPxY;
         for (int tx = minTx; tx <= maxTx; ++tx) {
@@ -342,18 +666,47 @@ void MapController::recomputeTiles() {
             if (wrappedX < 0)
                 wrappedX += numTiles;
             const double sx = tx * drawTileSize - originPxX;
-            tiles.push_back(QVariantMap{
+            const QString key = QStringLiteral("%1/%2/%3/%4").arg(tileZ).arg(tx).arg(wrappedX).arg(ty);
+            entries.push_back(MapTileEntry{tileZ, tx, wrappedX, ty, sx, sy, drawTileSize, key});
+            tilesVariant.push_back(QVariantMap{
                 {QStringLiteral("z"), tileZ},
                 {QStringLiteral("x"), wrappedX},
                 {QStringLiteral("y"), ty},
                 {QStringLiteral("screenX"), sx},
                 {QStringLiteral("screenY"), sy},
                 {QStringLiteral("tileSize"), drawTileSize},
-                {QStringLiteral("tileKey"), QStringLiteral("%1/%2/%3/%4").arg(tileZ).arg(tx).arg(wrappedX).arg(ty)},
+                {QStringLiteral("tileKey"), key},
             });
         }
     }
-    m_visibleTiles = std::move(tiles);
+
+    m_visibleTiles = std::move(tilesVariant);
+    m_tileModel.syncTiles(std::move(entries));
+}
+
+void MapController::recomputeScaleBar() {
+    const double worldPx = kTileSizePx * std::pow(2.0, m_zoom);
+    const double cosLat = std::max(0.15, std::cos(m_centerLat * kPi / 180.0));
+    const double metersPerPx = (40075016.686 * cosLat) / std::max(1.0, worldPx);
+    const double targetMeters = metersPerPx * 92.0;
+
+    static constexpr double kSteps[] = {
+        50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000,
+        100000, 200000, 500000, 1000000, 2000000, 5000000,
+    };
+    double best = kSteps[std::size(kSteps) - 1];
+    for (double s : kSteps) {
+        if (s >= targetMeters * 0.65) {
+            best = s;
+            break;
+        }
+    }
+    m_scaleBarPixels = std::clamp(std::round(best / metersPerPx), 40.0, 132.0);
+    if (best >= 1000.0) {
+        m_scaleBarText = QStringLiteral("%1 km").arg(QLocale().toString(qint64(best / 1000.0)));
+    } else {
+        m_scaleBarText = QStringLiteral("%1 m").arg(qint64(best));
+    }
 }
 
 QString MapController::thumbUrlForAsset(const GeoAsset &asset) {
@@ -377,6 +730,8 @@ void MapController::recomputeClusters() {
     const double halfW = m_viewportWidth * 0.5;
     const double halfH = m_viewportHeight * 0.5;
     const double pad = 56.0;
+    // World-anchored grid cells so panning NEVER splits/re-merges clusters!
+    const int gridCells = std::max(1, int(std::round(worldPx / kClusterCellPx)));
 
     struct Bucket {
         double sumSX = 0.0;
@@ -397,7 +752,6 @@ void MapController::recomputeClusters() {
     for (int i = 0; i < m_points.size(); ++i) {
         const IndexedPoint &p = m_points.at(i);
         double dxWorld = p.worldX - centerWX;
-        // Shortest horizontal wrap around the antimeridian.
         if (dxWorld > 0.5)
             dxWorld -= 1.0;
         else if (dxWorld < -0.5)
@@ -411,7 +765,11 @@ void MapController::recomputeClusters() {
         if (sx >= 0.0 && sx <= m_viewportWidth && sy >= 0.0 && sy <= m_viewportHeight)
             ++m_visiblePhotoCount;
 
-        const CellKey ck{int(std::floor(sx / kClusterCellPx)), int(std::floor(sy / kClusterCellPx))};
+        int gx = int(std::floor(p.worldX * double(gridCells))) % gridCells;
+        if (gx < 0)
+            gx += gridCells;
+        const int gy = int(std::floor(p.worldY * double(gridCells)));
+        const CellKey ck{gx, gy};
         auto it = cellToBucket.find(ck);
         int bIdx = -1;
         if (it == cellToBucket.end()) {
@@ -433,7 +791,6 @@ void MapController::recomputeClusters() {
         b.indices.push_back(i);
     }
 
-    // Sort buckets largest-first so prominent clusters anchor nearby smaller ones during merge.
     QVector<int> order(buckets.size());
     for (int i = 0; i < buckets.size(); ++i)
         order[i] = i;
@@ -475,7 +832,6 @@ void MapController::recomputeClusters() {
             dst.minLon = std::min(dst.minLon, cand.minLon);
             dst.maxLon = std::max(dst.maxLon, cand.maxLon);
             dst.indices.append(cand.indices);
-            // Keep cover photo (indices[0]) as the newest asset in the merged cluster.
             if (cand.indices.first() < dst.indices.first())
                 std::swap(dst.indices[0], dst.indices[dst.indices.size() - cand.indices.size()]);
         }
@@ -530,6 +886,29 @@ void MapController::recomputeClusters() {
         emit mapThumbnailsNeeded(coverKeys);
 }
 
+QString MapController::formatDateSpan(const QVector<int> &indices) const {
+    qint64 minMs = std::numeric_limits<qint64>::max();
+    qint64 maxMs = 0;
+    for (int idx : indices) {
+        const qint64 ts = m_points.at(idx).asset.captureEpochMs;
+        if (ts > 0) {
+            minMs = std::min(minMs, ts);
+            maxMs = std::max(maxMs, ts);
+        }
+    }
+    if (maxMs <= 0 || minMs == std::numeric_limits<qint64>::max())
+        return QString();
+    const QDate dMin = QDateTime::fromMSecsSinceEpoch(minMs).date();
+    const QDate dMax = QDateTime::fromMSecsSinceEpoch(maxMs).date();
+    const QLocale loc;
+    if (dMin.year() == dMax.year() && dMin.month() == dMax.month())
+        return loc.toString(dMax, QStringLiteral("MMM yyyy"));
+    if (dMin.year() == dMax.year())
+        return QStringLiteral("%1–%2").arg(loc.toString(dMin, QStringLiteral("MMM")),
+                                           loc.toString(dMax, QStringLiteral("MMM yyyy")));
+    return QStringLiteral("%1–%2").arg(dMin.year()).arg(dMax.year());
+}
+
 QVariantMap MapController::pointToDrawerVariant(int pointIndex) const {
     const GeoAsset &a = m_points.at(pointIndex).asset;
     QString dateText;
@@ -548,9 +927,10 @@ QVariantMap MapController::pointToDrawerVariant(int pointIndex) const {
     };
 }
 
-void MapController::openDrawerWithIndices(const QVector<int> &indices, const QString &title) {
+void MapController::openDrawerWithIndices(const QVector<int> &indices, const QString &title,
+                                          const QString &subtitle) {
     QVector<int> sorted = indices;
-    std::sort(sorted.begin(), sorted.end()); // m_points is already ordered newest-first
+    std::sort(sorted.begin(), sorted.end());
 
     m_drawerKeys.clear();
     m_drawerPhotos.clear();
@@ -563,6 +943,7 @@ void MapController::openDrawerWithIndices(const QVector<int> &indices, const QSt
         m_drawerPhotos.push_back(pointToDrawerVariant(ptIdx));
     }
     m_drawerTitle = title;
+    m_drawerSubtitle = subtitle;
     m_drawerOpen = !m_drawerKeys.isEmpty();
     emit drawerChanged();
     if (!m_drawerKeys.isEmpty())
@@ -597,13 +978,29 @@ void MapController::activateCluster(int clusterIndex) {
         return;
     }
 
-    // Multi-photo cluster: open its photo tray AND zoom in if spread across distinct places.
     m_selectedClusterCoverKey = m_points.at(cluster.pointIndices.first()).asset.compositeKey();
     const double latSpan = cluster.maxLat - cluster.minLat;
     const double lonSpan = cluster.maxLon - cluster.minLon;
-    const bool canExpand = (latSpan > 0.0005 || lonSpan > 0.0005) && m_zoom < 15.5;
+    const bool canExpand = (latSpan > 0.0005 || lonSpan > 0.0005)
+        && m_zoom < effectiveMaxZoom() - 0.5;
 
-    openDrawerWithIndices(cluster.pointIndices, tr("%Ln photos", "", int(cluster.pointIndices.size())));
+    const QString countText = tr("%Ln photos", "", int(cluster.pointIndices.size()));
+    const QString dateSpan = formatDateSpan(cluster.pointIndices);
+    QString place;
+    if (Basemap *bm = basemap())
+        place = bm->nearestPlaceName(cluster.lat, cluster.lon);
+
+    const QString title = !place.isEmpty() ? place : countText;
+    QString subtitle;
+    if (!place.isEmpty()) {
+        subtitle = !dateSpan.isEmpty()
+            ? QStringLiteral("%1 · %2").arg(countText, dateSpan)
+            : countText;
+    } else {
+        subtitle = dateSpan;
+    }
+
+    openDrawerWithIndices(cluster.pointIndices, title, subtitle);
 
     if (canExpand) {
         fitBounds(cluster.minLat, cluster.maxLat, cluster.minLon, cluster.maxLon);
@@ -619,7 +1016,9 @@ void MapController::openVisiblePhotosDrawer() {
     for (const Cluster &c : m_clusters)
         allVisible.append(c.pointIndices);
     m_selectedClusterCoverKey.clear();
-    openDrawerWithIndices(allVisible, tr("%Ln photos in view", "", int(allVisible.size())));
+    const QString title = tr("%Ln photos in view", "", int(allVisible.size()));
+    const QString dateSpan = formatDateSpan(allVisible);
+    openDrawerWithIndices(allVisible, title, dateSpan);
 }
 
 void MapController::closeDrawer() {
@@ -627,6 +1026,7 @@ void MapController::closeDrawer() {
         return;
     m_drawerOpen = false;
     m_drawerTitle.clear();
+    m_drawerSubtitle.clear();
     m_drawerKeys.clear();
     m_drawerPhotos.clear();
     m_selectedClusterCoverKey.clear();
@@ -648,6 +1048,16 @@ QStringList MapController::visibleCoverKeys() const {
             out.push_back(m_points.at(c.pointIndices.first()).asset.compositeKey());
     }
     return out;
+}
+
+QVariantList MapController::searchPlaces(const QString &query) const {
+    if (Basemap *bm = basemap())
+        return bm->searchPlaces(query, 8);
+    return QVariantList();
+}
+
+void MapController::jumpToPlace(double lat, double lon, double zoom) {
+    setCenterAndZoom(lat, lon, zoom);
 }
 
 } // namespace chitra

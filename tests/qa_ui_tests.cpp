@@ -2077,17 +2077,24 @@ private slots:
         };
         QTRY_VERIFY_WITH_TIMEOUT(allTilesReady(), 10000);
 
-        // Verify attribution badge shows Natural Earth (never CARTO) and toggle button is hidden without custom URL.
+        // Verify attribution badge shows Natural Earth · GeoNames (never CARTO), scale bar & crisp
+        // screen-space labels are present, and toggle button is hidden without custom URL.
         auto *attrLabel = named(ui.root, "mapAttributionLabel");
         QVERIFY(attrLabel != nullptr);
-        QCOMPARE(attrLabel->property("text").toString(), QString("Natural Earth"));
+        QCOMPARE(attrLabel->property("text").toString(), QString("Natural Earth · GeoNames"));
         auto *tilesToggle = named(ui.root, "mapTilesToggleButton");
         QVERIFY(tilesToggle != nullptr);
         QVERIFY(!tilesToggle->isVisible());
+        auto *labelLayer = named(ui.root, "mapLabelLayer");
+        QVERIFY(labelLayer != nullptr);
+        QTRY_VERIFY(labelLayer->childItems().size() > 5);
+        auto *scaleBar = named(ui.root, "mapScaleBar");
+        QVERIFY(scaleBar != nullptr && scaleBar->isVisible());
 
-        // Verify rendered map viewport actually contains both offline basemap land & ocean pixels!
+        // Verify rendered map viewport actually contains refined dark bathymetry ocean & land pixels!
         auto *viewport = named(ui.root, "mapViewport");
         QVERIFY(viewport != nullptr);
+        const double viewportHeightBeforeDrawer = viewport->height();
         {
             const QImage frame = ui.window->grabWindow();
             const QPointF vpTopLeft = viewport->mapToScene(QPointF(0, 0));
@@ -2096,18 +2103,18 @@ private slots:
             const QRect clamped = vpRect.intersected(frame.rect());
             int oceanHits = 0;
             int landHits = 0;
-            const QColor expectedOcean("#121C26");
-            const QColor expectedLand("#1E252D");
+            const QColor expectedOcean("#0E1622");
+            const QColor expectedLand("#232A32");
             for (int y = clamped.top(); y < clamped.bottom(); y += 4) {
                 for (int x = clamped.left(); x < clamped.right(); x += 4) {
                     const QColor c = frame.pixelColor(x, y);
-                    if (std::abs(c.red() - expectedOcean.red()) <= 4
-                        && std::abs(c.green() - expectedOcean.green()) <= 4
-                        && std::abs(c.blue() - expectedOcean.blue()) <= 4) {
+                    if (std::abs(c.red() - expectedOcean.red()) <= 10
+                        && std::abs(c.green() - expectedOcean.green()) <= 12
+                        && std::abs(c.blue() - expectedOcean.blue()) <= 16) {
                         ++oceanHits;
-                    } else if (std::abs(c.red() - expectedLand.red()) <= 4
-                               && std::abs(c.green() - expectedLand.green()) <= 4
-                               && std::abs(c.blue() - expectedLand.blue()) <= 4) {
+                    } else if (std::abs(c.red() - expectedLand.red()) <= 8
+                               && std::abs(c.green() - expectedLand.green()) <= 8
+                               && std::abs(c.blue() - expectedLand.blue()) <= 8) {
                         ++landHits;
                     }
                 }
@@ -2130,11 +2137,23 @@ private slots:
         const double zoomBeforeClick = ui.backend->mapController()->zoom();
         click(ui.window, sfClusterPin);
 
-        // Clicking cluster zooms in AND opens the bottom cluster photo drawer with both SF photos!
+        // Clicking cluster zooms in AND opens the overlay photo tray titled "San Francisco"
+        // WITHOUT resizing mapViewport (zero jump/flicker)!
         QTRY_VERIFY(ui.backend->mapController()->zoom() > zoomBeforeClick + 4.0);
         QTRY_VERIFY(ui.backend->mapController()->drawerOpen());
+        QCOMPARE(ui.backend->mapController()->drawerTitle(), QString("San Francisco"));
+        QCOMPARE(viewport->height(), viewportHeightBeforeDrawer);
         QTRY_COMPARE(ui.backend->mapController()->drawerPhotos().size(), 2);
+        auto *drawerTile0 = named(ui.root, "mapDrawerTile_0");
+        QTRY_VERIFY(drawerTile0 != nullptr);
         QTRY_VERIFY(named(ui.root, "mapDrawerTile_1") != nullptr);
+
+        // Emitting unrelated assetThumbReady must NOT bump drawerTile_0's thumbRetryRev (no flicker!).
+        const int retryBefore = drawerTile0->property("thumbRetryRev").toInt();
+        emit ui.backend->assetThumbReady(QStringLiteral("icloud|unrelated-key"));
+        QCoreApplication::processEvents();
+        QCOMPARE(drawerTile0->property("thumbRetryRev").toInt(), retryBefore);
+
         QTRY_VERIFY_WITH_TIMEOUT(allTilesReady(), 10000);
         QVERIFY(ui.snapshot("map-cluster-drawer"));
 
@@ -2228,18 +2247,18 @@ private slots:
                                     int(viewport->width()), int(viewport->height())).intersected(frame.rect());
         int oceanHits = 0;
         int landHits = 0;
-        const QColor expectedOcean("#D8E5F0");
+        const QColor expectedOcean("#C6D8E9");
         const QColor expectedLand("#F2F0EB");
         for (int y = clamped.top(); y < clamped.bottom(); y += 4) {
             for (int x = clamped.left(); x < clamped.right(); x += 4) {
                 const QColor c = frame.pixelColor(x, y);
-                if (std::abs(c.red() - expectedOcean.red()) <= 4
-                    && std::abs(c.green() - expectedOcean.green()) <= 4
-                    && std::abs(c.blue() - expectedOcean.blue()) <= 4) {
+                if (std::abs(c.red() - expectedOcean.red()) <= 16
+                    && std::abs(c.green() - expectedOcean.green()) <= 16
+                    && std::abs(c.blue() - expectedOcean.blue()) <= 16) {
                     ++oceanHits;
-                } else if (std::abs(c.red() - expectedLand.red()) <= 4
-                           && std::abs(c.green() - expectedLand.green()) <= 4
-                           && std::abs(c.blue() - expectedLand.blue()) <= 4) {
+                } else if (std::abs(c.red() - expectedLand.red()) <= 8
+                           && std::abs(c.green() - expectedLand.green()) <= 8
+                           && std::abs(c.blue() - expectedLand.blue()) <= 8) {
                     ++landHits;
                 }
             }

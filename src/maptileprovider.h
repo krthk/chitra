@@ -1,8 +1,8 @@
-// Async Slippy Map tile provider backed by the bundled offline Natural Earth
-// basemap, with optional user-configured online tile URL support.
+// Async Slippy Map tile provider backed by the bundled offline Natural Earth +
+// GeoNames basemap, with optional user-configured online tile URL support.
 //
-// Zero startup cost: neither the basemap file nor the optional network thread
-// is opened until Map view actually requests a tile.
+// Zero startup cost: neither the basemap nor the optional network thread is
+// initialized until Map view actually requests a tile.
 
 #pragma once
 
@@ -53,7 +53,9 @@ private:
 class MapTileProvider : public QQuickAsyncImageProvider {
     Q_OBJECT
 public:
-    static constexpr qint64 kMemCacheBytes = 36LL * 1024LL * 1024LL; // ~36 retina 512x512 tiles
+    static constexpr qint64 kMinMemCacheBytes = 24LL * 1024LL * 1024LL;
+    static constexpr qint64 kDefaultMemCacheBytes = 48LL * 1024LL * 1024LL;
+    static constexpr qint64 kMaxMemCacheBytes = 96LL * 1024LL * 1024LL;
 
     explicit MapTileProvider(const QString &cacheRoot,
                              bool offline = false,
@@ -68,6 +70,12 @@ public:
     QString customUrlTemplate() const;
     bool hasCustomUrlTemplate() const;
 
+    // Scales the decoded tile cache to ~3 full viewports at the display's physical resolution.
+    void setViewportPixels(int widthPx, int heightPx);
+
+    // Shared lazily-loaded Basemap instance (for screen-space labels, search, reverse geocoding).
+    Basemap *basemap() const { return m_basemap.get(); }
+
     // Drops decoded tile cache AND unloads the basemap index/labels (0 idle RSS).
     void clearMemoryCache();
 
@@ -76,7 +84,8 @@ public:
     // Called by MapTileResponse on cancel/destruction.
     void detachWaiter(const QString &key, MapTileResponse *response);
 
-    // Public for unit tests: computes the disk cache path and URL when a custom URL is set.
+    // Public for unit tests.
+    static int snapTilePixels(const QSize &requestedSize);
     QString tileDiskPath(const QString &style, int z, int x, int y) const;
     QString tileUrl(const QString &style, int z, int x, int y) const;
 
@@ -92,9 +101,9 @@ private:
     static TileCoord parseTileId(const QString &id);
     static QString customUrlNamespace(const QString &urlTemplate);
     void ensureNetworkWorker();
-    void startNetworkFetch(const QString &key, const TileCoord &coord,
+    void startNetworkFetch(const QString &key, const TileCoord &coord, int pixelSize,
                            const QString &urlStr, const QString &diskPath);
-    void renderOfflineAndDeliver(const QString &key, const TileCoord &coord);
+    void renderOfflineAndDeliver(const QString &key, const TileCoord &coord, int pixelSize);
     void deliverTile(const QString &key, const QImage &image, const QString &error);
 
     QString m_tilesRoot;
@@ -106,6 +115,7 @@ private:
 
     mutable QMutex m_mutex;
     QString m_customUrlTemplate;
+    qint64 m_memCacheBudget = kDefaultMemCacheBytes;
     QCache<QString, QImage> m_memCache;
     QHash<QString, QList<QPointer<MapTileResponse>>> m_waiters;
     QSet<QString> m_inFlightNet;

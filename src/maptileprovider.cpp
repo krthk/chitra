@@ -13,6 +13,8 @@
 #include <QSaveFile>
 #include <QUrl>
 
+#include <algorithm>
+
 namespace chitra {
 
 namespace {
@@ -74,8 +76,8 @@ MapTileProvider::MapTileProvider(const QString &cacheRoot,
       m_offline(offline),
       m_basemap(std::make_unique<Basemap>(basemapPath)),
       m_customUrlTemplate(customUrlTemplate.trimmed()),
-      m_memCache(kMemCacheBytes) {
-    m_diskPool.setMaxThreadCount(2);
+      m_memCache(kDefaultMemCacheBytes) {
+    m_diskPool.setMaxThreadCount(std::clamp(QThread::idealThreadCount() / 2, 2, 4));
     if (m_offline)
         m_tilesEnabled.store(false);
 }
@@ -130,6 +132,21 @@ bool MapTileProvider::hasCustomUrlTemplate() const {
     return !m_customUrlTemplate.isEmpty();
 }
 
+void MapTileProvider::setViewportPixels(int widthPx, int heightPx) {
+    if (widthPx <= 0 || heightPx <= 0)
+        return;
+    const qint64 w = std::min(widthPx, 8192);
+    const qint64 h = std::min(heightPx, 8192);
+    // Budget for ~3 full physical viewports of decoded tiles (4 bytes/px).
+    const qint64 wanted = w * h * 4LL * 3LL;
+    const qint64 budget = std::clamp(wanted, kMinMemCacheBytes, kMaxMemCacheBytes);
+    QMutexLocker locker(&m_mutex);
+    if (m_memCacheBudget != budget) {
+        m_memCacheBudget = budget;
+        m_memCache.setMaxCost(int(budget));
+    }
+}
+
 void MapTileProvider::clearMemoryCache() {
     {
         QMutexLocker locker(&m_mutex);
@@ -137,6 +154,21 @@ void MapTileProvider::clearMemoryCache() {
     }
     if (m_basemap)
         m_basemap->unload();
+}
+
+int MapTileProvider::snapTilePixels(const QSize &requestedSize) {
+    const int req = std::max(requestedSize.width(), requestedSize.height());
+    if (req <= 0)
+        return Basemap::kDefaultTilePixels;
+    if (req <= 288)
+        return 256;
+    if (req <= 448)
+        return 384;
+    if (req <= 640)
+        return 512;
+    if (req <= 896)
+        return 768;
+    return 1024;
 }
 
 MapTileProvider::TileCoord MapTileProvider::parseTileId(const QString &id) {
@@ -198,8 +230,9 @@ QString MapTileProvider::tileUrl(const QString &style, int z, int x, int y) cons
     return tpl;
 }
 
-QQuickImageResponse *MapTileProvider::requestImageResponse(const QString &id, const QSize &) {
+QQuickImageResponse *MapTileProvider::requestImageResponse(const QString &id, const QSize &requestedSize) {
     const TileCoord coord = parseTileId(id);
+    const int pixelSize = snapTilePixels(requestedSize);
 
     QString customUrl;
     {
@@ -207,8 +240,9 @@ QQuickImageResponse *MapTileProvider::requestImageResponse(const QString &id, co
         customUrl = m_customUrlTemplate;
     }
     const bool useCustom = !customUrl.isEmpty() && m_tilesEnabled.load();
-    const QString modePrefix = useCustom ? (QStringLiteral("c:") + customUrlNamespace(customUrl) + QLatin1Char(':'))
-                                         : QStringLiteral("b:");
+    const QString modePrefix = useCustom
+        ? (QStringLiteral("c:") + customUrlNamespace(customUrl) + QLatin1Char(':'))
+        : QStringLiteral("b:%1:").arg(pixelSize);
     const QString key = coord.valid
         ? (modePrefix + QStringLiteral("%1/%2/%3/%4").arg(coord.style).arg(coord.z).arg(coord.x).arg(coord.y))
         : id;
@@ -239,7 +273,7 @@ QQuickImageResponse *MapTileProvider::requestImageResponse(const QString &id, co
     const QString diskPath = useCustom ? tileDiskPath(coord.style, coord.z, coord.x, coord.y) : QString();
     const QString urlStr = useCustom ? tileUrl(coord.style, coord.z, coord.x, coord.y) : QString();
 
-    m_diskPool.start([this, key, coord, useCustom, diskPath, urlStr] {
+    m_diskPool.start([this, key, coord, pixelSize, useCustom, diskPath, urlStr] {
         if (m_stopping.load()) {
             deliverTile(key, QImage(), QString());
             return;
@@ -252,16 +286,16 @@ QQuickImageResponse *MapTileProvider::requestImageResponse(const QString &id, co
             }
         }
         if (useCustom && !m_offline && !urlStr.isEmpty()) {
-            startNetworkFetch(key, coord, urlStr, diskPath);
+            startNetworkFetch(key, coord, pixelSize, urlStr, diskPath);
             return;
         }
-        renderOfflineAndDeliver(key, coord);
+        renderOfflineAndDeliver(key, coord, pixelSize);
     });
 
     return resp;
 }
 
-void MapTileProvider::renderOfflineAndDeliver(const QString &key, const TileCoord &coord) {
+void MapTileProvider::renderOfflineAndDeliver(const QString &key, const TileCoord &coord, int pixelSize) {
     {
         QMutexLocker locker(&m_mutex);
         if (m_stopping.load() || m_waiters.value(key).isEmpty()) {
@@ -271,7 +305,7 @@ void MapTileProvider::renderOfflineAndDeliver(const QString &key, const TileCoor
     }
     QImage rendered;
     if (m_basemap)
-        rendered = m_basemap->renderTile(coord.style, coord.z, coord.x, coord.y);
+        rendered = m_basemap->renderTile(coord.style, coord.z, coord.x, coord.y, pixelSize);
     deliverTile(key, rendered, QString());
 }
 
@@ -296,7 +330,7 @@ void MapTileProvider::ensureNetworkWorker() {
     m_netThread->start();
 }
 
-void MapTileProvider::startNetworkFetch(const QString &key, const TileCoord &coord,
+void MapTileProvider::startNetworkFetch(const QString &key, const TileCoord &coord, int pixelSize,
                                         const QString &urlStr, const QString &diskPath) {
     {
         QMutexLocker locker(&m_mutex);
@@ -311,7 +345,7 @@ void MapTileProvider::startNetworkFetch(const QString &key, const TileCoord &coo
 
     QMetaObject::invokeMethod(
         m_netWorker,
-        [this, key, coord, urlStr, diskPath] {
+        [this, key, coord, pixelSize, urlStr, diskPath] {
             if (m_stopping.load()) {
                 deliverTile(key, QImage(), QString());
                 return;
@@ -327,7 +361,8 @@ void MapTileProvider::startNetworkFetch(const QString &key, const TileCoord &coo
                              QNetworkRequest::NoLessSafeRedirectPolicy);
 
             QNetworkReply *reply = m_nam->get(req);
-            QObject::connect(reply, &QNetworkReply::finished, m_netWorker, [this, reply, key, coord, diskPath] {
+            QObject::connect(reply, &QNetworkReply::finished, m_netWorker,
+                             [this, reply, key, coord, pixelSize, diskPath] {
                 reply->deleteLater();
                 const QByteArray body = (reply->error() == QNetworkReply::NoError) ? reply->readAll() : QByteArray();
                 const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -338,16 +373,16 @@ void MapTileProvider::startNetworkFetch(const QString &key, const TileCoord &coo
                 }
 
                 if (body.isEmpty() || status >= 400) {
-                    // Fall back to the bundled offline basemap instead of leaving blank tiles.
-                    m_diskPool.start([this, key, coord] { renderOfflineAndDeliver(key, coord); });
+                    m_diskPool.start([this, key, coord, pixelSize] {
+                        renderOfflineAndDeliver(key, coord, pixelSize);
+                    });
                     return;
                 }
 
-                // Decode and write to disk off the network thread so downloads stay snappy.
-                m_diskPool.start([this, key, coord, body, diskPath] {
+                m_diskPool.start([this, key, coord, pixelSize, body, diskPath] {
                     QImage img;
                     if (!img.loadFromData(body) || img.isNull()) {
-                        renderOfflineAndDeliver(key, coord);
+                        renderOfflineAndDeliver(key, coord, pixelSize);
                         return;
                     }
                     if (!diskPath.isEmpty()) {
@@ -373,7 +408,7 @@ void MapTileProvider::deliverTile(const QString &key, const QImage &image, const
         m_inFlightNet.remove(key);
         if (!image.isNull()) {
             const qint64 cost = qMax<qint64>(1, image.sizeInBytes());
-            m_memCache.insert(key, new QImage(image), int(qMin<qint64>(cost, kMemCacheBytes)));
+            m_memCache.insert(key, new QImage(image), int(qMin<qint64>(cost, m_memCacheBudget)));
         }
         targets = m_waiters.take(key);
     }
