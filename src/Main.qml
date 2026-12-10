@@ -2105,6 +2105,9 @@ ApplicationWindow {
                                 anchors.fill: parent
                                 anchors.margins: 16
                                 clip: true
+                                // A clip rarely has the still's exact shape, so the still would
+                                // frame it. Opacity, not visible: gestures stay live.
+                                opacity: win.activeVideoPlayer && win.activeVideoPlayer.showingFrame ? 0 : 1
 
                                 readonly property int contentW: {
                                     const w = backend.viewerContentWidth
