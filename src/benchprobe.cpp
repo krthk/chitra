@@ -211,7 +211,9 @@ public:
         connect(window, &QQuickWindow::frameSwapped, this, &Probe::onFrameSwapped, Qt::DirectConnection);
 
         PhotoRowModel *model = backend->rowModel();
+        // Layout recompute: from the column change starting (or a reset) to columnsChanged.
         connect(model, &QAbstractItemModel::modelAboutToBeReset, this, [this] { m_resetStartNs = nowNs(); });
+        connect(model, &PhotoRowModel::columnsAboutToChange, this, [this] { m_resetStartNs = nowNs(); });
         connect(model, &PhotoRowModel::columnsChanged, this, [this] {
             if (m_resetStartNs > 0 && m_stage == Stage::Layout)
                 m_layoutMs.push_back(ms(nowNs() - m_resetStartNs));
@@ -416,7 +418,7 @@ private:
     }
 
     // Layout: resize the window so the grid's column count changes, timing the
-    // model rebuild (PhotoRowModel reset) and the resize to the next frame.
+    // model's layout change (PhotoRowModel::setColumns) and the resize to the next frame.
     void nextResize() {
         if (m_stage != Stage::Layout)
             return;

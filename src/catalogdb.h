@@ -8,8 +8,10 @@
 #include <QStringList>
 #include <QVector>
 
+#include <functional>
 #include <optional>
 
+#include "catalogsnapshot.h"
 #include "schemamigrations.h"
 #include "types.h"
 
@@ -49,6 +51,19 @@ public:
     int countAssets(const QString &sourceFilter = QString(), bool favoritesOnly = false,
                     bool includeLocal = true) const;
     int countNewSince(const QString &sourceFilter, qint64 sinceEpochMs, bool includeLocal = true) const;
+
+    // Grid index reads (F0.8), run by CatalogLoader on its own connection. beginRead/endRead
+    // wrap several reads in one WAL snapshot so the day skeleton, counts and rows agree.
+    bool beginRead();
+    void endRead();
+    // (local_day, photos) for the filter in grid order, from the covering day index.
+    QVector<QPair<int, int>> loadDayCounts(const CatalogFilter &filter) const;
+    // Highest assets.rowid; rows inserted later get a larger one.
+    qint64 maxAssetRowid() const;
+    // Streams the filter's photos in grid order. afterRowid >= 0 limits it to rows inserted
+    // after that rowid (a rowid range scan). The sink returns false to stop early.
+    bool streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
+                          const std::function<bool(GridAsset &&)> &sink) const;
 
     // Local source batch sync (replaces assets for sourceId atomically)
     bool syncLocalAssets(const QString &sourceId, const QVector<LightAsset> &assets);

@@ -298,6 +298,129 @@ QVector<LightAsset> CatalogDb::loadLightAssets(const QString &sourceFilter, bool
     return out;
 }
 
+bool CatalogDb::beginRead() {
+    QMutexLocker locker(&m_mutex);
+    return m_db && sqlite3_exec(m_db, "BEGIN;", nullptr, nullptr, nullptr) == SQLITE_OK;
+}
+
+void CatalogDb::endRead() {
+    QMutexLocker locker(&m_mutex);
+    if (m_db && !sqlite3_get_autocommit(m_db))
+        sqlite3_exec(m_db, "COMMIT;", nullptr, nullptr, nullptr);
+}
+
+QVector<QPair<int, int>> CatalogDb::loadDayCounts(const CatalogFilter &filter) const {
+    QMutexLocker locker(&m_mutex);
+    QVector<QPair<int, int>> out;
+    if (!m_db)
+        return out;
+    QString sql = QStringLiteral("SELECT local_day, COUNT(*) FROM assets WHERE is_deleted = 0 AND is_hidden = 0");
+    if (!filter.sourceId.isEmpty())
+        sql += QStringLiteral(" AND source_id = ?1");
+    if (filter.favoritesOnly)
+        sql += QStringLiteral(" AND is_favorite = 1");
+    if (!filter.includeLocal)
+        sql += excludeLocalSql(QLatin1String("assets.source_id"));
+    sql += QStringLiteral(" GROUP BY local_day ORDER BY local_day DESC;");
+
+    const QByteArray sqlUtf8 = sql.toUtf8();
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sqlUtf8.constData(), int(sqlUtf8.size()), &stmt, nullptr) != SQLITE_OK)
+        return out;
+    const QByteArray srcUtf8 = filter.sourceId.toUtf8();
+    if (!filter.sourceId.isEmpty())
+        sqlite3_bind_text(stmt, 1, srcUtf8.constData(), int(srcUtf8.size()), SQLITE_TRANSIENT);
+    while (sqlite3_step(stmt) == SQLITE_ROW)
+        out.push_back({sqlite3_column_int(stmt, 0), sqlite3_column_int(stmt, 1)});
+    sqlite3_finalize(stmt);
+    return out;
+}
+
+qint64 CatalogDb::maxAssetRowid() const {
+    QMutexLocker locker(&m_mutex);
+    if (!m_db)
+        return 0;
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "SELECT COALESCE(MAX(rowid), 0) FROM assets;", -1, &stmt, nullptr) != SQLITE_OK)
+        return 0;
+    qint64 out = 0;
+    if (sqlite3_step(stmt) == SQLITE_ROW)
+        out = sqlite3_column_int64(stmt, 0);
+    sqlite3_finalize(stmt);
+    return out;
+}
+
+bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
+                                 const std::function<bool(GridAsset &&)> &sink) const {
+    QMutexLocker locker(&m_mutex);
+    if (!m_db)
+        return false;
+
+    // Text columns first, in GridAsset::Field order, so they pack straight into one buffer.
+    QString sql = QStringLiteral(
+        "SELECT a.source_id, a.asset_id, COALESCE(m.filename, ''), COALESCE(m.thumb_checksum, ''), "
+        "       a.edited_checksum, COALESCE(m.original_checksum, ''), a.local_path, "
+        "       a.capture_epoch_ms, a.added_epoch_ms, a.local_day, COALESCE(m.width, 0), COALESCE(m.height, 0), "
+        "       a.is_favorite, COALESCE(m.item_type, 'image'), a.is_live_photo, a.has_adjustments, a.zone_name "
+        "FROM assets a "
+        "LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id ");
+    // A delta read walks the rowid range; the unary + keeps SQLite from scanning the
+    // whole (is_deleted, is_hidden, ...) index instead.
+    if (afterRowid >= 0)
+        sql += QStringLiteral("WHERE a.rowid > ?2 AND +a.is_deleted = 0 AND +a.is_hidden = 0");
+    else
+        sql += QStringLiteral("WHERE a.is_deleted = 0 AND a.is_hidden = 0");
+    if (!filter.sourceId.isEmpty())
+        sql += QStringLiteral(" AND a.source_id = ?1");
+    if (filter.favoritesOnly)
+        sql += QStringLiteral(" AND a.is_favorite = 1");
+    if (!filter.includeLocal)
+        sql += excludeLocalSql(QLatin1String("a.source_id"));
+    sql += QStringLiteral(" ORDER BY a.local_day DESC, a.capture_epoch_ms DESC, a.asset_id DESC;");
+
+    const QByteArray sqlUtf8 = sql.toUtf8();
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sqlUtf8.constData(), int(sqlUtf8.size()), &stmt, nullptr) != SQLITE_OK)
+        return false;
+    const QByteArray srcUtf8 = filter.sourceId.toUtf8();
+    if (!filter.sourceId.isEmpty())
+        sqlite3_bind_text(stmt, 1, srcUtf8.constData(), int(srcUtf8.size()), SQLITE_TRANSIENT);
+    if (afterRowid >= 0)
+        sqlite3_bind_int64(stmt, 2, afterRowid);
+
+    auto text = [stmt](int col) {
+        const char *p = reinterpret_cast<const char *>(sqlite3_column_text(stmt, col));
+        return p ? std::string_view(p, size_t(sqlite3_column_bytes(stmt, col))) : std::string_view();
+    };
+    int rc = SQLITE_ROW;
+    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+        GridAsset g;
+        const std::string_view localPath = text(6);
+        g.text = GridAsset::packText(text(0), text(1), text(2), text(3), text(4), text(5), localPath);
+        g.captureEpochMs = sqlite3_column_int64(stmt, 7);
+        g.addedEpochMs = sqlite3_column_int64(stmt, 8);
+        g.localDay = sqlite3_column_int(stmt, 9);
+        g.width = sqlite3_column_int(stmt, 10);
+        g.height = sqlite3_column_int(stmt, 11);
+        // Same flag rules as rowToLightAsset.
+        quint8 flags = FlagNone;
+        if (sqlite3_column_int(stmt, 12) != 0) flags |= FlagFavorite;
+        const std::string_view itemType = text(13);
+        if (itemType == "video" || itemType == "movie") flags |= FlagVideo;
+        if (sqlite3_column_int(stmt, 14) != 0) flags |= FlagLivePhoto;
+        if (sqlite3_column_int(stmt, 15) != 0) flags |= FlagEdited;
+        if (text(16).substr(0, 10) == "SharedSync") flags |= FlagShared;
+        if (!localPath.empty()) flags |= FlagLocal;
+        g.flags = flags;
+        if (!sink(std::move(g))) {
+            rc = SQLITE_DONE;
+            break;
+        }
+    }
+    sqlite3_finalize(stmt);
+    return rc == SQLITE_DONE;
+}
+
 std::optional<LightAsset> CatalogDb::getAsset(const QString &sourceId, const QString &assetId) const {
     QMutexLocker locker(&m_mutex);
     if (!m_db)
