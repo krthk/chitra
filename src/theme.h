@@ -31,7 +31,9 @@ public:
     QColor accentForeground() const;
     QColor background() const { return color("background"); }
     QColor foreground() const { return color("foreground"); }
-    QVariantMap colors() const;
+    // Built once per palette change, so QML reading theme.colors.<name> in every
+    // binding gets a shared copy instead of a fresh map.
+    QVariantMap colors() const { return m_colorMap; }
     bool light() const { return m_light; }
     int radius() const { return m_radius; }
 
@@ -47,10 +49,12 @@ signals:
 private:
     QColor color(const QString &key) const;
     void reload();
+    void rebuildColorMap();
     void refreshRounding();
 
     QString m_directory;
     QHash<QString, QColor> m_colors;
+    QVariantMap m_colorMap;
     bool m_light = false;
     QFileSystemWatcher m_watcher;
     QTimer m_debounce;

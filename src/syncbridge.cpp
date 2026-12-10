@@ -148,7 +148,10 @@ void ICloudSource::requestAsset(const QString &assetId, CacheTier tier, bool hig
 void ICloudSource::requestAssets(const QStringList &assetIds, CacheTier tier, bool highPriority) {
     if (assetIds.isEmpty())
         return;
-    if (!isRunning()) {
+    // A sidecar still starting takes the command (QProcess buffers it, as for hello and
+    // auth_resume in start()); a failed start fails every waiter through processStopped.
+    // Only a sidecar that isn't there at all is offline.
+    if (m_process.state() == QProcess::NotRunning) {
         for (const QString &id : assetIds) {
             if (!id.isEmpty())
                 emit assetFailed(sourceId(), id, tier, QStringLiteral("iCloud sync is offline."));
@@ -170,7 +173,7 @@ void ICloudSource::requestAssets(const QStringList &assetIds, CacheTier tier, bo
 }
 
 void ICloudSource::cancelAssetRequests(const QStringList &assetIds, CacheTier tier) {
-    if (!isRunning() || assetIds.isEmpty())
+    if (m_process.state() == QProcess::NotRunning || assetIds.isEmpty())
         return;
     QJsonArray ids;
     for (const QString &id : assetIds)
