@@ -658,7 +658,12 @@ QImage Basemap::renderTile(const QString &style, int z, int x, int y, int pixelS
             return pen;
         };
 
-        const QPen coastPen = makePen(pal.coastline, z >= 5 ? 0.95 : 0.8);
+        // The coastline is one path with tens of thousands of vertices. Qt strokes pens up
+        // to 1 device px with its hairline rasterizer; anything wider goes through the
+        // general stroker, which is two orders of magnitude slower here and made
+        // zoomed-out tiles visibly pop in.
+        QPen coastPen = makePen(pal.coastline, z >= 5 ? 0.95 : 0.8);
+        coastPen.setWidthF(std::min(coastPen.widthF(), 1.0));
         const QPen lakePen = makePen(pal.lakeStroke, 0.7);
         const QPen riverPen = makePen(pal.river, z >= 7 ? 1.05 : 0.75);
         const QPen roadMajorPen = makePen(pal.roadMajor, z >= 9 ? 1.35 : (z >= 7 ? 1.0 : 0.75));
