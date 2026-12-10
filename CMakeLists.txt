@@ -21,6 +21,22 @@ target_include_directories(chitra_core PUBLIC src)
 target_link_libraries(chitra_core PUBLIC
   Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus Qt6::Concurrent SQLite3::SQLite3)
 target_compile_options(chitra_core PUBLIC -Wall -Wextra)
+
+# Zoomed viewer regions of HEIC originals decode only the grid tiles on screen (#10).
+# libheif is already a runtime dependency through kimageformats, so it adds no package.
+# Only its headers are used: regiondecoder.cpp opens libheif.so.1 on the first HEIC
+# zoom, so startup never maps it and its codecs (~6 MB RSS, 8 shared objects).
+# Without it (or < 1.19, no tile API) big HEICs stay on the display image.
+find_package(PkgConfig QUIET)
+if(PkgConfig_FOUND)
+  pkg_check_modules(LIBHEIF QUIET IMPORTED_TARGET libheif>=1.19)
+endif()
+if(LIBHEIF_FOUND)
+  target_include_directories(chitra_core PRIVATE ${LIBHEIF_INCLUDE_DIRS})
+  target_compile_definitions(chitra_core PUBLIC CHITRA_HAVE_LIBHEIF=1)
+else()
+  message(STATUS "libheif >= 1.19 not found: zoomed HEIC regions use the capped whole-image decode")
+endif()
 target_compile_definitions(chitra_core PUBLIC
   CHITRA_VERSION="${PROJECT_VERSION}"
   $<$<CONFIG:Debug>:CHITRA_GUI_WATCHDOG=1>)
@@ -51,6 +67,10 @@ function(chitra_qt_test name)
 endfunction()
 add_executable(chitra_tests tests/chitra_tests.cpp src/resources.qrc)
 target_link_libraries(chitra_tests PRIVATE chitra_core Qt6::Test)
+if(LIBHEIF_FOUND)
+  # The HEIC grid fixtures are encoded with libheif; the app itself never links it.
+  target_link_libraries(chitra_tests PRIVATE PkgConfig::LIBHEIF)
+endif()
 target_link_options(chitra_tests PRIVATE $<$<CONFIG:Debug>:-rdynamic>)
 chitra_qt_test(chitra_tests)
 set_tests_properties(chitra_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)

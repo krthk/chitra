@@ -68,7 +68,18 @@ private:
         QString memKey;
         CacheTier tier = CacheTier::Thumb;
         bool isVideo = false;
+        // Zoomed-viewer region: normalized displayed rect, decoded at regionOut.
+        bool region = false;
+        double regionX = 0;
+        double regionY = 0;
+        double regionW = 0;
+        double regionH = 0;
+        QSize regionOut;
     };
+
+    QQuickImageResponse *requestRegion(const QString &key, const QString &sourceId,
+                                       const QString &assetId, const QString &query,
+                                       const QSize &requestedSize);
 
     QString resolveDiskPath(const LightAsset &asset, CacheTier tier) const;
 
