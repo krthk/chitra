@@ -16,7 +16,7 @@ Chitra is a lightweight, native Apple Photos viewer for Linux. Its primary daily
 2. **Optimize Storage model:** Sync metadata + small JPEG thumbnails newest-first into a local cache (~1–2 GB for 50k items). Fetch full-resolution originals on demand inside a bounded LRU cache.
 3. **Never block the GUI thread:** All network I/O, disk hashing, thumbnail decoding, and SQLite writes happen off the GUI thread (in `chitra-sync` or a bounded `QThreadPool`).
 4. **Offline & fallback first:** The UI renders directly from local SQLite + disk cache, and ships a day-1 `LocalFolderSource` so Chitra remains useful with no network or if Apple temporarily breaks web auth.
-5. **Strictly read-only in v0.1:** No destructive or mutating calls against iCloud Photos (`CPLAsset` / `CPLAlbum` writes deferred to v0.2).
+5. **Strictly read-only in v0.1:** No destructive or mutating calls against iCloud Photos (`CPLAsset` / `CPLAlbum` writes deferred to v0.2). Writes, when they come, sit behind the `icloud.writes` switch and the sidecar's capability flags ([sync-protocol.md](sync-protocol.md#capabilities-v2)).
 6. **Event-driven, Omarchy-native:** Refresh on window focus and manual `R` (no background timer polling), live Omarchy theme/rounding/language following, `xdg-desktop-portal` file pickers, keyboard-first navigation.
 
 ### Verified Live Probe Findings (M0)
@@ -357,28 +357,12 @@ The schema is defined only by the numbered SQL files in `share/migrations/NNN_na
 
 When launched in daemon mode (`chitra-sync serve --db <path> --cache-dir <path>`), `chitra-sync` reads one JSON object per line from `stdin` and writes one JSON event/response object per line to `stdout`. All stderr logs pass through `redact_text()`.
 
-### Commands (`chitra` → `chitra-sync` via `stdin`)
+The full contract, **Sync Protocol v2**, with every command, event, field and the compatibility rules, is in [sync-protocol.md](sync-protocol.md). In short:
 
-| Command | Payload Fields | Purpose |
-|---|---|---|
-| `hello` | `{"id": 1, "cmd": "hello", "protocol": 1}` | Handshake & version check |
-| `auth_resume` | `{"id": 2, "cmd": "auth_resume", "apple_id": "..."}` | Attempt cached trusted-session reuse (no password) |
-| `auth_login` | `{"id": 3, "cmd": "auth_login", "apple_id": "...", "password": "..."}` | SRP-6a login (password kept in memory only, never logged) |
-| `auth_2fa` | `{"id": 4, "cmd": "auth_2fa", "code": "123456"}` | Submit 6-digit HSA2/SMS code + `trust_session()` |
-| `sync_start` | `{"id": 5, "cmd": "sync_start", "mode": "incremental\|full"}` | Capture `syncToken` / run newest-first crawl or `changes/zone` |
-| `fetch_assets` | `{"id": 6, "cmd": "fetch_assets", "tier": "thumb\|display\|original\|video", "asset_ids": [...], "priority": "high\|normal"}` | Queue on-demand downloads (high-priority preempts backfill) |
-| `cancel_fetches` | `{"id": 7, "cmd": "cancel_fetches", "asset_ids": [...]}` | Drop queued offscreen thumbnail downloads during fast scroll |
-| `shutdown` | `{"id": 8, "cmd": "shutdown"}` | Flush WAL checkpoint cleanly and exit `0` |
-
-### Events (`chitra-sync` → `chitra` via `stdout`)
-
-| Event | Payload Fields | Meaning |
-|---|---|---|
-| `auth_state` | `{"event": "auth_state", "state": "authenticated\|needs_login\|needs_2fa\|adp_blocked\|session_expired", "hint": "..."}` | Drives in-GUI sign-in / 2FA banner or dialog |
-| `sync_progress` | `{"event": "sync_progress", "zone": "PrimarySync", "synced": 1200, "total": 54321, "phase": "crawl\|changes\|thumbs"}` | Updates subtle status bar progress |
-| `catalog_batch` | `{"event": "catalog_batch", "inserted": 100, "updated": 4, "deleted": 1}` | Signals C++ to read new rows (`rowid` delta) into the grid snapshot off the GUI thread and apply them as row inserts; a verify pass on `sync_progress` idle catches updates and deletes. Coalesced by the sidecar (F0.8b), see below |
-| `asset_ready` | `{"event": "asset_ready", "asset_id": "...", "tier": "thumb\|display\|original\|video", "rel_path": "..."}` | Unblocks waiting `ThumbImageProvider`, viewer video player, or export |
-| `error` | `{"event": "error", "id": 6, "code": "rate_limited\|network\|adp\|auth", "message": "..."}` | Redacted error surfaced cleanly in the window |
+- Commands: `hello`, `auth_resume`, `auth_login`, `auth_2fa`, `sign_out`, `sync_start`, `fetch_assets`, `cancel_fetches`, `shutdown`. No iCloud write commands exist yet.
+- Events: `hello`, `capabilities`, `auth_state`, `sync_progress`, `catalog_batch`, `albums_updated`, `locations_updated`, `asset_ready`, `asset_progress`, `asset_failed`, `shutdown`, `error`.
+- Versions only add things; each end ignores what it doesn't know.
+- **Capabilities (F0.6, v2).** After `hello` and after every `auth_state`, the sidecar sends `capabilities` (`canFavorite`, `canHide`, `canDelete`, `canUpload`, `canAlbums`). Each is true only when the UI's `icloud.writes` switch (sent with `hello`) is on, the session is usable, and the sidecar implements that write. The UI enables write actions from these flags (`Backend.canFavorite` …) and treats everything as off until told otherwise and whenever the sidecar stops.
 
 **`catalog_batch` coalescing (F0.8b, backward compatible).** The sidecar sends `catalog_batch` only after the changes it reports are committed. The first change after a quiet period is sent at once, so the first crawl page still appears immediately; after that, changes are summed and sent at most once per second (`CATALOG_BATCH_MIN_INTERVAL_SEC`). Anything pending is always sent before `sync_progress` with `phase: "idle"`, including when a sync stops on an error, so a reload on the idle transition sees every change. The counts in an event are totals since the previous event. `deleted` counts rows that went from shown to deleted exactly once each; `inserted` and `updated` stay approximate, as before (`updated` is always 0 and changed rows count as `inserted`). The UI only uses the event as a reload signal, and a consumer that sums the counts gets the same totals as before. At 300k assets the initial crawl sends 7–8 events instead of 1,501.
 

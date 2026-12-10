@@ -26,12 +26,13 @@ CacheTier parseTier(const QString &tierStr) {
 
 ICloudSource::ICloudSource(CatalogDb *db, CacheManager *cache,
                            const QString &sessionDir, const QString &syncExecutable,
-                           QObject *parent)
+                           bool icloudWrites, QObject *parent)
     : PhotoSource(parent),
       m_db(db),
       m_cache(cache),
       m_sessionDir(sessionDir),
-      m_syncExecutable(syncExecutable) {
+      m_syncExecutable(syncExecutable),
+      m_icloudWrites(icloudWrites) {
     connect(&m_process, &QProcess::readyReadStandardOutput, this, &ICloudSource::onReadyReadStdout);
     connect(&m_process, &QProcess::readyReadStandardError, this, &ICloudSource::onReadyReadStderr);
     connect(&m_process, &QProcess::finished, this, &ICloudSource::onProcessFinished);
@@ -53,6 +54,7 @@ void ICloudSource::start(bool autoResume) {
 
     m_stopping = false;
     m_schemaErrorReported = false;
+    setCapabilities({});
     m_stdoutBuffer.clear();
     m_stderrBuffer.clear();
 
@@ -64,7 +66,10 @@ void ICloudSource::start(bool autoResume) {
     };
 
     m_process.start(m_syncExecutable, args, QIODevice::ReadWrite);
-    sendCommand(QStringLiteral("hello"), {{QStringLiteral("protocol"), 1}});
+    sendCommand(QStringLiteral("hello"), {
+        {QStringLiteral("protocol"), kSyncProtocolVersion},
+        {QStringLiteral("icloud_writes"), m_icloudWrites},
+    });
     if (autoResume) {
         m_authState = QStringLiteral("resuming");
         emit authRequired(m_authState, QString());
@@ -233,6 +238,8 @@ void ICloudSource::onProcessFinished(int exitCode, QProcess::ExitStatus exitStat
     m_stderrBuffer.clear();
     if (!trailing.isEmpty())
         emit debugLogLine(QString::fromUtf8(trailing));
+    // A sidecar that isn't there can't perform any write.
+    setCapabilities({});
 
     if (m_stopping)
         return;
@@ -246,6 +253,7 @@ void ICloudSource::onProcessFinished(int exitCode, QProcess::ExitStatus exitStat
 }
 
 void ICloudSource::onProcessError(QProcess::ProcessError error) {
+    setCapabilities({});
     if (m_stopping)
         return;
     m_authState = QStringLiteral("offline");
@@ -255,8 +263,25 @@ void ICloudSource::onProcessError(QProcess::ProcessError error) {
     emit errorOccurred(QStringLiteral("chitra-sync process error (%1)").arg(static_cast<int>(error)));
 }
 
+void ICloudSource::setCapabilities(const SyncCapabilities &caps) {
+    if (caps == m_capabilities)
+        return;
+    m_capabilities = caps;
+    emit capabilitiesChanged();
+}
+
 void ICloudSource::handleMessage(const QJsonObject &obj) {
     const QString event = obj.value(QStringLiteral("event")).toString();
+
+    if (event == QLatin1String("capabilities")) {
+        // Only an explicit true enables a write; a missing or malformed flag keeps it off.
+        const auto flag = [&obj](const char *key) {
+            return obj.value(QLatin1String(key)).toBool(false);
+        };
+        setCapabilities({flag("canFavorite"), flag("canHide"), flag("canDelete"),
+                         flag("canUpload"), flag("canAlbums")});
+        return;
+    }
 
     if (event == QLatin1String("auth_state")) {
         m_authState = obj.value(QStringLiteral("state")).toString(QStringLiteral("offline"));
