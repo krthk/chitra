@@ -1,3 +1,5 @@
+#include <QMimeData>
+#include <QClipboard>
 #include <QAbstractItemModelTester>
 #include <QColorSpace>
 #include <QDir>
@@ -1677,6 +1679,90 @@ private slots:
         QVERIFY(!backend.dragOutPreparing());
         backend.endDragGesture();
         QCOMPARE(launches, 0);
+    }
+
+    // Ctrl+C on a video puts the video file on the clipboard, not its poster frame,
+    // downloading it first if needed.
+    void backendCopyVideoPutsFileOnClipboard() {
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(dir.filePath("data")));
+        QVERIFY(QDir().mkpath(dir.filePath("cache")));
+        {
+            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            QVector<chitra::LightAsset> assets;
+            const char *rows[][2] = {{"cached", "IMG_0001.MOV"}, {"remote", "IMG_0002.MOV"}};
+            qint64 capture = 1760000010000LL;
+            for (const auto &row : rows) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = row[0];
+                a.filename = row[1];
+                a.flags = chitra::FlagVideo;
+                a.captureEpochMs = capture--;
+                a.localDay = 20251009;
+                assets.push_back(a);
+            }
+            QVERIFY(db.syncLocalAssets("icloud", assets));
+            chitra::CacheManager cache(&db, dir.filePath("cache"));
+            QVERIFY(!cache.storeBytes("icloud|cached", chitra::CacheTier::Video, "mp4", "video-cached").isEmpty());
+            // Both have a poster frame cached, which must not be what gets copied.
+            QVERIFY(!cache.storeBytes("icloud|cached", chitra::CacheTier::Display, "jpg", "poster").isEmpty());
+            QVERIFY(!cache.storeBytes("icloud|remote", chitra::CacheTier::Display, "jpg", "poster").isEmpty());
+        }
+
+        const QString fakeSync = dir.filePath("fake-sync");
+        QVERIFY(write(fakeSync, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "args = sys.argv[1:]\n"
+            "cache_dir = Path(args[args.index('--cache-dir') + 1])\n"
+            "def emit(obj):\n"
+            "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
+            "    sys.stdout.flush()\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    cmd = msg.get('cmd')\n"
+            "    if cmd == 'hello':\n"
+            "        emit({'event': 'hello', 'id': msg.get('id'), 'ok': True})\n"
+            "    elif cmd == 'auth_resume':\n"
+            "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com', 'hint': ''})\n"
+            "    elif cmd == 'fetch_assets' and msg.get('tier') == 'video':\n"
+            "        for aid in msg.get('asset_ids', []):\n"
+            "            rel = 'video/dd/ee/' + aid + '.mp4'\n"
+            "            p = cache_dir / rel\n"
+            "            p.parent.mkdir(parents=True, exist_ok=True)\n"
+            "            p.write_bytes(('video-' + aid).encode())\n"
+            "            emit({'event': 'asset_ready', 'asset_id': aid, 'tier': 'video', 'cache_key': 'icloud|' + aid, 'rel_path': rel})\n"
+            "    elif cmd == 'shutdown':\n"
+            "        emit({'event': 'shutdown', 'ok': True})\n"
+            "        break\n")));
+        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+
+        chitra::Backend::Options opts = backendOptions(dir, false);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = fakeSync;
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QCOMPARE(backend.totalCount(), 2);
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+
+        const auto copied = [] {
+            const QMimeData *mime = QGuiApplication::clipboard()->mimeData();
+            if (!mime || mime->hasImage() || mime->urls().size() != 1)
+                return QString();
+            const QString path = mime->urls().first().toLocalFile();
+            return QFileInfo(path).fileName() + "=" + QString::fromUtf8(readFile(path));
+        };
+
+        QGuiApplication::clipboard()->clear();
+        backend.copyAssetToClipboard(0);
+        QTRY_COMPARE(copied(), QString("IMG_0001.mp4=video-cached"));
+
+        backend.copyAssetToClipboard(1);
+        QTRY_COMPARE(copied(), QString("IMG_0002.mp4=video-remote"));
     }
 
     // #2 with a fake sidecar: a selection drag waits for its missing photo and goes out in grid

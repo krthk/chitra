@@ -402,9 +402,17 @@ void Backend::attachSource(PhotoSource *source) {
                 if (tier == CacheTier::Thumb && !deliveredToWaiter)
                     emit assetThumbReady(key);
 
-                if (tier == CacheTier::Display && m_waitingClipboardKey == key) {
+                if (tier == m_waitingClipboardSource.fetchTier && m_waitingClipboardKey == key) {
                     m_waitingClipboardKey.clear();
-                    startAsyncClipboardCopy(localPath);
+                    if (tier == CacheTier::Video) {
+                        dragout::Source src = m_waitingClipboardSource;
+                        src.path = localPath;
+                        src.fileName = QFileInfo(src.fileName).completeBaseName() + QLatin1Char('.')
+                            + QFileInfo(localPath).suffix();
+                        startAsyncClipboardFileCopy(src);
+                    } else {
+                        startAsyncClipboardCopy(localPath);
+                    }
                 }
 
                 if (tier == CacheTier::Original && m_waitingExportFiles.contains(key)) {
@@ -475,9 +483,11 @@ void Backend::attachSource(PhotoSource *source) {
                                    .arg(key, cacheTierName(tier),
                                         reason.isEmpty() ? QStringLiteral("unknown error") : reason));
 
-                if (tier == CacheTier::Display && m_waitingClipboardKey == key) {
+                if (tier == m_waitingClipboardSource.fetchTier && m_waitingClipboardKey == key) {
                     m_waitingClipboardKey.clear();
-                    setError(reason.isEmpty() ? tr("Could not decode image for clipboard.") : reason);
+                    setError(!reason.isEmpty() ? reason
+                             : tier == CacheTier::Video ? tr("Download failed.")
+                                                        : tr("Could not decode image for clipboard."));
                 }
                 if (tier == CacheTier::Original && m_waitingExportFiles.contains(key)) {
                     m_waitingExportFiles.remove(key);
@@ -2206,6 +2216,22 @@ void Backend::copyAssetToClipboard(int flatIndex) {
         return;
 
     const LightAsset &a = *maybeAsset;
+    m_waitingClipboardKey.clear(); // a newer copy replaces one still downloading
+
+    // A video goes out as a file, like a drag: its display image is only the poster frame.
+    if (a.isVideo()) {
+        const dragout::Source src = dragout::resolveSource(a, m_cache);
+        if (!src.path.isEmpty()) {
+            startAsyncClipboardFileCopy(src);
+            return;
+        }
+        m_waitingClipboardKey = a.compositeKey();
+        m_waitingClipboardSource = src;
+        setNotice(tr("Downloading video for clipboard…"));
+        requestAssetFromSource(a.sourceId, a.assetId, src.fetchTier, true);
+        return;
+    }
+
     QString path;
     if (a.isLocal()) {
         path = a.localPath;
@@ -2214,12 +2240,13 @@ void Backend::copyAssetToClipboard(int flatIndex) {
         path = m_cache.lookupPath(displayKey, CacheTier::Display, true);
         if (path.isEmpty())
             path = m_cache.lookupPath(a.compositeKey(), CacheTier::Display, true);
-        if (path.isEmpty() && !a.isVideo() && !a.originalChecksum.isEmpty())
+        if (path.isEmpty() && !a.originalChecksum.isEmpty())
             path = m_cache.lookupPath(a.originalChecksum, CacheTier::Original, true);
     }
 
     if (path.isEmpty()) {
         m_waitingClipboardKey = a.compositeKey();
+        m_waitingClipboardSource = {};
         setNotice(tr("Downloading photo for clipboard…"));
         requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Display, true);
         return;
@@ -2247,6 +2274,46 @@ void Backend::startAsyncClipboardCopy(const QString &localPath) {
                 if (QGuiApplication::clipboard()) {
                     QGuiApplication::clipboard()->setImage(img);
                     self->setNotice(tr("Copied photo to clipboard"));
+                }
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+void Backend::startAsyncClipboardFileCopy(const dragout::Source &src) {
+    // Kept apart from drag staging, which is swept by age and at startup: a paste can come much
+    // later. Only the latest copy is kept.
+    const QString root = QDir(m_cache.cacheRoot()).filePath(QStringLiteral("clipboard"));
+    auto locker = std::make_shared<QEventLoopLocker>();
+    QPointer<Backend> self(this);
+    m_ioPool.start([self, src, root, locker] {
+        QString path = src.path;
+        QString err;
+        if (!QFileInfo::exists(path)) {
+            err = QStringLiteral("%1 is missing").arg(src.fileName);
+        } else if (src.stage) {
+            dragout::pruneStaging(root, 0);
+            const QString batchDir = QDir(root).filePath(QString::number(QDateTime::currentMSecsSinceEpoch()));
+            QDir().mkpath(batchDir);
+            path = QDir(batchDir).filePath(src.fileName);
+            dragout::placeFile(src.path, path, &err);
+        }
+        if (!self)
+            return;
+        QMetaObject::invokeMethod(
+            self.data(),
+            [self, path, err, locker] {
+                if (!self)
+                    return;
+                if (!err.isEmpty()) {
+                    self->setError(err);
+                    return;
+                }
+                if (QGuiApplication::clipboard()) {
+                    auto *mime = new QMimeData;
+                    mime->setUrls({QUrl::fromLocalFile(path)});
+                    QGuiApplication::clipboard()->setMimeData(mime);
+                    self->setNotice(tr("Copied video to clipboard"));
                 }
             },
             Qt::QueuedConnection);

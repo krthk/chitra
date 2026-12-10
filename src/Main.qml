@@ -3167,7 +3167,7 @@ ApplicationWindow {
                     { keys: "← → / , .", action: qsTr("Seek video or step frames") },
                     { keys: "M", action: qsTr("Mute or unmute video") },
                     { keys: "X / Shift+Click", action: qsTr("Select photos for batch export") },
-                    { keys: "Ctrl+C", action: qsTr("Copy photo to clipboard") },
+                    { keys: "Ctrl+C", action: qsTr("Copy photo or video to clipboard") },
                     { keys: "Ctrl+S", action: qsTr("Export original photo(s)") },
                     { keys: "R", action: qsTr("Refresh library") },
                     { keys: "P", action: qsTr("Open or close Places map") },

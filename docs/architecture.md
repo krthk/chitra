@@ -563,7 +563,7 @@ Following `omarchy-make-app` conventions:
   - `Arrow keys` / `H J K L`: navigate grid tiles; `←`/`→` step in viewer
   - `Enter` / `Space`: open selected photo in viewer (`Esc` returns to grid)
   - `Shift+Click` / `X`: multi-select photos for batch export
-  - `Ctrl+C`: copy current photo (edited JPEG) to clipboard
+  - `Ctrl+C`: copy current photo (edited JPEG) to clipboard; a video is copied as a file URL, staged under `<cache>/clipboard/` (latest copy only)
   - `Ctrl+S`: export original(s) via `xdg-desktop-portal`
   - `R`: manual refresh (`changes/zone` sync)
   - `S`: toggle sidebar
