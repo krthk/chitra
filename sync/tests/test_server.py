@@ -1596,6 +1596,357 @@ class SyncServerTests(unittest.TestCase):
             finally:
                 srv.shutdown()
 
+    def test_album_relations_only_replace_zone_merge_and_cover_selection(self) -> None:
+        from chitra_sync.db import AlbumMemberRow, AlbumRow, AssetRow, SyncDatabase
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = SyncDatabase(Path(tmp) / "catalog.db")
+            try:
+                db.ensure_icloud_source("alice@example.com")
+                db.upsert_asset_batch([
+                    AssetRow(
+                        source_id="icloud", asset_id="p-old", zone_name="PrimarySync", master_id="m1",
+                        filename="OLD.JPG", item_type="image", width=100, height=100,
+                        capture_epoch_ms=1_700_000_000_000, tz_offset_sec=0, local_day=20231114,
+                        added_epoch_ms=1_700_000_000_000, is_favorite=False, is_hidden=False,
+                        is_deleted=False, is_live_photo=False, has_adjustments=False,
+                        original_checksum="o1", thumb_checksum="t1", medium_checksum="med1",
+                        edited_checksum="", resources_meta={},
+                    ),
+                    AssetRow(
+                        source_id="icloud", asset_id="s-new", zone_name="SharedSync-1", master_id="m2",
+                        filename="NEW.JPG", item_type="image", width=100, height=100,
+                        capture_epoch_ms=1_750_000_000_000, tz_offset_sec=0, local_day=20250615,
+                        added_epoch_ms=1_750_000_000_000, is_favorite=False, is_hidden=False,
+                        is_deleted=False, is_live_photo=False, has_adjustments=False,
+                        original_checksum="o2", thumb_checksum="t2", medium_checksum="med2",
+                        edited_checksum="", resources_meta={},
+                    ),
+                    AssetRow(
+                        source_id="icloud", asset_id="s-key", zone_name="SharedSync-1", master_id="m3",
+                        filename="KEY.JPG", item_type="image", width=100, height=100,
+                        capture_epoch_ms=1_710_000_000_000, tz_offset_sec=0, local_day=20240309,
+                        added_epoch_ms=1_710_000_000_000, is_favorite=False, is_hidden=False,
+                        is_deleted=False, is_live_photo=False, has_adjustments=False,
+                        original_checksum="o3", thumb_checksum="t3", medium_checksum="med3",
+                        edited_checksum="", resources_meta={},
+                    ),
+                ])
+
+                # Real modification timestamp preserved (not overwritten by 0 on subsequent sync).
+                db.sync_albums_metadata("icloud", [
+                    AlbumRow(
+                        source_id="icloud", album_id="alb-1", zone_name="PrimarySync",
+                        kind="album", title="Family", updated_epoch_ms=1_720_000_000_000,
+                    )
+                ])
+                db.sync_albums_metadata("icloud", [
+                    AlbumRow(
+                        source_id="icloud", album_id="alb-1", zone_name="PrimarySync",
+                        kind="album", title="Family", updated_epoch_ms=0,
+                    )
+                ])
+                row_ts = db._conn.execute(
+                    "SELECT updated_epoch_ms FROM albums WHERE source_id = 'icloud' AND album_id = 'alb-1'"
+                ).fetchone()[0]
+                self.assertEqual(row_ts, 1_720_000_000_000)
+
+                # Merge SharedSync relations, then replace PrimarySync only -> SharedSync members survive!
+                chg, covers = db.merge_album_relations(
+                    "icloud",
+                    upserts=[
+                        ("alb-1", AlbumMemberRow(asset_id="s-new", position=1)),
+                        ("alb-1", AlbumMemberRow(asset_id="s-key", position=2, is_key_asset=True)),
+                    ],
+                )
+                self.assertGreater(chg, 0)
+                self.assertEqual(covers["alb-1"], "s-key")  # is_key_asset wins over newer capture_epoch_ms
+
+                _, cover_after = db.replace_album_members(
+                    "icloud",
+                    "alb-1",
+                    [AlbumMemberRow(asset_id="p-old", position=0)],
+                    only_replace_zone="PrimarySync",
+                )
+                self.assertEqual(cover_after, "s-key")
+                self.assertEqual(db.get_album_counts("icloud")["alb-1"], 3)
+
+                # Removing s-key promotes newest capture_epoch_ms (s-new) as album cover.
+                _, covers2 = db.merge_album_relations("icloud", upserts=[], deletes=[("alb-1", "s-key")])
+                self.assertEqual(covers2["alb-1"], "s-new")
+                self.assertEqual(db.get_album_counts("icloud")["alb-1"], 2)
+
+                cover_infos = db.list_album_cover_assets("icloud")
+                self.assertEqual([c["asset_id"] for c in cover_infos], ["s-new"])
+            finally:
+                db.close()
+
+    def test_primary_album_relations_backfill_stale_token_and_cover_recovery(self) -> None:
+        from chitra_sync.db import AlbumRow
+
+        now = dt.datetime(2026, 12, 9, 16, 0, tzinfo=dt.timezone.utc)
+        shared_photo = _FakeAsset("sh-1", "SHARED.JPG", now)
+        shared_photo2 = _FakeAsset("sh-2", "SHARED2.JPG", now - dt.timedelta(days=1))
+        shared_lib = _FakeLibrary("SharedSync-1", [shared_photo, shared_photo2])
+        primary_lib = _FakeLibrary("PrimarySync", [])
+
+        post_calls: list[dict[str, Any]] = []
+        responses: list[dict[str, Any]] = [
+            # Page 1: upserts sh-1 and sh-2 into alb-mix
+            {
+                "zones": [{
+                    "syncToken": "rel-tok-1",
+                    "moreComing": True,
+                    "records": [
+                        {
+                            "recordName": "sh-1-IN-alb-mix",
+                            "recordType": "CPLContainerRelation",
+                            "fields": {
+                                "containerId": {"value": "alb-mix"},
+                                "itemId": {"value": "sh-1"},
+                                "position": {"value": 10},
+                                "isKeyAsset": {"value": 0},
+                            },
+                        },
+                        {
+                            "recordName": "sh-2-IN-alb-mix",
+                            "recordType": "CPLContainerRelation",
+                            "fields": {
+                                "containerId": {"value": "alb-mix"},
+                                "itemId": {"value": "sh-2"},
+                                "position": {"value": 20},
+                                "isKeyAsset": {"value": 1},
+                            },
+                        },
+                    ],
+                }]
+            },
+            # Page 2: deletes sh-2 via recordName tombstone and completes
+            {
+                "zones": [{
+                    "syncToken": "rel-tok-2",
+                    "moreComing": False,
+                    "records": [
+                        {"recordName": "sh-2-IN-alb-mix", "deleted": True},
+                    ],
+                }]
+            },
+            # Next incremental run: stale token error -> should reset token and re-fetch cleanly
+            {"zones": [{"serverErrorCode": "CHANGE_TOKEN_EXPIRED"}]},
+            {
+                "zones": [{
+                    "syncToken": "rel-tok-3",
+                    "moreComing": False,
+                    "records": [
+                        {
+                            "recordName": "sh-1-IN-alb-mix",
+                            "recordType": "CPLContainerRelation",
+                            "fields": {
+                                "containerId": {"value": "alb-mix"},
+                                "itemId": {"value": "sh-1"},
+                                "position": {"value": 10},
+                            },
+                        },
+                    ],
+                }]
+            },
+        ]
+
+        class _FakeResp:
+            def __init__(self, data: dict[str, Any]) -> None:
+                self._data = data
+
+            def json(self) -> dict[str, Any]:
+                return self._data
+
+        class _FakeSession:
+            def post(self, url: str, *, json: dict[str, Any], headers: dict[str, str]):
+                post_calls.append(json["zones"][0])
+                return _FakeResp(responses.pop(0))
+
+        primary_lib.service = SimpleNamespace(
+            session=_FakeSession(),
+            service_endpoint="https://ck.example.invalid/database/1/private",
+            params={"dsid": "1"},
+        )
+        fake_api = _FakeService({"root": primary_lib, "shared": shared_lib})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / "cache"
+            out = io.StringIO()
+            srv = SyncServer(
+                db_path=Path(tmp) / "catalog.db",
+                cache_dir=cache_dir,
+                session_dir=Path(tmp) / "session",
+                out_stream=out,
+                err_stream=io.StringIO(),
+                service_factory=lambda *a, **kw: fake_api,
+                load_apple_id_fn=lambda: "alice@example.com",
+                save_apple_id_fn=lambda _: True,
+            )
+            try:
+                srv._do_auth_resume("alice@example.com")
+                with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
+                    srv._run_sync("incremental")
+
+                srv.db.sync_albums_metadata("icloud", [
+                    AlbumRow(source_id="icloud", album_id="alb-mix", zone_name="PrimarySync", kind="album", title="Mixed")
+                ])
+                srv._sync_primary_album_relations("PrimarySync", primary_lib, active_album_ids={"alb-mix"})
+
+                # Only sh-1 remains after page 2 tombstone; relation token checkpointed & done.
+                self.assertEqual(srv.db.get_album_counts("icloud")["alb-mix"], 1)
+                rel_state = srv.db.get_zone_state(server_mod.ALBUM_RELATIONS_ZONE_KEY)
+                self.assertIsNotNone(rel_state)
+                self.assertEqual(rel_state.sync_token, "rel-tok-2")
+                self.assertTrue(rel_state.initial_crawl_done)
+
+                # Incremental sync hits CHANGE_TOKEN_EXPIRED -> retries with no syncToken and saves rel-tok-3.
+                srv._sync_primary_album_relations("PrimarySync", primary_lib, active_album_ids={"alb-mix"})
+                self.assertEqual(post_calls[2].get("syncToken"), "rel-tok-2")
+                self.assertNotIn("syncToken", post_calls[3])
+                self.assertEqual(srv.db.get_zone_state(server_mod.ALBUM_RELATIONS_ZONE_KEY).sync_token, "rel-tok-3")
+
+                # _queue_missing_album_covers queues uncached cover and skips once cached on disk.
+                queued: list[list[str]] = []
+                with patch.object(srv, "_queue_fetches", side_effect=lambda **kw: queued.append(list(kw["asset_ids"]))):
+                    srv._queue_missing_album_covers()
+                self.assertEqual(queued, [["sh-1"]])
+            finally:
+                srv.shutdown()
+
+    def test_shared_album_pagination_v2_count_verify_and_cached_url_expiry_retry(self) -> None:
+        from chitra_sync.db import AlbumMemberRow, AlbumRow
+
+        now = dt.datetime(2026, 12, 9, 16, 0, tzinfo=dt.timezone.utc)
+        # 5 assets where _get_photos_at returns short 2-item pages + duplicate master entry
+        # to verify unique-ID offset progression and no premature truncation.
+        assets = []
+        for i in range(5):
+            a = _FakeAsset(
+                f"sa-{i}",
+                f"SA_{i}.JPG",
+                now - dt.timedelta(minutes=i),
+                versions={
+                    "thumb": {
+                        "checksum": f"cs_sa_{i}",
+                        "size": 100,
+                        "url": f"https://cdn.example.invalid/stale/sa-{i}.jpg",
+                    }
+                },
+            )
+            assets.append(a)
+
+        # Fake HTTP session: stale URL returns 403 once, fresh URL returns valid JPEG bytes.
+        fetched_urls: list[str] = []
+
+        class _FakeHttpResp:
+            def __init__(self, status: int, body: bytes = b"") -> None:
+                self.status_code = status
+                self._body = body
+                self.headers = {"Content-Type": "image/jpeg", "Content-Length": str(len(body))}
+
+            def iter_content(self, chunk_size: int = 65536):
+                if self._body:
+                    yield self._body
+
+            def close(self) -> None:
+                pass
+
+        class _FakeHttpSession:
+            def get(self, url: str, stream: bool = True, timeout: Any = None):
+                fetched_urls.append(url)
+                if "/stale/" in url:
+                    return _FakeHttpResp(403)
+                return _FakeHttpResp(200, b"\xff\xd8\xff\xe0FRESH_SHARED_JPEG")
+
+        fake_http_svc = SimpleNamespace(session=_FakeHttpSession())
+        for a in assets:
+            a._service = fake_http_svc
+            a.download_url = lambda v, _a=a: _a.versions.get(v, {}).get("url")
+
+        requested_offsets: list[int] = []
+
+        class _PagedSharedAlbum:
+            def __init__(self) -> None:
+                self.id = "guid-big"
+                self.name = "Big Trip"
+                self._album_ctag = "ctag-same"
+                self.creation_date = now
+                self.refreshed_urls = False
+
+            def _get_len(self) -> int:
+                return len(assets)
+
+            def _get_photos_at(self, offset: int, _direction: Any, page_size: int):
+                requested_offsets.append(offset)
+                # Return at most 2 unique items per page (plus a duplicate of the first item)
+                # so len(page) << page_size (50), exercising unique-ID offset advancement.
+                chunk = assets[offset : offset + 2]
+                if not chunk:
+                    return []
+                if self.refreshed_urls:
+                    for item in chunk:
+                        item.versions["thumb"]["url"] = f"https://cdn.example.invalid/fresh/{item.id}.jpg"
+                return [chunk[0], *chunk]
+
+        class PhotoStreamLibrary:
+            def __init__(self, alb: _PagedSharedAlbum) -> None:
+                self.albums = [alb]
+
+            def refresh_albums(self):
+                return list(self.albums)
+
+        shared_alb = _PagedSharedAlbum()
+        primary_lib = _FakeLibrary("PrimarySync", [])
+        fake_api = _FakeService({"root": primary_lib})
+        fake_api.photos._shared_library = PhotoStreamLibrary(shared_alb)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / "cache"
+            out = io.StringIO()
+            srv = SyncServer(
+                db_path=Path(tmp) / "catalog.db",
+                cache_dir=cache_dir,
+                session_dir=Path(tmp) / "session",
+                out_stream=out,
+                err_stream=io.StringIO(),
+                service_factory=lambda *a, **kw: fake_api,
+                load_apple_id_fn=lambda: "alice@example.com",
+                save_apple_id_fn=lambda _: True,
+            )
+            try:
+                srv._do_auth_resume("alice@example.com")
+                # Pre-seed truncated album (only 1 of 5 items) with matching ctag!
+                srv.db.ensure_shared_albums_source()
+                srv.db.sync_albums_metadata("icloud_shared", [
+                    AlbumRow(source_id="icloud_shared", album_id="guid-big", zone_name="SharedStream:guid-big",
+                             kind="shared", title="Big Trip", sync_tag="ctag-same")
+                ])
+                srv.db.replace_album_members(
+                    "icloud_shared", "guid-big", [AlbumMemberRow(asset_id="sa-0", position=0)], sync_tag="ctag-same"
+                )
+
+                # SharedStream:v2 count verification detects 1 != 5 and crawls ALL 5 despite identical ctag!
+                with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
+                    srv._sync_shared_albums(fake_api.photos._shared_library, mode="incremental")
+                self.assertEqual(srv.db.get_album_counts("icloud_shared")["guid-big"], 5)
+                self.assertEqual(srv.db.lookup_shared_album_positions("guid-big", ["sa-4"]), {"sa-4": 4})
+
+                # Cached stale URL for sa-4 hits 403 -> evicts -> refreshes via targeted lookup -> downloads fresh JPEG!
+                shared_alb.refreshed_urls = True
+                requested_offsets.clear()
+                srv._download_one("sa-4", "thumb")
+
+                self.assertTrue(any("/stale/sa-4.jpg" in u for u in fetched_urls))
+                self.assertTrue(any("/fresh/sa-4.jpg" in u for u in fetched_urls))
+                events = _parse_events(out)
+                ready = [e for e in events if e.get("event") == "asset_ready" and e.get("asset_id") == "sa-4"]
+                self.assertEqual(len(ready), 1)
+                self.assertEqual((cache_dir / ready[0]["rel_path"]).read_bytes(), b"\xff\xd8\xff\xe0FRESH_SHARED_JPEG")
+            finally:
+                srv.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

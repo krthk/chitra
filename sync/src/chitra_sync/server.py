@@ -20,6 +20,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, TextIO
+from urllib.parse import urlencode
 
 from pyicloud import PyiCloudService
 from pyicloud.common.cloudkit.models import CKZoneIDReq
@@ -62,6 +63,12 @@ DB_COMMIT_BATCH_SIZE = 200
 LOOKUP_BATCH_ASSETS = 25
 PINNED_HEAD_ASSET_LIMIT = 80
 MAX_LIVE_ASSET_CACHE = 200
+MAX_SHARED_STREAM_URL_CACHE = 12000
+SHARED_STREAM_CRAWL_PAGE_SIZE = 50  # _get_photos_at multiplies by 2 -> 100 items/request
+SHARED_STREAM_RESOLVE_WINDOW = 50   # 100 items per targeted webgetassets window
+ALBUM_RELATIONS_ZONE_KEY = "PrimarySync:AlbumRelations"
+ALBUM_RELATIONS_FLUSH_PAGES = 5
+SHARED_STREAM_SYNC_SENTINEL = "SharedStream:v2"
 GC_COLLECT_EVERY_PAGES = 20
 THUMB_DOWNLOAD_WORKERS = 6
 VIEWER_DOWNLOAD_WORKERS = 2
@@ -311,6 +318,43 @@ def _decode_b64_text(raw: Any) -> str | None:
             return None
 
 
+def _coerce_epoch_ms(val: Any) -> int:
+    if val is None:
+        return 0
+    if isinstance(val, dt.datetime):
+        try:
+            return max(0, int(val.timestamp() * 1000))
+        except (OSError, OverflowError, ValueError):
+            return 0
+    if isinstance(val, (int, float)):
+        if not math.isfinite(val) or val <= 0:
+            return 0
+        # CloudKit timestamps are epoch ms (> 1e11); treat smaller positive values as seconds.
+        return int(val) if val >= 100_000_000_000 else int(val * 1000)
+    return 0
+
+
+def _extract_shared_asset_urls(asset: Any) -> dict[str, str]:
+    """Extract lightweight {version: https_url} map from a Shared Stream PhotoAsset."""
+    urls: dict[str, str] = {}
+    versions = getattr(asset, "versions", None)
+    if isinstance(versions, dict):
+        for vname, vobj in versions.items():
+            url = vobj.get("url") if isinstance(vobj, dict) else getattr(vobj, "url", None)
+            if isinstance(url, str) and url.startswith(("http://", "https://")):
+                urls[str(vname)] = url
+    return urls
+
+
+def _parse_relation_record_name(record_name: str) -> tuple[str, str] | None:
+    """Parse CloudKit CPLContainerRelation recordName '<itemId>-IN-<containerId>'."""
+    sep = "-IN-"
+    idx = record_name.find(sep)
+    if idx <= 0 or idx + len(sep) >= len(record_name):
+        return None
+    return record_name[:idx], record_name[idx + len(sep) :]
+
+
 def _asset_to_row(asset: Any, zone_name: str, source_id: str = "icloud") -> AssetRow:
     asset_rec = getattr(asset, "asset_record", None) or {}
     master_rec = getattr(asset, "master_record", None) or {}
@@ -523,6 +567,9 @@ class SyncServer:
         self._libraries: dict[str, Any] = {}
         self._shared_stream_lib: Any = None
         self._shared_stream_albums: dict[str, Any] = {}
+        self._shared_stream_service: Any = None
+        self._shared_stream_urls: collections.OrderedDict[str, dict[str, str]] = collections.OrderedDict()
+        self._shared_album_locks: dict[str, threading.Lock] = {}
 
         # Separate pinned newest-300 asset dict so background crawl never evicts
         # newest viewport items from the bounded LRU _live_assets cache.
@@ -809,6 +856,8 @@ class SyncServer:
             self._libraries.clear()
             self._shared_stream_lib = None
             self._shared_stream_albums.clear()
+            self._shared_stream_service = None
+            self._shared_stream_urls.clear()
             self._live_assets.clear()
             self._pinned_head_assets.clear()
             self._batch_resolved_miss.clear()
@@ -865,6 +914,8 @@ class SyncServer:
                     self._libraries.clear()
                     self._shared_stream_lib = None
                     self._shared_stream_albums.clear()
+                    self._shared_stream_service = None
+                    self._shared_stream_urls.clear()
                 self._auth_ready.set()
                 self.db.ensure_icloud_source(redact_email(resolved))
                 self._log(f"Resumed cached iCloud session for {resolved}")
@@ -925,6 +976,8 @@ class SyncServer:
             self._libraries.clear()
             self._shared_stream_lib = None
             self._shared_stream_albums.clear()
+            self._shared_stream_service = None
+            self._shared_stream_urls.clear()
         try:
             self._save_apple_id(apple_id)
         except Exception as exc:
@@ -1170,6 +1223,7 @@ class SyncServer:
                 return
 
             albums_need_sync = mode == "full"
+            has_shared_library = False
             primary_zone_lib: tuple[str, Any] | None = None
             zones_for_loc_backfill: list[tuple[str, Any, ZoneState]] = []
 
@@ -1178,6 +1232,8 @@ class SyncServer:
                     return
                 zone_id = getattr(lib, "zone_id", None)
                 zone_name = str(zone_id["zoneName"]) if isinstance(zone_id, dict) and "zoneName" in zone_id else str(lib_key)
+                if zone_name.startswith("SharedSync") or getattr(lib, "scope", "") == "shared-library":
+                    has_shared_library = True
                 if primary_zone_lib is None and (zone_name == "PrimarySync" or getattr(lib, "scope", "private") == "private"):
                     primary_zone_lib = (zone_name, lib)
                 state = self.db.get_zone_state(zone_name)
@@ -1199,17 +1255,28 @@ class SyncServer:
                 albums_need_sync = True
 
             # Sync user iCloud Albums & folders (PrimarySync) when initial crawl ran,
-            # album/container records changed, full sync was requested, or no albums exist yet.
+            # album/container records changed, full sync was requested, no albums exist yet,
+            # or a Shared Library account hasn't finished its cross-zone relation backfill.
             if not self._stop_event.is_set() and primary_zone_lib is not None:
                 p_zone, p_lib = primary_zone_lib
-                if albums_need_sync or self.db.count_active_albums("icloud") == 0:
-                    self._sync_user_albums(p_zone, p_lib)
+                rel_state = self.db.get_zone_state(ALBUM_RELATIONS_ZONE_KEY) if has_shared_library else None
+                relations_pending = has_shared_library and (
+                    mode == "full" or rel_state is None or not rel_state.initial_crawl_done
+                )
+                if albums_need_sync or relations_pending or self.db.count_active_albums("icloud") == 0:
+                    self._sync_user_albums(
+                        p_zone, p_lib, has_shared_library=has_shared_library, mode=mode
+                    )
 
             # Sync iCloud Shared Albums (PhotoStreamLibrary, cheap via album_ctag skip).
             if not self._stop_event.is_set():
                 shared_lib = self._get_shared_stream_library()
                 if shared_lib is not None:
                     self._sync_shared_albums(shared_lib, mode=mode)
+
+            # Recover any missing album cover thumbnails (user + shared) not yet on disk.
+            if not self._stop_event.is_set():
+                self._queue_missing_album_covers()
 
             # Resumable location backfill for pre-v4 zones that finished initial crawl before
             # GPS coordinates were stored. Fresh crawls mark locations_backfilled=1 directly.
@@ -1662,7 +1729,14 @@ class SyncServer:
     # ------------------------------------------------------------------
     # iCloud User Albums & Folders (CPLAlbum + CPLContainerRelation)
     # ------------------------------------------------------------------
-    def _sync_user_albums(self, zone_name: str, lib: Any) -> None:
+    def _sync_user_albums(
+        self,
+        zone_name: str,
+        lib: Any,
+        *,
+        has_shared_library: bool = False,
+        mode: str = "incremental",
+    ) -> None:
         """Sync user-created iCloud albums and folder hierarchy from PrimarySync."""
         if self._stop_event.is_set():
             return
@@ -1713,6 +1787,11 @@ class SyncServer:
                         or (rec.get("recordChangeTag") if isinstance(rec, dict) else "")
                         or ""
                     )
+                    mod_ms = (
+                        _coerce_epoch_ms(_field_val(rec, "userModificationDate", None))
+                        or _coerce_epoch_ms(_field_val(rec, "recordModificationDate", None))
+                        or _coerce_epoch_ms(getattr(getattr(rec, "modified", None), "timestamp", None))
+                    )
                     kind = "folder" if atype == AlbumTypeEnum.FOLDER.value else "album"
                     album_rows.append(
                         AlbumRow(
@@ -1725,6 +1804,7 @@ class SyncServer:
                             position=position,
                             sort_ascending=sort_asc,
                             sync_tag=change_tag,
+                            updated_epoch_ms=mod_ms,
                         )
                     )
                     if kind == "album" and callable(convert_rec):
@@ -1750,6 +1830,7 @@ class SyncServer:
                     parent_raw = str(getattr(alb, "parent_id", "") or "")
                     parent_id = "" if parent_raw == root_sentinel else parent_raw
                     kind = "folder" if cls_name == "PhotoAlbumFolder" or bool(getattr(alb, "is_folder", False)) else "album"
+                    mod_ms = _coerce_epoch_ms(getattr(alb, "_record_modification_date", None))
                     album_rows.append(
                         AlbumRow(
                             source_id="icloud",
@@ -1760,6 +1841,7 @@ class SyncServer:
                             parent_id=parent_id,
                             position=int(getattr(alb, "position", idx) or idx),
                             sync_tag=str(getattr(alb, "record_change_tag", "") or ""),
+                            updated_epoch_ms=mod_ms,
                         )
                     )
                     if kind == "album":
@@ -1772,6 +1854,7 @@ class SyncServer:
             return
 
         changed = self.db.sync_albums_metadata("icloud", album_rows)
+        active_album_ids = {a.album_id for a in album_rows if a.kind == "album" and not a.is_deleted}
         cover_ids: list[str] = []
 
         if albums_to_populate:
@@ -1786,11 +1869,15 @@ class SyncServer:
                     for start in range(0, len(extra_rows), DB_COMMIT_BATCH_SIZE):
                         u, d = self.db.upsert_asset_batch(extra_rows[start : start + DB_COMMIT_BATCH_SIZE])
                         self._note_catalog_change(u, 0, d)
-                changed += self.db.replace_album_members("icloud", album_id, members)
-                if members:
-                    cover_id = next((m.asset_id for m in members if m.is_key_asset), members[0].asset_id)
-                    if cover_id:
-                        cover_ids.append(cover_id)
+                n_chg, cover_id = self.db.replace_album_members(
+                    "icloud",
+                    album_id,
+                    members,
+                    only_replace_zone=zone_name if has_shared_library else None,
+                )
+                changed += n_chg
+                if cover_id:
+                    cover_ids.append(cover_id)
             except Exception as exc:
                 if _is_auth_error(exc):
                     self._emit_session_expired()
@@ -1803,6 +1890,184 @@ class SyncServer:
         if cover_ids:
             self._queue_fetches(tier="thumb", asset_ids=cover_ids, priority=PRIO_EAGER_NEWEST)
 
+        # For iCloud Shared Library accounts, PrimarySync's CPLContainerRelationLiveByAssetDate
+        # index omits relations whose CPLAsset lives in SharedSync-*. Scan PrimarySync's
+        # changes/zone with minimal desiredKeys (resumable & token-checkpointed) so all
+        # Shared Library album memberships sync completely and update incrementally thereafter.
+        if has_shared_library and active_album_ids and not self._stop_event.is_set():
+            self._sync_primary_album_relations(
+                zone_name, lib, active_album_ids=active_album_ids, mode=mode
+            )
+
+    def _sync_primary_album_relations(
+        self,
+        zone_name: str,
+        lib: Any,
+        *,
+        active_album_ids: set[str],
+        mode: str = "incremental",
+    ) -> None:
+        """Backfill or incrementally sync CPLContainerRelation records from PrimarySync changes/zone."""
+        service = getattr(lib, "service", None)
+        session = getattr(service, "session", None)
+        endpoint = getattr(service, "service_endpoint", None)
+        if session is None or not callable(getattr(session, "post", None)) or not endpoint:
+            return
+        zone_id = getattr(lib, "zone_id", None)
+        if not isinstance(zone_id, dict):
+            return
+
+        state = self.db.get_zone_state(ALBUM_RELATIONS_ZONE_KEY)
+        sync_token: str | None = None
+        if mode != "full" and state is not None and state.sync_token:
+            sync_token = state.sync_token
+
+        params_dict = getattr(service, "params", None) or {}
+        url = f"{endpoint}/changes/zone?{urlencode(params_dict)}" if params_dict else f"{endpoint}/changes/zone"
+
+        pending_ops: dict[tuple[str, str], AlbumMemberRow | None] = {}
+        pages_since_flush = 0
+        pages_total = 0
+        last_token = sync_token
+
+        def _flush_relations(done: bool) -> None:
+            nonlocal pages_since_flush
+            upserts = [(cid, row) for (cid, _iid), row in pending_ops.items() if row is not None]
+            deletes = [(cid, iid) for (cid, iid), row in pending_ops.items() if row is None]
+            chg, covers = self.db.merge_album_relations("icloud", upserts, deletes)
+            pending_ops.clear()
+            self.db.upsert_zone_state(
+                ALBUM_RELATIONS_ZONE_KEY,
+                sync_token=last_token,
+                total_remote_count=pages_total,
+                initial_crawl_done=done,
+            )
+            pages_since_flush = 0
+            if chg > 0:
+                self._emit({"event": "albums_updated"})
+            if covers:
+                self._queue_fetches(
+                    tier="thumb", asset_ids=list(covers.values()), priority=PRIO_EAGER_NEWEST
+                )
+
+        self._emit_sync_progress(zone_name, 0, 0, "albums", force=True)
+        try:
+            while not self._stop_event.is_set():
+                zone_req: dict[str, Any] = {
+                    "zoneID": zone_id,
+                    "resultsLimit": 500,
+                    "desiredKeys": [
+                        "containerId",
+                        "itemId",
+                        "position",
+                        "isKeyAsset",
+                        "isDeleted",
+                        "addedDate",
+                    ],
+                }
+                if last_token:
+                    zone_req["syncToken"] = last_token
+
+                resp = session.post(
+                    url,
+                    json={"zones": [zone_req]},
+                    headers={"Content-Type": "text/plain"},
+                )
+                payload = resp.json() if hasattr(resp, "json") else resp
+                zones = payload.get("zones") if isinstance(payload, dict) else None
+                if not isinstance(zones, list) or not zones:
+                    break
+                z = zones[0]
+                if not isinstance(z, dict):
+                    break
+                if z.get("serverErrorCode"):
+                    # Stale token on changes/zone -> restart cleanly from beginning once.
+                    if last_token is not None:
+                        self._log(
+                            f"Album relation token stale ({z.get('serverErrorCode')}); resetting cursor"
+                        )
+                        last_token = None
+                        pending_ops.clear()
+                        continue
+                    self._log(f"Album relation changes/zone error: {z.get('serverErrorCode')}")
+                    return
+
+                for rec in z.get("records") or ():
+                    if not isinstance(rec, dict):
+                        continue
+                    rname = str(rec.get("recordName") or "")
+                    is_deleted = bool(rec.get("deleted", False))
+                    rt = str(rec.get("recordType") or "")
+                    if is_deleted:
+                        parsed = _parse_relation_record_name(rname)
+                        if parsed is not None:
+                            item_id, container_id = parsed
+                            if container_id in active_album_ids:
+                                pending_ops[(container_id, item_id)] = None
+                        continue
+                    if rt != "CPLContainerRelation":
+                        continue
+                    cid = str(_field_val(rec, "containerId", "") or "")
+                    iid = str(_field_val(rec, "itemId", "") or "")
+                    if not cid or not iid:
+                        parsed = _parse_relation_record_name(rname)
+                        if parsed is not None:
+                            iid = iid or parsed[0]
+                            cid = cid or parsed[1]
+                    if not cid or not iid or cid not in active_album_ids:
+                        continue
+                    if bool(_field_val(rec, "isDeleted", False)):
+                        pending_ops[(cid, iid)] = None
+                        continue
+                    pos_raw = _field_val(rec, "position", 0)
+                    try:
+                        pos = int(pos_raw)
+                    except (TypeError, ValueError):
+                        pos = 0
+                    added_ms = _coerce_epoch_ms(_field_val(rec, "addedDate", None))
+                    is_key = bool(_field_val(rec, "isKeyAsset", False))
+                    pending_ops[(cid, iid)] = AlbumMemberRow(
+                        asset_id=iid,
+                        position=pos,
+                        added_epoch_ms=added_ms,
+                        is_key_asset=is_key,
+                    )
+
+                new_token = z.get("syncToken")
+                more_coming = bool(z.get("moreComing", False))
+                if new_token:
+                    last_token = str(new_token)
+                pages_total += 1
+                pages_since_flush += 1
+
+                if not more_coming:
+                    _flush_relations(done=True)
+                    chg_all, covers_all = self.db.refresh_album_summaries("icloud")
+                    if chg_all > 0:
+                        self._emit({"event": "albums_updated"})
+                    if covers_all:
+                        self._queue_fetches(
+                            tier="thumb",
+                            asset_ids=list(covers_all.values()),
+                            priority=PRIO_EAGER_NEWEST,
+                        )
+                    break
+
+                if pages_since_flush >= ALBUM_RELATIONS_FLUSH_PAGES:
+                    _flush_relations(done=False)
+                    self.db.pace_bulk_write()
+                    self._emit_sync_progress(zone_name, pages_total, 0, "albums")
+        except Exception as exc:
+            if pending_ops:
+                try:
+                    _flush_relations(done=False)
+                except Exception:
+                    pass
+            if _is_auth_error(exc):
+                self._emit_session_expired()
+                return
+            self._log(f"Album relation backfill failed in {zone_name}: {exc}")
+
     def _crawl_album_members(
         self,
         album_obj: Any,
@@ -1810,6 +2075,9 @@ class SyncServer:
         *,
         source_id: str,
         cache_live: bool = False,
+        cache_shared_urls: bool = False,
+        page_size: int = CRAWL_PAGE_SIZE,
+        expected_total: int | None = None,
     ) -> tuple[list[AlbumMemberRow], list[AssetRow]]:
         members: list[AlbumMemberRow] = []
         extra_rows: list[AssetRow] = []
@@ -1821,18 +2089,25 @@ class SyncServer:
 
         while not self._stop_event.is_set():
             if callable(get_at):
-                page = list(get_at(offset, direction, CRAWL_PAGE_SIZE))
+                page = list(get_at(offset, direction, page_size))
             elif offset == 0:
                 page = list(getattr(album_obj, "photos", None) or album_obj)
             else:
                 page = []
             if not page:
                 break
+
+            page_unique_ids: set[str] = set()
+            new_in_page = 0
             for asset in page:
                 aid = str(getattr(asset, "asset_id", None) or getattr(asset, "id", "") or "")
-                if not aid or aid in seen:
+                if not aid:
+                    continue
+                page_unique_ids.add(aid)
+                if aid in seen:
                     continue
                 seen.add(aid)
+                new_in_page += 1
                 asset_rec = getattr(asset, "asset_record", None) or {}
                 is_key = bool(_field_val(asset_rec, "isKeyAsset", False))
                 added_ms = 0
@@ -1840,7 +2115,9 @@ class SyncServer:
                     row = _asset_to_row(asset, zone_name, source_id=source_id)
                     added_ms = row.added_epoch_ms
                     extra_rows.append(row)
-                    if cache_live:
+                    if cache_shared_urls:
+                        self._cache_shared_stream_asset(row.asset_id, zone_name, asset)
+                    elif cache_live:
                         self._cache_live_asset(row.asset_id, zone_name, asset, pin=False)
                 except Exception as exc:
                     self._log(f"Skipping malformed album asset {aid}: {exc}")
@@ -1853,9 +2130,15 @@ class SyncServer:
                     )
                 )
                 pos += 1
-            if not callable(get_at) or len(page) < CRAWL_PAGE_SIZE:
+
+            if not callable(get_at) or new_in_page == 0:
                 break
-            offset += len(page)
+            # Advance by unique assets in this page (handles SharedStream duplicate-master
+            # Cartesian yields without skipping records, and PrimarySync's 3-record-per-item
+            # CPLContainerRelation pages that return 66 assets for results_limit=200).
+            offset += len(page_unique_ids)
+            if expected_total is not None and offset >= expected_total:
+                break
 
         return members, extra_rows
 
@@ -1880,6 +2163,9 @@ class SyncServer:
 
         self.db.ensure_shared_albums_source()
         existing_tags = self.db.get_album_sync_tags("icloud_shared")
+        v2_state = self.db.get_zone_state(SHARED_STREAM_SYNC_SENTINEL, source_id="icloud_shared")
+        need_count_verify = mode == "full" or v2_state is None or not v2_state.initial_crawl_done
+        existing_counts = self.db.get_album_counts("icloud_shared") if need_count_verify else {}
 
         album_rows: list[AlbumRow] = []
         album_map: dict[str, Any] = {}
@@ -1899,43 +2185,100 @@ class SyncServer:
                     parent_id="",
                     position=idx,
                     sync_tag="",
+                    updated_epoch_ms=_coerce_epoch_ms(getattr(alb, "creation_date", None)),
                 )
             )
 
         with self._state_lock:
             self._shared_stream_albums = album_map
 
-        changed = self.db.sync_albums_metadata("icloud_shared", album_rows)
-        cover_ids: list[str] = []
+        meta_changed = self.db.sync_albums_metadata("icloud_shared", album_rows)
+        if meta_changed > 0:
+            self._emit({"event": "albums_updated"})
 
+        all_ok = True
         for aid, alb in album_map.items():
             if self._stop_event.is_set():
+                all_ok = False
                 break
             ctag = str(getattr(alb, "_album_ctag", "") or "")
+            remote_len: int | None = None
             if mode != "full" and ctag and existing_tags.get(aid) == ctag:
-                continue
+                if need_count_verify and callable(getattr(alb, "_get_len", None)):
+                    try:
+                        remote_len = int(alb._get_len())
+                    except Exception:
+                        remote_len = None
+                    if remote_len is None or remote_len == existing_counts.get(aid, 0):
+                        continue
+                else:
+                    continue
+            elif callable(getattr(alb, "_get_len", None)):
+                try:
+                    remote_len = int(alb._get_len())
+                except Exception:
+                    remote_len = None
+
             zone_name = f"SharedStream:{aid}"
             try:
                 members, asset_rows = self._crawl_album_members(
-                    alb, zone_name, source_id="icloud_shared", cache_live=True
+                    alb,
+                    zone_name,
+                    source_id="icloud_shared",
+                    cache_live=True,
+                    cache_shared_urls=True,
+                    page_size=SHARED_STREAM_CRAWL_PAGE_SIZE,
+                    expected_total=remote_len,
                 )
                 for start in range(0, len(asset_rows), DB_COMMIT_BATCH_SIZE):
                     self.db.upsert_asset_batch(asset_rows[start : start + DB_COMMIT_BATCH_SIZE])
-                changed += self.db.replace_album_members(
+                n_chg, cover_id = self.db.replace_album_members(
                     "icloud_shared", aid, members, sync_tag=ctag
                 )
-                if members:
-                    cover_ids.append(members[0].asset_id)
+                if n_chg > 0:
+                    self._emit({"event": "albums_updated"})
+                if cover_id:
+                    self._queue_fetches(
+                        tier="thumb", asset_ids=[cover_id], priority=PRIO_EAGER_NEWEST
+                    )
             except Exception as exc:
+                all_ok = False
                 if _is_auth_error(exc):
                     self._emit_session_expired()
                     return
                 self._log(f"Shared Album sync failed for {aid}: {exc}")
 
-        if changed > 0:
-            self._emit({"event": "albums_updated"})
-        if cover_ids:
-            self._queue_fetches(tier="thumb", asset_ids=cover_ids, priority=PRIO_EAGER_NEWEST)
+        if all_ok and not self._stop_event.is_set() and need_count_verify:
+            self.db.upsert_zone_state(
+                SHARED_STREAM_SYNC_SENTINEL,
+                sync_token=None,
+                total_remote_count=len(album_map),
+                initial_crawl_done=True,
+                source_id="icloud_shared",
+            )
+
+    def _queue_missing_album_covers(self) -> None:
+        """Queue thumbnail fetches for any active album covers not yet cached on disk."""
+        covers = self.db.list_album_cover_assets()
+        missing: list[str] = []
+        order_ms: dict[str, int] = {}
+        for info in covers:
+            aid = str(info.get("asset_id") or "")
+            if not aid:
+                continue
+            cache_key, ext, _ = _cache_plan_for_info(aid, "thumb", info)
+            abs_path = self.cache_dir / sharded_rel_path("thumb", cache_key, ext)
+            if abs_path.is_file() and abs_path.stat().st_size > 0:
+                continue
+            missing.append(aid)
+            order_ms[aid] = int(info.get("capture_epoch_ms") or 0)
+        if missing:
+            self._queue_fetches(
+                tier="thumb",
+                asset_ids=missing,
+                priority=PRIO_EAGER_NEWEST,
+                order_ms=order_ms,
+            )
 
     # ------------------------------------------------------------------
     # Resumable GPS location backfill for pre-v4 synced zones
@@ -2152,7 +2495,7 @@ class SyncServer:
                         break
                     if aid in self._resolving_assets or (aid not in awaited and aid in misses):
                         continue
-                    if self._get_cached_live_asset(aid) is not None:
+                    if self._get_cached_live_asset(aid) is not None or self._has_cached_shared_url(aid):
                         continue
                     self._resolving_assets.add(aid)
                     batch_ids.append(aid)
@@ -2218,59 +2561,162 @@ class SyncServer:
                             self._log(f"Batch resolve failed for {zone_name}: {exc}")
                 with self._state_lock:
                     for aid, _ in pairs:
-                        if aid not in resolved and aid not in self._live_assets and aid not in self._pinned_head_assets:
+                        if (
+                            aid not in resolved
+                            and aid not in self._live_assets
+                            and aid not in self._pinned_head_assets
+                            and aid not in self._shared_stream_urls
+                        ):
                             self._batch_resolved_miss[aid] = now
         if unresolvable:
             with self._state_lock:
                 for aid in unresolvable:
                     self._batch_resolved_miss[aid] = now
 
+    def _cache_shared_stream_asset(self, asset_id: str, zone_name: str, asset: Any) -> None:
+        """Cache lightweight CDN URLs for a Shared Stream asset (never evicted at 200 items)."""
+        urls = _extract_shared_asset_urls(asset)
+        service = getattr(asset, "_service", None)
+        if urls and service is not None and callable(getattr(getattr(service, "session", None), "get", None)):
+            with self._state_lock:
+                self._shared_stream_service = service
+                self._shared_stream_urls[asset_id] = urls
+                self._shared_stream_urls.move_to_end(asset_id)
+                while len(self._shared_stream_urls) > MAX_SHARED_STREAM_URL_CACHE:
+                    self._shared_stream_urls.popitem(last=False)
+                self._batch_resolved_miss.pop(asset_id, None)
+        else:
+            # Fallback for mocks / assets without direct HTTP download URLs.
+            self._cache_live_asset(asset_id, zone_name, asset, pin=False)
+
+    def _has_cached_shared_url(self, asset_id: str) -> bool:
+        with self._state_lock:
+            return asset_id in self._shared_stream_urls and self._shared_stream_service is not None
+
+    def _get_cached_shared_urls(self, asset_id: str) -> tuple[Any, dict[str, str]] | None:
+        with self._state_lock:
+            urls = self._shared_stream_urls.get(asset_id)
+            service = self._shared_stream_service
+            if urls is None or service is None:
+                return None
+            self._shared_stream_urls.move_to_end(asset_id)
+            return service, dict(urls)
+
+    def _evict_shared_url(self, asset_id: str) -> None:
+        with self._state_lock:
+            self._shared_stream_urls.pop(asset_id, None)
+
+    def _get_shared_album_lock(self, album_id: str) -> threading.Lock:
+        with self._state_lock:
+            lock = self._shared_album_locks.get(album_id)
+            if lock is None:
+                lock = threading.Lock()
+                self._shared_album_locks[album_id] = lock
+            return lock
+
     def _lookup_shared_stream_assets(
-        self, album_id: str, zone_name: str, asset_ids: list[str]
+        self,
+        album_id: str,
+        zone_name: str,
+        asset_ids: list[str],
+        *,
+        force_refresh: bool = False,
     ) -> dict[str, Any]:
         wanted = set(asset_ids)
         if not wanted:
             return {}
-        with self._state_lock:
-            alb = self._shared_stream_albums.get(album_id)
-        if alb is None:
-            shared_lib = self._get_shared_stream_library()
-            if shared_lib is not None:
-                try:
-                    albums_container = getattr(shared_lib, "albums", None)
-                    if albums_container is not None:
-                        items = albums_container.values() if isinstance(albums_container, dict) else albums_container
-                        with self._state_lock:
-                            for candidate in items:
-                                cid = str(getattr(candidate, "id", "") or "")
-                                if cid:
-                                    self._shared_stream_albums[cid] = candidate
-                            alb = self._shared_stream_albums.get(album_id)
-                except Exception as exc:
-                    self._log(f"Shared album lookup failed for {album_id}: {exc}")
-        if alb is None:
-            return {}
 
-        found: dict[str, Any] = {}
-        try:
-            get_at = getattr(alb, "_get_photos_at", None)
-            offset = 0
-            while wanted and not self._stop_event.is_set():
-                page = list(get_at(offset, DirectionEnum.ASCENDING, CRAWL_PAGE_SIZE)) if callable(get_at) else list(alb)
-                if not page:
-                    break
-                for asset in page:
+        # Coalesce concurrent worker resolutions for the same Shared Album so multiple
+        # download threads never crawl the same webgetassets stream simultaneously.
+        album_lock = self._get_shared_album_lock(album_id)
+        with album_lock:
+            found: dict[str, Any] = {}
+            if not force_refresh:
+                for aid in list(wanted):
+                    cached = self._get_cached_live_asset(aid)
+                    if cached is not None:
+                        found[aid] = cached[1]
+                        wanted.discard(aid)
+                    elif self._has_cached_shared_url(aid):
+                        wanted.discard(aid)
+                if not wanted:
+                    return found
+
+            with self._state_lock:
+                alb = self._shared_stream_albums.get(album_id)
+            if alb is None:
+                shared_lib = self._get_shared_stream_library()
+                if shared_lib is not None:
+                    try:
+                        albums_container = getattr(shared_lib, "albums", None)
+                        if albums_container is not None:
+                            items = albums_container.values() if isinstance(albums_container, dict) else albums_container
+                            with self._state_lock:
+                                for candidate in items:
+                                    cid = str(getattr(candidate, "id", "") or "")
+                                    if cid:
+                                        self._shared_stream_albums[cid] = candidate
+                                alb = self._shared_stream_albums.get(album_id)
+                    except Exception as exc:
+                        self._log(f"Shared album lookup failed for {album_id}: {exc}")
+            if alb is None:
+                return found
+
+            def _ingest_page(page_items: list[Any]) -> set[str]:
+                page_unique: set[str] = set()
+                for asset in page_items:
                     aid = str(getattr(asset, "asset_id", None) or getattr(asset, "id", "") or "")
+                    if not aid:
+                        continue
+                    page_unique.add(aid)
+                    self._cache_shared_stream_asset(aid, zone_name, asset)
                     if aid in wanted:
                         self._cache_live_asset(aid, zone_name, asset, pin=False)
                         found[aid] = asset
                         wanted.discard(aid)
-                if not callable(get_at) or len(page) < CRAWL_PAGE_SIZE:
-                    break
-                offset += len(page)
-        except Exception as exc:
-            self._log(f"Shared stream asset resolution failed ({album_id}): {exc}")
-        return found
+                return page_unique
+
+            try:
+                get_at = getattr(alb, "_get_photos_at", None)
+                if not callable(get_at):
+                    _ingest_page(list(alb))
+                    return found
+
+                # Position-targeted windowing: query the tight webgetassets slices around
+                # the requested album_assets positions (e.g. newest tail offset ~950..1022)
+                # instead of crawling from offset=0 every time.
+                positions = self.db.lookup_shared_album_positions(album_id, wanted)
+                window_span = SHARED_STREAM_RESOLVE_WINDOW * 2
+                if positions:
+                    sorted_pos = sorted(set(positions.values()))
+                    windows: list[int] = []
+                    for pos in sorted_pos:
+                        if not windows or pos >= windows[-1] + window_span:
+                            windows.append(max(0, pos - 10))
+                    for start_offset in windows:
+                        if not wanted or self._stop_event.is_set():
+                            break
+                        page = list(get_at(start_offset, DirectionEnum.ASCENDING, SHARED_STREAM_RESOLVE_WINDOW))
+                        if page:
+                            _ingest_page(page)
+
+                # Fallback scan only if some wanted assets shifted out of their stored positions.
+                if wanted and not self._stop_event.is_set():
+                    offset = 0
+                    seen_scan: set[str] = set()
+                    while wanted and not self._stop_event.is_set():
+                        page = list(get_at(offset, DirectionEnum.ASCENDING, SHARED_STREAM_CRAWL_PAGE_SIZE))
+                        if not page:
+                            break
+                        page_unique = _ingest_page(page)
+                        new_in_scan = len(page_unique - seen_scan)
+                        seen_scan.update(page_unique)
+                        if new_in_scan == 0:
+                            break
+                        offset += len(page_unique)
+            except Exception as exc:
+                self._log(f"Shared stream asset resolution failed ({album_id}): {exc}")
+            return found
 
     def _download_worker_loop(self, *, viewer_only: bool = False) -> None:
         while not self._stop_event.is_set():
@@ -2322,7 +2768,7 @@ class SyncServer:
                             and time.monotonic() - asked < RESOLVE_WAIT_SEC
                             and not (gen > 0 and self._is_cancelled(asset_id, tier, gen))
                         ):
-                            if self._get_cached_live_asset(asset_id) is not None:
+                            if self._get_cached_live_asset(asset_id) is not None or self._has_cached_shared_url(asset_id):
                                 break
                             with self._state_lock:
                                 if self._batch_resolved_miss.get(asset_id, 0.0) >= asked:
@@ -2346,7 +2792,9 @@ class SyncServer:
 
         if zone_name.startswith("SharedStream:"):
             album_id = zone_name[len("SharedStream:") :]
-            resolved = self._lookup_shared_stream_assets(album_id, zone_name, [asset_id])
+            resolved = self._lookup_shared_stream_assets(
+                album_id, zone_name, [asset_id], force_refresh=force_refresh
+            )
             fresh = resolved.get(asset_id)
             if fresh is not None:
                 return (zone_name, fresh)
@@ -2453,8 +2901,7 @@ class SyncServer:
                     else:
                         del self._fetch_state[key]
 
-    def _open_url_download(self, asset: Any, url: str) -> Any:
-        service = getattr(asset, "_service", None)
+    def _open_url_download_service(self, service: Any, url: str) -> Any:
         session = getattr(service, "session", None)
         if session is not None and callable(getattr(session, "get", None)):
             resp = session.get(url, stream=True, timeout=(15, 120))
@@ -2473,6 +2920,9 @@ class SyncServer:
                 raise RuntimeError(f"HTTP {status} on asset GET")
             return resp
         return None
+
+    def _open_url_download(self, asset: Any, url: str) -> Any:
+        return self._open_url_download_service(getattr(asset, "_service", None), url)
 
     def _open_asset_download(self, asset: Any, version: str) -> Any:
         """Open a streaming response when possible, falling back to asset.download(version)."""
@@ -2590,6 +3040,55 @@ class SyncServer:
                 except Exception:
                     pass
 
+    def _try_download_cached_shared_url(
+        self,
+        asset_id: str,
+        candidate_versions: tuple[str, ...],
+        *,
+        target: Path,
+        tier: str,
+        gen: int,
+    ) -> tuple[int, bool]:
+        """Attempt streaming directly from cached Shared Stream CDN URLs.
+
+        Returns ``(bytes_written, should_retry)``. If ``bytes_written > 0`` the download
+        succeeded. If ``should_retry`` is True, the cached URL expired or failed transiently
+        and was evicted so the caller should retry via a fresh lookup.
+        """
+        cached_shared = self._get_cached_shared_urls(asset_id)
+        if cached_shared is None:
+            return 0, False
+        svc, url_map = cached_shared
+        avail_urls = [v for v in candidate_versions if v in url_map]
+        if not avail_urls:
+            return 0, False
+        chosen = avail_urls[0]
+        try:
+            resp = self._open_url_download_service(svc, url_map[chosen])
+            if resp is not None:
+                written = self._stream_response_to_file(
+                    resp,
+                    target=target,
+                    asset_id=asset_id,
+                    tier=tier,
+                    gen=gen,
+                )
+                if written > 0:
+                    return written, False
+        except _VideoInImageTierError:
+            raise
+        except _ExpiredAssetUrlError as exc:
+            self._log(f"Shared URL expired on attempt 1 ({asset_id}/{chosen}): {exc}")
+            self._evict_shared_url(asset_id)
+            return 0, True
+        except Exception as exc:
+            self._log(f"Shared URL download failed ({asset_id}/{chosen}): {exc}")
+            if _is_auth_error(exc):
+                raise
+            self._evict_shared_url(asset_id)
+            return 0, True
+        return 0, False
+
     def _download_to_path_with_retry(
         self,
         asset_id: str,
@@ -2600,6 +3099,21 @@ class SyncServer:
         gen: int,
     ) -> int:
         for attempt in range(2):
+            # Fast path for Shared Album assets whose CDN URLs are already cached in memory
+            # (populated during sync or a previous position-window resolution): stream directly
+            # without touching _live_assets or webgetassets. On 401/403/410 expiry, evict and
+            # fall through to attempt 1 (force_refresh=True).
+            if attempt == 0:
+                written, should_retry = self._try_download_cached_shared_url(
+                    asset_id, candidate_versions, target=target, tier=tier, gen=gen
+                )
+                if written > 0:
+                    return written
+                if self._stop_event.is_set() or (gen > 0 and self._is_cancelled(asset_id, tier, gen)):
+                    return 0
+                if should_retry:
+                    continue
+
             found = self._lookup_live_asset(
                 asset_id,
                 force_refresh=(attempt == 1),
@@ -2608,6 +3122,15 @@ class SyncServer:
                 gen=gen,
             )
             if found is None:
+                # A batch resolver call may have populated _shared_stream_urls while we waited.
+                if attempt == 0:
+                    written, should_retry = self._try_download_cached_shared_url(
+                        asset_id, candidate_versions, target=target, tier=tier, gen=gen
+                    )
+                    if written > 0:
+                        return written
+                    if should_retry:
+                        continue
                 return 0
             _, asset = found
 

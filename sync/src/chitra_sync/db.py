@@ -75,6 +75,7 @@ class AlbumRow:
     item_count: int = 0
     sync_tag: str = ""
     is_deleted: bool = False
+    updated_epoch_ms: int = 0
 
 
 @dataclass
@@ -617,10 +618,82 @@ class SyncDatabase:
             ).fetchall()
         return {str(r["album_id"]): str(r["sync_tag"] or "") for r in rows}
 
+    def get_album_counts(self, source_id: str) -> dict[str, int]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT al.album_id,
+                       COALESCE((SELECT COUNT(*) FROM album_assets aa
+                                 JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id
+                                 WHERE aa.source_id = al.source_id AND aa.album_id = al.album_id
+                                   AND a.is_deleted = 0 AND a.is_hidden = 0), al.item_count) AS cnt
+                FROM albums al
+                WHERE al.source_id = ? AND al.is_deleted = 0 AND al.kind != 'folder'
+                """,
+                (source_id,),
+            ).fetchall()
+        return {str(r["album_id"]): int(r["cnt"] or 0) for r in rows}
+
+    def lookup_shared_album_positions(
+        self, album_id: str, asset_ids: Iterable[str], source_id: str = "icloud_shared"
+    ) -> dict[str, int]:
+        unique_ids = list(dict.fromkeys(aid for aid in asset_ids if aid))
+        if not album_id or not unique_ids:
+            return {}
+        positions: dict[str, int] = {}
+        with self._lock:
+            for start in range(0, len(unique_ids), 500):
+                chunk = unique_ids[start : start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = self._conn.execute(
+                    f"""
+                    SELECT asset_id, position
+                    FROM album_assets
+                    WHERE source_id = ? AND album_id = ? AND asset_id IN ({placeholders})
+                    """,
+                    [source_id, album_id, *chunk],
+                ).fetchall()
+                for row in rows:
+                    positions[str(row["asset_id"])] = int(row["position"] or 0)
+        return positions
+
+    def list_album_cover_assets(self, source_id: str | None = None) -> list[dict[str, Any]]:
+        with self._lock:
+            if source_id:
+                rows = self._conn.execute(
+                    """
+                    SELECT al.source_id, al.album_id, al.cover_asset_id AS asset_id,
+                           a.zone_name, a.master_id, a.edited_checksum, a.capture_epoch_ms,
+                           a.is_live_photo, a.has_adjustments,
+                           m.filename, m.item_type, m.thumb_checksum, m.medium_checksum, m.original_checksum
+                    FROM albums al
+                    JOIN assets a ON a.source_id = al.source_id AND a.asset_id = al.cover_asset_id
+                    LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id
+                    WHERE al.source_id = ? AND al.is_deleted = 0 AND al.kind != 'folder'
+                      AND al.cover_asset_id != '' AND a.is_deleted = 0 AND a.is_hidden = 0
+                    """,
+                    (source_id,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    """
+                    SELECT al.source_id, al.album_id, al.cover_asset_id AS asset_id,
+                           a.zone_name, a.master_id, a.edited_checksum, a.capture_epoch_ms,
+                           a.is_live_photo, a.has_adjustments,
+                           m.filename, m.item_type, m.thumb_checksum, m.medium_checksum, m.original_checksum
+                    FROM albums al
+                    JOIN assets a ON a.source_id = al.source_id AND a.asset_id = al.cover_asset_id
+                    LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id
+                    WHERE al.source_id IN ('icloud', 'icloud_shared') AND al.is_deleted = 0
+                      AND al.kind != 'folder' AND al.cover_asset_id != ''
+                      AND a.is_deleted = 0 AND a.is_hidden = 0
+                    """
+                ).fetchall()
+        return [dict(r) for r in rows]
+
     def sync_albums_metadata(self, source_id: str, albums: Iterable[AlbumRow]) -> int:
         """Upsert active albums/folders for ``source_id`` and mark vanished ones deleted."""
         batch = list(albums)
-        now_ms = int(time.time() * 1000)
         keep_ids = [a.album_id for a in batch if a.album_id and not a.is_deleted]
         params = [
             (
@@ -636,7 +709,7 @@ class SyncDatabase:
                 a.item_count,
                 a.sync_tag,
                 1 if a.is_deleted else 0,
-                now_ms,
+                int(a.updated_epoch_ms or 0),
             )
             for a in batch
             if a.album_id
@@ -662,7 +735,7 @@ class SyncDatabase:
                         item_count = CASE WHEN excluded.item_count > 0 THEN excluded.item_count ELSE albums.item_count END,
                         sync_tag = CASE WHEN excluded.sync_tag != '' THEN excluded.sync_tag ELSE albums.sync_tag END,
                         is_deleted = excluded.is_deleted,
-                        updated_epoch_ms = excluded.updated_epoch_ms
+                        updated_epoch_ms = CASE WHEN excluded.updated_epoch_ms > 0 THEN excluded.updated_epoch_ms ELSE albums.updated_epoch_ms END
                     WHERE
                         excluded.zone_name IS NOT albums.zone_name
                         OR excluded.kind IS NOT albums.kind
@@ -673,6 +746,7 @@ class SyncDatabase:
                         OR (excluded.cover_asset_id != '' AND excluded.cover_asset_id IS NOT albums.cover_asset_id)
                         OR (excluded.item_count > 0 AND excluded.item_count IS NOT albums.item_count)
                         OR (excluded.sync_tag != '' AND excluded.sync_tag IS NOT albums.sync_tag)
+                        OR (excluded.updated_epoch_ms > 0 AND excluded.updated_epoch_ms IS NOT albums.updated_epoch_ms)
                         OR excluded.is_deleted IS NOT albums.is_deleted
                     """,
                     params,
@@ -690,20 +764,86 @@ class SyncDatabase:
                 cur.execute(
                     """
                     UPDATE albums
-                    SET is_deleted = 1, updated_epoch_ms = ?
+                    SET is_deleted = 1
                     WHERE source_id = ? AND is_deleted = 0
                       AND album_id NOT IN (SELECT value FROM json_each(?))
                     """,
-                    (now_ms, source_id, keep_json),
+                    (source_id, keep_json),
                 )
             else:
                 cur.execute("DELETE FROM album_assets WHERE source_id = ?", (source_id,))
                 cur.execute(
-                    "UPDATE albums SET is_deleted = 1, updated_epoch_ms = ? WHERE source_id = ? AND is_deleted = 0",
-                    (now_ms, source_id),
+                    "UPDATE albums SET is_deleted = 1 WHERE source_id = ? AND is_deleted = 0",
+                    (source_id,),
                 )
             changed = self._conn.total_changes - before
         return changed
+
+    @staticmethod
+    def _refresh_one_album_summary_locked(
+        cur: sqlite3.Cursor,
+        source_id: str,
+        album_id: str,
+        *,
+        explicit_cover: str = "",
+        sync_tag: str | None = None,
+        fallback_rows: list[AlbumMemberRow] | None = None,
+    ) -> str:
+        cnt_row = cur.execute(
+            """
+            SELECT COUNT(*)
+            FROM album_assets aa
+            JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id
+            WHERE aa.source_id = ? AND aa.album_id = ?
+              AND a.is_deleted = 0 AND a.is_hidden = 0
+            """,
+            (source_id, album_id),
+        ).fetchone()
+        visible_count = int(cnt_row[0]) if cnt_row is not None else 0
+        if visible_count == 0 and fallback_rows:
+            visible_count = len(fallback_rows)
+
+        resolved_cover = explicit_cover
+        if not resolved_cover:
+            key_row = cur.execute(
+                """
+                SELECT aa.asset_id
+                FROM album_assets aa
+                JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id
+                WHERE aa.source_id = ? AND aa.album_id = ?
+                  AND a.is_deleted = 0 AND a.is_hidden = 0
+                ORDER BY aa.is_key_asset DESC, a.capture_epoch_ms DESC, aa.position DESC, aa.asset_id DESC
+                LIMIT 1
+                """,
+                (source_id, album_id),
+            ).fetchone()
+            if key_row is not None:
+                resolved_cover = str(key_row[0] or "")
+            elif fallback_rows:
+                resolved_cover = next(
+                    (m.asset_id for m in fallback_rows if m.is_key_asset),
+                    fallback_rows[-1].asset_id,
+                )
+
+        if sync_tag is not None:
+            cur.execute(
+                """
+                UPDATE albums
+                SET cover_asset_id = ?, item_count = ?, sync_tag = ?
+                WHERE source_id = ? AND album_id = ?
+                """,
+                (resolved_cover, visible_count, sync_tag, source_id, album_id),
+            )
+        else:
+            cur.execute(
+                """
+                UPDATE albums
+                SET cover_asset_id = ?, item_count = ?
+                WHERE source_id = ? AND album_id = ?
+                """,
+                (resolved_cover, visible_count, source_id, album_id),
+            )
+        return resolved_cover
 
     def replace_album_members(
         self,
@@ -713,24 +853,34 @@ class SyncDatabase:
         *,
         cover_asset_id: str = "",
         sync_tag: str | None = None,
-    ) -> int:
-        """Atomically replace the membership of one album and refresh its cover & count."""
+        only_replace_zone: str | None = None,
+    ) -> tuple[int, str]:
+        """Atomically replace the membership of one album and refresh its cover & count.
+
+        When ``only_replace_zone`` is set (e.g. ``'PrimarySync'`` on a Shared Library account),
+        existing memberships pointing to assets in other zones (``SharedSync-*``) are preserved.
+        Returns ``(db_changes, resolved_cover_asset_id)``.
+        """
         rows = [m for m in members if m.asset_id]
-        now_ms = int(time.time() * 1000)
-        resolved_cover = cover_asset_id
-        if not resolved_cover:
-            for m in rows:
-                if m.is_key_asset:
-                    resolved_cover = m.asset_id
-                    break
-            if not resolved_cover and rows:
-                resolved_cover = rows[0].asset_id
         with self._write() as cur:
             before = self._conn.total_changes
-            cur.execute(
-                "DELETE FROM album_assets WHERE source_id = ? AND album_id = ?",
-                (source_id, album_id),
-            )
+            if only_replace_zone:
+                cur.execute(
+                    """
+                    DELETE FROM album_assets
+                    WHERE source_id = ? AND album_id = ?
+                      AND asset_id NOT IN (
+                          SELECT a.asset_id FROM assets a
+                          WHERE a.source_id = ? AND a.zone_name != ?
+                      )
+                    """,
+                    (source_id, album_id, source_id, only_replace_zone),
+                )
+            else:
+                cur.execute(
+                    "DELETE FROM album_assets WHERE source_id = ? AND album_id = ?",
+                    (source_id, album_id),
+                )
             if rows:
                 cur.executemany(
                     """
@@ -750,40 +900,91 @@ class SyncDatabase:
                         for m in rows
                     ],
                 )
-            # Compute count of active visible assets belonging to this album.
-            cnt_row = cur.execute(
-                """
-                SELECT COUNT(*)
-                FROM album_assets aa
-                JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id
-                WHERE aa.source_id = ? AND aa.album_id = ?
-                  AND a.is_deleted = 0 AND a.is_hidden = 0
-                """,
-                (source_id, album_id),
-            ).fetchone()
-            visible_count = int(cnt_row[0]) if cnt_row is not None else len(rows)
-            if visible_count == 0 and rows:
-                visible_count = len(rows)
-            if sync_tag is not None:
-                cur.execute(
-                    """
-                    UPDATE albums
-                    SET cover_asset_id = ?, item_count = ?, sync_tag = ?, updated_epoch_ms = ?
-                    WHERE source_id = ? AND album_id = ?
-                    """,
-                    (resolved_cover, visible_count, sync_tag, now_ms, source_id, album_id),
-                )
-            else:
-                cur.execute(
-                    """
-                    UPDATE albums
-                    SET cover_asset_id = ?, item_count = ?, updated_epoch_ms = ?
-                    WHERE source_id = ? AND album_id = ?
-                    """,
-                    (resolved_cover, visible_count, now_ms, source_id, album_id),
-                )
+            resolved_cover = self._refresh_one_album_summary_locked(
+                cur,
+                source_id,
+                album_id,
+                explicit_cover=cover_asset_id,
+                sync_tag=sync_tag,
+                fallback_rows=rows if not only_replace_zone else None,
+            )
             changed = self._conn.total_changes - before
-        return changed
+        return changed, resolved_cover
+
+    def merge_album_relations(
+        self,
+        source_id: str,
+        upserts: Iterable[tuple[str, AlbumMemberRow]],
+        deletes: Iterable[tuple[str, str]] = (),
+    ) -> tuple[int, dict[str, str]]:
+        """Apply incremental/backfilled CPLContainerRelation upserts & deletes and refresh affected albums.
+
+        Returns ``(db_changes, {album_id: cover_asset_id})`` for touched albums.
+        """
+        up_list = [(alb_id, m) for alb_id, m in upserts if alb_id and m.asset_id]
+        del_list = [(alb_id, aid) for alb_id, aid in deletes if alb_id and aid]
+        affected: set[str] = {alb_id for alb_id, _ in up_list} | {alb_id for alb_id, _ in del_list}
+        if not affected:
+            return 0, {}
+        covers: dict[str, str] = {}
+        with self._write() as cur:
+            before = self._conn.total_changes
+            if del_list:
+                cur.executemany(
+                    "DELETE FROM album_assets WHERE source_id = ? AND album_id = ? AND asset_id = ?",
+                    [(source_id, alb_id, aid) for alb_id, aid in del_list],
+                )
+            if up_list:
+                cur.executemany(
+                    """
+                    INSERT INTO album_assets (
+                        source_id, album_id, asset_id, position, added_epoch_ms, is_key_asset
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(source_id, album_id, asset_id) DO UPDATE SET
+                        position = excluded.position,
+                        added_epoch_ms = CASE WHEN excluded.added_epoch_ms > 0 THEN excluded.added_epoch_ms ELSE album_assets.added_epoch_ms END,
+                        is_key_asset = excluded.is_key_asset
+                    """,
+                    [
+                        (
+                            source_id,
+                            alb_id,
+                            m.asset_id,
+                            m.position,
+                            m.added_epoch_ms,
+                            1 if m.is_key_asset else 0,
+                        )
+                        for alb_id, m in up_list
+                    ],
+                )
+            for alb_id in sorted(affected):
+                cov = self._refresh_one_album_summary_locked(cur, source_id, alb_id)
+                if cov:
+                    covers[alb_id] = cov
+            changed = self._conn.total_changes - before
+        return changed, covers
+
+    def refresh_album_summaries(
+        self, source_id: str, album_ids: Iterable[str] | None = None
+    ) -> tuple[int, dict[str, str]]:
+        """Recompute item_count and cover_asset_id for active non-folder albums."""
+        covers: dict[str, str] = {}
+        with self._write() as cur:
+            before = self._conn.total_changes
+            if album_ids is None:
+                rows = cur.execute(
+                    "SELECT album_id FROM albums WHERE source_id = ? AND is_deleted = 0 AND kind != 'folder'",
+                    (source_id,),
+                ).fetchall()
+                targets = [str(r[0]) for r in rows]
+            else:
+                targets = list(dict.fromkeys(a for a in album_ids if a))
+            for alb_id in targets:
+                cov = self._refresh_one_album_summary_locked(cur, source_id, alb_id)
+                if cov:
+                    covers[alb_id] = cov
+            changed = self._conn.total_changes - before
+        return changed, covers
 
     # ------------------------------------------------------------------
     # Location backfill (upgraded catalogs whose assets lack lat/lon)
