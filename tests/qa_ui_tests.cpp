@@ -3419,6 +3419,14 @@ private slots:
         QVERIFY(zoom->property("zoomScale").toReal() >= fit * 0.99);
         QVERIFY(!zoom->property("userZoomed").toBool());
 
+        // A real mouse notch on Wayland also carries a 15 px pixelDelta; it must still zoom a
+        // full step, not the ~3% a touchpad's 15 px would.
+        waylandWheel(ui.window, zoom, 1);
+        QTRY_VERIFY(zoom->property("zoomScale").toReal() > fit * 1.2);
+        for (int i = 0; i < 4; ++i)
+            wheelAt(ui.window, anchor, -240);
+        QTRY_VERIFY(!zoom->property("userZoomed").toBool());
+
         pressChar(ui.window, '+');
         QTRY_VERIFY(zoom->property("userZoomed").toBool());
         const qreal plus = zoom->property("zoomScale").toReal();

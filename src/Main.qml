@@ -1769,11 +1769,6 @@ ApplicationWindow {
 
                                                 MouseArea {
                                                     anchors.fill: parent
-                                                    // A press often turns into a drag: fetch what it would hand out.
-                                                    onPressed: {
-                                                        if (tile.flatIdx >= 0)
-                                                            backend.prefetchDragSource(tile.flatIdx)
-                                                    }
                                                     onClicked: function(mouse) {
                                                         if (tile.flatIdx < 0)
                                                             return
@@ -2447,10 +2442,12 @@ ApplicationWindow {
                                     acceptedButtons: Qt.NoButton
                                     enabled: backend.viewerOpen && !win.viewerIsVideo
                                     onWheel: function(wheel) {
+                                        // A Wayland wheel notch also carries a small pixelDelta (~15 px), so
+                                        // tell a touchpad by its scroll phase, as WheelScroller does.
                                         let factor = 1
-                                        if (wheel.pixelDelta.y !== 0)
+                                        if (wheel.phase !== Qt.NoScrollPhase && wheel.pixelDelta.y !== 0)
                                             factor = Math.pow(1.0018, wheel.pixelDelta.y)
-                                        else if (wheel.angleDelta.y !== 0)
+                                        else if (wheel.phase === Qt.NoScrollPhase && wheel.angleDelta.y !== 0)
                                             factor = Math.pow(1.25, wheel.angleDelta.y / 120)
                                         else
                                             return
