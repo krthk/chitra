@@ -26,7 +26,7 @@ development machine; a local bench verdict is advisory unless the machine is qui
 ./bin/qa sanitizer     # separate Debug ASan/UBSan build (build/qa-sanitizer)
 ./bin/qa desktop       # native Wayland/GPU UI + staged smoke (isolated synthetic catalog)
 ./bin/qa live-probe    # opt-in read-only cached iCloud recheck (never prompts for password)
-./bin/qa bench         # 300k-asset performance bench vs bench/baseline.json (build/qa-bench, bench.json)
+./bin/qa bench         # 300k-asset bench: this commit vs its base on this machine (both parts; CI runs them as bench-runtime / bench-static)
 ```
 
 ### Optional interactive preview
@@ -116,7 +116,7 @@ Until the repository can require checks (it is private on a free plan), two scri
 keep red commits off `master`:
 
 - `bin/land <pr>` waits for the PR's checks and merges (squash by default) only when
-  all three QA jobs passed on the current head and the head contains the latest
+  all four QA jobs passed on the current head and the head contains the latest
   `master`, so what CI tested is what lands.
 - `.githooks/pre-push` (install once: `git config core.hooksPath .githooks`) refuses a
   push to `master` unless that commit's QA jobs are green on GitHub, a passing
@@ -135,10 +135,16 @@ ordering, latency and cancellation. It is opt-in and takes a few minutes. Its
 small-scale counterpart, `sync/tests/test_sync_scale.py`, runs in every `bin/qa pr`.
 Record the load average it prints next to any numbers you quote.
 
-`bench` wraps `bin/bench --compare` (see README "Benchmarking"): it gates on RSS,
-idle CPU/wakeups and the startup module set everywhere, and on timings only on the
-machine that recorded the baseline. Run it on a quiet machine, not alongside other
-builds or the sanitizer profile; the scorecard's `bench.json` records the load average.
+The `bench*` profiles compare this commit with its base on the same machine (see README
+"Benchmarking"); nothing is compared with numbers recorded on another machine. The base
+is the merge-base with `origin/master` (CI: master's tip, `CHITRA_BENCH_BASE` overrides
+it); `bin/qa --container` and `bin/qa ci` read the PR body and labels with `gh` on the host,
+so a `Perf-Accepted` line counts locally as it does on CI. Each threshold is the larger of
+a policy floor and 4× the noise in `bench/noise.json`. To recalibrate after a toolchain
+or scenario change, push a branch carrying a temporary A/A workflow (one commit
+compared with itself 10× per part) and run `bench/calibrate.py` on its artifacts; show
+the owner the table before committing new noise. Run the bench on a quiet machine,
+not alongside other builds or the sanitizer profile; `bench.json` records the load average.
 Its 300k fixture (`build/chitra_bench_fixture`) is a performance workload: an iCloud
 source with realistic mix (video, Live Photos, shared zone, clustered dates) and
 pooled JPEG thumbnails. The release profile's 25k scale fixture in

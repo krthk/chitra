@@ -1,10 +1,9 @@
-"""Tests for bench/benchlib.py: metric flattening, module normalisation and the
-baseline comparison that gates CI."""
+"""Tests for bench/benchlib.py: probe output -> metrics, and every rule of the
+base-vs-head gate that CI runs on pull requests (#58)."""
 
 from __future__ import annotations
 
-import copy
-import json
+import math
 import sys
 import unittest
 from pathlib import Path
@@ -13,322 +12,404 @@ BENCH_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BENCH_DIR))
 import benchlib  # noqa: E402
 
-
-def probe_startup(grid_ms: float, **extra) -> dict:
-    doc = {"mode": "startup", "assets": 1000, "child_processes": [],
-           "startup": {"first_frame_ms": grid_ms - 5, "first_grid_frame_ms": grid_ms, "visible_thumb_errors": 0}}
-    doc.update(extra)
-    return doc
+MODULES = {"qt": ["libQt6Core.so", "libQt6Quick.so"], "system": ["libc.so"]}
 
 
-def probe_full() -> dict:
-    dist = lambda p50, p95, p99, mx: {"count": 10, "p50": p50, "p95": p95, "p99": p99, "max": mx, "mean": p50}  # noqa: E731
+def doc(samples: dict | None = None, parts=("runtime", "static"), base_modules=None, head_modules=None,
+        sanity=None) -> dict:
+    """A bench document: {metric: (base samples, head samples)}."""
     return {
-        "mode": "full", "assets": 1000, "child_processes": [],
-        "startup": {"first_grid_frame_ms": 300.0, "visible_thumb_errors": 0},
-        "fling": {"frame_interval_ms": dist(16.0, 16.5, 17.0, 18.0), "frame_cost_ms": dist(1.0, 2.0, 3.0, 4.0),
-                  "frames_over_1_5x_60hz": 0},
-        "viewer": {"open_ms": 20.0, "next_ms": dist(14.0, 18.0, 19.0, 20.0), "prev_ms": dist(4.0, 6.0, 7.0, 8.0),
-                   "errors": 0},
-        "layout": {"recompute_ms": dist(8.0, 9.0, 9.5, 9.9), "resize_to_frame_ms": dist(12.0, 13.0, 14.0, 15.0)},
-        "scroll": {"thumbs_ready_ms": dist(20.0, 30.0, 31.0, 32.0), "timeouts": 0},
-        "albums": {"albums": 27, "open_ms": dist(10.0, 20.0, 21.0, 22.0),
-                   "back_to_library_ms": dist(15.0, 40.0, 41.0, 42.0), "switch_call_ms": dist(1.0, 2.0, 2.5, 3.0),
-                   "sort_call_ms": dist(1.0, 2.0, 2.5, 3.0), "timeouts": 0},
-        "memory_mb": {"after_startup": {"VmRSS": 200.0}, "steady": {"VmRSS": 300.0, "RssAnon": 250.0}},
-        "idle": {"unfocused": {"cpu_percent": 0.001, "context_switches": 2.0},
-                 "hidden": {"cpu_percent": 0.0, "context_switches": 1.0}},
+        "parts": list(parts),
+        "samples": {m: {"base": list(b), "head": list(h)} for m, (b, h) in (samples or {}).items()},
+        "startup_modules": {"base": base_modules or MODULES, "head": head_modules or MODULES},
+        "sanity_failures": sanity or [],
+        "base": {"fixture": {"content_hash": "f"}},
+        "head": {"fixture": {"content_hash": "f"}},
     }
 
 
-def bench_doc(host: str = "host-a", platform: str = "offscreen") -> dict:
-    startup = [probe_startup(310.0), probe_startup(300.0), probe_startup(320.0)]
-    return {
-        "host": {"id": host},
-        "environment": {"platform": platform},
-        "metrics": benchlib.flatten(startup, probe_full()),
-        "startup_modules": {"qt": ["libQt6Core.so", "libQt6Quick.so"], "system": ["libc.so"]},
-        "sanity_failures": [],
-    }
+def row(result: dict, metric: str) -> dict:
+    return next(r for r in result["rows"] if r["metric"] == metric)
 
 
 def status(result: dict, metric: str) -> str:
-    return next(r["status"] for r in result["rows"] if r["metric"] == metric)
+    return row(result, metric)["status"]
+
+
+def accepted(*lines: str, labels=()) -> dict:
+    return {"body": "\n".join(lines), "labels": list(labels), "commit_messages": []}
 
 
 class ModuleTests(unittest.TestCase):
     def test_normalize_strips_versions_and_dirs(self):
         self.assertEqual(benchlib.normalize_module("/usr/lib/libQt6Core.so.6.12.1"), "libQt6Core.so")
-        self.assertEqual(benchlib.normalize_module("/usr/lib/libc.so.6"), "libc.so")
-        self.assertEqual(benchlib.normalize_module("/usr/lib/libicudata.so.78.3"), "libicudata.so")
-        self.assertEqual(benchlib.normalize_module("/usr/lib/qt6/plugins/imageformats/libqjpeg.so"),
-                         "plugins/imageformats/libqjpeg.so")
-        self.assertEqual(benchlib.normalize_module("/usr/lib/qt6/qml/QtQuick/Layouts/libqquicklayoutsplugin.so"),
-                         "qml/QtQuick/Layouts/libqquicklayoutsplugin.so")
-        self.assertIsNone(benchlib.normalize_module("/etc/ld.so.cache"))
-        self.assertIsNone(benchlib.normalize_module("/usr/share/fonts/noto.ttf"))
+        self.assertEqual(benchlib.normalize_module("/usr/lib/qt6/plugins/platforms/libqoffscreen.so"),
+                         "plugins/platforms/libqoffscreen.so")
+        self.assertEqual(benchlib.normalize_module("/usr/lib/qt6/qml/QtQuick/libqtquick2plugin.so"),
+                         "qml/QtQuick/libqtquick2plugin.so")
+        self.assertIsNone(benchlib.normalize_module("/usr/share/fonts/x.ttf"))
 
     def test_split_groups_qt_and_system(self):
-        groups = benchlib.split_modules([
-            "/usr/lib/libQt6Gui.so.6.12.1", "/usr/lib/qt6/plugins/platforms/libqoffscreen.so",
-            "/usr/lib/libc.so.6", "/usr/lib/libc.so.6", "/etc/ld.so.cache",
-        ])
-        self.assertEqual(groups["qt"], ["libQt6Gui.so", "plugins/platforms/libqoffscreen.so"])
-        self.assertEqual(groups["system"], ["libc.so"])
+        groups = benchlib.split_modules(["/usr/lib/libQt6Gui.so.6", "/usr/lib/libc.so.6",
+                                         "/usr/lib/qt6/plugins/imageformats/libqjpeg.so", "/usr/lib/libc.so.6"])
+        self.assertEqual(groups, {"qt": ["libQt6Gui.so", "plugins/imageformats/libqjpeg.so"], "system": ["libc.so"]})
 
 
 class FlattenTests(unittest.TestCase):
-    def test_median_of_startup_runs_and_full_metrics(self):
-        m = benchlib.flatten([probe_startup(310.0), probe_startup(300.0), probe_startup(990.0)], probe_full())
-        self.assertEqual(m["cold_start_first_grid_ms"], 310.0)
-        self.assertEqual(m["fling_frame_interval_p99_ms"], 17.0)
-        self.assertEqual(m["viewer_next_p50_ms"], 14.0)
-        self.assertEqual(m["layout_recompute_p50_ms"], 8.0)
+    FULL = {
+        "mode": "full", "assets": 1000, "child_processes": [],
+        "fling": {"frame_interval_ms": {"p50": 16.0, "p95": 16.5, "p99": 17.0}, "frame_cost_ms": {"p99": 3.0},
+                  "frames_over_1_5x_60hz": 0},
+        "viewer": {"open_ms": 20.0, "next_ms": {"p50": 14.0, "p95": 18.0}, "prev_ms": {"p50": 4.0}, "errors": 0},
+        "layout": {"recompute_ms": {"p50": 8.0, "max": 9.9}, "resize_to_frame_ms": {"p50": 12.0}},
+        "scroll": {"thumbs_ready_ms": {"p50": 20.0, "p95": 30.0}, "timeouts": 0},
+        "albums": {"albums": 27, "open_ms": {"p95": 20.0}, "back_to_library_ms": {"p95": 40.0},
+                   "switch_call_ms": {"p50": 1.0, "max": 3.0}, "sort_call_ms": {"p50": 1.0, "max": 3.0}, "timeouts": 0},
+        "memory_mb": {"after_startup": {"VmRSS": 200.0}, "steady": {"VmRSS": 300.0, "RssAnon": 250.0}},
+        "counts": {"startup": {"qobjects": 4592, "sql_statements": 184}, "viewer": {"qobjects": 1962, "sql_statements": 183}},
+        "idle": {"unfocused": {"cpu_percent": 0.001, "context_switches": 2.0},
+                 "hidden": {"cpu_percent": 0.0, "context_switches": 1.0}},
+        "watchdog": {"enabled": False},
+    }
+
+    def test_full_run_metrics(self):
+        m = benchlib.full_metrics(self.FULL)
         self.assertEqual(m["rss_steady_mb"], 300.0)
-        self.assertEqual(m["idle_unfocused_wakeups"], 2.0)
-        self.assertIsNone(m["search_latency_ms"])
+        self.assertEqual(m["viewer_next_p50_ms"], 14.0)
+        self.assertEqual(m["startup_qobjects"], 4592)
+        self.assertEqual(m["viewer_sql_statements"], 183)
+        self.assertIsNone(m["layout_qobjects"])  # an older base without the counters
 
-    def test_startup_only(self):
-        m = benchlib.flatten([probe_startup(100.0), probe_startup(120.0)], None)
-        self.assertEqual(m["cold_start_first_grid_ms"], 110.0)
-        self.assertNotIn("rss_steady_mb", m)
+    def test_startup_and_idle_metrics(self):
+        self.assertEqual(benchlib.startup_metrics({"startup": {"first_grid_frame_ms": 300.0, "first_frame_ms": 290.0}}),
+                         {"cold_start_first_grid_ms": 300.0, "cold_start_first_frame_ms": 290.0})
+        self.assertIsNone(benchlib.startup_metrics({"startup": {"first_grid_frame_ms": -1}})["cold_start_first_grid_ms"])
+        idle = benchlib.idle_metrics(self.FULL)
+        self.assertEqual(idle["idle_unfocused_wakeups"], 2.0)
+        self.assertIsNone(idle["gui_watchdog_stalls"])  # Release build: watchdog compiled out
 
-    def test_failed_startup_runs_are_ignored(self):
-        bad = probe_startup(-1.0)
-        self.assertEqual(benchlib.flatten([bad, probe_startup(200.0)], None)["cold_start_first_grid_ms"], 200.0)
-
-    def test_every_flattened_metric_has_a_policy(self):
-        m = benchlib.flatten([probe_startup(1.0)], probe_full())
-        self.assertEqual(set(m), set(benchlib.POLICY))
-
-
-class SanityTests(unittest.TestCase):
-    def test_clean_run(self):
-        self.assertEqual(benchlib.sanity_failures([probe_startup(1.0)], probe_full(), 1000), [])
-
-    def test_sidecar_child_process_fails(self):
-        problems = benchlib.sanity_failures([probe_startup(1.0, child_processes=["chitra-sync"])], None, 1000)
-        self.assertTrue(any("child processes" in p for p in problems))
-
-    def test_scroll_and_album_timeouts_and_missing_albums(self):
-        full = probe_full()
-        full["scroll"]["timeouts"] = 1
-        full["albums"]["timeouts"] = 2
-        problems = benchlib.sanity_failures([probe_startup(1.0)], full, 1000)
-        self.assertTrue(any(p.startswith("scroll: 1") for p in problems), problems)
-        self.assertTrue(any(p.startswith("albums: 2") for p in problems), problems)
-        full = probe_full()
-        full["albums"]["albums"] = 0
-        problems = benchlib.sanity_failures([probe_startup(1.0)], full, 1000)
-        self.assertTrue(any("no albums" in p for p in problems), problems)
-
-    def test_wrong_asset_count_and_errors(self):
-        full = probe_full()
-        full["viewer"]["errors"] = 2
-        full["error"] = "timed out"
-        problems = benchlib.sanity_failures([probe_startup(1.0)], full, 999)
-        self.assertTrue(any("timed out" in p for p in problems))
-        self.assertTrue(any("viewer" in p for p in problems))
-        self.assertTrue(any("fixture has 999" in p for p in problems))
+    def test_every_metric_has_a_policy_part_and_class(self):
+        produced = set(benchlib.full_metrics(self.FULL)) | set(benchlib.startup_metrics({})) \
+            | set(benchlib.idle_metrics(self.FULL)) | {f"{p}_instructions" for p in benchlib.HOT_PATHS} \
+            | {"binary_size_bytes"}
+        self.assertEqual(produced, set(benchlib.POLICY))
+        for name, pol in benchlib.POLICY.items():
+            self.assertIn(pol["part"], ("runtime", "static"), name)
+            self.assertIn(pol["class"], (*benchlib.CLASSES, "absolute", "info"), name)
+            if pol["class"] == "absolute":
+                self.assertIn("limit", pol, name)
 
 
-class CompareTests(unittest.TestCase):
-    def test_identical_runs_pass(self):
-        result = benchlib.compare(bench_doc(), bench_doc())
-        self.assertFalse(result["failed"], benchlib.format_comparison(result))
+class ParsingTests(unittest.TestCase):
+    def test_callgrind_dumps(self):
+        dumps = ["version: 1\ndesc: Trigger: Client Request: layout_recompute\nevents: Ir\nsummary: 123456\n",
+                 "desc: Trigger: Client Request: album_sort\nevents: Ir\ntotals: 789\n",
+                 "desc: Trigger: Program termination\nsummary: 5\n"]
+        self.assertEqual(benchlib.callgrind_totals(dumps), {"layout_recompute": 123456, "album_sort": 789})
 
-    def test_rss_regression_fails_on_any_host(self):
-        cur = bench_doc(host="ci-runner")
-        cur["metrics"]["rss_steady_mb"] = 300.0 * 1.10 + 13.0  # past 10% + 12.5 MB slack
-        result = benchlib.compare(cur, bench_doc())
-        self.assertTrue(result["failed"])
-        self.assertEqual(status(result, "rss_steady_mb"), "fail")
+    def test_elf_loaded_size(self):
+        exe = Path(sys.executable).resolve().read_bytes()
+        size = benchlib.elf_loaded_size(exe)
+        self.assertIsNotNone(size)
+        self.assertGreater(size, 0)
+        self.assertLessEqual(size, len(exe))
+        self.assertIsNone(benchlib.elf_loaded_size(b"#!/bin/sh\necho not elf\n" * 4))
 
-    def test_rss_within_tolerance_passes(self):
-        cur = bench_doc()
-        cur["metrics"]["rss_steady_mb"] = 300.0 * 1.10 + 12.0
-        self.assertFalse(benchlib.compare(cur, bench_doc())["failed"])
+    def test_alternating_order_balances_both_builds(self):
+        self.assertEqual(benchlib.alternating_order(3), ["base", "head", "head", "base", "base", "head"])
+        self.assertEqual(benchlib.alternating_order(0), [])
 
-    def test_timing_regression_fails_on_baseline_host(self):
-        cur = bench_doc()
-        cur["metrics"]["layout_recompute_p50_ms"] = 8.0 * 1.1 + 2.5  # past 10% + 2 ms slack
-        result = benchlib.compare(cur, bench_doc())
-        self.assertEqual(status(result, "layout_recompute_p50_ms"), "fail")
-        self.assertTrue(result["failed"])
 
-    def test_timing_slack_absorbs_tiny_numbers(self):
-        cur = bench_doc()
-        cur["metrics"]["layout_recompute_p50_ms"] = 9.5  # +19%, but within 2 ms of slack
-        self.assertEqual(status(benchlib.compare(cur, bench_doc()), "layout_recompute_p50_ms"), "ok")
+class PerfAcceptedTests(unittest.TestCase):
+    def test_parses_body_and_commit_trailers(self):
+        parsed = benchlib.parse_perf_accepted(
+            "Some text\nPerf-Accepted: rss_steady_mb +4%, keeps decoded album covers\n",
+            "fix(x): y\n\nPerf-Accepted: startup_qobjects +0.5%, new zoom control")
+        self.assertEqual(parsed["errors"], [])
+        self.assertEqual(parsed["entries"]["rss_steady_mb"], {"pct": 4.0, "reasons": ["keeps decoded album covers"]})
+        self.assertEqual(parsed["entries"]["startup_qobjects"]["pct"], 0.5)
 
-    def test_timing_regression_only_warns_on_other_host(self):
-        cur = bench_doc(host="ci-runner")
-        cur["metrics"]["layout_recompute_p50_ms"] = 8.0 * 1.3
-        result = benchlib.compare(cur, bench_doc())
-        self.assertEqual(status(result, "layout_recompute_p50_ms"), "ok")
-        cur["metrics"]["layout_recompute_p50_ms"] = 8.0 * 2.5
-        result = benchlib.compare(cur, bench_doc())
-        self.assertEqual(status(result, "layout_recompute_p50_ms"), "warn")
-        self.assertFalse(result["failed"])
-        self.assertTrue(any("advisory" in n for n in result["notes"]))
+    def test_list_items_quotes_and_largest_percentage(self):
+        parsed = benchlib.parse_perf_accepted(
+            "- Perf-Accepted: rss_steady_mb +2%, first reason\n> Perf-Accepted: rss_steady_mb +3.5% , second reason")
+        self.assertEqual(parsed["entries"]["rss_steady_mb"]["pct"], 3.5)
+        self.assertEqual(parsed["entries"]["rss_steady_mb"]["reasons"], ["first reason", "second reason"])
 
-    def test_gui_blocking_album_calls_fail_on_any_host(self):
-        # A slow album query blocked the GUI for 420 ms per switch and sort: a CI host
-        # only warns on timing, so the median call has a fixed limit instead.
-        base = bench_doc("host-a")
-        cur = bench_doc("host-b")
-        cur["metrics"]["album_sort_call_p50_ms"] = 420.0
-        cur["metrics"]["album_switch_call_p50_ms"] = 386.0
-        result = benchlib.compare(cur, base)
-        self.assertTrue(result["failed"])
-        self.assertEqual(status(result, "album_sort_call_p50_ms"), "fail")
-        self.assertEqual(status(result, "album_switch_call_p50_ms"), "fail")
+    def test_malformed_and_unknown_lines_are_reported_not_accepted(self):
+        parsed = benchlib.parse_perf_accepted(
+            "Perf-Accepted: rss_steady_mb 4%, no plus sign\n"
+            "Perf-Accepted: rss_steady_mb +4%\n"            # no reason
+            "Perf-Accepted: rss_steady_mb +4, no percent\n"
+            "Perf-Accepted: rss_total_mb +4%, unknown metric\n")
+        self.assertEqual(parsed["entries"], {})
+        self.assertEqual(len(parsed["errors"]), 4)
+        self.assertTrue(any("unknown metric: rss_total_mb" in e for e in parsed["errors"]))
 
-    def test_one_preempted_album_call_on_a_loaded_runner_does_not_fail(self):
-        # Seen on CI (#56): median 42 ms, one call 225 ms on a 2-vCPU runner.
-        cur = bench_doc("ci-runner")
-        cur["metrics"]["album_sort_call_p50_ms"] = 42.0
-        cur["metrics"]["album_sort_call_max_ms"] = 225.0
-        result = benchlib.compare(cur, bench_doc())
-        self.assertFalse(result["failed"])
-        self.assertEqual(status(result, "album_sort_call_p50_ms"), "ok")
-        self.assertEqual(status(result, "album_sort_call_max_ms"), "ok")
+    def test_mentions_in_prose_are_not_entries(self):
+        self.assertEqual(benchlib.parse_perf_accepted("Add a Perf-Accepted: line when needed")["entries"], {})
 
-    def test_idle_cpu_is_absolute(self):
-        cur = bench_doc(host="ci-runner")
-        cur["metrics"]["idle_hidden_cpu_percent"] = 1.5
-        result = benchlib.compare(cur, bench_doc())
-        self.assertEqual(status(result, "idle_hidden_cpu_percent"), "fail")
 
-    def test_idle_wakeups_gate_with_slack(self):
-        cur = bench_doc(host="ci-runner")
-        cur["metrics"]["idle_unfocused_wakeups"] = 11.0  # baseline 2 -> allowed 12.2
-        self.assertEqual(status(benchlib.compare(cur, bench_doc()), "idle_unfocused_wakeups"), "ok")
-        cur["metrics"]["idle_unfocused_wakeups"] = 40.0  # a 1 Hz timer would show up like this
-        self.assertEqual(status(benchlib.compare(cur, bench_doc()), "idle_unfocused_wakeups"), "fail")
+class GateTests(unittest.TestCase):
+    def test_identical_builds_pass(self):
+        res = benchlib.compare(doc({"rss_steady_mb": ([150.0] * 3, [150.0] * 3),
+                                    "startup_qobjects": ([4592] * 3, [4592] * 3),
+                                    "fling_frame_interval_p99_ms": ([17.0] * 3, [17.0] * 3),
+                                    "album_sort_instructions": ([10**9], [10**9])}))
+        self.assertFalse(res["failed"], benchlib.format_comparison(res))
+
+    def test_only_the_parts_that_ran_are_compared(self):
+        res = benchlib.compare(doc({"rss_steady_mb": ([150.0], [150.0])}, parts=["runtime"]))
+        metrics = {r["metric"] for r in res["rows"]}
+        self.assertIn("rss_steady_mb", metrics)
+        self.assertIn("startup_modules.qt", metrics)
+        self.assertNotIn("binary_size_bytes", metrics)
+        self.assertNotIn("idle_hidden_cpu_percent", metrics)
+        self.assertEqual(res["metric_parts"]["binary_size_bytes"], "static")
+
+    # -- count: any increase above the noise needs a written reason
+    def test_count_increase_fails_without_perf_accepted(self):
+        res = benchlib.compare(doc({"viewer_sql_statements": ([183] * 3, [190] * 3)}))
+        self.assertEqual(status(res, "viewer_sql_statements"), "fail")
+        self.assertEqual(row(res, "viewer_sql_statements")["band"], "warn")
+        self.assertIn("needs `Perf-Accepted: viewer_sql_statements", row(res, "viewer_sql_statements")["detail"])
+
+    def test_count_increase_passes_with_perf_accepted(self):
+        ctx = accepted("Perf-Accepted: viewer_sql_statements +4%, reads the album list for the info panel")
+        res = benchlib.compare(doc({"viewer_sql_statements": ([183] * 3, [190] * 3)}), context=ctx)
+        self.assertEqual(status(res, "viewer_sql_statements"), "accepted")
+        self.assertFalse(res["failed"])
+        self.assertIn("info panel", row(res, "viewer_sql_statements")["detail"])
+
+    def test_perf_accepted_must_cover_the_measured_change(self):
+        ctx = accepted("Perf-Accepted: viewer_sql_statements +2%, too small")
+        res = benchlib.compare(doc({"viewer_sql_statements": ([183] * 3, [190] * 3)}), context=ctx)  # +3.8%
+        self.assertEqual(status(res, "viewer_sql_statements"), "fail")
+        self.assertIn("states only +2%", row(res, "viewer_sql_statements")["detail"])
+
+    def test_count_within_measured_noise_passes(self):
+        noise = {"metrics": {"layout_sql_statements": {"sigma_pct": 1.0}}}
+        res = benchlib.compare(doc({"layout_sql_statements": ([405] * 3, [413] * 3)}), noise)  # +2.0% < 4%
+        self.assertEqual(status(res, "layout_sql_statements"), "ok")
+
+    def test_commit_trailer_counts_like_the_pr_body(self):
+        ctx = {"body": "", "labels": [], "commit_messages": ["feat: x\n\nPerf-Accepted: viewer_qobjects +1%, zoom"]}
+        res = benchlib.compare(doc({"viewer_qobjects": ([1962] * 3, [1970] * 3)}), context=ctx)
+        self.assertEqual(status(res, "viewer_qobjects"), "accepted")
+
+    def test_counters_that_follow_load_timing_only_inform(self):
+        # A/A runs on CI saw these swing up to 8x within one build (#58).
+        for metric in ("startup_qobjects", "startup_sql_statements", "album_open_qobjects",
+                       "album_open_sql_statements", "album_sort_qobjects", "album_sort_sql_statements"):
+            res = benchlib.compare(doc({metric: ([144] * 3, [1994] * 3)}))
+            self.assertEqual(row(res, metric)["class"], "info", metric)
+            self.assertFalse(res["failed"], metric)
+
+    # -- fail band: past the fail threshold, Perf-Accepted also needs the owner's label
+    def test_past_fail_threshold_needs_the_owner_label_too(self):
+        samples = {"rss_steady_mb": ([152.0] * 3, [165.0] * 3)}  # the #47 regression: +13 MB, +8.6%
+        bare = benchlib.compare(doc(samples))
+        self.assertEqual(status(bare, "rss_steady_mb"), "fail")
+        self.assertEqual(row(bare, "rss_steady_mb")["band"], "fail")
+        ctx = accepted("Perf-Accepted: rss_steady_mb +9%, timeline heat map")
+        self.assertEqual(status(benchlib.compare(doc(samples), context=ctx), "rss_steady_mb"), "fail")
+        approved = accepted("Perf-Accepted: rss_steady_mb +9%, timeline heat map", labels=["perf-approved"])
+        res = benchlib.compare(doc(samples), context=approved)
+        self.assertEqual(status(res, "rss_steady_mb"), "accepted")
+        self.assertIn("perf-approved", row(res, "rss_steady_mb")["detail"])
+
+    def test_label_alone_accepts_nothing(self):
+        res = benchlib.compare(doc({"rss_steady_mb": ([152.0] * 3, [165.0] * 3)}),
+                               context=accepted(labels=["perf-approved"]))
+        self.assertEqual(status(res, "rss_steady_mb"), "fail")
+
+    # -- memory, instructions, size: warn band and fail band by policy floor
+    def test_memory_bands(self):
+        self.assertEqual(status(benchlib.compare(doc({"rss_steady_mb": ([150.0], [151.0])})), "rss_steady_mb"), "ok")
+        warn = benchlib.compare(doc({"rss_steady_mb": ([150.0], [154.5])}))  # +3%
+        self.assertEqual((status(warn, "rss_steady_mb"), row(warn, "rss_steady_mb")["band"]), ("fail", "warn"))
+        fail = benchlib.compare(doc({"rss_steady_mb": ([150.0], [159.0])}))  # +6%
+        self.assertEqual(row(fail, "rss_steady_mb")["band"], "fail")
+
+    def test_instruction_and_size_bands(self):
+        for metric in ("album_sort_instructions", "binary_size_bytes"):
+            self.assertEqual(status(benchlib.compare(doc({metric: ([1000], [1004])})), metric), "ok")  # +0.4%
+            warn = benchlib.compare(doc({metric: ([1000], [1010])}))  # +1%
+            self.assertEqual(row(warn, metric)["band"], "warn")
+            fail = benchlib.compare(doc({metric: ([1000], [1030])}))  # +3%
+            self.assertEqual(row(fail, metric)["band"], "fail")
+
+    def test_noise_raises_thresholds_but_never_lowers_them(self):
+        self.assertEqual(benchlib.thresholds("rss_steady_mb", {}), {"warn": 1.0, "fail": 5.0})
+        noisy = {"metrics": {"rss_steady_mb": {"sigma_pct": 1.5}}}  # 4 sigma = 6%
+        self.assertEqual(benchlib.thresholds("rss_steady_mb", noisy), {"warn": 6.0, "fail": 6.0})
+        res = benchlib.compare(doc({"rss_steady_mb": ([150.0], [158.0])}), noisy)  # +5.3% < 6%
+        self.assertEqual(status(res, "rss_steady_mb"), "ok")
+
+    # -- wall-clock: fails only when past +20% and slower in every round
+    def test_consistent_large_slowdown_fails(self):
+        res = benchlib.compare(doc({"viewer_next_p50_ms": ([16.0, 16.5, 15.8], [21.0, 22.0, 20.5])}))
+        self.assertEqual(status(res, "viewer_next_p50_ms"), "fail")
+        self.assertIn("slower in 3/3 rounds", row(res, "viewer_next_p50_ms")["detail"])
+
+    def test_inconsistent_slowdown_is_reported_only(self):
+        res = benchlib.compare(doc({"viewer_next_p50_ms": ([16.0, 25.0, 15.8], [21.0, 22.0, 20.5])}))
+        self.assertEqual(status(res, "viewer_next_p50_ms"), "ok")
+        self.assertIn("not consistent", row(res, "viewer_next_p50_ms")["detail"])
+
+    def test_small_consistent_slowdown_is_reported_only(self):
+        res = benchlib.compare(doc({"viewer_next_p50_ms": ([16.0] * 3, [18.0] * 3)}))  # +12.5%
+        self.assertEqual(status(res, "viewer_next_p50_ms"), "ok")
+
+    def test_one_round_is_never_consistent(self):
+        res = benchlib.compare(doc({"viewer_next_p50_ms": ([16.0], [30.0])}))
+        self.assertEqual(status(res, "viewer_next_p50_ms"), "ok")
+
+    def test_timing_regression_can_be_accepted_with_label(self):
+        ctx = accepted("Perf-Accepted: viewer_next_p50_ms +40%, decodes full-size for zoom", labels=["perf-approved"])
+        res = benchlib.compare(doc({"viewer_next_p50_ms": ([16.0] * 3, [21.0] * 3)}), context=ctx)
+        self.assertEqual(status(res, "viewer_next_p50_ms"), "accepted")
+
+    # -- limits, sanity and modules
+    def test_absolute_limits_fail_and_cannot_be_accepted(self):
+        ctx = accepted("Perf-Accepted: idle_hidden_cpu_percent +100%, x",
+                       "Perf-Accepted: album_sort_call_p50_ms +100%, y", labels=["perf-approved"])
+        res = benchlib.compare(doc({"idle_hidden_cpu_percent": ([], [1.5]),
+                                    "album_sort_call_p50_ms": ([300.0] * 3, [400.0] * 3)}), context=ctx)
+        self.assertEqual(status(res, "idle_hidden_cpu_percent"), "fail")
+        self.assertEqual(status(res, "album_sort_call_p50_ms"), "fail")
+        self.assertIn("above limit 250", row(res, "album_sort_call_p50_ms")["detail"])
+
+    def test_one_preempted_album_call_does_not_fail(self):
+        res = benchlib.compare(doc({"album_sort_call_p50_ms": ([20.0, 22.0, 21.0], [24.0, 230.0, 21.0])}))
+        self.assertEqual(status(res, "album_sort_call_p50_ms"), "ok")
+
+    def test_idle_is_gated_on_the_head_alone(self):
+        res = benchlib.compare(doc({"idle_unfocused_wakeups": ([], [2.0]), "idle_unfocused_cpu_percent": ([], [0.01])}))
+        self.assertFalse(res["failed"])
+        res = benchlib.compare(doc({"idle_unfocused_wakeups": ([], [40.0])}))
+        self.assertEqual(status(res, "idle_unfocused_wakeups"), "fail")
+
+    def test_new_qt_module_is_past_the_fail_threshold(self):
+        head = {"qt": MODULES["qt"] + ["libQt6Multimedia.so"], "system": MODULES["system"] + ["libpulse.so"]}
+        res = benchlib.compare(doc(head_modules=head))
+        self.assertEqual(status(res, "startup_modules.qt"), "fail")
+        self.assertIn("libQt6Multimedia.so", row(res, "startup_modules.qt")["detail"])
+        self.assertEqual(status(res, "startup_modules.system"), "ok")
+        ctx = accepted("Perf-Accepted: startup_modules.qt +1%, x")
+        self.assertEqual(status(benchlib.compare(doc(head_modules=head), context=ctx), "startup_modules.qt"), "fail")
+        ctx["labels"] = ["perf-approved"]
+        self.assertEqual(status(benchlib.compare(doc(head_modules=head), context=ctx), "startup_modules.qt"), "accepted")
+
+    def test_dropped_and_unstable_modules_pass(self):
+        unstable = {"qt": MODULES["qt"] + sorted(benchlib.UNSTABLE_MODULES), "system": MODULES["system"]}
+        self.assertFalse(benchlib.compare(doc(head_modules=unstable))["failed"])
+        fewer = {"qt": MODULES["qt"][:1], "system": []}
+        self.assertFalse(benchlib.compare(doc(head_modules=fewer))["failed"])
+
+    def test_sanity_failures_fail_and_cannot_be_accepted(self):
+        res = benchlib.compare(doc(sanity=["head: full run failed: timed out"]),
+                               context=accepted(labels=["perf-approved"]))
+        self.assertTrue(res["failed"])
+        self.assertEqual(status(res, "sanity"), "fail")
+
+    def test_sanity_checks(self):
+        ok = {"mode": "full", "assets": 10, "albums": {"albums": 3}, "watchdog": {"enabled": False}}
+        self.assertEqual(benchlib.sanity_failures([ok], 10), [])
+        bad = {"mode": "full", "assets": 9, "error": "boom", "child_processes": [123], "viewer": {"errors": 2},
+               "scroll": {"timeouts": 1}, "albums": {"albums": 0}, "startup": {"visible_thumb_errors": 4}}
+        problems = "\n".join(benchlib.sanity_failures([bad], 10))
+        for needle in ("run failed: boom", "child processes", "showed 9 assets", "4 visible thumbnails",
+                       "viewer: 2 steps", "scroll: 1 samples", "no albums"):
+            self.assertIn(needle, problems)
+        stalled = {"mode": "full", "assets": 10, "albums": {"albums": 3},
+                   "watchdog": {"enabled": True, "threshold_ms": 16, "stall_count": 1,
+                                "stalls": [{"stage": "fling", "elapsed_ms": 42.5}]}}
+        self.assertIn("42.5 ms in fling", benchlib.sanity_failures([stalled], 10)[0])
+        self.assertIn("not enabled", benchlib.sanity_failures([ok], 10, require_watchdog=True)[0])
+
+    # -- reporting details
+    def test_new_metric_on_an_older_base_is_reported_not_failed(self):
+        res = benchlib.compare(doc({"viewer_qobjects": ([], [1962] * 3), "viewer_decode_instructions": ([], [5])}))
+        self.assertEqual(status(res, "viewer_qobjects"), "new")
+        self.assertFalse(res["failed"])
+
+    def test_unmeasured_head_metric_is_skipped(self):
+        res = benchlib.compare(doc({"rss_steady_mb": ([150.0], [])}))
+        self.assertEqual(status(res, "rss_steady_mb"), "skip")
 
     def test_improvements_pass(self):
-        cur = bench_doc()
-        for name, value in cur["metrics"].items():
-            if isinstance(value, (int, float)):
-                cur["metrics"][name] = value / 2
-        self.assertFalse(benchlib.compare(cur, bench_doc())["failed"])
+        res = benchlib.compare(doc({"rss_steady_mb": ([150.0], [120.0]), "startup_qobjects": ([4592], [4000]),
+                                    "viewer_next_p50_ms": ([16.0] * 3, [8.0] * 3)}))
+        self.assertFalse(res["failed"])
 
-    def test_over_budget_is_flagged_but_not_failed(self):
-        base = bench_doc()
-        base["metrics"]["layout_recompute_p50_ms"] = 80.0
-        cur = copy.deepcopy(base)
-        result = benchlib.compare(cur, base)
-        row = next(r for r in result["rows"] if r["metric"] == "layout_recompute_p50_ms")
-        self.assertEqual(row["status"], "ok")
-        self.assertIn("OVER BUDGET", row["detail"])
-        self.assertFalse(result["failed"])
+    def test_budget_is_flagged_not_failed(self):
+        res = benchlib.compare(doc({"rss_steady_mb": ([200.0], [200.0])}))
+        self.assertEqual(status(res, "rss_steady_mb"), "ok")
+        self.assertIn("OVER BUDGET (168)", row(res, "rss_steady_mb")["detail"])
 
-    def test_new_qt_module_fails_new_system_lib_warns(self):
-        cur = bench_doc()
-        cur["startup_modules"] = {"qt": ["libQt6Core.so", "libQt6Quick.so", "libQt6Multimedia.so"],
-                                  "system": ["libc.so", "libavcodec.so"]}
-        result = benchlib.compare(cur, bench_doc())
-        self.assertEqual(status(result, "startup_modules.qt"), "fail")
-        self.assertEqual(status(result, "startup_modules.system"), "warn")
-        self.assertIn("libQt6Multimedia.so", next(r["detail"] for r in result["rows"]
-                                                  if r["metric"] == "startup_modules.qt"))
-        self.assertTrue(result["failed"])
+    def test_notes_for_unused_and_malformed_perf_accepted_and_changed_fixture(self):
+        d = doc({"rss_steady_mb": ([150.0], [150.0])})
+        d["head"]["fixture"]["content_hash"] = "g"
+        res = benchlib.compare(d, context=accepted("Perf-Accepted: rss_steady_mb +3%, not needed",
+                                                   "Perf-Accepted: oops"))
+        notes = "\n".join(res["notes"])
+        self.assertIn("didn't regress here: rss_steady_mb", notes)
+        self.assertIn("malformed", notes)
+        self.assertIn("fixture differs", notes)
 
-    def test_dropped_module_passes(self):
-        cur = bench_doc()
-        cur["startup_modules"]["qt"] = ["libQt6Core.so"]
-        result = benchlib.compare(cur, bench_doc())
-        self.assertEqual(status(result, "startup_modules.qt"), "ok")
-        self.assertFalse(result["failed"])
-
-    def test_unstable_modules_are_ignored(self):
-        cur = bench_doc()
-        cur["startup_modules"]["qt"].append("qml/QtQuick/Controls/impl/libqtquickcontrols2implplugin.so")
-        result = benchlib.compare(cur, bench_doc())
-        self.assertEqual(status(result, "startup_modules.qt"), "ok")
-        self.assertFalse(result["failed"])
-
-    def test_modules_skipped_across_platforms(self):
-        cur = bench_doc(platform="wayland")
-        cur["startup_modules"]["qt"].append("plugins/platforms/libqwayland.so")
-        result = benchlib.compare(cur, bench_doc())
-        self.assertFalse(any(r["metric"].startswith("startup_modules") for r in result["rows"]))
-        self.assertTrue(any("not compared" in n for n in result["notes"]))
-
-    def test_sanity_failures_fail_the_comparison(self):
-        cur = bench_doc()
-        cur["sanity_failures"] = ["full run started child processes (sidecar?): ['chitra-sync']"]
-        self.assertTrue(benchlib.compare(cur, bench_doc())["failed"])
-
-    def test_unmeasured_metric_is_skipped(self):
-        cur = bench_doc()
-        del cur["metrics"]["rss_steady_mb"]
-        result = benchlib.compare(cur, bench_doc())
-        self.assertEqual(status(result, "rss_steady_mb"), "skip")
-        self.assertFalse(result["failed"])
-
-    def test_loaded_machine_is_noted(self):
-        cur = bench_doc()
-        cur["host"]["cpus"] = 4
-        cur["environment"]["loadavg_start"] = [6.0, 5.0, 4.0]
-        result = benchlib.compare(cur, bench_doc())
-        self.assertTrue(any("loaded" in n for n in result["notes"]))
-        cur["environment"]["loadavg_start"] = [0.5, 0.5, 0.5]
-        self.assertFalse(any("loaded" in n for n in benchlib.compare(cur, bench_doc())["notes"]))
-
-    def test_report_mentions_result(self):
-        text = benchlib.format_comparison(benchlib.compare(bench_doc(), bench_doc()))
+    def test_report_lists_rows_and_result(self):
+        text = benchlib.format_comparison(benchlib.compare(doc({"rss_steady_mb": ([150.0], [150.0])})), "abc", "def")
         self.assertIn("RESULT: PASS", text)
         self.assertIn("rss_steady_mb", text)
 
-    def test_watchdog_stalls_fail_sanity_and_compare(self):
-        full = {
-            "mode": "full",
-            "assets": 100,
-            "watchdog": {
-                "enabled": True,
-                "threshold_ms": 16,
-                "stall_count": 2,
-                "stalls": [
-                    {"stage": "fling", "elapsed_ms": 42.5, "backtrace": ["chitra::slow()"]},
-                    {"stage": "viewer", "elapsed_ms": 21.0, "backtrace": ["chitra::decode()"]},
-                ],
-            },
-        }
-        problems = benchlib.sanity_failures([], full, 100)
-        self.assertTrue(any("GUI-thread watchdog detected 2 stall(s)" in p for p in problems), problems)
-        self.assertTrue(any("42.5 ms" in p and "fling" in p for p in problems), problems)
 
-        cur = bench_doc()
-        cur["metrics"]["gui_watchdog_stalls"] = 2
-        res = benchlib.compare(cur, bench_doc())
-        self.assertEqual(status(res, "gui_watchdog_stalls"), "fail")
+class DriftTests(unittest.TestCase):
+    def test_drift_mode_lists_large_drift_without_failing(self):
+        d = doc({"rss_steady_mb": ([150.0], [170.0]),          # +13%: drift
+                 "startup_qobjects": ([4592], [4800]),         # +4.5%: below the drift line
+                 "viewer_next_p50_ms": ([16.0] * 3, [17.0] * 3)})
+        res = benchlib.compare(d, mode="drift")
+        self.assertFalse(res["failed"])
+        self.assertEqual(status(res, "rss_steady_mb"), "drift")
+        self.assertEqual(status(res, "startup_qobjects"), "ok")
+        self.assertEqual([r["metric"] for r in benchlib.drift_rows(res)], ["rss_steady_mb"])
+
+    def test_drift_mode_still_fails_on_limits_and_sanity(self):
+        res = benchlib.compare(doc({"idle_hidden_cpu_percent": ([], [2.0])}, sanity=["head: x"]), mode="drift")
         self.assertTrue(res["failed"])
 
-    def test_watchdog_zero_stalls_and_require_flag(self):
-        full_ok = {"mode": "full", "assets": 100,
-                   "watchdog": {"enabled": True, "threshold_ms": 16, "stall_count": 0, "stalls": []}}
-        self.assertEqual(benchlib.sanity_failures([], full_ok, 100, require_watchdog=True), [])
+    def test_perf_debt_issue_lists_drift_and_reasons(self):
+        rows = [{"metric": "rss_steady_mb", "base": 150.0, "head": 170.0, "change_pct": 13.3}]
+        commits = [{"sha": "a" * 40, "message": "feat(viewer): zoom (#61)\n\nPerf-Accepted: rss_steady_mb +4%, zoom tiles"},
+                   {"sha": "b" * 40, "message": "fix(grid): x (#62)"}]
+        issue = benchlib.perf_debt_issue("c" * 40, "d" * 40, rows, commits)
+        self.assertEqual(issue["title"], "Performance drift since cccccccccccc")
+        self.assertIn("| rss_steady_mb | 150 | 170 | +13.3% |", issue["body"])
+        self.assertIn("`aaaaaaaaaaaa` feat(viewer): zoom (#61): rss_steady_mb +4%, zoom tiles", issue["body"])
+        self.assertNotIn("bbbbbbbbbbbb", issue["body"])
+        empty = benchlib.perf_debt_issue("c" * 40, "d" * 40, rows, commits[1:])
+        self.assertIn("None recorded", empty["body"])
 
-        full_off = {"mode": "full", "assets": 100,
-                    "watchdog": {"enabled": False, "threshold_ms": 16, "stall_count": 0, "stalls": []}}
-        self.assertEqual(benchlib.sanity_failures([], full_off, 100, require_watchdog=False), [])
-        req_problems = benchlib.sanity_failures([], full_off, 100, require_watchdog=True)
-        self.assertTrue(any("not enabled" in p for p in req_problems), req_problems)
 
+class CalibrationTests(unittest.TestCase):
+    def test_noise_from_aa_runs(self):
+        runs = [benchlib.compare(doc({"rss_steady_mb": ([150.0], [150.0 * (1 + d / 100)]),
+                                      "viewer_next_p50_ms": ([16.0] * 3, [h] * 3)}))
+                for d, h in ((1.0, 16.5), (-1.0, 15.0), (0.0, 16.2))]
+        noise = benchlib.calibrate(runs)
+        self.assertEqual(noise["runs"], 3)
+        rss = noise["metrics"]["rss_steady_mb"]
+        self.assertEqual(rss["runs"], 3)
+        self.assertAlmostEqual(rss["max_abs_pct"], 1.0, places=2)
+        self.assertAlmostEqual(rss["sigma_pct"], 0.816, places=2)
+        self.assertEqual(noise["metrics"]["viewer_next_p50_ms"]["consistently_slower_runs"], 2)
+        table = benchlib.format_noise(noise)
+        self.assertIn("| rss_steady_mb | memory | 3 | 0.82 | 1.00 | 3.26 | 5.00 |", table)
 
-class BaselineFileTests(unittest.TestCase):
-    def test_checked_in_baseline_is_complete(self):
-        baseline = json.loads((BENCH_DIR / "baseline.json").read_text())
-        self.assertEqual(baseline["bench_version"], benchlib.BENCH_VERSION)
-        self.assertEqual(set(baseline["metrics"]), set(benchlib.POLICY))
-        self.assertEqual(baseline["environment"]["platform"], "offscreen")
-        self.assertTrue(baseline["startup_modules"]["qt"])
-        self.assertEqual(baseline["sanity_failures"], [])
-        self.assertEqual(baseline["fixture"]["assets"], 300000)
-        # A baseline compared with itself must pass, or CI could never be green.
-        self.assertFalse(benchlib.compare(baseline, baseline)["failed"])
+    def test_pct_change_edges(self):
+        self.assertEqual(benchlib.pct_change(0, 0), 0.0)
+        self.assertTrue(math.isinf(benchlib.pct_change(0, 3)))
+        self.assertAlmostEqual(benchlib.pct_change(200, 210), 5.0)
 
 
 if __name__ == "__main__":

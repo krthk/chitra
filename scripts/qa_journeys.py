@@ -45,9 +45,19 @@ def qt_results(report_dir: Path) -> dict[str, str]:
 UNREADABLE = "<unreadable report>"
 
 
-def bench_results(compare_path: Path) -> dict[str, str]:
-    """{"metric": "ok" | "warn" | "fail" | "skip" | ...} from bin/bench's comparison."""
-    return {row["metric"]: row["status"] for row in json.loads(compare_path.read_text())["rows"]}
+def bench_results(compare_paths: list[Path]) -> dict:
+    """bin/bench's comparisons (one per bench part that ran) ->
+    {"verdicts": {metric: "ok" | "accepted" | "fail" | "skip" | ...},
+     "parts": parts that ran, "metric_parts": {metric: part}}."""
+    verdicts: dict[str, str] = {}
+    parts: set[str] = set()
+    metric_parts: dict[str, str] = {}
+    for path in compare_paths:
+        doc = json.loads(path.read_text())
+        verdicts.update({row["metric"]: row["status"] for row in doc["rows"] if row["metric"] != "sanity"})
+        parts.update(doc.get("parts") or [])
+        metric_parts.update(doc.get("metric_parts") or {})
+    return {"verdicts": verdicts, "parts": sorted(parts), "metric_parts": metric_parts}
 
 
 def evaluate(journeys: list[dict], qt: dict | None, steps: dict | None, bench: dict | None) -> list[dict]:
@@ -77,7 +87,11 @@ def evaluate(journeys: list[dict], qt: dict | None, steps: dict | None, bench: d
             if bench is None:
                 unchecked.append("bench")
             for metric in journey.get("bench", []) if bench is not None else []:
-                verdict = bench.get(metric)
+                part = bench["metric_parts"].get(metric)
+                if part is not None and part not in bench["parts"]:
+                    unchecked.append(f"{metric} ({part} bench)")
+                    continue
+                verdict = bench["verdicts"].get(metric)
                 if verdict is None or verdict == "skip":
                     problems.append(f"bench metric not measured: {metric}")
                 elif verdict == "fail":

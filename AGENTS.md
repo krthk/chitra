@@ -109,8 +109,13 @@ wrong, missed a step or cost you time, fix it in the same change.
 
 The owner's top priority: the app must always feel instant, use little memory and
 CPU, and never lag while navigating. If a feature needs a performance trade-off,
-**stop and discuss it** instead of shipping a regression. Budgets are in `docs/product.md`
-and gated by `bin/bench --compare` / `./bin/qa bench`. Invariants:
+**stop and discuss it** instead of shipping a regression. Budgets are in `docs/product.md`.
+CI gates every PR against its base on the same runner (`./bin/qa bench`, README
+"Benchmarking"). A small regression needs `Perf-Accepted: <metric> +N%, <reason>` in the
+PR body; one past the fail threshold also needs the owner's `perf-approved` label. **Never
+add that label yourself**, never write a Perf-Accepted line the owner hasn't agreed to
+for a large regression, and never raise a threshold or edit `bench/noise.json` to make a
+PR pass. Invariants:
 
 - **Nothing blocking on the GUI thread**: no file/network I/O, image decoding or
   SQLite writes. Use the bounded thread pools; debug builds run a GUI-thread watchdog.
@@ -142,10 +147,10 @@ and gated by `bin/bench --compare` / `./bin/qa bench`. Invariants:
 | `share/basemap/world.cbm` | Offline map, built by `tools/basemap/build_basemap.py` |
 | `sync/` | `chitra-sync` sidecar (uv project): `server.py` (protocol + sync), `db.py`, `schema.py`, `probe.py`; tests in `sync/tests` with a fake CloudKit |
 | `tests/` | `chitra_tests.cpp` (backend/model), `qa_ui_tests.cpp` (real window input against `Main.qml`), `migration_tests.cpp`, `test_qa.py` |
-| `bench/` | 300k synthetic fixture generator, bench lib, `baseline.json` |
+| `bench/` | 300k synthetic fixture generator, callgrind hot paths, bench lib (base-vs-head gate), `noise.json` (A/A noise), `calibrate.py` |
 | `bin/` | `build`, `test`, `qa`, `bench`, `sync-scale` entry points |
 | `scripts/` | QA runner implementation (`qa.py`, smoke, lint, migrations, live probe) |
-| `packaging/`, `.github/workflows/` | PKGBUILD template, CI (`pr`, `sanitizer`, `bench` profiles), tag-driven release |
+| `packaging/`, `.github/workflows/` | PKGBUILD template, CI (`pr`, `sanitizer`, `bench-runtime`, `bench-static` profiles; perf drift on master), tag-driven release |
 
 ## Build and test
 

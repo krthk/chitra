@@ -1,0 +1,139 @@
+{
+  "runs": 34,
+  "failed_runs": 19,
+  "metrics": {
+    "album_back_to_library_p95_ms": {
+      "runs": 16,
+      "sigma_pct": 33.91,
+      "max_abs_pct": 87.04,
+      "consistently_slower_runs": 1
+    },
+    "album_open_p95_ms": {
+      "runs": 16,
+      "sigma_pct": 19.715,
+      "max_abs_pct": 48.57,
+      "consistently_slower_runs": 2
+    },
+    "album_sort_call_p50_ms": {
+      "runs": 16,
+      "sigma_pct": 4.433,
+      "max_abs_pct": 12.15,
+      "consistently_slower_runs": 2
+    },
+    "album_sort_instructions": {
+      "runs": 18,
+      "sigma_pct": 0.713,
+      "max_abs_pct": 1.79
+    },
+    "album_switch_call_p50_ms": {
+      "runs": 16,
+      "sigma_pct": 3.795,
+      "max_abs_pct": 6.99,
+      "consistently_slower_runs": 3
+    },
+    "binary_size_bytes": {
+      "runs": 18,
+      "sigma_pct": 0.0,
+      "max_abs_pct": 0.0
+    },
+    "browse_qobjects": {
+      "runs": 16,
+      "sigma_pct": 0.598,
+      "max_abs_pct": 0.91
+    },
+    "browse_sql_statements": {
+      "runs": 16,
+      "sigma_pct": 0.084,
+      "max_abs_pct": 0.11
+    },
+    "cold_start_first_grid_ms": {
+      "runs": 16,
+      "sigma_pct": 7.656,
+      "max_abs_pct": 15.68,
+      "consistently_slower_runs": 0
+    },
+    "fling_frame_cost_p99_ms": {
+      "runs": 16,
+      "sigma_pct": 8.726,
+      "max_abs_pct": 19.37,
+      "consistently_slower_runs": 1
+    },
+    "fling_frame_interval_p99_ms": {
+      "runs": 16,
+      "sigma_pct": 1.074,
+      "max_abs_pct": 2.52,
+      "consistently_slower_runs": 2
+    },
+    "layout_qobjects": {
+      "runs": 16,
+      "sigma_pct": 0.0,
+      "max_abs_pct": 0.0
+    },
+    "layout_recompute_instructions": {
+      "runs": 18,
+      "sigma_pct": 0.019,
+      "max_abs_pct": 0.05
+    },
+    "layout_recompute_p50_ms": {
+      "runs": 16,
+      "sigma_pct": 9.719,
+      "max_abs_pct": 24.23,
+      "consistently_slower_runs": 0
+    },
+    "layout_sql_statements": {
+      "runs": 16,
+      "sigma_pct": 1.787,
+      "max_abs_pct": 4.18
+    },
+    "resize_to_frame_p50_ms": {
+      "runs": 16,
+      "sigma_pct": 11.47,
+      "max_abs_pct": 26.87,
+      "consistently_slower_runs": 2
+    },
+    "rss_after_startup_mb": {
+      "runs": 16,
+      "sigma_pct": 0.622,
+      "max_abs_pct": 1.99
+    },
+    "rss_steady_mb": {
+      "runs": 16,
+      "sigma_pct": 0.458,
+      "max_abs_pct": 1.29
+    },
+    "scroll_thumbs_ready_p95_ms": {
+      "runs": 16,
+      "sigma_pct": 11.552,
+      "max_abs_pct": 25.34,
+      "consistently_slower_runs": 1
+    },
+    "viewer_decode_instructions": {
+      "runs": 18,
+      "sigma_pct": 0.0,
+      "max_abs_pct": 0.0
+    },
+    "viewer_next_p50_ms": {
+      "runs": 16,
+      "sigma_pct": 1.583,
+      "max_abs_pct": 3.21,
+      "consistently_slower_runs": 1
+    },
+    "viewer_next_p95_ms": {
+      "runs": 16,
+      "sigma_pct": 3.789,
+      "max_abs_pct": 7.98,
+      "consistently_slower_runs": 1
+    },
+    "viewer_qobjects": {
+      "runs": 16,
+      "sigma_pct": 0.197,
+      "max_abs_pct": 0.33
+    },
+    "viewer_sql_statements": {
+      "runs": 16,
+      "sigma_pct": 0.0,
+      "max_abs_pct": 0.0
+    }
+  },
+  "source": "A/A runs on CI (bench/calibrate.py): one commit compared with itself, 10 jobs per bench part, GitHub Actions runs 48629612744 and 48632614568, 2026-12-10, 3 rounds"
+}

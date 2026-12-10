@@ -28,7 +28,8 @@ import qa_ci  # noqa: E402
 
 PROTECTED = ("refs/heads/master", "refs/heads/main")
 ZERO = re.compile(r"^0+$")
-QA_JOBS = ("QA (pr, Arch Linux)", "QA (sanitizer, Arch Linux)", "QA (bench, Arch Linux)")
+QA_JOBS = ("QA (pr, Arch Linux)", "QA (sanitizer, Arch Linux)", "QA (bench-runtime, Arch Linux)",
+           "QA (bench-static, Arch Linux)")
 DOCS_ONLY = re.compile(r"^(docs/.*|.*\.md|LICENSE|\.agents/.*\.md)$")
 OVERRIDE = "CHITRA_PUSH_UNVERIFIED"
 
@@ -42,7 +43,7 @@ def gh_json(*args: str):
 
 
 def qa_jobs_green(check_runs: list[dict]) -> tuple[bool, str]:
-    """All three QA jobs completed successfully (the newest run of each counts)."""
+    """All four QA jobs completed successfully (the newest run of each counts)."""
     latest: dict[str, dict] = {}
     for run in check_runs:
         name = run.get("name")

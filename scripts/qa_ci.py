@@ -2,8 +2,10 @@
 pinned CI image, with one combined verdict.
 
 Phases, chosen so that nothing competes with the bench:
-  1. `pr` and `sanitizer` (each builds and tests), and the bench build, all at once;
-  2. the bench alone, on an otherwise idle machine.
+  1. `pr` and `sanitizer` (each builds and tests), and the bench builds (this commit
+     and its base), all at once;
+  2. the bench parts one after the other, on an otherwise idle machine. CI runs each
+     part as its own job; both compare this commit with its base on one machine.
 
 A passing run on a clean tree is recorded under build/qa/ci-passes/ by tree hash;
 .githooks/pre-push accepts a push to master whose tree has one. Standard library only.
@@ -20,7 +22,8 @@ import time
 
 import qa_journeys
 
-CI_PROFILES = ("pr", "sanitizer", "bench")
+CI_PROFILES = ("pr", "sanitizer", "bench-runtime", "bench-static")
+BENCH_PROFILES = ("bench-runtime", "bench-static")
 
 
 def pass_record_dir(root: Path) -> Path:
@@ -71,15 +74,16 @@ def run(root: Path, args, passthrough: list[str]) -> int:
     # Phase 1: two full profiles plus the bench build, sharing the machine.
     jobs = split_jobs(cpus, 3)
     phase1 = {p: _start(root, p, top / p, jobs, passthrough, []) for p in ("pr", "sanitizer")}
-    bench_build = _start(root, "bench", top / "bench-build", jobs, passthrough, ["--build-only"])
+    bench_build = _start(root, "bench-runtime", top / "bench-build", jobs, passthrough, ["--build-only"])
     codes = {p: _wait(h) for p, h in phase1.items()}
     codes["bench-build"] = _wait(bench_build)
     print(f"phase 1 (pr, sanitizer, bench build): {time.monotonic() - started:.0f}s", flush=True)
 
-    # Phase 2: the bench on a quiet machine; its build step finds everything up to date.
-    phase2_start = time.monotonic()
-    codes["bench"] = _wait(_start(root, "bench", top / "bench", cpus, passthrough, []))
-    print(f"phase 2 (bench): {time.monotonic() - phase2_start:.0f}s", flush=True)
+    # Phase 2: the bench parts on a quiet machine; their build steps find everything up to date.
+    for profile in BENCH_PROFILES:
+        phase2_start = time.monotonic()
+        codes[profile] = _wait(_start(root, profile, top / profile, cpus, passthrough, []))
+        print(f"phase 2 ({profile}): {time.monotonic() - phase2_start:.0f}s", flush=True)
 
     results = {p: _results(top / p) for p in CI_PROFILES}
     bench_build_ok = codes["bench-build"] == 0
@@ -88,8 +92,8 @@ def run(root: Path, args, passthrough: list[str]) -> int:
     # Journeys across profiles: Qt verdicts and QA steps from `pr`, bench verdicts from `bench`.
     pr_report_dir = top / "pr/test-reports"
     qt = qa_journeys.qt_results(pr_report_dir) if any(pr_report_dir.glob("*.xml")) else None
-    compare = top / "bench/bench-compare.json"
-    bench = qa_journeys.bench_results(compare) if compare.is_file() else None
+    compares = [top / p / "bench-compare.json" for p in BENCH_PROFILES if (top / p / "bench-compare.json").is_file()]
+    bench = qa_journeys.bench_results(compares) if compares else None
     steps = {s["name"]: s["status"] for s in results["pr"]["steps"]}
     journeys = qa_journeys.evaluate(qa_journeys.load(root / "tests/journeys.json"), qt, steps, bench)
     passed = passed and not qa_journeys.failed(journeys)

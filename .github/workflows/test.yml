@@ -7,6 +7,8 @@ on:
 
 permissions:
   contents: read
+  # The bench reads the PR's body and labels for Perf-Accepted / perf-approved.
+  pull-requests: read
 
 # A new push to a PR cancels its older run; every master push still runs to the end.
 concurrency:
@@ -19,7 +21,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [pr, sanitizer, bench]
+        # bench-runtime and bench-static each build this commit and its base and run
+        # both on one runner (bench/benchlib.py); separate jobs keep each under ~8 min.
+        profile: [pr, sanitizer, bench-runtime, bench-static]
     runs-on: ubuntu-latest
     # ci/setup-arch.sh moves every package to the snapshot in ci/arch-snapshot, so the
     # tag only decides how much is downloaded. `bin/qa --container` uses the same setup.
@@ -29,6 +33,9 @@ jobs:
         shell: bash
     env:
       CCACHE_MAXSIZE: 400M
+      # The bench parts build the same Release trees, so they share one compiler cache.
+      CCACHE_GROUP: ${{ startsWith(matrix.profile, 'bench') && 'bench' || matrix.profile }}
+      IS_BENCH: ${{ startsWith(matrix.profile, 'bench') }}
     steps:
       # Without git, checkout downloads a tarball: enough to read ci/ before git is
       # installed from the pinned snapshot. The second checkout below makes a real clone.
@@ -44,15 +51,53 @@ jobs:
       - name: Install pinned Arch snapshot
         run: ci/setup-arch.sh && echo "Arch snapshot $(cat /etc/chitra-ci-snapshot)"
 
+      # Full history and tags: the bench needs the PR's merge-base and the perf anchors.
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # checkout's own safe.directory entry is gone once it finishes; the bench steps
+      # below run git as root before the tree is handed to the test user.
+      - name: Trust the checkout for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Restore compiler cache
         uses: actions/cache@v4
         with:
           path: build/ccache
-          key: ccache-${{ matrix.profile }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ github.sha }}
-          restore-keys: ccache-${{ matrix.profile }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
+          key: ccache-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ github.sha }}
+          restore-keys: ccache-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
+
+      # A PR is compared with master's tip (CI checks out the PR merged into master);
+      # a push to master with its perf anchor, to track drift (scripts/qa_bench_base.py).
+      - name: Choose the bench base
+        id: base
+        if: env.IS_BENCH == 'true'
+        run: |
+          read -r sha mode reason < <(python3 scripts/qa_bench_base.py resolve)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "Bench base: $sha, mode $mode ($reason)"
+
+      # Saved by the push to master that built that commit; built here when missing.
+      - name: Restore base binaries
+        if: env.IS_BENCH == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: build/bench-base/bin/${{ steps.base.outputs.sha }}
+          key: bench-bin-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ steps.base.outputs.sha }}
+
+      # Read from the API when the job runs, so re-running it after editing the PR body
+      # (adding a Perf-Accepted line) or its labels picks up the change.
+      - name: Read Perf-Accepted context
+        if: env.IS_BENCH == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p build
+          python3 scripts/qa_bench_base.py context --base "${{ steps.base.outputs.sha }}" --out build/bench-context.json
+          python3 -c 'import json; c = json.load(open("build/bench-context.json")); print("PR", c["pr"], "labels", c["labels"], "commits", len(c["commit_messages"]))'
 
       - name: Create non-root test user
         run: |
@@ -64,7 +109,22 @@ jobs:
         run: su tester -c 'cd sync && uv sync --frozen --no-editable'
 
       - name: Run application QA gate
+        env:
+          CHITRA_BENCH_BASE: ${{ steps.base.outputs.sha }}
+          CHITRA_BENCH_MODE: ${{ steps.base.outputs.mode }}
+          CHITRA_BENCH_CONTEXT: ${{ env.IS_BENCH == 'true' && format('{0}/build/bench-context.json', github.workspace) || '' }}
         run: su tester -c './bin/qa ${{ matrix.profile }}'
+
+      - name: Keep this commit's bench binaries for later PRs
+        if: github.event_name == 'push' && matrix.profile == 'bench-runtime' && success()
+        run: su tester -c 'python3 scripts/qa_bench_base.py store --build build/qa-bench --sha "${{ github.sha }}" --build-root build'
+
+      - name: Save bench binaries
+        if: github.event_name == 'push' && matrix.profile == 'bench-runtime' && success()
+        uses: actions/cache/save@v4
+        with:
+          path: build/bench-base/bin/${{ github.sha }}
+          key: bench-bin-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ github.sha }}
 
       - name: Preserve QA evidence
         if: always()
@@ -74,3 +134,26 @@ jobs:
           path: build/qa/
           if-no-files-found: warn
           retention-days: 14
+
+  # On master, the bench compares with the perf anchor instead of gating. Past +10%
+  # total drift this opens or updates a perf-debt issue listing the Perf-Accepted reasons.
+  perf-drift:
+    name: Perf drift since the anchor
+    needs: validate
+    if: github.event_name == 'push' && !cancelled()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: qa-bench-*-${{ github.sha }}
+          path: evidence
+      - name: Open or update the perf-debt issue
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/qa_perf_debt.py --repo "${{ github.repository }}" --head "${{ github.sha }}" evidence

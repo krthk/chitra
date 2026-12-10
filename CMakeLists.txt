@@ -82,12 +82,15 @@ target_link_libraries(chitra_ui_tests PRIVATE chitra_core Qt6::Test Qt6::QuickTe
 chitra_qt_test(chitra_ui_tests)
 set_tests_properties(chitra_ui_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen TIMEOUT 180)
 
-# Bench harness (F0.1): the synthetic-library generator and its tests. Not installed.
+# Bench harness (F0.1): the synthetic-library generator, the callgrind hot paths and tests. Not installed.
 add_library(chitra_bench_fixture_lib STATIC bench/fixture.cpp bench/fixture.h)
 target_include_directories(chitra_bench_fixture_lib PUBLIC bench)
 target_link_libraries(chitra_bench_fixture_lib PUBLIC chitra_core)
 add_executable(chitra_bench_fixture bench/fixture_main.cpp)
 target_link_libraries(chitra_bench_fixture PRIVATE chitra_bench_fixture_lib)
+# Hot paths run under callgrind by bin/bench --part static (valgrind's header is optional).
+add_executable(chitra_bench_hotpaths bench/hotpaths_main.cpp)
+target_link_libraries(chitra_bench_hotpaths PRIVATE chitra_core)
 add_executable(chitra_bench_tests bench/tests/bench_tests.cpp)
 target_link_libraries(chitra_bench_tests PRIVATE chitra_bench_fixture_lib Qt6::Test)
 chitra_qt_test(chitra_bench_tests)
