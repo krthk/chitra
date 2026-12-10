@@ -377,13 +377,13 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "K"
-        enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0
-        onActivated: backend.moveFocusRow(-1)
+        enabled: !win.typing && ((backend.viewerOpen && viewerZoom.userZoomed) || (!backend.viewerOpen && !win.inMap && backend.totalCount > 0))
+        onActivated: backend.viewerOpen ? viewerZoom.panBy(0, -viewerZoom.panStepY) : backend.moveFocusRow(-1)
     }
     Shortcut {
         sequence: "J"
-        enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0
-        onActivated: backend.moveFocusRow(1)
+        enabled: !win.typing && ((backend.viewerOpen && viewerZoom.userZoomed) || (!backend.viewerOpen && !win.inMap && backend.totalCount > 0))
+        onActivated: backend.viewerOpen ? viewerZoom.panBy(0, viewerZoom.panStepY) : backend.moveFocusRow(1)
     }
     Shortcut {
         sequence: "X"
@@ -2011,7 +2011,6 @@ ApplicationWindow {
                                 anchors.fill: parent
                                 anchors.margins: 16
                                 clip: true
-                                visible: !win.viewerIsVideo
 
                                 readonly property int contentW: {
                                     const w = backend.viewerContentWidth
@@ -2084,20 +2083,35 @@ ApplicationWindow {
                                 function zoomAt(sx, sy, next, allowBelowFit) {
                                     if (zoomScale <= 0)
                                         zoomScale = fitScale
+                                    // A point in the letterbox is outside the photo. Zooming around it
+                                    // pushes the photo off screen, so clamp onto the photo first.
+                                    const imgLeft = originX
+                                    const imgTop = originY
+                                    const imgRight = originX + contentW * zoomScale
+                                    const imgBottom = originY + contentH * zoomScale
+                                    sx = Math.min(Math.max(sx, imgLeft), Math.max(imgLeft, imgRight - 1))
+                                    sy = Math.min(Math.max(sy, imgTop), Math.max(imgTop, imgBottom - 1))
                                     const minScale = allowBelowFit ? Math.min(fitScale, oneToOne) : fitScale
                                     next = Math.min(maxScale, Math.max(minScale, next))
-                                    if (next <= fitScale * 1.001) {
+                                    if (!allowBelowFit && next <= fitScale * 1.001) {
                                         resetToFit()
                                         return
                                     }
                                     const cx = (sx - originX) / zoomScale
                                     const cy = (sy - originY) / zoomScale
                                     zoomScale = next
+                                    const sw = contentW * zoomScale
+                                    const sh = contentH * zoomScale
                                     originX = sx - cx * next
                                     originY = sy - cy * next
-                                    // Do not clamp here: filling a letterbox gap would move the point
-                                    // under the cursor. Pan still clamps so a drag cannot open a gap.
-                                    userZoomed = true
+                                    // 100% of a photo smaller than the viewport is centered, not fitted.
+                                    if (allowBelowFit) {
+                                        if (sw <= width)
+                                            originX = (width - sw) / 2
+                                        if (sh <= height)
+                                            originY = (height - sh) / 2
+                                    }
+                                    userZoomed = zoomScale > fitScale * 1.01
                                     if (userZoomed)
                                         detailTimer.restart()
                                     else
@@ -2199,6 +2213,14 @@ ApplicationWindow {
                                     img.source = url
                                 }
 
+                                Connections {
+                                    target: backend
+                                    function onViewerOriginalChanged() {
+                                        if (viewerZoom.userZoomed && backend.viewerOriginalReady)
+                                            viewerZoom.scheduleDetail()
+                                    }
+                                }
+
                                 function noteDetailReady(slotIndex) {
                                     const readyA = slotIndex === 0 && detailA.status === Image.Ready
                                             && detailA.wanted !== "" && String(detailA.source) === detailA.wanted
@@ -2228,7 +2250,7 @@ ApplicationWindow {
                                     visible: backend.viewerOpen && viewerImage.status !== Image.Ready
                                     asynchronous: true
                                     cache: false
-                                    fillMode: Image.Stretch
+                                    fillMode: Image.PreserveAspectFit
                                     source: backend.viewerOpen && backend.viewerAsset.thumbUrl
                                             ? backend.viewerAsset.thumbUrl : ""
                                 }
@@ -2244,7 +2266,7 @@ ApplicationWindow {
                                     transformOrigin: Item.TopLeft
                                     asynchronous: true
                                     cache: false
-                                    fillMode: Image.Stretch
+                                    fillMode: Image.PreserveAspectFit
                                     source: backend.viewerOpen && backend.viewerAsset.displayUrl
                                             ? backend.viewerAsset.displayUrl : ""
                                     sourceSize: Qt.size(
@@ -2390,7 +2412,7 @@ ApplicationWindow {
                                         if (active)
                                             startScale = viewerZoom.zoomScale
                                         else
-                                            scheduleDetail()
+                                            viewerZoom.scheduleDetail()
                                     }
                                     onActiveScaleChanged: viewerZoom.zoomAt(
                                         centroid.position.x, centroid.position.y,

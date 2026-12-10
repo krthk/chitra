@@ -2911,12 +2911,22 @@ private slots:
         QCOMPARE(ui.backend->viewerIndex(), index);
         QVERIFY2(std::abs(zoom->property("originX").toReal() - panned) > 10,
                  qPrintable(QStringLiteral("originX %1 -> %2").arg(panned).arg(zoom->property("originX").toReal())));
+        const qreal oy = zoom->property("originY").toReal();
+        pressKey(ui.window, Qt::Key_J);
+        QVERIFY2(std::abs(zoom->property("originY").toReal() - oy) > 10,
+                 qPrintable(QStringLiteral("originY %1 -> %2").arg(oy).arg(zoom->property("originY").toReal())));
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(!zoom->property("userZoomed").toBool());
         QVERIFY(ui.backend->viewerOpen());
         pressKey(ui.window, Qt::Key_Right);
         QTRY_COMPARE(ui.backend->viewerAsset().value("filename").toString(), QString("other.png"));
         QVERIFY(!zoom->property("userZoomed").toBool());
+        // A photo smaller than the viewport: 1 is 100%, not the upscaled fit.
+        pressKey(ui.window, Qt::Key_1);
+        QTRY_VERIFY(std::abs(zoom->property("zoomScale").toReal() - zoom->property("oneToOne").toReal()) < 0.05);
+        QVERIFY(zoom->property("zoomScale").toReal() < zoom->property("fitScale").toReal() * 0.5);
+        QVERIFY(!zoom->property("userZoomed").toBool());
+        pressKey(ui.window, Qt::Key_0);
 
         click(ui.window, named(ui.root, "viewerPrevButton"));
         QTRY_COMPARE(ui.backend->viewerAsset().value("filename").toString(), QString("zoom.png"));

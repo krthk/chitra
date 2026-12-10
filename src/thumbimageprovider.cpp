@@ -17,6 +17,8 @@
 #include "catalogdb.h"
 #include "regiondecoder.h"
 
+#include <functional>
+
 namespace chitra {
 
 // Shared thread-safe cancel & metadata state so pool threads never dereference QQuickImageResponse.
@@ -196,10 +198,12 @@ class RegionDecodeRunnable : public QRunnable {
 public:
     RegionDecodeRunnable(QPointer<AsyncPhotoResponse> response,
                          std::shared_ptr<ThumbImageProvider::ResponseState> state,
-                         QString path, double nx, double ny, double nw, double nh, QSize out)
+                         QString path, QString fallback,
+                         double nx, double ny, double nw, double nh, QSize out)
         : m_response(response),
           m_state(std::move(state)),
           m_path(std::move(path)),
+          m_fallback(std::move(fallback)),
           m_nx(nx),
           m_ny(ny),
           m_nw(nw),
@@ -208,21 +212,29 @@ public:
         setAutoDelete(true);
     }
 
+    static QImage decode(const QString &path, double nx, double ny, double nw, double nh,
+                         const QSize &out, const std::function<bool()> &cancelled) {
+        const QSize oriented = chitra::region::orientedSize(path);
+        if (!oriented.isValid() || nw <= 0 || nh <= 0)
+            return {};
+        const int W = oriented.width();
+        const int H = oriented.height();
+        const int x = qBound(0, int(std::floor(nx * W)), W - 1);
+        const int y = qBound(0, int(std::floor(ny * H)), H - 1);
+        const int r = qBound(x + 1, int(std::ceil((nx + nw) * W)), W);
+        const int b = qBound(y + 1, int(std::ceil((ny + nh) * H)), H);
+        return chitra::region::decodeRegion(path, QRect(x, y, r - x, b - y), out, cancelled);
+    }
+
     void run() override {
         auto cancelled = [state = m_state] { return state->cancelled.loadAcquire() != 0; };
         if (cancelled())
             return;
-        const QSize oriented = chitra::region::orientedSize(m_path);
-        QImage img;
-        if (oriented.isValid() && m_nw > 0 && m_nh > 0) {
-            const int W = oriented.width();
-            const int H = oriented.height();
-            const int x = qBound(0, int(std::floor(m_nx * W)), W - 1);
-            const int y = qBound(0, int(std::floor(m_ny * H)), H - 1);
-            const int r = qBound(x + 1, int(std::ceil((m_nx + m_nw) * W)), W);
-            const int b = qBound(y + 1, int(std::ceil((m_ny + m_nh) * H)), H);
-            img = chitra::region::decodeRegion(m_path, QRect(x, y, r - x, b - y), m_out, cancelled);
-        }
+        QImage img = decode(m_path, m_nx, m_ny, m_nw, m_nh, m_out, cancelled);
+        // A ProRAW or an over-cap original stays on the display derivative instead of
+        // failing the detail and leaving only the upscaled fit image.
+        if (img.isNull() && !m_fallback.isEmpty() && m_fallback != m_path && !cancelled())
+            img = decode(m_fallback, m_nx, m_ny, m_nw, m_nh, m_out, cancelled);
         if (cancelled())
             return;
         QMetaObject::invokeMethod(
@@ -242,6 +254,7 @@ private:
     QPointer<AsyncPhotoResponse> m_response;
     std::shared_ptr<ThumbImageProvider::ResponseState> m_state;
     QString m_path;
+    QString m_fallback;
     double m_nx = 0;
     double m_ny = 0;
     double m_nw = 0;
@@ -475,6 +488,27 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
     return response;
 }
 
+namespace {
+
+QString displayDerivativePath(CatalogDb *db, CacheManager *cache, const QString &sourceId,
+                              const QString &assetId) {
+    if (!db || !cache)
+        return {};
+    const auto asset = db->getAsset(sourceId, assetId);
+    if (!asset || asset->isVideo())
+        return {};
+    if (asset->isLocal())
+        return asset->localPath;
+    const QString primary = !asset->editedChecksum.isEmpty() ? asset->editedChecksum : asset->compositeKey();
+    if (const QString p = cache->lookupPath(primary, CacheTier::Display, false); !p.isEmpty())
+        return p;
+    if (primary != asset->compositeKey())
+        return cache->lookupPath(asset->compositeKey(), CacheTier::Display, false);
+    return {};
+}
+
+} // namespace
+
 bool ThumbImageProvider::onAssetReady(const QString &sourceId, const QString &assetId,
                                       CacheTier tier, const QString &localPath) {
     const QString key = sourceId + QLatin1Char('|') + assetId;
@@ -496,8 +530,11 @@ bool ThumbImageProvider::onAssetReady(const QString &sourceId, const QString &as
             continue;
         served = true;
         if (entry.region) {
-            m_pool.start(new RegionDecodeRunnable(resp, entry.state, localPath, entry.regionX, entry.regionY,
-                                                  entry.regionW, entry.regionH, entry.regionOut),
+            QString fallback;
+            if (tier == CacheTier::Original)
+                fallback = displayDerivativePath(m_db, m_cache, entry.sourceId, entry.assetId);
+            m_pool.start(new RegionDecodeRunnable(resp, entry.state, localPath, fallback, entry.regionX,
+                                                  entry.regionY, entry.regionW, entry.regionH, entry.regionOut),
                          2);
         } else {
             m_pool.start(
@@ -582,7 +619,8 @@ QQuickImageResponse *ThumbImageProvider::requestRegion(const QString &key, const
         ? requestedSize
         : QSize(1920, 1920);
     if (!path.isEmpty() && QFileInfo::exists(path)) {
-        m_pool.start(new RegionDecodeRunnable(response, state, path, x, y, w, h, out), 2);
+        const QString fallback = useOriginal ? displayPath() : QString();
+        m_pool.start(new RegionDecodeRunnable(response, state, path, fallback, x, y, w, h, out), 2);
         return response;
     }
 

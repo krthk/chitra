@@ -34,6 +34,50 @@ QPoint displayedToStored(int dx, int dy, int storedW, int storedH, QImageIOHandl
             (t & QImageIOHandler::TransformationFlip) ? storedH - 1 - fy : fy};
 }
 
+QPoint storedToDisplayed(int sx, int sy, int storedW, int storedH, QImageIOHandler::Transformations t) {
+    if (t == QImageIOHandler::TransformationRotate270)
+        return {sy, storedW - 1 - sx};
+    int x = sx;
+    int y = sy;
+    if (t & QImageIOHandler::TransformationMirror)
+        x = storedW - 1 - x;
+    if (t & QImageIOHandler::TransformationFlip)
+        y = storedH - 1 - y;
+    if (t & QImageIOHandler::TransformationRotate90)
+        return {storedH - 1 - y, x};
+    return {x, y};
+}
+
+QRect mapStoredRect(const QRect &storedRect, int storedW, int storedH, QImageIOHandler::Transformations t) {
+    const QPoint corners[] = {
+        storedToDisplayed(storedRect.left(), storedRect.top(), storedW, storedH, t),
+        storedToDisplayed(storedRect.right(), storedRect.top(), storedW, storedH, t),
+        storedToDisplayed(storedRect.left(), storedRect.bottom(), storedW, storedH, t),
+        storedToDisplayed(storedRect.right(), storedRect.bottom(), storedW, storedH, t),
+    };
+    int minX = corners[0].x(), maxX = minX, minY = corners[0].y(), maxY = minY;
+    for (const QPoint &p : corners) {
+        minX = qMin(minX, p.x());
+        maxX = qMax(maxX, p.x());
+        minY = qMin(minY, p.y());
+        maxY = qMax(maxY, p.y());
+    }
+    return QRect(QPoint(minX, minY), QPoint(maxX, maxY));
+}
+
+// libjpeg only DCT-scales a clip whose edges are multiples of the scale denominator.
+// Expand to an 8-pixel grid so a 2/4/8 scale can engage, then crop back.
+QRect alignStoredClip(const QRect &r, const QSize &stored) {
+    constexpr int kAlign = 8;
+    const int x0 = qMax(0, r.left() / kAlign * kAlign);
+    const int y0 = qMax(0, r.top() / kAlign * kAlign);
+    const int x1 = qMin(stored.width(), ((r.right() + kAlign) / kAlign) * kAlign);
+    const int y1 = qMin(stored.height(), ((r.bottom() + kAlign) / kAlign) * kAlign);
+    if (x1 <= x0 || y1 <= y0)
+        return r;
+    return QRect(QPoint(x0, y0), QPoint(x1 - 1, y1 - 1));
+}
+
 QRect orientedToStored(const QRect &r, const QSize &oriented, QImageIOHandler::Transformations t) {
     const bool rot = t & QImageIOHandler::TransformationRotate90;
     const int storedW = rot ? oriented.height() : oriented.width();
@@ -222,21 +266,59 @@ QImage decodeWithReader(const QString &path, const QRect &req, const QSize &maxO
     if (rect.isEmpty())
         return {};
 
-    if (!reader.supportsOption(QImageIOHandler::ClipRect)
-        && qint64(stored.width()) * stored.height() > kMaxWholeDecodePixels)
+    const bool canClip = reader.supportsOption(QImageIOHandler::ClipRect);
+    if (!canClip && qint64(stored.width()) * stored.height() > kMaxWholeDecodePixels)
         return {};
 
     const QSize out = regionOutputSize(rect.size(), maxOut);
     const QRect storedRect = orientedToStored(rect, oriented, t);
-    reader.setClipRect(storedRect);
-    if (out != rect.size())
-        reader.setScaledSize((t & QImageIOHandler::TransformationRotate90) ? out.transposed() : out);
+    QRect clip = storedRect;
+    QSize scaledStored = (t & QImageIOHandler::TransformationRotate90) ? out.transposed() : out;
+    const bool jpeg = reader.format() == QByteArrayLiteral("jpeg");
+    if (canClip && jpeg && (out.width() < rect.width() || out.height() < rect.height())) {
+        clip = alignStoredClip(storedRect, stored);
+        const QSize preOut = (t & QImageIOHandler::TransformationRotate90) ? out.transposed() : out;
+        const double fx = double(preOut.width()) / qMax(1, storedRect.width());
+        const double fy = double(preOut.height()) / qMax(1, storedRect.height());
+        scaledStored = QSize(qMax(1, int(std::lround(clip.width() * fx))),
+                             qMax(1, int(std::lround(clip.height() * fy))));
+        int denom = qMin(clip.width() / scaledStored.width(), clip.height() / scaledStored.height());
+        if (denom >= 8)
+            denom = 8;
+        else if (denom >= 4)
+            denom = 4;
+        else if (denom >= 2)
+            denom = 2;
+        else
+            denom = 1;
+        const qint64 alloc = (qint64(clip.width()) / denom) * (qint64(clip.height()) / denom);
+        const int copies = t == QImageIOHandler::TransformationNone ? 1 : 2;
+        if (alloc * copies > kMaxWholeDecodePixels)
+            return {};
+    }
+
+    reader.setClipRect(clip);
+    if (scaledStored != clip.size())
+        reader.setScaledSize(scaledStored);
     QImage img = reader.read();
     if (img.isNull())
         return {};
     // A handler that ignored the clip returns the whole oriented image.
     if (img.size() == oriented)
         img = img.copy(rect);
+    else if (clip != storedRect) {
+        const QRect alignedShown = mapStoredRect(clip, stored.width(), stored.height(), t);
+        const QRect exactShown = mapStoredRect(storedRect, stored.width(), stored.height(), t);
+        if (alignedShown.width() > 0 && alignedShown.height() > 0 && img.width() > 0) {
+            const double sx = double(img.width()) / alignedShown.width();
+            const double sy = double(img.height()) / alignedShown.height();
+            const QRect crop(int(std::floor((exactShown.left() - alignedShown.left()) * sx)),
+                             int(std::floor((exactShown.top() - alignedShown.top()) * sy)),
+                             qMax(1, int(std::lround(exactShown.width() * sx))),
+                             qMax(1, int(std::lround(exactShown.height() * sy))));
+            img = img.copy(crop.intersected(img.rect()));
+        }
+    }
     if (img.size() != out)
         img = img.scaled(out, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
     return toSrgb(std::move(img));

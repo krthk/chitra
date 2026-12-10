@@ -1558,10 +1558,21 @@ QString Backend::viewerTierPath(const LightAsset &asset, CacheTier tier) const {
 
 void Backend::resetViewerZoomFetch() {
     if (m_viewerOriginalLoading && !m_viewerOriginalKey.isEmpty()) {
-        const int sep = m_viewerOriginalKey.indexOf(QLatin1Char('|'));
-        if (sep > 0)
-            cancelAssetFromSource(m_viewerOriginalKey.left(sep), m_viewerOriginalKey.mid(sep + 1),
-                                  CacheTier::Original);
+        // The same original download may be an export or a drag-out. Cancelling it here
+        // would fail that transfer too.
+        bool shared = m_waitingExportFiles.contains(m_viewerOriginalKey);
+        const auto drag = m_dragOut.pending.constFind(m_viewerOriginalKey);
+        if (!shared && drag != m_dragOut.pending.cend()) {
+            const int idx = drag.value();
+            shared = idx >= 0 && idx < m_dragOut.sources.size()
+                && m_dragOut.sources.at(idx).fetchTier == CacheTier::Original;
+        }
+        if (!shared) {
+            const int sep = m_viewerOriginalKey.indexOf(QLatin1Char('|'));
+            if (sep > 0)
+                cancelAssetFromSource(m_viewerOriginalKey.left(sep), m_viewerOriginalKey.mid(sep + 1),
+                                      CacheTier::Original);
+        }
     }
     m_viewerOriginalLoading = false;
     m_viewerOriginalReady = false;
