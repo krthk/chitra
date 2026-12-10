@@ -398,6 +398,7 @@ private:
     void performBatchExport(const QVector<LightAsset> &assets, const QString &destDir);
     void startAsyncFileCopy(const QString &srcPath, const QString &destPath);
     void startAsyncClipboardCopy(const QString &localPath);
+    void startAsyncClipboardFileCopy(const dragout::Source &src);
     static void copyBytesAtomically(const QString &srcPath, const QString &destPath, QString *errorOut);
     void scheduleOriginalsBudgetEnforce();
     void runOriginalsBudgetEnforce();
@@ -494,6 +495,7 @@ private:
     QVector<LightAsset> m_pendingExportAssets;
     QHash<QString, QString> m_waitingExportFiles; // compositeKey -> destPath
     QString m_waitingClipboardKey;
+    dragout::Source m_waitingClipboardSource; // its fetchTier: Display for a photo, Video for a video
 
     struct DragOut {
         bool active = false;         // button held, files not handed to the system drag yet
