@@ -48,6 +48,63 @@ Agents that don't auto-discover `.agents/skills` must open the skill file direct
   against every possible breakage. This doesn't relax the guardrails above or the
   safety of the owner's photos and local data.
 
+## Leave it better than you found it (kaizen)
+
+Every change should leave Chitra a little better than it was, not only bigger.
+Small improvements made all the time keep the code, tests and docs trustworthy,
+and cost far less than an occasional big cleanup.
+
+**Fix what you trip over.** If you find something wrong while working and you are
+highly confident about it, fix it, even when it is outside the scope of your task:
+
+- stale or inaccurate docs, comments, README entries and instructions (this file
+  and the skills included);
+- dead code, unused settings, scripts or assets, leftover debug code, duplicated
+  logic, abstractions nothing needs;
+- inefficiencies: repeated work, needless I/O or allocations on hot paths, work
+  that could leave the GUI thread;
+- code or files in the wrong place, misleading names, tests that no longer assert
+  anything meaningful.
+
+*Highly confident* means you checked, not guessed: the code and history show it is
+stale or unused (search C++, QML, the sidecar, tests and scripts before deleting
+anything; `git log -S` shows why it exists), and the fix changes no behaviour the
+owner might rely on. If it needs a judgment call (UX, product scope, a performance
+trade-off, anything the guardrails cover) or you aren't sure, leave it and open an
+issue (`gh issue create`) or list it in your handoff.
+
+**Keep cleanups reviewable.**
+
+- Small fixes ride along on your branch as their own commits (`docs(...)`,
+  `refactor(...)`, `chore(...)`), never mixed into the main change, and get a line
+  in the PR description.
+- Larger ones (many files, behaviour changes, risky areas such as sync writes,
+  migrations or deletion paths) get their own issue and branch.
+- A cleanup is a change: verify it at the tier it touches. Removing code still
+  needs the tests to pass.
+- This is not a licence for reformatting, style churn or rewrites, and it never
+  touches another agent's uncommitted work.
+
+**Fix the gap, not just the bug.** Every bug is evidence that our tests missed
+something. When you fix one:
+
+1. Add a regression test at the lowest layer that reproduces it, and show it fails
+   without the fix.
+2. Ask why it escaped and close that gap, so the *class* of bug can't come back: a
+   fixture that lacks the case (an album spanning few years, a video without a
+   duration), a risk missing from the change-risk table, a QA profile or lint that
+   doesn't cover the area, a test that checked labels instead of asset identity
+   or pixels.
+3. Look for the same mistake in sibling code and fix it there too.
+
+Features work the same way: they ship with tests that pin down the
+user-observable behaviour, so a later change can't silently break them. When a
+test is flaky, slow without adding confidence, or misled you, fix or replace it
+instead of working around it.
+
+**Improve the process too.** If this file, a skill, `docs/` or a `bin/` tool was
+wrong, missed a step or cost you time, fix it in the same change.
+
 ## Performance is the first requirement
 
 The owner's top priority: the app must always feel instant, use little memory and
@@ -179,7 +236,7 @@ Rules that keep this cheap and honest:
   `architecture.md` when a contract changes; close the issue (`Closes #N`) when you
   finish it.
 
-## Plan → implement → verify → hand off
+## Plan → implement → verify → ship → hand off
 
 For application features, bug fixes, refactors and release prep (including work
 handed to you by another agent):
@@ -193,17 +250,26 @@ handed to you by another agent):
    prototype of 2–3 options in a separate worktree has worked well.
 2. **Implement** with regression tests at the lowest useful layer
    (model/DB/sidecar first; real window events for input/layout/focus). For bugs,
-   show the test fails without the fix. Never use UI labels as the only oracle:
-   assert asset identity and rendered pixels from known fixtures.
+   show the test fails without the fix and close the gap it escaped through
+   ([kaizen](#leave-it-better-than-you-found-it-kaizen)). Never use UI labels as
+   the only oracle: assert asset identity and rendered pixels from known fixtures.
 3. **Verify** following the [testing pyramid](#testing-pyramid-what-to-run-when):
    tiers 1–2 continuously while implementing, tier 3 when the change is complete,
    and the tier 4 gate (plus matching extras) once before it lands. Investigate
    every failure. Don't retry until green, skip checks
    or weaken assertions. "It builds" is not verification: if a feature draws
    something (map, video, thumbnails), confirm it actually renders.
-4. **Hand off** with: commit and dirty state, change summary, acceptance criteria
-   covered, commands and results, scorecard path, and remaining FAIL / NOT_RUN /
-   desktop or live-account gaps. Close an issue only with evidence.
+4. **Ship.** When the work is complete and the gate passes, commit, push your
+   branch and open a PR (following the template) without waiting to be asked.
+   Finished work isn't done while it sits uncommitted in a worktree. If the gate
+   fails or you are blocked on an owner decision, don't open the PR; hand off
+   with what's failing or open instead. Merging is still the owner's call (see
+   [Commits, branches, PRs and issues](#commits-branches-prs-and-issues)).
+5. **Hand off** with: the PR link, commit and dirty state, change summary,
+   acceptance criteria covered, commands and results, scorecard path, and
+   remaining FAIL / NOT_RUN / desktop or live-account gaps. List the cleanups you
+   made and the issues you filed for ones you left. Close an issue only with
+   evidence.
 
 Documentation-only edits need content and link review instead of the app gate.
 
@@ -252,7 +318,9 @@ the same time, and hands unfinished work from one to another.
 ## Commits, branches, PRs and issues
 
 - **One issue per branch/PR.** Branch `<type>/<issue>-<slug>`
-  (e.g. `feat/10-viewer-zoom`); prototypes use `proto/<slug>`.
+  (e.g. `feat/10-viewer-zoom`); prototypes use `proto/<slug>`. Small
+  [kaizen](#leave-it-better-than-you-found-it-kaizen) cleanups may ride along as
+  separate commits.
 - **Titles of commits and PRs are [Conventional Commits](https://www.conventionalcommits.org/):**
   `type(scope): summary`. Types: `feat`, `fix`, `refactor`, `perf`, `test`,
   `docs`, `style`, `chore` (plus `build`/`ci` for build or CI-only changes).
@@ -283,8 +351,10 @@ the same time, and hands unfinished work from one to another.
   and the feature gate in `docs/product.md` (bench numbers, QA scorecard, screenshots reviewed).
   The template's sections hold verification evidence; the description above them
   still follows the why-not-what rule.
-- The owner frequently asks to merge straight to `master` and push. Do that only
-  when asked. Never force-push `master`, rewrite published history, or tag a
+- **Finished work ends as an open PR.** Commit, push and open the PR yourself
+  once the gate passes; don't wait to be asked. Merging is different: land a PR
+  (`bin/land <pr>`) or merge straight to `master` only when the owner asks, which
+  they often do. Never force-push `master`, rewrite published history, or tag a
   release without being asked. Releases are cut by pushing a `v*` tag after
   `./bin/qa release` and the [release checklist](.agents/skills/chitra-qa/checklists/release.md).
 - Deferred phases, follow-ups and feature requests become GitHub issues
