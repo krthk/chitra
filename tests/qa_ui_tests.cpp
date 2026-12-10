@@ -2055,11 +2055,68 @@ private slots:
         QTRY_COMPARE(ui.backend->mapController()->totalGeoCount(), 3);
         QTRY_VERIFY(named(ui.root, "mapViewport") != nullptr);
 
-        // Frame Pacific view so SF (2 photos) is a cluster and Tokyo (1 photo) is a single pin
+        // Frame North America / Pacific view so SF (2 photos) is a cluster and Tokyo (1 photo) is a single pin
         ui.backend->mapController()->setCenterAndZoom(36.0, -170.0, 2.0);
         QTRY_COMPARE(ui.backend->mapController()->clusters().size(), 2);
         QTRY_VERIFY(named(ui.root, "mapPin_0") != nullptr);
         QTRY_VERIFY(named(ui.root, "mapPin_1") != nullptr);
+
+        // Wait for bundled offline basemap tiles to finish rendering asynchronously.
+        auto *tileLayer = named(ui.root, "mapTileLayer");
+        QVERIFY(tileLayer != nullptr);
+        auto allTilesReady = [tileLayer]() {
+            int count = 0;
+            for (QQuickItem *child : tileLayer->childItems()) {
+                if (child->inherits("QQuickImage")) {
+                    ++count;
+                    if (child->property("status").toInt() != 1)
+                        return false;
+                }
+            }
+            return count > 0;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(allTilesReady(), 10000);
+
+        // Verify attribution badge shows Natural Earth (never CARTO) and toggle button is hidden without custom URL.
+        auto *attrLabel = named(ui.root, "mapAttributionLabel");
+        QVERIFY(attrLabel != nullptr);
+        QCOMPARE(attrLabel->property("text").toString(), QString("Natural Earth"));
+        auto *tilesToggle = named(ui.root, "mapTilesToggleButton");
+        QVERIFY(tilesToggle != nullptr);
+        QVERIFY(!tilesToggle->isVisible());
+
+        // Verify rendered map viewport actually contains both offline basemap land & ocean pixels!
+        auto *viewport = named(ui.root, "mapViewport");
+        QVERIFY(viewport != nullptr);
+        {
+            const QImage frame = ui.window->grabWindow();
+            const QPointF vpTopLeft = viewport->mapToScene(QPointF(0, 0));
+            const QRect vpRect(int(vpTopLeft.x()), int(vpTopLeft.y()),
+                               int(viewport->width()), int(viewport->height()));
+            const QRect clamped = vpRect.intersected(frame.rect());
+            int oceanHits = 0;
+            int landHits = 0;
+            const QColor expectedOcean("#121C26");
+            const QColor expectedLand("#1E252D");
+            for (int y = clamped.top(); y < clamped.bottom(); y += 4) {
+                for (int x = clamped.left(); x < clamped.right(); x += 4) {
+                    const QColor c = frame.pixelColor(x, y);
+                    if (std::abs(c.red() - expectedOcean.red()) <= 4
+                        && std::abs(c.green() - expectedOcean.green()) <= 4
+                        && std::abs(c.blue() - expectedOcean.blue()) <= 4) {
+                        ++oceanHits;
+                    } else if (std::abs(c.red() - expectedLand.red()) <= 4
+                               && std::abs(c.green() - expectedLand.green()) <= 4
+                               && std::abs(c.blue() - expectedLand.blue()) <= 4) {
+                        ++landHits;
+                    }
+                }
+            }
+            QVERIFY2(oceanHits > 50 && landHits > 50,
+                     qPrintable(QString("Expected offline basemap ocean (%1) and land (%2) pixels in mapViewport")
+                                    .arg(oceanHits)
+                                    .arg(landHits)));
+        }
         QVERIFY(ui.snapshot("map-overview"));
 
         // Find the SF cluster pin (count == 2) and click it via real window mouse click!
@@ -2078,6 +2135,7 @@ private slots:
         QTRY_VERIFY(ui.backend->mapController()->drawerOpen());
         QTRY_COMPARE(ui.backend->mapController()->drawerPhotos().size(), 2);
         QTRY_VERIFY(named(ui.root, "mapDrawerTile_1") != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(allTilesReady(), 10000);
         QVERIFY(ui.snapshot("map-cluster-drawer"));
 
         // Click second photo in drawer (FERRY_BLDG.JPG) -> opens full-screen Viewer on that exact photo!
@@ -2108,6 +2166,89 @@ private slots:
         QTRY_VERIFY(!mapLoader->property("active").toBool());
         QCOMPARE(ui.backend->mapController()->totalGeoCount(), 0);
 
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void mapViewLightThemeBasemap() {
+        UiHarness ui;
+        ui.localFolders = false;
+        QVERIFY(ui.init("map-light", "en", /*light=*/true, [&](const QString &dataDir, const QString &rootDir) {
+            const QString cacheDir = QDir(rootDir).filePath("cache");
+            QDir().mkpath(cacheDir);
+            const QString sfPath = QDir(cacheDir).filePath("thumbs/sf/01/sf1.png");
+            QDir().mkpath(QFileInfo(sfPath).absolutePath());
+            if (!saveSolidPng(sfPath, QColor("#e8590c"), 160, 120))
+                return false;
+
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0});
+            chitra::LightAsset a;
+            a.sourceId = "icloud";
+            a.assetId = "sf-1";
+            a.filename = "SF.JPG";
+            a.thumbChecksum = "cs-sf1";
+            a.editedChecksum = "cs-sf1";
+            a.localDay = 20260710;
+            a.captureEpochMs = 1783641600000LL;
+            a.width = 160;
+            a.height = 120;
+            db.syncLocalAssets("icloud", {a});
+            db.setAssetLocation("icloud", "sf-1", 37.7749, -122.4194);
+            db.recordCacheEntry("cs-sf1", chitra::CacheTier::Thumb, "thumbs/sf/01/sf1.png", 1024, 1000);
+            return true;
+        }));
+
+        click(ui.window, named(ui.root, "navMap"));
+        QTRY_COMPARE(ui.backend->activeView(), QString("map"));
+        QTRY_VERIFY(named(ui.root, "mapViewport") != nullptr);
+        QTRY_COMPARE(ui.backend->mapController()->totalGeoCount(), 1);
+
+        // Frame California & West Coast at state + city zoom (z=6.2) in light theme.
+        ui.backend->mapController()->setCenterAndZoom(37.5, -121.0, 6.2);
+        auto *tileLayer = named(ui.root, "mapTileLayer");
+        QVERIFY(tileLayer != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(([tileLayer]() {
+            int count = 0;
+            for (QQuickItem *child : tileLayer->childItems()) {
+                if (child->inherits("QQuickImage")) {
+                    ++count;
+                    if (child->property("status").toInt() != 1)
+                        return false;
+                }
+            }
+            return count > 0;
+        })(), 10000);
+
+        auto *viewport = named(ui.root, "mapViewport");
+        const QImage frame = ui.window->grabWindow();
+        const QPointF vpTopLeft = viewport->mapToScene(QPointF(0, 0));
+        const QRect clamped = QRect(int(vpTopLeft.x()), int(vpTopLeft.y()),
+                                    int(viewport->width()), int(viewport->height())).intersected(frame.rect());
+        int oceanHits = 0;
+        int landHits = 0;
+        const QColor expectedOcean("#D8E5F0");
+        const QColor expectedLand("#F2F0EB");
+        for (int y = clamped.top(); y < clamped.bottom(); y += 4) {
+            for (int x = clamped.left(); x < clamped.right(); x += 4) {
+                const QColor c = frame.pixelColor(x, y);
+                if (std::abs(c.red() - expectedOcean.red()) <= 4
+                    && std::abs(c.green() - expectedOcean.green()) <= 4
+                    && std::abs(c.blue() - expectedOcean.blue()) <= 4) {
+                    ++oceanHits;
+                } else if (std::abs(c.red() - expectedLand.red()) <= 4
+                           && std::abs(c.green() - expectedLand.green()) <= 4
+                           && std::abs(c.blue() - expectedLand.blue()) <= 4) {
+                    ++landHits;
+                }
+            }
+        }
+        QVERIFY2(oceanHits > 50 && landHits > 50,
+                 qPrintable(QString("Expected light basemap ocean (%1) and land (%2) pixels")
+                                .arg(oceanHits)
+                                .arg(landHits)));
+        QVERIFY(ui.snapshot("map-light"));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 };

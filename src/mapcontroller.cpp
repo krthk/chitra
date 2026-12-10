@@ -64,6 +64,11 @@ void MapController::setTileProvider(MapTileProvider *provider) {
     m_tileProvider = provider;
     if (m_tileProvider)
         m_tileProvider->setTilesEnabled(m_tilesEnabled);
+    emit tilesEnabledChanged();
+}
+
+bool MapController::hasCustomTileSource() const {
+    return m_tileProvider && m_tileProvider->hasCustomUrlTemplate();
 }
 
 double MapController::lonToWorldX(double lon) {
@@ -117,6 +122,7 @@ void MapController::setTilesEnabled(bool enabled) {
     if (m_tilesEnabled == effective)
         return;
     m_tilesEnabled = effective;
+    ++m_tileRevision;
     if (m_tileProvider)
         m_tileProvider->setTilesEnabled(m_tilesEnabled);
     if (!m_dataDir.isEmpty()) {

@@ -120,6 +120,7 @@ Item {
                 Button {
                     id: tilesToggleBtn
                     objectName: "mapTilesToggleButton"
+                    visible: root.controller && root.controller.hasCustomTileSource
                     enabled: root.controller && !root.controller.offline
                     implicitHeight: 32
                     leftPadding: 10
@@ -303,26 +304,31 @@ Item {
                     }
                 }
 
-                // Slippy Map tile layer
+                // Slippy Map tile layer (bundled offline basemap by default; optional custom online tiles)
                 Item {
                     id: tileLayer
+                    objectName: "mapTileLayer"
                     anchors.fill: parent
-                    visible: root.controller && root.controller.tilesEnabled
+                    visible: root.controller !== null
 
                     Repeater {
-                        model: (root.controller && root.controller.tilesEnabled) ? root.controller.visibleTiles : []
+                        model: root.controller ? root.controller.visibleTiles : []
                         delegate: Image {
                             required property var modelData
-                            x: Math.floor(modelData.screenX)
-                            y: Math.floor(modelData.screenY)
-                            width: Math.ceil(modelData.tileSize) + 1
-                            height: Math.ceil(modelData.tileSize) + 1
+                            readonly property int pxX: Math.round(modelData.screenX)
+                            readonly property int pxY: Math.round(modelData.screenY)
+                            x: pxX
+                            y: pxY
+                            width: Math.max(1, Math.round(modelData.screenX + modelData.tileSize) - pxX)
+                            height: Math.max(1, Math.round(modelData.screenY + modelData.tileSize) - pxY)
                             asynchronous: true
                             cache: false
                             smooth: true
                             fillMode: Image.Stretch
                             source: "image://maptile/" + root.tileStyle + "/"
                                     + modelData.z + "/" + modelData.x + "/" + modelData.y
+                                    + (root.controller && root.controller.tileRevision > 0
+                                       ? "?v=" + root.controller.tileRevision : "")
                         }
                     }
                 }
@@ -640,9 +646,9 @@ Item {
                     }
                 }
 
-                // Subtle tile attribution badge when online tiles are active
+                // Subtle basemap attribution badge
                 Rectangle {
-                    visible: root.controller && root.controller.tilesEnabled
+                    visible: root.controller !== null
                     anchors.left: parent.left
                     anchors.bottom: parent.bottom
                     anchors.margins: 10
@@ -654,8 +660,14 @@ Item {
 
                     Label {
                         id: attrLabel
+                        objectName: "mapAttributionLabel"
                         anchors.centerIn: parent
-                        text: "© OpenStreetMap · CARTO"
+                        text: {
+                            const _l = root.languageKey
+                            if (root.controller && root.controller.hasCustomTileSource && root.controller.tilesEnabled)
+                                return qsTr("Custom map tiles")
+                            return "Natural Earth"
+                        }
                         font.pixelSize: 10
                         color: root.lightTheme ? "#333333" : "#CCCCCC"
                     }

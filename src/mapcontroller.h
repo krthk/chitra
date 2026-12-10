@@ -35,6 +35,8 @@ class MapController : public QObject {
     Q_PROPERTY(QVariantList clusters READ clusters NOTIFY clustersChanged)
     Q_PROPERTY(QVariantList visibleTiles READ visibleTiles NOTIFY viewportChanged)
     Q_PROPERTY(bool tilesEnabled READ tilesEnabled WRITE setTilesEnabled NOTIFY tilesEnabledChanged)
+    Q_PROPERTY(bool hasCustomTileSource READ hasCustomTileSource NOTIFY tilesEnabledChanged)
+    Q_PROPERTY(int tileRevision READ tileRevision NOTIFY tilesEnabledChanged)
     Q_PROPERTY(bool offline READ offline CONSTANT)
     Q_PROPERTY(bool drawerOpen READ drawerOpen NOTIFY drawerChanged)
     Q_PROPERTY(QString drawerTitle READ drawerTitle NOTIFY drawerChanged)
@@ -74,6 +76,8 @@ public:
     QVariantList clusters() const { return m_clustersList; }
     QVariantList visibleTiles() const { return m_visibleTiles; }
     bool tilesEnabled() const { return m_tilesEnabled; }
+    bool hasCustomTileSource() const;
+    int tileRevision() const { return m_tileRevision; }
     bool offline() const { return m_offline; }
     bool drawerOpen() const { return m_drawerOpen; }
     QString drawerTitle() const { return m_drawerTitle; }
@@ -145,6 +149,7 @@ private:
     MapTileProvider *m_tileProvider = nullptr; // non-owning
     bool m_offline = false;
     bool m_tilesEnabled = true;
+    int m_tileRevision = 0;
 
     double m_centerLat = 20.0;
     double m_centerLon = 0.0;

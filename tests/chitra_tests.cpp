@@ -39,6 +39,7 @@
 #include "filepicker.h"
 #include "guiwatchdog.h"
 #include "localfoldersource.h"
+#include "basemap.h"
 #include "mapcontroller.h"
 #include "maptileprovider.h"
 #include "memorytuning.h"
@@ -2482,25 +2483,168 @@ private slots:
         QCOMPARE(viewerSpy.first().at(0).toStringList(), QStringList({"icloud|sf-1", "icloud|sf-2", "icloud|sf-3"}));
         QCOMPARE(viewerSpy.first().at(1).toInt(), 1);
 
-        chitra::MapTileProvider tileProv(dir.path(), /*offline=*/true);
-        const QString cachedTilePath = tileProv.tileDiskPath("dark", 2, 1, 1);
-        QDir().mkpath(QFileInfo(cachedTilePath).absolutePath());
-        QVERIFY(writeTestImage(cachedTilePath, QColor("#2266aa"), 256, 256));
+        // Default MapTileProvider has no third-party URL and renders the bundled offline basemap
+        // even when offline=true and even if stale legacy CARTO tiles exist in maptiles/dark/...
+        const QString legacyPath = QDir(dir.path()).filePath("maptiles/dark/2/1/1.png");
+        QDir().mkpath(QFileInfo(legacyPath).absolutePath());
+        QVERIFY(writeTestImage(legacyPath, QColor("#ff00ff"), 256, 256));
 
-        std::unique_ptr<QQuickImageResponse> hitResp(tileProv.requestImageResponse("dark/2/1/1", QSize(256, 256)));
+        chitra::MapTileProvider offlineProv(dir.path(), /*offline=*/true);
+        QVERIFY(!offlineProv.hasCustomUrlTemplate());
+        QVERIFY(offlineProv.tileUrl("dark", 2, 1, 1).isEmpty());
+        QVERIFY(offlineProv.tileDiskPath("dark", 2, 1, 1).isEmpty());
+
+        std::unique_ptr<QQuickImageResponse> baseResp(offlineProv.requestImageResponse("dark/2/1/1", QSize(256, 256)));
+        QSignalSpy baseDone(baseResp.get(), &QQuickImageResponse::finished);
+        QTRY_COMPARE(baseDone.count(), 1);
+        std::unique_ptr<QQuickTextureFactory> baseTex(baseResp->textureFactory());
+        QVERIFY(baseTex != nullptr);
+        const QImage baseImg = baseTex->image();
+        QCOMPARE(baseImg.width(), chitra::Basemap::kDefaultTilePixels);
+        QCOMPARE(baseImg.height(), chitra::Basemap::kDefaultTilePixels);
+        // Must NOT load the legacy magenta tile planted at maptiles/dark/2/1/1.png.
+        QVERIFY(baseImg.pixelColor(10, 10) != QColor("#ff00ff"));
+
+        // Optional custom URL template namespaces disk cache per URL and falls back to bundled basemap on miss.
+        const QString urlA = QStringLiteral("https://tiles-a.example/{style}/{z}/{x}/{y}.png");
+        const QString urlB = QStringLiteral("https://tiles-b.example/{style}/{z}/{x}/{y}.png");
+        chitra::MapTileProvider customProv(dir.path(), /*offline=*/false, urlA);
+        QVERIFY(customProv.hasCustomUrlTemplate());
+        QCOMPARE(customProv.tileUrl("dark", 2, 1, 1), QString("https://tiles-a.example/dark/2/1/1.png"));
+        const QString pathA = customProv.tileDiskPath("dark", 2, 1, 1);
+        QVERIFY(!pathA.isEmpty());
+
+        chitra::MapTileProvider customProvB(dir.path(), /*offline=*/false, urlB);
+        const QString pathB = customProvB.tileDiskPath("dark", 2, 1, 1);
+        QVERIFY(!pathB.isEmpty());
+        QVERIFY(pathA != pathB);
+
+        QDir().mkpath(QFileInfo(pathA).absolutePath());
+        QVERIFY(writeTestImage(pathA, QColor("#2266aa"), 256, 256));
+
+        std::unique_ptr<QQuickImageResponse> hitResp(customProv.requestImageResponse("dark/2/1/1", QSize(256, 256)));
         QSignalSpy hitDone(hitResp.get(), &QQuickImageResponse::finished);
         QTRY_COMPARE(hitDone.count(), 1);
-        std::unique_ptr<QQuickTextureFactory> tex(hitResp->textureFactory());
-        QVERIFY(tex != nullptr);
-        QCOMPARE(tex->image().pixelColor(10, 10), QColor("#2266aa"));
+        std::unique_ptr<QQuickTextureFactory> hitTex(hitResp->textureFactory());
+        QVERIFY(hitTex != nullptr);
+        QCOMPARE(hitTex->image().pixelColor(10, 10), QColor("#2266aa"));
 
-        std::unique_ptr<QQuickImageResponse> missResp(tileProv.requestImageResponse("dark/2/3/3", QSize(256, 256)));
+        // Toggling online custom tiles off switches back to the bundled offline basemap.
+        customProv.setTilesEnabled(false);
+        std::unique_ptr<QQuickImageResponse> toggledResp(customProv.requestImageResponse("dark/2/1/1", QSize(256, 256)));
+        QSignalSpy toggledDone(toggledResp.get(), &QQuickImageResponse::finished);
+        QTRY_COMPARE(toggledDone.count(), 1);
+        std::unique_ptr<QQuickTextureFactory> toggledTex(toggledResp->textureFactory());
+        QVERIFY(toggledTex != nullptr);
+        QVERIFY(toggledTex->image().pixelColor(10, 10) != QColor("#2266aa"));
+
+        // Cache miss with custom URL while offline falls back cleanly to bundled basemap.
+        chitra::MapTileProvider customOffline(dir.path(), /*offline=*/true, urlA);
+        std::unique_ptr<QQuickImageResponse> missResp(customOffline.requestImageResponse("dark/2/3/3", QSize(256, 256)));
         QSignalSpy missDone(missResp.get(), &QQuickImageResponse::finished);
         QTRY_COMPARE(missDone.count(), 1);
+        std::unique_ptr<QQuickTextureFactory> missTex(missResp->textureFactory());
+        QVERIFY(missTex != nullptr);
+        QCOMPARE(missTex->image().width(), chitra::Basemap::kDefaultTilePixels);
 
-        std::unique_ptr<QQuickImageResponse> cancelResp(tileProv.requestImageResponse("light/2/0/0", QSize(256, 256)));
+        std::unique_ptr<QQuickImageResponse> cancelResp(offlineProv.requestImageResponse("light/2/0/0", QSize(256, 256)));
         cancelResp->cancel();
         QTest::qWait(50);
+    }
+
+    void offlineBasemapRenderingAndCorruptionResilience() {
+        const QString basemapPath = chitra::Basemap::findBasemapFile();
+        QVERIFY2(!basemapPath.isEmpty() && QFileInfo::exists(basemapPath),
+                 "Bundled share/basemap/world.cbm must be discoverable");
+
+        chitra::Basemap bm(basemapPath);
+        QVERIFY(!bm.isValid()); // Lazy: not loaded until first render
+
+        auto hasColorNear = [](const QImage &img, const QColor &target, int tol = 10) {
+            for (int y = 0; y < img.height(); y += 2) {
+                for (int x = 0; x < img.width(); x += 2) {
+                    const QColor c = img.pixelColor(x, y);
+                    if (std::abs(c.red() - target.red()) <= tol
+                        && std::abs(c.green() - target.green()) <= tol
+                        && std::abs(c.blue() - target.blue()) <= tol) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        };
+
+        // 1. Dark and light ocean tile (South Pacific: z=4, x=1, y=10)
+        const QImage darkOcean = bm.renderTile("dark", 4, 1, 10, 256);
+        const QImage lightOcean = bm.renderTile("light", 4, 1, 10, 256);
+        QVERIFY(bm.isValid());
+        QCOMPARE(darkOcean.size(), QSize(256, 256));
+        QCOMPARE(lightOcean.size(), QSize(256, 256));
+        QCOMPARE(darkOcean.pixelColor(128, 128), QColor("#121C26"));
+        QCOMPARE(lightOcean.pixelColor(128, 128), QColor("#D8E5F0"));
+
+        // 2. San Francisco Bay Area coastal tile at z=6 (x=10, y=24) has BOTH ocean & land
+        //    plus coastline/border/label detail in both dark and light themes.
+        const QImage sfDark = bm.renderTile("dark", 6, 10, 24, 512);
+        const QImage sfLight = bm.renderTile("light", 6, 10, 24, 512);
+        QVERIFY(!sfDark.isNull());
+        QVERIFY(!sfLight.isNull());
+        QVERIFY(hasColorNear(sfDark, QColor("#121C26")));  // ocean
+        QVERIFY(hasColorNear(sfDark, QColor("#1E252D")));  // land
+        QVERIFY(hasColorNear(sfLight, QColor("#D8E5F0"))); // ocean
+        QVERIFY(hasColorNear(sfLight, QColor("#F2F0EB"))); // land
+        QVERIFY(sfDark != sfLight);
+
+        // 3. Overzoomed city-level tile (San Francisco z=10, x=163, y=395) still renders land + water
+        const QImage sfZ10 = bm.renderTile("dark", 10, 163, 395, 512);
+        QVERIFY(!sfZ10.isNull());
+        QVERIFY(hasColorNear(sfZ10, QColor("#121C26")));
+        QVERIFY(hasColorNear(sfZ10, QColor("#1E252D")));
+
+        // 4. Unload releases memory and transparently reloads on next render
+        bm.unload();
+        QVERIFY(!bm.isValid());
+        const QImage sfDarkReloaded = bm.renderTile("dark", 6, 10, 24, 512);
+        QVERIFY(bm.isValid());
+        QCOMPARE(sfDarkReloaded, sfDark);
+
+        // 5. Missing and corrupt basemap files fail gracefully without crashing
+        QTemporaryDir dir;
+        chitra::Basemap missing(dir.filePath("does-not-exist.cbm"));
+        QVERIFY(!missing.ensureLoaded());
+        QVERIFY(missing.renderTile("dark", 2, 1, 1, 256).isNull());
+
+        const QString badMagicPath = dir.filePath("bad-magic.cbm");
+        {
+            QFile f(badMagicPath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("NOPE12345678901234567890");
+        }
+        chitra::Basemap badMagic(badMagicPath);
+        QVERIFY(!badMagic.ensureLoaded());
+        QVERIFY(badMagic.renderTile("dark", 2, 1, 1, 256).isNull());
+
+        // Truncated valid file must also be rejected cleanly
+        const QString truncPath = dir.filePath("truncated.cbm");
+        {
+            QFile src(basemapPath);
+            QVERIFY(src.open(QIODevice::ReadOnly));
+            QFile dst(truncPath);
+            QVERIFY(dst.open(QIODevice::WriteOnly));
+            dst.write(src.read(128));
+        }
+        chitra::Basemap truncated(truncPath);
+        QVERIFY(!truncated.ensureLoaded());
+        QVERIFY(truncated.renderTile("dark", 2, 1, 1, 256).isNull());
+
+        // MapTileProvider with missing basemap completes with transparent fallback tile (no hang/crash)
+        chitra::MapTileProvider missingProv(dir.path(), /*offline=*/true, QString(), dir.filePath("nope.cbm"));
+        std::unique_ptr<QQuickImageResponse> fallbackResp(missingProv.requestImageResponse("dark/2/1/1", QSize(256, 256)));
+        QSignalSpy fallbackDone(fallbackResp.get(), &QQuickImageResponse::finished);
+        QTRY_COMPARE(fallbackDone.count(), 1);
+        std::unique_ptr<QQuickTextureFactory> fallbackTex(fallbackResp->textureFactory());
+        QVERIFY(fallbackTex != nullptr);
+        QCOMPARE(fallbackTex->image().pixelColor(0, 0).alpha(), 0);
     }
 };
 
