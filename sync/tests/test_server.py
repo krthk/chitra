@@ -979,8 +979,11 @@ class SyncServerTests(unittest.TestCase):
                 self.assertFalse(cookie_file.exists())
                 self.assertEqual(cleared_keyring, [True])
                 events = _parse_events(out)
-                self.assertEqual(events[-1]["event"], "auth_state")
-                self.assertEqual(events[-1]["state"], "needs_login")
+                # Protocol v2: the auth_state is followed by the capabilities it leaves.
+                self.assertEqual(events[-2]["event"], "auth_state")
+                self.assertEqual(events[-2]["state"], "needs_login")
+                self.assertEqual(events[-1]["event"], "capabilities")
+                self.assertFalse(any(v for k, v in events[-1].items() if k != "event"))
             finally:
                 srv.shutdown()
 
@@ -2167,6 +2170,103 @@ class SyncServerTests(unittest.TestCase):
                 self.assertTrue(any("sh-397.jpg" in u for u in fetched_urls))
             finally:
                 srv.shutdown()
+
+
+class SyncProtocolV2Tests(unittest.TestCase):
+    """Sync Protocol v2 contract (docs/sync-protocol.md): hello and the capabilities event."""
+
+    KEYS = ["canFavorite", "canHide", "canDelete", "canUpload", "canAlbums"]
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        root = Path(self._tmp.name)
+        self.out = io.StringIO()
+        self.srv = SyncServer(
+            db_path=root / "catalog.db",
+            cache_dir=root / "cache",
+            session_dir=root / "sess",
+            out_stream=self.out,
+            err_stream=io.StringIO(),
+            service_factory=lambda *a, **kw: _FakeService({}),
+            load_apple_id_fn=lambda: "alice@example.com",
+            save_apple_id_fn=lambda _: True,
+            clear_apple_id_fn=lambda: True,
+        )
+
+    def tearDown(self) -> None:
+        self.srv.shutdown()
+        self._tmp.cleanup()
+
+    def _events(self, name: str) -> list[dict]:
+        return [e for e in _parse_events(self.out) if e.get("event") == name]
+
+    def _last_caps(self) -> dict:
+        caps = self._events("capabilities")
+        self.assertTrue(caps, "no capabilities event")
+        return caps[-1]
+
+    def _all(self, value: bool) -> dict:
+        return {"event": "capabilities", **{k: value for k in self.KEYS}}
+
+    def test_hello_announces_v2_and_a_baseline_with_everything_off(self) -> None:
+        self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
+        events = _parse_events(self.out)
+        self.assertEqual(events[0], {"event": "hello", "id": 1, "protocol": 2, "ok": True})
+        # Not signed in yet: nothing may be offered, whatever the switch says.
+        self.assertEqual(events[1], self._all(False))
+        self.assertEqual(list(events[1].keys())[1:], self.KEYS)
+
+    def test_capabilities_follow_authentication_after_every_auth_state(self) -> None:
+        self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
+        self.srv._do_auth_resume("alice@example.com")
+        events = _parse_events(self.out)
+        auth = [i for i, e in enumerate(events) if e.get("event") == "auth_state"]
+        self.assertEqual([events[i]["state"] for i in auth], ["authenticated"])
+        self.assertEqual(events[auth[0] + 1]["event"], "capabilities")
+        # No write command exists yet, so a signed-in sidecar with writes on still offers nothing.
+        self.assertEqual(self._last_caps(), self._all(False))
+
+    def test_writes_switch_session_and_support_all_gate_a_capability(self) -> None:
+        with patch.dict(server_mod.WRITE_SUPPORT, {"canFavorite": True, "canHide": True}):
+            self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
+            self.srv._do_auth_resume("alice@example.com")
+            caps = self._last_caps()
+            self.assertEqual({k for k in self.KEYS if caps[k]}, {"canFavorite", "canHide"})
+
+            # The session expiring takes every write away.
+            self.srv._emit_session_expired()
+            self.assertEqual(self._last_caps(), self._all(False))
+            self.srv._do_auth_resume("alice@example.com")
+            self.assertTrue(self._last_caps()["canFavorite"])
+
+            # Signing out does too.
+            self.srv.handle_command({"id": 2, "cmd": "sign_out"})
+            self.assertEqual(self._last_caps(), self._all(False))
+
+    def test_writes_switch_off_or_missing_disables_everything(self) -> None:
+        with patch.dict(server_mod.WRITE_SUPPORT, {k: True for k in self.KEYS}):
+            for hello in ({"icloud_writes": False}, {}, {"icloud_writes": "yes"}):
+                self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 1, **hello})
+                self.srv._do_auth_resume("alice@example.com")
+                self.assertEqual(self._last_caps(), self._all(False), hello)
+            # Turning the switch on with a fresh hello re-evaluates at once.
+            self.srv.handle_command({"id": 3, "cmd": "hello", "protocol": 2, "icloud_writes": True})
+            self.assertEqual(self._last_caps(), self._all(True))
+
+    def test_offline_or_adp_blocked_resume_offers_nothing(self) -> None:
+        from pyicloud.exceptions import PyiCloudConnectionException, PyiCloudPCSTimeoutException
+
+        with patch.dict(server_mod.WRITE_SUPPORT, {k: True for k in self.KEYS}):
+            self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
+            self.srv._do_auth_resume("alice@example.com")
+            self.assertEqual(self._last_caps(), self._all(True))
+            for exc in (PyiCloudConnectionException("down"), PyiCloudPCSTimeoutException("adp")):
+                def _raise(*a, exc=exc, **kw):
+                    raise exc
+                self.srv._factory = _raise
+                self.srv._do_auth_resume("alice@example.com")
+                self.assertIn(self._events("auth_state")[-1]["state"], ("offline", "adp_blocked"))
+                self.assertEqual(self._last_caps(), self._all(False))
 
 
 if __name__ == "__main__":

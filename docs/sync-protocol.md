@@ -1,0 +1,101 @@
+# Sync Protocol v2 (`chitra` ↔ `chitra-sync`)
+
+The contract between the UI process (`chitra`, `src/syncbridge.cpp`) and the sidecar
+(`chitra-sync serve`, `sync/src/chitra_sync/server.py`). The UI never talks to Apple;
+everything it learns about iCloud arrives through this channel. Architecture context and
+the sidecar's scale behaviour are in [architecture.md §6](architecture.md#6-sidecar-control-plane-protocol-chitra--chitra-sync).
+
+## Transport
+
+- The UI starts `chitra-sync serve --db <catalog.db> --cache-dir <cache root> --session-dir <dir>`.
+- Commands go to the sidecar's `stdin`, events come back on its `stdout`: one compact JSON
+  object per line, UTF-8, `\n`-terminated.
+- `stderr` is a free-form log. Every line passes through `redact_text()`; the UI shows it only
+  in the debug log.
+- Commands carry an increasing integer `id`. Replies to a command (`hello`, `shutdown`, some
+  `error`s) echo it; most events are unsolicited and have no `id`.
+
+## Versions and compatibility
+
+| Version | Adds |
+|---|---|
+| 1 | Everything below except the `capabilities` event and `hello.icloud_writes` |
+| 2 (F0.6) | `hello.icloud_writes`; the `capabilities` event |
+
+Versions only **add** commands, events and fields. Both ends ignore events, commands'
+extra fields and event fields they don't know, so either side can be older:
+
+- A v2 UI talking to a v1 sidecar gets no `capabilities` event and keeps every write
+  disabled.
+- A v1 UI never sends `icloud_writes`, so a v2 sidecar treats writes as switched off.
+- An unknown command gets `{"event": "error", "id": N, "code": "unknown_cmd", ...}`
+  and changes nothing.
+
+A change that would break an older peer (renaming or removing anything, changing a
+field's meaning) needs a new major design, not a version bump. Any change here must also
+update both ends' contract tests: `SyncProtocolV2Tests` in `sync/tests/test_server.py` and
+`syncProtocolV2CapabilitiesComeFromTheSidecar` in `tests/chitra_tests.cpp`.
+
+## Commands (`chitra` → `chitra-sync`)
+
+| Command | Fields | Effect |
+|---|---|---|
+| `hello` | `protocol` (int, the UI's version), `icloud_writes` (bool, v2) | Handshake; always the first command. Replies with `hello`, then `capabilities` |
+| `auth_resume` | `apple_id` (optional; else the one saved in the keyring) | Reuse the cached trusted session. Never prompts or sends a password |
+| `auth_login` | `apple_id`, `password` | SRP login. The password lives in memory only and is never logged |
+| `auth_2fa` | `code` | Submit the 6-digit code and trust the session |
+| `sign_out` | — | Drop the session cookies and saved Apple ID. Never touches the catalog or cache |
+| `sync_start` | `mode`: `incremental` \| `full` | Start a sync unless one is running; ignored while signed out |
+| `fetch_assets` | `tier`: `thumb` \| `display` \| `original` \| `video`, `asset_ids`, `priority`: `high` \| `normal` | Queue downloads (see the download queue in architecture.md §6) |
+| `cancel_fetches` | `tier`, `asset_ids` | Drop queued downloads the UI no longer needs |
+| `shutdown` | — | Reply `shutdown`, finish in-flight work, checkpoint the WAL and exit 0 |
+
+There are no write commands yet. iCloud writes (favorite, hide, delete, upload, albums)
+arrive in P2 as new commands, each gated by its capability below.
+
+## Events (`chitra-sync` → `chitra`)
+
+| Event | Fields | Meaning |
+|---|---|---|
+| `hello` | `id`, `protocol` (the sidecar's version), `ok` | Handshake reply |
+| `capabilities` | `canFavorite`, `canHide`, `canDelete`, `canUpload`, `canAlbums` (bools) | v2. The writes the UI may offer right now. See below |
+| `auth_state` | `state`: `authenticated` \| `needs_login` \| `needs_2fa` \| `adp_blocked` \| `session_expired` \| `offline`, `apple_id`, `hint` | Session state for the sign-in, 2FA and status UI. `authenticated` makes the UI start an incremental sync |
+| `sync_progress` | `zone`, `synced`, `total`, `phase`: `crawl` \| `changes` \| `albums` \| `idle` | Status-bar progress, throttled. `idle` ends a sync, including one that failed |
+| `catalog_batch` | `inserted`, `updated`, `deleted` | Committed catalog changes: a reload signal, coalesced to at most one per second (architecture.md §6) |
+| `albums_updated` | — | Album metadata or membership changed |
+| `locations_updated` | `updated` | Coordinates were backfilled; the map reloads |
+| `asset_ready` | `source_id`, `asset_id`, `tier`, `cache_key`, `rel_path` | A download is in the cache at `rel_path` (relative to the cache root; the UI rejects paths that escape it) |
+| `asset_progress` | `asset_id`, `tier`, `received`, `total` | Byte progress of a large download, throttled |
+| `asset_failed` | `source_id`, `asset_id`, `tier`, `reason` | A download gave up; `reason` is redacted, user-readable text |
+| `shutdown` | `id`, `ok` | Reply to `shutdown` |
+| `error` | `id` (optional), `code`, `message` | `code` is one of `auth`, `network`, `protocol` (unparseable line), `unknown_cmd`, `schema_error`, `schema_too_new`, `schema_migration_failed`. Schema errors are sent before the sidecar exits with status 3. `message` is redacted |
+
+## Capabilities (v2)
+
+```json
+{"event":"capabilities","canFavorite":false,"canHide":false,"canDelete":false,"canUpload":false,"canAlbums":false}
+```
+
+A capability is true only when all of these hold:
+
+1. **The `icloud.writes` switch is on.** The UI reads it at startup (`CHITRA_ICLOUD_WRITES`,
+   else `writes` under `[icloud]` in `settings.ini`; off by default) and sends it with `hello`.
+2. **The session is usable**: signed in, not expired, not offline, not blocked by
+   Advanced Data Protection.
+3. **The sidecar implements that write.** Today none is implemented, so every capability is
+   false whatever the switch says. Each P2 write command flips its entry in
+   `WRITE_SUPPORT` in `server.py` when it lands.
+
+When it is sent: after every `hello`, and right after every `auth_state` event. So the UI
+always holds the capabilities that match the current session, and losing the session
+(sign-out, expiry, ADP, offline) takes every write away in the same breath.
+
+How the UI uses it (`ICloudSource::capabilities()`, `Backend.canFavorite` … `canAlbums` in QML):
+
+- Everything is false until a `capabilities` event says otherwise, and again whenever the
+  sidecar is restarted, exits or crashes.
+- Only a JSON `true` enables a flag. A missing, non-boolean or unknown key is ignored and
+  leaves that write off.
+- Write actions (buttons, shortcuts, menu items) bind their enabled state to these
+  properties instead of hard-coding it. The sidecar still re-checks each write command
+  itself; capabilities decide what the UI offers, not what is safe to execute.

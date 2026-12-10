@@ -63,6 +63,7 @@ Backend::Options Backend::defaultOptions() {
     opts.syncExecutable = cli::findSyncExecutable(QCoreApplication::applicationDirPath());
     opts.autoStartICloud = qEnvironmentVariable("CHITRA_OFFLINE") != QLatin1String("1");
     opts.localFolders = readLocalFoldersFlag(opts.dataDir);
+    opts.icloudWrites = readICloudWritesFlag(opts.dataDir);
     // The bench harness must never start the sidecar, so never touches the network.
     if (qEnvironmentVariableIsSet("CHITRA_BENCH")) {
         opts.syncExecutable.clear();
@@ -71,15 +72,28 @@ Backend::Options Backend::defaultOptions() {
     return opts;
 }
 
-bool Backend::readLocalFoldersFlag(const QString &dataDir) {
-    const QString env = qEnvironmentVariable("CHITRA_EXPERIMENTAL_LOCAL_FOLDERS").trimmed().toLower();
+namespace {
+
+// A boolean switch read once at startup: the env var (1/true/yes/on, anything else is off)
+// wins over the key in dataDir/settings.ini.
+// TODO(F0.4): move these to the same group and key in ~/.config/chitra/config.toml.
+bool readStartupFlag(const char *envVar, const QString &key, const QString &dataDir) {
+    const QString env = qEnvironmentVariable(envVar).trimmed().toLower();
     if (!env.isEmpty())
         return env == QLatin1String("1") || env == QLatin1String("true")
             || env == QLatin1String("yes") || env == QLatin1String("on");
-    // TODO(F0.4): move to `[experimental] local_folders` in ~/.config/chitra/config.toml.
-    // Until then it lives in settings.ini as the same [experimental] group and key.
     QSettings settings(QDir(dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
-    return settings.value(QStringLiteral("experimental/local_folders"), false).toBool();
+    return settings.value(key, false).toBool();
+}
+
+} // namespace
+
+bool Backend::readLocalFoldersFlag(const QString &dataDir) {
+    return readStartupFlag("CHITRA_EXPERIMENTAL_LOCAL_FOLDERS", QStringLiteral("experimental/local_folders"), dataDir);
+}
+
+bool Backend::readICloudWritesFlag(const QString &dataDir) {
+    return readStartupFlag("CHITRA_ICLOUD_WRITES", QStringLiteral("icloud/writes"), dataDir);
 }
 
 Backend::Backend(QObject *parent)
@@ -102,6 +116,8 @@ Backend::~Backend() {
     m_budgetTimer.stop();
     m_noticeTimer.stop();
     if (m_icloudSource) {
+        // Stopping resets its capabilities; nothing here should react to that any more.
+        disconnect(m_icloudSource.get(), nullptr, this, nullptr);
         m_icloudSource->stop();
         m_icloudSource.reset();
     }
@@ -238,8 +254,10 @@ void Backend::initialize(bool autoStartICloud) {
         setError(msg);
     });
 
-    m_icloudSource = std::make_unique<ICloudSource>(&m_db, &m_cache, m_opts.sessionDir, m_opts.syncExecutable);
+    m_icloudSource = std::make_unique<ICloudSource>(&m_db, &m_cache, m_opts.sessionDir, m_opts.syncExecutable,
+                                                    m_opts.icloudWrites);
     attachSource(m_icloudSource.get());
+    connect(m_icloudSource.get(), &ICloudSource::capabilitiesChanged, this, &Backend::capabilitiesChanged);
     connect(m_icloudSource.get(), &ICloudSource::debugLogLine, this, [this](const QString &line) {
         appendDebugLog(line);
     });
