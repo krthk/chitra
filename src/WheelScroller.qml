@@ -39,6 +39,11 @@ WheelHandler {
 
     orientation: Qt.Vertical
     acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+    enabled: flickable !== null && flickable.visible
+    onEnabledChanged: {
+        if (!enabled)
+            stop()
+    }
 
     function minY() {
         return flickable.originY
@@ -92,7 +97,9 @@ WheelHandler {
         }
         const boost = 1 + Math.max(0, Math.min(maxBoost - 1, (notchRate - boostFromRate) / boostPerRate))
 
-        if (!easeAnim.running)
+        // A key or rail jump may have moved the view since the last frame. Check
+        // before overwriting lastWrittenY, so this notch cannot revive a stale target.
+        if (!easeAnim.running || Math.abs(f.contentY - lastWrittenY) > 0.5)
             targetY = f.contentY
         targetY = clampY(targetY + notches * pixelsPerNotch * boost)
         if (Math.abs(targetY - f.contentY) < 0.5)
@@ -105,8 +112,8 @@ WheelHandler {
     property FrameAnimation easeAnim: FrameAnimation {
         onTriggered: {
             const f = scroller.flickable
-            if (!f || Math.abs(f.contentY - scroller.lastWrittenY) > 0.5) {
-                // Something else moved the view; let it win.
+            if (!f || !f.visible || Math.abs(f.contentY - scroller.lastWrittenY) > 0.5) {
+                // Hidden views stay put; otherwise let external movement win.
                 stop()
                 return
             }

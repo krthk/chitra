@@ -2545,6 +2545,82 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    void wheelAfterNavigationKeepsJump_data() {
+        QTest::addColumn<bool>("railJump");
+        QTest::newRow("end-key") << false;
+        QTest::newRow("timeline-rail") << true;
+    }
+
+    void wheelAfterNavigationKeepsJump() {
+        QFETCH(bool, railJump);
+        UiHarness ui;
+        QVERIFY(ui.init("wheel-navigation", "en", false, seedMultiYearCatalog));
+        auto *grid = named(ui.root, "gridList");
+        QVERIFY(grid);
+        QTRY_VERIFY(ui.visibleTile("local:qa|2026-12-0"));
+        auto *march = railJump ? ui.scrollScrubberToMonth(2019, 3) : nullptr;
+        QVERIFY(!railJump || march);
+        const qreal start = grid->property("contentY").toReal();
+        waylandWheel(ui.window, grid, -1);
+
+        // Use QtTest's synchronous window-input primitives: its click helpers
+        // process queued events, which could run a frame and hide this race.
+        if (railJump) {
+            const QPointF pos = march->mapToScene(QPointF(march->width() / 2, march->height() / 2));
+            const QPointF global = ui.window->mapToGlobal(pos);
+            qt_handleMouseEvent(ui.window, pos, global, Qt::LeftButton, Qt::LeftButton,
+                                QEvent::MouseButtonPress, Qt::NoModifier, QTest::lastMouseTimestamp += 10);
+            qt_handleMouseEvent(ui.window, pos, global, Qt::NoButton, Qt::LeftButton,
+                                QEvent::MouseButtonRelease, Qt::NoModifier, QTest::lastMouseTimestamp += 10);
+        } else {
+            qt_handleKeyEvent(ui.window, QEvent::KeyPress, Qt::Key_End, Qt::NoModifier);
+            qt_handleKeyEvent(ui.window, QEvent::KeyRelease, Qt::Key_End, Qt::NoModifier);
+        }
+        const qreal jumpedY = grid->property("contentY").toReal();
+        QVERIFY(jumpedY > start + 10000);
+        waylandWheel(ui.window, grid, -1);
+        QTest::qWait(650);
+        QVERIFY2(grid->property("contentY").toReal() >= jumpedY - 0.5,
+                 qPrintable(QStringLiteral("Pending ease undid jump from %1 to %2")
+                                .arg(jumpedY).arg(grid->property("contentY").toReal())));
+        if (!railJump)
+            ui.verifyTileRenderedColor("local:qa|2018-01-5", isGreenPixel, "oldest asset after End");
+
+        // Navigation still works after cancelling the old target.
+        pressKey(ui.window, Qt::Key_Home);
+        ui.verifyTileRenderedColor("local:qa|2026-12-0", isGreenPixel, "newest asset after Home");
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void openingViewerCancelsWheelEase() {
+        UiHarness ui;
+        QVERIFY(ui.init("wheel-viewer", "en", false, seedMultiYearCatalog));
+        auto *grid = named(ui.root, "gridList");
+        QVERIFY(grid);
+        QTRY_VERIFY(ui.visibleTile("local:qa|2026-12-0"));
+        pressKey(ui.window, Qt::Key_Home);
+        const qreal start = grid->property("contentY").toReal();
+        for (int i = 0; i < 6; ++i)
+            waylandWheel(ui.window, grid, -1);
+        QTRY_VERIFY(grid->property("contentY").toReal() > start);
+        pressKey(ui.window, Qt::Key_Return);
+        QVERIFY(ui.backend->viewerOpen());
+        QVERIFY(!grid->isVisible());
+        QCOMPARE(ui.backend->viewerAsset().value("filename").toString(), QString("2026-12-0.png"));
+        const qreal openedY = grid->property("contentY").toReal();
+        QTest::qWait(650);
+        QCOMPARE(grid->property("contentY").toReal(), openedY);
+
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(grid->isVisible());
+        QCOMPARE(grid->property("contentY").toReal(), openedY);
+        waylandWheel(ui.window, grid, -1);
+        QTRY_VERIFY(grid->property("contentY").toReal() > openedY);
+        pressKey(ui.window, Qt::Key_Home);
+        ui.verifyTileRenderedColor("local:qa|2026-12-0", isGreenPixel, "newest asset after returning");
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // 13b. Scrolling down never flashes the newest year on the timeline rail. The rail
     //      follows the row at the top of the viewport; when that probe fell in the gap
     //      between two rows it used to fall back to row 0 (the newest year).
