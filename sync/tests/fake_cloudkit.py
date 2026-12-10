@@ -1,0 +1,404 @@
+"""Deterministic fake CloudKit Photos zone for sidecar scale tests (F0.8b).
+
+Replaces pyicloud at the CloudKit boundary: the production ``SyncServer`` code
+paths (newest-first crawl via ``_get_photos_at``, ``iter_changes``, batched
+``records/lookup`` + ``_process_photo_list_response`` and ``asset.download``)
+run unchanged against it. Nothing here touches the network.
+
+The remote zone is a list of integer keys, newest first. Key ``k`` is asset
+``<prefix>A<k>`` with master ``<prefix>M<k>``, captured at ``T0 + k * step``,
+so a larger key is newer. Assets are built on demand from their key, so a
+300k-asset zone costs a few MB in the test process, not the size of 300k
+pyicloud objects.
+
+Every remote mutation appends to a change log; a sync token is a position in
+that log (``tok-<zone>-<n>``), and ``iter_changes(since=...)`` replays it in
+pages, moving ``current_sync_token`` forward page by page the way pyicloud
+does. Tombstones have ``record_type=None`` like pyicloud's ``CKTombstoneRecord``.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import random
+import threading
+import time
+from array import array
+from types import SimpleNamespace
+from typing import Any, Callable, Iterator
+
+from pyicloud.services.photos.models import PhotoChangeEvent
+
+T0 = dt.datetime(2015, 1, 1, tzinfo=dt.timezone.utc)
+CHANGES_PAGE = 200
+
+
+class Fault(Exception):
+    """Raised by fault hooks to simulate a network failure at a chosen point."""
+
+
+class _Fields:
+    __slots__ = ("_data",)
+
+    def __init__(self, data: dict[str, Any]) -> None:
+        self._data = data
+
+    def get_value(self, key: str) -> Any:
+        return self._data.get(key)
+
+
+class FakeRecord:
+    __slots__ = ("recordName", "recordType", "fields")
+
+    def __init__(self, record_name: str, record_type: str, master_ref: str | None = None) -> None:
+        self.recordName = record_name
+        self.recordType = record_type
+        self.fields = _Fields({"masterRef": SimpleNamespace(recordName=master_ref)} if master_ref else {})
+
+
+class FakeAsset:
+    """Enough of pyicloud's PhotoAsset for ``_asset_to_row`` and the download path."""
+
+    __slots__ = (
+        "asset_id", "id", "master_id", "filename", "item_type", "is_live_photo", "created",
+        "added_date", "dimensions", "asset_record", "versions", "_zone",
+    )
+
+    def __init__(self, zone: "FakeZone", key: int) -> None:
+        self._zone = zone
+        name = zone.asset_name(key)
+        self.asset_id = name
+        self.id = name
+        self.master_id = zone.master_name(key)
+        video = zone.video_every > 0 and key % zone.video_every == 0
+        self.item_type = "movie" if video else "image"
+        self.filename = f"IMG_{key:07d}.{'MOV' if video else 'HEIC'}"
+        self.is_live_photo = (not video) and key % 3 == 0
+        self.created = zone.created_at(key)
+        self.added_date = self.created
+        self.dimensions = (4032, 3024) if key % 4 else (3024, 4032)
+        over = zone.overrides.get(key, {})
+        self.asset_record = {
+            "fields": {
+                "assetDate": {"value": int(self.created.timestamp() * 1000)},
+                "timeZoneOffset": {"value": 3600 * ((key % 5) - 2)},
+                "isFavorite": {"value": int(over.get("favorite", key % 17 == 0))},
+                "isHidden": {"value": int(over.get("hidden", False))},
+                "isDeleted": {"value": int(over.get("deleted", False))},
+            }
+        }
+        rev = over.get("rev", 0)
+        if video:
+            self.versions = {
+                "thumb": {"checksum": f"vthumb{key}"},
+                "thumb_image": {"checksum": f"pthumb{key}.{rev}"},
+                "medium_image": {"checksum": f"pmed{key}.{rev}"},
+                "original": {"checksum": f"orig{key}"},
+            }
+        else:
+            self.versions = {
+                "thumb": {"checksum": f"thumb{key}.{rev}"},
+                "medium": {"checksum": f"med{key}.{rev}"},
+                "original": {"checksum": f"orig{key}"},
+            }
+
+    def download(self, version: str = "original") -> bytes:
+        return self._zone.download(self, version)
+
+
+class _FakeClient:
+    def __init__(self, zone: "FakeZone") -> None:
+        self._zone = zone
+
+    def lookup(self, *, record_names: list[str], zone_id: Any, desired_keys: Any = None) -> Any:
+        del zone_id, desired_keys
+        zone = self._zone
+        zone.rpc("lookup", len(record_names))
+        records: list[FakeRecord] = []
+        for rn in record_names:
+            key = zone.key_for_name(rn)
+            if key is None or not zone.exists(key):
+                continue
+            if rn == zone.asset_name(key):
+                records.append(FakeRecord(rn, "CPLAsset", master_ref=zone.master_name(key)))
+            else:
+                records.append(FakeRecord(rn, "CPLMaster"))
+        return SimpleNamespace(records=records)
+
+
+class FakeAlbum:
+    """The ``lib.all`` smart album: newest first, hidden and deleted excluded."""
+
+    def __init__(self, zone: "FakeZone") -> None:
+        self._zone = zone
+        self._client = _FakeClient(zone)
+
+    def __len__(self) -> int:
+        return len(self._zone.live)
+
+    def _get_photos_at(self, offset: int, direction: Any, page_size: int) -> Iterator[FakeAsset]:
+        del direction
+        zone = self._zone
+        zone.rpc("query", page_size, offset=offset)
+        with zone.lock:
+            keys = list(zone.live[offset : offset + page_size])
+        for key in keys:
+            yield FakeAsset(zone, key)
+
+    @property
+    def photos(self) -> Iterator[FakeAsset]:
+        for key in list(self._zone.live):
+            yield FakeAsset(self._zone, key)
+
+    def _process_photo_list_response(self, records: list[Any]) -> Iterator[FakeAsset]:
+        zone = self._zone
+        masters: set[str] = set()
+        assets_by_master: dict[str, list[str]] = {}
+        for rec in records:
+            if rec.recordType == "CPLAsset":
+                mref = rec.fields.get_value("masterRef")
+                assets_by_master.setdefault(getattr(mref, "recordName", ""), []).append(rec.recordName)
+            elif rec.recordType == "CPLMaster":
+                masters.add(rec.recordName)
+        for mname in masters:
+            for aname in assets_by_master.get(mname, ()):
+                key = zone.key_for_name(aname)
+                if key is not None:
+                    yield FakeAsset(zone, key)
+
+
+class FakeLibrary:
+    def __init__(self, zone: "FakeZone") -> None:
+        self.zone = zone
+        self.zone_id = {"zoneName": zone.name}
+        self.current_sync_token = zone.token()
+        self.all = FakeAlbum(zone)
+
+    def iter_changes(self, *, since: str | None = None) -> Iterator[PhotoChangeEvent]:
+        zone = self.zone
+        start = zone.token_pos(since)
+        if start is None:
+            raise RuntimeError("CloudKit: sync token expired")  # never used as an auth error
+        pos = start
+        while True:
+            with zone.lock:
+                end = min(len(zone.changes), pos + zone.changes_page)
+                page = zone.changes[pos:end]
+            zone.rpc("changes", len(page))
+            if not page:
+                self.current_sync_token = zone.token(pos)
+                return
+            # pyicloud stores the page's token before yielding its records.
+            self.current_sync_token = zone.token(end)
+            for name, rtype, deleted in page:
+                yield PhotoChangeEvent(
+                    kind="deleted" if rtype is None else "updated",
+                    record_name=name,
+                    record_type=rtype,
+                    deleted=deleted,
+                    modified=None,
+                )
+            pos = end
+
+
+class FakeZone:
+    """The remote state of one CloudKit zone plus fault and latency hooks."""
+
+    def __init__(
+        self,
+        name: str = "PrimarySync",
+        count: int = 0,
+        *,
+        prefix: str = "",
+        step_sec: int = 600,
+        video_every: int = 12,
+        rpc_latency: float = 0.0,
+        download_latency: float = 0.0,
+        changes_page: int = CHANGES_PAGE,
+    ) -> None:
+        self.name = name
+        self.prefix = prefix
+        self.step_sec = step_sec
+        self.video_every = video_every
+        self.rpc_latency = rpc_latency
+        self.download_latency = download_latency
+        self.changes_page = changes_page
+        self.lock = threading.RLock()
+        self.next_key = count
+        self.live = array("q", range(count - 1, -1, -1))  # newest first
+        self.gone: set[int] = set()  # permanently removed (tombstoned)
+        self.overrides: dict[int, dict[str, Any]] = {}
+        self.changes: list[tuple[str, str | None, bool]] = []
+        self.rpc_counts: dict[str, int] = {"query": 0, "lookup": 0, "changes": 0}
+        self.lookup_names = 0
+        self.downloads: list[tuple[str, str]] = []
+        self.fault_hook: Callable[[str, int], None] | None = None
+        self.download_hook: Callable[[FakeAsset, str], None] | None = None
+
+    # --- identity -------------------------------------------------------
+    def asset_name(self, key: int) -> str:
+        return f"{self.prefix}A{key:07d}"
+
+    def master_name(self, key: int) -> str:
+        return f"{self.prefix}M{key:07d}"
+
+    def key_for_name(self, name: str) -> int | None:
+        body = name[len(self.prefix):] if name.startswith(self.prefix) else name
+        if len(body) < 2 or body[0] not in "AM" or not body[1:].isdigit():
+            return None
+        key = int(body[1:])
+        return key if 0 <= key < self.next_key else None
+
+    def created_at(self, key: int) -> dt.datetime:
+        return T0 + dt.timedelta(seconds=key * self.step_sec)
+
+    def exists(self, key: int) -> bool:
+        return key not in self.gone
+
+    def live_names(self) -> set[str]:
+        with self.lock:
+            return {self.asset_name(k) for k in self.live}
+
+    # --- tokens ---------------------------------------------------------
+    def token(self, pos: int | None = None) -> str:
+        return f"tok-{self.name}-{len(self.changes) if pos is None else pos}"
+
+    def token_pos(self, token: str | None) -> int | None:
+        if not token:
+            return 0
+        head = f"tok-{self.name}-"
+        if not token.startswith(head) or not token[len(head):].isdigit():
+            return None
+        pos = int(token[len(head):])
+        return pos if pos <= len(self.changes) else None
+
+    # --- hooks ----------------------------------------------------------
+    def rpc(self, kind: str, size: int, *, offset: int = -1) -> None:
+        with self.lock:
+            self.rpc_counts[kind] = self.rpc_counts.get(kind, 0) + 1
+            if kind == "lookup":
+                self.lookup_names += size
+        if self.fault_hook is not None:
+            self.fault_hook(kind, offset)
+        if self.rpc_latency:
+            time.sleep(self.rpc_latency)
+
+    def download(self, asset: FakeAsset, version: str) -> bytes:
+        if self.download_hook is not None:
+            self.download_hook(asset, version)
+        if self.download_latency:
+            time.sleep(self.download_latency)
+        with self.lock:
+            self.downloads.append((asset.asset_id, version))
+        return b"\xff\xd8\xff\xe0FAKEJPEG:" + asset.asset_id.encode() + b":" + version.encode()
+
+    # --- remote mutations (each one is logged for changes/zone) ----------
+    def _log_asset(self, key: int, *, with_master: bool) -> None:
+        self.changes.append((self.asset_name(key), "CPLAsset", False))
+        if with_master:
+            self.changes.append((self.master_name(key), "CPLMaster", False))
+
+    def add_new(self, count: int) -> list[int]:
+        """Photos taken now: newest, prepended to the album."""
+        with self.lock:
+            keys = list(range(self.next_key, self.next_key + count))
+            self.next_key += count
+            self.live = array("q", reversed(keys)) + self.live
+            for key in keys:
+                self._log_asset(key, with_master=True)
+            return keys
+
+    def _drop_live(self, keys: set[int]) -> None:
+        self.live = array("q", (k for k in self.live if k not in keys))
+
+    def remove_permanently(self, keys: list[int], *, typed_masters: bool = False) -> None:
+        """Expunged from iCloud: tombstones for asset and master (record_type None, as
+        pyicloud reports CKTombstoneRecord). ``typed_masters`` instead reports only the
+        masters, as deleted CPLMaster records, to exercise the by-master path."""
+        with self.lock:
+            ks = set(keys)
+            self._drop_live(ks)
+            self.gone |= ks
+            for key in keys:
+                if typed_masters:
+                    self.changes.append((self.master_name(key), "CPLMaster", True))
+                    continue
+                self.changes.append((self.asset_name(key), None, True))
+                self.changes.append((self.master_name(key), None, True))
+
+    def soft_delete(self, keys: list[int]) -> None:
+        """Moved to Recently Deleted: the CPLAsset changes with isDeleted=1."""
+        with self.lock:
+            self._drop_live(set(keys))
+            for key in keys:
+                self.overrides.setdefault(key, {})["deleted"] = True
+                self._log_asset(key, with_master=False)
+
+    def set_favorite(self, keys: list[int], value: bool = True) -> None:
+        with self.lock:
+            for key in keys:
+                self.overrides.setdefault(key, {})["favorite"] = value
+                self._log_asset(key, with_master=False)
+
+    def edit(self, keys: list[int]) -> None:
+        """An edit on the phone: new derivative checksums."""
+        with self.lock:
+            for key in keys:
+                over = self.overrides.setdefault(key, {})
+                over["rev"] = over.get("rev", 0) + 1
+                self._log_asset(key, with_master=True)
+
+    def random_live_keys(self, rng: random.Random, count: int) -> list[int]:
+        with self.lock:
+            return rng.sample(list(self.live), min(count, len(self.live)))
+
+
+class FakePhotos:
+    def __init__(self, libraries: dict[str, FakeLibrary]) -> None:
+        self.libraries = libraries
+
+
+class FakeService:
+    """Stand-in for PyiCloudService with a cached trusted session."""
+
+    def __init__(self, zones: list[FakeZone]) -> None:
+        self.session = SimpleNamespace(data={"session_token": "fake"})
+        self.is_trusted_session = True
+        self.requires_2fa = False
+        libs: dict[str, FakeLibrary] = {}
+        for zone in zones:
+            key = "root" if zone.name == "PrimarySync" else f"shared:{zone.name}"
+            libs[key] = FakeLibrary(zone)
+        self.photos = FakePhotos(libs)
+
+    def _try_reuse_cached_session(self, force_refresh: bool, pause_2fa: bool) -> bool:
+        del force_refresh, pause_2fa
+        return True
+
+    def _update_state(self) -> None:
+        pass
+
+    def library(self, zone_name: str) -> FakeLibrary:
+        for lib in self.photos.libraries.values():
+            if lib.zone.name == zone_name:
+                return lib
+        raise KeyError(zone_name)
+
+
+def build_zone_at_epoch(count: int, epoch: int, *, seed: int = 7, churn_pct: float = 1.0, **kwargs: Any) -> FakeZone:
+    """A zone after ``epoch`` deterministic rounds of remote churn between app runs.
+
+    Each round adds new photos, expunges a few and soft-deletes a few at random
+    positions, so a crawl resumed in a later round sees rows shift both ways.
+    """
+    zone = FakeZone(count=count, **kwargs)
+    for e in range(epoch):
+        churn(zone, random.Random(seed * 1000 + e), pct=churn_pct)
+    return zone
+
+
+def churn(zone: FakeZone, rng: random.Random, *, pct: float = 1.0, added: int = 0, removed: int = 0, soft: int = 0) -> None:
+    n = max(1, int(len(zone.live) * pct / 100.0))
+    zone.add_new(added or n)
+    zone.remove_permanently(zone.random_live_keys(rng, removed or n))
+    zone.soft_delete(zone.random_live_keys(rng, soft or max(1, n // 2)))
