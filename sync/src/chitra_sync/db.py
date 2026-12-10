@@ -59,6 +59,7 @@ class AssetRow:
     resources_meta: dict[str, Any]
     latitude: float | None = None
     longitude: float | None = None
+    duration_ms: int = 0  # videos only; 0 = unknown
 
 
 @dataclass
@@ -96,6 +97,8 @@ class ZoneState:
     crawl_offset: int = 0
     locations_backfilled: bool = False
     location_backfill_rowid: int = 0
+    durations_backfilled: bool = False
+    duration_backfill_rowid: int = 0
 
 
 # Rows per tombstone write transaction. Marking a row deleted rewrites it in the four
@@ -219,7 +222,8 @@ class SyncDatabase:
             row = self._conn.execute(
                 """
                 SELECT zone_name, sync_token, total_remote_count, initial_crawl_done,
-                       last_sync_epoch_ms, crawl_offset, locations_backfilled, location_backfill_rowid
+                       last_sync_epoch_ms, crawl_offset, locations_backfilled, location_backfill_rowid,
+                       durations_backfilled, duration_backfill_rowid
                 FROM sync_zones WHERE source_id = ? AND zone_name = ?
                 """,
                 (source_id, zone_name),
@@ -235,6 +239,8 @@ class SyncDatabase:
             crawl_offset=int(row["crawl_offset"] or 0),
             locations_backfilled=bool(row["locations_backfilled"]),
             location_backfill_rowid=int(row["location_backfill_rowid"] or 0),
+            durations_backfilled=bool(row["durations_backfilled"]),
+            duration_backfill_rowid=int(row["duration_backfill_rowid"] or 0),
         )
 
     def upsert_zone_state(
@@ -247,6 +253,7 @@ class SyncDatabase:
         crawl_offset: int | None = None,
         preserve_sync_token: bool = False,
         locations_backfilled: bool | None = None,
+        durations_backfilled: bool | None = None,
         source_id: str = "icloud",
     ) -> None:
         now_ms = int(time.time() * 1000)
@@ -261,21 +268,28 @@ class SyncDatabase:
             if locations_backfilled is not None
             else "sync_zones.locations_backfilled"
         )
+        dur_expr = (
+            "excluded.durations_backfilled"
+            if durations_backfilled is not None
+            else "sync_zones.durations_backfilled"
+        )
         with self._write() as cur:
             cur.execute(
                 f"""
                 INSERT INTO sync_zones (
                     source_id, zone_name, sync_token, total_remote_count,
-                    initial_crawl_done, last_sync_epoch_ms, crawl_offset, locations_backfilled
+                    initial_crawl_done, last_sync_epoch_ms, crawl_offset, locations_backfilled,
+                    durations_backfilled
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(source_id, zone_name) DO UPDATE SET
                     sync_token = {token_expr},
                     total_remote_count = excluded.total_remote_count,
                     initial_crawl_done = excluded.initial_crawl_done,
                     last_sync_epoch_ms = excluded.last_sync_epoch_ms,
                     crawl_offset = {offset_expr},
-                    locations_backfilled = {loc_expr}
+                    locations_backfilled = {loc_expr},
+                    durations_backfilled = {dur_expr}
                 """,
                 (
                     source_id,
@@ -286,6 +300,7 @@ class SyncDatabase:
                     now_ms,
                     int(crawl_offset or 0),
                     1 if locations_backfilled else 0,
+                    1 if durations_backfilled else 0,
                 ),
             )
 
@@ -380,6 +395,7 @@ class SyncDatabase:
                 r.edited_checksum,
                 r.latitude,
                 r.longitude,
+                max(0, int(r.duration_ms or 0)),
             )
             for r in batch
         ]
@@ -423,8 +439,8 @@ class SyncDatabase:
                     source_id, asset_id, zone_name, master_id,
                     capture_epoch_ms, tz_offset_sec, local_day, added_epoch_ms,
                     is_favorite, is_hidden, is_deleted, is_live_photo,
-                    has_adjustments, edited_checksum, local_path, latitude, longitude
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)
+                    has_adjustments, edited_checksum, local_path, latitude, longitude, duration_ms
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)
                 ON CONFLICT(source_id, asset_id) DO UPDATE SET
                     zone_name = excluded.zone_name,
                     master_id = excluded.master_id,
@@ -438,7 +454,8 @@ class SyncDatabase:
                     has_adjustments = excluded.has_adjustments,
                     edited_checksum = excluded.edited_checksum,
                     latitude = COALESCE(excluded.latitude, assets.latitude),
-                    longitude = COALESCE(excluded.longitude, assets.longitude)
+                    longitude = COALESCE(excluded.longitude, assets.longitude),
+                    duration_ms = CASE WHEN excluded.duration_ms > 0 THEN excluded.duration_ms ELSE assets.duration_ms END
                 WHERE
                     excluded.zone_name IS NOT assets.zone_name
                     OR excluded.master_id IS NOT assets.master_id
@@ -453,6 +470,7 @@ class SyncDatabase:
                     OR excluded.edited_checksum IS NOT assets.edited_checksum
                     OR (excluded.latitude IS NOT NULL AND excluded.latitude IS NOT assets.latitude)
                     OR (excluded.longitude IS NOT NULL AND excluded.longitude IS NOT assets.longitude)
+                    OR (excluded.duration_ms > 0 AND excluded.duration_ms IS NOT assets.duration_ms)
                 """,
                 asset_params,
             )
@@ -1040,6 +1058,64 @@ class SyncDatabase:
                 UPDATE sync_zones
                 SET location_backfill_rowid = MAX(location_backfill_rowid, ?),
                     locations_backfilled = CASE WHEN ? THEN 1 ELSE locations_backfilled END
+                WHERE source_id = ? AND zone_name = ?
+                """,
+                (int(last_rowid), 1 if done else 0, source_id, zone_name),
+            )
+        return updated
+
+    # ------------------------------------------------------------------
+    # Video runtime backfill (upgraded catalogs whose videos lack duration_ms)
+    # ------------------------------------------------------------------
+    def list_videos_needing_duration(
+        self,
+        zone_name: str,
+        after_rowid: int,
+        limit: int,
+        source_id: str = "icloud",
+    ) -> list[tuple[int, str]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT a.rowid AS rowid, a.asset_id AS asset_id
+                FROM assets a
+                JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id
+                WHERE a.source_id = ? AND a.zone_name = ? AND a.is_deleted = 0
+                  AND a.duration_ms = 0 AND m.item_type = 'video' AND a.rowid > ?
+                ORDER BY a.rowid ASC
+                LIMIT ?
+                """,
+                (source_id, zone_name, int(after_rowid), max(1, int(limit))),
+            ).fetchall()
+        return [(int(r["rowid"]), str(r["asset_id"])) for r in rows]
+
+    def update_asset_durations(
+        self,
+        updates: Iterable[tuple[int, str, str]],
+        *,
+        zone_name: str,
+        last_rowid: int,
+        done: bool = False,
+        source_id: str = "icloud",
+    ) -> int:
+        """Store ``(duration_ms, source_id, asset_id)`` runtimes and advance the zone's cursor."""
+        batch = list(updates)
+        with self._write() as cur:
+            before = self._conn.total_changes
+            if batch:
+                cur.executemany(
+                    """
+                    UPDATE assets SET duration_ms = ?
+                    WHERE source_id = ? AND asset_id = ? AND duration_ms IS NOT ?
+                    """,
+                    [(ms, sid, aid, ms) for ms, sid, aid in batch],
+                )
+            updated = self._conn.total_changes - before
+            cur.execute(
+                """
+                UPDATE sync_zones
+                SET duration_backfill_rowid = MAX(duration_backfill_rowid, ?),
+                    durations_backfilled = CASE WHEN ? THEN 1 ELSE durations_backfilled END
                 WHERE source_id = ? AND zone_name = ?
                 """,
                 (int(last_rowid), 1 if done else 0, source_id, zone_name),

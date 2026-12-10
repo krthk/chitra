@@ -50,10 +50,14 @@ class _Fields:
 class FakeRecord:
     __slots__ = ("recordName", "recordType", "fields")
 
-    def __init__(self, record_name: str, record_type: str, master_ref: str | None = None) -> None:
+    def __init__(
+        self, record_name: str, record_type: str, master_ref: str | None = None, extra: dict[str, Any] | None = None
+    ) -> None:
         self.recordName = record_name
         self.recordType = record_type
-        self.fields = _Fields({"masterRef": SimpleNamespace(recordName=master_ref)} if master_ref else {})
+        data: dict[str, Any] = {"masterRef": SimpleNamespace(recordName=master_ref)} if master_ref else {}
+        data.update(extra or {})
+        self.fields = _Fields(data)
 
 
 class FakeAsset:
@@ -70,7 +74,7 @@ class FakeAsset:
         self.asset_id = name
         self.id = name
         self.master_id = zone.master_name(key)
-        video = zone.video_every > 0 and key % zone.video_every == 0
+        video = zone.is_video(key)
         self.item_type = "movie" if video else "image"
         self.filename = f"IMG_{key:07d}.{'MOV' if video else 'HEIC'}"
         self.is_live_photo = (not video) and key % 3 == 0
@@ -87,6 +91,8 @@ class FakeAsset:
                 "isDeleted": {"value": int(over.get("deleted", False))},
             }
         }
+        if video:
+            self.asset_record["fields"]["duration"] = {"value": zone.video_duration_sec(key)}
         rev = over.get("rev", 0)
         if video:
             self.versions = {
@@ -120,7 +126,8 @@ class _FakeClient:
             if key is None or not zone.exists(key):
                 continue
             if rn == zone.asset_name(key):
-                records.append(FakeRecord(rn, "CPLAsset", master_ref=zone.master_name(key)))
+                extra = {"duration": zone.video_duration_sec(key)} if zone.is_video(key) else None
+                records.append(FakeRecord(rn, "CPLAsset", master_ref=zone.master_name(key), extra=extra))
             else:
                 records.append(FakeRecord(rn, "CPLMaster"))
         return SimpleNamespace(records=records)
@@ -248,6 +255,13 @@ class FakeZone:
             return None
         key = int(body[1:])
         return key if 0 <= key < self.next_key else None
+
+    def is_video(self, key: int) -> bool:
+        return self.video_every > 0 and key % self.video_every == 0
+
+    def video_duration_sec(self, key: int) -> float:
+        """CPLAsset ``duration``: seconds, fractional, from under a second to over an hour."""
+        return (key % 4000) + 0.4
 
     def created_at(self, key: int) -> dt.datetime:
         return T0 + dt.timedelta(seconds=key * self.step_sec)

@@ -328,6 +328,25 @@ def _decode_b64_text(raw: Any) -> str | None:
             return None
 
 
+# Longest runtime stored; anything above is a corrupt field, not a video.
+MAX_VIDEO_DURATION_MS = 48 * 3600 * 1000
+
+
+def _extract_duration_ms(asset_rec: Any) -> int:
+    """Video runtime from CPLAsset ``duration`` (seconds, int or float) in ms; 0 if unknown."""
+    raw = _field_val(asset_rec, "duration", None)
+    if isinstance(raw, bool) or raw is None:
+        return 0
+    try:
+        secs = float(raw)
+    except (TypeError, ValueError):
+        return 0
+    if not math.isfinite(secs) or secs <= 0:
+        return 0
+    ms = int(round(secs * 1000))
+    return ms if 0 < ms <= MAX_VIDEO_DURATION_MS else 0
+
+
 def _coerce_epoch_ms(val: Any) -> int:
     if val is None:
         return 0
@@ -431,6 +450,7 @@ def _asset_to_row(asset: Any, zone_name: str, source_id: str = "icloud") -> Asse
     )
 
     lat, lon = _extract_location(asset_rec, master_rec)
+    duration_ms = _extract_duration_ms(asset_rec) if item_type == "video" else 0
 
     return AssetRow(
         source_id=source_id,
@@ -457,6 +477,7 @@ def _asset_to_row(asset: Any, zone_name: str, source_id: str = "icloud") -> Asse
         resources_meta={},
         latitude=lat,
         longitude=lon,
+        duration_ms=duration_ms,
     )
 
 
@@ -1256,6 +1277,7 @@ class SyncServer:
             has_shared_library = False
             primary_zone_lib: tuple[str, Any] | None = None
             zones_for_loc_backfill: list[tuple[str, Any, ZoneState]] = []
+            zones_for_duration_backfill: list[tuple[str, Any, ZoneState]] = []
 
             for lib_key, lib in libs.items():
                 if self._stop_event.is_set():
@@ -1278,6 +1300,8 @@ class SyncServer:
                         refreshed = self.db.get_zone_state(zone_name)
                         if refreshed and refreshed.initial_crawl_done and not refreshed.locations_backfilled:
                             zones_for_loc_backfill.append((zone_name, lib, refreshed))
+                        if refreshed and refreshed.initial_crawl_done and not refreshed.durations_backfilled:
+                            zones_for_duration_backfill.append((zone_name, lib, refreshed))
                         continue
                     self._log(f"Sync token stale for {zone_name}; falling back to newest-first crawl")
 
@@ -1320,6 +1344,12 @@ class SyncServer:
                 if self._stop_event.is_set():
                     return
                 self._backfill_zone_locations(zname, zlib, zstate)
+
+            # Video runtimes for zones crawled before they were stored (migration 005).
+            for zname, zlib, zstate in zones_for_duration_backfill:
+                if self._stop_event.is_set():
+                    return
+                self._backfill_zone_durations(zname, zlib, zstate)
         finally:
             # The UI reloads on the idle transition; never leave coalesced changes behind it.
             self._flush_catalog_batch()
@@ -1763,6 +1793,7 @@ class SyncServer:
                 crawl_offset=max(offset, total),
                 preserve_sync_token=preserve_token,
                 locations_backfilled=True,
+                durations_backfilled=True,
             )
             if rewinds:
                 self._log(f"Crawl of {zone_name} rewound {rewinds} time(s) over remote deletions")
@@ -2399,6 +2430,72 @@ class SyncServer:
 
         if total_updated > 0:
             self._emit({"event": "locations_updated", "updated": total_updated})
+
+    # ------------------------------------------------------------------
+    # Resumable video runtime backfill for pre-v5 synced zones
+    # ------------------------------------------------------------------
+    def _backfill_zone_durations(self, zone_name: str, lib: Any, state: ZoneState) -> None:
+        """Look up only the zone's videos without a runtime, LOOKUP_BATCH_ASSETS at a time.
+
+        A cursor over assets.rowid is saved with every batch, so an interrupted
+        pass resumes where it stopped, and a video whose record has no runtime is
+        looked up once rather than on every sync. Photos are never fetched.
+        """
+        all_album = getattr(lib, "all", None)
+        client = getattr(all_album, "_client", None)
+        if client is None or not hasattr(client, "lookup"):
+            self.db.update_asset_durations(
+                [], zone_name=zone_name, last_rowid=state.duration_backfill_rowid, done=True
+            )
+            return
+
+        zone_id_req = _make_zone_id_req(getattr(lib, "zone_id", None), fallback_zone_name=zone_name)
+        cursor_rowid = state.duration_backfill_rowid
+        total_updated = 0
+
+        while not self._stop_event.is_set():
+            batch = self.db.list_videos_needing_duration(zone_name, cursor_rowid, LOOKUP_BATCH_ASSETS)
+            if not batch:
+                self.db.update_asset_durations([], zone_name=zone_name, last_rowid=cursor_rowid, done=True)
+                break
+            last_rowid = batch[-1][0]
+            asset_ids = [aid for _, aid in batch]
+            try:
+                resp = client.lookup(record_names=asset_ids, zone_id=zone_id_req)
+                records = list(getattr(resp, "records", None) or [])
+            except Exception as exc:
+                if _is_auth_error(exc):
+                    self._emit_session_expired()
+                    return
+                self._log(f"Video runtime backfill lookup failed in {zone_name}: {exc}")
+                return
+
+            updates: list[tuple[int, str, str]] = []
+            for rec in records:
+                rname = str(
+                    getattr(rec, "recordName", None)
+                    or (rec.get("recordName") if isinstance(rec, dict) else "")
+                    or ""
+                )
+                if not rname:
+                    continue
+                ms = _extract_duration_ms(rec)
+                if ms > 0:
+                    updates.append((ms, "icloud", rname))
+
+            done = len(batch) < LOOKUP_BATCH_ASSETS
+            total_updated += self.db.update_asset_durations(
+                updates, zone_name=zone_name, last_rowid=last_rowid, done=done
+            )
+            self.db.pace_bulk_write()
+            cursor_rowid = last_rowid
+            if done:
+                break
+
+        if total_updated > 0:
+            self._log(f"Backfilled runtimes of {total_updated} video(s) in {zone_name}")
+            # The idle transition that follows reloads every row, which shows them.
+            self._note_catalog_change(0, total_updated, 0)
 
     # ------------------------------------------------------------------
     # Download queue
