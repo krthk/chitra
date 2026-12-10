@@ -35,11 +35,16 @@ Run `./bin/qa pr` from any directory. Dependencies are the same as `bin/test`,
 plus Qt's `qmllint`; sync dependencies must already be installed with
 `cd sync && uv sync --frozen`. The command does not install dependencies.
 
-Inspect `build/qa/<run>/scorecard.md`, `results.json`, logs and `ctest.xml`.
+Read `build/qa/<run>/scorecard.md` first. If everything passes, stop there; open
+`results.json`, logs or `ctest.xml` only for a failure, and search or tail them
+instead of printing whole files. Redirect long build/test output to a file.
+
 Screenshots are evidence for visual review, not automatically approved layouts.
 A failure blocks a passing QA claim; missing tools or skipped checks are gaps.
-For UI work, inspect the relevant PNGs for clipping, overlap, focus and contrast.
-Do not describe generated screenshots as visually reviewed until you open them.
+Open PNGs only when the change affects what is drawn: at most 3, covering the
+changed screens, checked for clipping, overlap, focus and contrast. Open more
+only to investigate a visible defect or when the release checklist requires it.
+Report which ones you opened; the rest are not visually reviewed.
 
 Report the acceptance criteria covered, command/result, commit and dirty state,
 artifact location, and remaining failures or NOT_RUN checks. Fix, verify the
