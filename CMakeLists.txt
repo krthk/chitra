@@ -30,6 +30,12 @@ target_compile_definitions(chitra_core PUBLIC
 file(GLOB chitra_migrations CONFIGURE_DEPENDS share/migrations/*.sql)
 qt_add_resources(chitra_core chitra_migrations PREFIX /migrations BASE share/migrations FILES ${chitra_migrations})
 
+# Offline world basemap (Natural Earth 1:10m): embedded uncompressed in .rodata so
+# it is demand-paged (0 startup RSS), supports random-access tile reads without
+# copying to the heap, and works regardless of install/symlink layout.
+qt_add_resources(chitra_core chitra_basemap PREFIX /basemap BASE share/basemap
+  FILES share/basemap/world.cbm OPTIONS --no-compress)
+
 add_executable(chitra src/main.cpp src/resources.qrc)
 target_link_libraries(chitra PRIVATE chitra_core)
 target_link_options(chitra PRIVATE $<$<CONFIG:Debug>:-rdynamic>)
@@ -89,5 +95,4 @@ include(GNUInstallDirs)
 install(TARGETS chitra RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES share/chitra.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES share/chitra.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
-install(FILES share/basemap/world.cbm DESTINATION ${CMAKE_INSTALL_DATADIR}/chitra/basemap)
 install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/chitra)

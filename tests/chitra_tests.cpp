@@ -39,6 +39,7 @@
 #include "filepicker.h"
 #include "guiwatchdog.h"
 #include "localfoldersource.h"
+#include <QResource>
 #include "basemap.h"
 #include "mapcontroller.h"
 #include "maptileprovider.h"
@@ -2582,6 +2583,19 @@ private slots:
         QCOMPARE(lightOcean.size(), QSize(256, 256));
         QCOMPARE(darkOcean.pixelColor(128, 128), QColor("#121C26"));
         QCOMPARE(lightOcean.pixelColor(128, 128), QColor("#D8E5F0"));
+
+        // 1b. Standalone embedded resource fallback: works even when the binary is copied
+        //     into an isolated directory with no external share/ directory nearby.
+        QCOMPARE(chitra::Basemap::findBasemapFile(QStringLiteral("/nonexistent/bin")),
+                 QStringLiteral(":/basemap/world.cbm"));
+        const QResource embeddedRes(QStringLiteral(":/basemap/world.cbm"));
+        QVERIFY(embeddedRes.isValid());
+        QCOMPARE(embeddedRes.compressionAlgorithm(), QResource::NoCompression);
+        chitra::Basemap embeddedBm(QStringLiteral(":/basemap/world.cbm"));
+        const QImage embeddedSf = embeddedBm.renderTile("dark", 6, 10, 24, 256);
+        QVERIFY(!embeddedSf.isNull());
+        QVERIFY(hasColorNear(embeddedSf, QColor("#121C26")));
+        QVERIFY(hasColorNear(embeddedSf, QColor("#1E252D")));
 
         // 2. San Francisco Bay Area coastal tile at z=6 (x=10, y=24) has BOTH ocean & land
         //    plus coastline/border/label detail in both dark and light themes.
