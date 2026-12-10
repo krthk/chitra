@@ -289,6 +289,32 @@ class MigrateTests(unittest.TestCase):
         self.assertFalse(result.migrated)
         self.assertEqual(schema.list_backups(self.db), [])
 
+    def test_wal_switch_waits_for_a_writer_instead_of_failing(self) -> None:
+        # A rollback-journal writer holding RESERVED makes PRAGMA journal_mode = WAL
+        # fail at once ("database is locked") without calling the busy handler; this
+        # is how 6-way first opens lost the race. The runner must wait it out.
+        holder = sqlite3.connect(str(self.db), autocommit=True)
+        holder.execute("CREATE TABLE IF NOT EXISTS t (x)")
+        holder.execute("BEGIN IMMEDIATE")
+        results: list[object] = []
+
+        def run() -> None:
+            try:
+                results.append(schema.migrate(self.db))
+            except BaseException as exc:  # noqa: BLE001 - reported below
+                results.append(exc)
+
+        t = threading.Thread(target=run)
+        t.start()
+        time.sleep(0.3)
+        self.assertTrue(t.is_alive(), "migrate must wait for the writer, not fail")
+        holder.execute("COMMIT")
+        holder.close()
+        t.join(30)
+        self.assertEqual(len(results), 1)
+        self.assertIsInstance(results[0], schema.MigrationResult)
+        self.assertEqual(user_version(self.db), self.latest)
+
     def test_concurrent_opens_migrate_once(self) -> None:
         for fresh in (True, False):
             db = self.tmp / f"race-{fresh}.db"
