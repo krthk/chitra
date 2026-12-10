@@ -42,17 +42,24 @@ target_link_options(chitra PRIVATE $<$<CONFIG:Debug>:-rdynamic>)
 
 # The tests load the real Main.qml, so they carry the resources too.
 enable_testing()
+# Qt suites also write per-function JUnit here, read by the core-journeys check in
+# scripts/qa.py; ctest itself only knows whole executables.
+set(CHITRA_TEST_REPORTS "${CMAKE_BINARY_DIR}/test-reports")
+file(MAKE_DIRECTORY "${CHITRA_TEST_REPORTS}")
+function(chitra_qt_test name)
+  add_test(NAME ${name} COMMAND ${name} -o -,txt -o "${CHITRA_TEST_REPORTS}/${name}.xml,junitxml")
+endfunction()
 add_executable(chitra_tests tests/chitra_tests.cpp src/resources.qrc)
 target_link_libraries(chitra_tests PRIVATE chitra_core Qt6::Test)
 target_link_options(chitra_tests PRIVATE $<$<CONFIG:Debug>:-rdynamic>)
-add_test(NAME chitra_tests COMMAND chitra_tests)
+chitra_qt_test(chitra_tests)
 set_tests_properties(chitra_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
 add_executable(chitra_ui_tests tests/qa_ui_tests.cpp src/resources.qrc)
 # QuickTest only for qWaitForPolish; the app doesn't link it.
 find_package(Qt6 REQUIRED COMPONENTS QuickTest)
 target_link_libraries(chitra_ui_tests PRIVATE chitra_core Qt6::Test Qt6::QuickTest)
-add_test(NAME chitra_ui_tests COMMAND chitra_ui_tests)
+chitra_qt_test(chitra_ui_tests)
 set_tests_properties(chitra_ui_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen TIMEOUT 180)
 
 # Bench harness (F0.1): the synthetic-library generator and its tests. Not installed.
@@ -63,13 +70,16 @@ add_executable(chitra_bench_fixture bench/fixture_main.cpp)
 target_link_libraries(chitra_bench_fixture PRIVATE chitra_bench_fixture_lib)
 add_executable(chitra_bench_tests bench/tests/bench_tests.cpp)
 target_link_libraries(chitra_bench_tests PRIVATE chitra_bench_fixture_lib Qt6::Test)
-add_test(NAME chitra_bench_tests COMMAND chitra_bench_tests)
+chitra_qt_test(chitra_bench_tests)
 set_tests_properties(chitra_bench_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
-if(EXISTS "${CMAKE_SOURCE_DIR}/sync/.venv/bin/python")
-  set(CHITRA_SYNC_PYTHON "${CMAKE_SOURCE_DIR}/sync/.venv/bin/python")
-else()
-  set(CHITRA_SYNC_PYTHON "python3")
+# scripts/qa.py passes the sidecar venv it uses (bin/qa --container keeps its own).
+if(NOT CHITRA_SYNC_PYTHON)
+  if(EXISTS "${CMAKE_SOURCE_DIR}/sync/.venv/bin/python")
+    set(CHITRA_SYNC_PYTHON "${CMAKE_SOURCE_DIR}/sync/.venv/bin/python")
+  else()
+    set(CHITRA_SYNC_PYTHON "python3")
+  endif()
 endif()
 add_test(
   NAME chitra_sync_tests
@@ -82,14 +92,14 @@ add_test(
 )
 
 add_test(NAME chitra_qa_runner_tests
-  COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p test_qa.py -v)
+  COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p "test_qa*.py" -v)
 
 # Migration runner tests, including checks that C++ and chitra-sync agree.
 add_executable(chitra_migration_tests tests/migration_tests.cpp)
 target_link_libraries(chitra_migration_tests PRIVATE chitra_core Qt6::Test)
 target_compile_definitions(chitra_migration_tests PRIVATE
   CHITRA_SOURCE_DIR="${CMAKE_SOURCE_DIR}" CHITRA_SYNC_PYTHON="${CHITRA_SYNC_PYTHON}")
-add_test(NAME chitra_migration_tests COMMAND chitra_migration_tests)
+chitra_qt_test(chitra_migration_tests)
 
 # `cmake --install build --prefix ~/.local` puts the app in the launcher
 # before it is packaged; a package installs the same files under /usr.

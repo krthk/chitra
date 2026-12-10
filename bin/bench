@@ -235,6 +235,9 @@ def main() -> int:
             result = {**result, "metrics": {}}
         cmp = benchlib.compare(result, baseline)
         print(benchlib.format_comparison(cmp), file=sys.stderr)
+        if args.out:
+            # Per-metric verdicts, read by the core-journeys check in scripts/qa.py.
+            args.out.with_name(args.out.stem + "-compare.json").write_text(json.dumps(cmp, indent=2) + "\n")
         failed = failed or cmp["failed"]
     elif result["sanity_failures"]:
         for problem in result["sanity_failures"]:

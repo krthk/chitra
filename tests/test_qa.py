@@ -21,6 +21,9 @@ def _load(name: str, filename: str):
 
 
 qa = _load("chitra_qa", "qa.py")
+qa_journeys = _load("chitra_qa_journeys", "qa_journeys.py")
+qa_ci = _load("chitra_qa_ci", "qa_ci.py")
+ROOT = SCRIPTS_DIR.parent
 qa_smoke = _load("chitra_qa_smoke", "qa_smoke.py")
 qa_migrations = _load("chitra_qa_migrations", "qa_migrations.py")
 
@@ -98,6 +101,57 @@ class QaGateTests(unittest.TestCase):
             expected = "-DCMAKE_BUILD_TYPE=Debug" if profile == "sanitizer" else "-DCMAKE_BUILD_TYPE=Release"
             self.assertEqual(build_type_flags[0], expected)
 
+    def test_container_build_trees_and_ccache_are_separate_from_host_builds(self):
+        container_root = self.root / "build/container"
+        self.assertEqual(qa.build_dir_for_profile(self.root, "pr", container_root), container_root / "qa-pr")
+        cmd = qa.cmake_configure_command(self.root, self.root / "b", "pr", "/usr/bin/ccache")
+        self.assertIn("-DCMAKE_CXX_COMPILER_LAUNCHER=/usr/bin/ccache", cmd)
+        self.assertFalse(any("LAUNCHER" in str(a) for a in qa.cmake_configure_command(self.root, self.root / "b", "pr")))
+
+    def test_scorecard_says_whether_the_toolchain_was_pinned(self):
+        etc = self.root / "etc"
+        etc.mkdir()
+        unpinned = qa.environment_identity(etc)
+        self.assertEqual(unpinned, {"pinned": False})
+        self.assertIn("unpinned", qa.describe_environment(unpinned))
+        (etc / "chitra-ci-snapshot").write_text("2026/12/08\n")
+        (etc / "chitra-ci-packages.txt").write_text("qt6-base 6.12.1-1\n")
+        pinned = qa.environment_identity(etc)
+        self.assertEqual(pinned["arch_snapshot"], "2026/12/08")
+        self.assertIn("2026/12/08", qa.describe_environment(pinned))
+        (etc / "chitra-ci-packages.txt").write_text("qt6-base 6.12.2-1\n")
+        self.assertNotEqual(qa.environment_identity(etc)["packages_sha256"], pinned["packages_sha256"])
+
+    def test_container_image_is_rebuilt_when_ci_files_change(self):
+        ci = self.root / "ci"
+        ci.mkdir()
+        (ci / "arch-snapshot").write_text("2026/12/08\n")
+        first = qa.container_image_tag(ci)
+        self.assertEqual(first, qa.container_image_tag(ci))
+        (ci / "arch-snapshot").write_text("2026/12/15\n")
+        self.assertNotEqual(first, qa.container_image_tag(ci))
+
+    def test_container_runs_as_the_caller_and_sees_a_worktree_git_dir(self):
+        root, common = Path("/w/chitra-wt"), Path("/w/chitra/.git")
+        cmd = qa.container_run_command("/usr/bin/podman", "img", root, common, ["true"], 1000, 1000)
+        self.assertIn("--userns=keep-id", cmd)
+        self.assertIn(f"{root}:{root}", cmd)
+        self.assertIn(f"{common}:{common}:ro", cmd)
+        self.assertEqual(cmd[-2:], ["img", "true"])
+        docker = qa.container_run_command("/usr/bin/docker", "img", root, root / ".git", ["true"], 1000, 1001)
+        self.assertIn("1000:1001", docker)
+        self.assertFalse(any(a.endswith(":ro") for a in docker), "a plain checkout's .git is already mounted")
+
+    def test_failure_digest_names_the_failing_assertion_and_keeps_the_tail(self):
+        log = "\n".join([f"noise {i}" for i in range(500)] + [
+            "FAIL!  : ChitraTests::photoRowModel() 'timings.last() < 50' returned FALSE.",
+            *[f"more noise {i}" for i in range(100)], "Errors while running CTest"])
+        digest = qa.failure_digest(log)
+        self.assertIn("FAIL!  : ChitraTests::photoRowModel()", digest)
+        self.assertIn("Errors while running CTest", digest)
+        self.assertNotIn("noise 10\n", digest)
+        self.assertLess(len(digest.splitlines()), 80)
+
     def test_ctest_runs_serially_without_spare_cores(self):
         self.assertEqual(qa.ctest_parallelism(1), 1)
         self.assertEqual(qa.ctest_parallelism(2), 1)  # GitHub's private-repo runners
@@ -150,3 +204,75 @@ class QaGateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class JourneyTests(unittest.TestCase):
+    JOURNEYS = [{"id": "albums", "name": "Albums", "qt": ["ui::albums", "core::albumQueries"],
+                 "steps": ["installed-smoke"], "bench": ["album_sort_call_p50_ms"]}]
+
+    def test_every_journey_names_tests_and_metrics_that_exist(self):
+        sources = {"chitra_tests": ROOT / "tests/chitra_tests.cpp", "chitra_ui_tests": ROOT / "tests/qa_ui_tests.cpp"}
+        sys.path.insert(0, str(ROOT / "bench"))
+        import benchlib
+        qa_source = (SCRIPTS_DIR / "qa.py").read_text()
+        journeys = qa_journeys.load(ROOT / "tests/journeys.json")
+        self.assertGreaterEqual(len(journeys), 8)
+        for journey in journeys:
+            for test in journey.get("qt", []):
+                suite, function = test.split("::")
+                self.assertIn(suite, sources, test)
+                self.assertIn(f"void {function}()", sources[suite].read_text(), f"{journey['id']}: {test}")
+            for metric in journey.get("bench", []):
+                self.assertTrue(metric in benchlib.POLICY or metric.startswith("startup_modules."), metric)
+            for step in journey.get("steps", []):
+                self.assertIn(f'("{step}"', qa_source, step)
+
+    def test_qt_junit_folds_data_rows_and_reports_skips(self):
+        reports = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(reports))
+        (reports / "ui.xml").write_text("""<testsuite name="QaUiTests">
+          <testcase name="albums(dark)"/><testcase name="albums(rtl)"><failure message="x"/></testcase>
+          <testcase name="video"><skipped message="no ffmpeg"/></testcase>
+          <testcase name="scrub(a)"><skipped/></testcase><testcase name="scrub(b)"/>
+        </testsuite>""")
+        self.assertEqual(qa_journeys.qt_results(reports),
+                         {"ui::albums": "fail", "ui::video": "skip", "ui::scrub": "pass"})
+        (reports / "core.xml").write_text("<testsuite><testcase name=")  # crashed mid-write
+        results = qa_journeys.qt_results(reports)
+        [row] = qa_journeys.evaluate([{"id": "j", "name": "J", "qt": ["core::anything"]}], results, {}, None)
+        self.assertEqual(row["status"], "FAIL")
+        self.assertIn("unreadable report for core", row["detail"])
+
+    def test_journey_fails_on_missing_skipped_failed_or_bench_failure(self):
+        ok_qt = {"ui::albums": "pass", "core::albumQueries": "pass"}
+        steps = {"installed-smoke": "PASS"}
+        [row] = qa_journeys.evaluate(self.JOURNEYS, ok_qt, steps, {"album_sort_call_p50_ms": "ok"})
+        self.assertEqual((row["status"], row["detail"]), ("PASS", ""))
+        for qt, bench, expected in [
+            ({"ui::albums": "pass"}, {"album_sort_call_p50_ms": "ok"}, "missing test core::albumQueries"),
+            ({**ok_qt, "ui::albums": "skip"}, {"album_sort_call_p50_ms": "ok"}, "skipped: ui::albums"),
+            ({**ok_qt, "ui::albums": "fail"}, {"album_sort_call_p50_ms": "ok"}, "failed: ui::albums"),
+            (ok_qt, {"album_sort_call_p50_ms": "fail"}, "bench failed"),
+            (ok_qt, {}, "not measured"),
+        ]:
+            [row] = qa_journeys.evaluate(self.JOURNEYS, qt, steps, bench)
+            self.assertEqual(row["status"], "FAIL", expected)
+            self.assertIn(expected, row["detail"])
+
+    def test_parts_a_profile_does_not_run_are_unchecked_not_failed(self):
+        [row] = qa_journeys.evaluate(self.JOURNEYS, {"ui::albums": "pass", "core::albumQueries": "pass"},
+                                     {"installed-smoke": "PASS"}, None)
+        self.assertEqual(row["status"], "PASS")
+        self.assertIn("not checked here: bench", row["detail"])
+        [row] = qa_journeys.evaluate(self.JOURNEYS, None, {}, {"album_sort_call_p50_ms": "ok"})
+        self.assertEqual(row["status"], "PASS")
+
+    def test_ci_shares_cores_and_records_passes_by_tree(self):
+        self.assertEqual(qa_ci.split_jobs(24, 3), 8)
+        self.assertEqual(qa_ci.split_jobs(2, 3), 1)
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(root))
+        self.assertFalse(qa_ci.has_pass_record(root, "abc"))
+        qa_ci.pass_record_dir(root).mkdir(parents=True)
+        (qa_ci.pass_record_dir(root) / "abc.json").write_text("{}")
+        self.assertTrue(qa_ci.has_pass_record(root, "abc"))

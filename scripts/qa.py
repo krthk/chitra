@@ -14,17 +14,25 @@ import sys
 import tempfile
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import qa_journeys  # noqa: E402
 
-PROFILES = ("pr", "release", "sanitizer", "desktop", "live-probe", "bench")
+PROFILES = ("pr", "release", "sanitizer", "desktop", "live-probe", "bench", "ci")
+JOURNEYS = Path(__file__).resolve().parents[1] / "tests/journeys.json"
 
 
-def build_dir_for_profile(root: Path, profile: str) -> Path:
-    return root / f"build/qa-{profile}"
+CONTAINER_FLAG = "CHITRA_QA_IN_CONTAINER"
 
 
-def cmake_configure_command(root: Path, build: Path, profile: str) -> list:
+def build_dir_for_profile(root: Path, profile: str, build_root: Path | None = None) -> Path:
+    return (build_root or root / "build") / f"qa-{profile}"
+
+
+def cmake_configure_command(root: Path, build: Path, profile: str, ccache: str | None = None) -> list:
     build_type = "Debug" if profile == "sanitizer" else "Release"
     cmd = ["cmake", "-S", root, "-B", build, f"-DCMAKE_BUILD_TYPE={build_type}"]
+    if ccache:
+        cmd.append(f"-DCMAKE_CXX_COMPILER_LAUNCHER={ccache}")
     if profile == "sanitizer":
         cmd += [
             "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-omit-frame-pointer",
@@ -68,6 +76,114 @@ def execute_step(name, argv, cwd, env, artifacts, timeout=300):
     return result
 
 
+def environment_identity(etc: Path = Path("/etc")) -> dict:
+    """Which toolchain produced this run: a pinned CI snapshot (ci/setup-arch.sh) or
+    an unpinned host, whose results may not reproduce elsewhere."""
+    snapshot = etc / "chitra-ci-snapshot"
+    packages = etc / "chitra-ci-packages.txt"
+    if snapshot.is_file() and packages.is_file():
+        return {"pinned": True, "arch_snapshot": snapshot.read_text().strip(),
+                "packages_sha256": hashlib.sha256(packages.read_bytes()).hexdigest()}
+    return {"pinned": False}
+
+
+def describe_environment(identity: dict) -> str:
+    if identity.get("pinned"):
+        return (f"Environment: pinned Arch snapshot {identity['arch_snapshot']} "
+                f"(packages `{identity['packages_sha256'][:12]}`, see packages.txt)")
+    return "Environment: unpinned host; results may not reproduce in CI (use `bin/qa --container`)"
+
+
+def container_image_tag(ci_dir: Path) -> str:
+    """Tag the image by the contents of ci/, so any change there builds a new image."""
+    digest = hashlib.sha256()
+    for path in sorted(p for p in ci_dir.iterdir() if p.is_file()):
+        digest.update(path.name.encode() + b"\0" + path.read_bytes() + b"\0")
+    return f"localhost/chitra-ci:{digest.hexdigest()[:12]}"
+
+
+def container_run_command(runtime: str, image: str, root: Path, git_common_dir: Path,
+                          inner: list, uid: int, gid: int) -> list:
+    """Run `inner` in the CI image as the calling user, with the checkout mounted at its
+    own path (CMake caches and evidence paths stay valid) and the git directory
+    read-only (a worktree's .git lives outside the checkout)."""
+    container_build = root / "build/container"
+    cmd = [runtime, "run", "--rm", "--init", "-w", str(root),
+           "-v", f"{root}:{root}", "-e", "HOME=/tmp", "-e", f"{CONTAINER_FLAG}=1",
+           "-e", f"CCACHE_DIR={container_build / 'ccache'}",
+           "-e", f"UV_CACHE_DIR={container_build / 'uv-cache'}",
+           "-e", f"UV_PROJECT_ENVIRONMENT={container_build / 'sync-venv'}"]
+    if not git_common_dir.is_relative_to(root):
+        cmd += ["-v", f"{git_common_dir}:{git_common_dir}:ro"]
+    cmd += ["--userns=keep-id"] if Path(runtime).name == "podman" else ["--user", f"{uid}:{gid}"]
+    return cmd + [image, *inner]
+
+
+def run_in_container(root: Path, profile: str, args) -> int:
+    runtime = shutil.which("podman") or shutil.which("docker")
+    if not runtime:
+        print("bin/qa --container needs podman or docker", file=sys.stderr)
+        return 2
+    image = container_image_tag(root / "ci")
+    if subprocess.run([runtime, "image", "inspect", image], capture_output=True).returncode:
+        print(f"Building {image} from ci/Containerfile (first run downloads the toolchain) ...", flush=True)
+        built = subprocess.run([runtime, "build", "-t", image, "-f", str(root / "ci/Containerfile"), str(root / "ci")])
+        if built.returncode:
+            return built.returncode
+    git_common_dir = Path(subprocess.check_output(
+        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=root, text=True).strip())
+    container_build = root / "build/container"
+    (container_build / "ccache").mkdir(parents=True, exist_ok=True)
+    qa_args = [profile, "--build-root", str(container_build), "--venv", str(container_build / "sync-venv/bin/python"),
+               "--jobs", str(args.jobs)]
+    if args.output:
+        qa_args += ["--output", str(args.output.resolve())]
+    inner = ["bash", "-c", "uv sync --frozen --no-editable --quiet --project sync && exec python3 scripts/qa.py "
+             + shlex.join(qa_args)]
+    return subprocess.run(container_run_command(runtime, image, root, git_common_dir, inner,
+                                                os.getuid(), os.getgid())).returncode
+
+
+FAILURE_MARKERS = ("FAIL!", "FAIL:", "***Failed", "AssertionError", "Traceback", "runtime error:",
+                   "ERROR: AddressSanitizer", "error:", "Error:", "RESULT: FAIL", " FAIL ", "timeout")
+
+
+def failure_digest(log_text: str, marker_lines: int = 30, tail_lines: int = 40) -> str:
+    """What a reader of the CI job log needs to act on a failed step without
+    downloading the evidence: the lines that name the failure, then the end of the log."""
+    lines = log_text.splitlines()
+    marked = [line for line in lines if any(m in line for m in FAILURE_MARKERS)][:marker_lines]
+    parts = []
+    if marked:
+        parts += ["failure lines:", *("  " + line for line in marked)]
+    parts += [f"last {min(tail_lines, len(lines))} lines:", *("  " + line for line in lines[-tail_lines:])]
+    return "\n".join(parts)
+
+
+def check_journeys(report: dict, artifacts: Path, test_reports: Path) -> None:
+    """Add the core-journeys verdict for whatever this profile ran (Qt reports from
+    ctest, bench verdicts from bin/bench) as its own step."""
+    ran = {step["name"]: step["status"] for step in report["steps"]}
+    qt = None
+    if "tests" in ran and any(test_reports.glob("*.xml")):
+        # Evidence keeps its own copy: the build tree is reused by the next run.
+        kept = artifacts / "test-reports"
+        kept.mkdir(exist_ok=True)
+        for xml in test_reports.glob("*.xml"):
+            shutil.copyfile(xml, kept / xml.name)
+        qt = qa_journeys.qt_results(kept)
+    compare = artifacts / "bench-compare.json"
+    bench = qa_journeys.bench_results(compare) if compare.is_file() else None
+    if qt is None and bench is None:
+        return
+    rows = qa_journeys.evaluate(qa_journeys.load(JOURNEYS), qt, ran, bench)
+    report["journeys"] = rows
+    (artifacts / "journeys.md").write_text(qa_journeys.to_markdown(rows) + "\n")
+    status = "FAIL" if qa_journeys.failed(rows) else "PASS"
+    report["steps"].append({"name": "journeys", "status": status, "log": "journeys.md"})
+    print(f"{status}: journeys ({sum(r['status'] == 'PASS' for r in rows)}/{len(rows)})", flush=True)
+
+
 def write_release_checklist(artifacts: Path, report: dict) -> None:
     auto_status = "PASS" if report["passed"] else "FAIL"
     lines = [
@@ -102,11 +218,15 @@ def write_report(artifacts, report):
         "bench": "Chitra performance bench (300k synthetic library, offscreen software rendering)",
     }.get(profile, "Chitra offline QA")
     lines = [f"# {scope_label}", "", f"Result: **{'PASS' if report['passed'] else 'FAIL'}**",
-             f"Profile: {profile}; commit: `{report['commit']}`; dirty: {report['dirty']}", "",
+             f"Profile: {profile}; commit: `{report['commit']}`; dirty: {report['dirty']}",
+             describe_environment(report.get("environment", {})), "",
              "| Check | Status | Evidence |", "|---|---|---|"]
     for step in report["steps"]:
         evidence = f"[log]({step['log']})" if step["log"] else "—"
         lines.append(f"| {step['name']} | {step['status']} | {evidence} |")
+
+    if report.get("journeys"):
+        lines += ["", "## Core journeys", "", qa_journeys.to_markdown(report["journeys"])]
 
     if profile == "desktop":
         lines += [
@@ -165,6 +285,13 @@ def main():
     parser.add_argument("profile", nargs="?", choices=PROFILES, default="pr")
     parser.add_argument("--output", type=Path, help="New artifact directory (must not exist)")
     parser.add_argument("--jobs", type=int, default=min(os.cpu_count() or 2, 8))
+    parser.add_argument("--container", action="store_true",
+                        help="Run the profile inside the pinned CI image (ci/Containerfile) with podman or docker")
+    parser.add_argument("--build-root", type=Path, help="Where profile build trees go (default: build/)")
+    parser.add_argument("--venv", type=Path, help="Sidecar Python (default: sync/.venv/bin/python)")
+    parser.add_argument("--build-only", action="store_true", help="Stop after configure and build")
+    parser.add_argument("--no-container", action="store_true",
+                        help="ci: run on this host instead of the pinned CI image (results may differ from CI)")
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be positive")
@@ -172,6 +299,22 @@ def main():
         parser.error("desktop profile requires an active Wayland session (WAYLAND_DISPLAY is unset)")
 
     root = Path(__file__).resolve().parents[1]
+    if args.profile == "ci":
+        if not os.environ.get(CONTAINER_FLAG) and not args.no_container:
+            return run_in_container(root, "ci", args)
+        import qa_ci
+        passthrough = []
+        if args.build_root:
+            passthrough += ["--build-root", str(args.build_root.resolve())]
+        if args.venv:
+            passthrough += ["--venv", str(args.venv.absolute())]
+        return qa_ci.run(root, args, passthrough)
+    if args.container:
+        if args.profile in ("desktop", "live-probe"):
+            parser.error(f"{args.profile} needs the host session; run it without --container")
+        if os.environ.get(CONTAINER_FLAG):
+            parser.error("already running inside the CI container")
+        return run_in_container(root, args.profile, args)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     artifacts = (args.output or root / "build/qa" / f"{stamp}-{args.profile}").resolve()
     if artifacts.is_relative_to(root) and subprocess.run(
@@ -183,14 +326,19 @@ def main():
     git = lambda *a: subprocess.check_output(["git", *a], cwd=root, text=True).strip()
     status = git("status", "--porcelain")
     report = {"profile": args.profile, "commit": git("rev-parse", "HEAD"),
-              "dirty": bool(status), "started_utc": stamp, "steps": []}
+              "dirty": bool(status), "started_utc": stamp, "steps": [],
+              "environment": environment_identity()}
+    if report["environment"]["pinned"]:
+        shutil.copyfile("/etc/chitra-ci-packages.txt", artifacts / "packages.txt")
     (artifacts / "working-tree.txt").write_text(status + "\n")
     (artifacts / "tracked.diff").write_text(git("diff", "HEAD", "--binary") + "\n")
     manifest = source_manifest(root)
     (artifacts / "source-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
-    build = build_dir_for_profile(root, args.profile)
-    venv_python = root / "sync/.venv/bin/python"
+    build_root = args.build_root.resolve() if args.build_root else root / "build"
+    build = build_dir_for_profile(root, args.profile, build_root)
+    venv_python = args.venv.absolute() if args.venv else root / "sync/.venv/bin/python"
+    ccache = shutil.which("ccache")
     lint = shutil.which("qmllint") or "/usr/lib/qt6/bin/qmllint"
 
     with tempfile.TemporaryDirectory(prefix="chitra-qa-") as temp:
@@ -226,7 +374,11 @@ def main():
             else:
                 env.update(QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software", QT_SCALE_FACTOR="1")
 
-        configure = cmake_configure_command(root, build, args.profile)
+        configure = cmake_configure_command(root, build, args.profile, ccache) + [f"-DCHITRA_SYNC_PYTHON={venv_python}"]
+        if ccache:
+            # One cache shared by every profile; HOME is a throwaway sandbox here.
+            env.setdefault("CCACHE_DIR", str(build_root / "ccache"))
+            env.setdefault("CCACHE_BASEDIR", str(root))
         if args.profile == "sanitizer":
             # Framework process-lifetime allocations obscure app leaks; test invalid accesses/UB here.
             env.update(ASAN_OPTIONS="detect_leaks=0:halt_on_error=1",
@@ -282,6 +434,11 @@ def main():
                 ("installed-migrations", [sys.executable, root / "scripts/qa_migrations.py", stage, venv_python, artifacts]),
             ]
 
+        test_reports = build / "test-reports"
+        for stale in test_reports.glob("*.xml"):
+            stale.unlink()  # a previous run's verdicts must not count for this one
+        if args.build_only:
+            steps = [step for step in steps if step[0] in ("configure", "build")]
         failed = False
         try:
             for name, command in steps:
@@ -292,6 +449,7 @@ def main():
                 result = execute_step(name, command, root, env, artifacts, timeout=timeout)
                 report["steps"].append(result)
                 failed = result["status"] != "PASS"
+            check_journeys(report, artifacts, test_reports)
         finally:
             end_status = git("status", "--porcelain")
             report["tree_changed_during_run"] = end_status != status or git("rev-parse", "HEAD") != report["commit"]
@@ -301,6 +459,11 @@ def main():
             if report["tree_changed_during_run"]:
                 report["steps"].append({"name": "source-stability", "status": "FAIL", "log": "working-tree.txt"})
             write_report(artifacts, report)
+    for step in report["steps"]:
+        log = artifacts / step["log"] if step.get("log") else None
+        if step["status"] == "FAIL" and log and log.is_file():
+            print(f"---- {step['name']} failed ({step['log']}) ----")
+            print(failure_digest(log.read_text(errors="replace")), flush=True)
     print(f"Evidence: {artifacts / 'scorecard.md'}")
     return 0 if report["passed"] else 1
 
