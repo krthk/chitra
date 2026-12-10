@@ -1,0 +1,61 @@
+{
+  "about": "Core user journeys that must never break. scripts/qa.py prints one PASS/FAIL line per journey: it fails when a listed Qt test function failed, was skipped or no longer exists, or when a listed bench metric failed its gate. Add a journey's tests here when the feature lands (zoom: #54). Qt tests are 'suite::function'.",
+  "journeys": [
+    {
+      "id": "cold-start",
+      "name": "Cold start to a drawn grid",
+      "steps": ["installed-smoke"],
+      "bench": ["cold_start_first_grid_ms", "rss_after_startup_mb", "startup_modules.qt"]
+    },
+    {
+      "id": "timeline-scroll",
+      "name": "Scroll the timeline with the mouse wheel",
+      "qt": ["chitra_ui_tests::fastMouseWheelScrollAndBounds", "chitra_ui_tests::timelineToggleHeatmapAndPersistence"],
+      "bench": ["fling_frame_interval_p99_ms", "scroll_thumbs_ready_p95_ms", "rss_steady_mb"]
+    },
+    {
+      "id": "scrub-to-month",
+      "name": "Jump to a month with the scrubber",
+      "qt": ["chitra_ui_tests::scrubberViewportAndReflow", "chitra_ui_tests::resizeKeepsAnchorFocusAndSelection",
+             "chitra_ui_tests::compressedViewsYearsMonthsAllPhotosDrilldown"],
+      "bench": ["layout_recompute_p50_ms"]
+    },
+    {
+      "id": "viewer",
+      "name": "Open a photo and step next/previous",
+      "qt": ["chitra_ui_tests::selectionViewerClipboardAndExport"],
+      "bench": ["viewer_open_ms", "viewer_next_p50_ms"]
+    },
+    {
+      "id": "video",
+      "name": "Play a video or Live Photo",
+      "qt": ["chitra_ui_tests::videoAndLivePhotoViewerPlayback", "chitra_tests::backendVideoAndLivePhotoViewerLifecycle"]
+    },
+    {
+      "id": "albums",
+      "name": "Navigate and sort albums",
+      "qt": ["chitra_ui_tests::albumsSidebarFolderToggleAndAlbumFiltering", "chitra_ui_tests::albumsSortDropdownAndCoverThumbRefresh",
+             "chitra_tests::albumQueriesScaleWithAlbumSizeNotLibrarySize"],
+      "bench": ["album_open_p95_ms", "album_switch_call_p50_ms", "album_sort_call_p50_ms"]
+    },
+    {
+      "id": "drag-out",
+      "name": "Drag photos out to other apps",
+      "qt": ["chitra_ui_tests::plainDragOnTileDragsPhotosOut", "chitra_ui_tests::dragOutPlaceholderWhileDownloading",
+             "chitra_tests::dragOutPicksFormatsAndNames", "chitra_tests::backendDragOutDownloadsStagesAndRecovers",
+             "chitra_tests::backendDragOutOfflineSaysWhy"]
+    },
+    {
+      "id": "sync-recovery",
+      "name": "Keep working offline or with an expired session",
+      "qt": ["chitra_ui_tests::icloudAuthSyncBannerAndMediaBadges", "chitra_ui_tests::thumbnailCapOfflineShowsPlaceholderWithoutRetrying",
+             "chitra_tests::syncProtocolV2CapabilitiesComeFromTheSidecar"],
+      "bench": ["idle_unfocused_cpu_percent", "idle_hidden_cpu_percent"]
+    },
+    {
+      "id": "map",
+      "name": "Browse Places on the map",
+      "qt": ["chitra_ui_tests::mapViewClusterZoomDrawerAndViewerRoundTrip", "chitra_tests::mapControllerProjectionClusteringZoomAndTileCache"]
+    }
+  ]
+}

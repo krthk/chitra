@@ -1,0 +1,6 @@
+#!/bin/bash
+# Merge a PR only when every QA job passed on its current head and the head
+# contains the latest base: `bin/land 57` (default --squash; other args go to gh pr merge).
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+exec python3 "$root/scripts/qa_guard.py" land "$@"

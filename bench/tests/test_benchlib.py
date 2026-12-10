@@ -174,15 +174,25 @@ class CompareTests(unittest.TestCase):
 
     def test_gui_blocking_album_calls_fail_on_any_host(self):
         # A slow album query blocked the GUI for 420 ms per switch and sort: a CI host
-        # only warns on timing, so these have a fixed limit instead.
+        # only warns on timing, so the median call has a fixed limit instead.
         base = bench_doc("host-a")
         cur = bench_doc("host-b")
-        cur["metrics"]["album_sort_call_max_ms"] = 420.0
-        cur["metrics"]["album_switch_call_max_ms"] = 386.0
+        cur["metrics"]["album_sort_call_p50_ms"] = 420.0
+        cur["metrics"]["album_switch_call_p50_ms"] = 386.0
         result = benchlib.compare(cur, base)
         self.assertTrue(result["failed"])
-        self.assertEqual(status(result, "album_sort_call_max_ms"), "fail")
-        self.assertEqual(status(result, "album_switch_call_max_ms"), "fail")
+        self.assertEqual(status(result, "album_sort_call_p50_ms"), "fail")
+        self.assertEqual(status(result, "album_switch_call_p50_ms"), "fail")
+
+    def test_one_preempted_album_call_on_a_loaded_runner_does_not_fail(self):
+        # Seen on CI (#56): median 42 ms, one call 225 ms on a 2-vCPU runner.
+        cur = bench_doc("ci-runner")
+        cur["metrics"]["album_sort_call_p50_ms"] = 42.0
+        cur["metrics"]["album_sort_call_max_ms"] = 225.0
+        result = benchlib.compare(cur, bench_doc())
+        self.assertFalse(result["failed"])
+        self.assertEqual(status(result, "album_sort_call_p50_ms"), "ok")
+        self.assertEqual(status(result, "album_sort_call_max_ms"), "ok")
 
     def test_idle_cpu_is_absolute(self):
         cur = bench_doc(host="ci-runner")

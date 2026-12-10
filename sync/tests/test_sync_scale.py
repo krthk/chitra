@@ -355,7 +355,12 @@ class DownloadQueueTests(_Tmp):
             # (asset + master record) in batches. Resolving the whole backlog up front lets
             # the 200-entry live-asset cache evict them, and they get looked up again.
             self.assertLessEqual(zone.lookup_names, 2 * len(zone.downloads) + 16)
-            self.assertLess(zone.rpc_counts["lookup"], 2 * (len(zone.downloads) // 25 + 8))
+            # Batch size depends on how many downloads finish during one resolver round,
+            # which is thread scheduling: ~40 RPCs here usually, 139 once on a loaded CI
+            # runner. Evicted lookups fall back to about one RPC per download (>= 600), so
+            # the bound sits between the two regimes instead of at the typical value.
+            self.assertLess(zone.rpc_counts["lookup"], len(zone.downloads) // 2,
+                            "lookups are no longer batched")
         finally:
             srv.shutdown()
 

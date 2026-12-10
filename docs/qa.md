@@ -16,6 +16,7 @@ Implement the relevant regression with the feature. Run focused tests while
 iterating, then the standard gate before handoff:
 
 ```bash
+./bin/qa ci            # what PR CI runs (pr + sanitizer + bench), in the pinned container, one verdict
 ./bin/qa pr            # isolated build/qa-pr, core UI workflows & mock sidecar
 ./bin/qa release       # adds dark/light/da/ar-rtl matrix, 25k scale fixture & release-checklist.md
 ./bin/qa sanitizer     # separate Debug ASan/UBSan build (build/qa-sanitizer)
@@ -23,6 +24,51 @@ iterating, then the standard gate before handoff:
 ./bin/qa live-probe    # opt-in read-only cached iCloud recheck (never prompts for password)
 ./bin/qa bench         # 300k-asset performance bench vs bench/baseline.json (build/qa-bench, bench.json)
 ```
+
+### Local runs match CI
+
+CI and `bin/qa ci` / `bin/qa --container <profile>` run in the same environment:
+`ci/setup-arch.sh` points pacman at the dated snapshot in `ci/arch-snapshot`
+(archive.archlinux.org) and installs `ci/packages.txt`, moving every package to that
+snapshot's version. Toolchain updates (Qt, Mesa, fonts, compilers) therefore arrive
+as a PR that bumps `ci/arch-snapshot`, never as a surprise on an unrelated PR. Each
+scorecard names the snapshot and a hash of the installed package list
+(`packages.txt` in the evidence); host runs say "unpinned".
+
+Locally the image is built with podman (docker works too) from `ci/Containerfile` and
+tagged by the contents of `ci/`. The checkout is mounted at its own path, so
+container builds live in `build/container/` with their own sidecar venv and ccache,
+separate from host builds. `bin/qa ci` runs in three phases so nothing competes with
+the bench: the `pr` and `sanitizer` profiles and the bench build at once, then the
+bench alone. ctest runs suites in parallel only when the machine has cores to spare
+(serial on a 2-vCPU CI runner).
+
+A failed step prints the lines that name the failure and the end of its log, both
+locally and in the CI job log, so a failure can be read without downloading evidence.
+
+### Core journeys
+
+`tests/journeys.json` lists the user journeys that must never break and the Qt test
+functions, QA steps and bench metrics that cover each one. Every profile prints a
+"Core journeys" table: a journey fails when one of its tests failed, was skipped or
+no longer exists, or one of its bench metrics failed. A unit test checks that every
+listed test function exists. When a feature lands, add its tests to its journey.
+
+### Landing changes
+
+Until the repository can require checks (it is private on a free plan), two scripts
+keep red commits off `master`:
+
+- `bin/land <pr>` waits for the PR's checks and merges (squash by default) only when
+  all three QA jobs passed on the current head and the head contains the latest
+  `master`, so what CI tested is what lands.
+- `.githooks/pre-push` (install once: `git config core.hooksPath .githooks`) refuses a
+  push to `master` unless that commit's QA jobs are green on GitHub, a passing
+  `bin/qa ci` was recorded for its exact tree (`build/qa/ci-passes/`), or the push
+  changes documentation only. `CHITRA_PUSH_UNVERIFIED=1` overrides it; it is for the
+  owner. Agents can bypass a hook with `--no-verify`, so the rule is also in AGENTS.md.
+
+Replace both with branch protection once the repository is public.
 
 For sidecar (`sync/`) changes that affect crawl, `changes/zone`, the download queue or
 catalog writes, also run `bin/sync-scale` (F0.8b). It drives the real `chitra-sync` code
