@@ -493,7 +493,7 @@ sequenceDiagram
     Cache-->>QML: Byte-copy original to destination
 
     Note over User,QML: User drags photos out (#2)
-    User->>QML: Press tile (prefetch), drag past threshold
+    User->>QML: Press tile, drag past threshold
     QML->>Cache: beginDragOut: pick each photo's drag file
     opt Some not cached (button still held, placeholder + busy cursor)
         Cache->>Sync: fetch_assets(tier=display|original|video, priority=high)

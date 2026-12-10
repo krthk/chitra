@@ -283,12 +283,11 @@ public:
     Q_INVOKABLE void copyAssetToClipboard(int flatIndex = -1);
     Q_INVOKABLE void exportCurrentOrSelected();
 
-    // Drag-out (#2). A press on a tile prefetches what dragging it would hand out. When the
-    // press becomes a drag, beginDragOut collects the photos (the whole selection when the
-    // tile is selected; flatIndex -1 is the viewer's photo), downloads any that are missing,
-    // stages them under their real names and starts the system drag once all are on disk,
-    // if the button is still held. endDragGesture reports the release.
-    Q_INVOKABLE void prefetchDragSource(int flatIndex);
+    // Drag-out (#2). When a press becomes a drag, beginDragOut collects the photos (the whole
+    // selection when the tile is selected; flatIndex -1 is the viewer's photo), downloads any
+    // that are missing, stages them under their real names and starts the system drag once
+    // all are on disk, if the button is still held. endDragGesture reports the release.
+    // Nothing is fetched on a bare press: clicks would download originals nobody drags.
     Q_INVOKABLE void beginDragOut(int flatIndex, const QColor &accent = QColor(),
                                   const QColor &accentText = QColor());
     Q_INVOKABLE void endDragGesture();

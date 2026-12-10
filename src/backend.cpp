@@ -2529,18 +2529,6 @@ QString Backend::dragStagingRoot() const {
     return QDir(m_cache.cacheRoot()).filePath(QStringLiteral("drag"));
 }
 
-void Backend::prefetchDragSource(int flatIndex) {
-    if (!m_rowModel.isLoaded(flatIndex))
-        return;
-    const LightAsset a = m_rowModel.assetDetail(flatIndex);
-    // Videos can be hundreds of MB: fetch them only when a drag really starts.
-    if (a.isLocal() || a.isVideo())
-        return;
-    const dragout::Source src = dragout::resolveSource(a, m_cache);
-    if (src.path.isEmpty())
-        requestAssetFromSource(a.sourceId, a.assetId, src.fetchTier, false);
-}
-
 void Backend::beginDragOut(int flatIndex, const QColor &accent, const QColor &accentText) {
     if (m_dragOut.active)
         return;
