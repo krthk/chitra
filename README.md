@@ -38,6 +38,7 @@ See [docs/architecture.md](docs/architecture.md) for the full architecture, Merm
 | `Ctrl+S` | Export original photo(s) |
 | `R` | Refresh library (incremental sync) |
 | `P` | Open or close Places map |
+| `Alt+←` / `Alt+→`, mouse back/forward buttons | Go back or forward, as in a browser: to the photo you opened Places from, the grid position you jumped away from, the album you left |
 | `I` | Show or hide photo info (hold to peek) |
 | `S` | Toggle sidebar |
 | `O` | Add local folder (only with experimental local folders on) |

@@ -2030,7 +2030,7 @@ private slots:
         auto *helpContent = qvariant_cast<QQuickItem *>(help->property("contentItem"));
         auto *shortcutRows = named(helpContent, "shortcutRows");
         QVERIFY(shortcutRows);
-        QCOMPARE(shortcutRows->property("count").toInt(), localFolders ? 21 : 20);
+        QCOMPARE(shortcutRows->property("count").toInt(), localFolders ? 22 : 21);
         const QString addLocalText = tr("Add local folder");
         auto *addLocalRow = findItem(helpContent, [&](QQuickItem *i) {
             return i->property("text").toString() == addLocalText && i->isVisible();
@@ -3369,6 +3369,145 @@ private slots:
         QTest::keyRelease(ui.window, Qt::Key_I);
         QTRY_VERIFY(!named(ui.root, "infoPanel"));
         QVERIFY(!info->isOpen());
+    }
+
+    // Browser-style history: from a photo's info to Places and back (Alt+←, the mouse's side
+    // buttons, the chip on the map), and Esc leaving the viewer as a step Forward can undo.
+    void backForwardReturnsFromPlacesToThePhoto_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("light");
+        QTest::newRow("dark-en") << QString("en") << false;
+        if (qEnvironmentVariable("CHITRA_QA_MATRIX") == "full") {
+            QTest::newRow("light-da") << QString("da") << true;
+            QTest::newRow("dark-ar-rtl") << QString("ar") << false;
+        }
+    }
+
+    void backForwardReturnsFromPlacesToThePhoto() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        const bool danish = language == QLatin1String("da");
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        ui.localFolders = false;
+        QVERIFY(ui.init(QStringLiteral("nav-history-%1").arg(QTest::currentDataTag()), language, light,
+                        seedInfoCatalog));
+        ui.backend->info()->setPeekHoldMs(60 * 60 * 1000); // I below is a tap, however slow the machine
+        const auto viewerKey = [&] { return ui.backend->viewerAsset().value("compositeKey").toString(); };
+        const auto clickMouseButton = [&](Qt::MouseButton button) {
+            const QPoint centre(ui.window->width() / 2, ui.window->height() / 2);
+            QTest::mouseMove(ui.window, centre);
+            QTest::mouseClick(ui.window, button, Qt::NoModifier, centre);
+        };
+
+        // Open the second photo and step to the geotagged first one.
+        click(ui.window, ui.visibleTile("icloud|info-1"));
+        QTest::keyClick(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QTest::keyClick(ui.window, Qt::Key_Left);
+        QTRY_COMPARE(viewerKey(), QString("icloud|info-0"));
+        auto *viewerBack = named(ui.root, "viewerBackButton");
+        QVERIFY(viewerBack);
+        QCOMPARE(viewerBack->property("text").toString(),
+                 danish ? QString("Tilbage til Alle fotos") : QString("Back to All Photos"));
+
+        // Its map in the info drawer goes to Places, which offers the way back to the photo.
+        QTest::keyClick(ui.window, Qt::Key_I);
+        QTRY_VERIFY(named(ui.root, "infoMap") && named(ui.root, "infoMap")->isVisible());
+        click(ui.window, named(ui.root, "infoMap"));
+        QTRY_COMPARE(ui.backend->activeView(), QString("map"));
+        QVERIFY(!ui.backend->viewerOpen());
+        QQuickItem *chip = nullptr;
+        QTRY_VERIFY((chip = named(ui.root, "mapBackChip")) && chip->isVisible());
+        QCOMPARE(chip->property("text").toString(), danish ? QString("Tilbage til foto") : QString("Back to photo"));
+        // Starts the top bar, before the heading: on the left, or the right in right-to-left.
+        const QRectF chipRect = chip->mapRectToScene(QRectF(0, 0, chip->width(), chip->height()));
+        auto *heading = named(ui.root, "mapHeading");
+        const QRectF headingRect = heading->mapRectToScene(QRectF(0, 0, heading->width(), heading->height()));
+        const bool rtl = QGuiApplication::layoutDirection() == Qt::RightToLeft;
+        QVERIFY(rtl ? chipRect.left() >= headingRect.right() : chipRect.right() <= headingRect.left());
+        QTRY_COMPARE(named(chip, "mapBackChipThumb")->property("status").toInt(), 1); // Image.Ready: the photo it goes back to
+        QVERIFY(ui.snapshot("places-back-chip"));
+
+        // Alt+← returns to the photo; the mouse's forward button goes to Places again.
+        QTest::keyClick(ui.window, Qt::Key_Left, Qt::AltModifier);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->activeView(), QString("all"));
+        QCOMPARE(viewerKey(), QString("icloud|info-0"));
+        clickMouseButton(Qt::ForwardButton);
+        QTRY_COMPARE(ui.backend->activeView(), QString("map"));
+        QTRY_VERIFY((chip = named(ui.root, "mapBackChip")) && chip->isVisible());
+
+        // The chip goes back too.
+        click(ui.window, chip);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QCOMPARE(viewerKey(), QString("icloud|info-0"));
+
+        // Esc leaves the viewer, as a step back: the grid on that photo, and Forward reopens it.
+        QTest::keyClick(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->rowModel()->compositeKeyAt(ui.backend->focusedIndex()), QString("icloud|info-0"));
+        QVERIFY(ui.backend->canGoForward());
+        QTest::keyClick(ui.window, Qt::Key_Right, Qt::AltModifier);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QCOMPARE(viewerKey(), QString("icloud|info-0"));
+        clickMouseButton(Qt::BackButton);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+    }
+
+    // Leaving the grid deep in the library and coming back lands where you were: P twice, and
+    // Back past a timeline jump.
+    void backForwardRestoresTheGridPosition() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("nav-grid", "en", false, seedMultiYearCatalog));
+        auto *grid = named(ui.root, "gridList");
+        QVERIFY(grid);
+        chitra::PhotoRowModel *model = ui.backend->rowModel();
+        QTRY_VERIFY(ui.visibleTile("local:qa|2026-12-0") != nullptr);
+
+        auto *march = ui.scrollScrubberToMonth(2019, 3);
+        QVERIFY(march);
+        click(ui.window, march);
+        QTRY_VERIFY(ui.visibleTile("local:qa|2019-03-0") != nullptr);
+        QTRY_VERIFY(!grid->property("moving").toBool());
+        click(ui.window, ui.visibleTile("local:qa|2019-03-2"));
+        QCOMPARE(model->compositeKeyAt(ui.backend->focusedIndex()), QString("local:qa|2019-03-2"));
+        // The row at the top of the grid (contentY isn't comparable across a model reset).
+        const auto topRow = [&] {
+            int row = -1;
+            QMetaObject::invokeMethod(grid, "indexAt", Q_RETURN_ARG(int, row), Q_ARG(qreal, 16),
+                                      Q_ARG(qreal, grid->property("contentY").toReal() + 8));
+            return row;
+        };
+        const int marchRow = topRow();
+        QVERIFY(marchRow > 0);
+
+        // P opens Places; P again goes back to March 2019, not to the top.
+        pressChar(ui.window, 'P');
+        QTRY_COMPARE(ui.backend->activeView(), QString("map"));
+        pressChar(ui.window, 'P');
+        QTRY_COMPARE(ui.backend->activeView(), QString("all"));
+        QTRY_VERIFY(ui.visibleTile("local:qa|2019-03-0") != nullptr);
+        QTRY_COMPARE(model->compositeKeyAt(ui.backend->focusedIndex()), QString("local:qa|2019-03-2"));
+        QTRY_VERIFY2(qAbs(topRow() - marchRow) <= 1,
+                     qPrintable(QStringLiteral("top row %1, was %2").arg(topRow()).arg(marchRow)));
+        QVERIFY(ui.backend->canGoForward()); // P went back rather than adding a step
+        QVERIFY(ui.snapshot("back-to-march-2019"));
+
+        // Back past the timeline jump: the top of the library. Forward: March 2019 again.
+        QTest::keyClick(ui.window, Qt::Key_Left, Qt::AltModifier);
+        QTRY_VERIFY(grid->property("atYBeginning").toBool());
+        QTRY_VERIFY(ui.visibleTile("local:qa|2026-12-0") != nullptr);
+        QTest::keyClick(ui.window, Qt::Key_Right, Qt::AltModifier);
+        QTRY_VERIFY(ui.visibleTile("local:qa|2019-03-0") != nullptr);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
     // Switching photos swaps the drawer in one step: the map never collapses or blanks on the way.

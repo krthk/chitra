@@ -566,6 +566,7 @@ Following `omarchy-make-app` conventions:
 - **Keyboard shortcuts (all disabled while a text field has focus):**
   - `Arrow keys` / `H J K L`: navigate grid tiles; `←`/`→` step in viewer
   - `Enter` / `Space`: open selected photo in viewer (`Esc` returns to grid)
+  - `Alt+←` / `Alt+→` and the mouse's side buttons: back and forward through a session-only history (`NavHistory`, owned by `Backend`, capped at 50 steps). A step stores the view and filter, the grid position by photo identity, the open photo, and the Places viewport. Opening a view, album, photo or Places, a timeline or search jump, and Show on map add steps; scrolling, focus moves, viewer `←`/`→` and map panning update the current one. `Esc` out of the viewer is a step back. A grid behind Back reloads in chunks, so the photo shows at once from the saved step and rejoins its grid once that chunk loads
   - `Shift+Click` / `X`: multi-select photos for batch export
   - `Ctrl+C`: copy current photo (edited JPEG) to clipboard; a video is copied as a file URL, staged under `<cache>/clipboard/` (latest copy only)
   - `Ctrl+S`: export original(s) via `xdg-desktop-portal`

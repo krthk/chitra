@@ -343,8 +343,9 @@ Item {
                                                     root.jumpToYearMonthRequested(Number(feMonthRow.mData.year), Number(feMonthRow.mData.month), String(feMonthRow.mData.label))
                                             }
                                             onPressed: {
-                                                root.fisheyeDragging = true
+                                                // Emitted before dragging starts: the press is the jump, the drag scrubs.
                                                 root.jumpToYearMonthRequested(Number(feMonthRow.mData.year), Number(feMonthRow.mData.month), String(feMonthRow.mData.label))
+                                                root.fisheyeDragging = true
                                             }
                                             onReleased: root.fisheyeDragging = false
                                         }
@@ -629,8 +630,8 @@ Item {
                                                     root.jumpToYearMonthRequested(Number(hmCell.modelData.year), Number(hmCell.modelData.month), String(hmCell.modelData.label))
                                             }
                                             onPressed: {
-                                                root.heatmapDragging = true
                                                 root.jumpToYearMonthRequested(Number(hmCell.modelData.year), Number(hmCell.modelData.month), String(hmCell.modelData.label))
+                                                root.heatmapDragging = true
                                             }
                                             onReleased: root.heatmapDragging = false
                                         }
