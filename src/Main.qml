@@ -27,6 +27,7 @@ ApplicationWindow {
     readonly property bool inMap: backend.activeView === "map" && !backend.viewerOpen
     readonly property var activeVideoPlayer: videoPlayerLoader.item
     readonly property var activeMapView: mapViewLoader.item
+    readonly property var activeCompressedView: compressedViewsLoader.item
     readonly property bool dialogTyping: signInDialog.opened || twoFactorDialog.opened || debugDialog.opened
     readonly property bool typing: dialogTyping || help.opened
 
@@ -119,7 +120,7 @@ ApplicationWindow {
     Connections {
         target: backend
         function onScrollToRowRequested(rowIndex) {
-            if (rowIndex >= 0 && rowIndex < gridList.count)
+            if (!gridArea.isCompressedView && rowIndex >= 0 && rowIndex < gridList.count)
                 gridList.positionViewAtIndex(rowIndex, ListView.Contain)
         }
         function onAuthChanged() {
@@ -139,6 +140,12 @@ ApplicationWindow {
         function onViewChanged() {
             if (backend.activeView !== "map") {
                 gridList.positionViewAtBeginning()
+                gridArea.updateActiveMonth()
+                viewportPrioTimer.restart()
+            }
+        }
+        function onGridGranularityChanged() {
+            if (!gridArea.isCompressedView) {
                 gridArea.updateActiveMonth()
                 viewportPrioTimer.restart()
             }
@@ -183,6 +190,11 @@ ApplicationWindow {
     Shortcut { sequence: "0"; enabled: !win.typing && win.inMap; onActivated: backend.mapController.fitAllPhotos() }
     Shortcut { sequence: "O"; enabled: backend.localFoldersEnabled && !win.typing; onActivated: backend.addLocalFolder() }
     Shortcut { sequence: "D"; enabled: !win.typing; onActivated: debugDialog.opened ? debugDialog.close() : debugDialog.open() }
+    Shortcut { sequence: "1"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0; onActivated: backend.gridGranularity = "years" }
+    Shortcut { sequence: "2"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0; onActivated: backend.gridGranularity = "months" }
+    Shortcut { sequence: "3"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0; onActivated: backend.gridGranularity = "days" }
+    Shortcut { sequence: "4"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0; onActivated: backend.gridGranularity = "all" }
+    Shortcut { sequence: "T"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.rowModel.dateBuckets.length > 1; onActivated: backend.toggleTimelineStyle() }
     Shortcut {
         sequence: "Escape"
         enabled: !win.dialogTyping
@@ -815,6 +827,93 @@ ApplicationWindow {
                 // Page 0: Chronological Photo Grid + Toolbar + Scrubber
                 Item {
                     id: gridPage
+                    readonly property bool wideToolbar: width >= 760
+
+                    Component {
+                        id: granularityControlComponent
+
+                        Rectangle {
+                            id: granControl
+                            objectName: "granularitySwitcher"
+                            implicitHeight: 30
+                            implicitWidth: granRow.implicitWidth + 6
+                            radius: Math.min(7, theme.radius + 2)
+                            color: theme.colors.lighter_background || theme.background
+                            border.width: 1
+                            border.color: theme.colors.selection || theme.background
+
+                            RowLayout {
+                                id: granRow
+                                anchors.fill: parent
+                                anchors.margins: 3
+                                spacing: 2
+
+                                Repeater {
+                                    model: [
+                                        { id: "years",  label: qsTr("Years") },
+                                        { id: "months", label: qsTr("Months") },
+                                        { id: "days",   label: qsTr("Days") },
+                                        { id: "all",    label: qsTr("All Photos") }
+                                    ]
+                                    delegate: Rectangle {
+                                        id: granSeg
+                                        required property var modelData
+                                        readonly property bool isActive: backend.gridGranularity === modelData.id
+                                        objectName: "granularity_" + modelData.id
+                                        Layout.fillHeight: true
+                                        implicitWidth: granLbl.implicitWidth + 16
+                                        radius: Math.min(5, theme.radius)
+                                        color: isActive
+                                               ? theme.colors.selection
+                                               : (granMouse.containsMouse ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08) : "transparent")
+
+                                        Accessible.role: Accessible.Button
+                                        Accessible.name: {
+                                            const _lang = translator.language
+                                            return granSeg.modelData.label
+                                        }
+
+                                        Label {
+                                            id: granLbl
+                                            anchors.centerIn: parent
+                                            text: {
+                                                const _lang = translator.language
+                                                return granSeg.modelData.label
+                                            }
+                                            font.pixelSize: 12
+                                            font.bold: granSeg.isActive
+                                            color: granSeg.isActive ? theme.foreground : (theme.colors.muted || theme.foreground)
+                                        }
+
+                                        MouseArea {
+                                            id: granMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            onClicked: {
+                                                const targetYear = gridArea.activeYear
+                                                const targetMonth = gridArea.activeMonth
+                                                backend.gridGranularity = granSeg.modelData.id
+                                                if (granSeg.modelData.id === "years" || granSeg.modelData.id === "months") {
+                                                    if (targetYear > 0) {
+                                                        Qt.callLater(() => {
+                                                            if (win.activeCompressedView) {
+                                                                if (granSeg.modelData.id === "months" && targetMonth > 0)
+                                                                    win.activeCompressedView.scrollToYearMonth(targetYear, targetMonth)
+                                                                else
+                                                                    win.activeCompressedView.scrollToYear(targetYear)
+                                                            }
+                                                        })
+                                                    }
+                                                } else if (targetYear > 0 && targetMonth > 0) {
+                                                    Qt.callLater(() => gridArea.jumpGridToYearMonth(targetYear, targetMonth, ""))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     ColumnLayout {
                         anchors.fill: parent
@@ -874,6 +973,15 @@ ApplicationWindow {
 
                                 Item { Layout.fillWidth: true }
 
+                                // Wide-layout Apple Photos-style granularity control (Years / Months / Days / All Photos)
+                                Loader {
+                                    active: gridPage.wideToolbar && backend.totalCount > 0
+                                    visible: active
+                                    sourceComponent: granularityControlComponent
+                                }
+
+                                Item { Layout.fillWidth: gridPage.wideToolbar && backend.totalCount > 0 }
+
                                 // Selection controls
                                 Label {
                                     objectName: "selectionCountLabel"
@@ -923,6 +1031,21 @@ ApplicationWindow {
                             }
                         }
 
+                        // Compact sub-bar for narrow windows so granularity buttons never overlap or clip
+                        Rectangle {
+                            visible: !gridPage.wideToolbar && backend.totalCount > 0
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 38
+                            color: theme.background
+
+                            Loader {
+                                anchors.centerIn: parent
+                                active: !gridPage.wideToolbar && backend.totalCount > 0
+                                visible: active
+                                sourceComponent: granularityControlComponent
+                            }
+                        }
+
                         // Auth status banner (stays cleanly at the top of Grid)
                         Rectangle {
                             objectName: "banner"
@@ -969,29 +1092,79 @@ ApplicationWindow {
                             }
                         }
 
-                        // Main Grid + Year/Month Scrubber
+                        // Main Grid + Compressed Views + All-In-One-Page Timeline Rail
                         Item {
                             id: gridArea
                             objectName: "gridArea"
                             Layout.fillWidth: true
                             Layout.fillHeight: true
 
-                            readonly property int scrubberWidth: backend.rowModel.dateBuckets.length > 1 ? 78 : 0
+                            readonly property bool isCompressedView: backend.gridGranularity === "years" || backend.gridGranularity === "months"
+                            readonly property bool showTimeline: backend.rowModel.dateBuckets.length > 1 && backend.rowModel.yearBuckets.length > 0
+                            readonly property int scrubberWidth: showTimeline ? scrubberRail.restingWidth : 0
                             readonly property int usableWidth: Math.max(200, width - scrubberWidth - 24)
-                            readonly property int computedColumns: Math.max(2, Math.floor(usableWidth / 168))
+                            readonly property int targetTileWidth: backend.gridGranularity === "all" ? 112 : 168
+                            readonly property int computedColumns: Math.max(2, Math.floor(usableWidth / targetTileWidth))
                             readonly property real tileGap: 4
                             readonly property real tileSize: Math.floor((usableWidth - tileGap * (computedColumns - 1)) / computedColumns)
                             property string activeMonthLabel: ""
+                            property int activeYear: 0
+                            property int activeMonth: 0
 
                             function updateActiveMonth() {
+                                if (isCompressedView) {
+                                    if (win.activeCompressedView)
+                                        win.activeCompressedView.syncActiveFromView()
+                                    return
+                                }
                                 if (gridList.count <= 0) {
                                     activeMonthLabel = ""
+                                    activeYear = 0
+                                    activeMonth = 0
                                     return
                                 }
                                 let first = gridList.indexAt(16, gridList.contentY + 8)
                                 if (first < 0)
                                     first = 0
                                 activeMonthLabel = backend.rowModel.monthLabelForRow(first)
+                                activeYear = backend.rowModel.yearForRow(first)
+                                activeMonth = backend.rowModel.monthForRow(first)
+                            }
+
+                            function jumpGridToYearMonth(year, month, label) {
+                                const row = backend.jumpToYearMonth(year, month)
+                                if (row >= 0) {
+                                    gridList.cancelFlick()
+                                    gridList.positionViewAtIndex(row, ListView.Beginning)
+                                    activeYear = year
+                                    activeMonth = month
+                                    activeMonthLabel = label !== "" ? label : backend.rowModel.monthLabelForRow(row)
+                                    viewportPrioTimer.restart()
+                                    Qt.callLater(() => {
+                                        if (row < gridList.count)
+                                            gridList.positionViewAtIndex(row, ListView.Beginning)
+                                        activeYear = year
+                                        activeMonth = month
+                                        activeMonthLabel = label !== "" ? label : backend.rowModel.monthLabelForRow(row)
+                                        viewportPrioTimer.restart()
+                                    })
+                                }
+                            }
+
+                            function jumpGridToYear(year) {
+                                const row = backend.jumpToYear(year)
+                                if (row >= 0) {
+                                    gridList.cancelFlick()
+                                    gridList.positionViewAtIndex(row, ListView.Beginning)
+                                    updateActiveMonth()
+                                    viewportPrioTimer.restart()
+                                    Qt.callLater(() => {
+                                        if (row < gridList.count)
+                                            gridList.positionViewAtIndex(row, ListView.Beginning)
+                                        updateActiveMonth()
+                                        viewportPrioTimer.restart()
+                                    })
+                                }
                             }
 
                             // The photo at the top of the viewport (and the focused one, if it
@@ -1050,6 +1223,7 @@ ApplicationWindow {
                             ListView {
                                 id: gridList
                                 objectName: "gridList"
+                                visible: !gridArea.isCompressedView
                                 anchors.top: parent.top
                                 anchors.bottom: parent.bottom
                                 anchors.left: parent.left
@@ -1059,6 +1233,8 @@ ApplicationWindow {
                                 clip: true
                                 reuseItems: true
                                 cacheBuffer: 360
+                                maximumFlickVelocity: 11000
+                                flickDeceleration: 2400
                                 model: backend.rowModel
                                 spacing: gridArea.tileGap
                                 onContentYChanged: {
@@ -1068,6 +1244,41 @@ ApplicationWindow {
                                 onCountChanged: {
                                     gridArea.updateActiveMonth()
                                     viewportPrioTimer.restart()
+                                }
+
+                                // Faster desktop mouse-wheel scrolling with rapid-spin acceleration.
+                                WheelHandler {
+                                    id: gridWheelHandler
+                                    orientation: Qt.Vertical
+                                    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                                    property double lastWheelMs: 0
+                                    property int spinStreak: 0
+                                    onWheel: function(event) {
+                                        const now = Date.now()
+                                        const dt = now - lastWheelMs
+                                        lastWheelMs = now
+
+                                        let stepPx = 0
+                                        if (event.pixelDelta.y !== 0) {
+                                            stepPx = -event.pixelDelta.y * 2.2
+                                        } else {
+                                            const notches = -event.angleDelta.y / 120.0
+                                            if (dt < 150)
+                                                spinStreak = Math.min(8, spinStreak + 1)
+                                            else if (dt > 320)
+                                                spinStreak = 0
+                                            else
+                                                spinStreak = Math.max(0, spinStreak - 1)
+                                            const pxPerNotch = 340 + spinStreak * 50
+                                            stepPx = notches * pxPerNotch
+                                        }
+
+                                        const minY = gridList.originY
+                                        const maxY = Math.max(minY, gridList.originY + gridList.contentHeight - gridList.height)
+                                        gridList.cancelFlick()
+                                        gridList.contentY = Math.max(minY, Math.min(maxY, gridList.contentY + stepPx))
+                                        event.accepted = true
+                                    }
                                 }
 
                                 delegate: Item {
@@ -1335,73 +1546,113 @@ ApplicationWindow {
                                 }
                             }
 
-                            // Right-edge Year/Month scrubber rail for jumping across 50k+ items.
+                            // Floating sticky date pill in dense All Photos view (no inline date headers)
                             Rectangle {
+                                id: denseDatePill
+                                objectName: "denseDatePill"
+                                visible: backend.gridGranularity === "all" && backend.totalCount > 0 && gridArea.activeYear > 0
+                                z: 10
+                                anchors.top: parent.top
+                                anchors.left: parent.left
+                                anchors.topMargin: 10
+                                anchors.leftMargin: 20
+                                width: densePillLabel.implicitWidth + 22
+                                height: 28
+                                radius: 14
+                                color: Qt.rgba(theme.background.r, theme.background.g, theme.background.b, 0.9)
+                                border.width: 1
+                                border.color: theme.colors.selection || theme.accent
+
+                                Label {
+                                    id: densePillLabel
+                                    anchors.centerIn: parent
+                                    text: {
+                                        const _lang = translator.language
+                                        return backend.rowModel.fullMonthLabel(gridArea.activeYear, gridArea.activeMonth)
+                                    }
+                                    font.pixelSize: 12
+                                    font.bold: true
+                                    color: theme.foreground
+                                }
+                            }
+
+                            // Lazy-loaded Apple Photos-style compressed Years / Months views (zero cost in Days/All)
+                            Loader {
+                                id: compressedViewsLoader
+                                objectName: "compressedViewsLoader"
+                                active: gridArea.isCompressedView && backend.totalCount > 0
+                                visible: active
+                                anchors.top: parent.top
+                                anchors.bottom: parent.bottom
+                                anchors.left: parent.left
+                                anchors.right: scrubberRail.visible ? scrubberRail.left : parent.right
+                                source: "qrc:/CompressedViews.qml"
+                                onLoaded: {
+                                    const v = item
+                                    if (!v)
+                                        return
+                                    v.granularity = Qt.binding(() => backend.gridGranularity)
+                                    v.yearSummaries = Qt.binding(() => backend.yearSummaries)
+                                    v.monthSummaries = Qt.binding(() => backend.monthSummaries)
+                                    v.themeObj = Qt.binding(() => theme)
+                                    v.languageKey = Qt.binding(() => translator.language)
+                                    v.backendRef = Qt.binding(() => backend)
+                                    v.openYearRequested.connect(function(year) {
+                                        backend.gridGranularity = "months"
+                                        Qt.callLater(() => {
+                                            if (win.activeCompressedView)
+                                                win.activeCompressedView.scrollToYear(year)
+                                        })
+                                    })
+                                    v.openMonthRequested.connect(function(year, month) {
+                                        backend.gridGranularity = "days"
+                                        Qt.callLater(() => gridArea.jumpGridToYearMonth(year, month, ""))
+                                    })
+                                    v.activeDateChanged.connect(function(year, month, label) {
+                                        gridArea.activeYear = year
+                                        gridArea.activeMonth = month
+                                        gridArea.activeMonthLabel = label
+                                    })
+                                    Qt.callLater(() => v.syncActiveFromView())
+                                }
+                            }
+
+                            // All-in-one-page right timeline panel: Elastic Fisheye Ribbon (default) + 2D Heatmap toggle.
+                            TimelineRail {
                                 id: scrubberRail
-                                objectName: "scrubberRail"
-                                visible: backend.rowModel.dateBuckets.length > 1
+                                visible: gridArea.showTimeline
                                 anchors.top: parent.top
                                 anchors.bottom: parent.bottom
                                 anchors.right: parent.right
-                                width: 78
-                                color: "transparent"
+                                z: 12
+                                yearBuckets: backend.rowModel.yearBuckets
+                                activeYear: gridArea.activeYear
+                                activeMonth: gridArea.activeMonth
+                                timelineStyle: backend.timelineStyle
+                                heatmapPinned: backend.heatmapPinned
+                                granularity: backend.gridGranularity
+                                rightToLeft: win.rightToLeft
+                                themeObj: theme
+                                languageKey: translator.language
 
-                                property string hoveredLabel: ""
-
-                                ListView {
-                                    anchors.fill: parent
-                                    anchors.margins: 4
-                                    anchors.topMargin: 8
-                                    anchors.bottomMargin: 8
-                                    clip: true
-                                    spacing: 2
-                                    model: backend.rowModel.dateBuckets
-                                    delegate: Rectangle {
-                                        required property var modelData
-                                        readonly property bool isActiveMonth: modelData.label === gridArea.activeMonthLabel
-                                        width: ListView.view.width
-                                        height: 22
-                                        radius: Math.min(4, theme.radius)
-                                        color: (scrubMouse.containsMouse || isActiveMonth) ? theme.colors.selection : "transparent"
-
-                                        Label {
-                                            anchors.fill: parent
-                                            anchors.leftMargin: 4
-                                            anchors.rightMargin: 4
-                                            horizontalAlignment: Text.AlignHCenter
-                                            verticalAlignment: Text.AlignVCenter
-                                            text: modelData.label
-                                            font.pixelSize: 10
-                                            font.bold: isActiveMonth
-                                            color: (scrubMouse.containsMouse || isActiveMonth)
-                                                   ? theme.accent : (theme.colors.muted || theme.foreground)
-                                            elide: Text.ElideRight
-                                        }
-
-                                        MouseArea {
-                                            id: scrubMouse
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            onEntered: scrubberRail.hoveredLabel = modelData.label
-                                            onExited: scrubberRail.hoveredLabel = ""
-                                            onClicked: {
-                                                const label = modelData.label
-                                                const row = backend.jumpToYearMonth(modelData.year, modelData.month)
-                                                if (row >= 0) {
-                                                    gridList.positionViewAtIndex(row, ListView.Beginning)
-                                                    gridArea.activeMonthLabel = label
-                                                    viewportPrioTimer.restart()
-                                                    Qt.callLater(() => {
-                                                        if (row < gridList.count)
-                                                            gridList.positionViewAtIndex(row, ListView.Beginning)
-                                                        gridArea.activeMonthLabel = label
-                                                        viewportPrioTimer.restart()
-                                                    })
-                                                }
-                                            }
-                                        }
+                                onJumpToYearMonthRequested: function(year, month, label) {
+                                    if (gridArea.isCompressedView) {
+                                        if (win.activeCompressedView)
+                                            win.activeCompressedView.scrollToYearMonth(year, month)
+                                    } else {
+                                        gridArea.jumpGridToYearMonth(year, month, label)
                                     }
                                 }
+                                onJumpToYearRequested: function(year) {
+                                    if (gridArea.isCompressedView) {
+                                        if (win.activeCompressedView)
+                                            win.activeCompressedView.scrollToYear(year)
+                                    } else {
+                                        gridArea.jumpGridToYear(year)
+                                    }
+                                }
+                                onToggleStyleRequested: backend.toggleTimelineStyle()
+                                onToggleHeatmapPinnedRequested: backend.heatmapPinned = !backend.heatmapPinned
                             }
 
                             // Empty state: never a blank pane.
@@ -2153,6 +2404,8 @@ ApplicationWindow {
                     { keys: "R", action: qsTr("Refresh library") },
                     { keys: "P", action: qsTr("Open or close Places map") },
                     { keys: "+ / - / 0", action: qsTr("Zoom map or fit all photos") },
+                    { keys: "1 / 2 / 3 / 4", action: qsTr("Switch Years / Months / Days / All Photos") },
+                    { keys: "T", action: qsTr("Switch timeline style") },
                     { keys: "S", action: qsTr("Toggle sidebar") },
                     { keys: "O", action: qsTr("Add local folder"), localFolders: true },
                     { keys: "D", action: qsTr("Diagnostics and cache") },

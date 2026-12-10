@@ -132,10 +132,13 @@ Backend::~Backend() {
 void Backend::initialize(bool autoStartICloud) {
     m_ioPool.setMaxThreadCount(2);
 
-    // Load persisted cache budget from settings in opts.dataDir.
+    // Load persisted preferences from settings in opts.dataDir.
     QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
     m_originalsBudgetGb = qBound(1, settings.value(QStringLiteral("originalsBudgetGb"), 4).toInt(), 100);
     m_cache.setOriginalsBudgetBytes(static_cast<qint64>(m_originalsBudgetGb) * 1024LL * 1024LL * 1024LL);
+    const QString savedStyle = settings.value(QStringLiteral("ui/timeline_style"), QStringLiteral("fisheye")).toString();
+    m_timelineStyle = (savedStyle == QLatin1String("heatmap")) ? QStringLiteral("heatmap") : QStringLiteral("fisheye");
+    m_heatmapPinned = settings.value(QStringLiteral("ui/heatmap_pinned"), true).toBool();
     m_thumbCapBytes = ThumbnailCap::readCapBytes(m_opts.dataDir);
     // Internal state: what the last cap pass kept, for Diagnostics across restarts.
     if (m_thumbCapBytes)
@@ -635,6 +638,7 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
         m_snapshotComplete = msg.snapshot && msg.snapshot->fullyLoaded();
         m_rowModel.resetSnapshot(std::move(msg.snapshot));
         applyCounts(msg.counts, true);
+        rebuildSummariesIfActive();
         emit scrollToRowRequested(0);
         break;
     }
@@ -648,6 +652,7 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
     case CatalogLoader::Message::Kind::LoadDone:
         m_loadInFlight = false;
         m_snapshotComplete = true;
+        rebuildSummariesIfActive();
         if (!msg.consistent)
             m_pendingReload = ReloadKind::Verify;
         startNextReload();
@@ -659,6 +664,8 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
         else
             m_rowModel.adoptEquivalentSnapshot(std::move(msg.snapshot));
         applyCounts(msg.counts, msg.changed);
+        if (msg.changed)
+            rebuildSummariesIfActive();
         startNextReload();
         break;
     }
@@ -1621,6 +1628,77 @@ int Backend::jumpToYearMonth(int year, int month) {
     return row;
 }
 
+int Backend::jumpToYear(int year) {
+    const int rowCount = m_rowModel.rowCount();
+    if (rowCount == 0)
+        return -1;
+    const int row = qBound(0, m_rowModel.firstRowForYear(year), rowCount - 1);
+    for (int r = row; r < rowCount; ++r) {
+        const PhotoRowModel::GridRow gridRow = m_rowModel.rowAt(r);
+        if (!gridRow.isHeader && gridRow.count > 0) {
+            setFocusedIndex(gridRow.startIndex);
+            break;
+        }
+    }
+    prioritizeViewport(row, qMin(rowCount - 1, row + 12));
+    return row;
+}
+
+void Backend::setGridGranularity(const QString &granularity) {
+    const QString norm = (granularity == QLatin1String("years")
+                          || granularity == QLatin1String("months")
+                          || granularity == QLatin1String("all"))
+        ? granularity
+        : QStringLiteral("days");
+    if (m_gridGranularity == norm)
+        return;
+    m_gridGranularity = norm;
+    m_rowModel.setDenseMode(norm == QLatin1String("all"));
+    rebuildSummariesIfActive();
+    emit gridGranularityChanged();
+}
+
+void Backend::setTimelineStyle(const QString &style) {
+    const QString norm = (style == QLatin1String("heatmap"))
+        ? QStringLiteral("heatmap")
+        : QStringLiteral("fisheye");
+    if (m_timelineStyle == norm)
+        return;
+    m_timelineStyle = norm;
+    QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
+    settings.setValue(QStringLiteral("ui/timeline_style"), norm);
+    emit timelineStyleChanged();
+}
+
+void Backend::toggleTimelineStyle() {
+    setTimelineStyle(m_timelineStyle == QLatin1String("heatmap") ? QStringLiteral("fisheye") : QStringLiteral("heatmap"));
+}
+
+void Backend::setHeatmapPinned(bool pinned) {
+    if (m_heatmapPinned == pinned)
+        return;
+    m_heatmapPinned = pinned;
+    QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
+    settings.setValue(QStringLiteral("ui/heatmap_pinned"), pinned);
+    emit heatmapPinnedChanged();
+}
+
+void Backend::rebuildSummariesIfActive() {
+    if (m_gridGranularity == QLatin1String("years")) {
+        m_yearSummaries = m_rowModel.buildYearSummaries();
+        m_monthSummaries.clear();
+        emit summariesChanged();
+    } else if (m_gridGranularity == QLatin1String("months")) {
+        m_monthSummaries = m_rowModel.buildMonthSummaries();
+        m_yearSummaries.clear();
+        emit summariesChanged();
+    } else if (!m_yearSummaries.isEmpty() || !m_monthSummaries.isEmpty()) {
+        m_yearSummaries.clear();
+        m_monthSummaries.clear();
+        emit summariesChanged();
+    }
+}
+
 void Backend::updateActiveMonthForRow(int rowIndex) {
     const QString label = m_rowModel.monthLabelForRow(rowIndex);
     if (!label.isEmpty() && label != m_activeMonthLabel) {
@@ -2145,6 +2223,7 @@ void Backend::clearNotice() {
 
 void Backend::reformatDates() {
     m_rowModel.reformatLabels();
+    rebuildSummariesIfActive();
     if (m_rowModel.rowCount() > 0) {
         const int row = (m_focusedIndex >= 0) ? m_rowModel.rowForAssetIndex(m_focusedIndex) : 0;
         updateActiveMonthForRow(qMax(0, row));

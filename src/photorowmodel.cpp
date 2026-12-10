@@ -1,11 +1,14 @@
 #include "photorowmodel.h"
 
+#include "heropicker.h"
+
 #include <QDate>
 #include <QDateTime>
 #include <QLocale>
 #include <QUrl>
 
 #include <algorithm>
+#include <cstdlib>
 
 namespace chitra {
 
@@ -43,6 +46,8 @@ QVector<int> PhotoRowModel::computeFirstRows(const CatalogSnapshot &snap, int co
 }
 
 int PhotoRowModel::structuralRowCount() const {
+    if (m_denseMode)
+        return (m_snap && !m_snap->items.isEmpty()) ? (m_snap->size() + m_columns - 1) / m_columns : 0;
     if (!m_transition.active)
         return m_firstRow.last();
     const auto &oldRows = m_transition.oldFirstRow;
@@ -73,6 +78,18 @@ PhotoRowModel::Located PhotoRowModel::locate(int row) const {
 
 PhotoRowModel::GridRow PhotoRowModel::rowAt(int row) const {
     GridRow out;
+    if (m_denseMode) {
+        if (!m_snap || row < 0 || row >= structuralRowCount())
+            return out;
+        const int start = row * m_columns;
+        const int count = qMin(m_columns, m_snap->size() - start);
+        const int d = m_snap->dayOfAsset(start);
+        out.isHeader = false;
+        out.localDay = d >= 0 ? m_snap->days[d].localDay : 0;
+        out.startIndex = start;
+        out.count = count;
+        return out;
+    }
     const Located loc = locate(row);
     if (!loc.snap)
         return out;
@@ -97,6 +114,28 @@ int PhotoRowModel::rowCount(const QModelIndex &parent) const {
 QVariant PhotoRowModel::data(const QModelIndex &index, int role) const {
     if (!index.isValid() || index.row() < 0 || index.row() >= structuralRowCount())
         return {};
+    if (m_denseMode) {
+        if (!m_snap)
+            return {};
+        const GridRow r = rowAt(index.row());
+        switch (role) {
+        case IsHeaderRole:      return false;
+        case LocalDayRole:      return r.localDay;
+        case HeaderLabelRole:   return QString();
+        case HeaderCountRole:   return r.count;
+        case RowStartIndexRole: return r.startIndex;
+        case RowTileCountRole:  return r.count;
+        case RowTilesRole: {
+            QVariantList tiles;
+            tiles.reserve(r.count);
+            for (int i = 0; i < r.count; ++i)
+                tiles.push_back(lightAssetToMap(*m_snap, r.startIndex + i, false));
+            return tiles;
+        }
+        default:
+            return {};
+        }
+    }
     const Located loc = locate(index.row());
     if (!loc.snap)
         return {};
@@ -151,6 +190,33 @@ void PhotoRowModel::setColumns(int cols) {
         return;
     }
 
+    if (m_denseMode) {
+        const int oldCount = structuralRowCount();
+        const int newCount = (m_snap->size() + clamped - 1) / clamped;
+        QVector<int> next = computeFirstRows(*m_snap, clamped);
+        if (newCount > oldCount) {
+            beginInsertRows(QModelIndex(), oldCount, newCount - 1);
+            m_columns = clamped;
+            m_firstRow = std::move(next);
+            endInsertRows();
+        } else if (newCount < oldCount) {
+            beginRemoveRows(QModelIndex(), newCount, oldCount - 1);
+            m_columns = clamped;
+            m_firstRow = std::move(next);
+            endRemoveRows();
+        } else {
+            m_columns = clamped;
+            m_firstRow = std::move(next);
+        }
+        const int kept = qMin(oldCount, newCount);
+        if (kept > 0)
+            emit dataChanged(index(0), index(kept - 1));
+        rebuildBucketsIfChanged();
+        emit columnsChanged();
+        emit assetsChanged();
+        return;
+    }
+
     // Same photos, same days: only the number of tile rows per day changes. The rows keep
     // their delegates (no reset), the tail grows or shrinks, and every row's data changes.
     const int oldCount = m_firstRow.last();
@@ -175,6 +241,18 @@ void PhotoRowModel::setColumns(int cols) {
         emit dataChanged(index(0), index(kept - 1));
     rebuildBucketsIfChanged();
     emit columnsChanged();
+    emit assetsChanged();
+}
+
+void PhotoRowModel::setDenseMode(bool dense) {
+    if (m_denseMode == dense)
+        return;
+    beginResetModel();
+    m_transition = Transition();
+    m_denseMode = dense;
+    endResetModel();
+    rebuildBuckets();
+    emit denseModeChanged();
     emit assetsChanged();
 }
 
@@ -217,7 +295,7 @@ void PhotoRowModel::applyUpdate(SnapshotPtr next, const QVector<DayRun> &runs, b
         }
         runsFit = runsFit && (m_snap->days.size() - prevOld) == (next->days.size() - prevNew);
     }
-    if (reset || emptyEitherSide || !runsFit) {
+    if (reset || emptyEitherSide || !runsFit || m_denseMode) {
         resetSnapshot(std::move(next));
         return;
     }
@@ -319,6 +397,7 @@ bool PhotoRowModel::setAssets(const QVector<LightAsset> &assets) {
 void PhotoRowModel::reformatLabels() {
     m_dayLabelCache.clear();
     m_monthLabelCache.clear();
+    m_fullMonthLabelCache.clear();
     m_dayLabelCacheDate = QDate();
     const int rows = rowCount();
     if (rows == 0)
@@ -391,8 +470,10 @@ QVariantMap PhotoRowModel::assetAt(int flatIndex) const {
 }
 
 int PhotoRowModel::rowForAssetIndex(int flatIndex) const {
-    if (!m_snap)
+    if (!m_snap || flatIndex < 0 || flatIndex >= m_snap->size())
         return -1;
+    if (m_denseMode)
+        return flatIndex / m_columns;
     const int d = m_snap->dayOfAsset(flatIndex);
     if (d < 0)
         return -1;
@@ -400,14 +481,53 @@ int PhotoRowModel::rowForAssetIndex(int flatIndex) const {
 }
 
 int PhotoRowModel::firstRowForYearMonth(int year, int month) const {
-    if (!m_snap)
+    if (!m_snap || m_snap->days.isEmpty())
         return 0;
     const int ym = year * 100 + month;
+    int bestInYearDay = -1;
+    int bestInYearDist = 999;
+    int bestOverallDay = 0;
+    int bestOverallDist = 999999;
+    const int targetOrdinal = year * 12 + month;
+
     for (int d = 0; d < m_snap->days.size(); ++d) {
-        if (m_snap->days[d].localDay / 100 == ym)
-            return m_firstRow[d];
+        const int dy = m_snap->days[d].localDay / 10000;
+        const int dm = (m_snap->days[d].localDay / 100) % 100;
+        if (dy * 100 + dm == ym)
+            return m_denseMode ? (m_snap->days[d].first / m_columns) : m_firstRow[d];
+        if (dy == year) {
+            const int dist = std::abs(dm - month);
+            if (dist < bestInYearDist) {
+                bestInYearDist = dist;
+                bestInYearDay = d;
+            }
+        }
+        const int dist = std::abs((dy * 12 + dm) - targetOrdinal);
+        if (dist < bestOverallDist) {
+            bestOverallDist = dist;
+            bestOverallDay = d;
+        }
     }
-    return 0;
+    const int chosen = bestInYearDay >= 0 ? bestInYearDay : bestOverallDay;
+    return m_denseMode ? (m_snap->days[chosen].first / m_columns) : m_firstRow[chosen];
+}
+
+int PhotoRowModel::firstRowForYear(int year) const {
+    if (!m_snap || m_snap->days.isEmpty())
+        return 0;
+    int bestDay = 0;
+    int bestDist = 999999;
+    for (int d = 0; d < m_snap->days.size(); ++d) {
+        const int dy = m_snap->days[d].localDay / 10000;
+        if (dy == year)
+            return m_denseMode ? (m_snap->days[d].first / m_columns) : m_firstRow[d];
+        const int dist = std::abs(dy - year);
+        if (dist < bestDist) {
+            bestDist = dist;
+            bestDay = d;
+        }
+    }
+    return m_denseMode ? (m_snap->days[bestDay].first / m_columns) : m_firstRow[bestDay];
 }
 
 int PhotoRowModel::assetIndexAt(int row, int col) const {
@@ -424,6 +544,31 @@ QString PhotoRowModel::monthLabelForRow(int rowIndex) const {
         return {};
     const int day = rowAt(rowIndex).localDay;
     return formatMonthLabel(day / 10000, (day / 100) % 100);
+}
+
+QString PhotoRowModel::fullMonthLabel(int year, int month) const {
+    if (year <= 0 || month < 1 || month > 12)
+        return tr("Unknown Date");
+    const int ym = year * 100 + month;
+    const auto cached = m_fullMonthLabelCache.constFind(ym);
+    if (cached != m_fullMonthLabelCache.constEnd())
+        return cached.value();
+    const QDate d(year, month, 1);
+    const QString label = d.isValid() ? QLocale().toString(d, QStringLiteral("MMMM yyyy")) : tr("Unknown Date");
+    m_fullMonthLabelCache.insert(ym, label);
+    return label;
+}
+
+int PhotoRowModel::yearForRow(int rowIndex) const {
+    if (rowIndex < 0 || rowIndex >= rowCount())
+        return 0;
+    return rowAt(rowIndex).localDay / 10000;
+}
+
+int PhotoRowModel::monthForRow(int rowIndex) const {
+    if (rowIndex < 0 || rowIndex >= rowCount())
+        return 0;
+    return (rowAt(rowIndex).localDay / 100) % 100;
 }
 
 int PhotoRowModel::moveRowPreservingColumn(int currentFlatIndex, int deltaRows) const {
@@ -459,6 +604,19 @@ int PhotoRowModel::moveRowPreservingColumn(int currentFlatIndex, int deltaRows) 
 
 void PhotoRowModel::rebuildBuckets() {
     QVariantList buckets;
+    QVariantList yearList;
+
+    struct YearAccum {
+        int year = 0;
+        int total = 0;
+        int monthCounts[12] = {0};
+        int monthFirstRow[12] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+        int firstRow = 0;
+    };
+    QVector<YearAccum> yearAccums;
+    int maxYearCount = 1;
+    int maxMonthCount = 1;
+
     if (m_snap) {
         int currentYm = -1;
         QVariantMap bucket;
@@ -467,6 +625,8 @@ void PhotoRowModel::rebuildBuckets() {
             const int year = day.localDay / 10000;
             const int month = (day.localDay / 100) % 100;
             const int ym = year * 100 + month;
+            const int rowForDay = m_denseMode ? (day.first / m_columns) : m_firstRow[d];
+
             if (ym != currentYm) {
                 if (currentYm != -1)
                     buckets.push_back(bucket);
@@ -477,16 +637,156 @@ void PhotoRowModel::rebuildBuckets() {
                     {QStringLiteral("label"), formatMonthLabel(year, month)},
                     {QStringLiteral("yearLabel"), year > 0 ? QString::number(year) : QStringLiteral("?")},
                     {QStringLiteral("count"), day.count},
-                    {QStringLiteral("firstRow"), m_firstRow[d]},
+                    {QStringLiteral("firstRow"), rowForDay},
                 };
             } else {
                 bucket[QStringLiteral("count")] = bucket[QStringLiteral("count")].toInt() + day.count;
+            }
+
+            if (year > 0 && month >= 1 && month <= 12) {
+                if (yearAccums.isEmpty() || yearAccums.last().year != year) {
+                    YearAccum ya;
+                    ya.year = year;
+                    ya.firstRow = rowForDay;
+                    yearAccums.push_back(ya);
+                }
+                YearAccum &cur = yearAccums.last();
+                cur.total += day.count;
+                cur.monthCounts[month - 1] += day.count;
+                if (cur.monthFirstRow[month - 1] < 0)
+                    cur.monthFirstRow[month - 1] = rowForDay;
+                if (cur.total > maxYearCount)
+                    maxYearCount = cur.total;
+                if (cur.monthCounts[month - 1] > maxMonthCount)
+                    maxMonthCount = cur.monthCounts[month - 1];
             }
         }
         if (currentYm != -1)
             buckets.push_back(bucket);
     }
+
+    const QLocale loc;
+    QString shortNames[12];
+    QString letters[12];
+    for (int m = 1; m <= 12; ++m) {
+        shortNames[m - 1] = loc.standaloneMonthName(m, QLocale::ShortFormat);
+        const QString narrow = loc.standaloneMonthName(m, QLocale::NarrowFormat);
+        letters[m - 1] = !narrow.isEmpty() ? narrow.left(1) : shortNames[m - 1].left(1);
+    }
+
+    yearList.reserve(yearAccums.size());
+    for (const YearAccum &ya : yearAccums) {
+        QVariantList months;
+        months.reserve(12);
+        int activeMonths = 0;
+        for (int m = 1; m <= 12; ++m) {
+            const int c = ya.monthCounts[m - 1];
+            if (c > 0)
+                ++activeMonths;
+            months.push_back(QVariantMap{
+                {QStringLiteral("year"), ya.year},
+                {QStringLiteral("month"), m},
+                {QStringLiteral("label"), formatMonthLabel(ya.year, m)},
+                {QStringLiteral("fullLabel"), fullMonthLabel(ya.year, m)},
+                {QStringLiteral("shortLabel"), shortNames[m - 1]},
+                {QStringLiteral("letter"), letters[m - 1]},
+                {QStringLiteral("count"), c},
+                {QStringLiteral("hasPhotos"), c > 0},
+                {QStringLiteral("firstRow"), ya.monthFirstRow[m - 1]},
+            });
+        }
+        yearList.push_back(QVariantMap{
+            {QStringLiteral("year"), ya.year},
+            {QStringLiteral("yearLabel"), QString::number(ya.year)},
+            {QStringLiteral("count"), ya.total},
+            {QStringLiteral("activeMonths"), activeMonths},
+            {QStringLiteral("maxYearCount"), maxYearCount},
+            {QStringLiteral("maxMonthCount"), maxMonthCount},
+            {QStringLiteral("firstRow"), ya.firstRow},
+            {QStringLiteral("months"), months},
+        });
+    }
+
     m_dateBuckets = std::move(buckets);
+    m_yearBuckets = std::move(yearList);
+}
+
+QVariantList PhotoRowModel::buildYearSummaries() const {
+    QVariantList out;
+    if (!m_snap || m_snap->days.isEmpty())
+        return out;
+
+    out.reserve(m_yearBuckets.size());
+    for (const QVariant &yv : m_yearBuckets) {
+        const QVariantMap ym = yv.toMap();
+        const int year = ym.value(QStringLiteral("year")).toInt();
+        const QVariantList months = ym.value(QStringLiteral("months")).toList();
+
+        QVariantList monthCounts;
+        monthCounts.reserve(12);
+        int yearMaxMonth = 1;
+        for (const QVariant &mv : months) {
+            const int c = mv.toMap().value(QStringLiteral("count")).toInt();
+            monthCounts.push_back(c);
+            if (c > yearMaxMonth)
+                yearMaxMonth = c;
+        }
+
+        const QVector<int> heroIndices = pickYearHeroes(*m_snap, year, 5);
+        QVariantList heroes;
+        heroes.reserve(heroIndices.size());
+        for (int idx : heroIndices)
+            heroes.push_back(lightAssetToMap(*m_snap, idx, false));
+
+        out.push_back(QVariantMap{
+            {QStringLiteral("year"), year},
+            {QStringLiteral("yearLabel"), ym.value(QStringLiteral("yearLabel"))},
+            {QStringLiteral("count"), ym.value(QStringLiteral("count"))},
+            {QStringLiteral("activeMonths"), ym.value(QStringLiteral("activeMonths"))},
+            {QStringLiteral("monthCounts"), monthCounts},
+            {QStringLiteral("maxMonthCount"), yearMaxMonth},
+            {QStringLiteral("heroes"), heroes},
+        });
+    }
+    return out;
+}
+
+QVariantList PhotoRowModel::buildMonthSummaries() const {
+    QVariantList out;
+    if (!m_snap || m_snap->days.isEmpty())
+        return out;
+
+    const QLocale loc;
+    for (const QVariant &yv : m_yearBuckets) {
+        const QVariantMap ym = yv.toMap();
+        const int year = ym.value(QStringLiteral("year")).toInt();
+        const QVariantList months = ym.value(QStringLiteral("months")).toList();
+        // Newest month first within each year.
+        for (int mIdx = int(months.size()) - 1; mIdx >= 0; --mIdx) {
+            const QVariantMap mm = months.at(mIdx).toMap();
+            const int count = mm.value(QStringLiteral("count")).toInt();
+            if (count <= 0)
+                continue;
+            const int month = mm.value(QStringLiteral("month")).toInt();
+            const QVector<int> heroIndices = pickMonthHeroes(*m_snap, year, month, 3);
+            QVariantList heroes;
+            heroes.reserve(heroIndices.size());
+            for (int idx : heroIndices)
+                heroes.push_back(lightAssetToMap(*m_snap, idx, false));
+
+            out.push_back(QVariantMap{
+                {QStringLiteral("year"), year},
+                {QStringLiteral("month"), month},
+                {QStringLiteral("yearLabel"), ym.value(QStringLiteral("yearLabel"))},
+                {QStringLiteral("label"), mm.value(QStringLiteral("label"))},
+                {QStringLiteral("fullLabel"), mm.value(QStringLiteral("fullLabel"))},
+                {QStringLiteral("monthName"), loc.standaloneMonthName(month, QLocale::LongFormat)},
+                {QStringLiteral("count"), count},
+                {QStringLiteral("heroes"), heroes},
+            });
+        }
+    }
+    return out;
 }
 
 bool PhotoRowModel::rebuildBucketsIfChanged() {

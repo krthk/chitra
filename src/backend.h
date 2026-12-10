@@ -86,6 +86,11 @@ class Backend : public QObject {
     Q_PROPERTY(double thumbnailCapGb READ thumbnailCapGb CONSTANT)
     Q_PROPERTY(QDate thumbnailsKeptSince READ thumbnailsKeptSince NOTIFY cacheChanged)
     Q_PROPERTY(QString activeMonthLabel READ activeMonthLabel NOTIFY activeMonthChanged)
+    Q_PROPERTY(QString gridGranularity READ gridGranularity WRITE setGridGranularity NOTIFY gridGranularityChanged)
+    Q_PROPERTY(QString timelineStyle READ timelineStyle WRITE setTimelineStyle NOTIFY timelineStyleChanged)
+    Q_PROPERTY(bool heatmapPinned READ heatmapPinned WRITE setHeatmapPinned NOTIFY heatmapPinnedChanged)
+    Q_PROPERTY(QVariantList yearSummaries READ yearSummaries NOTIFY summariesChanged)
+    Q_PROPERTY(QVariantList monthSummaries READ monthSummaries NOTIFY summariesChanged)
 
 public:
     struct Options {
@@ -176,6 +181,14 @@ public:
     double thumbnailCapGb() const;
     QDate thumbnailsKeptSince() const;
     QString activeMonthLabel() const { return m_activeMonthLabel; }
+    QString gridGranularity() const { return m_gridGranularity; }
+    void setGridGranularity(const QString &granularity);
+    QString timelineStyle() const { return m_timelineStyle; }
+    void setTimelineStyle(const QString &style);
+    bool heatmapPinned() const { return m_heatmapPinned; }
+    void setHeatmapPinned(bool pinned);
+    QVariantList yearSummaries() const { return m_yearSummaries; }
+    QVariantList monthSummaries() const { return m_monthSummaries; }
 
     // Navigation & views
     Q_INVOKABLE void setView(const QString &view);
@@ -199,6 +212,8 @@ public:
     Q_INVOKABLE void moveFocusHome();
     Q_INVOKABLE void moveFocusEnd();
     Q_INVOKABLE int jumpToYearMonth(int year, int month);
+    Q_INVOKABLE int jumpToYear(int year);
+    Q_INVOKABLE void toggleTimelineStyle();
     Q_INVOKABLE void openFocused();
 
     // Multi-select (keyed by compositeKey so reloads never shift selection!)
@@ -254,6 +269,10 @@ signals:
     void debugLogChanged();
     void cacheChanged();
     void activeMonthChanged();
+    void gridGranularityChanged();
+    void timelineStyleChanged();
+    void heatmapPinnedChanged();
+    void summariesChanged();
     void assetThumbReady(const QString &compositeKey);
     void scrollToRowRequested(int rowIndex);
 
@@ -310,6 +329,7 @@ private:
     void failPendingTransfersForSource(const QString &sourceId);
     void appendDebugLog(const QString &line);
     void updateActiveMonthForRow(int rowIndex);
+    void rebuildSummariesIfActive();
     void setNotice(const QString &msg);
     void setError(const QString &msg);
 
@@ -392,6 +412,11 @@ private:
     bool m_budgetEnforceRunning = false;
     bool m_budgetEnforcePending = false;
     QString m_activeMonthLabel;
+    QString m_gridGranularity = QStringLiteral("days");
+    QString m_timelineStyle = QStringLiteral("fisheye");
+    bool m_heatmapPinned = true;
+    QVariantList m_yearSummaries;
+    QVariantList m_monthSummaries;
     qint64 m_lastThumbBytes = -1;
     int m_thumbFiles = 0;
     int m_thumbKeptSinceDay = 0;

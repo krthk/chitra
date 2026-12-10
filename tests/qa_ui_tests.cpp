@@ -303,39 +303,57 @@ struct UiHarness {
 
     QQuickItem *findMonthDelegate(int year, int month) const {
         auto *rail = named(root, "scrubberRail");
-        auto *monthList = findItem(rail, [](QQuickItem *i) { return i->property("contentY").isValid(); });
-        return findItem(rail, [&](QQuickItem *i) {
-            const auto data = mapProperty(i, "modelData");
-            return data.value("year").toInt() == year
-                && data.value("month").toInt() == month
-                && inViewport(i, monthList);
-        });
+        if (!rail || !rail->isVisible())
+            return nullptr;
+        const QString feName = QStringLiteral("timelineMonth_%1_%2").arg(year).arg(month);
+        if (auto *fe = named(rail, feName); fe && inViewport(fe, rail))
+            return fe;
+        const QString hmName = QStringLiteral("heatmapMonth_%1_%2").arg(year).arg(month);
+        if (auto *hm = named(rail, hmName); hm && inViewport(hm, rail))
+            return hm;
+        return nullptr;
     }
 
     QQuickItem *scrollScrubberToMonth(int year, int month) {
         auto *rail = named(root, "scrubberRail");
-        auto *monthList = findItem(rail, [](QQuickItem *i) { return i->property("contentY").isValid(); });
-        if (!rail || !monthList)
+        if (!rail || !rail->isVisible())
             return nullptr;
         if (auto *existing = findMonthDelegate(year, month))
             return existing;
 
-        // First scroll down (toward older months), then up (toward newer months) if needed.
-        for (int dirSign : {-1, 1}) {
-            for (int attempt = 0; attempt < 45; ++attempt) {
-                if (auto *found = findMonthDelegate(year, month))
-                    return found;
-                const qreal before = monthList->property("contentY").toReal();
-                wheel(window, monthList, dirSign * 360);
-                QTest::qWait(25);
-                const qreal after = monthList->property("contentY").toReal();
-                if (qFuzzyCompare(before + 1.0, after + 1.0) && !monthList->property("moving").toBool())
-                    break;
-                QElapsedTimer settle;
-                settle.start();
-                while (monthList->property("moving").toBool() && settle.elapsed() < 1500)
-                    QTest::qWait(15);
+        // Elastic Fisheye fits every year on one page (zero rail scrolling): wait for layout
+        // after any view switch, then hover/expand the year band.
+        const QString yearName = QStringLiteral("timelineYear_%1").arg(year);
+        QQuickItem *yearItem = nullptr;
+        QElapsedTimer wait;
+        wait.start();
+        while (wait.elapsed() < 1000) {
+            if (auto *m = findMonthDelegate(year, month))
+                return m;
+            auto *candidate = named(rail, yearName);
+            if (candidate && inViewport(candidate, rail)) {
+                yearItem = candidate;
+                break;
             }
+            QTest::qWait(15);
+        }
+        if (!yearItem)
+            return nullptr;
+        const QPoint center = yearItem->mapToScene(QPointF(yearItem->width() / 2, yearItem->height() / 2)).toPoint();
+        QTest::mouseMove(window, center);
+        wait.restart();
+        while (wait.elapsed() < 800) {
+            if (auto *m = findMonthDelegate(year, month))
+                return m;
+            QTest::qWait(15);
+        }
+        // Fallback click on the year band if offscreen hover didn't expand it yet.
+        click(window, yearItem);
+        wait.restart();
+        while (wait.elapsed() < 800) {
+            if (auto *m = findMonthDelegate(year, month))
+                return m;
+            QTest::qWait(15);
         }
         return findMonthDelegate(year, month);
     }
@@ -1558,7 +1576,7 @@ private slots:
         auto *helpContent = qvariant_cast<QQuickItem *>(help->property("contentItem"));
         auto *shortcutRows = named(helpContent, "shortcutRows");
         QVERIFY(shortcutRows);
-        QCOMPARE(shortcutRows->property("count").toInt(), localFolders ? 18 : 17);
+        QCOMPARE(shortcutRows->property("count").toInt(), localFolders ? 20 : 19);
         const QString addLocalText = tr("Add local folder");
         auto *addLocalRow = findItem(helpContent, [&](QQuickItem *i) {
             return i->property("text").toString() == addLocalText && i->isVisible();
@@ -2268,6 +2286,132 @@ private slots:
                                 .arg(oceanHits)
                                 .arg(landHits)));
         QVERIFY(ui.snapshot("map-light"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // 13. Fast desktop mouse-wheel scrolling: a single standard -120 notch moves swiftly
+    //     (>= 250 px, catching default sluggish Qt ListView ~80 px), consecutive rapid ticks
+    //     accelerate smoothly, and clamping holds cleanly at top and bottom bounds.
+    void fastMouseWheelScrollAndBounds() {
+        UiHarness ui;
+        QVERIFY(ui.init("fast-wheel", "en", false, seedMultiYearCatalog));
+        auto *grid = named(ui.root, "gridList");
+        QVERIFY(grid);
+        QTRY_VERIFY(grid->property("count").toInt() > 50);
+
+        const qreal y0 = grid->property("contentY").toReal();
+        wheel(ui.window, grid, -120);
+        QTest::qWait(20);
+        const qreal y1 = grid->property("contentY").toReal();
+        const qreal firstStep = y1 - y0;
+        QVERIFY2(firstStep >= 250.0,
+                 qPrintable(QStringLiteral("Expected fast wheel step >= 250px, got %1").arg(firstStep)));
+
+        // Rapid consecutive notch accelerates above the first step.
+        wheel(ui.window, grid, -120);
+        QTest::qWait(20);
+        const qreal y2 = grid->property("contentY").toReal();
+        const qreal secondStep = y2 - y1;
+        QVERIFY2(secondStep > firstStep,
+                 qPrintable(QStringLiteral("Expected rapid wheel acceleration (%1 > %2)").arg(secondStep).arg(firstStep)));
+
+        // Scrolling back up clamps cleanly to originY (never overshoots negative).
+        for (int i = 0; i < 6; ++i)
+            wheel(ui.window, grid, 120);
+        QTest::qWait(30);
+        QTRY_VERIFY(grid->property("atYBeginning").toBool());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // 14. All-in-one-page timeline: Fisheye fits all years without scrolling, toggling to
+    //     2D Heatmap gives direct 1-click access to March 2019 (verified by red pixels),
+    //     Auto-Peek shrinks resting width, and the style persists in settings.ini.
+    void timelineToggleHeatmapAndPersistence() {
+        UiHarness ui;
+        QVERIFY(ui.init("timeline-heatmap", "en", false, seedMultiYearCatalog));
+        auto *rail = named(ui.root, "scrubberRail");
+        QVERIFY(rail && rail->isVisible());
+
+        // Every year from 2026 down to 2018 is already visible on one page with zero rail scroll.
+        QVERIFY(inViewport(named(rail, "timelineYear_2026"), rail));
+        QVERIFY(inViewport(named(rail, "timelineYear_2018"), rail));
+        QCOMPARE(ui.backend->timelineStyle(), QString("fisheye"));
+
+        // Click the inline toggle button to switch to 2D Heatmap Matrix.
+        click(ui.window, named(rail, "timelineStyleToggle"));
+        QTRY_COMPARE(ui.backend->timelineStyle(), QString("heatmap"));
+        QTRY_VERIFY(named(rail, "heatmapMonth_2019_3") != nullptr);
+        QVERIFY(inViewport(named(rail, "heatmapMonth_2019_3"), rail));
+
+        // Direct 1-click on March 2019 cell jumps straight to March 2019 and paints red tile pixels.
+        click(ui.window, named(rail, "heatmapMonth_2019_3"));
+        ui.verifyTileRenderedColor("local:qa|2019-03-0", isRedPixel, "Heatmap 1-click March 2019 red");
+        QVERIFY(ui.snapshot("heatmap-2019-03"));
+
+        // Toggle Auto-Peek shrinks the resting rail width without warnings.
+        click(ui.window, named(rail, "heatmapPinToggle"));
+        QTRY_VERIFY(!ui.backend->heatmapPinned());
+        QTRY_VERIFY(rail->width() < 70);
+
+        // Keyboard shortcut T toggles back to Fisheye and back to Heatmap.
+        pressChar(ui.window, 'T');
+        QTRY_COMPARE(ui.backend->timelineStyle(), QString("fisheye"));
+        pressChar(ui.window, 'T');
+        QTRY_COMPARE(ui.backend->timelineStyle(), QString("heatmap"));
+
+        // Verify persistence in settings.ini.
+        QSettings saved(QDir(ui.dir.filePath("data")).filePath("settings.ini"), QSettings::IniFormat);
+        QCOMPARE(saved.value("ui/timeline_style").toString(), QString("heatmap"));
+        QCOMPARE(saved.value("ui/heatmap_pinned").toBool(), false);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // 15. Apple Photos-style compressed views: Years -> click 2019 -> Months -> click March 2019
+    //     -> Days (verified by rendered red pixels), plus dense All Photos mode & shortcuts 1-4.
+    void compressedViewsYearsMonthsAllPhotosDrilldown() {
+        UiHarness ui;
+        QVERIFY(ui.init("compressed-views", "en", false, seedMultiYearCatalog));
+        QCOMPARE(ui.backend->gridGranularity(), QString("days"));
+        QVERIFY(ui.backend->yearSummaries().isEmpty());
+
+        // Switch to Years via the segmented toolbar button.
+        click(ui.window, named(ui.root, "granularity_years"));
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("years"));
+        QTRY_VERIFY(named(ui.root, "yearsList") != nullptr && named(ui.root, "yearsList")->isVisible());
+        QVERIFY(ui.snapshot("years-view"));
+
+        // Jump to 2019 via the timeline rail and click the 2019 Year card to drill into Months!
+        auto *yearStop = named(ui.root, "timelineYear_2019");
+        QVERIFY(yearStop);
+        click(ui.window, yearStop);
+        QTRY_VERIFY(named(ui.root, "yearCard_2019") != nullptr
+                    && inViewport(named(ui.root, "yearCard_2019"), named(ui.root, "yearsList")));
+        click(ui.window, named(ui.root, "yearCard_2019"));
+
+        // Drilling into 2019 opens Months view scrolled to 2019 with monthCard_2019_3 visible.
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("months"));
+        QTRY_VERIFY(named(ui.root, "monthsList") != nullptr && named(ui.root, "monthsList")->isVisible());
+        QTRY_VERIFY(named(ui.root, "monthCard_2019_3") != nullptr
+                    && inViewport(named(ui.root, "monthCard_2019_3"), named(ui.root, "monthsList")));
+        QVERIFY(ui.snapshot("months-2019"));
+
+        // Clicking March 2019 card drills into Days view right at March 2019 (red tile pixels rendered!).
+        click(ui.window, named(ui.root, "monthCard_2019_3"));
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("days"));
+        ui.verifyTileRenderedColor("local:qa|2019-03-0", isRedPixel, "Drilldown March 2019 red");
+
+        // Switch to dense All Photos mode via keyboard shortcut '4' -> sticky pill visible & model valid.
+        pressChar(ui.window, '4');
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("all"));
+        QTRY_VERIFY(ui.backend->rowModel()->denseMode());
+        QTRY_VERIFY(named(ui.root, "denseDatePill") != nullptr && named(ui.root, "denseDatePill")->isVisible());
+
+        // Keyboard shortcut '3' returns to Days and frees summary lists.
+        pressChar(ui.window, '3');
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("days"));
+        QVERIFY(!ui.backend->rowModel()->denseMode());
+        QVERIFY(ui.backend->yearSummaries().isEmpty());
+        QVERIFY(ui.backend->monthSummaries().isEmpty());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 };

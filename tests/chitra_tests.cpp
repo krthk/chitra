@@ -33,6 +33,7 @@
 
 #include "backend.h"
 #include "catalogloader.h"
+#include "heropicker.h"
 #include "cachemanager.h"
 #include "catalogdb.h"
 #include "cli.h"
@@ -1946,7 +1947,7 @@ private slots:
         QTRY_VERIFY(help->property("opened").toBool());
         auto *shortcutRows = item(qvariant_cast<QQuickItem *>(help->property("contentItem")), "shortcutRows");
         QVERIFY(shortcutRows);
-        QCOMPARE(shortcutRows->property("count").toInt(), 18);
+        QCOMPARE(shortcutRows->property("count").toInt(), 20);
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
 
@@ -2021,7 +2022,7 @@ private slots:
         QTRY_VERIFY(help->property("opened").toBool());
         auto *shortcutRows = item(qvariant_cast<QQuickItem *>(help->property("contentItem")), "shortcutRows");
         QVERIFY(shortcutRows);
-        QCOMPARE(shortcutRows->property("count").toInt(), 17);
+        QCOMPARE(shortcutRows->property("count").toInt(), 19);
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
 
@@ -2703,6 +2704,196 @@ private slots:
         std::unique_ptr<QQuickTextureFactory> fallbackTex(fallbackResp->textureFactory());
         QVERIFY(fallbackTex != nullptr);
         QCOMPARE(fallbackTex->image().pixelColor(0, 0).alpha(), 0);
+    }
+
+    void heroPickerRanksQualityAndSpreadsAcrossTime() {
+        auto makeAsset = [](const QString &id, const QString &filename, int localDay, qint64 epochMs,
+                            int w, int h, quint8 flags) {
+            chitra::GridAsset a;
+            a.text = chitra::GridAsset::packText("icloud", id.toStdString(), filename.toStdString(),
+                                                 ("tc-" + id).toStdString(), "", "", "");
+            a.localDay = localDay;
+            a.captureEpochMs = epochMs;
+            a.width = w;
+            a.height = h;
+            a.flags = flags;
+            return a;
+        };
+
+        const auto fav = makeAsset("fav", "IMG_0001.HEIC", 20150614, 1434240000000LL, 4032, 3024, chitra::FlagFavorite);
+        const auto edited = makeAsset("ed", "IMG_0002.HEIC", 20150614, 1434240001000LL, 4032, 3024, chitra::FlagEdited);
+        const auto live = makeAsset("lv", "IMG_0003.HEIC", 20150614, 1434240002000LL, 4032, 3024, chitra::FlagLivePhoto);
+        const auto plain = makeAsset("pl", "IMG_0004.HEIC", 20150614, 1434240003000LL, 4032, 3024, chitra::FlagNone);
+        const auto video = makeAsset("vd", "IMG_0005.MOV", 20150614, 1434240004000LL, 1920, 1080, chitra::FlagVideo);
+        const auto tiny = makeAsset("tn", "download.jpg", 20150614, 1434240005000LL, 400, 300, chitra::FlagNone);
+        const auto shot = makeAsset("ss", "Screenshot_2015.png", 20150614, 1434240006000LL, 1170, 2532, chitra::FlagNone);
+
+        QVERIFY(chitra::scoreHeroAsset(fav, 5, true) > chitra::scoreHeroAsset(edited, 5, true));
+        QVERIFY(chitra::scoreHeroAsset(edited, 5, true) > chitra::scoreHeroAsset(live, 5, true));
+        QVERIFY(chitra::scoreHeroAsset(live, 5, true) > chitra::scoreHeroAsset(plain, 5, true));
+        QVERIFY(chitra::scoreHeroAsset(plain, 20, true) > chitra::scoreHeroAsset(plain, 1, true));
+        QVERIFY(chitra::scoreHeroAsset(plain, 1, true) > chitra::scoreHeroAsset(video, 1, true));
+        QVERIFY(chitra::scoreHeroAsset(plain, 1, true) > chitra::scoreHeroAsset(tiny, 1, true));
+        QVERIFY(chitra::scoreHeroAsset(video, 1, true) > chitra::scoreHeroAsset(shot, 1, true));
+
+        // Build a 2015 snapshot with a burst of 6 favorites in June + 1 good photo in 5 other months + screenshots.
+        chitra::CatalogSnapshot snap;
+        // Newest-first order (localDay DESC, captureEpochMs DESC)
+        snap.items.push_back(makeAsset("oct-shot", "Screenshot_oct.png", 20151010, 1444435201000LL, 1170, 2532, chitra::FlagNone));
+        snap.items.push_back(makeAsset("oct-good", "IMG_OCT.HEIC", 20151010, 1444435200000LL, 4032, 3024, chitra::FlagLivePhoto));
+        snap.items.push_back(makeAsset("aug-good", "IMG_AUG.HEIC", 20150805, 1438732800000LL, 4032, 3024, chitra::FlagEdited));
+        // Burst in June 2015 across 3 days
+        for (int b = 5; b >= 0; --b) {
+            snap.items.push_back(makeAsset(QString("jun-d20-%1").arg(b), "IMG_BURST.HEIC",
+                                           20150620, 1434758400000LL + b * 1000, 3024, 4032, chitra::FlagFavorite));
+        }
+        snap.items.push_back(makeAsset("jun-d14-hero", "IMG_HERO.HEIC", 20150614, 1434240000000LL, 4032, 3024,
+                                       chitra::FlagFavorite | chitra::FlagEdited));
+        snap.items.push_back(makeAsset("jun-d02-still", "IMG_JUN2.HEIC", 20150602, 1433203200000LL, 4032, 3024, chitra::FlagLivePhoto));
+        snap.items.push_back(makeAsset("apr-good", "IMG_APR.HEIC", 20150412, 1428796800000LL, 4032, 3024, chitra::FlagNone));
+        snap.items.push_back(makeAsset("feb-good", "IMG_FEB.HEIC", 20150208, 1423353600000LL, 4032, 3024, chitra::FlagNone));
+        snap.loaded = snap.size();
+        snap.rebuildDays();
+
+        // Year heroes (5 slots): must spread across 5 distinct months and promote the landscape hero to slot 0!
+        const QVector<int> yearPicks = chitra::pickYearHeroes(snap, 2015, 5);
+        QCOMPARE(yearPicks.size(), 5);
+        QCOMPARE(snap.items[yearPicks[0]].assetId(), QString("jun-d14-hero"));
+        QSet<int> pickedMonths;
+        for (int idx : yearPicks) {
+            QVERIFY(snap.items[idx].assetId() != QString("oct-shot"));
+            pickedMonths.insert((snap.items[idx].localDay / 100) % 100);
+        }
+        QCOMPARE(pickedMonths.size(), 5);
+
+        // Month heroes for June 2015 (3 slots): must spread across 3 distinct days (not 3 from the d20 burst)!
+        const QVector<int> monthPicks = chitra::pickMonthHeroes(snap, 2015, 6, 3);
+        QCOMPARE(monthPicks.size(), 3);
+        QCOMPARE(snap.items[monthPicks[0]].assetId(), QString("jun-d14-hero"));
+        QSet<int> pickedDays;
+        for (int idx : monthPicks)
+            pickedDays.insert(snap.items[idx].localDay);
+        QCOMPARE(pickedDays.size(), 3);
+    }
+
+    void photoRowModelYearBucketsDenseModeAndSummaries() {
+        chitra::PhotoRowModel model;
+        QAbstractItemModelTester tester(&model, QAbstractItemModelTester::FailureReportingMode::QtTest);
+        model.setColumns(4);
+
+        QVector<chitra::LightAsset> assets;
+        auto addDay = [&](int year, int month, int day, int count, bool fav) {
+            const qint64 baseMs = QDateTime(QDate(year, month, day), QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch();
+            for (int i = 0; i < count; ++i) {
+                chitra::LightAsset a;
+                a.sourceId = QStringLiteral("icloud");
+                a.assetId = QStringLiteral("%1-%2-%3-%4").arg(year).arg(month).arg(day).arg(i);
+                a.filename = QStringLiteral("IMG_%1.HEIC").arg(i);
+                a.localDay = year * 10000 + month * 100 + day;
+                a.captureEpochMs = baseMs - i * 1000;
+                a.width = 4032;
+                a.height = 3024;
+                a.flags = (fav && i == 0) ? chitra::FlagFavorite : chitra::FlagNone;
+                assets.push_back(a);
+            }
+        };
+
+        // Uneven multi-year catalog with empty months between 2026-12, 2024-05, and 2015-06.
+        addDay(2026, 12, 5, 6, true);
+        addDay(2024, 5, 18, 5, false);
+        addDay(2015, 6, 14, 7, true);
+        addDay(2015, 6, 10, 2, false);
+        QVERIFY(model.setAssets(assets));
+
+        const QVariantList yb = model.yearBuckets();
+        QCOMPARE(yb.size(), 3);
+        QCOMPARE(yb[0].toMap().value("year").toInt(), 2026);
+        QCOMPARE(yb[1].toMap().value("year").toInt(), 2024);
+        QCOMPARE(yb[2].toMap().value("year").toInt(), 2015);
+        QCOMPARE(yb[2].toMap().value("count").toInt(), 9);
+        const QVariantList months2015 = yb[2].toMap().value("months").toList();
+        QCOMPARE(months2015.size(), 12);
+        QCOMPARE(months2015[5].toMap().value("count").toInt(), 9);   // June
+        QCOMPARE(months2015[0].toMap().value("count").toInt(), 0);   // January (empty)
+        QVERIFY(months2015[5].toMap().value("hasPhotos").toBool());
+        QVERIFY(!months2015[0].toMap().value("hasPhotos").toBool());
+
+        // Jumping to an empty month in 2015 (e.g. Jan 2015) lands on nearest non-empty month in 2015 (Jun 2015), not row 0!
+        const int jun2015Row = model.firstRowForYearMonth(2015, 6);
+        QVERIFY(jun2015Row > 0);
+        QCOMPARE(model.firstRowForYearMonth(2015, 1), jun2015Row);
+        QCOMPARE(model.firstRowForYear(2015), jun2015Row);
+        QCOMPARE(model.yearForRow(jun2015Row), 2015);
+        QCOMPARE(model.monthForRow(jun2015Row), 6);
+
+        // Dense All Photos mode: headerless rows (20 assets / 4 cols = 5 rows), incremental resize works!
+        model.setDenseMode(true);
+        QVERIFY(model.denseMode());
+        QCOMPARE(model.rowCount(), 5);
+        for (int r = 0; r < model.rowCount(); ++r)
+            QVERIFY(!model.rowAt(r).isHeader);
+        const int denseJunRow = model.firstRowForYearMonth(2015, 6);
+        QCOMPARE(denseJunRow, model.rowForAssetIndex(11)); // first 2015-06 asset sits in this dense row
+        QCOMPARE(model.yearForRow(denseJunRow + 1), 2015);
+        model.setColumns(5);
+        QCOMPARE(model.rowCount(), 4);
+        model.setColumns(3);
+        QCOMPARE(model.rowCount(), 7);
+        model.setDenseMode(false);
+        QVERIFY(!model.denseMode());
+
+        // Summaries build cleanly on demand with smart heroes.
+        const QVariantList yearSums = model.buildYearSummaries();
+        QCOMPARE(yearSums.size(), 3);
+        QCOMPARE(yearSums[2].toMap().value("year").toInt(), 2015);
+        QVERIFY(!yearSums[2].toMap().value("heroes").toList().isEmpty());
+        const QVariantList monthSums = model.buildMonthSummaries();
+        QCOMPARE(monthSums.size(), 3);
+        QCOMPARE(monthSums[2].toMap().value("month").toInt(), 6);
+    }
+
+    void backendPersistsTimelineStyleAndLazySummaries() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir(dir.path()).mkpath("photos"));
+        QVERIFY(writeTestImage(dir.filePath("photos/p1.png"), Qt::blue, 96, 72));
+
+        {
+            FakeFilePicker picker;
+            chitra::Backend backend(backendOptions(dir, true), &picker);
+            QVERIFY(!backend.addLocalFolderPath(dir.filePath("photos")).isEmpty());
+            QTRY_COMPARE(backend.totalCount(), 1);
+
+            // Default Days mode: summaries are empty (zero startup/RAM overhead).
+            QCOMPARE(backend.gridGranularity(), QString("days"));
+            QVERIFY(backend.yearSummaries().isEmpty());
+            QVERIFY(backend.monthSummaries().isEmpty());
+
+            // Switching to Years / Months populates lazily; returning to Days clears them.
+            backend.setGridGranularity("years");
+            QCOMPARE(backend.yearSummaries().size(), 1);
+            QVERIFY(backend.monthSummaries().isEmpty());
+            backend.setGridGranularity("months");
+            QCOMPARE(backend.monthSummaries().size(), 1);
+            QVERIFY(backend.yearSummaries().isEmpty());
+            backend.setGridGranularity("days");
+            QVERIFY(backend.yearSummaries().isEmpty());
+            QVERIFY(backend.monthSummaries().isEmpty());
+
+            // Toggle timeline style & pin preference and confirm persistence.
+            QCOMPARE(backend.timelineStyle(), QString("fisheye"));
+            QVERIFY(backend.heatmapPinned());
+            backend.toggleTimelineStyle();
+            QCOMPARE(backend.timelineStyle(), QString("heatmap"));
+            backend.setHeatmapPinned(false);
+            QVERIFY(!backend.heatmapPinned());
+        }
+
+        // Fresh Backend instance reloads persisted timeline style and pin state.
+        FakeFilePicker picker2;
+        chitra::Backend reloaded(backendOptions(dir, true), &picker2);
+        QCOMPARE(reloaded.timelineStyle(), QString("heatmap"));
+        QVERIFY(!reloaded.heatmapPinned());
     }
 };
 

@@ -33,8 +33,10 @@ struct AssetLocator {
 class PhotoRowModel : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(int columns READ columns WRITE setColumns NOTIFY columnsChanged)
+    Q_PROPERTY(bool denseMode READ denseMode WRITE setDenseMode NOTIFY denseModeChanged)
     Q_PROPERTY(int totalAssets READ totalAssets NOTIFY assetsChanged)
     Q_PROPERTY(QVariantList dateBuckets READ dateBuckets NOTIFY assetsChanged)
+    Q_PROPERTY(QVariantList yearBuckets READ yearBuckets NOTIFY assetsChanged)
     Q_PROPERTY(qint64 newCutoffEpochMs READ newCutoffEpochMs WRITE setNewCutoffEpochMs NOTIFY assetsChanged)
 
 public:
@@ -64,8 +66,12 @@ public:
     int columns() const { return m_columns; }
     void setColumns(int cols);
 
+    bool denseMode() const { return m_denseMode; }
+    void setDenseMode(bool dense);
+
     int totalAssets() const { return m_snap ? m_snap->size() : 0; }
     QVariantList dateBuckets() const { return m_dateBuckets; }
+    QVariantList yearBuckets() const { return m_yearBuckets; }
 
     qint64 newCutoffEpochMs() const { return m_newCutoffEpochMs; }
     void setNewCutoffEpochMs(qint64 epochMs);
@@ -101,14 +107,23 @@ public:
     Q_INVOKABLE QVariantMap assetAt(int flatIndex) const;
     Q_INVOKABLE int rowForAssetIndex(int flatIndex) const;
     Q_INVOKABLE int firstRowForYearMonth(int year, int month) const;
+    Q_INVOKABLE int firstRowForYear(int year) const;
     Q_INVOKABLE int assetIndexAt(int row, int col) const;
     Q_INVOKABLE QString monthLabelForRow(int rowIndex) const;
+    Q_INVOKABLE QString fullMonthLabel(int year, int month) const;
+    Q_INVOKABLE int yearForRow(int rowIndex) const;
+    Q_INVOKABLE int monthForRow(int rowIndex) const;
     Q_INVOKABLE int moveRowPreservingColumn(int currentFlatIndex, int deltaRows) const;
+
+    // On-demand compressed view summaries (computed only when Years/Months view is active).
+    QVariantList buildYearSummaries() const;
+    QVariantList buildMonthSummaries() const;
 
 signals:
     // Emitted when setColumns starts changing the layout (bench timing).
     void columnsAboutToChange();
     void columnsChanged();
+    void denseModeChanged();
     void assetsChanged();
 
 private:
@@ -145,10 +160,13 @@ private:
     QVector<int> m_firstRow; // m_snap's day offsets for m_columns; size days + 1
     Transition m_transition;
     QVariantList m_dateBuckets;
+    QVariantList m_yearBuckets;
     mutable QDate m_dayLabelCacheDate;
     mutable QHash<int, QString> m_dayLabelCache;
     mutable QHash<int, QString> m_monthLabelCache;
+    mutable QHash<int, QString> m_fullMonthLabelCache;
     int m_columns = 5;
+    bool m_denseMode = false;
     qint64 m_newCutoffEpochMs = 0;
 };
 
