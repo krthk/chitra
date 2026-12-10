@@ -15,7 +15,7 @@ Chitra opens in under half a second, syncs your iCloud Photos library (`PrimaryS
 - **Two-Tier Disk Cache:** Keeps grid thumbnails pinned in sharded directories while capping downloaded display/original files under a configurable LRU budget.
 - **Native HEIC, Video & Live Photo Playback:** Uses Apple's edited JPEG derivatives for viewing/clipboard, decodes local HEIC/HEIF natively via `kimageformats` + `libheif` with Display P3 to sRGB conversion, distinguishes photos and videos with glyphs, adds a LIVE badge to Live Photos and each video's runtime beside its glyph, and plays iCloud/local videos and Live Photos in-app via a lazy-loaded Qt Multimedia (FFmpeg) player with zero startup or idle cost.
 - **Optional thumbnail cap.** Every grid thumbnail stays on disk by default (about 100 KB each, so roughly 5 GB per 50,000 photos), which keeps scrolling instant offline. On a small disk, add `thumbnail_cap_gb=20` (any number of GB) under `[cache]` in `~/.local/share/chitra/settings.ini`. Chitra then keeps the newest photos' thumbnails (always the newest year) and removes the oldest ones; they download again when you scroll to them, and show an empty tile while offline. Display images, originals and the catalog are never touched. Diagnostics (`D`) shows the disk use and the cap. This setting moves to `config.toml` with F0.4.
-- **Quick Linux Workflows:** Copy to clipboard (`Ctrl+C`), export originals via `xdg-desktop-portal` (`Ctrl+S`, single or multi-select batch), and drag photos out of the grid or viewer into browsers, file managers and chat apps (a plain drag; a selected photo drags the whole selection; HEIC photos arrive as JPEGs under their real names, downloading first if needed).
+- **Quick Linux Workflows:** Copy to clipboard (`Ctrl+C`; photos as images, videos as files, downloading first if needed), export originals via `xdg-desktop-portal` (`Ctrl+S`, single or multi-select batch), and drag photos out of the grid or viewer into browsers, file managers and chat apps (a plain drag; a selected photo drags the whole selection; HEIC photos arrive as JPEGs under their real names, downloading first if needed).
 - **Experimental: local folders (off by default).** Browsing local folders is parked while Chitra focuses on iCloud. To turn it back on, set `CHITRA_EXPERIMENTAL_LOCAL_FOLDERS=1`, or add `local_folders=true` under `[experimental]` in `~/.local/share/chitra/settings.ini`. That brings back `O`, the sidebar's local folders and `chitra /path/to/folder`. Turning it off only hides local folders; it never deletes them or their cached files.
 - **iCloud writes switch (off by default).** Every change Chitra will make in iCloud (favorite, hide, delete, upload, albums) sits behind one switch: `CHITRA_ICLOUD_WRITES=1`, or `writes=true` under `[icloud]` in `~/.local/share/chitra/settings.ini`. Chitra only offers a write when this switch is on, you are signed in, and the sync helper supports it. No write is available yet, so the switch changes nothing today. This setting moves to `config.toml` with F0.4.
 
@@ -33,7 +33,7 @@ See [docs/architecture.md](docs/architecture.md) for the full architecture, Merm
 | `←` `→` (while playing) / `,` `.` | Seek video (±5 s) or step frames |
 | `M` | Mute or unmute video |
 | `X` / `Shift+Click` / `Ctrl+Click` | Multi-select photos for batch export |
-| `Ctrl+C` | Copy photo to clipboard |
+| `Ctrl+C` | Copy photo to clipboard (a video is copied as a file) |
 | `Ctrl+S` | Export original photo(s) |
 | `R` | Refresh library (incremental sync) |
 | `P` | Open or close Places map |
