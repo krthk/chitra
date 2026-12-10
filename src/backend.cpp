@@ -187,7 +187,8 @@ void Backend::initialize(bool autoStartICloud) {
     m_db.upsertSource(icloudInfo);
 
     qint64 cutoffMs = 0;
-    const QVector<SourceInfo> existingSources = m_db.listSources();
+    // Before the first frame: only kinds and settings, the counts come with the first read.
+    const QVector<SourceInfo> existingSources = m_db.listSources(false);
     for (const SourceInfo &src : existingSources) {
         if (src.lastOpenedEpochMs > cutoffMs)
             cutoffMs = src.lastOpenedEpochMs;
@@ -248,7 +249,8 @@ void Backend::initialize(bool autoStartICloud) {
         failPendingTransfersForSource(QStringLiteral("icloud_shared"));
     });
     connect(m_icloudSource.get(), &ICloudSource::albumsChanged, this, [this] {
-        rebuildAlbumsLists();
+        if (m_loader)
+            m_loader->startAlbumsRead();
         if (m_activeView == QLatin1String("album"))
             reloadCatalog(ReloadKind::Verify);
     });
@@ -260,10 +262,13 @@ void Backend::initialize(bool autoStartICloud) {
 
     // The window's first frame needs the day skeleton, the counts and the newest photos;
     // wait for just that part (tens of ms at 300k) and let the rest stream in behind it.
-    rebuildAlbumsLists();
     reloadCatalog(ReloadKind::Full);
     if (m_loader && !m_loader->waitAndDeliver(10000))
         qWarning("chitra: catalog read did not answer within 10 s; starting with an empty grid");
+    // The sidebar's album list is read on its own connection while the window loads;
+    // nothing waits for it (started after the wait, which takes the first message).
+    if (m_loader)
+        m_loader->startAlbumsRead();
 
     if (autoStartICloud && !m_opts.syncExecutable.isEmpty())
         m_icloudSource->start(true);
@@ -499,7 +504,9 @@ void Backend::attachSource(PhotoSource *source) {
                 // so only this verify pass shows them.
                 if (phase == QLatin1String("idle") && (m_reloadCoalesceTimer.isActive() || isBusyPhase(prevPhase))) {
                     m_reloadCoalesceTimer.stop();
-                    rebuildAlbumsLists();
+                    // Album counts follow deletes and hides that only this pass shows.
+                    if (m_loader)
+                        m_loader->startAlbumsRead();
                     reloadCatalog(ReloadKind::Verify);
                     if (m_activeView == QLatin1String("map") && m_mapController)
                         m_mapController->loadFromCatalog(!m_hideLocalAssets, false);
@@ -636,6 +643,21 @@ void Backend::startNextReload() {
 }
 
 void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
+    if (msg.kind == CatalogLoader::Message::Kind::Albums) {
+        // Albums aren't tied to the view being loaded.
+        if (!msg.error.isEmpty()) {
+            appendDebugLog(QStringLiteral("Album list read failed: %1").arg(msg.error));
+            return;
+        }
+        const bool first = !m_albumsRead;
+        m_albumsRead = true;
+        m_albums = std::move(msg.albums);
+        rebuildAlbumsLists();
+        // Signed in before the first list arrived: covers weren't checked then.
+        if (first)
+            requestMissingAlbumCovers();
+        return;
+    }
     if (msg.generation != m_loadGeneration)
         return;
     switch (msg.kind) {
@@ -674,6 +696,8 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
         startNextReload();
         break;
     }
+    case CatalogLoader::Message::Kind::Albums: // handled above
+        break;
     case CatalogLoader::Message::Kind::Failed:
         m_loadInFlight = false;
         appendDebugLog(QStringLiteral("Catalog read failed: %1").arg(msg.error));
@@ -691,8 +715,7 @@ void Backend::applyCounts(const CatalogCounts &counts, bool assetsChanged) {
     m_geoCount = counts.geo;
     m_newSinceLastOpenCount = counts.newSince;
 
-    rebuildSourcesList();
-    rebuildAlbumsLists();
+    rebuildSourcesList(counts.sources);
     const QString prevViewerKey = m_viewer.key;
     const bool prevViewerOpen = m_viewerOpen;
     const RemapResult remap = remapKeysAfterReload(assetsChanged);
@@ -791,9 +814,9 @@ Backend::RemapResult Backend::remapKeysAfterReload(bool assetsChanged) {
     return res;
 }
 
-void Backend::rebuildSourcesList() {
+void Backend::rebuildSourcesList(const QVector<SourceInfo> &sources) {
     QVariantList list;
-    for (const SourceInfo &s : m_db.listSources()) {
+    for (const SourceInfo &s : sources) {
         if (!m_opts.localFolders && s.kind == QLatin1String("local"))
             continue;
         list.push_back(QVariantMap{
@@ -824,10 +847,9 @@ void Backend::setAlbumSortOrder(const QString &order) {
 void Backend::requestMissingAlbumCovers() {
     if (!m_icloudSource || !m_icloudSource->isRunning() || m_authState != QLatin1String("authenticated"))
         return;
-    const QVector<AlbumInfo> all = m_db.listAlbums();
     QStringList missing;
     QSet<QString> seen;
-    for (const AlbumInfo &a : all) {
+    for (const AlbumInfo &a : std::as_const(m_albums)) {
         if (a.kind == QLatin1String("folder") || a.coverAssetId.isEmpty())
             continue;
         if (a.sourceId != QLatin1String("icloud") && a.sourceId != QLatin1String("icloud_shared"))
@@ -848,7 +870,7 @@ void Backend::requestMissingAlbumCovers() {
 }
 
 void Backend::rebuildAlbumsLists() {
-    const QVector<AlbumInfo> all = m_db.listAlbums();
+    const QVector<AlbumInfo> &all = m_albums;
 
     QHash<QString, AlbumInfo> userById;
     QHash<QString, QVector<QString>> childrenByParent;
@@ -1316,8 +1338,8 @@ void Backend::openAlbum(const QString &sourceId, const QString &albumId) {
     if (m_activeView == QLatin1String("album") && m_activeAlbumSourceId == src && m_activeAlbumId == albumId)
         return;
     QString title = albumId;
-    for (const AlbumInfo &a : m_db.listAlbums(src)) {
-        if (a.albumId == albumId) {
+    for (const AlbumInfo &a : std::as_const(m_albums)) {
+        if (a.sourceId == src && a.albumId == albumId) {
             if (a.kind == QLatin1String("folder")) {
                 toggleAlbumFolder(albumId);
                 return;
@@ -2471,7 +2493,8 @@ QString Backend::addLocalFolderPath(const QString &folderPath) {
     } else {
         m_localSources.value(sid)->refresh();
     }
-    rebuildSourcesList();
+    // Rare and flag-gated (F0.7): show the new folder at once rather than after its scan.
+    rebuildSourcesList(m_db.listSources());
     return sid;
 }
 

@@ -96,11 +96,14 @@ struct CatalogFilter {
     }
 };
 
+// Everything besides the grid rows that a catalog read refreshes, read on the loader
+// thread so the GUI never queries SQLite for them.
 struct CatalogCounts {
     int all = 0;
     int favorites = 0;
     int newSince = 0;
     int geo = 0;
+    QVector<SourceInfo> sources; // sidebar sources with live item counts
 };
 
 struct CatalogSnapshot {

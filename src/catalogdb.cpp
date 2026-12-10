@@ -34,6 +34,22 @@ QString excludeNonLibrarySql(QLatin1String sourceIdColumn, bool includeLocal, bo
         .arg(sourceIdColumn);
 }
 
+// How long a statement waits for chitra-sync's write lock. Reads never wait (WAL); a
+// write on this connection holds m_mutex while it waits, and with it every thumbnail
+// lookup and GUI-thread read, so writes that can be skipped or retried wait less.
+constexpr int kBusyTimeoutMs = 5000;
+
+class BusyTimeoutScope {
+public:
+    BusyTimeoutScope(sqlite3 *db, int ms) : m_db(db) { sqlite3_busy_timeout(m_db, ms); }
+    ~BusyTimeoutScope() { sqlite3_busy_timeout(m_db, kBusyTimeoutMs); }
+    BusyTimeoutScope(const BusyTimeoutScope &) = delete;
+    BusyTimeoutScope &operator=(const BusyTimeoutScope &) = delete;
+
+private:
+    sqlite3 *m_db;
+};
+
 LightAsset rowToLightAsset(sqlite3_stmt *stmt) {
     LightAsset a;
     a.sourceId = columnText(stmt, 0);
@@ -102,7 +118,7 @@ bool CatalogDb::open(QString *errorOut) {
         return false;
     }
 
-    sqlite3_busy_timeout(m_db, 5000);
+    sqlite3_busy_timeout(m_db, kBusyTimeoutMs);
 
     // The UI opens the catalog before it starts chitra-sync, so it is the process
     // that normally applies pending migrations (before any other PRAGMA, so a
@@ -250,18 +266,22 @@ bool CatalogDb::markSourceOpened(const QString &sourceId, qint64 epochMs) {
     return ok;
 }
 
-QVector<SourceInfo> CatalogDb::listSources() const {
+QVector<SourceInfo> CatalogDb::listSources(bool withCounts) const {
     QMutexLocker locker(&m_mutex);
     QVector<SourceInfo> out;
     if (!m_db)
         return out;
 
-    const char *sql =
-        "SELECT s.source_id, s.kind, s.label, s.config_json, s.last_opened_epoch_ms, "
-        "       (SELECT COUNT(*) FROM assets a WHERE a.source_id = s.source_id AND a.is_deleted = 0 AND a.is_hidden = 0) "
-        "FROM sources s "
-        "WHERE s.kind != 'icloud_shared' "
-        "ORDER BY CASE s.kind WHEN 'icloud' THEN 0 ELSE 1 END, s.label COLLATE NOCASE;";
+    const char *sql = withCounts
+        ? "SELECT s.source_id, s.kind, s.label, s.config_json, s.last_opened_epoch_ms, "
+          "       (SELECT COUNT(*) FROM assets a WHERE a.source_id = s.source_id AND a.is_deleted = 0 AND a.is_hidden = 0) "
+          "FROM sources s "
+          "WHERE s.kind != 'icloud_shared' "
+          "ORDER BY CASE s.kind WHEN 'icloud' THEN 0 ELSE 1 END, s.label COLLATE NOCASE;"
+        : "SELECT s.source_id, s.kind, s.label, s.config_json, s.last_opened_epoch_ms, 0 "
+          "FROM sources s "
+          "WHERE s.kind != 'icloud_shared' "
+          "ORDER BY CASE s.kind WHEN 'icloud' THEN 0 ELSE 1 END, s.label COLLATE NOCASE;";
 
     sqlite3_stmt *stmt = nullptr;
     if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
@@ -345,7 +365,7 @@ QVector<QPair<int, int>> CatalogDb::loadDayCounts(const CatalogFilter &filter) c
         sql = QStringLiteral(
             "SELECT a.local_day, COUNT(*) "
             "FROM album_assets aa "
-            "INNER JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id "
+            "CROSS JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id "
             "WHERE aa.source_id = ?3 AND aa.album_id = ?4 AND a.is_deleted = 0 AND a.is_hidden = 0 "
             "GROUP BY a.local_day ORDER BY a.local_day DESC;");
     } else {
@@ -410,8 +430,16 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
         "FROM assets a "
         "LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id ");
     if (filter.isAlbum()) {
-        sql += QStringLiteral(
-            "INNER JOIN album_assets aa ON aa.source_id = a.source_id AND aa.asset_id = a.asset_id "
+        // An album reads its memberships first and each asset by primary key; CROSS JOIN
+        // keeps SQLite from walking the whole library index instead (see listAlbums).
+        sql = QStringLiteral(
+            "SELECT a.source_id, a.asset_id, COALESCE(m.filename, ''), COALESCE(m.thumb_checksum, ''), "
+            "       a.edited_checksum, COALESCE(m.original_checksum, ''), a.local_path, "
+            "       a.capture_epoch_ms, a.added_epoch_ms, a.local_day, COALESCE(m.width, 0), COALESCE(m.height, 0), "
+            "       a.is_favorite, COALESCE(m.item_type, 'image'), a.is_live_photo, a.has_adjustments, a.zone_name "
+            "FROM album_assets aa "
+            "CROSS JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id "
+            "LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id "
             "WHERE aa.source_id = ?3 AND aa.album_id = ?4 AND a.is_deleted = 0 AND a.is_hidden = 0");
         if (afterRowid >= 0)
             sql += QStringLiteral(" AND a.rowid > ?2");
@@ -556,7 +584,7 @@ int CatalogDb::countAssetsForFilter(const CatalogFilter &filter) const {
         return 0;
     const char *sql =
         "SELECT COUNT(*) FROM album_assets aa "
-        "INNER JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id "
+        "CROSS JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id "
         "WHERE aa.source_id = ?1 AND aa.album_id = ?2 AND a.is_deleted = 0 AND a.is_hidden = 0;";
     sqlite3_stmt *stmt = nullptr;
     if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
@@ -613,25 +641,25 @@ QVector<AlbumInfo> CatalogDb::listAlbums(const QString &sourceFilter) const {
     if (!m_db)
         return out;
 
+    // One pass over album_assets for every album's live count and newest activity.
+    // CROSS JOIN pins the join order: walk the memberships and look each asset up by
+    // primary key. Left to itself (no ANALYZE stats) SQLite walked every library asset
+    // per album instead, 420 ms for 38 albums on a 66k library (#perf).
     QString sql = QStringLiteral(
         "SELECT al.source_id, al.album_id, al.zone_name, al.kind, al.title, al.parent_id, "
         "       al.position, al.sort_ascending, al.cover_asset_id, "
-        "       CASE WHEN al.kind = 'folder' THEN 0 ELSE "
-        "           COALESCE((SELECT COUNT(*) FROM album_assets aa "
-        "                     INNER JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id "
-        "                     WHERE aa.source_id = al.source_id AND aa.album_id = al.album_id "
-        "                       AND a.is_deleted = 0 AND a.is_hidden = 0), al.item_count) "
-        "       END, "
-        "       CASE WHEN al.kind = 'folder' THEN 0 ELSE "
-        "           COALESCE((SELECT MAX(CASE WHEN aa.added_epoch_ms > a.capture_epoch_ms "
-        "                                     THEN aa.added_epoch_ms ELSE a.capture_epoch_ms END) "
-        "                     FROM album_assets aa "
-        "                     INNER JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id "
-        "                     WHERE aa.source_id = al.source_id AND aa.album_id = al.album_id "
-        "                       AND a.is_deleted = 0 AND a.is_hidden = 0), 0) "
-        "       END, "
+        "       CASE WHEN al.kind = 'folder' THEN 0 ELSE COALESCE(c.n, 0) END, "
+        "       CASE WHEN al.kind = 'folder' THEN 0 ELSE COALESCE(c.last_ms, 0) END, "
         "       al.updated_epoch_ms "
         "FROM albums al "
+        "LEFT JOIN (SELECT aa.source_id, aa.album_id, COUNT(*) AS n, "
+        "                  MAX(CASE WHEN aa.added_epoch_ms > a.capture_epoch_ms "
+        "                           THEN aa.added_epoch_ms ELSE a.capture_epoch_ms END) AS last_ms "
+        "           FROM album_assets aa "
+        "           CROSS JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id "
+        "           WHERE a.is_deleted = 0 AND a.is_hidden = 0 "
+        "           GROUP BY aa.source_id, aa.album_id) c "
+        "       ON c.source_id = al.source_id AND c.album_id = al.album_id "
         "WHERE al.is_deleted = 0");
     if (!sourceFilter.isEmpty())
         sql += QStringLiteral(" AND al.source_id = ?1");
@@ -1058,6 +1086,9 @@ bool CatalogDb::touchCacheEntry(const QString &cacheKey, CacheTier tier, qint64 
     QMutexLocker locker(&m_mutex);
     if (!m_db)
         return false;
+    // An LRU hint, written from the image loader: skip it rather than wait while
+    // chitra-sync writes (it used to stall every thumbnail behind it for up to 5 s).
+    const BusyTimeoutScope noWait(m_db, 0);
     const char *sql = "UPDATE cache_entries SET last_access_epoch_ms = ?1 WHERE cache_key = ?2 AND tier = ?3;";
     sqlite3_stmt *stmt = nullptr;
     if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
@@ -1127,8 +1158,13 @@ QStringList CatalogDb::evictTiersOverBudget(const QVector<CacheTier> &tiers, qin
     for (CacheTier t : tiers)
         names.push_back(cacheTierName(t).toUtf8());
 
-    if (!execSql("BEGIN IMMEDIATE;"))
-        return evicted;
+    {
+        // Eviction runs again after the next download; don't hold the connection (and
+        // every lookup queued on it) for seconds while chitra-sync writes.
+        const BusyTimeoutScope shortWait(m_db, kEvictLockWaitMs);
+        if (!execSql("BEGIN IMMEDIATE;"))
+            return evicted;
+    }
 
     qint64 total = 0;
     {

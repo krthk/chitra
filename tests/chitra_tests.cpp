@@ -30,6 +30,7 @@
 #include <unistd.h>
 
 #include <cstring>
+#include <thread>
 
 #include "backend.h"
 #include "catalogloader.h"
@@ -2666,6 +2667,189 @@ private slots:
         QVERIFY(backend.viewerMediaError().isEmpty());
     }
 
+    // Album queries must walk an album's memberships and look each photo up by key,
+    // never the whole library per album. Without ANALYZE statistics SQLite picked the
+    // library index instead: 420 ms per album list (on the GUI thread, after every sync
+    // batch and on every sort change) and tens of ms per album open on a 66k library.
+    // With 120k photos and 40 tiny albums the right plan takes about a millisecond and
+    // the wrong one about a second on any machine, so the limits here hold under sanitizers too.
+    void albumQueriesScaleWithAlbumSizeNotLibrarySize() {
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db");
+        {
+            chitra::CatalogDb schema(dbPath);
+            QVERIFY(schema.open());
+        }
+        constexpr int kPhotos = 120000;
+        constexpr int kAlbums = 40;
+        sqlite3 *raw = nullptr;
+        QCOMPARE(sqlite3_open(dbPath.toUtf8().constData(), &raw), SQLITE_OK);
+        auto closeRaw = qScopeGuard([&raw] { sqlite3_close(raw); });
+        // Plain concatenation: QString::arg would also eat printf's %06d.
+        const QByteArray photos = QByteArray::number(kPhotos);
+        const QByteArray albumCount = QByteArray::number(kAlbums);
+        const QByteArray fill = QByteArray(
+            "BEGIN;"
+            "INSERT INTO sources (source_id, kind, label, config_json, last_opened_epoch_ms) "
+            "  VALUES ('icloud', 'icloud', 'iCloud Photos', '{}', 0);"
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < " + photos + ") "
+            "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, local_day, "
+            "                    is_hidden, is_deleted) "
+            "SELECT 'icloud', printf('p%06d', i), 'PrimarySync', '', 1700000000000 + i * 60000, "
+            "       20230101 + (i / 1000), i % 97 = 0, i % 89 = 0 FROM n;"
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < " + albumCount + ") "
+            "INSERT INTO albums (source_id, album_id, zone_name, kind, title, position, cover_asset_id, item_count) "
+            "SELECT 'icloud', printf('a%02d', i), 'PrimarySync', 'album', printf('Album %02d', i), i, '', 5 FROM n;"
+            // Album i holds photos i*1000 .. i*1000+4: (i*1000) % 97 or % 89 hides a few.
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < " + albumCount + " * 5) "
+            "INSERT INTO album_assets (source_id, album_id, asset_id, position, added_epoch_ms) "
+            "SELECT 'icloud', printf('a%02d', i / 5), printf('p%06d', (i / 5) * 1000 + i % 5), i % 5, 0 FROM n;"
+            "COMMIT;");
+        char *err = nullptr;
+        QVERIFY2(sqlite3_exec(raw, fill.constData(), nullptr, nullptr, &err) == SQLITE_OK, err);
+
+        // Expected live members per album, straight from the fill rule.
+        auto liveMembers = [](int album) {
+            int live = 0;
+            for (int k = 0; k < 5; ++k) {
+                const int i = album * 1000 + k;
+                live += (i % 97 != 0 && i % 89 != 0);
+            }
+            return live;
+        };
+
+        chitra::CatalogDb db(dbPath);
+        QVERIFY(db.open());
+        auto bestOf3 = [](const std::function<void()> &fn) {
+            qint64 best = std::numeric_limits<qint64>::max();
+            for (int r = 0; r < 3; ++r) {
+                QElapsedTimer t;
+                t.start();
+                fn();
+                best = qMin(best, t.nsecsElapsed());
+            }
+            return double(best) / 1e6;
+        };
+
+        QVector<chitra::AlbumInfo> albums;
+        const double listMs = bestOf3([&] { albums = db.listAlbums(); });
+        QCOMPARE(albums.size(), kAlbums);
+        for (const chitra::AlbumInfo &a : albums)
+            QCOMPARE(a.itemCount, liveMembers(a.albumId.mid(1).toInt()));
+        QVERIFY2(listMs < 250.0, qPrintable(QStringLiteral("listAlbums took %1 ms").arg(listMs)));
+
+        chitra::CatalogFilter filter;
+        filter.albumSourceId = QStringLiteral("icloud");
+        filter.albumId = QStringLiteral("a00"); // photo 0 is hidden and deleted: 4 live
+        int streamed = 0;
+        const double streamMs = bestOf3([&] {
+            streamed = 0;
+            QVERIFY(db.streamGridAssets(filter, -1, [&streamed](chitra::GridAsset &&) { ++streamed; return true; }));
+        });
+        QCOMPARE(streamed, liveMembers(0));
+        int dayTotal = 0;
+        const double daysMs = bestOf3([&] {
+            dayTotal = 0;
+            for (const auto &d : db.loadDayCounts(filter))
+                dayTotal += d.second;
+        });
+        QCOMPARE(dayTotal, liveMembers(0));
+        int counted = 0;
+        const double countMs = bestOf3([&] { counted = db.countAssetsForFilter(filter); });
+        QCOMPARE(counted, liveMembers(0));
+        // One album against the whole library index costs ~30 ms here and far more at 300k.
+        QVERIFY2(streamMs < 15.0 && daysMs < 15.0 && countMs < 15.0,
+                 qPrintable(QStringLiteral("album stream %1 ms, day counts %2 ms, count %3 ms")
+                                .arg(streamMs).arg(daysMs).arg(countMs)));
+    }
+
+    // chitra-sync writes the catalog in transactions while the UI reads it. The image
+    // loader's LRU touch for a viewer image is a write on the UI's shared connection: it
+    // used to wait out sync's lock (up to 5 s) while holding that connection, so every
+    // grid thumbnail queued behind it. Touches now skip instead of waiting, and the
+    // background eviction pass waits only briefly.
+    void imageLoadsNeverWaitForSyncWriteLock() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir, false);
+        QDir().mkpath(opts.dataDir);
+        QDir().mkpath(opts.cacheDir + "/thumbs");
+        QDir().mkpath(opts.cacheDir + "/display");
+        QVERIFY(writeTestImage(opts.cacheDir + "/thumbs/t1.jpg", QColor("#20a050"), 480, 360));
+        QVERIFY(writeTestImage(opts.cacheDir + "/display/d1.jpg", QColor("#a05020"), 1600, 1200));
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        {
+            chitra::CatalogDb schema(dbPath);
+            QVERIFY(schema.open());
+        }
+        sqlite3 *sync = nullptr;
+        QCOMPARE(sqlite3_open(dbPath.toUtf8().constData(), &sync), SQLITE_OK);
+        auto closeSync = qScopeGuard([&sync] { sqlite3_close(sync); });
+        QCOMPARE(sqlite3_exec(sync,
+                              "INSERT INTO sources (source_id, kind, label, config_json, last_opened_epoch_ms) "
+                              "  VALUES ('icloud', 'icloud', 'iCloud Photos', '{}', 0);"
+                              "INSERT INTO masters (source_id, master_id, filename, item_type, width, height, "
+                              "  original_checksum, thumb_checksum, medium_checksum, resources_json, is_deleted) "
+                              "  VALUES ('icloud', 'm1', 'a.jpg', 'image', 1600, 1200, 'o1', 't1', '', '{}', 0);"
+                              "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, local_day) "
+                              "  VALUES ('icloud', 'a1', 'PrimarySync', 'm1', 1780000000000, 20260528);"
+                              "INSERT INTO cache_entries (cache_key, tier, rel_path, size_bytes, last_access_epoch_ms) "
+                              "  VALUES ('t1', 'thumb', 'thumbs/t1.jpg', 1, 1), "
+                              "         ('icloud|a1', 'display', 'display/d1.jpg', 1, 1);",
+                              nullptr, nullptr, nullptr), SQLITE_OK);
+
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QTRY_COMPARE(backend.totalCount(), 1);
+        std::unique_ptr<chitra::ThumbImageProvider> provider(backend.createImageProvider());
+        const auto detach = qScopeGuard([&] { backend.detachImageProvider(); });
+
+        // Sync holds the write lock for 1.5 s.
+        QCOMPARE(sqlite3_exec(sync, "BEGIN IMMEDIATE; UPDATE assets SET added_epoch_ms = 1;", nullptr, nullptr, nullptr),
+                 SQLITE_OK);
+        // Each request on its own thread, as Qt's image reader thread would make it;
+        // the responses move to this thread so they can be awaited and deleted here.
+        auto request = [&](const QString &id, const QSize &size, QQuickImageResponse **out, double *ms) {
+            QElapsedTimer t;
+            t.start();
+            QQuickImageResponse *r = provider->requestImageResponse(id, size);
+            *ms = double(t.nsecsElapsed()) / 1e6;
+            r->moveToThread(QCoreApplication::instance()->thread());
+            *out = r;
+        };
+        QQuickImageResponse *display = nullptr, *thumb = nullptr;
+        double displayMs = 0, thumbMs = 0;
+        std::thread viewer(request, QStringLiteral("display/icloud%7Ca1"), QSize(2560, 2560), &display, &displayMs);
+        QThread::msleep(100);
+        std::thread grid(request, QStringLiteral("thumb/icloud%7Ca1"), QSize(200, 200), &thumb, &thumbMs);
+        grid.join();
+        QThread::msleep(1400);
+        QCOMPARE(sqlite3_exec(sync, "COMMIT;", nullptr, nullptr, nullptr), SQLITE_OK);
+        viewer.join();
+        std::unique_ptr<QQuickImageResponse> displayOwner(display), thumbOwner(thumb);
+        QSignalSpy displayDone(display, &QQuickImageResponse::finished);
+        QSignalSpy thumbDone(thumb, &QQuickImageResponse::finished);
+        QVERIFY2(displayMs < 300.0 && thumbMs < 300.0,
+                 qPrintable(QStringLiteral("viewer request %1 ms, grid thumbnail %2 ms").arg(displayMs).arg(thumbMs)));
+        // Both images still load.
+        QTRY_COMPARE(displayDone.count(), 1);
+        QTRY_COMPARE(thumbDone.count(), 1);
+        QVERIFY(display->errorString().isEmpty());
+        QVERIFY(thumb->errorString().isEmpty());
+
+        // The eviction pass gives up quickly while sync writes, and evicts once it can.
+        QCOMPARE(sqlite3_exec(sync, "BEGIN IMMEDIATE; UPDATE assets SET added_epoch_ms = 2;", nullptr, nullptr, nullptr),
+                 SQLITE_OK);
+        QElapsedTimer t;
+        t.start();
+        backend.cacheManager()->setOriginalsBudgetBytes(0); // runs a pass
+        QCOMPARE(backend.cacheManager()->enforceOriginalsBudget(), 0);
+        QVERIFY2(t.elapsed() < 1000, qPrintable(QStringLiteral("eviction waited %1 ms").arg(t.elapsed())));
+        QVERIFY(QFile::exists(opts.cacheDir + "/display/d1.jpg"));
+        QCOMPARE(sqlite3_exec(sync, "COMMIT;", nullptr, nullptr, nullptr), SQLITE_OK);
+        QCOMPARE(backend.cacheManager()->enforceOriginalsBudget(), 1);
+        QVERIFY(!QFile::exists(opts.cacheDir + "/display/d1.jpg"));
+        QVERIFY(QFile::exists(opts.cacheDir + "/thumbs/t1.jpg"));
+    }
+
     void albumsTreeFilteringAndSharedIsolation() {
         QTemporaryDir dir;
         auto opts = backendOptions(dir, false);
@@ -2715,7 +2899,8 @@ private slots:
         QCOMPARE(backend.favoritesCount(), 1);
         QCOMPARE(backend.totalCount(), 3);
 
-        QCOMPARE(backend.userAlbums().size(), 2);
+        // The album list is read beside the grid, not before the first frame.
+        QTRY_COMPARE(backend.userAlbums().size(), 2);
         QCOMPARE(backend.userAlbums().at(0).toMap().value("albumId").toString(), QString("f-trips"));
         QCOMPARE(backend.userAlbums().at(0).toMap().value("depth").toInt(), 0);
         QCOMPARE(backend.userAlbums().at(1).toMap().value("albumId").toString(), QString("alb-kyoto"));
@@ -3388,7 +3573,7 @@ private slots:
             // Default: chronologically last updated ("recent"), populated before empty,
             // folder aggregated from its child's 2025 timestamp.
             QCOMPARE(backend.albumSortOrder(), QString("recent"));
-            QCOMPARE(ids(backend.userAlbums()), QStringList({"u-beta", "f-trips", "u-mid", "u-zebra", "u-empty"}));
+            QTRY_COMPARE(ids(backend.userAlbums()), QStringList({"u-beta", "f-trips", "u-mid", "u-zebra", "u-empty"}));
             QCOMPARE(ids(backend.sharedAlbums()), QStringList({"sh-new", "sh-old", "sh-zero"}));
 
             // Sort by count (most photos first, tie-broken by recency)
@@ -3415,9 +3600,34 @@ private slots:
             backend.setAlbumSortOrder("name_asc");
         }
 
+        // The album lists come from the background catalog read: the GUI never queries
+        // SQLite for them. A fake sidecar announces album changes the way chitra-sync does.
+        const QString fakeSync = dir.filePath("fake-sync");
+        QVERIFY(write(fakeSync, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "def emit(obj):\n"
+            "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
+            "    sys.stdout.flush()\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    cmd = msg.get('cmd')\n"
+            "    if cmd == 'hello':\n"
+            "        emit({'event': 'hello', 'id': msg.get('id'), 'ok': True})\n"
+            "    elif cmd == 'auth_resume':\n"
+            "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com', 'hint': ''})\n"
+            "    elif cmd == 'sync_start':\n"
+            "        emit({'event': 'albums_updated'})\n"
+            "    elif cmd == 'shutdown':\n"
+            "        emit({'event': 'shutdown', 'ok': True})\n"
+            "        break\n")));
+        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        opts.autoStartICloud = true;
+        opts.syncExecutable = fakeSync;
         chitra::Backend reloaded(opts, new FakeFilePicker);
         QCOMPARE(reloaded.albumSortOrder(), QString("name_asc"));
-        QCOMPARE(ids(reloaded.userAlbums()), QStringList({"u-empty", "u-beta", "f-trips", "u-mid", "u-zebra"}));
+        QTRY_COMPARE(ids(reloaded.userAlbums()), QStringList({"u-empty", "u-beta", "f-trips", "u-mid", "u-zebra"}));
+        QTRY_COMPARE(reloaded.authState(), QString("authenticated"));
 
         // Adding old photos / modifying an album today must outrank newer captures
         // in an untouched album. Keep that remote date when a later sync omits it.
@@ -3433,8 +3643,10 @@ private slots:
             shared.remoteUpdatedEpochMs = 1800000000000LL;
             QVERIFY(db.upsertAlbum(shared));
         }
+        // Re-sorting uses the albums already read; the change shows once sync reports it.
         reloaded.setAlbumSortOrder("recent");
-        QCOMPARE(ids(reloaded.userAlbums()), QStringList({"u-zebra", "u-beta", "f-trips", "u-mid", "u-empty"}));
+        reloaded.refreshNow();
+        QTRY_COMPARE(ids(reloaded.userAlbums()), QStringList({"u-zebra", "u-beta", "f-trips", "u-mid", "u-empty"}));
         QCOMPARE(ids(reloaded.sharedAlbums()), QStringList({"sh-old", "sh-new", "sh-zero"}));
     }
 };
