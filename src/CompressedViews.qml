@@ -131,18 +131,36 @@ Item {
         }
     }
 
-    function syncActiveFromView() {
+    // Row near the top of the viewport. The probe can fall in the spacing between rows,
+    // or (after a long jump) on rows the view has not built yet. Look just past a gap;
+    // if that misses too, keep the current date and check again once the view has laid
+    // out, rather than falling back to row 0, which flashed the newest year on the rail.
+    // One retry per miss, never a chain: an empty or zero-height view must not spin.
+    function probeIndex(list, isRetry) {
+        const y = list.contentY + 24
+        let idx = list.indexAt(16, y)
+        if (idx < 0)
+            idx = list.indexAt(16, y + list.spacing + 1)
+        if (idx < 0 && !isRetry)
+            Qt.callLater(root.retrySyncActiveFromView)
+        return idx
+    }
+    function retrySyncActiveFromView() {
+        syncActiveFromView(true)
+    }
+
+    function syncActiveFromView(isRetry) {
         if (granularity === "years" && yearsList.count > 0) {
-            let idx = yearsList.indexAt(16, yearsList.contentY + 24)
+            const idx = root.probeIndex(yearsList, isRetry === true)
             if (idx < 0)
-                idx = 0
+                return
             const item = root.yearSummaries[idx]
             if (item)
                 root.activeDateChanged(Number(item.year), 12, String(item.yearLabel))
         } else if (granularity === "months" && monthsList.count > 0) {
-            let idx = monthsList.indexAt(16, monthsList.contentY + 24)
+            const idx = root.probeIndex(monthsList, isRetry === true)
             if (idx < 0)
-                idx = 0
+                return
             const row = root.packedMonthRows[idx]
             if (row)
                 root.activeDateChanged(Number(row.year), Number(row.month), String(row.label))
@@ -204,30 +222,8 @@ Item {
         onContentYChanged: root.syncActiveFromView()
         onCountChanged: root.syncActiveFromView()
 
-        WheelHandler {
-            orientation: Qt.Vertical
-            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-            property double lastWheelMs: 0
-            property int spinStreak: 0
-            onWheel: function(event) {
-                const now = Date.now()
-                const dt = now - lastWheelMs
-                lastWheelMs = now
-                let stepPx = 0
-                if (event.pixelDelta.y !== 0) {
-                    stepPx = -event.pixelDelta.y * 2.2
-                } else {
-                    if (dt < 150) spinStreak = Math.min(8, spinStreak + 1)
-                    else if (dt > 320) spinStreak = 0
-                    else spinStreak = Math.max(0, spinStreak - 1)
-                    stepPx = (-event.angleDelta.y / 120.0) * (320 + spinStreak * 50)
-                }
-                const minY = yearsList.originY
-                const maxY = Math.max(minY, yearsList.originY + yearsList.contentHeight - yearsList.height)
-                yearsList.cancelFlick()
-                yearsList.contentY = Math.max(minY, Math.min(maxY, yearsList.contentY + stepPx))
-                event.accepted = true
-            }
+        WheelScroller {
+            flickable: yearsList
         }
 
         delegate: Rectangle {
@@ -424,30 +420,8 @@ Item {
         onContentYChanged: root.syncActiveFromView()
         onCountChanged: root.syncActiveFromView()
 
-        WheelHandler {
-            orientation: Qt.Vertical
-            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-            property double lastWheelMs: 0
-            property int spinStreak: 0
-            onWheel: function(event) {
-                const now = Date.now()
-                const dt = now - lastWheelMs
-                lastWheelMs = now
-                let stepPx = 0
-                if (event.pixelDelta.y !== 0) {
-                    stepPx = -event.pixelDelta.y * 2.2
-                } else {
-                    if (dt < 150) spinStreak = Math.min(8, spinStreak + 1)
-                    else if (dt > 320) spinStreak = 0
-                    else spinStreak = Math.max(0, spinStreak - 1)
-                    stepPx = (-event.angleDelta.y / 120.0) * (320 + spinStreak * 50)
-                }
-                const minY = monthsList.originY
-                const maxY = Math.max(minY, monthsList.originY + monthsList.contentHeight - monthsList.height)
-                monthsList.cancelFlick()
-                monthsList.contentY = Math.max(minY, Math.min(maxY, monthsList.contentY + stepPx))
-                event.accepted = true
-            }
+        WheelScroller {
+            flickable: monthsList
         }
 
         delegate: Item {
