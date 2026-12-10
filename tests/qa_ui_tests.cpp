@@ -501,6 +501,41 @@ bool seedMultiYearCatalog(const QString &dataDir, const QString &rootDir) {
     return db.syncLocalAssets(source.sourceId, assets);
 }
 
+// A small library spanning only 2023..2025 (like a single album): with so few years, each
+// year's band on the fisheye rail is taller than the expanded-year height.
+bool seedFewYearsCatalog(const QString &dataDir, const QString &rootDir) {
+    chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+    if (!db.open())
+        return false;
+    chitra::SourceInfo source;
+    source.sourceId = "local:qa";
+    source.kind = "local";
+    source.label = "Synthetic QA";
+    source.configJson = "{}";
+    if (!db.upsertSource(source))
+        return false;
+    const QString path = QDir(rootDir).filePath("few-years.png");
+    if (!saveSolidPng(path, QColor("#208050")))
+        return false;
+    QVector<chitra::LightAsset> assets;
+    for (QDate month(2023, 6, 15); month <= QDate(2025, 4, 15); month = month.addMonths(2)) {
+        for (int i = 0; i < 3; ++i) {
+            chitra::LightAsset a;
+            a.sourceId = source.sourceId;
+            a.assetId = month.toString("yyyy-MM") + "-" + QString::number(i);
+            a.filename = a.assetId + ".png";
+            a.localPath = path;
+            a.localDay = month.year() * 10000 + month.month() * 100 + 15;
+            a.captureEpochMs = QDateTime(month, QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch() - i * 1000;
+            a.flags = chitra::FlagLocal;
+            a.width = 96;
+            a.height = 72;
+            assets.push_back(a);
+        }
+    }
+    return db.syncLocalAssets(source.sourceId, assets);
+}
+
 // F0.7 fixture: 12 iCloud photos (Nov 2026, blue cached thumbnails, no favorites) plus a
 // parked local folder of 4 red photos: 3 in Dec 2026 and 1 in Oct 2026, with a favorite in
 // each of those months. The local source has no rootPath, so the flag-on run shows exactly
@@ -2821,6 +2856,56 @@ private slots:
         QSettings saved(QDir(ui.dir.filePath("data")).filePath("settings.ini"), QSettings::IniFormat);
         QCOMPARE(saved.value("ui/timeline_style").toString(), QString("heatmap"));
         QCOMPARE(saved.value("ui/heatmap_pinned").toBool(), false);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // 14b. Hovering the fisheye rail of a library that spans only a few years must not
+    //      flicker. Each year's band was taller than the expanded height, so expanding the
+    //      hovered year shrank it out from under a still cursor; the neighbour then expanded,
+    //      which moved the first year back under the cursor, and so on every frame.
+    void fisheyeHoverIsStableWithFewYears() {
+        UiHarness ui;
+        QVERIFY(ui.init("fisheye-few-years", "en", false, seedFewYearsCatalog));
+        ui.window->resize(QSize(1120, 1300));
+        auto *rail = named(ui.root, "scrubberRail");
+        QVERIFY(rail && rail->isVisible());
+        QCOMPARE(ui.backend->timelineStyle(), QString("fisheye"));
+        const int years[] = {2025, 2024, 2023};
+        for (int year : years)
+            QTRY_VERIFY(named(rail, QStringLiteral("timelineYear_%1").arg(year)));
+        auto *top = named(rail, "timelineYear_2025");
+        QTRY_VERIFY(top->height() > 300); // the regime the bug needs: bands taller than 204 px
+
+        auto bandRect = [&](int year) {
+            auto *band = named(rail, QStringLiteral("timelineYear_%1").arg(year));
+            return QRectF(band->mapToScene(QPointF(0, 0)), QSizeF(band->width(), band->height()));
+        };
+        // Probe the top, middle and bottom of every year band as laid out at rest, letting the
+        // cursor rest at each: the expanded year must be the one under the cursor, and must
+        // stay put while the cursor does not move.
+        QList<QPoint> probes;
+        for (int year : years) {
+            const QRectF band = bandRect(year);
+            for (qreal f : {0.05, 0.5, 0.95})
+                probes << QPoint(qRound(band.center().x()), qRound(band.top() + f * band.height()));
+        }
+        for (const QPoint &pos : probes) {
+            QTest::mouseMove(ui.window, pos);
+            QTRY_VERIFY(rail->property("expandedYear").toInt() > 0);
+            QTest::qWait(30);
+            const int expanded = rail->property("expandedYear").toInt();
+            QSignalSpy changes(rail, SIGNAL(expandedYearChanged()));
+            QTest::qWait(120);
+            QVERIFY2(changes.isEmpty(),
+                     qPrintable(QStringLiteral("cursor at y=%1: expanded year flipped %2 times (from %3)")
+                                    .arg(pos.y()).arg(changes.count()).arg(expanded)));
+            for (int year : years) {
+                if (year != expanded && bandRect(year).contains(QPointF(pos)))
+                    QFAIL(qPrintable(QStringLiteral("cursor at y=%1 is over %2 but %3 is expanded")
+                                         .arg(pos.y()).arg(year).arg(expanded)));
+            }
+        }
+        QVERIFY(ui.snapshot("expanded"));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
