@@ -146,8 +146,10 @@ Rules that keep this cheap and honest:
 - Settings currently live in `~/.local/share/chitra/settings.ini`, with `CHITRA_*`
   env overrides; they move to `~/.config/chitra/config.toml` with F0.4 (issue #6).
   Offer new behaviour toggles there rather than inventing a new mechanism.
-- Sidecar protocol (stdio JSON lines) changes must update `architecture.md` §6 and
-  both ends' tests. Keep new events backward-compatible.
+- Sidecar protocol (stdio JSON lines) changes must update `docs/sync-protocol.md`
+  (and `architecture.md` §6 if the summary changes) and both ends' contract tests.
+  Keep new events backward-compatible. New iCloud write actions bind to the
+  sidecar's capability flags (`backend.canFavorite` …), never a hard-coded `true`.
 - Match the surrounding style. Don't introduce new `-Wall -Wextra` warnings;
   `qmllint` runs in the QA gate. Test helpers stay in `tests/`, not `src/`.
 - User-facing docs: update README (features, shortcuts, settings) and

@@ -51,6 +51,14 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList sharedAlbums READ sharedAlbums NOTIFY albumsChanged)
     Q_PROPERTY(QString albumSortOrder READ albumSortOrder WRITE setAlbumSortOrder NOTIFY albumSortOrderChanged)
     Q_PROPERTY(bool localFoldersEnabled READ localFoldersEnabled CONSTANT)
+    // Sync Protocol v2 capabilities (F0.6): which iCloud writes the UI may offer right now.
+    // Bind write actions to these instead of hard-coding them; all false until the sidecar
+    // says otherwise, and whenever it is signed out, offline or stopped.
+    Q_PROPERTY(bool canFavorite READ canFavorite NOTIFY capabilitiesChanged)
+    Q_PROPERTY(bool canHide READ canHide NOTIFY capabilitiesChanged)
+    Q_PROPERTY(bool canDelete READ canDelete NOTIFY capabilitiesChanged)
+    Q_PROPERTY(bool canUpload READ canUpload NOTIFY capabilitiesChanged)
+    Q_PROPERTY(bool canAlbums READ canAlbums NOTIFY capabilitiesChanged)
     Q_PROPERTY(QVariantList dateBuckets READ dateBuckets NOTIFY catalogUpdated)
     Q_PROPERTY(int totalCount READ totalCount NOTIFY catalogUpdated)
     Q_PROPERTY(int allCount READ allCount NOTIFY catalogUpdated)
@@ -111,12 +119,18 @@ public:
         // local-folder entry point and leaves existing local sources out of views and counts,
         // without touching their catalog rows or cached files.
         bool localFolders = false;
+        // icloud.writes (F0.6): the switch every iCloud write sits behind. The sidecar
+        // combines it with session health into the capabilities the UI offers.
+        bool icloudWrites = false;
     };
 
     // Reads experimental.local_folders once at startup: CHITRA_EXPERIMENTAL_LOCAL_FOLDERS
     // (1/true/yes/on or 0/false/no/off) wins over the [experimental] local_folders key in
     // dataDir/settings.ini. Defaults to off.
     static bool readLocalFoldersFlag(const QString &dataDir);
+    // Reads icloud.writes once at startup: CHITRA_ICLOUD_WRITES wins over the [icloud] writes
+    // key in dataDir/settings.ini. Defaults to off.
+    static bool readICloudWritesFlag(const QString &dataDir);
 
     explicit Backend(QObject *parent = nullptr);
     explicit Backend(const Options &opts, FilePicker *filePicker = nullptr, QObject *parent = nullptr);
@@ -146,6 +160,11 @@ public:
     QString albumSortOrder() const { return m_albumSortOrder; }
     Q_INVOKABLE void setAlbumSortOrder(const QString &order);
     bool localFoldersEnabled() const { return m_opts.localFolders; }
+    bool canFavorite() const { return syncCapabilities().favorite; }
+    bool canHide() const { return syncCapabilities().hide; }
+    bool canDelete() const { return syncCapabilities().remove; }
+    bool canUpload() const { return syncCapabilities().upload; }
+    bool canAlbums() const { return syncCapabilities().albums; }
     QVariantList dateBuckets() const { return m_rowModel.dateBuckets(); }
     int totalCount() const { return m_rowModel.totalAssets(); }
     int allCount() const { return m_allCount; }
@@ -290,6 +309,7 @@ signals:
     void focusChanged();
     void selectionChanged();
     void authChanged();
+    void capabilitiesChanged();
     void syncChanged();
     void noticeChanged();
     void debugLogChanged();
@@ -304,6 +324,10 @@ signals:
     void scrollToRowRequested(int rowIndex);
 
 private:
+    SyncCapabilities syncCapabilities() const {
+        return m_icloudSource ? m_icloudSource->capabilities() : SyncCapabilities{};
+    }
+
     enum class PickerPurpose {
         None,
         AddLocalFolder,
