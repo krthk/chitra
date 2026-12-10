@@ -67,6 +67,7 @@ MAX_SHARED_STREAM_URL_CACHE = 12000
 SHARED_STREAM_CRAWL_PAGE_SIZE = 50  # _get_photos_at multiplies by 2 -> 100 items/request
 SHARED_STREAM_RESOLVE_WINDOW = 50   # 100 items per targeted webgetassets window
 ALBUM_RELATIONS_ZONE_KEY = "PrimarySync:AlbumRelations"
+USER_ALBUMS_SYNC_SENTINEL = "PrimarySync:AlbumMembers"
 ALBUM_RELATIONS_FLUSH_PAGES = 5
 SHARED_STREAM_SYNC_SENTINEL = "SharedStream:v2"
 GC_COLLECT_EVERY_PAGES = 20
@@ -1251,6 +1252,10 @@ class SyncServer:
                         continue
                     self._log(f"Sync token stale for {zone_name}; falling back to newest-first crawl")
 
+                self.db.upsert_zone_state(
+                    USER_ALBUMS_SYNC_SENTINEL, sync_token=None, total_remote_count=0,
+                    initial_crawl_done=False,
+                )
                 self._crawl_zone_newest_first(zone_name, lib, mode=mode, existing_state=state)
                 albums_need_sync = True
 
@@ -1263,7 +1268,9 @@ class SyncServer:
                 relations_pending = has_shared_library and (
                     mode == "full" or rel_state is None or not rel_state.initial_crawl_done
                 )
-                if albums_need_sync or relations_pending or self.db.count_active_albums("icloud") == 0:
+                members_state = self.db.get_zone_state(USER_ALBUMS_SYNC_SENTINEL)
+                members_pending = members_state is None or not members_state.initial_crawl_done
+                if albums_need_sync or relations_pending or members_pending or self.db.count_active_albums("icloud") == 0:
                     self._sync_user_albums(
                         p_zone, p_lib, has_shared_library=has_shared_library, mode=mode
                     )
@@ -1417,6 +1424,11 @@ class SyncServer:
                 if not rec_name:
                     continue
                 if rec_type in ("CPLAlbum", "CPLContainerRelation"):
+                    if not albums_dirty:
+                        self.db.upsert_zone_state(
+                            USER_ALBUMS_SYNC_SENTINEL, sync_token=None, total_remote_count=0,
+                            initial_crawl_done=False,
+                        )
                     albums_dirty = True
                     continue
                 if bool(getattr(change, "deleted", False)):
@@ -1740,6 +1752,13 @@ class SyncServer:
         """Sync user-created iCloud albums and folder hierarchy from PrimarySync."""
         if self._stop_event.is_set():
             return
+        # The library token can advance before album membership finishes. Keep a
+        # separate durable checkpoint so cancellation/errors retry on next refresh,
+        # including after a sidecar restart with no further remote changes.
+        self.db.upsert_zone_state(
+            USER_ALBUMS_SYNC_SENTINEL, sync_token=None, total_remote_count=0,
+            initial_crawl_done=False,
+        )
         root_sentinel = "----Root-Folder----"
         album_rows: list[AlbumRow] = []
         albums_to_populate: list[tuple[str, Any]] = []
@@ -1860,8 +1879,10 @@ class SyncServer:
         if albums_to_populate:
             self._emit_sync_progress(zone_name, 0, len(albums_to_populate), "albums", force=True)
 
+        all_members_ok = True
         for idx, (album_id, album_obj) in enumerate(albums_to_populate):
             if self._stop_event.is_set():
+                all_members_ok = False
                 break
             try:
                 members, extra_rows = self._crawl_album_members(album_obj, zone_name, source_id="icloud")
@@ -1879,6 +1900,7 @@ class SyncServer:
                 if cover_id:
                     cover_ids.append(cover_id)
             except Exception as exc:
+                all_members_ok = False
                 if _is_auth_error(exc):
                     self._emit_session_expired()
                     return
@@ -1897,6 +1919,12 @@ class SyncServer:
         if has_shared_library and active_album_ids and not self._stop_event.is_set():
             self._sync_primary_album_relations(
                 zone_name, lib, active_album_ids=active_album_ids, mode=mode
+            )
+
+        if all_members_ok and not self._stop_event.is_set():
+            self.db.upsert_zone_state(
+                USER_ALBUMS_SYNC_SENTINEL, sync_token=None, total_remote_count=0,
+                initial_crawl_done=True,
             )
 
     def _sync_primary_album_relations(
@@ -2140,6 +2168,10 @@ class SyncServer:
             if expected_total is not None and offset >= expected_total:
                 break
 
+        # Callers replace membership atomically and may checkpoint the current ctag.
+        # Never let cancellation turn a partial crawl into a completed album.
+        if self._stop_event.is_set():
+            raise InterruptedError("Album crawl interrupted")
         return members, extra_rows
 
     # ------------------------------------------------------------------

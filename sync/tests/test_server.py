@@ -1947,6 +1947,227 @@ class SyncServerTests(unittest.TestCase):
             finally:
                 srv.shutdown()
 
+    def test_interrupted_album_crawl_preserves_members_and_resumes(self) -> None:
+        from chitra_sync.db import AlbumMemberRow, AlbumRow
+
+        base = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
+        assets = [_FakeAsset(f"photo-{i}", f"{i}.JPG", base) for i in range(3)]
+        for shared in (False, True):
+            with self.subTest(shared=shared), tempfile.TemporaryDirectory() as tmp:
+                primary = _FakeLibrary("PrimarySync", assets)
+                api = _FakeService({"root": primary})
+                def make_server():
+                    return SyncServer(
+                        db_path=Path(tmp) / "catalog.db", cache_dir=Path(tmp) / "cache",
+                        session_dir=Path(tmp) / "session", out_stream=io.StringIO(), err_stream=io.StringIO(),
+                        service_factory=lambda *a, **kw: api,
+                        load_apple_id_fn=lambda: "alice@example.com", save_apple_id_fn=lambda _: True,
+                    )
+                srv = make_server()
+                source = "icloud_shared" if shared else "icloud"
+                zone = "SharedStream:album" if shared else "PrimarySync"
+
+                class InterruptedAlbum:
+                    id = "album"
+                    name = "Trip"
+                    _album_ctag = "current"
+                    creation_date = base
+                    interrupt = True
+
+                    def _get_len(self):
+                        return len(assets)
+
+                    def _get_photos_at(self, offset, _direction, _page_size):
+                        if self.interrupt:
+                            srv._stop_event.set()
+                        return assets[offset : offset + 1]
+
+                album = InterruptedAlbum()
+                library = SimpleNamespace(albums={"album": album})
+                primary.albums = library.albums
+                try:
+                    if shared:
+                        srv.db.ensure_shared_albums_source()
+                        srv.db.upsert_zone_state(
+                            server_mod.SHARED_STREAM_SYNC_SENTINEL, sync_token=None,
+                            total_remote_count=1, initial_crawl_done=True, source_id=source,
+                        )
+                    else:
+                        srv._do_auth_resume("alice@example.com")
+                    srv.db.upsert_asset_batch([server_mod._asset_to_row(a, zone, source_id=source) for a in assets])
+                    srv.db.sync_albums_metadata(source, [AlbumRow(
+                        source_id=source, album_id="album", zone_name=zone,
+                        kind="shared" if shared else "album", title="Trip",
+                    )])
+                    srv.db.replace_album_members(source, "album", [
+                        AlbumMemberRow(asset_id="photo-2", position=0),
+                    ], sync_tag="previous")
+
+                    def sync():
+                        if shared:
+                            srv._sync_shared_albums(library)
+                        else:
+                            srv._run_sync("full" if album.interrupt else "incremental")
+
+                    with patch.object(srv, "_queue_fetches"), patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
+                        sync()
+                        stored = srv.db._conn.execute(
+                            "SELECT asset_id FROM album_assets WHERE source_id = ? AND album_id = 'album'", (source,),
+                        ).fetchall()
+                        self.assertEqual([r[0] for r in stored], ["photo-2"])
+                        if shared:
+                            self.assertEqual(srv.db.get_album_sync_tags(source)["album"], "previous")
+                        srv._stop_event.clear()
+                        album.interrupt = False
+                        if not shared:
+                            # Restart with the already-advanced library token and no
+                            # new remote changes: the durable pending marker must retry.
+                            srv.shutdown()
+                            srv = make_server()
+                            srv._do_auth_resume("alice@example.com")
+                        with patch.object(srv, "_queue_fetches"):
+                            sync()
+                    self.assertEqual(srv.db.get_album_counts(source)["album"], 3)
+                    if shared:
+                        self.assertEqual(srv.db.get_album_sync_tags(source)["album"], "current")
+                finally:
+                    srv.shutdown()
+
+    def test_cancelled_cross_zone_album_scan_stays_pending(self) -> None:
+        photo = _FakeAsset("primary-photo", "p.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc))
+        with tempfile.TemporaryDirectory() as tmp:
+            srv = SyncServer(
+                db_path=Path(tmp) / "catalog.db", cache_dir=Path(tmp) / "cache",
+                session_dir=Path(tmp) / "session", out_stream=io.StringIO(), err_stream=io.StringIO(),
+            )
+
+            class Session:
+                def post(self, *args, **kwargs):
+                    srv._stop_event.set()
+                    return SimpleNamespace(json=lambda: {"zones": [{
+                        "records": [{
+                            "recordName": "shared-photo-IN-album", "recordType": "CPLContainerRelation",
+                            "fields": {"itemId": {"value": "shared-photo"}, "containerId": {"value": "album"}},
+                        }],
+                        "syncToken": "relation-next", "moreComing": True,
+                    }]})
+
+            lib = SimpleNamespace(
+                albums={"album": SimpleNamespace(id="album", name="Album", photos=[photo])},
+                service=SimpleNamespace(session=Session(), service_endpoint="https://example.invalid", params={}),
+                zone_id={"zoneName": "PrimarySync", "ownerRecordName": "_defaultOwner"},
+            )
+            try:
+                srv.db.ensure_icloud_source("alice@example.com")
+                srv.db.upsert_zone_state(
+                    server_mod.ALBUM_RELATIONS_ZONE_KEY, sync_token="relation-old",
+                    total_remote_count=1, initial_crawl_done=True,
+                )
+                with patch.object(srv, "_queue_fetches"):
+                    srv._sync_user_albums("PrimarySync", lib, has_shared_library=True)
+                self.assertTrue(srv._stop_event.is_set())
+                self.assertFalse(srv.db.get_zone_state(server_mod.USER_ALBUMS_SYNC_SENTINEL).initial_crawl_done)
+                self.assertEqual(srv.db.get_zone_state(server_mod.ALBUM_RELATIONS_ZONE_KEY).sync_token, "relation-old")
+            finally:
+                srv.shutdown()
+
+    def test_shared_album_cold_tail_lookup_uses_position_window_and_caches_siblings(self) -> None:
+        base = dt.datetime(2026, 1, 1, 12, 0, tzinfo=dt.timezone.utc)
+        fetched_urls: list[str] = []
+
+        class _FakeResp:
+            status_code = 200
+            headers = {"Content-Type": "image/jpeg"}
+
+            def iter_content(self, _chunk: int = 65536):
+                yield b"\xff\xd8\xff\xe0TAIL_JPEG"
+
+            def close(self) -> None:
+                pass
+
+        class _FakeSession:
+            def get(self, url: str, stream: bool = True, timeout: Any = None):
+                fetched_urls.append(url)
+                return _FakeResp()
+
+        svc = SimpleNamespace(session=_FakeSession())
+
+        def _mk(i: int):
+            a = _FakeAsset(
+                f"sh-{i:03d}",
+                f"SH{i:03d}.JPG",
+                base + dt.timedelta(hours=i),
+                versions={"thumb": {"checksum": f"cs_{i:03d}", "size": 20, "url": f"https://cdn.example.invalid/sh-{i:03d}.jpg"}},
+            )
+            a._service = svc
+            a.download_url = lambda v, _a=a: _a.versions.get(v, {}).get("url")
+            return a
+
+        all_assets = [_mk(i) for i in range(400)]
+        requested_offsets: list[int] = []
+
+        class _LargeSharedAlbum:
+            id = "guid-tail"
+            name = "Tail Album"
+            _album_ctag = "ctag-tail"
+            creation_date = base
+
+            def _get_len(self) -> int:
+                return len(all_assets)
+
+            def _get_photos_at(self, offset: int, _direction: Any, page_size: int):
+                requested_offsets.append(offset)
+                return all_assets[offset : offset + page_size * 2]
+
+        class PhotoStreamLibrary:
+            def __init__(self, alb) -> None:
+                self.albums = [alb]
+
+            def refresh_albums(self):
+                return list(self.albums)
+
+        alb = _LargeSharedAlbum()
+        fake_api = _FakeService({"root": _FakeLibrary("PrimarySync", [])})
+        fake_api.photos._shared_library = PhotoStreamLibrary(alb)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            srv = SyncServer(
+                db_path=Path(tmp) / "catalog.db",
+                cache_dir=Path(tmp) / "cache",
+                session_dir=Path(tmp) / "session",
+                out_stream=io.StringIO(),
+                err_stream=io.StringIO(),
+                service_factory=lambda *a, **kw: fake_api,
+                load_apple_id_fn=lambda: "alice@example.com",
+                save_apple_id_fn=lambda _: True,
+            )
+            try:
+                srv._do_auth_resume("alice@example.com")
+                with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
+                    srv._run_sync("incremental")
+
+                # Warm URL cache from sync -> downloading newest item sh-399 needs 0 webgetassets calls.
+                requested_offsets.clear()
+                srv._download_one("sh-399", "thumb")
+                self.assertEqual(requested_offsets, [])
+
+                # Cold URL cache (simulated restart) -> sh-398 resolves via a single tail window
+                # near offset ~388 (never offset=0), and caches sibling sh-397 for 0-call follow-up.
+                with srv._state_lock:
+                    srv._shared_stream_urls.clear()
+                    srv._live_assets.clear()
+                requested_offsets.clear()
+                srv._download_one("sh-398", "thumb")
+                self.assertEqual(len(requested_offsets), 1)
+                self.assertGreater(requested_offsets[0], 350)
+
+                requested_offsets.clear()
+                srv._download_one("sh-397", "thumb")
+                self.assertEqual(requested_offsets, [])
+                self.assertTrue(any("sh-397.jpg" in u for u in fetched_urls))
+            finally:
+                srv.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

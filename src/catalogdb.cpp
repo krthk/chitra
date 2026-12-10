@@ -621,7 +621,16 @@ QVector<AlbumInfo> CatalogDb::listAlbums(const QString &sourceFilter) const {
         "                     INNER JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id "
         "                     WHERE aa.source_id = al.source_id AND aa.album_id = al.album_id "
         "                       AND a.is_deleted = 0 AND a.is_hidden = 0), al.item_count) "
-        "       END "
+        "       END, "
+        "       CASE WHEN al.kind = 'folder' THEN 0 ELSE "
+        "           COALESCE((SELECT MAX(CASE WHEN aa.added_epoch_ms > a.capture_epoch_ms "
+        "                                     THEN aa.added_epoch_ms ELSE a.capture_epoch_ms END) "
+        "                     FROM album_assets aa "
+        "                     INNER JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id "
+        "                     WHERE aa.source_id = al.source_id AND aa.album_id = al.album_id "
+        "                       AND a.is_deleted = 0 AND a.is_hidden = 0), 0) "
+        "       END, "
+        "       al.updated_epoch_ms "
         "FROM albums al "
         "WHERE al.is_deleted = 0");
     if (!sourceFilter.isEmpty())
@@ -648,6 +657,9 @@ QVector<AlbumInfo> CatalogDb::listAlbums(const QString &sourceFilter) const {
         a.sortAscending = sqlite3_column_int(stmt, 7) != 0;
         a.coverAssetId = columnText(stmt, 8);
         a.itemCount = sqlite3_column_int(stmt, 9);
+        a.lastUpdatedEpochMs = sqlite3_column_int64(stmt, 10);
+        a.remoteUpdatedEpochMs = sqlite3_column_int64(stmt, 11);
+        a.lastUpdatedEpochMs = qMax(a.lastUpdatedEpochMs, a.remoteUpdatedEpochMs);
         out.push_back(std::move(a));
     }
     sqlite3_finalize(stmt);
@@ -660,13 +672,15 @@ bool CatalogDb::upsertAlbum(const AlbumInfo &album) {
         return false;
     const char *sql =
         "INSERT INTO albums (source_id, album_id, zone_name, kind, title, parent_id, "
-        "                    position, sort_ascending, cover_asset_id, item_count, is_deleted) "
-        "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0) "
+        "                    position, sort_ascending, cover_asset_id, item_count, updated_epoch_ms, is_deleted) "
+        "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0) "
         "ON CONFLICT(source_id, album_id) DO UPDATE SET "
         "zone_name = excluded.zone_name, kind = excluded.kind, title = excluded.title, "
         "parent_id = excluded.parent_id, position = excluded.position, "
         "sort_ascending = excluded.sort_ascending, cover_asset_id = excluded.cover_asset_id, "
-        "item_count = excluded.item_count, is_deleted = 0;";
+        "item_count = excluded.item_count, "
+        "updated_epoch_ms = CASE WHEN excluded.updated_epoch_ms > 0 THEN excluded.updated_epoch_ms ELSE albums.updated_epoch_ms END, "
+        "is_deleted = 0;";
     sqlite3_stmt *stmt = nullptr;
     if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
         return false;
@@ -687,6 +701,7 @@ bool CatalogDb::upsertAlbum(const AlbumInfo &album) {
     sqlite3_bind_int(stmt, 8, album.sortAscending ? 1 : 0);
     sqlite3_bind_text(stmt, 9, cover.constData(), cover.size(), SQLITE_TRANSIENT);
     sqlite3_bind_int(stmt, 10, album.itemCount);
+    sqlite3_bind_int64(stmt, 11, album.remoteUpdatedEpochMs);
     const bool ok = sqlite3_step(stmt) == SQLITE_DONE;
     sqlite3_finalize(stmt);
     return ok;

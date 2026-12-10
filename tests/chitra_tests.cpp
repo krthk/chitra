@@ -2895,6 +2895,189 @@ private slots:
         QCOMPARE(reloaded.timelineStyle(), QString("heatmap"));
         QVERIFY(!reloaded.heatmapPinned());
     }
+
+    void authenticatedSessionQueuesMissingAlbumCovers() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir, false);
+        QDir().mkpath(opts.dataDir);
+        {
+            chitra::CatalogDb db(QDir(opts.dataDir).filePath("catalog.db"));
+            QVERIFY(db.open());
+            for (const QString &sid : {QString("icloud"), QString("icloud_shared")}) {
+                QVERIFY(db.upsertSource({sid, sid, sid, "{}", 0, 0}));
+                chitra::LightAsset asset;
+                asset.sourceId = sid;
+                asset.assetId = sid + "-cover";
+                asset.filename = "cover.jpg";
+                asset.captureEpochMs = 1700000000000LL;
+                asset.localDay = 20231114;
+                QVERIFY(db.syncLocalAssets(sid, {asset}));
+                const QString kind = sid == "icloud" ? "album" : "shared";
+                QVERIFY(db.upsertAlbum({sid, "album-1", "", kind, "Trip", "", 0, true, asset.assetId, 1}));
+                // Same cover in two albums should be requested only once.
+                QVERIFY(db.upsertAlbum({sid, "album-2", "", kind, "Other Trip", "", 1, true, asset.assetId, 1}));
+            }
+        }
+        const QString logPath = dir.filePath("requests.jsonl");
+        const QString mock = dir.filePath("mock-sync");
+        QVERIFY(write(mock, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "args = sys.argv[1:]\n"
+            "log = Path(args[args.index('--db') + 1]).parent.parent / 'requests.jsonl'\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    if msg.get('cmd') == 'auth_resume':\n"
+            "        print(json.dumps({'event':'auth_state','state':'authenticated'}), flush=True)\n"
+            "    elif msg.get('cmd') == 'fetch_assets':\n"
+            "        with log.open('a') as f: f.write(json.dumps(msg) + '\\n')\n"
+            "    elif msg.get('cmd') == 'shutdown':\n"
+            "        break\n")));
+        QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        opts.syncExecutable = mock;
+        opts.autoStartICloud = true;
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        auto requested = [&] {
+            QStringList ids;
+            QFile file(logPath);
+            if (file.open(QIODevice::ReadOnly)) {
+                while (!file.atEnd()) {
+                    const auto msg = QJsonDocument::fromJson(file.readLine()).object();
+                    if (msg.value("tier").toString() == "thumb") {
+                        for (const auto &id : msg.value("asset_ids").toArray())
+                            ids.push_back(id.toString());
+                    }
+                }
+            }
+            ids.sort();
+            return ids;
+        };
+        QTRY_COMPARE(requested(), QStringList({"icloud-cover", "icloud_shared-cover"}));
+    }
+
+    void albumsSortingPersistenceAndFolderAggregation() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir, false);
+        QDir().mkpath(opts.dataDir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            QVERIFY(db.upsertSource({"icloud_shared", "icloud_shared", "Shared Albums", "{}", 0, 0}));
+
+            auto mk = [](const QString &sid, const QString &aid, int day, qint64 ts) {
+                chitra::LightAsset a;
+                a.sourceId = sid;
+                a.assetId = aid;
+                a.filename = aid + ".jpg";
+                a.localDay = day;
+                a.captureEpochMs = ts;
+                a.width = 400;
+                a.height = 300;
+                return a;
+            };
+            QVERIFY(db.syncLocalAssets("icloud", {
+                mk("icloud", "a-old1", 20240101, 1704067200000LL),
+                mk("icloud", "a-old2", 20240102, 1704153600000LL),
+                mk("icloud", "a-old3", 20240103, 1704240000000LL),
+                mk("icloud", "a-mid1", 20250601, 1748736000000LL),
+                mk("icloud", "a-new1", 20261101, 1793491200000LL),
+            }));
+            QVERIFY(db.syncLocalAssets("icloud_shared", {
+                mk("icloud_shared", "s-old1", 20230501, 1682899200000LL),
+                mk("icloud_shared", "s-old2", 20230502, 1682985600000LL),
+                mk("icloud_shared", "s-new1", 20261201, 1796083200000LL),
+            }));
+
+            // User albums with distinct positions, counts, names, and capture timestamps:
+            //   "Zebra Old":   pos=0, 3 photos, max ts=2024-01-03
+            //   "Alpha Empty": pos=1, 0 photos, empty
+            //   "Trips" folder (pos=2) containing "Mid Trip" (1 photo, 2025-06-01)
+            //   "Beta New":    pos=3, 1 photo, max ts=2026-11-01
+            QVERIFY(db.upsertAlbum({"icloud", "u-zebra", "PrimarySync", "album", "Zebra Old", "", 0, true, "a-old3", 3}));
+            QVERIFY(db.replaceAlbumAssets("icloud", "u-zebra", {"a-old1", "a-old2", "a-old3"}));
+            QVERIFY(db.upsertAlbum({"icloud", "u-empty", "PrimarySync", "album", "Alpha Empty", "", 1, true, "", 0}));
+            QVERIFY(db.upsertAlbum({"icloud", "f-trips", "PrimarySync", "folder", "Trips", "", 2, true, "", 0}));
+            QVERIFY(db.upsertAlbum({"icloud", "u-mid", "PrimarySync", "album", "Mid Trip", "f-trips", 0, true, "a-mid1", 1}));
+            QVERIFY(db.replaceAlbumAssets("icloud", "u-mid", {"a-mid1"}));
+            QVERIFY(db.upsertAlbum({"icloud", "u-beta", "PrimarySync", "album", "Beta New", "", 3, true, "a-new1", 1}));
+            QVERIFY(db.replaceAlbumAssets("icloud", "u-beta", {"a-new1"}));
+
+            // Shared albums:
+            //   "Old Big": pos=0, 2 photos, 2023-05-02
+            //   "Zero Shared": pos=1, 0 photos
+            //   "Recent Small": pos=2, 1 photo, 2026-12-01
+            QVERIFY(db.upsertAlbum({"icloud_shared", "sh-old", "SharedStream:sh-old", "shared", "Old Big", "", 0, true, "s-old2", 2}));
+            QVERIFY(db.replaceAlbumAssets("icloud_shared", "sh-old", {"s-old1", "s-old2"}));
+            QVERIFY(db.upsertAlbum({"icloud_shared", "sh-zero", "SharedStream:sh-zero", "shared", "Zero Shared", "", 1, true, "", 0}));
+            QVERIFY(db.upsertAlbum({"icloud_shared", "sh-new", "SharedStream:sh-new", "shared", "Recent Small", "", 2, true, "s-new1", 1}));
+            QVERIFY(db.replaceAlbumAssets("icloud_shared", "sh-new", {"s-new1"}));
+        }
+
+        auto ids = [](const QVariantList &list) {
+            QStringList out;
+            for (const QVariant &v : list)
+                out.push_back(v.toMap().value("albumId").toString());
+            return out;
+        };
+
+        {
+            chitra::Backend backend(opts, new FakeFilePicker);
+            // Default: chronologically last updated ("recent"), populated before empty,
+            // folder aggregated from its child's 2025 timestamp.
+            QCOMPARE(backend.albumSortOrder(), QString("recent"));
+            QCOMPARE(ids(backend.userAlbums()), QStringList({"u-beta", "f-trips", "u-mid", "u-zebra", "u-empty"}));
+            QCOMPARE(ids(backend.sharedAlbums()), QStringList({"sh-new", "sh-old", "sh-zero"}));
+
+            // Sort by count (most photos first, tie-broken by recency)
+            backend.setAlbumSortOrder("count");
+            QCOMPARE(ids(backend.userAlbums()), QStringList({"u-zebra", "u-beta", "f-trips", "u-mid", "u-empty"}));
+            QCOMPARE(ids(backend.sharedAlbums()), QStringList({"sh-old", "sh-new", "sh-zero"}));
+
+            // Sort alphabetical A-Z
+            backend.setAlbumSortOrder("name_asc");
+            QCOMPARE(ids(backend.userAlbums()), QStringList({"u-empty", "u-beta", "f-trips", "u-mid", "u-zebra"}));
+            QCOMPARE(ids(backend.sharedAlbums()), QStringList({"sh-old", "sh-new", "sh-zero"}));
+
+            // Sort alphabetical Z-A
+            backend.setAlbumSortOrder("name_desc");
+            QCOMPARE(ids(backend.userAlbums()), QStringList({"u-zebra", "f-trips", "u-mid", "u-beta", "u-empty"}));
+            QCOMPARE(ids(backend.sharedAlbums()), QStringList({"sh-zero", "sh-new", "sh-old"}));
+
+            // Apple Order (CloudKit position)
+            backend.setAlbumSortOrder("custom");
+            QCOMPARE(ids(backend.userAlbums()), QStringList({"u-zebra", "u-empty", "f-trips", "u-mid", "u-beta"}));
+            QCOMPARE(ids(backend.sharedAlbums()), QStringList({"sh-old", "sh-zero", "sh-new"}));
+
+            // Leave set to name_asc to verify persistence across restart
+            backend.setAlbumSortOrder("name_asc");
+        }
+
+        chitra::Backend reloaded(opts, new FakeFilePicker);
+        QCOMPARE(reloaded.albumSortOrder(), QString("name_asc"));
+        QCOMPARE(ids(reloaded.userAlbums()), QStringList({"u-empty", "u-beta", "f-trips", "u-mid", "u-zebra"}));
+
+        // Adding old photos / modifying an album today must outrank newer captures
+        // in an untouched album. Keep that remote date when a later sync omits it.
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            chitra::AlbumInfo album{"icloud", "u-zebra", "PrimarySync", "album", "Zebra Old", "", 0, true, "a-old3", 3};
+            album.remoteUpdatedEpochMs = 1800000000000LL;
+            QVERIFY(db.upsertAlbum(album));
+            album.remoteUpdatedEpochMs = 0;
+            QVERIFY(db.upsertAlbum(album));
+            chitra::AlbumInfo shared{"icloud_shared", "sh-old", "SharedStream:sh-old", "shared", "Old Big", "", 0, true, "s-old2", 2};
+            shared.remoteUpdatedEpochMs = 1800000000000LL;
+            QVERIFY(db.upsertAlbum(shared));
+        }
+        reloaded.setAlbumSortOrder("recent");
+        QCOMPARE(ids(reloaded.userAlbums()), QStringList({"u-zebra", "u-beta", "f-trips", "u-mid", "u-empty"}));
+        QCOMPARE(ids(reloaded.sharedAlbums()), QStringList({"sh-old", "sh-new", "sh-zero"}));
+    }
 };
 
 int main(int argc, char *argv[]) {

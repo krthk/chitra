@@ -382,6 +382,14 @@ When launched in daemon mode (`chitra-sync serve --db <path> --cache-dir <path>`
 
 **Scale behaviour of the sidecar (F0.8b).** Measured with `bin/sync-scale` (fake CloudKit, 300k assets):
 
+Album membership has a separate durable `sync_zones` checkpoint,
+`PrimarySync:AlbumMembers`. It is marked pending before a full crawl or album
+change can advance the library token, and completed only after album listing and
+all membership crawls succeed. A missing or pending checkpoint triggers album
+sync on the next refresh even when the library has no new changes. Cancellation
+keeps existing membership; shared albums likewise retain their previous ctag until
+their complete membership has been fetched.
+
 - *Initial crawl* stores newest-first pages of 100 assets, 200 rows per write transaction, with `crawl_offset` committed in the same transaction, so a crash at any point loses at most one uncommitted batch. Offsets are only estimates of where to continue. Every page after the first starts one rank before the last stored asset and must reach back to the crawl frontier (the capture time of the oldest stored asset). If it doesn't, remote deletions moved assets up, and the crawl rewinds (doubling) instead of skipping them. The crawl ends on an empty or short final page, not on the album count read when it started, so photos added during a crawl don't push the oldest assets past the end. De-duplication remembers only the last 1,000 ids, and only assets about to be downloaded are kept in memory.
 - *`changes/zone`* is applied while it streams: 500 changed assets are looked up, converted and upserted at a time, and tombstones are applied in transactions of 500 rows. Memory and lock hold stay flat for any delta size. After each applied step, the token of the last `changes/zone` page read in full is saved, so a delta that fails part way keeps its progress and the next sync continues there. A delta that fails before its first record still falls back to the newest-first crawl, as in v0.1. Tombstones only mark rows `is_deleted = 1`; the sidecar never removes rows. A deleted `CPLMaster` record marks its assets deleted, with one table scan per 500 masters (there is no `assets.master_id` index).
 - *Write lock:* every sidecar write is one `BEGIN IMMEDIATE` transaction. Bulk writers (tombstones and delta upserts) pause about as long as they held the lock, up to 50 ms, before the next transaction. Back-to-back transactions would otherwise starve the UI's writers, whose SQLite busy handler sleeps up to 100 ms between retries. A PASSIVE WAL checkpoint runs at the end of each sync.

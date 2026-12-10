@@ -29,7 +29,7 @@ ApplicationWindow {
     readonly property var activeMapView: mapViewLoader.item
     readonly property var activeCompressedView: compressedViewsLoader.item
     readonly property bool dialogTyping: signInDialog.opened || twoFactorDialog.opened || debugDialog.opened
-    readonly property bool typing: dialogTyping || help.opened
+    readonly property bool typing: dialogTyping || help.opened || (albumSortCombo.popup && albumSortCombo.popup.visible)
 
     component SecondaryButton: Button {
         id: secBtn
@@ -520,11 +520,142 @@ ApplicationWindow {
                                 }
                             }
 
+                            // Album sort dropdown (applies to My Albums & Shared Albums)
+                            RowLayout {
+                                id: albumSortRow
+                                objectName: "albumSortRow"
+                                visible: backend.userAlbums.length > 0 || backend.sharedAlbums.length > 0
+                                Layout.fillWidth: true
+                                Layout.topMargin: 10
+                                spacing: 6
+
+                                Label {
+                                    text: qsTr("Sort")
+                                    font.pixelSize: 11
+                                    font.bold: true
+                                    color: theme.colors.muted || theme.foreground
+                                }
+
+                                ComboBox {
+                                    id: albumSortCombo
+                                    objectName: "albumSortCombo"
+                                    Layout.fillWidth: true
+                                    implicitHeight: 26
+                                    font.pixelSize: 11
+                                    textRole: "label"
+                                    valueRole: "key"
+                                    readonly property var sortOptions: {
+                                        const _lang = translator.language
+                                        return [
+                                            { key: "recent", label: qsTr("Last Updated") },
+                                            { key: "count", label: qsTr("Most Photos") },
+                                            { key: "name_asc", label: qsTr("Name (A–Z)") },
+                                            { key: "name_desc", label: qsTr("Name (Z–A)") },
+                                            { key: "custom", label: qsTr("Apple Order") }
+                                        ]
+                                    }
+                                    model: sortOptions
+                                    currentIndex: {
+                                        const cur = backend.albumSortOrder
+                                        for (let i = 0; i < sortOptions.length; ++i) {
+                                            if (sortOptions[i].key === cur)
+                                                return i
+                                        }
+                                        return 0
+                                    }
+                                    onActivated: function(idx) {
+                                        if (idx >= 0 && idx < sortOptions.length)
+                                            backend.setAlbumSortOrder(sortOptions[idx].key)
+                                    }
+
+                                    Accessible.role: Accessible.ComboBox
+                                    Accessible.name: qsTr("Sort albums")
+
+                                    contentItem: Label {
+                                        leftPadding: 8
+                                        rightPadding: 20
+                                        text: albumSortCombo.displayText
+                                        font.pixelSize: 11
+                                        color: theme.foreground
+                                        verticalAlignment: Text.AlignVCenter
+                                        elide: Text.ElideRight
+                                    }
+
+                                    indicator: Label {
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: 6
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: "▾"
+                                        font.pixelSize: 10
+                                        color: theme.colors.muted || theme.foreground
+                                    }
+
+                                    background: Rectangle {
+                                        implicitHeight: 26
+                                        radius: Math.min(4, theme.radius)
+                                        color: albumSortCombo.hovered || albumSortCombo.pressed
+                                               ? theme.colors.selection
+                                               : (theme.colors.lighter_background || theme.background)
+                                        border.width: 1
+                                        border.color: albumSortCombo.activeFocus
+                                                      ? theme.accent
+                                                      : (theme.colors.selection || theme.foreground)
+                                    }
+
+                                    delegate: ItemDelegate {
+                                        id: sortItemDelegate
+                                        required property var modelData
+                                        required property int index
+                                        objectName: "albumSortOption_" + modelData.key
+                                        text: modelData.label
+                                        Accessible.name: text
+                                        width: ListView.view ? ListView.view.width : albumSortCombo.width
+                                        height: 28
+                                        highlighted: albumSortCombo.highlightedIndex === index
+                                        contentItem: Label {
+                                            text: sortItemDelegate.text
+                                            font.pixelSize: 11
+                                            font.bold: backend.albumSortOrder === sortItemDelegate.modelData.key
+                                            color: sortItemDelegate.highlighted ? theme.accentForeground : theme.foreground
+                                            verticalAlignment: Text.AlignVCenter
+                                            elide: Text.ElideRight
+                                        }
+                                        background: Rectangle {
+                                            radius: Math.min(3, theme.radius)
+                                            color: sortItemDelegate.highlighted
+                                                   ? theme.accent
+                                                   : (backend.albumSortOrder === sortItemDelegate.modelData.key
+                                                      ? theme.colors.selection
+                                                      : "transparent")
+                                        }
+                                    }
+
+                                    popup: Popup {
+                                        y: albumSortCombo.height + 2
+                                        width: Math.max(albumSortCombo.width, 148)
+                                        padding: 4
+                                        contentItem: ListView {
+                                            clip: true
+                                            implicitHeight: contentHeight
+                                            model: albumSortCombo.popup.visible ? albumSortCombo.delegateModel : null
+                                            currentIndex: albumSortCombo.highlightedIndex
+                                            spacing: 1
+                                        }
+                                        background: Rectangle {
+                                            radius: Math.min(6, theme.radius)
+                                            color: theme.colors.lighter_background || theme.background
+                                            border.width: 1
+                                            border.color: theme.colors.selection || theme.foreground
+                                        }
+                                    }
+                                }
+                            }
+
                             // My Albums section (iCloud user albums & nested folders)
                             Label {
                                 objectName: "myAlbumsHeading"
                                 visible: backend.userAlbums.length > 0
-                                Layout.topMargin: 10
+                                Layout.topMargin: 6
                                 text: qsTr("My Albums")
                                 font.pixelSize: 11
                                 font.bold: true
@@ -547,6 +678,9 @@ ApplicationWindow {
                                     readonly property bool isFolder: modelData.kind === "folder"
                                     readonly property bool isActiveAlbum: backend.activeView === "album"
                                                                           && backend.activeAlbumId === modelData.albumId
+                                    readonly property string coverKey: modelData.coverKey || ""
+                                    property int thumbRetryRev: 0
+                                    onCoverKeyChanged: thumbRetryRev = 0
                                     width: ListView.view ? ListView.view.width : 0
                                     height: 34
                                     radius: Math.min(4, theme.radius)
@@ -554,6 +688,15 @@ ApplicationWindow {
 
                                     Accessible.role: Accessible.Button
                                     Accessible.name: modelData.title
+
+                                    Connections {
+                                        target: backend
+                                        enabled: !userAlbumDelegate.isFolder && userAlbumDelegate.coverKey !== ""
+                                        function onAssetThumbReady(key) {
+                                            if (userAlbumDelegate.coverKey === key)
+                                                userAlbumDelegate.thumbRetryRev += 1
+                                        }
+                                    }
 
                                     RowLayout {
                                         anchors.fill: parent
@@ -577,14 +720,21 @@ ApplicationWindow {
                                             Layout.preferredHeight: 22
                                             radius: Math.min(4, theme.radius)
                                             clip: true
-                                            color: theme.colors.selection
+                                            color: userAlbumDelegate.isActiveAlbum
+                                                   ? (theme.colors.lighter_background || theme.background)
+                                                   : theme.colors.selection
 
                                             Image {
+                                                id: userCoverImg
                                                 anchors.fill: parent
                                                 asynchronous: true
                                                 cache: false
                                                 fillMode: Image.PreserveAspectCrop
-                                                source: userAlbumDelegate.modelData.coverUrl || ""
+                                                source: userAlbumDelegate.modelData.coverUrl
+                                                        ? (userAlbumDelegate.modelData.coverUrl
+                                                           + (userAlbumDelegate.thumbRetryRev > 0
+                                                              ? "?v=" + userAlbumDelegate.thumbRetryRev : ""))
+                                                        : ""
                                                 sourceSize: Qt.size(
                                                     Math.ceil(22 * Screen.devicePixelRatio),
                                                     Math.ceil(22 * Screen.devicePixelRatio)
@@ -648,6 +798,9 @@ ApplicationWindow {
                                     objectName: "sharedAlbum_" + index
                                     readonly property bool isActiveAlbum: backend.activeView === "album"
                                                                           && backend.activeAlbumId === modelData.albumId
+                                    readonly property string coverKey: modelData.coverKey || ""
+                                    property int thumbRetryRev: 0
+                                    onCoverKeyChanged: thumbRetryRev = 0
                                     width: ListView.view ? ListView.view.width : 0
                                     height: 34
                                     radius: Math.min(4, theme.radius)
@@ -655,6 +808,15 @@ ApplicationWindow {
 
                                     Accessible.role: Accessible.Button
                                     Accessible.name: modelData.title
+
+                                    Connections {
+                                        target: backend
+                                        enabled: sharedAlbumDelegate.coverKey !== ""
+                                        function onAssetThumbReady(key) {
+                                            if (sharedAlbumDelegate.coverKey === key)
+                                                sharedAlbumDelegate.thumbRetryRev += 1
+                                        }
+                                    }
 
                                     RowLayout {
                                         anchors.fill: parent
@@ -667,14 +829,21 @@ ApplicationWindow {
                                             Layout.preferredHeight: 22
                                             radius: Math.min(4, theme.radius)
                                             clip: true
-                                            color: theme.colors.selection
+                                            color: sharedAlbumDelegate.isActiveAlbum
+                                                   ? (theme.colors.lighter_background || theme.background)
+                                                   : theme.colors.selection
 
                                             Image {
+                                                id: sharedCoverImg
                                                 anchors.fill: parent
                                                 asynchronous: true
                                                 cache: false
                                                 fillMode: Image.PreserveAspectCrop
-                                                source: sharedAlbumDelegate.modelData.coverUrl || ""
+                                                source: sharedAlbumDelegate.modelData.coverUrl
+                                                        ? (sharedAlbumDelegate.modelData.coverUrl
+                                                           + (sharedAlbumDelegate.thumbRetryRev > 0
+                                                              ? "?v=" + sharedAlbumDelegate.thumbRetryRev : ""))
+                                                        : ""
                                                 sourceSize: Qt.size(
                                                     Math.ceil(22 * Screen.devicePixelRatio),
                                                     Math.ceil(22 * Screen.devicePixelRatio)
