@@ -2219,6 +2219,53 @@ private slots:
         QCOMPARE(backend.totalCount(), 20);
     }
 
+    // #64: Qt's image reader thread owns and deletes image responses while decode
+    // threads finish and post their results. A response must never be posted to after
+    // it was deleted (a QPointer read on the decode thread raced with that and crashed
+    // about once per hundred cold starts on CI). The thumbnails here are junk bytes, so
+    // every request goes to the decode pool and posts a placeholder back quickly.
+    // Under the sanitizer profile a post to a deleted response fails the run.
+    void imageResponsesCanBeDeletedWhileDecodesFinish() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir, false);
+        QCOMPARE(seedCapLibrary(opts.dataDir, opts.cacheDir).size(), 24);
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QTRY_COMPARE(backend.totalCount(), 20);
+        std::unique_ptr<chitra::ThumbImageProvider> provider(backend.createImageProvider());
+        const auto detach = qScopeGuard([&] { backend.detachImageProvider(); });
+
+        std::atomic<int> delivered{0};
+        const auto reader = [&](int seed) {
+            // One request in flight per reader, deleted 0-20 ms later: across the run
+            // some deletions land while a decode thread is posting its result.
+            for (int i = 0; i < 250; ++i) {
+                const int n = (i * 7 + seed) % 20;
+                const QString id = QStringLiteral("thumb/icloud%7Ca%1-%2").arg(2023 + n / 5).arg(n % 5 + 1);
+                QQuickImageResponse *resp = provider->requestImageResponse(id, QSize(64, 64));
+                QThread::usleep((i * 997 + seed * 211) % 20000);
+                if (i % 50 == 0) {
+                    // Keep one now and then: results still arrive on the reader thread.
+                    QSignalSpy done(resp, &QQuickImageResponse::finished);
+                    QDeadlineTimer deadline(5000);
+                    while (done.isEmpty() && !deadline.hasExpired())
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                    if (!done.isEmpty() && resp->errorString().isEmpty())
+                        delivered.fetch_add(1);
+                }
+                delete resp;
+                QCoreApplication::processEvents();
+            }
+        };
+        std::vector<std::unique_ptr<QThread>> readers;
+        for (int t = 0; t < 4; ++t) {
+            readers.emplace_back(QThread::create(reader, t));
+            readers.back()->start();
+        }
+        for (auto &t : readers)
+            QVERIFY(t->wait(120000));
+        QCOMPARE(delivered.load(), 4 * 5);
+    }
+
     // F0.8c: decoded thumbnails are bounded by a byte budget the grid sizes from its
     // viewport, viewer images live apart and go when the viewer closes, and a hidden
     // window drops them all.

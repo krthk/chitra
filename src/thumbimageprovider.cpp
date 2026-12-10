@@ -7,7 +7,6 @@
 #include <cmath>
 #include <QMetaObject>
 #include <QPainter>
-#include <QPointer>
 #include <QRunnable>
 #include <QThread>
 #include <QUrl>
@@ -26,6 +25,11 @@ struct ThumbImageProvider::ResponseState {
     QAtomicInt cancelled{0};
     QAtomicInt remoteWaiter{0};
     QSize requestedSize;
+    // The live response, set for its whole lifetime. Qt's image reader thread owns and
+    // deletes it, so other threads reach it only through postToResponse(), which holds
+    // this lock: the response can't be destroyed between the check and the post (#64).
+    QMutex responseLock;
+    QObject *response = nullptr;
 };
 
 namespace {
@@ -62,7 +66,15 @@ public:
           m_assetId(std::move(assetId)),
           m_tier(tier),
           m_state(std::move(state)),
-          m_cancelCb(std::move(cancelCb)) {}
+          m_cancelCb(std::move(cancelCb)) {
+        QMutexLocker lock(&m_state->responseLock);
+        m_state->response = this;
+    }
+
+    ~AsyncPhotoResponse() override {
+        QMutexLocker lock(&m_state->responseLock);
+        m_state->response = nullptr;
+    }
 
     QQuickTextureFactory *textureFactory() const override {
         return m_image.isNull() ? nullptr : QQuickTextureFactory::textureFactoryForImage(m_image);
@@ -108,10 +120,27 @@ private:
     QString m_errorString;
 };
 
+// Runs fn(response) on the response's own thread if the response still exists and
+// wasn't cancelled. A QPointer is not enough: reading it on one thread while the owner
+// deletes the object on another can hand postEvent() a dangling receiver (#64).
+template <typename Fn>
+void postToResponse(const std::shared_ptr<ThumbImageProvider::ResponseState> &state, Fn fn) {
+    QMutexLocker lock(&state->responseLock);
+    if (!state->response)
+        return;
+    // Posted events die with their receiver, so when this runs the response is alive.
+    QMetaObject::invokeMethod(
+        state->response,
+        [state, fn = std::move(fn)]() mutable {
+            if (state->cancelled.loadAcquire() == 0)
+                fn(static_cast<AsyncPhotoResponse *>(state->response));
+        },
+        Qt::QueuedConnection);
+}
+
 class DecodeRunnable : public QRunnable {
 public:
-    DecodeRunnable(QPointer<AsyncPhotoResponse> response,
-                   std::shared_ptr<ThumbImageProvider::ResponseState> state,
+    DecodeRunnable(std::shared_ptr<ThumbImageProvider::ResponseState> state,
                    QString path,
                    QString memKey,
                    QMutex *memMutex,
@@ -119,8 +148,7 @@ public:
                    bool isVideo,
                    CacheManager *cache = nullptr,
                    QString saveThumbKey = QString())
-        : m_response(response),
-          m_state(std::move(state)),
+        : m_state(std::move(state)),
           m_path(std::move(path)),
           m_memKey(std::move(memKey)),
           m_memMutex(memMutex),
@@ -160,14 +188,9 @@ public:
         if (shouldPersistThumb)
             thumbSource = img;
 
-        auto state = m_state;
-        QMetaObject::invokeMethod(
-            m_response.data(),
-            [resp = m_response, state = std::move(state), decoded = std::move(img)]() mutable {
-                if (resp && state->cancelled.loadAcquire() == 0)
-                    resp->deliver(std::move(decoded));
-            },
-            Qt::QueuedConnection);
+        postToResponse(m_state, [decoded = std::move(img)](AsyncPhotoResponse *resp) mutable {
+            resp->deliver(std::move(decoded));
+        });
 
         if (shouldPersistThumb && m_state->cancelled.loadAcquire() == 0
             && m_cache->lookupPath(m_saveThumbKey, CacheTier::Thumb, false).isEmpty()) {
@@ -183,7 +206,6 @@ public:
     }
 
 private:
-    QPointer<AsyncPhotoResponse> m_response;
     std::shared_ptr<ThumbImageProvider::ResponseState> m_state;
     QString m_path;
     QString m_memKey;
@@ -197,12 +219,10 @@ private:
 class RegionDecodeRunnable : public QRunnable {
 public:
     // `fallback` runs on the pool thread, only when `path` fails to decode.
-    RegionDecodeRunnable(QPointer<AsyncPhotoResponse> response,
-                         std::shared_ptr<ThumbImageProvider::ResponseState> state,
+    RegionDecodeRunnable(std::shared_ptr<ThumbImageProvider::ResponseState> state,
                          QString path, std::function<QString()> fallback,
                          double nx, double ny, double nw, double nh, QSize out)
-        : m_response(response),
-          m_state(std::move(state)),
+        : m_state(std::move(state)),
           m_path(std::move(path)),
           m_fallback(std::move(fallback)),
           m_nx(nx),
@@ -241,21 +261,15 @@ public:
         }
         if (cancelled())
             return;
-        QMetaObject::invokeMethod(
-            m_response.data(),
-            [resp = m_response, state = m_state, decoded = std::move(img)]() mutable {
-                if (!resp || state->cancelled.loadAcquire() != 0)
-                    return;
-                if (decoded.isNull())
-                    resp->fail(QStringLiteral("Could not decode region"));
-                else
-                    resp->deliver(std::move(decoded));
-            },
-            Qt::QueuedConnection);
+        postToResponse(m_state, [decoded = std::move(img)](AsyncPhotoResponse *resp) mutable {
+            if (decoded.isNull())
+                resp->fail(QStringLiteral("Could not decode region"));
+            else
+                resp->deliver(std::move(decoded));
+        });
     }
 
 private:
-    QPointer<AsyncPhotoResponse> m_response;
     std::shared_ptr<ThumbImageProvider::ResponseState> m_state;
     QString m_path;
     std::function<QString()> m_fallback;
@@ -416,26 +430,18 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
         QMutexLocker lock(&m_memMutex);
         if (const QImage *hit = memCache->object(memKey)) {
             QImage copy = *hit;
-            QMetaObject::invokeMethod(
-                response,
-                [resp = QPointer<AsyncPhotoResponse>(response), state, img = std::move(copy)]() mutable {
-                    if (resp && state->cancelled.loadAcquire() == 0)
-                        resp->deliver(std::move(img));
-                },
-                Qt::QueuedConnection);
+            postToResponse(state, [img = std::move(copy)](AsyncPhotoResponse *resp) mutable {
+                resp->deliver(std::move(img));
+            });
             return response;
         }
     }
 
     const auto assetOpt = m_db ? m_db->getAsset(sourceId, assetId) : std::nullopt;
     if (!assetOpt) {
-        QMetaObject::invokeMethod(
-            response,
-            [resp = QPointer<AsyncPhotoResponse>(response), state]() {
-                if (resp && state->cancelled.loadAcquire() == 0)
-                    resp->deliver(makePlaceholder(state->requestedSize, false));
-            },
-            Qt::QueuedConnection);
+        postToResponse(state, [size = state->requestedSize](AsyncPhotoResponse *resp) {
+            resp->deliver(makePlaceholder(size, false));
+        });
         return response;
     }
 
@@ -444,13 +450,9 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
     // Short-circuit local videos on both Thumb and Display tiers to the play-triangle placeholder
     // instead of feeding .mov/.mp4 bytes to QImageReader.
     if (asset.isLocal() && asset.isVideo()) {
-        QMetaObject::invokeMethod(
-            response,
-            [resp = QPointer<AsyncPhotoResponse>(response), state]() {
-                if (resp && state->cancelled.loadAcquire() == 0)
-                    resp->deliver(makePlaceholder(state->requestedSize, true));
-            },
-            Qt::QueuedConnection);
+        postToResponse(state, [size = state->requestedSize](AsyncPhotoResponse *resp) {
+            resp->deliver(makePlaceholder(size, true));
+        });
         return response;
     }
 
@@ -465,7 +467,7 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
         }
 
         m_pool.start(
-            new DecodeRunnable(response, state, diskPath, memKey, &m_memMutex, memCache,
+            new DecodeRunnable(state, diskPath, memKey, &m_memMutex, memCache,
                                asset.isVideo(), saveThumbKey.isEmpty() ? nullptr : m_cache, saveThumbKey),
             tier == CacheTier::Display ? 2 : 0);
         return response;
@@ -479,7 +481,6 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
     {
         QMutexLocker lock(&m_waitMutex);
         WaiterEntry entry;
-        entry.response = response;
         entry.state = state;
         entry.sourceId = sourceId;
         entry.assetId = assetId;
@@ -511,18 +512,20 @@ bool ThumbImageProvider::onAssetReady(const QString &sourceId, const QString &as
     for (const WaiterEntry &entry : waiting) {
         if (!entry.state || entry.state->cancelled.loadAcquire() != 0)
             continue;
-        auto *resp = qobject_cast<AsyncPhotoResponse *>(entry.response.data());
-        if (!resp)
-            continue;
+        {
+            QMutexLocker lock(&entry.state->responseLock);
+            if (!entry.state->response)
+                continue;
+        }
         served = true;
         if (entry.region) {
             // Region waiters only ever wait for the display tier, so there is no fallback.
-            m_pool.start(new RegionDecodeRunnable(resp, entry.state, localPath, {}, entry.regionX,
+            m_pool.start(new RegionDecodeRunnable(entry.state, localPath, {}, entry.regionX,
                                                   entry.regionY, entry.regionW, entry.regionH, entry.regionOut),
                          2);
         } else {
             m_pool.start(
-                new DecodeRunnable(resp, entry.state, localPath, entry.memKey, &m_memMutex,
+                new DecodeRunnable(entry.state, localPath, entry.memKey, &m_memMutex,
                                    tier == CacheTier::Display ? &m_displayCache : &m_memCache, entry.isVideo),
                 tier == CacheTier::Display ? 2 : 1);
         }
@@ -551,13 +554,7 @@ QQuickImageResponse *ThumbImageProvider::requestRegion(const QString &key, const
     auto *response = new AsyncPhotoResponse(sourceId, assetId, CacheTier::Display, state, {});
 
     const auto failNow = [response, state](const QString &reason) {
-        QMetaObject::invokeMethod(
-            response,
-            [resp = QPointer<AsyncPhotoResponse>(response), state, reason]() {
-                if (resp && state->cancelled.loadAcquire() == 0)
-                    resp->fail(reason);
-            },
-            Qt::QueuedConnection);
+        postToResponse(state, [reason](AsyncPhotoResponse *resp) { resp->fail(reason); });
         return response;
     };
     if (w <= 1e-6 || h <= 1e-6)
@@ -623,7 +620,7 @@ QQuickImageResponse *ThumbImageProvider::requestRegion(const QString &key, const
                     : QString();
             };
         }
-        m_pool.start(new RegionDecodeRunnable(response, state, path, std::move(fallback), x, y, w, h, out), 2);
+        m_pool.start(new RegionDecodeRunnable(state, path, std::move(fallback), x, y, w, h, out), 2);
         return response;
     }
     const CacheTier fetchTier = CacheTier::Display;
@@ -633,7 +630,6 @@ QQuickImageResponse *ThumbImageProvider::requestRegion(const QString &key, const
     {
         QMutexLocker lock(&m_waitMutex);
         WaiterEntry entry;
-        entry.response = response;
         entry.state = state;
         entry.sourceId = sourceId;
         entry.assetId = assetId;
@@ -667,16 +663,7 @@ void ThumbImageProvider::onAssetFailed(const QString &sourceId, const QString &a
     for (const WaiterEntry &entry : waiting) {
         if (!entry.state || entry.state->cancelled.loadAcquire() != 0)
             continue;
-        auto *resp = qobject_cast<AsyncPhotoResponse *>(entry.response.data());
-        if (!resp)
-            continue;
-        QMetaObject::invokeMethod(
-            resp,
-            [ptr = QPointer<AsyncPhotoResponse>(resp), state = entry.state, errMsg]() {
-                if (ptr && state->cancelled.loadAcquire() == 0)
-                    ptr->fail(errMsg);
-            },
-            Qt::QueuedConnection);
+        postToResponse(entry.state, [errMsg](AsyncPhotoResponse *resp) { resp->fail(errMsg); });
     }
 }
 
@@ -698,16 +685,7 @@ void ThumbImageProvider::failAllWaitersForSource(const QString &sourceId) {
     for (const WaiterEntry &entry : toFail) {
         if (!entry.state || entry.state->cancelled.loadAcquire() != 0)
             continue;
-        auto *resp = qobject_cast<AsyncPhotoResponse *>(entry.response.data());
-        if (!resp)
-            continue;
-        QMetaObject::invokeMethod(
-            resp,
-            [ptr = QPointer<AsyncPhotoResponse>(resp), state = entry.state, errMsg]() {
-                if (ptr && state->cancelled.loadAcquire() == 0)
-                    ptr->fail(errMsg);
-            },
-            Qt::QueuedConnection);
+        postToResponse(entry.state, [errMsg](AsyncPhotoResponse *resp) { resp->fail(errMsg); });
     }
 }
 

@@ -61,8 +61,7 @@ public:
 
 private:
     struct WaiterEntry {
-        QPointer<QQuickImageResponse> response;
-        std::shared_ptr<ResponseState> state;
+        std::shared_ptr<ResponseState> state; // reaches the response safely from any thread
         QString sourceId;
         QString assetId;
         QString memKey;
