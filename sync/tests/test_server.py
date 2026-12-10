@@ -583,9 +583,12 @@ class SyncServerTests(unittest.TestCase):
                 with patch.object(server_mod, "CRAWL_PAGE_SIZE", 2), patch.object(server_mod, "DB_COMMIT_BATCH_SIZE", 4):
                     srv._run_sync("incremental")
 
-                # Must fetch page 0 first, then resume from max(0, 6 - 2) = 4, 6, 8 (NEVER re-fetching offset 2!).
+                # Must fetch page 0 first, then resume at the stored offset 6, starting
+                # CRAWL_OVERLAP (1) rank early so the page proves it reaches the stored
+                # frontier (NEVER re-fetching offsets 2..4). With 2-item pages each later
+                # page adds one new rank; the final page returns only the overlap.
                 fetched_offsets = [off for off, _ in lib.all.get_at_calls]
-                self.assertEqual(fetched_offsets, [0, 4, 6, 8])
+                self.assertEqual(fetched_offsets, [0, 5, 6, 7, 8, 9])
 
                 # Initial pre-crawl sync_token MUST be preserved when initial_crawl_done finishes!
                 final_state = srv.db.get_zone_state("PrimarySync")
@@ -643,10 +646,10 @@ class SyncServerTests(unittest.TestCase):
                 with patch.object(server_mod, "CRAWL_PAGE_SIZE", 2), patch.object(server_mod, "DB_COMMIT_BATCH_SIZE", 4):
                     srv._run_sync("incremental")
 
-                # Must fetch page 0 first, then jump straight to max(2, 8 - 2) = 6, 8, 10
-                # (skipping already-synced offsets 2 and 4!).
+                # Must fetch page 0 first, then jump straight to the 8 existing rows, one
+                # rank early for the overlap check (skipping already-synced offsets 2..6!).
                 fetched_offsets = [off for off, _ in lib.all.get_at_calls]
-                self.assertEqual(fetched_offsets, [0, 6, 8, 10])
+                self.assertEqual(fetched_offsets, [0, 7, 8, 9, 10, 11])
 
                 final_state = srv.db.get_zone_state("PrimarySync")
                 self.assertIsNotNone(final_state)
@@ -706,17 +709,19 @@ class SyncServerTests(unittest.TestCase):
                 ):
                     srv._run_sync("incremental")
 
-                # Must fetch page 0, then jump straight to max(2, max(4, 10) - 2) = 8, then 10
-                # (skipping already-known offsets 2, 4, 6!).
+                # Must fetch page 0, then jump straight to max(4, 10) = 10, one rank early
+                # for the overlap check (skipping already-known offsets 2..8!).
                 fetched_offsets = [off for off, _ in lib.all.get_at_calls]
-                self.assertEqual(fetched_offsets, [0, 8, 10])
+                self.assertEqual(fetched_offsets, [0, 9, 10, 11])
 
-                # Page 0 (0..1) and overlap page 8 (8..9) were identical -> ZERO catalog_batch for them;
-                # only the 2 genuinely new items (10..11) emit a single catalog_batch(inserted=2)!
+                # Page 0 (0..1) and overlap rank 9 were identical -> they add nothing to any
+                # catalog_batch; only the 2 genuinely new items (10..11) are reported. (F0.8b
+                # coalescing sends the first change at once and the rest by the end of the sync.)
                 batches = [e for e in _parse_events(out) if e.get("event") == "catalog_batch"]
-                self.assertEqual(len(batches), 1)
-                self.assertEqual(batches[0]["inserted"], 2)
-                self.assertEqual(batches[0]["deleted"], 0)
+                self.assertTrue(batches)
+                self.assertTrue(all(b["inserted"] > 0 for b in batches), batches)
+                self.assertEqual(sum(b["inserted"] for b in batches), 2)
+                self.assertEqual(sum(b["deleted"] for b in batches), 0)
 
                 # Re-running full crawl over 12 completely unchanged items must emit ZERO catalog_batch!
                 out.truncate(0)
@@ -1047,9 +1052,13 @@ class SyncServerTests(unittest.TestCase):
                 srv._run_sync("incremental")
                 srv._download_one("asset-bad", "display")
                 events = _parse_events(out)
-                failed = [e for e in events if e.get("event") == "asset_failed" and e.get("asset_id") == "asset-bad"]
+                # The crawl's eager thumbnail prefetch of the same asset may fail too, on
+                # a worker thread; this test is about the display download.
+                failed = [
+                    e for e in events
+                    if e.get("event") == "asset_failed" and e.get("asset_id") == "asset-bad" and e.get("tier") == "display"
+                ]
                 self.assertEqual(len(failed), 1)
-                self.assertEqual(failed[0]["tier"], "display")
             finally:
                 srv.shutdown()
 
@@ -1243,9 +1252,9 @@ class SyncServerTests(unittest.TestCase):
                     "tier": "thumb",
                     "asset_ids": cancelled_ids,
                 })
-                # Cancelled thumbnails must already be pruned from _resolve_pending.
-                with srv._resolve_cond:
-                    pending_ids = {aid for aid, _ in srv._resolve_pending}
+                # Cancelled thumbnails must already be dropped from the resolver's queue head.
+                with srv._dl_cond:
+                    pending_ids = set(srv._queue_head_ids_locked(100))
                 self.assertTrue(pending_ids.isdisjoint(set(cancelled_ids)))
 
                 # Enqueue high-priority viewer video + display for an older asset.

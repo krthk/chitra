@@ -1,0 +1,12 @@
+#!/bin/bash
+# chitra-sync scale harness (F0.8b): the sidecar against a deterministic fake CloudKit
+# zone (300k assets by default). Opt-in and heavy; never uses the network, real
+# credentials or your catalog (temp directories only). Options: bin/sync-scale --help
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+python="$root/sync/.venv/bin/python"
+if [[ ! -x "$python" ]]; then
+    echo "sync/.venv is missing: run 'cd sync && uv sync --frozen' first" >&2
+    exit 2
+fi
+exec "$python" "$root/sync/tests/scale_harness.py" "$@"

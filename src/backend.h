@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <QDate>
 #include <QElapsedTimer>
 #include <QHash>
 #include <QObject>
@@ -14,9 +15,12 @@
 #include <QVariantList>
 #include <QVariantMap>
 
+#include <atomic>
 #include <memory>
+#include <optional>
 
 #include "cachemanager.h"
+#include "catalogloader.h"
 #include "catalogdb.h"
 #include "filepicker.h"
 #include "photorowmodel.h"
@@ -65,6 +69,13 @@ class Backend : public QObject {
     Q_PROPERTY(int originalsBudgetGb READ originalsBudgetGb WRITE setOriginalsBudgetGb NOTIFY cacheChanged)
     Q_PROPERTY(double cacheThumbMb READ cacheThumbMb NOTIFY cacheChanged)
     Q_PROPERTY(double cacheOriginalsMb READ cacheOriginalsMb NOTIFY cacheChanged)
+    // Thumbnail disk use (F0.8c): files on disk, what every photo in the library would
+    // take at today's average, the optional cap (0 = none) and, once a cap pass has run,
+    // the capture date from which it removed nothing (invalid otherwise).
+    Q_PROPERTY(int thumbnailFiles READ thumbnailFiles NOTIFY cacheChanged)
+    Q_PROPERTY(double thumbnailProjectedMb READ thumbnailProjectedMb NOTIFY cacheChanged)
+    Q_PROPERTY(double thumbnailCapGb READ thumbnailCapGb CONSTANT)
+    Q_PROPERTY(QDate thumbnailsKeptSince READ thumbnailsKeptSince NOTIFY cacheChanged)
     Q_PROPERTY(QString activeMonthLabel READ activeMonthLabel NOTIFY activeMonthChanged)
 
 public:
@@ -92,6 +103,7 @@ public:
     // Ownership transfers to QQmlEngine::addImageProvider.
     ThumbImageProvider *createImageProvider();
     void detachImageProvider() { m_imageProvider = nullptr; }
+    qint64 decodedImageCacheBytes() const { return m_imageProvider ? m_imageProvider->memoryCacheBytes() : 0; }
 
     PhotoRowModel *rowModel() { return &m_rowModel; }
     QObject *rowModelObject() { return &m_rowModel; }
@@ -117,7 +129,7 @@ public:
     double viewerMediaReceivedMb() const { return static_cast<double>(m_viewerMediaReceivedBytes) / (1024.0 * 1024.0); }
     double viewerMediaTotalMb() const { return static_cast<double>(m_viewerMediaTotalBytes) / (1024.0 * 1024.0); }
     int focusedIndex() const { return m_focusedIndex; }
-    int selectedCount() const { return m_selectedKeys.size(); }
+    int selectedCount() const { return int(m_selectedKeys.size()); }
     int selectionRevision() const { return m_selectionRevision; }
     QString authState() const { return m_authState; }
     QString authHint() const { return m_authHint; }
@@ -139,6 +151,10 @@ public:
     void setOriginalsBudgetGb(int gb);
     double cacheThumbMb() const;
     double cacheOriginalsMb() const;
+    int thumbnailFiles() const { return m_thumbFiles; }
+    double thumbnailProjectedMb() const;
+    double thumbnailCapGb() const;
+    QDate thumbnailsKeptSince() const;
     QString activeMonthLabel() const { return m_activeMonthLabel; }
 
     // Navigation & views
@@ -168,6 +184,14 @@ public:
 
     // Viewport prioritization (called by QML on scroll / view settle)
     Q_INVOKABLE void prioritizeViewport(int firstRow, int lastRow);
+    // The grid reports how many tiles it keeps alive (visible plus cacheBuffer) and their
+    // size in device pixels when either changes; the decoded-thumbnail memory budget
+    // follows from it (F0.8c), instead of a fixed 64 MiB.
+    Q_INVOKABLE void setThumbnailViewport(int tiles, int tilePixels);
+    // Drops decoded images and returns free heap pages to the OS, for a hidden window.
+    // The trim runs on the I/O pool; tiles still on screen keep their own pixels.
+    Q_INVOKABLE void releaseMemory();
+    qint64 decodedThumbnailBudget() const { return m_thumbBudgetBytes; }
 
     // Actions: clipboard, export, drag-and-drop (strictly side-effect-free lookup!)
     Q_INVOKABLE void copyAssetToClipboard(int flatIndex = -1);
@@ -185,6 +209,8 @@ public:
     Q_INVOKABLE void retryAuth();
     Q_INVOKABLE void signOut();
     Q_INVOKABLE void clearOriginalsCache();
+    // Re-reads cache disk use off the GUI thread; cacheChanged follows.
+    Q_INVOKABLE void refreshCacheStats();
     Q_INVOKABLE void clearNotice();
     Q_INVOKABLE void reformatDates();
 
@@ -219,10 +245,19 @@ private:
         bool selectionChanged = false;
     };
 
+    // How much a catalog reload has to read (F0.8). Delta: rows inserted since the current
+    // snapshot (a crawl page). Verify: every row, diffed against the snapshot (updates,
+    // tombstones, local rescans). Full: a new snapshot from scratch (other view or filter).
+    enum class ReloadKind { None, Delta, Verify, Full };
+
     static Options defaultOptions();
     void initialize(bool autoStartICloud);
     void scheduleCatalogReload();
-    void reloadCatalog();
+    void reloadCatalog(ReloadKind kind = ReloadKind::Verify);
+    void startNextReload();
+    void onLoaderMessage(CatalogLoader::Message &&msg);
+    void applyCounts(const CatalogCounts &counts, bool assetsChanged);
+    CatalogFilter currentFilter() const;
     RemapResult remapKeysAfterReload(bool assetsChanged);
     void rebuildSourcesList();
     void attachSource(PhotoSource *source);
@@ -242,6 +277,7 @@ private:
     static void copyBytesAtomically(const QString &srcPath, const QString &destPath, QString *errorOut);
     void scheduleOriginalsBudgetEnforce();
     void runOriginalsBudgetEnforce();
+    void applyCacheStats(qint64 thumbBytes, int thumbFiles, qint64 originalsBytes);
     void failPendingTransfersForSource(const QString &sourceId);
     void appendDebugLog(const QString &line);
     void updateActiveMonthForRow(int rowIndex);
@@ -268,7 +304,7 @@ private:
 
     bool m_viewerOpen = false;
     int m_viewerIndex = -1;
-    QString m_viewerKey;
+    AssetLocator m_viewer;
     QString m_viewerMediaUrl;
     bool m_viewerMediaLoading = false;
     QString m_viewerMediaError;
@@ -281,9 +317,9 @@ private:
     QString m_waitingVideoAssetId;
     QSet<QString> m_activeViewportThumbIds;
     int m_focusedIndex = -1;
-    QString m_focusedKey;
-    QSet<QString> m_selectedKeys;
-    QString m_lastSelectedAnchorKey;
+    AssetLocator m_focused;                     // empty while the focused photo is still loading
+    QHash<QString, AssetLocator> m_selectedKeys; // compositeKey -> where it was
+    AssetLocator m_lastSelectedAnchor;
     int m_selectionRevision = 0;
 
     QString m_authState = QStringLiteral("offline");
@@ -308,11 +344,22 @@ private:
     QTimer m_budgetTimer;
     QTimer m_noticeTimer;
     QThreadPool m_ioPool;
+    std::unique_ptr<CatalogLoader> m_loader;
+    int m_loadGeneration = 0;
+    bool m_loadInFlight = false;    // a full load (until LoadDone) or an update is running
+    bool m_snapshotComplete = false; // the current snapshot has every row
+    ReloadKind m_pendingReload = ReloadKind::None;
     bool m_hasLoadedFirstBatch = false;
     bool m_budgetEnforceRunning = false;
     bool m_budgetEnforcePending = false;
     QString m_activeMonthLabel;
     qint64 m_lastThumbBytes = -1;
+    int m_thumbFiles = 0;
+    int m_thumbKeptSinceDay = 0;
+    std::optional<qint64> m_thumbCapBytes;
+    std::atomic<bool> m_stopping{false};
+    qint64 m_thumbBudgetBytes = ThumbImageProvider::kDefaultThumbBudgetBytes;
+    int m_thumbTilePixels = 0;
     qint64 m_lastOriginalsBytes = -1;
 };
 

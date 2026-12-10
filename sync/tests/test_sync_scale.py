@@ -1,0 +1,402 @@
+"""F0.8b: sidecar behaviour at scale, checked at small scale against the fake CloudKit.
+
+The heavy 300k runs are opt-in (bin/sync-scale, sync/tests/scale_harness.py).
+These tests exercise the same production code paths with small zones and
+patched page/chunk sizes so they finish in a few seconds.
+"""
+
+from __future__ import annotations
+
+import os
+import random
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from fake_cloudkit import Fault, FakeZone, build_zone_at_epoch
+from scale_harness import EventSink, db_active_names, make_server
+
+from chitra_sync import db as db_mod
+from chitra_sync import server as server_mod
+
+HARNESS = Path(__file__).resolve().parent / "scale_harness.py"
+
+
+def _query_one(db_path: Path, sql: str) -> tuple:
+    conn = sqlite3.connect(str(db_path))
+    try:
+        return conn.execute(sql).fetchone()
+    finally:
+        conn.close()
+
+
+def _all_rows(db_path: Path) -> list[tuple[str, int]]:
+    conn = sqlite3.connect(str(db_path))
+    try:
+        return conn.execute("SELECT asset_id, is_deleted FROM assets").fetchall()
+    finally:
+        conn.close()
+
+
+class _Tmp(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._td.name)
+        self.db = self.tmp / "catalog.db"
+
+    def tearDown(self) -> None:
+        self._td.cleanup()
+
+    def sync_once(self, zone: FakeZone, sink: EventSink | None = None) -> EventSink:
+        srv, sink, _ = make_server(self.tmp, [zone], sink)
+        try:
+            srv._run_sync("incremental")
+        finally:
+            srv.shutdown()
+        return sink
+
+    def assert_matches_remote(self, zone: FakeZone) -> None:
+        live = zone.live_names()
+        names = db_active_names(self.db)
+        self.assertEqual(sorted(live - names)[:5], [], f"{len(live - names)} remote assets missing locally")
+        self.assertEqual(sorted(names - live)[:5], [], f"{len(names - live)} local assets not in iCloud")
+        rows = _all_rows(self.db)
+        self.assertEqual(len(rows), len({r[0] for r in rows}))
+
+
+class CrawlResumeTests(_Tmp):
+    """Interrupted crawls resume with nothing lost, also after remote deletions shift ranks."""
+
+    def _interrupted_then_resumed(self, stop_rank: int, churn_pct: float, removed: int = 0) -> None:
+        n = 2000
+        zone = build_zone_at_epoch(n, 0)
+
+        def fail_past(kind: str, offset: int) -> None:
+            if kind == "query" and offset >= stop_rank:
+                raise Fault("network down")
+
+        zone.fault_hook = fail_past
+        self.sync_once(zone)
+        state = _query_one(self.db, "SELECT initial_crawl_done, crawl_offset FROM sync_zones")
+        self.assertEqual(state[0], 0, "an interrupted crawl must not be marked done")
+        self.assertGreaterEqual(state[1], min(stop_rank, n) - server_mod.CRAWL_PAGE_SIZE)
+
+        # While the app was closed: new photos, and many removals above the crawl cursor.
+        zone = build_zone_at_epoch(n, 1, churn_pct=churn_pct)
+        if removed:
+            newer = [k for k in zone.live if k > n - stop_rank]
+            zone.remove_permanently(random.Random(5).sample(newer, removed))
+        self.sync_once(zone)  # finishes the crawl
+        self.sync_once(zone)  # replays changes since the pre-crawl token
+        self.assert_matches_remote(zone)
+
+    def test_resume_after_interruption_at_many_points(self) -> None:
+        with patch.object(server_mod, "CRAWL_PAGE_SIZE", 50), patch.object(server_mod, "DB_COMMIT_BATCH_SIZE", 100):
+            for stop in (50, 400, 1150, 1950):
+                with self.subTest(stop=stop):
+                    self.tearDown()
+                    self.setUp()
+                    self._interrupted_then_resumed(stop, churn_pct=2.0)
+
+    def test_resume_survives_more_remote_deletions_than_a_page(self) -> None:
+        # 300 removals above the cursor shift every later asset up by six 50-item pages.
+        # Resuming at the stored offset (or one page before it) would skip them for good.
+        with patch.object(server_mod, "CRAWL_PAGE_SIZE", 50), patch.object(server_mod, "DB_COMMIT_BATCH_SIZE", 100):
+            self._interrupted_then_resumed(1500, churn_pct=0.5, removed=300)
+
+    def test_clean_crawl_makes_one_query_per_page(self) -> None:
+        zone = FakeZone(count=900)
+        with patch.object(server_mod, "CRAWL_PAGE_SIZE", 50):
+            self.sync_once(zone)
+        self.assert_matches_remote(zone)
+        # 49 new ranks per page (one overlap rank), plus the final probe; no gap rewinds.
+        self.assertLessEqual(zone.rpc_counts["query"], -(-900 // 49) + 2)
+
+    def test_crawl_continues_past_stale_total_when_photos_arrive_mid_crawl(self) -> None:
+        zone = FakeZone(count=600)
+        added = []
+
+        def add_during_crawl(kind: str, offset: int) -> None:
+            if kind == "query" and offset >= 300 and not added:
+                added.append(zone.add_new(40))
+
+        zone.fault_hook = add_during_crawl
+        with patch.object(server_mod, "CRAWL_PAGE_SIZE", 50):
+            self.sync_once(zone)
+            self.sync_once(zone)
+        self.assert_matches_remote(zone)
+
+    def test_crawl_survives_sigkill_and_churn_between_runs(self) -> None:
+        # Real crashes: child processes SIGKILLed at random points, remote churn between runs.
+        db = self.tmp / "catalog.db"
+        rng = random.Random(3)
+        n, churn_pct = 3000, 5.0
+        env = dict(os.environ)
+        for epoch in range(3):
+            proc = subprocess.Popen(
+                [sys.executable, str(HARNESS), "--child-crawl", str(db), "--assets", str(n),
+                 "--epoch", str(epoch), "--churn", str(churn_pct), "--child-rpc-ms", "15"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
+            )
+            time.sleep(rng.uniform(0.4, 0.9))
+            if proc.poll() is None:
+                proc.send_signal(signal.SIGKILL)
+            proc.wait()
+        for _ in range(2):
+            rc = subprocess.call(
+                [sys.executable, str(HARNESS), "--child-crawl", str(db), "--assets", str(n),
+                 "--epoch", "3", "--churn", str(churn_pct)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
+            )
+            self.assertEqual(rc, 0)
+        self.assert_matches_remote(build_zone_at_epoch(n, 3, churn_pct=churn_pct))
+
+
+class DeltaTests(_Tmp):
+    """changes/zone deltas: paged, bounded, checkpointed and coalesced."""
+
+    def _crawled(self, n: int = 1500) -> FakeZone:
+        zone = FakeZone(count=n)
+        self.sync_once(zone)
+        return zone
+
+    def _big_delta(self, zone: FakeZone) -> None:
+        rng = random.Random(9)
+        zone.add_new(1200)
+        zone.set_favorite(zone.random_live_keys(rng, 600))
+        zone.edit(zone.random_live_keys(rng, 300))
+        zone.remove_permanently(zone.random_live_keys(rng, 300))
+        zone.soft_delete(zone.random_live_keys(rng, 400))
+
+    def test_large_delta_applied_in_bounded_chunks_with_coalesced_batches(self) -> None:
+        zone = self._crawled()
+        self._big_delta(zone)
+        srv, sink, _ = make_server(self.tmp, [zone])
+        lookups: list[int] = []
+        real = srv._batch_lookup_assets
+
+        def spy(lib, zone_name, items, **kw):
+            lookups.append(len(items))
+            return real(lib, zone_name, items, **kw)
+
+        srv._batch_lookup_assets = spy  # type: ignore[method-assign]
+        try:
+            with patch.object(server_mod, "CHANGES_APPLY_CHUNK", 200):
+                srv._run_sync("incremental")
+        finally:
+            srv.shutdown()
+        self.assert_matches_remote(zone)
+        # Bounded memory: never more than one chunk of changed assets resolved at once.
+        self.assertTrue(lookups)
+        self.assertLessEqual(max(lookups), 200)
+        # Coalesced: a handful of catalog_batch events, totals still exact.
+        self.assertLessEqual(len(sink.batches), 4, sink.batches)
+        self.assertGreater(sum(b["inserted"] for b in sink.batches), 0)
+        deleted = _query_one(self.db, "SELECT COUNT(*) FROM assets WHERE is_deleted = 1")[0]
+        # Every deletion is reported. (upsert_asset_batch's counts are approximate for rows
+        # that arrive already deleted; tombstone counts are exact, see the mass-delete test.)
+        self.assertGreaterEqual(sum(b["deleted"] for b in sink.batches), deleted)
+
+    def test_interrupted_delta_keeps_progress_and_resumes_from_checkpoint(self) -> None:
+        zone = self._crawled()
+        self._big_delta(zone)
+        total_pages = -(-len(zone.changes) // zone.changes_page)
+        calls = {"n": 0}
+
+        def fail_on_page(kind: str, offset: int) -> None:
+            if kind == "changes":
+                calls["n"] += 1
+                if calls["n"] == 8:
+                    raise Fault("network down")
+
+        zone.fault_hook = fail_on_page
+        queries_before = zone.rpc_counts["query"]
+        # Chunks larger than the delta: only the error path can apply and checkpoint.
+        with patch.object(server_mod, "CHANGES_APPLY_CHUNK", 10**6), patch.object(server_mod, "TOMBSTONE_APPLY_CHUNK", 10**6):
+            self.sync_once(zone)
+        token = _query_one(self.db, "SELECT sync_token FROM sync_zones")[0]
+        # The 8th page request failed: pages 1-7 were read, and page 6 is the last one
+        # known to be read in full, so its token is the checkpoint.
+        self.assertEqual(zone.token_pos(token), 6 * zone.changes_page, "checkpoint after the last full page")
+        # No fallback to a full crawl after a mid-delta network error.
+        self.assertEqual(zone.rpc_counts["query"], queries_before)
+
+        zone.fault_hook = None
+        calls["n"] = 0
+        before = zone.rpc_counts["changes"]
+        self.sync_once(zone)
+        self.assertLess(zone.rpc_counts["changes"] - before, total_pages, "resumed from the checkpoint")
+        self.assert_matches_remote(zone)
+
+    def test_mass_delete_is_applied_normally_in_short_transactions(self) -> None:
+        zone = self._crawled(3000)
+        victims = zone.random_live_keys(random.Random(4), 1800)  # 60% of the library
+        zone.remove_permanently(victims)
+        srv, sink, _ = make_server(self.tmp, [zone])
+        try:
+            srv.db.reset_txn_stats()
+            srv._run_sync("incremental")
+            stats = srv.db.txn_stats()
+        finally:
+            srv.shutdown()
+        self.assert_matches_remote(zone)
+        rows = _all_rows(self.db)
+        self.assertEqual(len(rows), 3000, "rows are kept and marked deleted, never removed")
+        self.assertEqual(sum(d for _, d in rows), 1800)
+        self.assertEqual(sum(b["deleted"] for b in sink.batches), 1800, "each asset counted once")
+        # 3600 tombstones (asset + master, untyped) in transactions of at most 500 names
+        # (~4 ms of write lock each at 300k), not a few long write-lock holds.
+        self.assertLessEqual(db_mod.TOMBSTONE_TXN_ROWS, 500)
+        self.assertGreaterEqual(stats["count"], 3600 // 500)
+
+    def test_deleted_master_records_mark_their_assets_deleted(self) -> None:
+        zone = self._crawled(1200)
+        victims = zone.random_live_keys(random.Random(6), 700)
+        zone.remove_permanently(victims, typed_masters=True)
+        self.sync_once(zone)
+        self.assert_matches_remote(zone)
+        self.assertEqual(sum(d for _, d in _all_rows(self.db)), 700)
+
+    def test_held_back_changes_go_out_while_later_pages_change_nothing(self) -> None:
+        # A re-crawl where only the two newest pages hold changes: the second page's
+        # change must not wait for the end of a long run of unchanged pages.
+        zone = FakeZone(count=600)
+        with patch.object(server_mod, "CRAWL_PAGE_SIZE", 50), patch.object(server_mod, "DB_COMMIT_BATCH_SIZE", 50):
+            self.sync_once(zone)
+            zone.edit([539, 349])  # ranks 60 and 250: two separate early flushes
+            seen_at_slow_page: list[int] = []
+            sink = EventSink()
+
+            def slow_old_pages(kind: str, offset: int) -> None:
+                if kind == "query" and offset >= 300:
+                    time.sleep(0.15)
+                    seen_at_slow_page.append(len(sink.batches))
+
+            zone.fault_hook = slow_old_pages
+            with patch.object(server_mod, "CATALOG_BATCH_MIN_INTERVAL_SEC", 0.2):
+                srv, sink, _ = make_server(self.tmp, [zone], sink)
+                try:
+                    srv._run_sync("full")
+                finally:
+                    srv.shutdown()
+        self.assertEqual(sum(b["inserted"] for b in sink.batches), 2)
+        # Both changes were sent before the crawl reached its last slow page.
+        self.assertEqual(sum(b["inserted"] for b in sink.batches[: seen_at_slow_page[-1]]), 2)
+
+    def _assert_flushed_before_idle(self, sink: EventSink, rows: int) -> None:
+        # The UI reloads when sync goes idle: no change may be held back past that point.
+        self.assertEqual(sum(b["inserted"] for b in sink.batches), rows)
+        idle_at = max(i for i, (name, ev) in enumerate(sink.order) if name == "sync_progress" and ev.get("phase") == "idle")
+        last_batch = max(i for i, (name, _) in enumerate(sink.order) if name == "catalog_batch")
+        self.assertLess(last_batch, idle_at)
+
+    def test_catalog_batch_coalesced_and_flushed_before_idle(self) -> None:
+        zone = FakeZone(count=900)
+        with patch.object(server_mod, "CRAWL_PAGE_SIZE", 50), patch.object(server_mod, "DB_COMMIT_BATCH_SIZE", 50):
+            sink = self.sync_once(zone)
+        self.assertLessEqual(len(sink.batches), 3, "crawl pages are coalesced")
+        self._assert_flushed_before_idle(sink, 900)
+
+    def test_catalog_batch_flushed_before_idle_when_crawl_fails(self) -> None:
+        zone = FakeZone(count=900)
+        zone.fault_hook = lambda kind, offset: (_ for _ in ()).throw(Fault("down")) if kind == "query" and offset > 400 else None
+        with patch.object(server_mod, "CRAWL_PAGE_SIZE", 50), patch.object(server_mod, "DB_COMMIT_BATCH_SIZE", 50):
+            sink = self.sync_once(zone)
+        self._assert_flushed_before_idle(sink, len(_all_rows(self.db)))
+
+
+class DownloadQueueTests(_Tmp):
+    """Thumbnail backfill: on-screen first, newest first, bounded, cancellable."""
+
+    def _server(self, zone: FakeZone, workers: int = 8):
+        self.sync_once(zone)
+        zone.downloads.clear()
+        zone.rpc_counts = {k: 0 for k in zone.rpc_counts}
+        with patch.object(server_mod, "DOWNLOAD_WORKERS", workers), patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
+            srv, sink, _ = make_server(self.tmp, [zone])
+        return srv, sink
+
+    @staticmethod
+    def _wait_drained(srv, timeout: float = 30.0) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and srv.fetches_pending():
+            time.sleep(0.01)
+
+    def test_on_screen_request_preempts_backlog_including_already_queued_items(self) -> None:
+        zone = FakeZone(count=2000)
+        srv, sink = self._server(zone)
+        try:
+            zone.download_latency = 0.004
+            zone.rpc_latency = 0.01
+            rng = random.Random(1)
+            backlog = [zone.asset_name(k) for k in rng.sample(range(1000), 600)]
+            srv.handle_command({"cmd": "fetch_assets", "tier": "thumb", "priority": "normal", "asset_ids": backlog})
+            time.sleep(0.05)
+            # On screen now: 6 fresh assets and 6 already sitting in the backlog.
+            fresh = [zone.asset_name(k) for k in range(1500, 1506)]
+            viewport = fresh + backlog[-6:]
+            t0 = time.monotonic()
+            srv.handle_command({"cmd": "fetch_assets", "tier": "thumb", "priority": "high", "asset_ids": viewport})
+            done = sink.wait_ready(set(viewport), 30)
+            self.assertIsNotNone(done)
+            backlog_done = sum(1 for t, aid, _ in sink.ready if t <= done and aid not in viewport)
+            # 8 workers at ~4 ms per download: the viewport is served within a few rounds,
+            # not after the 600-item backlog (old behaviour: ~590 backlog items first).
+            self.assertLess(backlog_done, 150, f"viewport waited for {backlog_done} backlog downloads")
+            self.assertLess(done - t0, 2.0)
+            self._wait_drained(srv)
+            # Resolved near the head of the queue only, so each asset is looked up once
+            # (asset + master record) in batches. Resolving the whole backlog up front lets
+            # the 200-entry live-asset cache evict them, and they get looked up again.
+            self.assertLessEqual(zone.lookup_names, 2 * len(zone.downloads) + 16)
+            self.assertLess(zone.rpc_counts["lookup"], 2 * (len(zone.downloads) // 25 + 8))
+        finally:
+            srv.shutdown()
+
+    def test_backfill_runs_newest_first(self) -> None:
+        zone = FakeZone(count=800)
+        srv, sink = self._server(zone, workers=1)
+        try:
+            ids = [zone.asset_name(k) for k in random.Random(2).sample(range(800), 200)]
+            srv._auth_ready.clear()  # hold the worker so the whole backlog is queued first
+            srv.handle_command({"cmd": "fetch_assets", "tier": "thumb", "priority": "normal", "asset_ids": ids})
+            srv._auth_ready.set()
+            self._wait_drained(srv)
+            order = [aid for _, aid, _ in sink.ready]
+            self.assertEqual(sorted(order), sorted(ids))
+            self.assertEqual(order, sorted(ids, reverse=True), "newest capture first")
+        finally:
+            srv.shutdown()
+
+    def test_cancel_under_load_drops_queued_work_and_state(self) -> None:
+        zone = FakeZone(count=5000)
+        srv, sink = self._server(zone)
+        try:
+            zone.download_latency = 0.002
+            ids = [zone.asset_name(k) for k in range(4999, 999, -1)]  # 4000 queued
+            srv.handle_command({"cmd": "fetch_assets", "tier": "thumb", "priority": "normal", "asset_ids": ids})
+            keep = ids[:100]
+            srv.handle_command({"cmd": "cancel_fetches", "tier": "thumb", "asset_ids": ids[100:]})
+            # A cancelled asset that scrolls back into view is fetched again.
+            srv.handle_command({"cmd": "fetch_assets", "tier": "thumb", "priority": "high", "asset_ids": [ids[-1]]})
+            self._wait_drained(srv)
+            ready = {aid for _, aid, _ in sink.ready}
+            self.assertTrue(set(keep) <= ready)
+            self.assertIn(ids[-1], ready)
+            self.assertLess(len(zone.downloads), 100 + 1 + 8 * 4, "cancelled work must not be downloaded")
+            # Per-key state is released and the heap compacted: nothing grows with history.
+            self.assertEqual(srv.fetches_pending(), 0)
+            self.assertLess(len(srv._dl_heap), server_mod.QUEUE_COMPACT_MIN_STALE + 1)
+            self.assertEqual(len(srv._dl_active), 0)
+        finally:
+            srv.shutdown()
+
+
+if __name__ == "__main__":
+    unittest.main()

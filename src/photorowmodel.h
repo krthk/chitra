@@ -1,4 +1,10 @@
-// Flattened virtualized row model for 50,000+ photos grouped by capture-local date.
+// Flattened virtualized row model for 300,000+ photos grouped by capture-local date.
+//
+// Rows are not stored. The model holds a CatalogSnapshot (photos + day groups) and, for the
+// current column count, the first row of every day; a row maps to (day, header or tile row)
+// by binary search. Changing the column count recomputes one offset per day and emits
+// insert/remove at the tail plus dataChanged, never a reset. Catalog updates arrive as day
+// runs and become row inserts/removes at the exact place they happen.
 
 #pragma once
 
@@ -9,9 +15,20 @@
 #include <QVariantMap>
 #include <QVector>
 
+#include "catalogsnapshot.h"
 #include "types.h"
 
 namespace chitra {
+
+// Where an asset sat in grid order, so it can be found again by binary search after the
+// snapshot changes (a hash from every key to its index would cost 300k strings).
+struct AssetLocator {
+    QString key; // sourceId|assetId
+    int localDay = 0;
+    qint64 captureEpochMs = 0;
+
+    bool isValid() const { return !key.isEmpty(); }
+};
 
 class PhotoRowModel : public QAbstractListModel {
     Q_OBJECT
@@ -34,7 +51,6 @@ public:
     struct GridRow {
         bool isHeader = false;
         int localDay = 0;
-        QString headerLabel;
         int startIndex = 0;
         int count = 0;
     };
@@ -48,18 +64,39 @@ public:
     int columns() const { return m_columns; }
     void setColumns(int cols);
 
-    int totalAssets() const { return m_items.size(); }
+    int totalAssets() const { return m_snap ? m_snap->size() : 0; }
     QVariantList dateBuckets() const { return m_dateBuckets; }
 
     qint64 newCutoffEpochMs() const { return m_newCutoffEpochMs; }
     void setNewCutoffEpochMs(qint64 epochMs);
 
-    bool setAssets(QVector<LightAsset> assets);
-    void reformatLabels();
-    const QVector<LightAsset> &assets() const { return m_items; }
-    const QVector<GridRow> &rows() const { return m_rows; }
+    // Snapshot API (Backend + CatalogLoader).
+    SnapshotPtr snapshot() const { return m_snap; }
+    // Replaces everything with a model reset (first load, other view or filter).
+    void resetSnapshot(SnapshotPtr snap);
+    // Moves to next; runs say which days differ (see dayRuns). With reset, or runs that
+    // don't fit the current snapshot, falls back to a reset.
+    void applyUpdate(SnapshotPtr next, const QVector<DayRun> &runs, bool reset = false);
+    // Same photos as now in a newer snapshot (a reload that found nothing): no signals.
+    void adoptEquivalentSnapshot(SnapshotPtr snap);
+    // Startup fill: photos for items[from, from + chunk.size()) of a partly loaded snapshot.
+    void fillLoaded(int from, QVector<GridAsset> &&chunk);
+    int loadedCount() const { return m_snap ? m_snap->loaded : 0; }
+    bool isLoaded(int flatIndex) const { return flatIndex >= 0 && flatIndex < loadedCount(); }
 
+    // Convenience for tests and simple callers: diffs against the current snapshot.
+    bool setAssets(const QVector<LightAsset> &assets);
+    void reformatLabels();
+
+    const GridAsset &assetRef(int flatIndex) const { return m_snap->items.at(flatIndex); }
+    LightAsset assetDetail(int flatIndex) const;
+    QString compositeKeyAt(int flatIndex) const;
+    AssetLocator locatorAt(int flatIndex) const;
+    // Binary search by the locator's grid position, then a linear scan if the photo moved.
+    int findAsset(const AssetLocator &locator) const;
+    // Linear scan; prefer findAsset.
     int indexForKey(const QString &compositeKey) const;
+    GridRow rowAt(int row) const;
 
     Q_INVOKABLE QVariantMap assetAt(int flatIndex) const;
     Q_INVOKABLE int rowForAssetIndex(int flatIndex) const;
@@ -69,26 +106,44 @@ public:
     Q_INVOKABLE int moveRowPreservingColumn(int currentFlatIndex, int deltaRows) const;
 
 signals:
+    // Emitted when setColumns starts changing the layout (bench timing).
+    void columnsAboutToChange();
     void columnsChanged();
     void assetsChanged();
 
 private:
-    struct BuiltLayout {
-        QVector<GridRow> rows;
-        QVector<int> assetToRow;
-        QVariantList dateBuckets;
+    struct Layout {
+        const CatalogSnapshot *snap = nullptr;
+        const QVector<int> *firstRow = nullptr; // per day, plus the total at the end
+    };
+    struct Located {
+        const CatalogSnapshot *snap = nullptr;
+        int day = -1;
+        int tile = -1; // -1: the day's header row
+    };
+    // Row structure while applyUpdate emits its signals: new days [0, newDay) followed by
+    // old days [oldDay, end), so rowCount() and data() stay consistent between signals.
+    struct Transition {
+        bool active = false;
+        SnapshotPtr oldSnap;
+        QVector<int> oldFirstRow;
+        int newDay = 0;
+        int oldDay = 0;
     };
 
-    BuiltLayout buildLayout(const QVector<LightAsset> &items) const;
-    void applyReset(QVector<LightAsset> items);
+    QVector<int> computeFirstRows(const CatalogSnapshot &snap, int cols) const;
+    Located locate(int row) const;
+    static Located locateIn(const Layout &layout, int row);
+    int structuralRowCount() const;
+    void rebuildBuckets();
+    bool rebuildBucketsIfChanged();
     QString formatDayLabel(int localDay) const;
     QString formatMonthLabel(int year, int month) const;
-    QVariantMap lightAssetToMap(int flatIndex, bool includeDateText = false) const;
+    QVariantMap lightAssetToMap(const CatalogSnapshot &snap, int flatIndex, bool includeDateText = false) const;
 
-    QVector<LightAsset> m_items;
-    QVector<GridRow> m_rows;
-    QVector<int> m_assetToRow;
-    QHash<QString, int> m_keyToAssetIndex;
+    SnapshotPtr m_snap;
+    QVector<int> m_firstRow; // m_snap's day offsets for m_columns; size days + 1
+    Transition m_transition;
     QVariantList m_dateBuckets;
     mutable QDate m_dayLabelCacheDate;
     mutable QHash<int, QString> m_dayLabelCache;

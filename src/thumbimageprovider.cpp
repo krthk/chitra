@@ -24,7 +24,6 @@ struct ThumbImageProvider::ResponseState {
 
 namespace {
 
-constexpr int kMemCacheMaxBytes = 64 * 1024 * 1024; // 64 MiB
 constexpr int kLocalThumbMaxDim = 480;
 
 QImage makePlaceholder(const QSize &size, bool isVideo) {
@@ -139,12 +138,13 @@ public:
             return;
 
         // Only cache genuinely decoded images — never poison RAM cache with placeholders.
+        // The cached QImage shares its pixels with the delivered one (no copy). An image
+        // bigger than half the budget would only push everything else out, so skip it.
         if (decodedOk && m_memMutex && m_memCache) {
             const qint64 bytes = img.sizeInBytes();
-            if (bytes > 0 && bytes < kMemCacheMaxBytes / 4) {
-                QMutexLocker lock(m_memMutex);
-                m_memCache->insert(m_memKey, new QImage(img), static_cast<int>(bytes));
-            }
+            QMutexLocker lock(m_memMutex);
+            if (bytes > 0 && bytes <= m_memCache->maxCost() / 2)
+                m_memCache->insert(m_memKey, new QImage(img), bytes);
         }
 
         // Shallow copy (implicitly shared) so we can deliver immediately to QML and
@@ -196,7 +196,8 @@ ThumbImageProvider::ThumbImageProvider(CatalogDb *db, CacheManager *cache,
       m_cache(cache),
       m_fetchCb(std::move(fetchCb)),
       m_cancelCb(std::move(cancelCb)),
-      m_memCache(kMemCacheMaxBytes) {
+      m_memCache(kDefaultThumbBudgetBytes),
+      m_displayCache(kDisplayBudgetBytes) {
     m_pool.setMaxThreadCount(qBound(2, QThread::idealThreadCount() / 2, 6));
 }
 
@@ -205,9 +206,57 @@ ThumbImageProvider::~ThumbImageProvider() {
     m_pool.waitForDone();
 }
 
+void ThumbImageProvider::setThumbnailBudget(qint64 bytes) {
+    QMutexLocker lock(&m_memMutex);
+    m_memCache.setMaxCost(qBound(kMinThumbBudgetBytes, bytes, kMaxThumbBudgetBytes));
+}
+
+qint64 ThumbImageProvider::thumbnailBudget() const {
+    QMutexLocker lock(&m_memMutex);
+    return m_memCache.maxCost();
+}
+
+void ThumbImageProvider::clearThumbnailCache() {
+    QMutexLocker lock(&m_memMutex);
+    m_memCache.clear();
+}
+
+int ThumbImageProvider::dropThumbnailsOfSize(int tilePixels) {
+    // Cache keys end in the requested size (see memKey in requestImageResponse).
+    const QString suffix = QStringLiteral("|%1x%1").arg(tilePixels);
+    QMutexLocker lock(&m_memMutex);
+    int dropped = 0;
+    for (const QString &key : m_memCache.keys()) {
+        if (key.endsWith(suffix))
+            dropped += m_memCache.remove(key) ? 1 : 0;
+    }
+    return dropped;
+}
+
+void ThumbImageProvider::releaseDisplayCache() {
+    QMutexLocker lock(&m_memMutex);
+    m_displayCache.clear();
+}
+
 void ThumbImageProvider::clearMemoryCache() {
     QMutexLocker lock(&m_memMutex);
     m_memCache.clear();
+    m_displayCache.clear();
+}
+
+qint64 ThumbImageProvider::memoryCacheBytes() const {
+    QMutexLocker lock(&m_memMutex);
+    return m_memCache.totalCost() + m_displayCache.totalCost();
+}
+
+qint64 ThumbImageProvider::thumbnailCacheBytes() const {
+    QMutexLocker lock(&m_memMutex);
+    return m_memCache.totalCost();
+}
+
+qint64 ThumbImageProvider::displayCacheBytes() const {
+    QMutexLocker lock(&m_memMutex);
+    return m_displayCache.totalCost();
 }
 
 QString ThumbImageProvider::resolveDiskPath(const LightAsset &asset, CacheTier tier) const {
@@ -278,9 +327,10 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
         .arg(targetSize.width())
         .arg(targetSize.height());
 
+    QCache<QString, QImage> *memCache = tier == CacheTier::Display ? &m_displayCache : &m_memCache;
     {
         QMutexLocker lock(&m_memMutex);
-        if (const QImage *hit = m_memCache.object(memKey)) {
+        if (const QImage *hit = memCache->object(memKey)) {
             QImage copy = *hit;
             QMetaObject::invokeMethod(
                 response,
@@ -331,7 +381,7 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
         }
 
         m_pool.start(
-            new DecodeRunnable(response, state, diskPath, memKey, &m_memMutex, &m_memCache,
+            new DecodeRunnable(response, state, diskPath, memKey, &m_memMutex, memCache,
                                asset.isVideo(), saveThumbKey.isEmpty() ? nullptr : m_cache, saveThumbKey),
             tier == CacheTier::Display ? 2 : 0);
         return response;
@@ -382,7 +432,8 @@ bool ThumbImageProvider::onAssetReady(const QString &sourceId, const QString &as
             continue;
         served = true;
         m_pool.start(
-            new DecodeRunnable(resp, entry.state, localPath, entry.memKey, &m_memMutex, &m_memCache, entry.isVideo),
+            new DecodeRunnable(resp, entry.state, localPath, entry.memKey, &m_memMutex,
+                               tier == CacheTier::Display ? &m_displayCache : &m_memCache, entry.isVideo),
             tier == CacheTier::Display ? 2 : 1);
     }
     return served;

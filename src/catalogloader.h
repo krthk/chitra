@@ -1,0 +1,86 @@
+// Reads the grid index off the GUI thread (F0.8) on a dedicated SQLite connection.
+//
+// A full load posts the day skeleton, the counts and the newest rows first (FirstPart),
+// then the remaining rows in chunks, all from one WAL read snapshot. An update reads only
+// rows inserted since the base snapshot (rowid delta) or, when verifying, every row, and
+// posts the next snapshot plus the day runs PhotoRowModel turns into insert/remove signals.
+// Results are delivered on the GUI thread, in order, through the handler.
+
+#pragma once
+
+#include <QMutex>
+#include <QObject>
+#include <QQueue>
+#include <QString>
+#include <QThreadPool>
+#include <QWaitCondition>
+
+#include <atomic>
+#include <functional>
+#include <memory>
+
+#include "catalogsnapshot.h"
+
+namespace chitra {
+
+class CatalogDb;
+
+class CatalogLoader : public QObject {
+    Q_OBJECT
+public:
+    struct Message {
+        enum class Kind { FirstPart, Chunk, LoadDone, Update, Failed };
+        Kind kind = Kind::Failed;
+        int generation = 0;
+        SnapshotPtr snapshot;      // FirstPart (owned by the GUI from here on), Update
+        QVector<GridAsset> chunk;  // Chunk: photos for snapshot->items[from, from + size)
+        int from = 0;
+        QVector<DayRun> runs;      // Update
+        bool reset = false;        // Update: too many runs, or days not comparable
+        bool changed = false;      // Update: any photo added, removed or changed
+        bool consistent = true;    // LoadDone: rows matched the skeleton
+        CatalogCounts counts;      // FirstPart, Update
+        QString error;             // Failed
+    };
+    using Handler = std::function<void(Message &&)>;
+
+    // Rows in FirstPart: enough for the first screens of any window size.
+    static constexpr int kFirstPartRows = 2000;
+    static constexpr int kChunkRows = 25000;
+    // More runs than this and the update is applied as a reset.
+    static constexpr int kMaxRuns = 256;
+
+    explicit CatalogLoader(const QString &dbPath, QObject *parent = nullptr);
+    ~CatalogLoader() override;
+
+    void setHandler(Handler handler) { m_handler = std::move(handler); }
+
+    void startFullLoad(int generation, const CatalogFilter &filter, qint64 newCutoffMs);
+    // base must be fully loaded; it is only read.
+    void startUpdate(int generation, const CatalogFilter &filter, qint64 newCutoffMs, SnapshotPtr base, bool verify);
+    // Work for older generations stops at its next row and posts nothing more.
+    void cancelBefore(int generation) { m_minGeneration.store(generation); }
+
+    // Blocks the calling (GUI) thread until a message is queued, then delivers the queue.
+    // Only for startup, before the window exists. Returns false on timeout.
+    bool waitAndDeliver(int timeoutMs);
+
+private:
+    bool ensureOpen(QString *error);
+    bool cancelled(int generation) const { return generation < m_minGeneration.load(); }
+    CatalogCounts readCounts(const CatalogFilter &filter, int total, qint64 newCutoffMs) const;
+    void post(Message &&msg);
+    void deliver();
+
+    QString m_dbPath;
+    std::unique_ptr<CatalogDb> m_db; // used only on the pool thread
+    QThreadPool m_pool;
+    std::atomic<int> m_minGeneration{0};
+    Handler m_handler;
+
+    QMutex m_queueMutex;
+    QWaitCondition m_queueCond;
+    QQueue<Message> m_queue;
+};
+
+} // namespace chitra

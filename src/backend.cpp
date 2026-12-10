@@ -21,6 +21,8 @@
 
 #include "cli.h"
 #include "localfoldersource.h"
+#include "memorytuning.h"
+#include "thumbnailcap.h"
 #include "portalfilepicker.h"
 
 namespace chitra {
@@ -107,7 +109,9 @@ Backend::Backend(const Options &opts, FilePicker *filePicker, QObject *parent)
 }
 
 Backend::~Backend() {
+    m_stopping.store(true);
     m_reloadCoalesceTimer.stop();
+    m_loader.reset(); // stops and joins the catalog reader before anything it reports to goes
     m_budgetTimer.stop();
     m_noticeTimer.stop();
     if (m_icloudSource) {
@@ -130,15 +134,19 @@ void Backend::initialize(bool autoStartICloud) {
     QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
     m_originalsBudgetGb = qBound(1, settings.value(QStringLiteral("originalsBudgetGb"), 4).toInt(), 100);
     m_cache.setOriginalsBudgetBytes(static_cast<qint64>(m_originalsBudgetGb) * 1024LL * 1024LL * 1024LL);
+    m_thumbCapBytes = ThumbnailCap::readCapBytes(m_opts.dataDir);
+    // Internal state: what the last cap pass kept, for Diagnostics across restarts.
+    if (m_thumbCapBytes)
+        m_thumbKeptSinceDay = settings.value(QStringLiteral("cache/thumbnails_kept_since_day"), 0).toInt();
 
     // Keep backend.dateBuckets in sync whenever PhotoRowModel recomputes rows for a new column count.
     connect(&m_rowModel, &PhotoRowModel::columnsChanged, this, &Backend::catalogUpdated);
 
     // Coalesce high-frequency crawl batch notifications (~1.2s) so the grid appends smoothly
-    // without hammering SQLite or flickering delegates.
+    // without hammering SQLite or flickering delegates. Each one reads only the new rows.
     m_reloadCoalesceTimer.setSingleShot(true);
     m_reloadCoalesceTimer.setInterval(1200);
-    connect(&m_reloadCoalesceTimer, &QTimer::timeout, this, &Backend::reloadCatalog);
+    connect(&m_reloadCoalesceTimer, &QTimer::timeout, this, [this] { reloadCatalog(ReloadKind::Delta); });
 
     // Coalesce Tier-2 cache budget enforcement onto a 3-second single-shot timer off the GUI thread.
     m_budgetTimer.setSingleShot(true);
@@ -160,6 +168,10 @@ void Backend::initialize(bool autoStartICloud) {
         setError(err);
         return;
     }
+
+    // Grid index reads run on their own connection and thread (F0.8).
+    m_loader = std::make_unique<CatalogLoader>(m_db.dbPath());
+    m_loader->setHandler([this](CatalogLoader::Message &&msg) { onLoaderMessage(std::move(msg)); });
 
     // Trigger one background budget enforcement pass now that the database is open.
     runOriginalsBudgetEnforce();
@@ -231,7 +243,11 @@ void Backend::initialize(bool autoStartICloud) {
         failPendingTransfersForSource(QStringLiteral("icloud"));
     });
 
-    reloadCatalog();
+    // The window's first frame needs the day skeleton, the counts and the newest photos;
+    // wait for just that part (tens of ms at 300k) and let the rest stream in behind it.
+    reloadCatalog(ReloadKind::Full);
+    if (m_loader && !m_loader->waitAndDeliver(10000))
+        qWarning("chitra: catalog read did not answer within 10 s; starting with an empty grid");
 
     if (autoStartICloud && !m_opts.syncExecutable.isEmpty())
         m_icloudSource->start(true);
@@ -257,18 +273,52 @@ ThumbImageProvider *Backend::createImageProvider() {
                 },
                 Qt::QueuedConnection);
         });
+    provider->setThumbnailBudget(m_thumbBudgetBytes);
     m_imageProvider = provider;
     return provider;
+}
+
+void Backend::setThumbnailViewport(int tiles, int tilePixels) {
+    if (tiles <= 0 || tilePixels <= 0)
+        return;
+    // Thumbnails decode to cover the square tile (KeepAspectRatioByExpanding), so a
+    // 4:3 photo is ~1.33 tiles of pixels. Three viewports' worth lets scrolling back
+    // about two screens come from memory.
+    constexpr qint64 kViewports = 3;
+    const qint64 tileBytes = qint64(qMin(tilePixels, 4096)) * qMin(tilePixels, 4096) * 4;
+    const qint64 wanted = tileBytes * qMin(tiles, 10000) * kViewports * 4 / 3; // 4/3: aspect slack
+    const qint64 budget = qBound(ThumbImageProvider::kMinThumbBudgetBytes, wanted,
+                                 ThumbImageProvider::kMaxThumbBudgetBytes);
+    const int oldTilePixels = m_thumbTilePixels;
+    m_thumbTilePixels = tilePixels;
+    m_thumbBudgetBytes = budget;
+    if (!m_imageProvider)
+        return;
+    // Images decoded for the old tile size are never asked for again.
+    if (oldTilePixels != 0 && oldTilePixels != tilePixels)
+        m_imageProvider->dropThumbnailsOfSize(oldTilePixels);
+    m_imageProvider->setThumbnailBudget(budget);
+}
+
+void Backend::releaseMemory() {
+    if (m_imageProvider)
+        m_imageProvider->clearMemoryCache();
+    auto locker = std::make_shared<QEventLoopLocker>();
+    m_ioPool.start([locker] { memory::releaseFreeMemory(); });
 }
 
 void Backend::attachSource(PhotoSource *source) {
     connect(source, &PhotoSource::catalogChanged, this, [this, source] {
         // Show the very first batch immediately (and local folder scans immediately);
         // coalesce rapid iCloud crawl pages to eliminate UI churn.
-        if (source->kind() == QLatin1String("local") || !m_hasLoadedFirstBatch || m_rowModel.totalAssets() < 200) {
+        if (source->kind() == QLatin1String("local")) {
+            // A rescan can update or remove rows, which a rowid delta can't see.
+            m_reloadCoalesceTimer.stop();
+            reloadCatalog(ReloadKind::Verify);
+        } else if (!m_hasLoadedFirstBatch || m_rowModel.totalAssets() < 200) {
             m_hasLoadedFirstBatch = true;
             m_reloadCoalesceTimer.stop();
-            reloadCatalog();
+            reloadCatalog(ReloadKind::Delta);
         } else {
             scheduleCatalogReload();
         }
@@ -295,7 +345,7 @@ void Backend::attachSource(PhotoSource *source) {
                     startAsyncFileCopy(localPath, destPath);
                 }
 
-                if (tier == CacheTier::Video && m_viewerOpen && key == m_viewerKey) {
+                if (tier == CacheTier::Video && m_viewerOpen && key == m_viewer.key) {
                     m_waitingVideoKey.clear();
                     m_waitingVideoSourceId.clear();
                     m_waitingVideoAssetId.clear();
@@ -314,16 +364,10 @@ void Backend::attachSource(PhotoSource *source) {
                 if (tier == CacheTier::Thumb && sourceId == QLatin1String("icloud"))
                     m_activeViewportThumbIds.remove(assetId);
 
-                if (tier != CacheTier::Thumb)
+                // Disk-use totals are summed off the GUI thread by that pass: summing
+                // cache_entries here took ~20 ms per download at 300k thumbnails.
+                if (tier != CacheTier::Thumb || m_thumbCapBytes)
                     scheduleOriginalsBudgetEnforce();
-
-                const qint64 thumbBytes = m_cache.thumbnailsBytes();
-                const qint64 origBytes = m_cache.originalsTierBytes();
-                if (thumbBytes != m_lastThumbBytes || origBytes != m_lastOriginalsBytes) {
-                    m_lastThumbBytes = thumbBytes;
-                    m_lastOriginalsBytes = origBytes;
-                    emit cacheChanged();
-                }
             });
 
     connect(source, &PhotoSource::assetProgress, this,
@@ -332,7 +376,7 @@ void Backend::attachSource(PhotoSource *source) {
                 if (tier != CacheTier::Video || !m_viewerOpen)
                     return;
                 const QString key = sourceId + QLatin1Char('|') + assetId;
-                if (key != m_viewerKey)
+                if (key != m_viewer.key)
                     return;
                 m_viewerMediaReceivedBytes = qMax<qint64>(0, receivedBytes);
                 m_viewerMediaTotalBytes = qMax<qint64>(0, totalBytes);
@@ -359,13 +403,13 @@ void Backend::attachSource(PhotoSource *source) {
                 }
                 if (tier == CacheTier::Thumb && sourceId == QLatin1String("icloud"))
                     m_activeViewportThumbIds.remove(assetId);
-                if (tier == CacheTier::Video && m_viewerOpen && key == m_viewerKey) {
+                if (tier == CacheTier::Video && m_viewerOpen && key == m_viewer.key) {
                     m_waitingVideoKey.clear();
                     m_waitingVideoSourceId.clear();
                     m_waitingVideoAssetId.clear();
                     const bool showErr = m_pendingLivePlay || m_viewerMediaLoading
-                        || (m_viewerIndex >= 0 && m_viewerIndex < m_rowModel.totalAssets()
-                            && m_rowModel.assets().at(m_viewerIndex).isVideo());
+                        || (m_rowModel.isLoaded(m_viewerIndex)
+                            && m_rowModel.assetRef(m_viewerIndex).isVideo());
                     m_viewerMediaLoading = false;
                     m_viewerMediaReceivedBytes = 0;
                     m_viewerMediaTotalBytes = 0;
@@ -401,10 +445,12 @@ void Backend::attachSource(PhotoSource *source) {
                 }
                 if (changed)
                     emit syncChanged();
-                // Flush any coalesced crawl batch as soon as sync returns to idle.
-                if (phase == QLatin1String("idle") && m_reloadCoalesceTimer.isActive()) {
+                // When a sync finishes, flush any coalesced batch and read every row once:
+                // updates and tombstones (favorites, deletes on the iPhone) keep their rowid,
+                // so only this verify pass shows them.
+                if (phase == QLatin1String("idle") && (m_reloadCoalesceTimer.isActive() || isBusyPhase(prevPhase))) {
                     m_reloadCoalesceTimer.stop();
-                    reloadCatalog();
+                    reloadCatalog(ReloadKind::Verify);
                 }
             });
 
@@ -447,10 +493,10 @@ void Backend::failPendingTransfersForSource(const QString &sourceId) {
         setError(tr("Sync stopped before export completed."));
 
     if (m_waitingVideoKey.startsWith(prefix)) {
-        const bool showErr = m_viewerOpen && m_viewerKey == m_waitingVideoKey
+        const bool showErr = m_viewerOpen && m_viewer.key == m_waitingVideoKey
             && (m_pendingLivePlay || m_viewerMediaLoading
-                || (m_viewerIndex >= 0 && m_viewerIndex < m_rowModel.totalAssets()
-                    && m_rowModel.assets().at(m_viewerIndex).isVideo()));
+                || (m_rowModel.isLoaded(m_viewerIndex)
+                    && m_rowModel.assetRef(m_viewerIndex).isVideo()));
         m_waitingVideoKey.clear();
         m_waitingVideoSourceId.clear();
         m_waitingVideoAssetId.clear();
@@ -485,28 +531,98 @@ void Backend::scheduleCatalogReload() {
         m_reloadCoalesceTimer.start();
 }
 
-void Backend::reloadCatalog() {
-    const bool favsOnly = (m_activeView == QLatin1String("favorites"));
-    const bool includeLocal = !m_hideLocalAssets;
-    QVector<LightAsset> items = m_db.loadLightAssets(m_activeSourceId, favsOnly, includeLocal);
-    const int newAllCount = m_db.countAssets(m_activeSourceId, false, includeLocal);
-    const int newFavoritesCount = m_db.countAssets(m_activeSourceId, true, includeLocal);
-    const int newSinceCount = m_db.countNewSince(m_activeSourceId, m_rowModel.newCutoffEpochMs(), includeLocal);
+CatalogFilter Backend::currentFilter() const {
+    CatalogFilter f;
+    f.sourceId = m_activeSourceId;
+    f.favoritesOnly = (m_activeView == QLatin1String("favorites"));
+    f.includeLocal = !m_hideLocalAssets;
+    return f;
+}
 
-    const bool countsChanged = (newAllCount != m_allCount)
-        || (newFavoritesCount != m_favoritesCount)
-        || (newSinceCount != m_newSinceLastOpenCount);
-    m_allCount = newAllCount;
-    m_favoritesCount = newFavoritesCount;
-    m_newSinceLastOpenCount = newSinceCount;
+void Backend::reloadCatalog(ReloadKind kind) {
+    if (!m_loader || kind == ReloadKind::None)
+        return;
+    if (kind == ReloadKind::Full) {
+        // A new generation: anything still running for the old view stops and is ignored.
+        ++m_loadGeneration;
+        m_loader->cancelBefore(m_loadGeneration);
+        m_pendingReload = ReloadKind::None;
+        m_loadInFlight = true;
+        m_snapshotComplete = false;
+        m_loader->startFullLoad(m_loadGeneration, currentFilter(), m_rowModel.newCutoffEpochMs());
+        return;
+    }
+    m_pendingReload = std::max(m_pendingReload, kind);
+    startNextReload();
+}
 
-    const bool assetsChanged = m_rowModel.setAssets(std::move(items));
+void Backend::startNextReload() {
+    // One read at a time, and none until the snapshot is complete (the GUI still fills it).
+    if (!m_loader || m_loadInFlight || !m_snapshotComplete || m_pendingReload == ReloadKind::None)
+        return;
+    const bool verify = m_pendingReload == ReloadKind::Verify;
+    m_pendingReload = ReloadKind::None;
+    m_loadInFlight = true;
+    m_loader->startUpdate(m_loadGeneration, currentFilter(), m_rowModel.newCutoffEpochMs(),
+                          m_rowModel.snapshot(), verify);
+}
+
+void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
+    if (msg.generation != m_loadGeneration)
+        return;
+    switch (msg.kind) {
+    case CatalogLoader::Message::Kind::FirstPart: {
+        m_snapshotComplete = msg.snapshot && msg.snapshot->fullyLoaded();
+        m_rowModel.resetSnapshot(std::move(msg.snapshot));
+        applyCounts(msg.counts, true);
+        emit scrollToRowRequested(0);
+        break;
+    }
+    case CatalogLoader::Message::Kind::Chunk: {
+        m_rowModel.fillLoaded(msg.from, std::move(msg.chunk));
+        // Focus moved onto a photo that hadn't loaded yet (End, a scrubber jump): it has a key now.
+        if (!m_focused.isValid() && m_rowModel.isLoaded(m_focusedIndex))
+            m_focused = m_rowModel.locatorAt(m_focusedIndex);
+        break;
+    }
+    case CatalogLoader::Message::Kind::LoadDone:
+        m_loadInFlight = false;
+        m_snapshotComplete = true;
+        if (!msg.consistent)
+            m_pendingReload = ReloadKind::Verify;
+        startNextReload();
+        break;
+    case CatalogLoader::Message::Kind::Update: {
+        m_loadInFlight = false;
+        if (msg.changed)
+            m_rowModel.applyUpdate(std::move(msg.snapshot), msg.runs, msg.reset);
+        else
+            m_rowModel.adoptEquivalentSnapshot(std::move(msg.snapshot));
+        applyCounts(msg.counts, msg.changed);
+        startNextReload();
+        break;
+    }
+    case CatalogLoader::Message::Kind::Failed:
+        m_loadInFlight = false;
+        appendDebugLog(QStringLiteral("Catalog read failed: %1").arg(msg.error));
+        break;
+    }
+}
+
+void Backend::applyCounts(const CatalogCounts &counts, bool assetsChanged) {
+    const bool countsChanged = (counts.all != m_allCount)
+        || (counts.favorites != m_favoritesCount)
+        || (counts.newSince != m_newSinceLastOpenCount);
+    m_allCount = counts.all;
+    m_favoritesCount = counts.favorites;
+    m_newSinceLastOpenCount = counts.newSince;
+
     rebuildSourcesList();
-    const QString prevViewerKey = m_viewerKey;
+    const QString prevViewerKey = m_viewer.key;
     const bool prevViewerOpen = m_viewerOpen;
     const RemapResult remap = remapKeysAfterReload(assetsChanged);
 
-    if (prevViewerOpen && (!m_viewerOpen || m_viewerKey != prevViewerKey))
+    if (prevViewerOpen && (!m_viewerOpen || m_viewer.key != prevViewerKey))
         prepareViewerMedia();
 
     if (assetsChanged || countsChanged) {
@@ -527,77 +643,69 @@ void Backend::reloadCatalog() {
         emit viewerChanged();
     if (remap.selectionChanged)
         emit selectionChanged();
-
-    const qint64 thumbBytes = m_cache.thumbnailsBytes();
-    const qint64 origBytes = m_cache.originalsTierBytes();
-    if (thumbBytes != m_lastThumbBytes || origBytes != m_lastOriginalsBytes) {
-        m_lastThumbBytes = thumbBytes;
-        m_lastOriginalsBytes = origBytes;
-        emit cacheChanged();
-    }
 }
 
 Backend::RemapResult Backend::remapKeysAfterReload(bool assetsChanged) {
     RemapResult res;
     const int oldFocusedIndex = m_focusedIndex;
-    const QString oldFocusedKey = m_focusedKey;
+    const QString oldFocusedKey = m_focused.key;
     const bool oldViewerOpen = m_viewerOpen;
     const int oldViewerIndex = m_viewerIndex;
-    const QString oldViewerKey = m_viewerKey;
+    const QString oldViewerKey = m_viewer.key;
 
     const int n = m_rowModel.totalAssets();
     if (n == 0) {
         m_focusedIndex = -1;
-        m_focusedKey.clear();
+        m_focused = {};
         if (!m_selectedKeys.isEmpty()) {
             m_selectedKeys.clear();
-            m_lastSelectedAnchorKey.clear();
+            m_lastSelectedAnchor = {};
             ++m_selectionRevision;
             res.selectionChanged = true;
         }
         if (m_viewerOpen) {
             m_viewerOpen = false;
             m_viewerIndex = -1;
-            m_viewerKey.clear();
+            m_viewer = {};
         }
-        res.focusChanged = (m_focusedIndex != oldFocusedIndex || m_focusedKey != oldFocusedKey);
-        res.viewerChanged = (m_viewerOpen != oldViewerOpen || m_viewerIndex != oldViewerIndex || m_viewerKey != oldViewerKey);
+        res.focusChanged = (m_focusedIndex != oldFocusedIndex || m_focused.key != oldFocusedKey);
+        res.viewerChanged = (m_viewerOpen != oldViewerOpen || m_viewerIndex != oldViewerIndex || m_viewer.key != oldViewerKey);
         return res;
     }
 
-    // Remap focused index by key so focus never drifts when new photos arrive at the top.
-    if (!m_focusedKey.isEmpty()) {
-        const int idx = m_rowModel.indexForKey(m_focusedKey);
-        m_focusedIndex = (idx >= 0) ? idx : qBound(0, m_focusedIndex, n - 1);
-    } else {
+    // Remap focus by key (binary search from where it was) so it never drifts when new photos
+    // arrive above it.
+    const int focusedIdx = m_focused.isValid() ? m_rowModel.findAsset(m_focused) : -1;
+    if (focusedIdx >= 0)
+        m_focusedIndex = focusedIdx;
+    else
         m_focusedIndex = (m_focusedIndex < 0) ? 0 : qBound(0, m_focusedIndex, n - 1);
-    }
-    m_focusedKey = m_rowModel.assets().at(m_focusedIndex).compositeKey();
-    res.focusChanged = (m_focusedIndex != oldFocusedIndex || m_focusedKey != oldFocusedKey);
+    m_focused = m_rowModel.locatorAt(m_focusedIndex);
+    res.focusChanged = (m_focusedIndex != oldFocusedIndex || m_focused.key != oldFocusedKey);
 
-    // Remap viewer index by key so the open photo never jumps to a different photo mid-sync.
+    // Remap the viewer by key so the open photo never jumps to a different photo mid-sync.
     if (m_viewerOpen) {
-        const int idx = !m_viewerKey.isEmpty() ? m_rowModel.indexForKey(m_viewerKey) : -1;
-        if (idx >= 0) {
-            m_viewerIndex = idx;
-        } else {
-            m_viewerIndex = qBound(0, m_viewerIndex, n - 1);
-            m_viewerKey = m_rowModel.assets().at(m_viewerIndex).compositeKey();
-        }
+        const int idx = m_viewer.isValid() ? m_rowModel.findAsset(m_viewer) : -1;
+        m_viewerIndex = (idx >= 0) ? idx : qBound(0, m_viewerIndex, n - 1);
+        m_viewer = m_rowModel.locatorAt(m_viewerIndex);
     }
     res.viewerChanged = (m_viewerOpen != oldViewerOpen
                          || m_viewerIndex != oldViewerIndex
-                         || m_viewerKey != oldViewerKey
+                         || m_viewer.key != oldViewerKey
                          || (m_viewerOpen && assetsChanged));
 
-    // Prune any selected keys that were deleted from the current view.
+    // Prune selected photos that left the view; refresh where the others now sit.
     bool pruned = false;
-    for (auto it = m_selectedKeys.begin(); it != m_selectedKeys.end();) {
-        if (m_rowModel.indexForKey(*it) < 0) {
-            it = m_selectedKeys.erase(it);
-            pruned = true;
-        } else {
-            ++it;
+    if (assetsChanged) {
+        for (auto it = m_selectedKeys.begin(); it != m_selectedKeys.end();) {
+            const int idx = m_rowModel.findAsset(it.value());
+            if (idx < 0) {
+                it = m_selectedKeys.erase(it);
+                pruned = true;
+            } else {
+                it.value() = m_rowModel.locatorAt(idx);
+                ++it;
+            }
         }
     }
     if (pruned || (assetsChanged && !m_selectedKeys.isEmpty())) {
@@ -665,28 +773,49 @@ void Backend::runOriginalsBudgetEnforce() {
     m_budgetEnforcePending = false;
     auto locker = std::make_shared<QEventLoopLocker>();
     QPointer<Backend> self(this);
-    m_ioPool.start([self, locker] {
+    const QString dbPath = m_db.dbPath();
+    const QString cacheRoot = m_cache.cacheRoot();
+    const std::optional<qint64> thumbCap = m_thumbCapBytes;
+    const QString settingsPath = QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini"));
+    const std::atomic<bool> *stopping = &m_stopping; // ~Backend waits for m_ioPool
+    m_ioPool.start([self, locker, dbPath, cacheRoot, settingsPath, thumbCap, stopping] {
         if (!self)
             return;
         const int evicted = self->m_cache.enforceOriginalsBudget();
-        const qint64 thumbBytes = self->m_cache.thumbnailsBytes();
-        const qint64 origBytes = self->m_cache.originalsTierBytes();
+        ThumbnailCapResult cap;
+        if (thumbCap)
+            cap = ThumbnailCap::enforce(dbPath, cacheRoot, *thumbCap, stopping);
+        // Internal state for Diagnostics after a restart, written here rather than on the GUI thread.
+        if (cap.ran && cap.keptSinceDay > 0)
+            QSettings(settingsPath, QSettings::IniFormat)
+                .setValue(QStringLiteral("cache/thumbnails_kept_since_day"), cap.keptSinceDay);
+        const ThumbnailDiskUsage usage = ThumbnailCap::measure(dbPath);
         QMetaObject::invokeMethod(
             self.data(),
-            [self, evicted, thumbBytes, origBytes, locker] {
+            [self, evicted, cap, usage, locker] {
                 if (!self)
                     return;
                 self->m_budgetEnforceRunning = false;
-                if (thumbBytes != self->m_lastThumbBytes || origBytes != self->m_lastOriginalsBytes) {
-                    self->m_lastThumbBytes = thumbBytes;
-                    self->m_lastOriginalsBytes = origBytes;
+                if (cap.ran && cap.keptSinceDay > 0 && cap.keptSinceDay != self->m_thumbKeptSinceDay) {
+                    self->m_thumbKeptSinceDay = cap.keptSinceDay;
                     emit self->cacheChanged();
                 }
+                if (usage.ok)
+                    self->applyCacheStats(usage.thumbBytes, usage.thumbFiles, usage.originalsBytes);
                 if (evicted > 0) {
                     self->appendDebugLog(
                         QStringLiteral("Evicted %1 cached original/display files to stay within budget.")
                             .arg(evicted));
                 }
+                if (cap.evicted > 0) {
+                    self->appendDebugLog(
+                        QStringLiteral("Thumbnail cap: removed %1 of the oldest thumbnails (%2 MB); kept from %3.")
+                            .arg(cap.evicted)
+                            .arg(double(cap.evictedBytes) / (1024.0 * 1024.0), 0, 'f', 1)
+                            .arg(cap.keptSinceDay));
+                }
+                if (!cap.error.isEmpty())
+                    self->appendDebugLog(QStringLiteral("Thumbnail cap: %1").arg(cap.error));
                 if (self->m_budgetEnforcePending) {
                     self->m_budgetEnforcePending = false;
                     self->scheduleOriginalsBudgetEnforce();
@@ -701,33 +830,77 @@ void Backend::clearOriginalsCache() {
         return;
     auto locker = std::make_shared<QEventLoopLocker>();
     QPointer<Backend> self(this);
-    m_ioPool.start([self, locker] {
+    const QString dbPath = m_db.dbPath();
+    m_ioPool.start([self, locker, dbPath] {
         if (!self)
             return;
         const int removed = self->m_cache.clearOriginalsTier();
-        const qint64 thumbBytes = self->m_cache.thumbnailsBytes();
-        const qint64 origBytes = self->m_cache.originalsTierBytes();
+        const ThumbnailDiskUsage usage = ThumbnailCap::measure(dbPath);
         QMetaObject::invokeMethod(
             self.data(),
-            [self, removed, thumbBytes, origBytes, locker] {
+            [self, removed, usage, locker] {
                 if (!self)
                     return;
-                self->m_lastThumbBytes = thumbBytes;
-                self->m_lastOriginalsBytes = origBytes;
+                if (usage.ok)
+                    self->applyCacheStats(usage.thumbBytes, usage.thumbFiles, usage.originalsBytes);
                 self->appendDebugLog(QStringLiteral("Cleared originals cache (%1 files removed).").arg(removed));
-                emit self->cacheChanged();
                 self->setNotice(tr("Cleared cached originals"));
             },
             Qt::QueuedConnection);
     });
 }
 
+void Backend::refreshCacheStats() {
+    if (!m_db.isOpen())
+        return;
+    auto locker = std::make_shared<QEventLoopLocker>();
+    QPointer<Backend> self(this);
+    const QString dbPath = m_db.dbPath();
+    m_ioPool.start([self, locker, dbPath] {
+        const ThumbnailDiskUsage usage = ThumbnailCap::measure(dbPath);
+        QMetaObject::invokeMethod(
+            self.data(),
+            [self, usage, locker] {
+                if (self && usage.ok)
+                    self->applyCacheStats(usage.thumbBytes, usage.thumbFiles, usage.originalsBytes);
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+void Backend::applyCacheStats(qint64 thumbBytes, int thumbFiles, qint64 originalsBytes) {
+    if (thumbBytes == m_lastThumbBytes && thumbFiles == m_thumbFiles && originalsBytes == m_lastOriginalsBytes)
+        return;
+    m_lastThumbBytes = thumbBytes;
+    m_thumbFiles = thumbFiles;
+    m_lastOriginalsBytes = originalsBytes;
+    emit cacheChanged();
+}
+
+// Last values summed off the GUI thread (refreshCacheStats or a budget pass).
 double Backend::cacheThumbMb() const {
-    return static_cast<double>(m_cache.thumbnailsBytes()) / (1024.0 * 1024.0);
+    return static_cast<double>(qMax<qint64>(0, m_lastThumbBytes)) / (1024.0 * 1024.0);
 }
 
 double Backend::cacheOriginalsMb() const {
-    return static_cast<double>(m_cache.originalsTierBytes()) / (1024.0 * 1024.0);
+    return static_cast<double>(qMax<qint64>(0, m_lastOriginalsBytes)) / (1024.0 * 1024.0);
+}
+
+double Backend::thumbnailProjectedMb() const {
+    if (m_thumbFiles <= 0 || m_lastThumbBytes <= 0)
+        return 0;
+    const double perFile = double(m_lastThumbBytes) / m_thumbFiles;
+    return perFile * qMax(m_allCount, m_thumbFiles) / (1024.0 * 1024.0);
+}
+
+double Backend::thumbnailCapGb() const {
+    return m_thumbCapBytes ? double(*m_thumbCapBytes) / (1024.0 * 1024.0 * 1024.0) : 0.0;
+}
+
+QDate Backend::thumbnailsKeptSince() const {
+    if (m_thumbKeptSinceDay <= 0)
+        return {};
+    return QDate(m_thumbKeptSinceDay / 10000, (m_thumbKeptSinceDay / 100) % 100, m_thumbKeptSinceDay % 100);
 }
 
 void Backend::setView(const QString &view) {
@@ -739,8 +912,8 @@ void Backend::setView(const QString &view) {
     clearSelection();
     closeViewer();
     m_focusedIndex = -1;
-    m_focusedKey.clear();
-    reloadCatalog();
+    m_focused = {};
+    reloadCatalog(ReloadKind::Full);
     emit viewChanged();
 }
 
@@ -754,25 +927,26 @@ void Backend::setSourceFilter(const QString &sourceId) {
     clearSelection();
     closeViewer();
     m_focusedIndex = -1;
-    m_focusedKey.clear();
-    reloadCatalog();
+    m_focused = {};
+    reloadCatalog(ReloadKind::Full);
     emit viewChanged();
 }
 
 void Backend::openViewer(int flatIndex) {
-    if (flatIndex < 0 || flatIndex >= m_rowModel.totalAssets())
+    // A photo still loading at startup has nothing to show yet.
+    if (!m_rowModel.isLoaded(flatIndex))
         return;
     cancelActiveViewportThumbs();
     m_viewerOpen = true;
     m_viewerIndex = flatIndex;
     m_focusedIndex = flatIndex;
 
-    const LightAsset &a = m_rowModel.assets().at(flatIndex);
-    m_viewerKey = a.compositeKey();
-    m_focusedKey = m_viewerKey;
+    const GridAsset &a = m_rowModel.assetRef(flatIndex);
+    m_viewer = m_rowModel.locatorAt(flatIndex);
+    m_focused = m_viewer;
 
     if (!a.isLocal())
-        requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Display, true);
+        requestAssetFromSource(a.sourceId(), a.assetId(), CacheTier::Display, true);
 
     prepareViewerMedia();
     emit viewerChanged();
@@ -783,8 +957,11 @@ void Backend::closeViewer() {
     if (!m_viewerOpen)
         return;
     m_viewerOpen = false;
-    m_viewerKey.clear();
+    m_viewer = {};
     clearViewerMedia(true);
+    // Full-size viewer images are tens of MB each; reopening decodes from the disk cache.
+    if (m_imageProvider)
+        m_imageProvider->releaseDisplayCache();
     emit viewerChanged();
 }
 
@@ -792,16 +969,16 @@ void Backend::stepViewer(int delta) {
     if (!m_viewerOpen || m_rowModel.totalAssets() == 0)
         return;
     const int next = qBound(0, m_viewerIndex + delta, m_rowModel.totalAssets() - 1);
-    if (next == m_viewerIndex)
+    if (next == m_viewerIndex || !m_rowModel.isLoaded(next))
         return;
     m_viewerIndex = next;
     m_focusedIndex = next;
 
-    const LightAsset &a = m_rowModel.assets().at(next);
-    m_viewerKey = a.compositeKey();
-    m_focusedKey = m_viewerKey;
+    const GridAsset &a = m_rowModel.assetRef(next);
+    m_viewer = m_rowModel.locatorAt(next);
+    m_focused = m_viewer;
     if (!a.isLocal())
-        requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Display, true);
+        requestAssetFromSource(a.sourceId(), a.assetId(), CacheTier::Display, true);
 
     prepareViewerMedia();
     emit viewerChanged();
@@ -886,12 +1063,14 @@ void Backend::cancelActiveViewportThumbs() {
 
 void Backend::prepareViewerMedia() {
     clearViewerMedia(true);
-    if (!m_viewerOpen || m_viewerIndex < 0 || m_viewerIndex >= m_rowModel.totalAssets())
+    if (!m_viewerOpen || !m_rowModel.isLoaded(m_viewerIndex))
         return;
 
-    const LightAsset &a = m_rowModel.assets().at(m_viewerIndex);
-    if (!a.isVideo() && !a.isLivePhoto())
+    const GridAsset &g = m_rowModel.assetRef(m_viewerIndex);
+    if (!g.isVideo() && !g.isLivePhoto())
         return;
+
+    const LightAsset a = m_rowModel.assetDetail(m_viewerIndex);
 
     const QString existing = resolveVideoFile(a);
     if (!existing.isEmpty()) {
@@ -928,9 +1107,9 @@ void Backend::prepareViewerMedia() {
 }
 
 void Backend::retryViewerMedia() {
-    if (!m_viewerOpen || m_viewerIndex < 0 || m_viewerIndex >= m_rowModel.totalAssets())
+    if (!m_viewerOpen || !m_rowModel.isLoaded(m_viewerIndex))
         return;
-    const LightAsset &a = m_rowModel.assets().at(m_viewerIndex);
+    const GridAsset &a = m_rowModel.assetRef(m_viewerIndex);
     if (a.isVideo())
         prepareViewerMedia();
     else if (a.isLivePhoto())
@@ -938,9 +1117,9 @@ void Backend::retryViewerMedia() {
 }
 
 void Backend::startLivePhotoPlayback() {
-    if (!m_viewerOpen || m_viewerIndex < 0 || m_viewerIndex >= m_rowModel.totalAssets())
+    if (!m_viewerOpen || !m_rowModel.isLoaded(m_viewerIndex))
         return;
-    const LightAsset &a = m_rowModel.assets().at(m_viewerIndex);
+    const LightAsset a = m_rowModel.assetDetail(m_viewerIndex);
     if (!a.isLivePhoto() || a.isVideo())
         return;
 
@@ -988,8 +1167,8 @@ void Backend::stopLivePhotoPlayback() {
         return;
     m_viewerLivePlaying = false;
     m_pendingLivePlay = false;
-    if (m_viewerOpen && m_viewerIndex >= 0 && m_viewerIndex < m_rowModel.totalAssets()
-        && !m_rowModel.assets().at(m_viewerIndex).isVideo()) {
+    if (m_viewerOpen && m_rowModel.isLoaded(m_viewerIndex)
+        && !m_rowModel.assetRef(m_viewerIndex).isVideo()) {
         m_viewerMediaLoading = false;
     }
     emit viewerMediaChanged();
@@ -1006,11 +1185,12 @@ void Backend::setFocusedIndex(int flatIndex) {
     if (m_rowModel.totalAssets() == 0)
         return;
     const int clamped = qBound(0, flatIndex, m_rowModel.totalAssets() - 1);
-    const QString key = m_rowModel.assets().at(clamped).compositeKey();
-    if (m_focusedIndex == clamped && m_focusedKey == key)
+    // Before its photo has loaded (startup), focus is kept by index and keyed once it arrives.
+    const AssetLocator locator = m_rowModel.locatorAt(clamped);
+    if (m_focusedIndex == clamped && m_focused.key == locator.key)
         return;
     m_focusedIndex = clamped;
-    m_focusedKey = key;
+    m_focused = locator;
     const int row = m_rowModel.rowForAssetIndex(clamped);
     if (row >= 0)
         updateActiveMonthForRow(row);
@@ -1064,17 +1244,18 @@ void Backend::moveFocusEnd() {
 }
 
 int Backend::jumpToYearMonth(int year, int month) {
-    const auto &rows = m_rowModel.rows();
-    if (rows.isEmpty())
+    const int rowCount = m_rowModel.rowCount();
+    if (rowCount == 0)
         return -1;
-    const int row = qBound(0, m_rowModel.firstRowForYearMonth(year, month), rows.size() - 1);
-    for (int r = row; r < rows.size(); ++r) {
-        if (!rows[r].isHeader && rows[r].count > 0) {
-            setFocusedIndex(rows[r].startIndex);
+    const int row = qBound(0, m_rowModel.firstRowForYearMonth(year, month), rowCount - 1);
+    for (int r = row; r < rowCount; ++r) {
+        const PhotoRowModel::GridRow gridRow = m_rowModel.rowAt(r);
+        if (!gridRow.isHeader && gridRow.count > 0) {
+            setFocusedIndex(gridRow.startIndex);
             break;
         }
     }
-    prioritizeViewport(row, qMin(rows.size() - 1, row + 12));
+    prioritizeViewport(row, qMin(rowCount - 1, row + 12));
     return row;
 }
 
@@ -1092,29 +1273,33 @@ void Backend::openFocused() {
 }
 
 void Backend::toggleSelected(int flatIndex) {
-    if (flatIndex < 0 || flatIndex >= m_rowModel.totalAssets())
+    if (!m_rowModel.isLoaded(flatIndex))
         return;
-    const QString key = m_rowModel.assets().at(flatIndex).compositeKey();
-    if (m_selectedKeys.contains(key))
-        m_selectedKeys.remove(key);
+    const AssetLocator locator = m_rowModel.locatorAt(flatIndex);
+    if (m_selectedKeys.contains(locator.key))
+        m_selectedKeys.remove(locator.key);
     else
-        m_selectedKeys.insert(key);
-    m_lastSelectedAnchorKey = key;
+        m_selectedKeys.insert(locator.key, locator);
+    m_lastSelectedAnchor = locator;
     ++m_selectionRevision;
     emit selectionChanged();
 }
 
 void Backend::selectRangeTo(int flatIndex) {
-    if (flatIndex < 0 || flatIndex >= m_rowModel.totalAssets())
+    if (!m_rowModel.isLoaded(flatIndex))
         return;
-    int anchor = m_lastSelectedAnchorKey.isEmpty() ? m_focusedIndex : m_rowModel.indexForKey(m_lastSelectedAnchorKey);
+    int anchor = m_lastSelectedAnchor.isValid() ? m_rowModel.findAsset(m_lastSelectedAnchor) : m_focusedIndex;
     if (anchor < 0)
         anchor = qMax(0, m_focusedIndex);
     const int lo = qMin(anchor, flatIndex);
     const int hi = qMax(anchor, flatIndex);
-    for (int i = lo; i <= hi; ++i)
-        m_selectedKeys.insert(m_rowModel.assets().at(i).compositeKey());
-    m_lastSelectedAnchorKey = m_rowModel.assets().at(flatIndex).compositeKey();
+    for (int i = lo; i <= hi; ++i) {
+        if (m_rowModel.isLoaded(i)) {
+            const AssetLocator locator = m_rowModel.locatorAt(i);
+            m_selectedKeys.insert(locator.key, locator);
+        }
+    }
+    m_lastSelectedAnchor = m_rowModel.locatorAt(flatIndex);
     ++m_selectionRevision;
     emit selectionChanged();
 }
@@ -1123,24 +1308,24 @@ void Backend::clearSelection() {
     if (m_selectedKeys.isEmpty())
         return;
     m_selectedKeys.clear();
-    m_lastSelectedAnchorKey.clear();
+    m_lastSelectedAnchor = {};
     ++m_selectionRevision;
     emit selectionChanged();
 }
 
 bool Backend::isSelected(int flatIndex) const {
-    if (flatIndex < 0 || flatIndex >= m_rowModel.totalAssets())
+    if (m_selectedKeys.isEmpty() || !m_rowModel.isLoaded(flatIndex))
         return false;
-    return m_selectedKeys.contains(m_rowModel.assets().at(flatIndex).compositeKey());
+    return m_selectedKeys.contains(m_rowModel.compositeKeyAt(flatIndex));
 }
 
 void Backend::prioritizeViewport(int firstRow, int lastRow) {
-    const auto &rows = m_rowModel.rows();
-    if (rows.isEmpty())
+    const int rowCount = m_rowModel.rowCount();
+    if (rowCount == 0)
         return;
 
-    const int lo = qBound(0, firstRow, rows.size() - 1);
-    const int hi = qBound(lo, lastRow, rows.size() - 1);
+    const int lo = qBound(0, firstRow, rowCount - 1);
+    const int hi = qBound(lo, lastRow, rowCount - 1);
     updateActiveMonthForRow(lo);
 
     if (!m_icloudSource || !m_icloudSource->isRunning())
@@ -1148,22 +1333,23 @@ void Backend::prioritizeViewport(int firstRow, int lastRow) {
 
     QStringList missingICloudIds;
     QSet<QString> currentMissingSet;
-    const auto &items = m_rowModel.assets();
     for (int r = lo; r <= hi; ++r) {
-        const auto &row = rows[r];
+        const PhotoRowModel::GridRow row = m_rowModel.rowAt(r);
         if (row.isHeader)
             continue;
         for (int k = 0; k < row.count; ++k) {
             const int idx = row.startIndex + k;
-            if (idx < 0 || idx >= items.size())
+            if (!m_rowModel.isLoaded(idx))
                 continue;
-            const LightAsset &a = items[idx];
-            if (a.isLocal() || a.sourceId != QLatin1String("icloud"))
+            const GridAsset &a = m_rowModel.assetRef(idx);
+            if (a.isLocal() || a.field(GridAsset::SourceId) != "icloud")
                 continue;
-            const QString thumbKey = a.thumbChecksum.isEmpty() ? a.compositeKey() : a.thumbChecksum;
+            const QString thumbChecksum = a.string(GridAsset::ThumbChecksum);
+            const QString thumbKey = thumbChecksum.isEmpty() ? a.compositeKey() : thumbChecksum;
             if (m_cache.lookupPath(thumbKey, CacheTier::Thumb, false).isEmpty()) {
-                missingICloudIds.push_back(a.assetId);
-                currentMissingSet.insert(a.assetId);
+                const QString id = a.assetId();
+                missingICloudIds.push_back(id);
+                currentMissingSet.insert(id);
             }
         }
     }
@@ -1187,10 +1373,10 @@ void Backend::prioritizeViewport(int firstRow, int lastRow) {
 
 void Backend::copyAssetToClipboard(int flatIndex) {
     const int idx = (flatIndex >= 0) ? flatIndex : (m_viewerOpen ? m_viewerIndex : m_focusedIndex);
-    if (idx < 0 || idx >= m_rowModel.totalAssets())
+    if (!m_rowModel.isLoaded(idx))
         return;
 
-    const LightAsset &a = m_rowModel.assets().at(idx);
+    const LightAsset a = m_rowModel.assetDetail(idx);
     QString path;
     if (a.isLocal()) {
         path = a.localPath;
@@ -1274,18 +1460,18 @@ void Backend::exportCurrentOrSelected() {
     QVector<LightAsset> targets;
     if (!m_selectedKeys.isEmpty()) {
         QList<int> indices;
-        for (const QString &key : m_selectedKeys) {
-            const int idx = m_rowModel.indexForKey(key);
+        for (const AssetLocator &locator : std::as_const(m_selectedKeys)) {
+            const int idx = m_rowModel.findAsset(locator);
             if (idx >= 0)
                 indices.push_back(idx);
         }
         std::sort(indices.begin(), indices.end());
         for (int idx : indices)
-            targets.push_back(m_rowModel.assets().at(idx));
+            targets.push_back(m_rowModel.assetDetail(idx));
     } else {
         const int idx = m_viewerOpen ? m_viewerIndex : m_focusedIndex;
-        if (idx >= 0 && idx < m_rowModel.totalAssets())
-            targets.push_back(m_rowModel.assets().at(idx));
+        if (m_rowModel.isLoaded(idx))
+            targets.push_back(m_rowModel.assetDetail(idx));
     }
 
     if (targets.isEmpty())
@@ -1436,11 +1622,11 @@ QVariantList Backend::dragUrlsForIndex(int flatIndex) const {
     // Strictly side-effect-free! Never triggers network downloads while scrolling.
     QVariantList urls;
     QList<int> indices;
-    if (flatIndex >= 0 && flatIndex < m_rowModel.totalAssets()) {
-        const QString clickedKey = m_rowModel.assets().at(flatIndex).compositeKey();
+    if (m_rowModel.isLoaded(flatIndex)) {
+        const QString clickedKey = m_rowModel.compositeKeyAt(flatIndex);
         if (!m_selectedKeys.isEmpty() && m_selectedKeys.contains(clickedKey)) {
-            for (const QString &key : m_selectedKeys) {
-                const int idx = m_rowModel.indexForKey(key);
+            for (const AssetLocator &locator : std::as_const(m_selectedKeys)) {
+                const int idx = m_rowModel.findAsset(locator);
                 if (idx >= 0)
                     indices.push_back(idx);
             }
@@ -1451,7 +1637,7 @@ QVariantList Backend::dragUrlsForIndex(int flatIndex) const {
     }
 
     for (int idx : indices) {
-        const LightAsset &a = m_rowModel.assets().at(idx);
+        const LightAsset a = m_rowModel.assetDetail(idx);
         QString path = resolveExportableFile(a);
         if (path.isEmpty() && !a.isLocal()) {
             const QString displayKey = !a.editedChecksum.isEmpty() ? a.editedChecksum : a.compositeKey();
@@ -1507,7 +1693,8 @@ void Backend::removeLocalFolder(const QString &sourceId) {
     m_db.removeSource(sourceId);
     if (m_activeSourceId == sourceId)
         m_activeSourceId.clear();
-    reloadCatalog();
+    // Its rows were deleted, not tombstoned: read the view again from scratch.
+    reloadCatalog(ReloadKind::Full);
     emit viewChanged();
 }
 

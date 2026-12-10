@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import hashlib
 import json
@@ -10,7 +11,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator
 
 from . import schema
 
@@ -68,8 +69,23 @@ class ZoneState:
     crawl_offset: int = 0
 
 
+# Rows per tombstone write transaction. Marking a row deleted rewrites it in the four
+# is_deleted indexes: about 8 us a row at 300k assets, so 500 rows hold the WAL write
+# lock for ~4 ms (sync/tests/scale_harness.py).
+TOMBSTONE_TXN_ROWS = 500
+# Bulk writers pause about as long as they held the write lock (at most this long)
+# before the next transaction. Back-to-back transactions otherwise starve the UI's
+# writers, whose busy handler sleeps up to 100 ms between attempts.
+BULK_PACE_MAX_SEC = 0.05
+
+
 class SyncDatabase:
-    """Thread-safe SQLite WAL writer for chitra-sync."""
+    """Thread-safe SQLite WAL writer for chitra-sync.
+
+    Every write goes through ``_write()``: one ``BEGIN IMMEDIATE`` transaction
+    under the connection lock, with the time it holds the database write lock
+    recorded so the scale harness can check UI writers are never starved.
+    """
 
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
@@ -77,6 +93,10 @@ class SyncDatabase:
         # Raises schema.SchemaError if the catalog is too new or can't be upgraded.
         self.migration = schema.migrate(self.db_path)
         self._lock = threading.Lock()
+        self._txn_count = 0
+        self._txn_total_ms = 0.0
+        self._txn_max_ms = 0.0
+        self._last_hold_sec = 0.0
         self._conn = sqlite3.connect(str(self.db_path), timeout=10.0, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         with self._lock:
@@ -84,6 +104,56 @@ class SyncDatabase:
             self._conn.execute("PRAGMA synchronous = NORMAL;")
             self._conn.execute("PRAGMA busy_timeout = 5000;")
             self._conn.execute("PRAGMA foreign_keys = ON;")
+
+    @contextlib.contextmanager
+    def _write(self) -> Iterator[sqlite3.Cursor]:
+        """One write transaction; commits on success, rolls back on any error."""
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("BEGIN IMMEDIATE;")
+            started = time.perf_counter()
+            try:
+                yield cur
+                self._conn.commit()
+            except BaseException:
+                self._conn.rollback()
+                raise
+            finally:
+                held_ms = (time.perf_counter() - started) * 1000.0
+                self._last_hold_sec = held_ms / 1000.0
+                self._txn_count += 1
+                self._txn_total_ms += held_ms
+                if held_ms > self._txn_max_ms:
+                    self._txn_max_ms = held_ms
+
+    def pace_bulk_write(self) -> None:
+        """Leave the write lock free for about as long as the last transaction held it."""
+        time.sleep(min(self._last_hold_sec, BULK_PACE_MAX_SEC))
+
+    def txn_stats(self) -> dict[str, float]:
+        """Write transactions since the last reset: count, max and mean lock hold (ms)."""
+        with self._lock:
+            n = self._txn_count
+            return {
+                "count": n,
+                "max_ms": round(self._txn_max_ms, 2),
+                "mean_ms": round(self._txn_total_ms / n, 3) if n else 0.0,
+                "total_ms": round(self._txn_total_ms, 1),
+            }
+
+    def reset_txn_stats(self) -> None:
+        with self._lock:
+            self._txn_count = 0
+            self._txn_total_ms = 0.0
+            self._txn_max_ms = 0.0
+
+    def checkpoint(self) -> None:
+        """PASSIVE WAL checkpoint after a sync: never waits for readers or writers."""
+        with self._lock:
+            try:
+                self._conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
+            except sqlite3.Error:
+                pass
 
     def close(self) -> None:
         with self._lock:
@@ -95,8 +165,8 @@ class SyncDatabase:
 
     def ensure_icloud_source(self, redacted_apple_id: str) -> None:
         cfg = json.dumps({"appleId": redacted_apple_id})
-        with self._lock:
-            self._conn.execute(
+        with self._write() as cur:
+            cur.execute(
                 """
                 INSERT INTO sources (source_id, kind, label, config_json, last_opened_epoch_ms)
                 VALUES ('icloud', 'icloud', 'iCloud Photos', ?, 0)
@@ -104,7 +174,6 @@ class SyncDatabase:
                 """,
                 (cfg,),
             )
-            self._conn.commit()
 
     def get_zone_state(self, zone_name: str, source_id: str = "icloud") -> ZoneState | None:
         with self._lock:
@@ -145,8 +214,8 @@ class SyncDatabase:
             else "COALESCE(excluded.sync_token, sync_zones.sync_token)"
         )
         offset_expr = "excluded.crawl_offset" if crawl_offset is not None else "sync_zones.crawl_offset"
-        with self._lock:
-            self._conn.execute(
+        with self._write() as cur:
+            cur.execute(
                 f"""
                 INSERT INTO sync_zones (
                     source_id, zone_name, sync_token, total_remote_count,
@@ -170,7 +239,27 @@ class SyncDatabase:
                     int(crawl_offset or 0),
                 ),
             )
-            self._conn.commit()
+
+    def save_sync_token(self, zone_name: str, sync_token: str, source_id: str = "icloud") -> None:
+        """Checkpoint a changes/zone cursor after every change before it has been applied."""
+        with self._write() as cur:
+            cur.execute(
+                "UPDATE sync_zones SET sync_token = ?, last_sync_epoch_ms = ? WHERE source_id = ? AND zone_name = ?",
+                (sync_token, int(time.time() * 1000), source_id, zone_name),
+            )
+
+    def zone_crawl_frontier_ms(self, zone_name: str, source_id: str = "icloud") -> int | None:
+        """Capture time of the oldest asset the newest-first crawl has stored for a zone.
+
+        Before ``initial_crawl_done`` every row of the zone came from the crawl,
+        which stores the remote album newest first, so this is where it stopped.
+        """
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT MIN(capture_epoch_ms) FROM assets WHERE source_id = ? AND zone_name = ? AND capture_epoch_ms > 0",
+                (source_id, zone_name),
+            ).fetchone()
+        return int(row[0]) if row is not None and row[0] is not None else None
 
     def count_zone_assets(self, zone_name: str, source_id: str = "icloud") -> int:
         with self._lock:
@@ -197,8 +286,8 @@ class SyncDatabase:
         if not batch:
             if zone_name is not None and crawl_offset is not None:
                 now_ms = int(time.time() * 1000)
-                with self._lock:
-                    self._conn.execute(
+                with self._write() as cur:
+                    cur.execute(
                         """
                         UPDATE sync_zones
                         SET crawl_offset = MAX(crawl_offset, ?), last_sync_epoch_ms = ?
@@ -206,7 +295,6 @@ class SyncDatabase:
                         """,
                         (int(crawl_offset), now_ms, source_id, zone_name),
                     )
-                    self._conn.commit()
             return (0, 0)
 
         master_params = [
@@ -245,93 +333,86 @@ class SyncDatabase:
             for r in batch
         ]
 
-        with self._lock:
-            cur = self._conn.cursor()
-            cur.execute("BEGIN IMMEDIATE;")
-            try:
-                before_masters = self._conn.total_changes
-                cur.executemany(
-                    """
-                    INSERT INTO masters (
-                        source_id, master_id, filename, item_type, width, height,
-                        original_checksum, thumb_checksum, medium_checksum, resources_json, is_deleted
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(source_id, master_id) DO UPDATE SET
-                        filename = CASE WHEN excluded.filename != '' THEN excluded.filename ELSE masters.filename END,
-                        item_type = excluded.item_type,
-                        width = CASE WHEN excluded.width > 0 THEN excluded.width ELSE masters.width END,
-                        height = CASE WHEN excluded.height > 0 THEN excluded.height ELSE masters.height END,
-                        original_checksum = CASE WHEN excluded.original_checksum != '' THEN excluded.original_checksum ELSE masters.original_checksum END,
-                        thumb_checksum = CASE WHEN excluded.thumb_checksum != '' THEN excluded.thumb_checksum ELSE masters.thumb_checksum END,
-                        medium_checksum = CASE WHEN excluded.medium_checksum != '' THEN excluded.medium_checksum ELSE masters.medium_checksum END,
-                        resources_json = '{}',
-                        is_deleted = excluded.is_deleted
-                    WHERE
-                        (excluded.filename != '' AND excluded.filename IS NOT masters.filename)
-                        OR excluded.item_type IS NOT masters.item_type
-                        OR (excluded.width > 0 AND excluded.width IS NOT masters.width)
-                        OR (excluded.height > 0 AND excluded.height IS NOT masters.height)
-                        OR (excluded.original_checksum != '' AND excluded.original_checksum IS NOT masters.original_checksum)
-                        OR (excluded.thumb_checksum != '' AND excluded.thumb_checksum IS NOT masters.thumb_checksum)
-                        OR (excluded.medium_checksum != '' AND excluded.medium_checksum IS NOT masters.medium_checksum)
-                        OR excluded.is_deleted IS NOT masters.is_deleted
-                    """,
-                    master_params,
-                )
-                master_changes = self._conn.total_changes - before_masters
+        with self._write() as cur:
+            before_masters = self._conn.total_changes
+            cur.executemany(
+                """
+                INSERT INTO masters (
+                    source_id, master_id, filename, item_type, width, height,
+                    original_checksum, thumb_checksum, medium_checksum, resources_json, is_deleted
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(source_id, master_id) DO UPDATE SET
+                    filename = CASE WHEN excluded.filename != '' THEN excluded.filename ELSE masters.filename END,
+                    item_type = excluded.item_type,
+                    width = CASE WHEN excluded.width > 0 THEN excluded.width ELSE masters.width END,
+                    height = CASE WHEN excluded.height > 0 THEN excluded.height ELSE masters.height END,
+                    original_checksum = CASE WHEN excluded.original_checksum != '' THEN excluded.original_checksum ELSE masters.original_checksum END,
+                    thumb_checksum = CASE WHEN excluded.thumb_checksum != '' THEN excluded.thumb_checksum ELSE masters.thumb_checksum END,
+                    medium_checksum = CASE WHEN excluded.medium_checksum != '' THEN excluded.medium_checksum ELSE masters.medium_checksum END,
+                    resources_json = '{}',
+                    is_deleted = excluded.is_deleted
+                WHERE
+                    (excluded.filename != '' AND excluded.filename IS NOT masters.filename)
+                    OR excluded.item_type IS NOT masters.item_type
+                    OR (excluded.width > 0 AND excluded.width IS NOT masters.width)
+                    OR (excluded.height > 0 AND excluded.height IS NOT masters.height)
+                    OR (excluded.original_checksum != '' AND excluded.original_checksum IS NOT masters.original_checksum)
+                    OR (excluded.thumb_checksum != '' AND excluded.thumb_checksum IS NOT masters.thumb_checksum)
+                    OR (excluded.medium_checksum != '' AND excluded.medium_checksum IS NOT masters.medium_checksum)
+                    OR excluded.is_deleted IS NOT masters.is_deleted
+                """,
+                master_params,
+            )
+            master_changes = self._conn.total_changes - before_masters
 
-                before_assets = self._conn.total_changes
-                cur.executemany(
-                    """
-                    INSERT INTO assets (
-                        source_id, asset_id, zone_name, master_id,
-                        capture_epoch_ms, tz_offset_sec, local_day, added_epoch_ms,
-                        is_favorite, is_hidden, is_deleted, is_live_photo,
-                        has_adjustments, edited_checksum, local_path
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')
-                    ON CONFLICT(source_id, asset_id) DO UPDATE SET
-                        zone_name = excluded.zone_name,
-                        master_id = excluded.master_id,
-                        capture_epoch_ms = excluded.capture_epoch_ms,
-                        tz_offset_sec = excluded.tz_offset_sec,
-                        local_day = excluded.local_day,
-                        is_favorite = excluded.is_favorite,
-                        is_hidden = excluded.is_hidden,
-                        is_deleted = excluded.is_deleted,
-                        is_live_photo = excluded.is_live_photo,
-                        has_adjustments = excluded.has_adjustments,
-                        edited_checksum = excluded.edited_checksum
-                    WHERE
-                        excluded.zone_name IS NOT assets.zone_name
-                        OR excluded.master_id IS NOT assets.master_id
-                        OR excluded.capture_epoch_ms IS NOT assets.capture_epoch_ms
-                        OR excluded.tz_offset_sec IS NOT assets.tz_offset_sec
-                        OR excluded.local_day IS NOT assets.local_day
-                        OR excluded.is_favorite IS NOT assets.is_favorite
-                        OR excluded.is_hidden IS NOT assets.is_hidden
-                        OR excluded.is_deleted IS NOT assets.is_deleted
-                        OR excluded.is_live_photo IS NOT assets.is_live_photo
-                        OR excluded.has_adjustments IS NOT assets.has_adjustments
-                        OR excluded.edited_checksum IS NOT assets.edited_checksum
-                    """,
-                    asset_params,
-                )
-                asset_changes = self._conn.total_changes - before_assets
+            before_assets = self._conn.total_changes
+            cur.executemany(
+                """
+                INSERT INTO assets (
+                    source_id, asset_id, zone_name, master_id,
+                    capture_epoch_ms, tz_offset_sec, local_day, added_epoch_ms,
+                    is_favorite, is_hidden, is_deleted, is_live_photo,
+                    has_adjustments, edited_checksum, local_path
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')
+                ON CONFLICT(source_id, asset_id) DO UPDATE SET
+                    zone_name = excluded.zone_name,
+                    master_id = excluded.master_id,
+                    capture_epoch_ms = excluded.capture_epoch_ms,
+                    tz_offset_sec = excluded.tz_offset_sec,
+                    local_day = excluded.local_day,
+                    is_favorite = excluded.is_favorite,
+                    is_hidden = excluded.is_hidden,
+                    is_deleted = excluded.is_deleted,
+                    is_live_photo = excluded.is_live_photo,
+                    has_adjustments = excluded.has_adjustments,
+                    edited_checksum = excluded.edited_checksum
+                WHERE
+                    excluded.zone_name IS NOT assets.zone_name
+                    OR excluded.master_id IS NOT assets.master_id
+                    OR excluded.capture_epoch_ms IS NOT assets.capture_epoch_ms
+                    OR excluded.tz_offset_sec IS NOT assets.tz_offset_sec
+                    OR excluded.local_day IS NOT assets.local_day
+                    OR excluded.is_favorite IS NOT assets.is_favorite
+                    OR excluded.is_hidden IS NOT assets.is_hidden
+                    OR excluded.is_deleted IS NOT assets.is_deleted
+                    OR excluded.is_live_photo IS NOT assets.is_live_photo
+                    OR excluded.has_adjustments IS NOT assets.has_adjustments
+                    OR excluded.edited_checksum IS NOT assets.edited_checksum
+                """,
+                asset_params,
+            )
+            asset_changes = self._conn.total_changes - before_assets
 
-                if zone_name is not None and crawl_offset is not None:
-                    now_ms = int(time.time() * 1000)
-                    cur.execute(
-                        """
-                        UPDATE sync_zones
-                        SET crawl_offset = MAX(crawl_offset, ?), last_sync_epoch_ms = ?
-                        WHERE source_id = ? AND zone_name = ?
-                        """,
-                        (int(crawl_offset), now_ms, source_id, zone_name),
-                    )
-                self._conn.commit()
-            except Exception:
-                self._conn.rollback()
-                raise
+            if zone_name is not None and crawl_offset is not None:
+                now_ms = int(time.time() * 1000)
+                cur.execute(
+                    """
+                    UPDATE sync_zones
+                    SET crawl_offset = MAX(crawl_offset, ?), last_sync_epoch_ms = ?
+                    WHERE source_id = ? AND zone_name = ?
+                    """,
+                    (int(crawl_offset), now_ms, source_id, zone_name),
+                )
 
         total_changed = max(asset_changes, master_changes)
         if total_changed == 0:
@@ -340,26 +421,58 @@ class SyncDatabase:
         changed_deleted = min(deleted_in_batch, total_changed)
         return (total_changed - changed_deleted, changed_deleted)
 
-    def mark_asset_deleted(self, asset_id: str, source_id: str = "icloud") -> None:
-        with self._lock:
-            self._conn.execute(
-                "UPDATE assets SET is_deleted = 1 WHERE source_id = ? AND asset_id = ?",
-                (source_id, asset_id),
-            )
-            self._conn.commit()
+    def apply_tombstones(
+        self,
+        asset_ids: Iterable[str] = (),
+        master_ids: Iterable[str] = (),
+        *,
+        source_id: str = "icloud",
+        txn_rows: int | None = None,
+    ) -> int:
+        """Mark tombstoned assets (and every asset of a tombstoned master) deleted.
+
+        Rows are kept with ``is_deleted = 1``; nothing is removed here. Work is
+        split into transactions of at most ``txn_rows`` names so a mass-delete
+        delta never holds the write lock for long. Returns the number of asset
+        rows that changed from active to deleted.
+        """
+        aids = list(dict.fromkeys(a for a in asset_ids if a))
+        mids = list(dict.fromkeys(m for m in master_ids if m))
+        changed = 0
+        step = max(1, int(txn_rows or TOMBSTONE_TXN_ROWS))
+        for start in range(0, len(aids), step):
+            chunk = aids[start : start + step]
+            with self._write() as cur:
+                before = self._conn.total_changes
+                cur.executemany(
+                    "UPDATE assets SET is_deleted = 1 WHERE source_id = ? AND asset_id = ? AND is_deleted = 0",
+                    [(source_id, a) for a in chunk],
+                )
+                changed += self._conn.total_changes - before
+            self.pace_bulk_write()
+        for start in range(0, len(mids), step):
+            chunk_json = json.dumps(mids[start : start + step])
+            with self._write() as cur:
+                cur.execute(
+                    "UPDATE masters SET is_deleted = 1 WHERE source_id = ? AND is_deleted = 0 "
+                    "AND master_id IN (SELECT value FROM json_each(?))",
+                    (source_id, chunk_json),
+                )
+                # No index on assets.master_id: one scan per chunk, not one per master.
+                cur.execute(
+                    "UPDATE assets SET is_deleted = 1 WHERE source_id = ? AND is_deleted = 0 "
+                    "AND master_id IN (SELECT value FROM json_each(?))",
+                    (source_id, chunk_json),
+                )
+                changed += cur.rowcount
+            self.pace_bulk_write()
+        return changed
+
+    def mark_asset_deleted(self, asset_id: str, source_id: str = "icloud") -> int:
+        return self.apply_tombstones([asset_id], source_id=source_id)
 
     def mark_master_deleted(self, master_id: str, source_id: str = "icloud") -> int:
-        with self._lock:
-            self._conn.execute(
-                "UPDATE masters SET is_deleted = 1 WHERE source_id = ? AND master_id = ?",
-                (source_id, master_id),
-            )
-            cur = self._conn.execute(
-                "UPDATE assets SET is_deleted = 1 WHERE source_id = ? AND master_id = ?",
-                (source_id, master_id),
-            )
-            self._conn.commit()
-            return cur.rowcount
+        return self.apply_tombstones((), [master_id], source_id=source_id)
 
     def lookup_asset_zone(self, asset_id: str, source_id: str = "icloud") -> dict[str, Any] | None:
         with self._lock:
@@ -389,7 +502,7 @@ class SyncDatabase:
                 placeholders = ",".join("?" for _ in chunk)
                 rows = self._conn.execute(
                     f"""
-                    SELECT a.asset_id, a.zone_name, a.master_id, a.edited_checksum,
+                    SELECT a.asset_id, a.zone_name, a.master_id, a.edited_checksum, a.capture_epoch_ms,
                            a.is_live_photo, a.has_adjustments,
                            m.filename, m.item_type, m.thumb_checksum, m.medium_checksum, m.original_checksum
                     FROM assets a
@@ -417,26 +530,19 @@ class SyncDatabase:
         batch = list(keys)
         if not batch:
             return 0
-        with self._lock:
-            cur = self._conn.cursor()
-            cur.execute("BEGIN IMMEDIATE;")
-            try:
-                before = self._conn.total_changes
-                cur.executemany(
-                    "DELETE FROM cache_entries WHERE cache_key = ? AND tier = ?",
-                    batch,
-                )
-                deleted = self._conn.total_changes - before
-                self._conn.commit()
-            except Exception:
-                self._conn.rollback()
-                raise
+        with self._write() as cur:
+            before = self._conn.total_changes
+            cur.executemany(
+                "DELETE FROM cache_entries WHERE cache_key = ? AND tier = ?",
+                batch,
+            )
+            deleted = self._conn.total_changes - before
         return deleted
 
     def record_cache_entry(self, cache_key: str, tier: str, rel_path: str, size_bytes: int) -> None:
         now_ms = int(time.time() * 1000)
-        with self._lock:
-            self._conn.execute(
+        with self._write() as cur:
+            cur.execute(
                 """
                 INSERT INTO cache_entries (cache_key, tier, rel_path, size_bytes, last_access_epoch_ms)
                 VALUES (?, ?, ?, ?, ?)
@@ -447,4 +553,3 @@ class SyncDatabase:
                 """,
                 (cache_key, tier, rel_path, size_bytes, now_ms),
             )
-            self._conn.commit()
