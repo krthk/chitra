@@ -199,13 +199,13 @@ QColor Theme::color(const QString &key) const {
     return fallbackColors().value(key, fallbackColors().value("foreground"));
 }
 
-QVariantMap Theme::colors() const {
+void Theme::rebuildColorMap() {
     QVariantMap colors;
     for (auto it = fallbackColors().begin(); it != fallbackColors().end(); ++it)
         colors.insert(it.key(), it.value());
     for (auto it = m_colors.begin(); it != m_colors.end(); ++it)
         colors.insert(it.key(), it.value());
-    return colors;
+    m_colorMap = colors;
 }
 
 // Black or white, whichever reads on the accent (WCAG relative luminance).
@@ -233,9 +233,12 @@ void Theme::reload() {
 
     const Palette palette = readThemeColors(m_directory + "/theme/colors.toml");
     const bool light = palette.colors.isEmpty() ? false : palette.light;
-    if (palette.colors != m_colors || light != m_light) {
+    if (palette.colors != m_colors || light != m_light || m_colorMap.isEmpty()) {
+        const bool paletteChanged = palette.colors != m_colors || light != m_light;
         m_colors = palette.colors;
         m_light = light;
-        emit changed();
+        rebuildColorMap();
+        if (paletteChanged)
+            emit changed();
     }
 }

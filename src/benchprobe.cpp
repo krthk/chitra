@@ -25,6 +25,7 @@
 #include <cstdio>
 #include <functional>
 
+#include <malloc.h>
 #include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
@@ -116,6 +117,87 @@ QJsonObject procStatusKb(const QStringList &keys) {
             out.insert(key, line.mid(colon + 1).trimmed().split(' ').value(0).toDouble() / 1024.0); // kB -> MB
     }
     return out;
+}
+
+// Where the resident memory sits, from /proc/self/smaps: the main malloc heap,
+// other anonymous mappings (thread arenas, large allocations, thread stacks),
+// shared libraries and other mapped files. Values in MB.
+QJsonObject smapsBreakdown() {
+    QFile f(QStringLiteral("/proc/self/smaps"));
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    struct Bucket { double rssKb = 0; double anonKb = 0; int maps = 0; };
+    QHash<QString, Bucket> buckets;
+    QString current;
+    for (const QByteArray &line : f.readAll().split('\n')) {
+        if (line.isEmpty())
+            continue;
+        // Mapping header: "start-end perms offset dev inode [path]".
+        // Field lines start with a capitalised key ("Rss:"); headers with a hex address.
+        const int dash = line.indexOf('-');
+        if (QByteArray("0123456789abcdef").contains(line.at(0)) && dash > 0 && dash < line.indexOf(' ')) {
+            const QList<QByteArray> parts = line.simplified().split(' ');
+            const QString path = parts.size() >= 6 ? QString::fromUtf8(parts.mid(5).join(' ')) : QString();
+            const QList<QByteArray> range = parts.value(0).split('-');
+            const qint64 sizeKb = (range.value(1).toLongLong(nullptr, 16) - range.value(0).toLongLong(nullptr, 16)) / 1024;
+            if (path == QLatin1String("[heap]"))
+                current = QStringLiteral("heap_brk");
+            else if (path == QLatin1String("[stack]"))
+                current = QStringLiteral("main_stack");
+            else if (path.startsWith(QLatin1Char('[')))
+                current = QStringLiteral("kernel_special");
+            else if (path.isEmpty())
+                current = sizeKb >= 60 * 1024 ? QStringLiteral("anon_large_maps") : QStringLiteral("anon_small_maps");
+            else if (path.contains(QLatin1String(".so")))
+                current = QStringLiteral("shared_libraries");
+            else if (path.startsWith(QLatin1String("/memfd:")) || path.startsWith(QLatin1String("/dev/")))
+                current = QStringLiteral("shm_dev");
+            else
+                current = QStringLiteral("other_files");
+            buckets[current].maps += 1;
+            continue;
+        }
+        if (current.isEmpty())
+            continue;
+        if (line.startsWith("Rss:"))
+            buckets[current].rssKb += line.mid(4).trimmed().split(' ').value(0).toDouble();
+        else if (line.startsWith("Anonymous:"))
+            buckets[current].anonKb += line.mid(10).trimmed().split(' ').value(0).toDouble();
+    }
+    QJsonObject out;
+    for (auto it = buckets.cbegin(); it != buckets.cend(); ++it)
+        out.insert(it.key(), QJsonObject{{QStringLiteral("rss"), it->rssKb / 1024.0},
+                                         {QStringLiteral("anon"), it->anonKb / 1024.0},
+                                         {QStringLiteral("maps"), it->maps}});
+    return out;
+}
+
+// glibc's view of the malloc heap across all arenas, in MB: what is in use,
+// what is free but still held, and what is mmapped for large blocks.
+QJsonObject mallocStats() {
+    const struct mallinfo2 mi = mallinfo2();
+    auto mb = [](size_t v) { return double(v) / (1024.0 * 1024.0); };
+    return QJsonObject{
+        {QStringLiteral("arena_brk_mb"), mb(mi.arena)},
+        {QStringLiteral("mmapped_blocks_mb"), mb(mi.hblkhd)},
+        {QStringLiteral("mmapped_blocks"), qint64(mi.hblks)},
+        {QStringLiteral("in_use_mb"), mb(mi.uordblks)},
+        {QStringLiteral("free_held_mb"), mb(mi.fordblks)},
+        {QStringLiteral("top_releasable_mb"), mb(mi.keepcost)},
+    };
+}
+
+// Decoded images currently held by visible QML Image items (width x height x 4).
+void sumImageItems(QQuickItem *item, int *count, double *bytes) {
+    for (QQuickItem *child : item->childItems()) {
+        if (child->inherits("QQuickImage") && child->property("status").toInt() == kImageReady) {
+            const qreal w = child->property("implicitWidth").toReal();
+            const qreal h = child->property("implicitHeight").toReal();
+            ++*count;
+            *bytes += w * h * 4.0;
+        }
+        sumImageItems(child, count, bytes);
+    }
 }
 
 QJsonArray loadedModules() {
@@ -447,6 +529,28 @@ private:
         m_memory.insert(QStringLiteral("steady"),
                         procStatusKb({QStringLiteral("VmRSS"), QStringLiteral("RssAnon"), QStringLiteral("RssFile"),
                                       QStringLiteral("RssShmem"), QStringLiteral("VmHWM")}));
+        // A breakdown of the steady RSS for F0.8 work; read after the gated numbers above.
+        {
+            int images = 0;
+            double imageBytes = 0;
+            sumImageItems(m_window->contentItem(), &images, &imageBytes);
+            QJsonObject breakdown{
+                {QStringLiteral("smaps_mb"), smapsBreakdown()},
+                {QStringLiteral("malloc"), mallocStats()},
+                {QStringLiteral("decoded_image_cache_mb"), double(m_backend->decodedImageCacheBytes()) / (1024.0 * 1024.0)},
+                {QStringLiteral("decoded_thumbnail_budget_mb"), double(m_backend->decodedThumbnailBudget()) / (1024.0 * 1024.0)},
+                {QStringLiteral("ready_image_items"), images},
+                {QStringLiteral("ready_image_items_mb"), imageBytes / (1024.0 * 1024.0)},
+                {QStringLiteral("threads"), threadCount()},
+            };
+            if (qEnvironmentVariableIsSet("CHITRA_BENCH_TRIM_PROBE")) {
+                malloc_trim(0);
+                breakdown.insert(QStringLiteral("after_malloc_trim"),
+                                 procStatusKb({QStringLiteral("VmRSS"), QStringLiteral("RssAnon")}));
+                breakdown.insert(QStringLiteral("malloc_after_trim"), mallocStats());
+            }
+            m_memory.insert(QStringLiteral("steady_breakdown"), breakdown);
+        }
         m_stage = Stage::Idle;
         GuiWatchdog::setStage(QStringLiteral("idle"));
         m_decoy = new QWindow();
@@ -458,7 +562,12 @@ private:
             measureIdle(QStringLiteral("unfocused"), active, [this] {
                 m_window->hide();
                 QTimer::singleShot(300, this, [this] {
-                    measureIdle(QStringLiteral("hidden"), m_window->isActive(), [this] { finish(); });
+                    measureIdle(QStringLiteral("hidden"), m_window->isActive(), [this] {
+                        // After the hidden window let go of decoded images (F0.8c).
+                        m_memory.insert(QStringLiteral("after_hidden"),
+                                        procStatusKb({QStringLiteral("VmRSS"), QStringLiteral("RssAnon")}));
+                        finish();
+                    });
                 });
             });
         });

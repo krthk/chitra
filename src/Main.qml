@@ -677,10 +677,22 @@ ApplicationWindow {
                                 activeMonthLabel = backend.rowModel.monthLabelForRow(first)
                             }
 
+                            // Tiles kept alive (visible rows plus the ListView cacheBuffer) and their
+                            // device-pixel size size the decoded-thumbnail memory budget.
+                            readonly property int liveTiles: computedColumns
+                                * (Math.ceil((height + 2 * gridList.cacheBuffer) / Math.max(1, tileSize + tileGap)) + 1)
+                            readonly property int tilePixels: Math.ceil(tileSize * Screen.devicePixelRatio)
+                            function reportThumbnailViewport() {
+                                backend.setThumbnailViewport(liveTiles, tilePixels)
+                            }
+                            onLiveTilesChanged: Qt.callLater(gridArea.reportThumbnailViewport)
+                            onTilePixelsChanged: Qt.callLater(gridArea.reportThumbnailViewport)
+
                             onComputedColumnsChanged: backend.rowModel.columns = computedColumns
                             Component.onCompleted: {
                                 backend.rowModel.columns = computedColumns
                                 Qt.callLater(gridArea.updateActiveMonth)
+                                Qt.callLater(gridArea.reportThumbnailViewport)
                             }
 
                             ListView {
@@ -1435,7 +1447,10 @@ ApplicationWindow {
             radius: theme.radius
         }
         standardButtons: Dialog.Close
-        onOpened: budgetSpinBox.value = backend.originalsBudgetGb
+        onOpened: {
+            budgetSpinBox.value = backend.originalsBudgetGb
+            backend.refreshCacheStats()
+        }
 
         ColumnLayout {
             implicitWidth: 520
@@ -1455,6 +1470,38 @@ ApplicationWindow {
                         .arg(backend.cacheThumbMb.toLocaleString(Qt.locale(), 'f', 1))
                         .arg(backend.cacheOriginalsMb.toLocaleString(Qt.locale(), 'f', 1))
                         .arg(backend.originalsBudgetGb)
+                }
+            }
+
+            // Thumbnail disk use (F0.8c): files on disk, the whole library at today's
+            // average size, and the optional cap from settings.ini.
+            Label {
+                objectName: "thumbnailDiskLabel"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                font.pixelSize: 12
+                color: theme.colors.muted || theme.foreground
+                text: {
+                    const _lang = translator.language
+                    if (!debugDialog.opened)
+                        return ""
+                    const loc = Qt.locale()
+                    let lines = []
+                    if (backend.thumbnailFiles > 0)
+                        lines.push(qsTr("%1 thumbnails on disk; all %2 photos would take about %3 GB")
+                            .arg(backend.thumbnailFiles.toLocaleString(loc, 'f', 0))
+                            .arg(Math.max(backend.allCount, backend.thumbnailFiles).toLocaleString(loc, 'f', 0))
+                            .arg((backend.thumbnailProjectedMb / 1024).toLocaleString(loc, 'f', 1)))
+                    if (backend.thumbnailCapGb <= 0)
+                        lines.push(qsTr("Thumbnail cap: none, every thumbnail stays on disk"))
+                    else if (!isNaN(backend.thumbnailsKeptSince.getTime()))
+                        lines.push(qsTr("Thumbnail cap: %1 GB. Thumbnails from %2 on stay on disk; older ones download again when shown")
+                            .arg(backend.thumbnailCapGb.toLocaleString(loc, 'f', 1))
+                            .arg(backend.thumbnailsKeptSince.toLocaleDateString(loc, "MMMM yyyy")))
+                    else
+                        lines.push(qsTr("Thumbnail cap: %1 GB, not reached")
+                            .arg(backend.thumbnailCapGb.toLocaleString(loc, 'f', 1)))
+                    return lines.join("\n")
                 }
             }
 
