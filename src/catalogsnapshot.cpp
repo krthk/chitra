@@ -72,6 +72,7 @@ GridAsset GridAsset::fromLightAsset(const LightAsset &a) {
     g.width = a.width;
     g.height = a.height;
     g.flags = a.flags;
+    g.durationSec = a.durationSec;
     return g;
 }
 
@@ -90,12 +91,14 @@ LightAsset GridAsset::toLightAsset() const {
     a.width = width;
     a.height = height;
     a.flags = flags;
+    a.durationSec = durationSec;
     return a;
 }
 
 bool GridAsset::operator==(const GridAsset &o) const {
     return localDay == o.localDay && captureEpochMs == o.captureEpochMs && addedEpochMs == o.addedEpochMs
-        && width == o.width && height == o.height && flags == o.flags && text == o.text;
+        && width == o.width && height == o.height && flags == o.flags && durationSec == o.durationSec
+        && text == o.text;
 }
 
 bool gridOrderBefore(const GridAsset &a, const GridAsset &b) {

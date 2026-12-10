@@ -142,6 +142,7 @@ struct GenAsset {
     int localDay = 0;
     int aspect = 0;
     int thumbVariant = 0;
+    qint64 durationMs = 0; // videos only
     bool video = false;
     bool live = false;
     bool favorite = false;
@@ -187,6 +188,13 @@ QVector<GenAsset> generateAssets(Rng &rng, int count) {
             a.video = rng.chance(kVideoShare);
             a.aspect = pickAspect(rng, a.video);
             a.thumbVariant = rng.below(1 << 16);
+            // Runtimes from the variant, not new draws, so every other row stays as it was:
+            // mostly short clips, one in eight minutes long, one in 256 over an hour.
+            if (a.video) {
+                const int v = a.thumbVariant;
+                const qint64 sec = (v & 0xFF) == 0 ? 3600 + v % 1800 : (v & 7) == 0 ? 60 + v % 900 : 2 + v % 58;
+                a.durationMs = sec * 1000 + (v >> 8) % 1000;
+            }
             a.captureMs = t;
             a.tzOffset = tz;
             a.localDay = localDayFor(t, tz);
@@ -412,8 +420,8 @@ bool generateFixture(const FixtureOptions &opts, FixtureStats *stats, QString *e
     Stmt asset(db,
                "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, tz_offset_sec, "
                "local_day, added_epoch_ms, is_favorite, is_hidden, is_deleted, is_live_photo, has_adjustments, "
-               "edited_checksum, local_path) "
-               "VALUES ('icloud', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, '');");
+               "edited_checksum, local_path, duration_ms) "
+               "VALUES ('icloud', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, '', ?14);");
     Stmt cache(db,
                "INSERT INTO cache_entries (cache_key, tier, rel_path, size_bytes, last_access_epoch_ms) "
                "VALUES (?1, ?2, ?3, ?4, ?5);");
@@ -440,7 +448,7 @@ bool generateFixture(const FixtureOptions &opts, FixtureStats *stats, QString *e
         asset.text(1, a.assetId).text(2, a.zone).text(3, a.masterId)
             .integer(4, a.captureMs).integer(5, a.tzOffset).integer(6, a.localDay).integer(7, a.addedMs)
             .integer(8, a.favorite).integer(9, a.hidden).integer(10, a.deleted).integer(11, a.live)
-            .integer(12, !a.editedChecksum.isEmpty()).text(13, a.editedChecksum);
+            .integer(12, !a.editedChecksum.isEmpty()).text(13, a.editedChecksum).integer(14, a.durationMs);
         cache.text(1, a.thumbChecksum).text(2, QStringLiteral("thumb")).text(3, thumbPath)
             .integer(4, thumbSize[a.aspect][variant]).integer(5, kEndMs);
         if (!master.step() || !asset.step() || !cache.step())
@@ -458,12 +466,12 @@ bool generateFixture(const FixtureOptions &opts, FixtureStats *stats, QString *e
             ++s.displayEntries;
         }
 
-        hash.addData(QStringLiteral("%1|%2|%3|%4|%5|%6|%7|%8|%9|%10|%11|%12|%13|%14|%15|%16|%17\n")
+        hash.addData(QStringLiteral("%1|%2|%3|%4|%5|%6|%7|%8|%9|%10|%11|%12|%13|%14|%15|%16|%17|%18\n")
                          .arg(a.assetId, a.masterId, a.zone, a.filename, a.thumbChecksum, a.originalChecksum,
                               a.editedChecksum, thumbPath)
                          .arg(a.captureMs).arg(a.addedMs).arg(a.tzOffset).arg(a.localDay)
                          .arg(int(a.video)).arg(int(a.live)).arg(int(a.favorite)).arg(int(a.hidden))
-                         .arg(int(a.deleted))
+                         .arg(int(a.deleted)).arg(a.durationMs)
                          .toUtf8());
 
         ++s.assets;
@@ -565,8 +573,8 @@ bool generateFixture(const FixtureOptions &opts, FixtureStats *stats, QString *e
         Stmt sharedAsset(db,
                          "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, "
                          "tz_offset_sec, local_day, added_epoch_ms, is_favorite, is_hidden, is_deleted, "
-                         "is_live_photo, has_adjustments, edited_checksum, local_path) "
-                         "VALUES ('icloud_shared', ?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 0, 0, ?8, 0, '', '');");
+                         "is_live_photo, has_adjustments, edited_checksum, local_path, duration_ms) "
+                         "VALUES ('icloud_shared', ?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 0, 0, ?8, 0, '', '', ?9);");
         Stmt sharedSource(db,
                           "INSERT OR REPLACE INTO sources (source_id, kind, label, config_json, last_opened_epoch_ms) "
                           "VALUES ('icloud_shared', 'icloud_shared', 'Shared Albums', '{}', 0);");
@@ -586,7 +594,8 @@ bool generateFixture(const FixtureOptions &opts, FixtureStats *stats, QString *e
                     .integer(4, asp.width).integer(5, asp.height)
                     .text(6, a.originalChecksum).text(7, a.thumbChecksum);
                 sharedAsset.text(1, a.assetId).text(2, zone).text(3, a.masterId).integer(4, a.captureMs)
-                    .integer(5, a.tzOffset).integer(6, a.localDay).integer(7, a.addedMs).integer(8, a.live);
+                    .integer(5, a.tzOffset).integer(6, a.localDay).integer(7, a.addedMs).integer(8, a.live)
+                    .integer(9, a.durationMs);
                 cache.text(1, a.thumbChecksum).text(2, QStringLiteral("thumb")).text(3, thumbRel[a.aspect][variant])
                     .integer(4, thumbSize[a.aspect][variant]).integer(5, kEndMs);
                 if (!sharedMaster.step() || !sharedAsset.step() || !cache.step())

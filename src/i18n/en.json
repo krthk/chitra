@@ -164,6 +164,7 @@
   "VIDEO": "VIDEO",
   "Video file not found.": "Video file not found.",
   "Video not cached while offline.": "Video not cached while offline.",
+  "Video, %1": "Video, %1",
   "View %Ln in area": { "one": "View %Ln in area", "other": "View %Ln in area" },
   "View months →": "View months →",
   "Years": "Years",
