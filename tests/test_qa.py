@@ -98,6 +98,13 @@ class QaGateTests(unittest.TestCase):
             expected = "-DCMAKE_BUILD_TYPE=Debug" if profile == "sanitizer" else "-DCMAKE_BUILD_TYPE=Release"
             self.assertEqual(build_type_flags[0], expected)
 
+    def test_ctest_runs_serially_without_spare_cores(self):
+        self.assertEqual(qa.ctest_parallelism(1), 1)
+        self.assertEqual(qa.ctest_parallelism(2), 1)  # GitHub's private-repo runners
+        self.assertEqual(qa.ctest_parallelism(8), 2)
+        self.assertEqual(qa.ctest_parallelism(24), 6)
+        self.assertEqual(qa.ctest_parallelism(128), 8)
+
     def test_source_manifest_detects_edits_to_untracked_files(self):
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         source = self.root / "new_source.cpp"
