@@ -2949,6 +2949,18 @@ private slots:
                  qPrintable(QStringLiteral("detail pixels %1 / %2").arg(dark.name(), light.name())));
         QVERIFY(ui.snapshot("zoomed"));
 
+        // A pan loads the new region in the hidden slot and then frees the one it replaces,
+        // so only one screen-sized detail image stays decoded.
+        const int slotBefore = zoom->property("detailSlot").toInt();
+        pressKey(ui.window, Qt::Key_Right);
+        QTRY_VERIFY_WITH_TIMEOUT(zoom->property("detailSlot").toInt() != slotBefore
+                                     && zoom->property("detailReady").toBool(), 5000);
+        auto *stale = named(ui.root, slotBefore == 0 ? "viewerDetailA" : "viewerDetailB");
+        auto *shown = named(ui.root, slotBefore == 0 ? "viewerDetailB" : "viewerDetailA");
+        QVERIFY(stale && shown);
+        QCOMPARE(stale->property("source").toUrl(), QUrl());
+        QCOMPARE(shown->property("status").toInt(), 1);
+
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(!zoom->property("userZoomed").toBool());
         QVERIFY(ui.backend->viewerOpen());

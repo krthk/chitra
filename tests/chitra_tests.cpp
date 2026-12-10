@@ -3951,6 +3951,8 @@ private slots:
         QVERIFY(chitra::region::decodeRegion(dir.filePath("missing.jpg"), rect, rect.size()).isNull());
         QVERIFY(!chitra::region::orientedSize(dir.filePath("missing.jpg")).isValid());
         QVERIFY(chitra::region::decodeRegion(plain, rect, rect.size(), [] { return true; }).isNull());
+        // JPEGs never load libheif and its codecs (~6 MB RSS). Runs before the HEIF test.
+        QVERIFY(!chitra::region::heifLoadAttempted());
     }
 
     // #10: formats that can only decode whole refuse huge images instead of spiking RAM.
@@ -4005,6 +4007,16 @@ private slots:
             const QImage small = chitra::region::decodeRegion(path, r, QSize(32, 32));
             QCOMPARE(small.size(), QSize(32, 32));
             QVERIFY2(meanAbsDiff(small, oracle.copy(r).scaled(32, 32, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)) < 8.0, name);
+
+            // Pans reuse decoded tiles: the same region again comes from the tile cache and
+            // matches, and releasing the cache frees them.
+            QVERIFY(chitra::region::cachedTileBytes() > 0);
+            const qint64 cached = chitra::region::cachedTileBytes();
+            QCOMPARE(chitra::region::decodeRegion(path, r, r.size()), region);
+            QCOMPARE(chitra::region::cachedTileBytes(), cached);
+            chitra::region::releaseCaches();
+            QCOMPARE(chitra::region::cachedTileBytes(), qint64(0));
+            QCOMPARE(chitra::region::decodeRegion(path, r, r.size()), region);
         }
         // Rotated 90 CW, the top-left quadrant is the stored bottom-left tile (blue).
         const QImage rotated = chitra::region::decodeRegion(dir.filePath("grid-r.heic"), QRect(8, 8, 16, 16), QSize(16, 16));
@@ -4119,12 +4131,27 @@ private slots:
             return n;
         };
 
+        // A zoomed region that asks for an uncached original decodes the display image and
+        // never starts the download itself: only requestViewerOriginal() can, and cancel it.
+        {
+            std::unique_ptr<chitra::ThumbImageProvider> provider(backend.createImageProvider());
+            const auto detach = qScopeGuard([&] { backend.detachImageProvider(); });
+            const auto resp = requestImage(provider.get(),
+                                           QStringLiteral("region/icloud%7Cbad?s=original&x=0&y=0&w=0.5&h=0.5"),
+                                           QSize(64, 64));
+            QVERIFY(resp);
+            QTest::qWait(150);
+            QCOMPARE(originalCount(QStringLiteral("bad")), 0);
+        }
+
         // Newest first: plain, edited, bad.
         backend.openViewer(0);
         QCOMPARE(backend.viewerAsset().value(QStringLiteral("assetId")).toString(), QString("plain"));
         QVERIFY(!backend.viewerOriginalLoading());
         backend.requestViewerOriginal();
-        QVERIFY(backend.viewerOriginalLoading());
+        // Still checking the cache off the GUI thread: a repeat must not queue a second fetch.
+        backend.requestViewerOriginal();
+        QTRY_VERIFY(backend.viewerOriginalLoading() || backend.viewerOriginalReady());
         backend.requestViewerOriginal();
         QTRY_VERIFY(backend.viewerOriginalReady());
         QVERIFY(!backend.viewerOriginalLoading());

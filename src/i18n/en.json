@@ -1,5 +1,6 @@
 {
   "%1 thumbnails on disk; all %2 photos would take about %3 GB": "%1 thumbnails on disk; all %2 photos would take about %3 GB",
+  "%1%": "%1%",
   "%Ln active months": { "one": "%Ln active month", "other": "%Ln active months" },
   "%Ln geotagged photos": { "one": "%Ln geotagged photo", "other": "%Ln geotagged photos" },
   "%Ln items": { "one": "%Ln item", "other": "%Ln items" },

@@ -1536,23 +1536,24 @@ void Backend::closeViewer() {
     emit viewerChanged();
 }
 
-QString Backend::viewerTierPath(const LightAsset &asset, CacheTier tier) const {
+// Runs on m_ioPool: each call can cost catalog queries and stat()s (#10).
+QString Backend::viewerTierPath(const CacheManager &cache, const LightAsset &asset, CacheTier tier) {
     if (asset.isLocal())
         return QFileInfo::exists(asset.localPath) ? asset.localPath : QString();
     if (tier == CacheTier::Original) {
         if (asset.isEdited())
             return {};
         if (!asset.originalChecksum.isEmpty()) {
-            if (const QString p = m_cache.lookupPath(asset.originalChecksum, CacheTier::Original, false); !p.isEmpty())
+            if (const QString p = cache.lookupPath(asset.originalChecksum, CacheTier::Original, false); !p.isEmpty())
                 return p;
         }
-        return m_cache.lookupPath(asset.compositeKey(), CacheTier::Original, false);
+        return cache.lookupPath(asset.compositeKey(), CacheTier::Original, false);
     }
     const QString primary = !asset.editedChecksum.isEmpty() ? asset.editedChecksum : asset.compositeKey();
-    if (const QString p = m_cache.lookupPath(primary, CacheTier::Display, false); !p.isEmpty())
+    if (const QString p = cache.lookupPath(primary, CacheTier::Display, false); !p.isEmpty())
         return p;
     if (primary != asset.compositeKey())
-        return m_cache.lookupPath(asset.compositeKey(), CacheTier::Display, false);
+        return cache.lookupPath(asset.compositeKey(), CacheTier::Display, false);
     return {};
 }
 
@@ -1575,10 +1576,12 @@ void Backend::resetViewerZoomFetch() {
         }
     }
     m_viewerOriginalLoading = false;
+    m_viewerOriginalChecking = false;
     m_viewerOriginalReady = false;
     m_viewerOriginalFailed = false;
     m_viewerOriginalKey.clear();
     ++m_viewerProbeGen;
+    ++m_viewerOriginalGen;
 }
 
 void Backend::noteViewerPhoto() {
@@ -1588,6 +1591,8 @@ void Backend::noteViewerPhoto() {
     m_viewerContentH = asset ? qMax(0, asset->height) : 0;
     m_viewerDisplayW = 0;
     m_viewerDisplayH = 0;
+    // The previous photo's open HEIC and decoded tiles (up to 64 MiB) are no use now.
+    m_ioPool.start([] { region::releaseCaches(); });
     if (m_viewerOpen)
         scheduleViewerContentProbe();
     emit viewerContentChanged();
@@ -1602,12 +1607,14 @@ void Backend::scheduleViewerContentProbe() {
     const QSize meta(asset->width, asset->height);
     const bool edited = asset->isEdited();
     const bool local = asset->isLocal();
-    const QString displayPath = viewerTierPath(*asset, CacheTier::Display);
-    const QString originalPath = (local || edited) ? QString() : viewerTierPath(*asset, CacheTier::Original);
     QPointer<Backend> self(this);
-    m_ioPool.start([self, gen, meta, edited, local, displayPath, originalPath] {
+    // ~Backend waits for m_ioPool before m_cache goes away.
+    const CacheManager *cache = &m_cache;
+    m_ioPool.start([self, cache, gen, meta, edited, local, a = *asset] {
         if (!self)
             return;
+        const QString displayPath = viewerTierPath(*cache, a, CacheTier::Display);
+        const QString originalPath = (local || edited) ? QString() : viewerTierPath(*cache, a, CacheTier::Original);
         const QSize display = displayPath.isEmpty() ? QSize() : region::orientedSize(displayPath);
         const QSize original = originalPath.isEmpty() ? QSize() : region::orientedSize(originalPath);
         QSize content = meta;
@@ -1652,28 +1659,43 @@ void Backend::requestViewerOriginal() {
     if (!asset || asset->isLocal() || asset->isEdited() || asset->isVideo())
         return;
     const QString key = asset->compositeKey();
-    if (m_viewerOriginalFailed && m_viewerOriginalKey == key)
-        return;
-    if (!viewerTierPath(*asset, CacheTier::Original).isEmpty()) {
-        const bool changed = !m_viewerOriginalReady || m_viewerOriginalLoading || m_viewerOriginalKey != key;
-        m_viewerOriginalKey = key;
-        m_viewerOriginalLoading = false;
-        m_viewerOriginalFailed = false;
-        m_viewerOriginalReady = true;
-        if (changed)
-            emit viewerOriginalChanged();
-        scheduleViewerContentProbe();
-        return;
-    }
-    if (m_viewerOriginalLoading && m_viewerOriginalKey == key)
+    if (m_viewerOriginalKey == key
+        && (m_viewerOriginalFailed || m_viewerOriginalReady || m_viewerOriginalLoading || m_viewerOriginalChecking))
         return;
     m_viewerOriginalKey = key;
-    m_viewerOriginalLoading = true;
+    m_viewerOriginalChecking = true;
+    m_viewerOriginalLoading = false;
     m_viewerOriginalReady = false;
     m_viewerOriginalFailed = false;
-    emit viewerOriginalChanged();
-    // A sidecar that is already gone fails this synchronously, before we return.
-    requestAssetFromSource(asset->sourceId, asset->assetId, CacheTier::Original, true);
+    const int gen = ++m_viewerOriginalGen;
+    QPointer<Backend> self(this);
+    const CacheManager *cache = &m_cache;
+    // Whether the original is already cached is a catalog query plus a stat(): off the
+    // GUI thread. libheif loads right after, while the download (if any) runs.
+    m_ioPool.start([self, cache, gen, a = *asset] {
+        if (!self)
+            return;
+        const QString path = viewerTierPath(*cache, a, CacheTier::Original);
+        QMetaObject::invokeMethod(
+            self.data(),
+            [self, gen, cached = !path.isEmpty(), a] {
+                if (!self || gen != self->m_viewerOriginalGen || !self->m_viewerOpen)
+                    return;
+                self->m_viewerOriginalChecking = false;
+                if (cached) {
+                    self->m_viewerOriginalReady = true;
+                    emit self->viewerOriginalChanged();
+                    self->scheduleViewerContentProbe();
+                    return;
+                }
+                self->m_viewerOriginalLoading = true;
+                emit self->viewerOriginalChanged();
+                // A sidecar that is already gone fails this synchronously, before we return.
+                self->requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Original, true);
+            },
+            Qt::QueuedConnection);
+        region::preloadHeif();
+    });
 }
 
 void Backend::stepViewer(int delta) {

@@ -32,7 +32,22 @@ QImage decodeRegion(const QString &path, const QRect &rect, const QSize &maxOut,
 // Output size decodeRegion() produces for `rect` and `maxOut`.
 QSize regionOutputSize(const QSize &rect, const QSize &maxOut);
 
-// True when this build decodes HEIF grids tile by tile (libheif linked).
+// True when HEIF grids decode tile by tile: built with libheif headers and libheif.so.1
+// loads with the tile API. Loads libheif on first call.
 bool hasTiledHeif();
+
+// Loads libheif ahead of the first HEIC region decode. Call off the GUI thread when a
+// zoom is about to need the original; startup never loads it.
+void preloadHeif();
+
+// Whether anything has tried to load libheif yet (tests: a JPEG never does).
+bool heifLoadAttempted();
+
+// Drops the open HEIF file and its decoded-tile cache (up to 64 MiB). Cheap; call when
+// the zoomed photo changes or the viewer closes.
+void releaseCaches();
+
+// Bytes of decoded HEIF tiles held for the open file (tests and diagnostics).
+qint64 cachedTileBytes();
 
 } // namespace chitra::region

@@ -196,9 +196,10 @@ private:
 
 class RegionDecodeRunnable : public QRunnable {
 public:
+    // `fallback` runs on the pool thread, only when `path` fails to decode.
     RegionDecodeRunnable(QPointer<AsyncPhotoResponse> response,
                          std::shared_ptr<ThumbImageProvider::ResponseState> state,
-                         QString path, QString fallback,
+                         QString path, std::function<QString()> fallback,
                          double nx, double ny, double nw, double nh, QSize out)
         : m_response(response),
           m_state(std::move(state)),
@@ -233,8 +234,11 @@ public:
         QImage img = decode(m_path, m_nx, m_ny, m_nw, m_nh, m_out, cancelled);
         // A ProRAW or an over-cap original stays on the display derivative instead of
         // failing the detail and leaving only the upscaled fit image.
-        if (img.isNull() && !m_fallback.isEmpty() && m_fallback != m_path && !cancelled())
-            img = decode(m_fallback, m_nx, m_ny, m_nw, m_nh, m_out, cancelled);
+        if (img.isNull() && m_fallback && !cancelled()) {
+            const QString fallback = m_fallback();
+            if (!fallback.isEmpty() && fallback != m_path)
+                img = decode(fallback, m_nx, m_ny, m_nw, m_nh, m_out, cancelled);
+        }
         if (cancelled())
             return;
         QMetaObject::invokeMethod(
@@ -254,7 +258,7 @@ private:
     QPointer<AsyncPhotoResponse> m_response;
     std::shared_ptr<ThumbImageProvider::ResponseState> m_state;
     QString m_path;
-    QString m_fallback;
+    std::function<QString()> m_fallback;
     double m_nx = 0;
     double m_ny = 0;
     double m_nw = 0;
@@ -308,8 +312,11 @@ int ThumbImageProvider::dropThumbnailsOfSize(int tilePixels) {
 }
 
 void ThumbImageProvider::releaseDisplayCache() {
-    QMutexLocker lock(&m_memMutex);
-    m_displayCache.clear();
+    {
+        QMutexLocker lock(&m_memMutex);
+        m_displayCache.clear();
+    }
+    region::releaseCaches();
 }
 
 void ThumbImageProvider::clearMemoryCache() {
@@ -488,27 +495,6 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
     return response;
 }
 
-namespace {
-
-QString displayDerivativePath(CatalogDb *db, CacheManager *cache, const QString &sourceId,
-                              const QString &assetId) {
-    if (!db || !cache)
-        return {};
-    const auto asset = db->getAsset(sourceId, assetId);
-    if (!asset || asset->isVideo())
-        return {};
-    if (asset->isLocal())
-        return asset->localPath;
-    const QString primary = !asset->editedChecksum.isEmpty() ? asset->editedChecksum : asset->compositeKey();
-    if (const QString p = cache->lookupPath(primary, CacheTier::Display, false); !p.isEmpty())
-        return p;
-    if (primary != asset->compositeKey())
-        return cache->lookupPath(asset->compositeKey(), CacheTier::Display, false);
-    return {};
-}
-
-} // namespace
-
 bool ThumbImageProvider::onAssetReady(const QString &sourceId, const QString &assetId,
                                       CacheTier tier, const QString &localPath) {
     const QString key = sourceId + QLatin1Char('|') + assetId;
@@ -530,10 +516,8 @@ bool ThumbImageProvider::onAssetReady(const QString &sourceId, const QString &as
             continue;
         served = true;
         if (entry.region) {
-            QString fallback;
-            if (tier == CacheTier::Original)
-                fallback = displayDerivativePath(m_db, m_cache, entry.sourceId, entry.assetId);
-            m_pool.start(new RegionDecodeRunnable(resp, entry.state, localPath, fallback, entry.regionX,
+            // Region waiters only ever wait for the display tier, so there is no fallback.
+            m_pool.start(new RegionDecodeRunnable(resp, entry.state, localPath, {}, entry.regionX,
                                                   entry.regionY, entry.regionW, entry.regionH, entry.regionOut),
                          2);
         } else {
@@ -607,11 +591,17 @@ QQuickImageResponse *ThumbImageProvider::requestRegion(const QString &key, const
 
     // Edited photos stay on the edited derivative. An unedited original is used only when
     // the view asked for it and the file is already cached; otherwise the display image.
+    // Downloading the original is Backend::requestViewerOriginal()'s job alone: it can
+    // cancel it, while this response cannot (#10).
     const bool useOriginal = askedOriginal && !asset.isEdited() && !asset.isLocal();
-    QString path = useOriginal ? originalPath() : displayPath();
-    if (path.isEmpty() && !useOriginal && !asset.isEdited())
+    QString path = useOriginal ? originalPath() : QString();
+    if (!path.isEmpty() && !QFileInfo::exists(path))
+        path.clear();
+    const bool onOriginal = !path.isEmpty();
+    if (path.isEmpty())
+        path = displayPath();
+    if (path.isEmpty() && !asset.isEdited())
         path = originalPath();
-    CacheTier fetchTier = useOriginal ? CacheTier::Original : CacheTier::Display;
     if (path.isEmpty() && asset.isLocal())
         return failNow(QStringLiteral("Local file missing"));
 
@@ -619,10 +609,24 @@ QQuickImageResponse *ThumbImageProvider::requestRegion(const QString &key, const
         ? requestedSize
         : QSize(1920, 1920);
     if (!path.isEmpty() && QFileInfo::exists(path)) {
-        const QString fallback = useOriginal ? displayPath() : QString();
-        m_pool.start(new RegionDecodeRunnable(response, state, path, fallback, x, y, w, h, out), 2);
+        std::function<QString()> fallback;
+        if (onOriginal) {
+            // Runs later on the pool thread: capture by value.
+            fallback = [cache = m_cache, asset]() -> QString {
+                if (!cache)
+                    return {};
+                const QString primary = !asset.editedChecksum.isEmpty() ? asset.editedChecksum : asset.compositeKey();
+                if (QString p = cache->lookupPath(primary, CacheTier::Display, false); !p.isEmpty())
+                    return p;
+                return primary != asset.compositeKey()
+                    ? cache->lookupPath(asset.compositeKey(), CacheTier::Display, false)
+                    : QString();
+            };
+        }
+        m_pool.start(new RegionDecodeRunnable(response, state, path, std::move(fallback), x, y, w, h, out), 2);
         return response;
     }
+    const CacheTier fetchTier = CacheTier::Display;
 
     state->remoteWaiter.storeRelease(1);
     const QString waitKey = cacheTierName(fetchTier) + QLatin1Char('|') + key;

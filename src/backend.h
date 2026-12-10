@@ -388,7 +388,7 @@ private:
     void noteViewerPhoto();
     void resetViewerZoomFetch();
     void scheduleViewerContentProbe();
-    QString viewerTierPath(const LightAsset &asset, CacheTier tier) const;
+    static QString viewerTierPath(const CacheManager &cache, const LightAsset &asset, CacheTier tier);
     void clearViewerMedia(bool cancelPending = true);
     void cancelViewerVideoRequest();
     void cancelActiveViewportThumbs();
@@ -461,10 +461,12 @@ private:
     int m_viewerDisplayW = 0;
     int m_viewerDisplayH = 0;
     bool m_viewerOriginalLoading = false;
+    bool m_viewerOriginalChecking = false;
     bool m_viewerOriginalReady = false;
     bool m_viewerOriginalFailed = false;
     QString m_viewerOriginalKey;
     int m_viewerProbeGen = 0;
+    int m_viewerOriginalGen = 0;
     QString m_waitingVideoKey;
     QString m_waitingVideoSourceId;
     QString m_waitingVideoAssetId;

@@ -2191,6 +2191,15 @@ ApplicationWindow {
                                     const out = Qt.size(
                                         Math.max(1, Math.ceil(rect.w * zoomScale * dpr)),
                                         Math.max(1, Math.ceil(rect.h * zoomScale * dpr)))
+                                    // Already showing exactly this region.
+                                    const showingA = detailSlot === 0 && String(detailA.source) === url
+                                            && detailA.status === Image.Ready
+                                            && detailA.outSize.width === out.width && detailA.outSize.height === out.height
+                                    const showingB = detailSlot === 1 && String(detailB.source) === url
+                                            && detailB.status === Image.Ready
+                                            && detailB.outSize.width === out.width && detailB.outSize.height === out.height
+                                    if (detailReady && (showingA || showingB))
+                                        return
                                     // The hidden buffer loads the new region; the other stays up until it is ready.
                                     if (detailSlot === 0)
                                         loadDetail(detailB, 1, url, rect, out)
@@ -2230,6 +2239,15 @@ ApplicationWindow {
                                         return
                                     detailSlot = slotIndex
                                     detailReady = true
+                                    // Free the slot that was showing: two screen-sized detail
+                                    // images would double the zoom's memory (#10).
+                                    if (slotIndex === 0) {
+                                        detailB.wanted = ""
+                                        detailB.source = ""
+                                    } else {
+                                        detailA.wanted = ""
+                                        detailA.source = ""
+                                    }
                                 }
 
                                 Timer {
@@ -2338,7 +2356,8 @@ ApplicationWindow {
                                         anchors.centerIn: parent
                                         font.pixelSize: 12
                                         color: theme.foreground
-                                        text: Math.round(viewerZoom.zoomScale / viewerZoom.oneToOne * 100) + "%"
+                                        //: Viewer zoom level, e.g. "150%"
+                                        text: qsTr("%1%").arg(Math.round(viewerZoom.zoomScale / viewerZoom.oneToOne * 100))
                                     }
                                 }
 
@@ -2592,7 +2611,6 @@ ApplicationWindow {
                             DragHandler {
                                 id: viewerDrag
                                 target: null
-                                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad | PointerDevice.TouchScreen
                                 property point dragLast: Qt.point(0, 0)
                                 property bool draggingOut: false
                                 onActiveChanged: {
