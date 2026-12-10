@@ -1,0 +1,223 @@
+#include "catalogloader.h"
+
+#include <QDeadlineTimer>
+#include <QMetaObject>
+
+#include <climits>
+
+#include "catalogdb.h"
+
+namespace chitra {
+
+CatalogLoader::CatalogLoader(const QString &dbPath, QObject *parent)
+    : QObject(parent), m_dbPath(dbPath) {
+    // One thread, so jobs run in order and the connection is never used concurrently.
+    m_pool.setMaxThreadCount(1);
+}
+
+CatalogLoader::~CatalogLoader() {
+    m_minGeneration.store(INT_MAX);
+    m_pool.waitForDone();
+    m_db.reset();
+}
+
+bool CatalogLoader::ensureOpen(QString *error) {
+    if (m_db && m_db->isOpen())
+        return true;
+    // The GUI's CatalogDb has already applied migrations, so this only reads user_version.
+    m_db = std::make_unique<CatalogDb>(m_dbPath);
+    return m_db->open(error);
+}
+
+CatalogCounts CatalogLoader::readCounts(const CatalogFilter &filter, int total, qint64 newCutoffMs) const {
+    CatalogCounts c;
+    c.all = filter.favoritesOnly ? m_db->countAssets(filter.sourceId, false, filter.includeLocal) : total;
+    c.favorites = filter.favoritesOnly ? total : m_db->countAssets(filter.sourceId, true, filter.includeLocal);
+    c.newSince = m_db->countNewSince(filter.sourceId, newCutoffMs, filter.includeLocal);
+    return c;
+}
+
+void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, qint64 newCutoffMs) {
+    m_pool.start([this, generation, filter, newCutoffMs] {
+        if (cancelled(generation))
+            return;
+        QString err;
+        if (!ensureOpen(&err)) {
+            Message m;
+            m.kind = Message::Kind::Failed;
+            m.generation = generation;
+            m.error = err;
+            post(std::move(m));
+            return;
+        }
+        m_db->beginRead();
+        auto snap = std::make_shared<CatalogSnapshot>();
+        snap->setSkeleton(m_db->loadDayCounts(filter));
+        snap->maxRowid = m_db->maxAssetRowid();
+        const int total = snap->size();
+        const CatalogCounts counts = readCounts(filter, total, newCutoffMs);
+
+        int idx = 0;
+        bool firstSent = false;
+        bool overflow = false;
+        int chunkFrom = 0;
+        QVector<GridAsset> chunk;
+        auto sendFirst = [&] {
+            snap->loaded = idx;
+            Message m;
+            m.kind = Message::Kind::FirstPart;
+            m.generation = generation;
+            m.snapshot = snap; // the GUI owns it now: never touched here again
+            m.counts = counts;
+            post(std::move(m));
+            snap.reset();
+            firstSent = true;
+            chunkFrom = idx;
+        };
+        auto sendChunk = [&] {
+            Message m;
+            m.kind = Message::Kind::Chunk;
+            m.generation = generation;
+            m.from = chunkFrom;
+            m.chunk = std::move(chunk);
+            post(std::move(m));
+            chunk = {};
+            chunkFrom = idx;
+        };
+        m_db->streamGridAssets(filter, -1, [&](GridAsset &&g) {
+            if (cancelled(generation))
+                return false;
+            if (idx >= total) {
+                overflow = true;
+                return false;
+            }
+            if (!firstSent) {
+                snap->items[idx++] = std::move(g);
+                if (idx >= kFirstPartRows)
+                    sendFirst();
+            } else {
+                chunk.push_back(std::move(g));
+                ++idx;
+                if (chunk.size() >= kChunkRows)
+                    sendChunk();
+            }
+            return true;
+        });
+        m_db->endRead();
+        if (cancelled(generation))
+            return;
+        if (!firstSent)
+            sendFirst();
+        if (!chunk.isEmpty())
+            sendChunk();
+        Message done;
+        done.kind = Message::Kind::LoadDone;
+        done.generation = generation;
+        done.consistent = !overflow && idx == total;
+        post(std::move(done));
+    });
+}
+
+void CatalogLoader::startUpdate(int generation, const CatalogFilter &filter, qint64 newCutoffMs,
+                                SnapshotPtr base, bool verify) {
+    m_pool.start([this, generation, filter, newCutoffMs, base, verify]() mutable {
+        if (cancelled(generation) || !base)
+            return;
+        QString err;
+        if (!ensureOpen(&err)) {
+            Message m;
+            m.kind = Message::Kind::Failed;
+            m.generation = generation;
+            m.error = err;
+            post(std::move(m));
+            return;
+        }
+        m_db->beginRead();
+        const qint64 maxRowid = m_db->maxAssetRowid();
+        SnapshotPtr next;
+        QSet<int> touched;
+        if (!verify) {
+            // New rows only: rowids only grow, and the sidecar updates rows in place.
+            QVector<GridAsset> inserted;
+            m_db->streamGridAssets(filter, base->maxRowid, [&](GridAsset &&g) {
+                inserted.push_back(std::move(g));
+                return !cancelled(generation);
+            });
+            next = inserted.isEmpty() ? std::make_shared<CatalogSnapshot>(*base)
+                                      : mergeInserted(*base, std::move(inserted), &touched);
+            // Updates, tombstones and hard deletes don't show up as new rowids; a count that
+            // disagrees with the merged snapshot means one happened, so read everything.
+            const int dbCount = m_db->countAssets(filter.sourceId, filter.favoritesOnly, filter.includeLocal);
+            if (dbCount != next->size()) {
+                verify = true;
+                touched.clear();
+            }
+        }
+        if (verify && !cancelled(generation)) {
+            next = std::make_shared<CatalogSnapshot>();
+            next->items.reserve(base->items.size());
+            m_db->streamGridAssets(filter, -1, [&](GridAsset &&g) {
+                next->items.push_back(std::move(g));
+                return !cancelled(generation);
+            });
+            next->rebuildDays();
+            touched = changedDays(*base, *next);
+        }
+        next->loaded = next->size();
+        next->maxRowid = maxRowid;
+        const CatalogCounts counts = readCounts(filter, next->size(), newCutoffMs);
+        m_db->endRead();
+        if (cancelled(generation))
+            return;
+
+        Message m;
+        m.kind = Message::Kind::Update;
+        m.generation = generation;
+        m.counts = counts;
+        m.changed = !touched.isEmpty();
+        if (m.changed) {
+            if (base->daysMonotonic() && next->daysMonotonic())
+                m.runs = dayRuns(base->days, next->days, touched);
+            m.reset = m.runs.isEmpty() || m.runs.size() > kMaxRuns;
+        }
+        m.snapshot = std::move(next);
+        post(std::move(m));
+    });
+}
+
+void CatalogLoader::post(Message &&msg) {
+    {
+        QMutexLocker locker(&m_queueMutex);
+        m_queue.enqueue(std::move(msg));
+        m_queueCond.wakeAll();
+    }
+    QMetaObject::invokeMethod(this, &CatalogLoader::deliver, Qt::QueuedConnection);
+}
+
+void CatalogLoader::deliver() {
+    QQueue<Message> batch;
+    {
+        QMutexLocker locker(&m_queueMutex);
+        batch.swap(m_queue);
+    }
+    while (!batch.isEmpty()) {
+        Message m = batch.dequeue();
+        if (m_handler)
+            m_handler(std::move(m));
+    }
+}
+
+bool CatalogLoader::waitAndDeliver(int timeoutMs) {
+    {
+        QMutexLocker locker(&m_queueMutex);
+        const QDeadlineTimer deadline(timeoutMs);
+        while (m_queue.isEmpty()) {
+            if (!m_queueCond.wait(&m_queueMutex, deadline))
+                return false;
+        }
+    }
+    deliver();
+    return true;
+}
+
+} // namespace chitra

@@ -158,7 +158,11 @@ private slots:
         chitra::Backend backend(opts, new NullFilePicker);
         QCOMPARE(backend.totalCount(), s.visible);
 
-        const auto &assets = backend.rowModel()->assets();
+        // The newest rows arrive with the window; the rest stream in behind them (F0.8).
+        QTRY_COMPARE(backend.rowModel()->loadedCount(), s.visible);
+        QVector<chitra::LightAsset> assets;
+        for (int i = 0; i < backend.totalCount(); ++i)
+            assets.push_back(backend.rowModel()->assetDetail(i));
         int videos = 0, shared = 0;
         for (const chitra::LightAsset &a : assets) {
             QVERIFY(!a.thumbChecksum.isEmpty());

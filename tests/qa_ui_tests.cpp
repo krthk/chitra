@@ -543,6 +543,71 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+
+    // F0.8: a column change keeps the grid's rows (no model reset), the photo at the top of
+    // the viewport and the focused photo in view, and the selection on its photos. At the
+    // top of the library it stays at the top.
+    void resizeKeepsAnchorFocusAndSelection() {
+        if (!isOffscreenPlatform())
+            QSKIP("Window sizes are owned by the compositor on a live session");
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("resize-anchor", "en", false, seedMultiYearCatalog));
+        auto *grid = named(ui.root, "gridList");
+        auto *gridArea = named(ui.root, "gridArea");
+        QVERIFY(grid && gridArea);
+        chitra::PhotoRowModel *model = ui.backend->rowModel();
+        QSignalSpy resets(model, &QAbstractItemModel::modelReset);
+
+        auto resizeTo = [&](const QSize &size) {
+            QSignalSpy rendered(ui.window, &QQuickWindow::frameSwapped);
+            ui.window->resize(size);
+            ui.window->update();
+            QVERIFY(rendered.wait(2000));
+            QTRY_COMPARE(ui.window->size(), size);
+        };
+
+        // At the top: stays at the top whatever the column count.
+        resizeTo(QSize(1400, 900));
+        QTRY_VERIFY(grid->property("atYBeginning").toBool());
+        resizeTo(QSize(760, 540));
+        QTRY_VERIFY(grid->property("atYBeginning").toBool());
+        QTRY_VERIFY(ui.visibleTile("local:qa|2026-12-0") != nullptr);
+
+        // Deep in the library: jump to March 2019, select two photos, focus one of them.
+        resizeTo(QSize(1400, 900));
+        auto *march = ui.scrollScrubberToMonth(2019, 3);
+        QVERIFY(march);
+        click(ui.window, march);
+        QTRY_VERIFY(ui.visibleTile("local:qa|2019-03-0") != nullptr);
+        QTRY_VERIFY(!grid->property("moving").toBool());
+        click(ui.window, ui.visibleTile("local:qa|2019-03-1"), Qt::ControlModifier);
+        click(ui.window, ui.visibleTile("local:qa|2019-03-2"), Qt::ControlModifier);
+        QCOMPARE(ui.backend->selectedCount(), 2);
+        QCOMPARE(model->compositeKeyAt(ui.backend->focusedIndex()), QString("local:qa|2019-03-2"));
+
+        int previousColumns = gridArea->property("computedColumns").toInt();
+        for (const QSize size : {QSize(760, 540), QSize(1700, 1000), QSize(1000, 700), QSize(1400, 900)}) {
+            resizeTo(size);
+            const int columns = gridArea->property("computedColumns").toInt();
+            QVERIFY2(columns != previousColumns, "each size must change the column count");
+            QCOMPARE(model->columns(), columns);
+            previousColumns = columns;
+            ui.verifyTileRenderedColor("local:qa|2019-03-0", isRedPixel, "March 2019 anchor after resize");
+            QVERIFY(ui.visibleTile("local:qa|2019-03-2") != nullptr); // the focused photo
+            QCOMPARE(model->compositeKeyAt(ui.backend->focusedIndex()), QString("local:qa|2019-03-2"));
+            QCOMPARE(ui.backend->selectedCount(), 2);
+            QVERIFY(ui.backend->isSelected(model->indexForKey("local:qa|2019-03-1")));
+            QVERIFY(ui.backend->isSelected(model->indexForKey("local:qa|2019-03-2")));
+            QVERIFY(ui.snapshot(QString("%1x%2").arg(size.width()).arg(size.height())));
+        }
+        QCOMPARE(resets.count(), 0);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // 2. Multi-select, batch export, toast dismiss, viewer prev/next/copy/export-original, back.
     void selectionViewerClipboardAndExport() {
         UiHarness ui;
@@ -1213,14 +1278,16 @@ private slots:
         QCOMPARE(ui.backend->allCount(), expectedAll);
         QCOMPARE(ui.backend->favoritesCount(), localFolders ? 2 : 0);
         int parkedRows = 0;
-        for (const auto &a : ui.backend->rowModel()->assets()) {
+        QCOMPARE(ui.backend->rowModel()->loadedCount(), expectedAll);
+        for (int i = 0; i < ui.backend->totalCount(); ++i) {
+            const chitra::LightAsset a = ui.backend->rowModel()->assetDetail(i);
             if (a.sourceId == QLatin1String("local:parked"))
                 ++parkedRows;
             else
                 QCOMPARE(a.sourceId, QString("icloud"));
         }
         QCOMPARE(parkedRows, localFolders ? 4 : 0);
-        QCOMPARE(ui.backend->rowModel()->assets().first().sourceId,
+        QCOMPARE(ui.backend->rowModel()->assetDetail(0).sourceId,
                  QString(localFolders ? "local:parked" : "icloud"));
 
         // What is drawn: blue iCloud tiles always; the red parked tiles only when on.

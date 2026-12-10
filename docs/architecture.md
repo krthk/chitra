@@ -179,15 +179,24 @@ classDiagram
     }
 
     class PhotoRowModel {
-        -QVector~LightAsset~ items
-        -QVector~GridRow~ rows
+        -SnapshotPtr snapshot
+        -QVector~int~ firstRowOfDay
         -int columns
         +setColumns(cols) void
-        +setFilter(view, source) void
-        +reloadFromDb() void
+        +resetSnapshot(snapshot) void
+        +applyUpdate(snapshot, dayRuns, reset) void
+        +fillLoaded(from, chunk) void
         +rowCount() int
         +data(index, role) QVariant
         +rowForDate(year, month) int
+    }
+
+    class CatalogLoader {
+        -CatalogDb ownConnection
+        -QThreadPool one worker
+        +startFullLoad(generation, filter) void
+        +startUpdate(generation, filter, base, verify) void
+        +waitAndDeliver(timeoutMs) bool
     }
 
     class ThumbImageProvider {
@@ -209,6 +218,8 @@ classDiagram
     }
 
     class CatalogDb {
+        +loadDayCounts(filter) QVector~DayCount~
+        +streamGridAssets(filter, afterRowid, sink) bool
         +loadLightAssets(filter) QVector~LightAsset~
         +getAssetDetail(assetId) AssetDetail
         +yearMonthBuckets(filter) QVector~DateBucket~
@@ -221,14 +232,16 @@ classDiagram
     Backend --> PhotoRowModel
     Backend --> CacheManager
     Backend --> CatalogDb
-    PhotoRowModel --> CatalogDb
+    Backend --> CatalogLoader
+    CatalogLoader --> CatalogDb
     ThumbImageProvider --> CacheManager
     ThumbImageProvider --> PhotoSource
 ```
 
 ### Key C++ Performance Contracts (50,000+ Scale)
-- **`LightAsset` in RAM:** ~40 bytes per item (`int64 rowid`, `QString/uint64 id`, `int32 localDayYYYYMMDD`, `int64 captureEpochMs`, `uint16 width`, `uint16 height`, `uint8 flags [favorite, video, live, edited, shared]`). For 50,000 items, the entire in-memory index is **~2 MB**.
-- **Flattened `PhotoRowModel`:** Emits rows of two types: `HeaderRow(dateLabel, localDay)` and `TileRow(assetIndices[0..N-1])`. On window resize, recomputing row slices for 50k items takes **< 1 ms**.
+- **`GridAsset` in RAM (F0.8):** the grid's in-memory index is an immutable `CatalogSnapshot` of `GridAsset`s in grid order (`local_day DESC, capture DESC, asset_id DESC`): three `int64`/`int32` sort and day fields, width, height, flags, and all text (source id, asset id, filename, checksums, local path) packed into one UTF-8 `QByteArray`. That is roughly 200 bytes per photo including the strings (an estimate, about 60 MB at 300k; the bench's steady RSS at 300k is 276 MB, down from 553 MB). `LightAsset` remains the detail type the actions (open, export, drag) build on demand from one `GridAsset`. There is no per-photo key hash: lookups by key go through `(local_day, capture)` binary search.
+- **Snapshot loading off the GUI thread (F0.8):** `CatalogLoader` owns its own read-only `CatalogDb` connection on a one-thread pool. A full load runs in one read transaction: it first posts the day skeleton (`GROUP BY local_day` on the covering grid index, ~10 ms at 300k), the counts and the newest 2,000 photos, then streams the rest in 25,000-row chunks that only fill already-placed slots. Rows, counts, the scrubber and keyboard navigation are therefore final from the first frame; at startup `Backend` waits only for that first part before `engine.load` (at 300k the first part arrives 16–20 ms after the request, the remaining rows by 410–430 ms; first grid frame 148 ms in the bench), so the window shows real thumbnails without a blank or jumping grid. After `catalog_batch`, the loader reads only `rowid > snapshot.maxRowid` (sidecar upserts add rows; in-place updates keep their rowid) and merges; if the visible count from the database disagrees with the merge (a tombstone), or when the sync goes idle and after local-folder rescans, it does a verify pass that reads everything and compares day by day. Either way the GUI receives a new snapshot plus the list of changed day runs, never 300k rows to diff. Superseded loads are dropped by generation number.
+- **Flattened `PhotoRowModel`:** rows are a header per day plus `ceil(dayCount / columns)` tile rows, derived from per-day first-row offsets (`O(days)` to recompute; row lookup is a binary search), never materialized per row. A column change is `O(days)` with inserts or removes at the tail and `dataChanged` for the rest, never a model reset (1.9 ms p50 / 3.2 ms max at 300k in the bench). A catalog update turns each changed day run into `beginInsertRows`/`beginRemoveRows` at that day's rows plus `dataChanged`; during the signals the model answers `rowCount()`/`data()` from a consistent mix of the old and new snapshots, so `QAbstractItemModelTester` holds. The QML grid captures the photo at the top of the viewport (and the focused tile, if visible) before a column change and restores it afterwards; inserts above the viewport keep visible rows in place.
 - **QML `ListView`:** Uses `reuseItems: true`, fixed row heights, `Image { cache: false; asynchronous: true; sourceSize: Qt.size(tilePx * dpr, tilePx * dpr) }`, and suppresses new decode requests while scroll velocity exceeds a fast-fling threshold.
 - **`ThumbImageProvider`:** Backed by a bounded `QThreadPool` (e.g. `max(2, cores/2)` threads), strictly honors `QQuickImageResponse::cancel()` when recycled tiles scroll offscreen, converts Display P3 → sRGB via `QColorSpace`, and stores decoded tiles in a byte-bounded `QCache<QString, QImage>` (150–250 MB).
 
@@ -359,7 +372,7 @@ When launched in daemon mode (`chitra-sync serve --db <path> --cache-dir <path>`
 |---|---|---|
 | `auth_state` | `{"event": "auth_state", "state": "authenticated\|needs_login\|needs_2fa\|adp_blocked\|session_expired", "hint": "..."}` | Drives in-GUI sign-in / 2FA banner or dialog |
 | `sync_progress` | `{"event": "sync_progress", "zone": "PrimarySync", "synced": 1200, "total": 54321, "phase": "crawl\|changes\|thumbs"}` | Updates subtle status bar progress |
-| `catalog_batch` | `{"event": "catalog_batch", "inserted": 100, "updated": 4, "deleted": 1}` | Signals C++ `PhotoRowModel` to reload lightweight index |
+| `catalog_batch` | `{"event": "catalog_batch", "inserted": 100, "updated": 4, "deleted": 1}` | Signals C++ to read new rows (`rowid` delta) into the grid snapshot off the GUI thread and apply them as row inserts; a verify pass on `sync_progress` idle catches updates and deletes |
 | `asset_ready` | `{"event": "asset_ready", "asset_id": "...", "tier": "thumb\|display\|original", "rel_path": "..."}` | Unblocks waiting `ThumbImageProvider` or viewer/export |
 | `error` | `{"event": "error", "id": 6, "code": "rate_limited\|network\|adp\|auth", "message": "..."}` | Redacted error surfaced cleanly in the window |
 
@@ -378,7 +391,7 @@ sequenceDiagram
     participant Apple as "iCloud (IDMSA + CloudKit)"
 
     User->>UI: Launch chitra (window opens < 0.3s)
-    UI->>DB: Load LightAsset index (~2 MB)
+    UI->>DB: Day skeleton + counts + newest 2,000 photos (worker thread); rest streams in
     DB-->>UI: Immediate offline grid from cached thumbs
     UI->>Sync: spawn chitra-sync serve + auth_resume
 
