@@ -1,5 +1,6 @@
 // Click-through regression tests: real QML, window input, synthetic local files & mock sidecar.
 #include <QAbstractItemModelTester>
+#include <QAccessible>
 #include <QBuffer>
 #include <QClipboard>
 #include <QDate>
@@ -2412,6 +2413,185 @@ private slots:
         QVERIFY(!ui.backend->rowModel()->denseMode());
         QVERIFY(ui.backend->yearSummaries().isEmpty());
         QVERIFY(ui.backend->monthSummaries().isEmpty());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void albumsSortDropdownAndCoverThumbRefresh_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("light");
+        QTest::newRow("dark-en") << QString("en") << false;
+        QTest::newRow("light-da") << QString("da") << true;
+        QTest::newRow("light-ar-rtl") << QString("ar") << true;
+    }
+
+    void albumsSortDropdownAndCoverThumbRefresh() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        UiHarness ui;
+        ui.localFolders = false;
+        QString lateCoverPath;
+        QString dbPath;
+        QVERIFY(ui.init("albums-sort-" + language, language, light, [&](const QString &dataDir, const QString &rootDir) {
+            const QString cacheDir = QDir(rootDir).filePath("cache");
+            QDir().mkpath(cacheDir);
+            const QString img1 = QDir(cacheDir).filePath("thumbs/a1/00/a1.png");
+            const QString img2 = QDir(cacheDir).filePath("thumbs/a2/00/a2.png");
+            lateCoverPath = QDir(cacheDir).filePath("thumbs/sh/00/late.png");
+            QDir().mkpath(QFileInfo(img1).absolutePath());
+            QDir().mkpath(QFileInfo(img2).absolutePath());
+            QDir().mkpath(QFileInfo(lateCoverPath).absolutePath());
+            if (!saveSolidPng(img1, QColor("#d9480f"), 80, 80)
+                || !saveSolidPng(img2, QColor("#1971c2"), 80, 80)) {
+                return false;
+            }
+            // A corrupt cached cover decodes to a Ready placeholder. A repaired
+            // download must replace those pixels even though Image.status is Ready.
+            if (!writeFile(lateCoverPath, "corrupt thumbnail"))
+                return false;
+
+            dbPath = QDir(dataDir).filePath("catalog.db");
+            chitra::CatalogDb db(dbPath);
+            if (!db.open())
+                return false;
+            db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0});
+            db.upsertSource({"icloud_shared", "icloud_shared", "Shared Albums", "{}", 0, 0});
+
+            auto mk = [](const QString &sid, const QString &aid, const QString &cs, int day, qint64 ts) {
+                chitra::LightAsset a;
+                a.sourceId = sid;
+                a.assetId = aid;
+                a.filename = aid + ".jpg";
+                a.thumbChecksum = cs;
+                a.editedChecksum = cs;
+                a.localDay = day;
+                a.captureEpochMs = ts;
+                a.width = 80;
+                a.height = 80;
+                return a;
+            };
+            db.syncLocalAssets("icloud", {
+                mk("icloud", "u-old1", "cs-a1", 20240101, 1704067200000LL),
+                mk("icloud", "u-old2", "cs-a1", 20240102, 1704153600000LL),
+                mk("icloud", "u-new1", "cs-a2", 20261110, 1794268800000LL),
+            });
+            db.syncLocalAssets("icloud_shared", {
+                mk("icloud_shared", "s-old1", "cs-a1", 20240201, 1706745600000LL),
+                mk("icloud_shared", "s-old2", "cs-a1", 20240202, 1706832000000LL),
+                mk("icloud_shared", "s-new1", "cs-late", 20261205, 1796428800000LL),
+            });
+            db.recordCacheEntry("cs-a1", chitra::CacheTier::Thumb, "thumbs/a1/00/a1.png", 512, 1000);
+            db.recordCacheEntry("cs-a2", chitra::CacheTier::Thumb, "thumbs/a2/00/a2.png", 512, 1000);
+            db.recordCacheEntry("cs-late", chitra::CacheTier::Thumb, "thumbs/sh/00/late.png", 17, 1000);
+
+            // "Zebra Big" (older, 2 photos) vs "Alpha Fresh" (newer, 1 photo)
+            db.upsertAlbum({"icloud", "alb-zebra", "PrimarySync", "album", "Zebra Big", "", 0, true, "u-old2", 2});
+            db.replaceAlbumAssets("icloud", "alb-zebra", {"u-old1", "u-old2"});
+            db.upsertAlbum({"icloud", "alb-alpha", "PrimarySync", "album", "Alpha Fresh", "", 1, true, "u-new1", 1});
+            db.replaceAlbumAssets("icloud", "alb-alpha", {"u-new1"});
+
+            // Shared: "Old Crowd" (2 photos) vs "Latest Shared" (1 photo, cover arrives late)
+            db.upsertAlbum({"icloud_shared", "sh-crowd", "SharedStream:sh-crowd", "shared", "Old Crowd", "", 0, true, "s-old2", 2});
+            db.replaceAlbumAssets("icloud_shared", "sh-crowd", {"s-old1", "s-old2"});
+            db.upsertAlbum({"icloud_shared", "sh-latest", "SharedStream:sh-latest", "shared", "Latest Shared", "", 1, true, "s-new1", 1});
+            db.replaceAlbumAssets("icloud_shared", "sh-latest", {"s-new1"});
+            return true;
+        }));
+
+        // Default sort is "recent" -> newest album is at index 0 in both sections
+        auto *sortCombo = named(ui.root, "albumSortCombo");
+        QVERIFY(sortCombo != nullptr);
+        auto *popup = sortCombo->property("popup").value<QObject *>();
+        QVERIFY(popup != nullptr);
+        QTRY_VERIFY(inViewport(sortCombo, ui.root));
+        QCOMPARE(ui.backend->albumSortOrder(), QString("recent"));
+        QTRY_COMPARE(ui.backend->userAlbums().at(0).toMap().value("albumId").toString(), QString("alb-alpha"));
+        QTRY_COMPARE(ui.backend->sharedAlbums().at(0).toMap().value("albumId").toString(), QString("sh-latest"));
+
+        auto coverImage = [&](const QString &rowName) {
+            return findItem(named(ui.root, rowName), [](QQuickItem *i) {
+                return i->property("source").isValid() && i->property("status").isValid();
+            });
+        };
+        QTRY_VERIFY(coverImage("sharedAlbum_0") != nullptr);
+        QTRY_COMPARE(coverImage("sharedAlbum_0")->property("status").toInt(), 1);
+
+        // Click the sort ComboBox via real window mouse input and choose "Most Photos"
+        click(ui.window, sortCombo);
+        QTRY_VERIFY(popup->property("opened").toBool());
+        QTRY_VERIFY(named(ui.root, "albumSortOption_count") != nullptr
+                    && named(ui.root, "albumSortOption_count")->isVisible());
+        auto *optionAccessible = QAccessible::queryAccessibleInterface(named(ui.root, "albumSortOption_count"));
+        QVERIFY(optionAccessible != nullptr);
+        QVERIFY(!optionAccessible->text(QAccessible::Name).isEmpty());
+        click(ui.window, named(ui.root, "albumSortOption_count"));
+        QTRY_VERIFY(!popup->property("visible").toBool());
+        QTRY_COMPARE(ui.backend->albumSortOrder(), QString("count"));
+        QTRY_COMPARE(ui.backend->userAlbums().at(0).toMap().value("albumId").toString(), QString("alb-zebra"));
+        QTRY_COMPARE(ui.backend->sharedAlbums().at(0).toMap().value("albumId").toString(), QString("sh-crowd"));
+
+        // Switch back to "Last Updated" via dropdown
+        click(ui.window, sortCombo);
+        QTRY_VERIFY(popup->property("opened").toBool());
+        QTRY_VERIFY(named(ui.root, "albumSortOption_recent") != nullptr
+                    && named(ui.root, "albumSortOption_recent")->isVisible());
+        click(ui.window, named(ui.root, "albumSortOption_recent"));
+        QTRY_VERIFY(!popup->property("visible").toBool());
+        QTRY_COMPARE(ui.backend->albumSortOrder(), QString("recent"));
+        QTRY_COMPARE(ui.backend->sharedAlbums().at(0).toMap().value("albumId").toString(), QString("sh-latest"));
+        QTRY_COMPARE(mapProperty(named(ui.root, "sharedAlbum_0"), "modelData").value("albumId").toString(), QString("sh-latest"));
+        QTRY_VERIFY(coverImage("sharedAlbum_0") != nullptr);
+        QTRY_COMPARE(coverImage("sharedAlbum_0")->property("status").toInt(), 1);
+
+        // Now deliver the late cover thumbnail for "Latest Shared" (sh-latest -> icloud_shared|s-new1)
+        // and verify actual green pixels replace the corrupt cover placeholder.
+        QVERIFY(saveSolidPng(lateCoverPath, QColor("#2f9e44"), 80, 80));
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            QVERIFY(db.recordCacheEntry("cs-late", chitra::CacheTier::Thumb, "thumbs/sh/00/late.png", 512, 2000));
+        }
+        emit ui.backend->assetThumbReady(QStringLiteral("icloud_shared|s-new1"));
+
+        auto *sharedRow0 = named(ui.root, "sharedAlbum_0");
+        QVERIFY(sharedRow0 != nullptr);
+        auto *image = coverImage("sharedAlbum_0");
+        QVERIFY(image != nullptr);
+        auto coverPixel = [&] {
+            const QImage frame = ui.window->grabWindow();
+            const QPoint sample = (image->mapToScene(QPointF(image->width() / 2, image->height() / 2))
+                                   * frame.devicePixelRatio()).toPoint();
+            return frame.rect().contains(sample) ? frame.pixelColor(sample) : QColor();
+        };
+        QTRY_COMPARE(coverPixel(), QColor("#2f9e44"));
+
+        // Keyboard input must select a sort option without triggering grid shortcuts.
+        click(ui.window, sortCombo);
+        QTRY_VERIFY(popup->property("opened").toBool());
+        QTest::keyClick(ui.window, Qt::Key_Home);
+        QTest::keyClick(ui.window, Qt::Key_Down);
+        QTest::keyClick(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(!popup->property("visible").toBool());
+        QTRY_COMPARE(ui.backend->albumSortOrder(), QString("count"));
+        QTRY_COMPARE(mapProperty(named(ui.root, "userAlbum_0"), "modelData").value("albumId").toString(), QString("alb-zebra"));
+        QTRY_COMPARE(mapProperty(named(ui.root, "sharedAlbum_0"), "modelData").value("albumId").toString(), QString("sh-crowd"));
+        if (isOffscreenPlatform()) {
+            QSignalSpy rendered(ui.window, &QQuickWindow::frameSwapped);
+            ui.window->resize(QSize(760, 680));
+            ui.window->update();
+            QVERIFY(rendered.wait(2000));
+            QTRY_COMPARE(ui.root->width(), qreal(760));
+        }
+        QTRY_VERIFY(inViewport(sortCombo, ui.root));
+        click(ui.window, sortCombo);
+        QTRY_VERIFY(named(ui.root, "albumSortOption_count") != nullptr
+                    && inViewport(named(ui.root, "albumSortOption_count"), ui.root));
+        QTRY_VERIFY(popup->property("opened").toBool());
+        QSignalSpy popupRendered(ui.window, &QQuickWindow::frameSwapped);
+        ui.window->update();
+        QVERIFY(popupRendered.wait(2000));
+        QVERIFY(ui.snapshot("albums-sorted-sidebar"));
+        QTest::keyClick(ui.window, Qt::Key_Escape);
+
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 };

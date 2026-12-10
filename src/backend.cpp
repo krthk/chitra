@@ -66,6 +66,16 @@ bool isBusyPhase(const QString &phase) {
         || phase == QLatin1String("scanning");
 }
 
+QString normalizeAlbumSortOrder(const QString &raw) {
+    if (raw == QLatin1String("count")
+        || raw == QLatin1String("name_asc")
+        || raw == QLatin1String("name_desc")
+        || raw == QLatin1String("custom")) {
+        return raw;
+    }
+    return QStringLiteral("recent");
+}
+
 } // namespace
 
 Backend::Options Backend::defaultOptions() {
@@ -139,6 +149,8 @@ void Backend::initialize(bool autoStartICloud) {
     const QString savedStyle = settings.value(QStringLiteral("ui/timeline_style"), QStringLiteral("fisheye")).toString();
     m_timelineStyle = (savedStyle == QLatin1String("heatmap")) ? QStringLiteral("heatmap") : QStringLiteral("fisheye");
     m_heatmapPinned = settings.value(QStringLiteral("ui/heatmap_pinned"), true).toBool();
+    m_albumSortOrder = normalizeAlbumSortOrder(
+        settings.value(QStringLiteral("albums/sort_order"), QStringLiteral("recent")).toString());
     m_thumbCapBytes = ThumbnailCap::readCapBytes(m_opts.dataDir);
     // Internal state: what the last cap pass kept, for Diagnostics across restarts.
     if (m_thumbCapBytes)
@@ -522,6 +534,8 @@ void Backend::attachSource(PhotoSource *source) {
         if (stateChanged)
             appendDebugLog(QStringLiteral("Auth state -> %1").arg(state));
         emit authChanged();
+        if (stateChanged && state == QLatin1String("authenticated"))
+            requestMissingAlbumCovers();
     });
 
     connect(source, &PhotoSource::errorOccurred, this, [this](const QString &msg) {
@@ -804,13 +818,51 @@ void Backend::rebuildSourcesList() {
     emit sourcesChanged();
 }
 
+void Backend::setAlbumSortOrder(const QString &order) {
+    const QString normalized = normalizeAlbumSortOrder(order);
+    if (m_albumSortOrder == normalized)
+        return;
+    m_albumSortOrder = normalized;
+    QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
+    settings.setValue(QStringLiteral("albums/sort_order"), m_albumSortOrder);
+    settings.sync();
+    rebuildAlbumsLists();
+    emit albumSortOrderChanged();
+}
+
+void Backend::requestMissingAlbumCovers() {
+    if (!m_icloudSource || !m_icloudSource->isRunning() || m_authState != QLatin1String("authenticated"))
+        return;
+    const QVector<AlbumInfo> all = m_db.listAlbums();
+    QStringList missing;
+    QSet<QString> seen;
+    for (const AlbumInfo &a : all) {
+        if (a.kind == QLatin1String("folder") || a.coverAssetId.isEmpty())
+            continue;
+        if (a.sourceId != QLatin1String("icloud") && a.sourceId != QLatin1String("icloud_shared"))
+            continue;
+        if (seen.contains(a.coverAssetId))
+            continue;
+        const auto asset = m_db.getAsset(a.sourceId, a.coverAssetId);
+        if (!asset)
+            continue;
+        const QString thumbKey = asset->thumbChecksum.isEmpty() ? asset->compositeKey() : asset->thumbChecksum;
+        if (m_cache.lookupPath(thumbKey, CacheTier::Thumb, false).isEmpty()) {
+            seen.insert(a.coverAssetId);
+            missing.push_back(a.coverAssetId);
+        }
+    }
+    if (!missing.isEmpty())
+        m_icloudSource->requestAssets(missing, CacheTier::Thumb, false);
+}
+
 void Backend::rebuildAlbumsLists() {
     const QVector<AlbumInfo> all = m_db.listAlbums();
 
     QHash<QString, AlbumInfo> userById;
     QHash<QString, QVector<QString>> childrenByParent;
     QVector<QString> userOrder;
-    QVariantList sharedList;
+    QVector<AlbumInfo> sharedInfos;
 
     auto makeCoverUrl = [](const QString &sourceId, const QString &coverAssetId) -> QString {
         if (coverAssetId.isEmpty())
@@ -822,15 +874,7 @@ void Backend::rebuildAlbumsLists() {
 
     for (const AlbumInfo &a : all) {
         if (a.kind == QLatin1String("shared") || a.sourceId == QLatin1String("icloud_shared")) {
-            sharedList.push_back(QVariantMap{
-                {QStringLiteral("sourceId"), a.sourceId},
-                {QStringLiteral("albumId"), a.albumId},
-                {QStringLiteral("kind"), QStringLiteral("shared")},
-                {QStringLiteral("title"), a.title},
-                {QStringLiteral("itemCount"), a.itemCount},
-                {QStringLiteral("coverKey"), a.coverAssetId.isEmpty() ? QString() : (a.sourceId + QLatin1Char('|') + a.coverAssetId)},
-                {QStringLiteral("coverUrl"), makeCoverUrl(a.sourceId, a.coverAssetId)},
-            });
+            sharedInfos.push_back(a);
             if (m_activeView == QLatin1String("album")
                 && m_activeAlbumSourceId == a.sourceId && m_activeAlbumId == a.albumId
                 && m_activeAlbumTitle != a.title) {
@@ -849,6 +893,79 @@ void Backend::rebuildAlbumsLists() {
         }
     }
 
+    struct SortMetrics {
+        int count = 0;
+        qint64 lastUpdated = 0;
+        qint64 remoteUpdated = 0;
+        int position = 0;
+        QString title;
+        QString albumId;
+    };
+
+    const QString sortMode = m_albumSortOrder;
+    auto lessThan = [&sortMode](const SortMetrics &lhs, const SortMetrics &rhs) -> bool {
+        const int cmpTitle = QString::compare(lhs.title, rhs.title, Qt::CaseInsensitive);
+        if (sortMode == QLatin1String("count")) {
+            if (lhs.count != rhs.count)
+                return lhs.count > rhs.count;
+            if (lhs.lastUpdated != rhs.lastUpdated)
+                return lhs.lastUpdated > rhs.lastUpdated;
+            if (cmpTitle != 0)
+                return cmpTitle < 0;
+            return lhs.albumId < rhs.albumId;
+        }
+        if (sortMode == QLatin1String("name_asc")) {
+            if (cmpTitle != 0)
+                return cmpTitle < 0;
+            return lhs.albumId < rhs.albumId;
+        }
+        if (sortMode == QLatin1String("name_desc")) {
+            if (cmpTitle != 0)
+                return cmpTitle > 0;
+            return lhs.albumId < rhs.albumId;
+        }
+        if (sortMode == QLatin1String("custom")) {
+            if (lhs.position != rhs.position)
+                return lhs.position < rhs.position;
+            if (cmpTitle != 0)
+                return cmpTitle < 0;
+            return lhs.albumId < rhs.albumId;
+        }
+        // Default ("recent"): chronologically last updated, populated albums before empty ones.
+        const bool lhsPop = lhs.count > 0;
+        const bool rhsPop = rhs.count > 0;
+        if (lhsPop != rhsPop)
+            return lhsPop;
+        if (lhs.lastUpdated != rhs.lastUpdated)
+            return lhs.lastUpdated > rhs.lastUpdated;
+        if (lhs.remoteUpdated != rhs.remoteUpdated)
+            return lhs.remoteUpdated > rhs.remoteUpdated;
+        if (cmpTitle != 0)
+            return cmpTitle < 0;
+        return lhs.albumId < rhs.albumId;
+    };
+
+    std::sort(sharedInfos.begin(), sharedInfos.end(), [&lessThan](const AlbumInfo &a, const AlbumInfo &b) {
+        return lessThan(
+            SortMetrics{a.itemCount, a.lastUpdatedEpochMs, a.remoteUpdatedEpochMs, a.position, a.title, a.albumId},
+            SortMetrics{b.itemCount, b.lastUpdatedEpochMs, b.remoteUpdatedEpochMs, b.position, b.title, b.albumId});
+    });
+
+    QVariantList sharedList;
+    sharedList.reserve(sharedInfos.size());
+    for (const AlbumInfo &a : sharedInfos) {
+        sharedList.push_back(QVariantMap{
+            {QStringLiteral("sourceId"), a.sourceId},
+            {QStringLiteral("albumId"), a.albumId},
+            {QStringLiteral("kind"), QStringLiteral("shared")},
+            {QStringLiteral("title"), a.title},
+            {QStringLiteral("itemCount"), a.itemCount},
+            {QStringLiteral("lastUpdatedEpochMs"), a.lastUpdatedEpochMs},
+            {QStringLiteral("coverKey"), a.coverAssetId.isEmpty() ? QString() : (a.sourceId + QLatin1Char('|') + a.coverAssetId)},
+            {QStringLiteral("coverUrl"), makeCoverUrl(a.sourceId, a.coverAssetId)},
+        });
+    }
+
     QVector<QString> roots;
     for (const QString &id : userOrder) {
         const AlbumInfo &a = userById[id];
@@ -857,6 +974,40 @@ void Backend::rebuildAlbumsLists() {
         else
             roots.push_back(id);
     }
+
+    // Aggregate folder metrics (sum of child counts, max of child activity timestamps)
+    // so folders sort naturally alongside top-level albums under every sort mode.
+    QHash<QString, SortMetrics> userMetrics;
+    QSet<QString> computing;
+    std::function<SortMetrics(const QString &, int)> computeMetrics = [&](const QString &id, int depth) -> SortMetrics {
+        if (userMetrics.contains(id))
+            return userMetrics.value(id);
+        const AlbumInfo &a = userById[id];
+        SortMetrics m{a.itemCount, a.lastUpdatedEpochMs, a.remoteUpdatedEpochMs, a.position, a.title, a.albumId};
+        if (a.kind == QLatin1String("folder") && depth <= 16 && !computing.contains(id)) {
+            computing.insert(id);
+            for (const QString &childId : childrenByParent.value(id)) {
+                const SortMetrics cm = computeMetrics(childId, depth + 1);
+                m.count += cm.count;
+                m.lastUpdated = qMax(m.lastUpdated, cm.lastUpdated);
+                m.remoteUpdated = qMax(m.remoteUpdated, cm.remoteUpdated);
+            }
+            computing.remove(id);
+        }
+        userMetrics.insert(id, m);
+        return m;
+    };
+    for (const QString &id : userOrder)
+        computeMetrics(id, 0);
+
+    auto sortIdList = [&userMetrics, &lessThan](QVector<QString> &ids) {
+        std::sort(ids.begin(), ids.end(), [&userMetrics, &lessThan](const QString &lhs, const QString &rhs) {
+            return lessThan(userMetrics.value(lhs), userMetrics.value(rhs));
+        });
+    };
+    sortIdList(roots);
+    for (auto it = childrenByParent.begin(); it != childrenByParent.end(); ++it)
+        sortIdList(it.value());
 
     QVariantList userList;
     QSet<QString> visited;
@@ -876,6 +1027,7 @@ void Backend::rebuildAlbumsLists() {
             {QStringLiteral("parentId"), a.parentId},
             {QStringLiteral("depth"), depth},
             {QStringLiteral("itemCount"), a.itemCount},
+            {QStringLiteral("lastUpdatedEpochMs"), a.lastUpdatedEpochMs},
             {QStringLiteral("coverKey"), a.coverAssetId.isEmpty() ? QString() : (a.sourceId + QLatin1Char('|') + a.coverAssetId)},
             {QStringLiteral("coverUrl"), makeCoverUrl(a.sourceId, a.coverAssetId)},
             {QStringLiteral("expanded"), expanded},

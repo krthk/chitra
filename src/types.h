@@ -92,6 +92,8 @@ struct AlbumInfo {
     bool sortAscending = true;
     QString coverAssetId;
     int itemCount = 0;
+    qint64 lastUpdatedEpochMs = 0;
+    qint64 remoteUpdatedEpochMs = 0;
 };
 
 // Compact geospatial entry loaded off the GUI thread ONLY when Map view is open.

@@ -83,7 +83,7 @@ class CrawlResumeTests(_Tmp):
 
         zone.fault_hook = fail_past
         self.sync_once(zone)
-        state = _query_one(self.db, "SELECT initial_crawl_done, crawl_offset FROM sync_zones")
+        state = _query_one(self.db, "SELECT initial_crawl_done, crawl_offset FROM sync_zones WHERE source_id = 'icloud' AND zone_name = 'PrimarySync'")
         self.assertEqual(state[0], 0, "an interrupted crawl must not be marked done")
         self.assertGreaterEqual(state[1], min(stop_rank, n) - server_mod.CRAWL_PAGE_SIZE)
 
@@ -220,7 +220,7 @@ class DeltaTests(_Tmp):
         # Chunks larger than the delta: only the error path can apply and checkpoint.
         with patch.object(server_mod, "CHANGES_APPLY_CHUNK", 10**6), patch.object(server_mod, "TOMBSTONE_APPLY_CHUNK", 10**6):
             self.sync_once(zone)
-        token = _query_one(self.db, "SELECT sync_token FROM sync_zones")[0]
+        token = _query_one(self.db, "SELECT sync_token FROM sync_zones WHERE source_id = 'icloud' AND zone_name = 'PrimarySync'")[0]
         # The 8th page request failed: pages 1-7 were read, and page 6 is the last one
         # known to be read in full, so its token is the checkpoint.
         self.assertEqual(zone.token_pos(token), 6 * zone.changes_page, "checkpoint after the last full page")

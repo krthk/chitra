@@ -44,6 +44,7 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList sources READ sources NOTIFY sourcesChanged)
     Q_PROPERTY(QVariantList userAlbums READ userAlbums NOTIFY albumsChanged)
     Q_PROPERTY(QVariantList sharedAlbums READ sharedAlbums NOTIFY albumsChanged)
+    Q_PROPERTY(QString albumSortOrder READ albumSortOrder WRITE setAlbumSortOrder NOTIFY albumSortOrderChanged)
     Q_PROPERTY(bool localFoldersEnabled READ localFoldersEnabled CONSTANT)
     Q_PROPERTY(QVariantList dateBuckets READ dateBuckets NOTIFY catalogUpdated)
     Q_PROPERTY(int totalCount READ totalCount NOTIFY catalogUpdated)
@@ -135,6 +136,8 @@ public:
     QVariantList sources() const { return m_sourcesList; }
     QVariantList userAlbums() const { return m_userAlbumsList; }
     QVariantList sharedAlbums() const { return m_sharedAlbumsList; }
+    QString albumSortOrder() const { return m_albumSortOrder; }
+    Q_INVOKABLE void setAlbumSortOrder(const QString &order);
     bool localFoldersEnabled() const { return m_opts.localFolders; }
     QVariantList dateBuckets() const { return m_rowModel.dateBuckets(); }
     int totalCount() const { return m_rowModel.totalAssets(); }
@@ -258,6 +261,7 @@ signals:
     void viewChanged();
     void sourcesChanged();
     void albumsChanged();
+    void albumSortOrderChanged();
     void catalogUpdated();
     void viewerChanged();
     void viewerMediaChanged();
@@ -306,6 +310,7 @@ private:
     RemapResult remapKeysAfterReload(bool assetsChanged);
     void rebuildSourcesList();
     void rebuildAlbumsLists();
+    void requestMissingAlbumCovers();
     std::optional<LightAsset> currentViewerLightAsset() const;
     static QVariantMap lightAssetToViewerMap(const LightAsset &a);
     void attachSource(PhotoSource *source);
@@ -354,6 +359,7 @@ private:
     QVariantList m_sourcesList;
     QVariantList m_userAlbumsList;
     QVariantList m_sharedAlbumsList;
+    QString m_albumSortOrder = QStringLiteral("recent");
     QSet<QString> m_collapsedFolders;
     int m_allCount = 0;
     int m_favoritesCount = 0;
