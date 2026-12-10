@@ -1241,6 +1241,83 @@ private slots:
         QVERIFY(backend.isSelected(model->indexForKey(selectedB)));
         QCOMPARE(model->compositeKeyAt(backend.viewerIndex()), viewerKey);
         QCOMPARE(modelRows(*model), referenceRows(db.loadLightAssets(), 5));
+
+        // Batch 4: the sidecar's video runtime backfill fills in an existing video. Like a
+        // favorite it keeps the rowid, so the idle verify pass must pick it up.
+        const QByteArray vid = ("icloud|" + seed.at(60).id).toUtf8();
+        QVERIFY(execSql(dbPath, "UPDATE masters SET item_type = 'video' WHERE master_id = 'm-" + seed.at(60).id.toUtf8() + "';"));
+        backend.refreshNow();
+        QTRY_VERIFY(model->assetAt(model->indexForKey(QString::fromUtf8(vid))).value("isVideo").toBool());
+        QCOMPARE(model->assetAt(model->indexForKey(QString::fromUtf8(vid))).value("durationText").toString(), QString());
+        QVERIFY(write(dir.filePath("batch-4.sql"),
+                      "UPDATE assets SET duration_ms = 83400 WHERE asset_id = '" + seed.at(60).id.toUtf8() + "';"));
+        QSignalSpy tilesChanged(model, &QAbstractItemModel::dataChanged);
+        backend.refreshNow();
+        QTRY_COMPARE(model->assetAt(model->indexForKey(QString::fromUtf8(vid))).value("durationText").toString(),
+                     QString("1:23"));
+        // The visible delegates only re-read their tiles on dataChanged for the video's row.
+        const int vidRow = model->rowForAssetIndex(model->indexForKey(QString::fromUtf8(vid)));
+        QTRY_VERIFY(std::any_of(tilesChanged.cbegin(), tilesChanged.cend(), [vidRow](const QList<QVariant> &args) {
+            return args.at(0).toModelIndex().row() <= vidRow && args.at(1).toModelIndex().row() >= vidRow;
+        }));
+        QCOMPARE(resets.count(), 0);
+        QCOMPARE(model->compositeKeyAt(backend.viewerIndex()), viewerKey);
+    }
+
+    // Video runtimes go from assets.duration_ms to the tile badge text, for videos only.
+    void videoRuntimeReachesGridTiles() {
+        QCOMPARE(chitra::durationSecFromMs(0), quint16(0));
+        QCOMPARE(chitra::durationSecFromMs(-5), quint16(0));
+        QCOMPARE(chitra::durationSecFromMs(300), quint16(1)); // a real clip never shows "0:00"
+        QCOMPARE(chitra::durationSecFromMs(7499), quint16(7));
+        QCOMPARE(chitra::durationSecFromMs(7500), quint16(8));
+        QCOMPARE(chitra::durationSecFromMs(48LL * 3600 * 1000), quint16(0xFFFF));
+        QCOMPARE(chitra::videoDurationText(0), QString());
+        QCOMPARE(chitra::videoDurationText(8), QString("0:08"));
+        QCOMPARE(chitra::videoDurationText(754), QString("12:34"));
+        QCOMPARE(chitra::videoDurationText(3600), QString("1:00:00"));
+        QCOMPARE(chitra::videoDurationText(3725), QString("1:02:05"));
+        // The runtime lives in what used to be padding: the grid's RAM per asset is unchanged.
+        static_assert(sizeof(chitra::GridAsset) <= 56 || sizeof(void *) != 8, "GridAsset grew");
+
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("data"));
+        const QString dbPath = dir.filePath("data/catalog.db");
+        const QVector<SyncRow> seed = syncRows("v", QDate(2026, 11, 30), 1, 6);
+        QVERIFY(seedICloudCatalog(dbPath, seed));
+        const QHash<QString, QPair<QByteArray, qint64>> setup{
+            {seed.at(0).id, {"video", 7600}},    // -> 0:08
+            {seed.at(1).id, {"video", 3725000}}, // -> 1:02:05
+            {seed.at(2).id, {"video", 0}},       // unknown: the badge says VIDEO
+            {seed.at(3).id, {"image", 5000}},    // a stray runtime on a photo is ignored
+        };
+        QByteArray sql;
+        for (auto it = setup.cbegin(); it != setup.cend(); ++it) {
+            const QByteArray id = it.key().toUtf8();
+            sql += "UPDATE masters SET item_type = '" + it.value().first + "' WHERE master_id = 'm-" + id + "';\n";
+            sql += "UPDATE assets SET duration_ms = " + QByteArray::number(it.value().second) + " WHERE asset_id = '" + id + "';\n";
+        }
+        QVERIFY(execSql(dbPath, sql));
+
+        chitra::CatalogDb db(dbPath);
+        QVERIFY(db.open());
+        const auto got = db.getAsset("icloud", seed.at(1).id);
+        QVERIFY(got.has_value());
+        QCOMPARE(got->durationSec, quint16(3725));
+        db.close();
+
+        FakeFilePicker picker;
+        chitra::Backend backend(backendOptions(dir, false), &picker);
+        QTRY_COMPARE(backend.rowModel()->loadedCount(), 6);
+        chitra::PhotoRowModel *model = backend.rowModel();
+        auto tile = [model](const QString &id) { return model->assetAt(model->indexForKey("icloud|" + id)); };
+        QCOMPARE(tile(seed.at(0).id).value("durationText").toString(), QString("0:08"));
+        QCOMPARE(tile(seed.at(1).id).value("durationText").toString(), QString("1:02:05"));
+        QVERIFY(tile(seed.at(2).id).value("isVideo").toBool());
+        QCOMPARE(tile(seed.at(2).id).value("durationText").toString(), QString());
+        QVERIFY(!tile(seed.at(3).id).value("isVideo").toBool());
+        QCOMPARE(tile(seed.at(3).id).value("durationText").toString(), QString());
+        QCOMPARE(tile(seed.at(4).id).value("durationText").toString(), QString());
     }
 
     void backendRemapsSelectionAndViewerByKeyOnReload() {

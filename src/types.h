@@ -53,6 +53,7 @@ struct LightAsset {
     int width = 0;
     int height = 0;
     quint8 flags = FlagNone;
+    quint16 durationSec = 0; // videos: runtime rounded to seconds, 0 = unknown (fits the padding)
 
     bool isFavorite() const { return (flags & FlagFavorite) != 0; }
     bool isVideo() const { return (flags & FlagVideo) != 0; }
@@ -64,6 +65,27 @@ struct LightAsset {
     // Stable composite key for image provider URLs and cache lookups.
     QString compositeKey() const { return sourceId + QLatin1Char('|') + assetId; }
 };
+
+// assets.duration_ms -> whole seconds for the grid: rounded, at least 1 s for any real
+// runtime, clamped to quint16 (18 h; longer videos don't come from a phone).
+inline quint16 durationSecFromMs(qint64 ms) {
+    if (ms <= 0)
+        return 0;
+    const qint64 sec = qMax<qint64>(1, (ms + 500) / 1000);
+    return quint16(qMin<qint64>(sec, 0xFFFF));
+}
+
+// "0:07", "12:34", "1:02:05". Digits and ':' are the same in every UI language.
+inline QString videoDurationText(int seconds) {
+    if (seconds <= 0)
+        return QString();
+    const int h = seconds / 3600;
+    const int m = (seconds / 60) % 60;
+    const int s = seconds % 60;
+    if (h > 0)
+        return QStringLiteral("%1:%2:%3").arg(h).arg(m, 2, 10, QLatin1Char('0')).arg(s, 2, 10, QLatin1Char('0'));
+    return QStringLiteral("%1:%2").arg(m).arg(s, 2, 10, QLatin1Char('0'));
+}
 
 struct SourceInfo {
     QString sourceId;

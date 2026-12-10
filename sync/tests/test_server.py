@@ -1787,15 +1787,25 @@ class SyncServerTests(unittest.TestCase):
                 load_apple_id_fn=lambda: "alice@example.com",
                 save_apple_id_fn=lambda _: True,
             )
+            # Relation sync itself queues new covers (sh-1) for download. Record those
+            # requests instead of handing them to the background download worker; otherwise
+            # the worker can cache sh-1 before the recovery check below, which then
+            # correctly finds nothing missing (issue #61).
+            sync_queued: list[str] = []
+
+            def _record_sync_fetches(**kw: Any) -> None:
+                sync_queued.extend(kw["asset_ids"])
+
             try:
                 srv._do_auth_resume("alice@example.com")
-                with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
-                    srv._run_sync("incremental")
+                with patch.object(srv, "_queue_fetches", side_effect=_record_sync_fetches):
+                    with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
+                        srv._run_sync("incremental")
 
-                srv.db.sync_albums_metadata("icloud", [
-                    AlbumRow(source_id="icloud", album_id="alb-mix", zone_name="PrimarySync", kind="album", title="Mixed")
-                ])
-                srv._sync_primary_album_relations("PrimarySync", primary_lib, active_album_ids={"alb-mix"})
+                    srv.db.sync_albums_metadata("icloud", [
+                        AlbumRow(source_id="icloud", album_id="alb-mix", zone_name="PrimarySync", kind="album", title="Mixed")
+                    ])
+                    srv._sync_primary_album_relations("PrimarySync", primary_lib, active_album_ids={"alb-mix"})
 
                 # Only sh-1 remains after page 2 tombstone; relation token checkpointed & done.
                 self.assertEqual(srv.db.get_album_counts("icloud")["alb-mix"], 1)
@@ -1805,16 +1815,32 @@ class SyncServerTests(unittest.TestCase):
                 self.assertTrue(rel_state.initial_crawl_done)
 
                 # Incremental sync hits CHANGE_TOKEN_EXPIRED -> retries with no syncToken and saves rel-tok-3.
-                srv._sync_primary_album_relations("PrimarySync", primary_lib, active_album_ids={"alb-mix"})
+                with patch.object(srv, "_queue_fetches", side_effect=_record_sync_fetches):
+                    srv._sync_primary_album_relations("PrimarySync", primary_lib, active_album_ids={"alb-mix"})
                 self.assertEqual(post_calls[2].get("syncToken"), "rel-tok-2")
                 self.assertNotIn("syncToken", post_calls[3])
                 self.assertEqual(srv.db.get_zone_state(server_mod.ALBUM_RELATIONS_ZONE_KEY).sync_token, "rel-tok-3")
+
+                # The relation sync asked for the new cover; nothing has downloaded it.
+                self.assertIn("sh-1", sync_queued)
+                covers = srv.db.list_album_cover_assets()
+                self.assertEqual([str(c.get("asset_id")) for c in covers], ["sh-1"])
+                cache_key, ext, _ = server_mod._cache_plan_for_info("sh-1", "thumb", covers[0])
+                cover_path = cache_dir / sharded_rel_path("thumb", cache_key, ext)
+                self.assertFalse(cover_path.exists())
 
                 # _queue_missing_album_covers queues uncached cover and skips once cached on disk.
                 queued: list[list[str]] = []
                 with patch.object(srv, "_queue_fetches", side_effect=lambda **kw: queued.append(list(kw["asset_ids"]))):
                     srv._queue_missing_album_covers()
                 self.assertEqual(queued, [["sh-1"]])
+
+                cover_path.parent.mkdir(parents=True, exist_ok=True)
+                cover_path.write_bytes(b"\xff\xd8\xff\xd9")
+                queued.clear()
+                with patch.object(srv, "_queue_fetches", side_effect=lambda **kw: queued.append(list(kw["asset_ids"]))):
+                    srv._queue_missing_album_covers()
+                self.assertEqual(queued, [])
             finally:
                 srv.shutdown()
 

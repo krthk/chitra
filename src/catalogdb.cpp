@@ -76,6 +76,8 @@ LightAsset rowToLightAsset(sqlite3_stmt *stmt) {
     if (a.zoneName.startsWith(QLatin1String("SharedSync"))) flags |= FlagShared;
     if (!a.localPath.isEmpty()) flags |= FlagLocal;
     a.flags = flags;
+    if (flags & FlagVideo)
+        a.durationSec = durationSecFromMs(sqlite3_column_int64(stmt, 18));
     return a;
 }
 
@@ -312,7 +314,8 @@ QVector<LightAsset> CatalogDb::loadLightAssets(const QString &sourceFilter, bool
         "       a.capture_epoch_ms, a.tz_offset_sec, a.local_day, a.added_epoch_ms, "
         "       COALESCE(m.width, 0), COALESCE(m.height, 0), "
         "       COALESCE(m.thumb_checksum, ''), a.edited_checksum, COALESCE(m.original_checksum, ''), "
-        "       a.local_path, a.is_favorite, COALESCE(m.item_type, 'image'), a.is_live_photo, a.has_adjustments "
+        "       a.local_path, a.is_favorite, COALESCE(m.item_type, 'image'), a.is_live_photo, a.has_adjustments, "
+        "       a.duration_ms "
         "FROM assets a "
         "LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id "
         "WHERE a.is_deleted = 0 AND a.is_hidden = 0");
@@ -426,7 +429,8 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
         "SELECT a.source_id, a.asset_id, COALESCE(m.filename, ''), COALESCE(m.thumb_checksum, ''), "
         "       a.edited_checksum, COALESCE(m.original_checksum, ''), a.local_path, "
         "       a.capture_epoch_ms, a.added_epoch_ms, a.local_day, COALESCE(m.width, 0), COALESCE(m.height, 0), "
-        "       a.is_favorite, COALESCE(m.item_type, 'image'), a.is_live_photo, a.has_adjustments, a.zone_name "
+        "       a.is_favorite, COALESCE(m.item_type, 'image'), a.is_live_photo, a.has_adjustments, a.zone_name, "
+            "       a.duration_ms "
         "FROM assets a "
         "LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id ");
     if (filter.isAlbum()) {
@@ -436,7 +440,8 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
             "SELECT a.source_id, a.asset_id, COALESCE(m.filename, ''), COALESCE(m.thumb_checksum, ''), "
             "       a.edited_checksum, COALESCE(m.original_checksum, ''), a.local_path, "
             "       a.capture_epoch_ms, a.added_epoch_ms, a.local_day, COALESCE(m.width, 0), COALESCE(m.height, 0), "
-            "       a.is_favorite, COALESCE(m.item_type, 'image'), a.is_live_photo, a.has_adjustments, a.zone_name "
+            "       a.is_favorite, COALESCE(m.item_type, 'image'), a.is_live_photo, a.has_adjustments, a.zone_name, "
+            "       a.duration_ms "
             "FROM album_assets aa "
             "CROSS JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id "
             "LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id "
@@ -502,6 +507,8 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
         if (text(16).substr(0, 10) == "SharedSync") flags |= FlagShared;
         if (!localPath.empty()) flags |= FlagLocal;
         g.flags = flags;
+        if (flags & FlagVideo)
+            g.durationSec = durationSecFromMs(sqlite3_column_int64(stmt, 17));
         if (!sink(std::move(g))) {
             rc = SQLITE_DONE;
             break;
@@ -521,7 +528,8 @@ std::optional<LightAsset> CatalogDb::getAsset(const QString &sourceId, const QSt
         "       a.capture_epoch_ms, a.tz_offset_sec, a.local_day, a.added_epoch_ms, "
         "       COALESCE(m.width, 0), COALESCE(m.height, 0), "
         "       COALESCE(m.thumb_checksum, ''), a.edited_checksum, COALESCE(m.original_checksum, ''), "
-        "       a.local_path, a.is_favorite, COALESCE(m.item_type, 'image'), a.is_live_photo, a.has_adjustments "
+        "       a.local_path, a.is_favorite, COALESCE(m.item_type, 'image'), a.is_live_photo, a.has_adjustments, "
+        "       a.duration_ms "
         "FROM assets a "
         "LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id "
         "WHERE a.source_id = ?1 AND a.asset_id = ?2 LIMIT 1;";
