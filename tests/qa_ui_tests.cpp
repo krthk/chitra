@@ -3490,6 +3490,68 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // Switching photos swaps the drawer in one step: the map never collapses or blanks on the way.
+    void infoDrawerSwitchesPhotosWithoutFlicker() {
+        UiHarness ui;
+        ui.localFolders = false;
+        QVERIFY(ui.init("info-switch", "en", false, [](const QString &dataDir, const QString &rootDir) {
+            if (!seedInfoCatalog(dataDir, rootDir))
+                return false;
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            return db.open() && db.setAssetLocation("icloud", "info-2", 35.6762, 139.6503);
+        }));
+        auto *first = ui.visibleTile("icloud|info-0");
+        QVERIFY(first);
+        click(ui.window, first);
+        ui.backend->info()->toggle();
+        QTRY_VERIFY(named(ui.root, "infoPanel"));
+        auto *drawer = named(ui.root, "infoPanel");
+        auto *title = named(drawer, "infoTitle");
+        auto *map = named(drawer, "infoMap");
+        QVERIFY(title && map);
+        QTRY_COMPARE(title->property("text").toString(), QString("Lisbon"));
+        QTRY_VERIFY(map->isVisible() && map->width() > 200);
+
+        // Share of the map that is bare placeholder, i.e. has no tile drawn over it.
+        const QColor placeholder(ui.theme->colors().value("selection").toString());
+        const auto blankShare = [&] {
+            const QImage frame = ui.window->grabWindow();
+            const QRectF r = map->mapRectToScene(QRectF(0, 0, map->width(), map->height()));
+            int blank = 0, total = 0;
+            for (qreal x = r.left() + 8; x < r.right() - 8; x += 12) {
+                for (qreal y = r.top() + 8; y < r.bottom() - 8; y += 12) {
+                    const QColor c = frame.pixelColor((QPointF(x, y) * frame.devicePixelRatio()).toPoint());
+                    blank += c == placeholder ? 1 : 0;
+                    ++total;
+                }
+            }
+            return double(blank) / total;
+        };
+        QTRY_VERIFY(blankShare() < 0.5);
+        const QImage lisbon = ui.window->grabWindow().copy(map->mapRectToScene(map->boundingRect()).toRect());
+
+        // Two photos away, so its details were not read ahead.
+        QVERIFY(!ui.backend->info()->isCached("icloud|info-2"));
+        auto *third = ui.visibleTile("icloud|info-2");
+        QVERIFY(third);
+        QSignalSpy mapVisibility(map, &QQuickItem::visibleChanged);
+        click(ui.window, third);
+        QElapsedTimer timer;
+        timer.start();
+        bool arrived = false;
+        while (!arrived && timer.elapsed() < 5000) {
+            QVERIFY2(mapVisibility.isEmpty(), "the map collapsed between two photos that both have a location");
+            QVERIFY2(blankShare() < 0.5, "the map went blank between two photos");
+            const QImage now = ui.window->grabWindow().copy(map->mapRectToScene(map->boundingRect()).toRect());
+            arrived = title->property("text").toString() != QStringLiteral("Lisbon") && now != lisbon;
+            QCoreApplication::processEvents();
+        }
+        QVERIFY(arrived);
+        QCOMPARE(named(drawer, "infoFilename")->property("text").toString(), QString("IMG_4823.HEIC"));
+        QCOMPARE(title->property("text").toString(), QString("Inokashira"));
+        QVERIFY(ui.snapshot("switched"));
+    }
+
     void viewerZoomsAtCursorAndPans() {
         UiHarness ui;
         const auto failureShot = qScopeGuard([&] {
@@ -3557,6 +3619,14 @@ private slots:
             wheelAt(ui.window, anchor, -240);
         QVERIFY(zoom->property("zoomScale").toReal() >= fit * 0.99);
         QVERIFY(!zoom->property("userZoomed").toBool());
+
+        // A real mouse notch on Wayland also carries a 15 px pixelDelta; it must still zoom a
+        // full step, not the ~3% a touchpad's 15 px would.
+        waylandWheel(ui.window, zoom, 1);
+        QTRY_VERIFY(zoom->property("zoomScale").toReal() > fit * 1.2);
+        for (int i = 0; i < 4; ++i)
+            wheelAt(ui.window, anchor, -240);
+        QTRY_VERIFY(!zoom->property("userZoomed").toBool());
 
         pressChar(ui.window, '+');
         QTRY_VERIFY(zoom->property("userZoomed").toBool());
