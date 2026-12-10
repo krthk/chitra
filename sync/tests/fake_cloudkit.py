@@ -92,7 +92,7 @@ class FakeAsset:
             }
         }
         if video:
-            self.asset_record["fields"]["duration"] = {"value": zone.video_duration_sec(key)}
+            self.asset_record["fields"]["duration"] = {"value": round(zone.video_duration_sec(key) * 1000)}
         rev = over.get("rev", 0)
         if video:
             self.versions = {
@@ -126,7 +126,7 @@ class _FakeClient:
             if key is None or not zone.exists(key):
                 continue
             if rn == zone.asset_name(key):
-                extra = {"duration": zone.video_duration_sec(key)} if zone.is_video(key) else None
+                extra = {"duration": round(zone.video_duration_sec(key) * 1000)} if zone.is_video(key) else None
                 records.append(FakeRecord(rn, "CPLAsset", master_ref=zone.master_name(key), extra=extra))
             else:
                 records.append(FakeRecord(rn, "CPLMaster"))
@@ -260,7 +260,7 @@ class FakeZone:
         return self.video_every > 0 and key % self.video_every == 0
 
     def video_duration_sec(self, key: int) -> float:
-        """CPLAsset ``duration``: seconds, fractional, from under a second to over an hour."""
+        """Fixture runtime in seconds; CloudKit records encode it in milliseconds."""
         return (key % 4000) + 0.4
 
     def created_at(self, key: int) -> dt.datetime:
