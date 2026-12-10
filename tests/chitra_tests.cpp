@@ -3944,6 +3944,26 @@ private slots:
         QVERIFY(bm.isValid());
         QCOMPARE(sfDarkReloaded, sfDark);
 
+        // Zoomed-out tiles are coastline-heavy. A coast pen wider than 1 device px sends
+        // them down Qt's general stroker and makes them pop in one by one. Compare against
+        // 256 px (always a hairline) so the bound holds on any machine: 384 px costs
+        // about 1.5x as much when healthy and over 6x when broken.
+        auto renderWorldMs = [&bm](int px) {
+            QElapsedTimer timer;
+            timer.start();
+            for (int y = 0; y < 2; ++y) {
+                for (int x = 0; x < 2; ++x)
+                    bm.renderTile("dark", 1, x, y, px);
+            }
+            return timer.nsecsElapsed() / 1e6;
+        };
+        renderWorldMs(256); // warm the decoded source tiles
+        const double smallMs = renderWorldMs(256);
+        const double largeMs = renderWorldMs(384);
+        QVERIFY2(largeMs < smallMs * 3.5,
+                 qPrintable(QStringLiteral("world tiles: %1 ms at 256 px, %2 ms at 384 px")
+                                .arg(smallMs).arg(largeMs)));
+
         // 5. Missing and corrupt basemap files fail gracefully without crashing
         QTemporaryDir dir;
         chitra::Basemap missing(dir.filePath("does-not-exist.cbm"));
