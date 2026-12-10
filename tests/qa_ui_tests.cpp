@@ -112,6 +112,21 @@ void click(QQuickWindow *window, QQuickItem *item, Qt::KeyboardModifiers modifie
     QTest::mouseClick(window, Qt::LeftButton, modifiers, point);
 }
 
+// Layouts place items on a later polish pass: an item that just became visible can still
+// be at its old position for a frame. Waits until a frame leaves its scene rect unchanged.
+void waitForPlaced(QQuickWindow *window, QQuickItem *item) {
+    QRectF last;
+    for (int i = 0; i < 20; ++i) {
+        QSignalSpy frame(window, &QQuickWindow::frameSwapped);
+        window->update();
+        frame.wait(250);
+        const QRectF now = item->mapRectToScene(item->boundingRect());
+        if (i > 0 && now == last)
+            return;
+        last = now;
+    }
+}
+
 // Presses at the item's centre and moves by delta in steps, leaving the button held: a drag
 // that has not been released yet. Release with QTest::mouseRelease at the returned point.
 QPoint pressAndDrag(QQuickWindow *window, QQuickItem *item, const QPoint &delta) {
@@ -1289,6 +1304,14 @@ private slots:
             vid.height = 72;
             assets.push_back(vid);
 
+            // A favorite video with a known runtime: the widest badge text next to the heart.
+            chitra::LightAsset timed = vid;
+            timed.assetId = "vid-2";
+            timed.filename = "long.mov";
+            timed.captureEpochMs = 1796126350000LL;
+            timed.flags = chitra::FlagLocal | chitra::FlagVideo | chitra::FlagFavorite;
+            assets.push_back(timed);
+
             chitra::LightAsset live;
             live.sourceId = source.sourceId;
             live.assetId = "live-1";
@@ -1306,7 +1329,10 @@ private slots:
             sqlite3 *raw = nullptr;
             if (sqlite3_open(QDir(dataDir).filePath("catalog.db").toUtf8().constData(), &raw) != SQLITE_OK)
                 return false;
-            const int rc = sqlite3_exec(raw, "UPDATE assets SET is_live_photo = 1 WHERE asset_id = 'live-1';", nullptr, nullptr, nullptr);
+            const int rc = sqlite3_exec(raw,
+                                        "UPDATE assets SET is_live_photo = 1 WHERE asset_id = 'live-1';"
+                                        "UPDATE assets SET duration_ms = 3725000 WHERE asset_id = 'vid-2';",
+                                        nullptr, nullptr, nullptr);
             sqlite3_close(raw);
             return rc == SQLITE_OK;
         };
@@ -1327,6 +1353,24 @@ private slots:
         QVERIFY(findItem(vidTile, [](QQuickItem *i) { return i->isVisible() && i->property("text").toString() == "VIDEO"; }));
         QVERIFY(findItem(liveTile, [](QQuickItem *i) { return i->isVisible() && i->property("text").toString() == "LIVE"; }));
 
+        // A video with a known runtime shows it in the same plain text pill, bottom-left,
+        // inside the tile and clear of the favorite heart in the bottom-right corner.
+        QTRY_VERIFY(ui.visibleTile("local:badges|vid-2"));
+        auto *timedTile = ui.visibleTile("local:badges|vid-2");
+        auto *runtimeBadge = named(timedTile, "tileKindBadge");
+        QVERIFY(runtimeBadge && runtimeBadge->isVisible());
+        QCOMPARE(runtimeBadge->property("badgeText").toString(), QString("1:02:05"));
+        QVERIFY(findItem(runtimeBadge, [](QQuickItem *i) { return i->property("text").toString() == "1:02:05"; }));
+        QCOMPARE(named(vidTile, "tileKindBadge")->property("badgeText").toString(), QString("VIDEO"));
+        const QRectF tileRect = timedTile->mapRectToScene(timedTile->boundingRect());
+        const QRectF badgeRect = runtimeBadge->mapRectToScene(runtimeBadge->boundingRect());
+        QVERIFY2(tileRect.contains(badgeRect), "runtime badge is clipped by its tile");
+        QVERIFY(badgeRect.center().x() < tileRect.center().x() && badgeRect.center().y() > tileRect.center().y());
+        auto *heart = findItem(timedTile, [](QQuickItem *i) { return i->isVisible() && i->property("text").toString() == QStringLiteral("♥"); });
+        QVERIFY(heart);
+        QVERIFY(!badgeRect.intersects(heart->mapRectToScene(heart->boundingRect())));
+        QVERIFY(ui.snapshot("media-badges"));
+
         // 1. Mock starts in needs_login -> banner & Sign In button visible.
         QTRY_COMPARE(ui.backend->authState(), QString("needs_login"));
         auto *banner = named(ui.root, "banner");
@@ -1335,6 +1379,7 @@ private slots:
         QVERIFY(bannerBtn && bannerBtn->isVisible());
 
         // 2. Click banner Sign In -> signInDialog opens -> fill fields & accept.
+        waitForPlaced(ui.window, bannerBtn);
         click(ui.window, bannerBtn);
         auto *signInDialog = ui.window->findChild<QObject *>("signInDialog");
         QVERIFY(signInDialog);

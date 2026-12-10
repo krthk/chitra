@@ -41,6 +41,7 @@ struct GridAsset {
     int width = 0;
     int height = 0;
     quint8 flags = FlagNone;
+    quint16 durationSec = 0; // see LightAsset::durationSec; sits in what was tail padding
 
     bool isLoaded() const { return !text.isEmpty(); }
     std::string_view field(Field f) const;

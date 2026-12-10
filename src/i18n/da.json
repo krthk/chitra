@@ -164,6 +164,7 @@
   "VIDEO": "VIDEO",
   "Video file not found.": "Videofil ikke fundet.",
   "Video not cached while offline.": "Video er ikke cachet i offlinetilstand.",
+  "Video, %1": "Video, %1",
   "View %Ln in area": { "one": "Vis %Ln i området", "other": "Vis %Ln i området" },
   "View months →": "Vis måneder →",
   "Years": "År",

@@ -110,6 +110,10 @@ private slots:
         QVERIFY(zones[1][0].toString().startsWith(QLatin1String("SharedSync-")));
         QVERIFY(query(db, "SELECT COUNT(DISTINCT width || 'x' || height) FROM masters").value(0).value(0).toInt() >= 6);
         QCOMPARE(query(db, "SELECT COUNT(*) FROM masters WHERE source_id = 'icloud' AND item_type = 'video'").value(0).value(0).toInt(), s.videos);
+        // Every video has a runtime (the grid badge shows it), photos none.
+        QCOMPARE(query(db, "SELECT COUNT(*) FROM assets a JOIN masters m ON m.source_id = a.source_id "
+                           "AND m.master_id = a.master_id WHERE (m.item_type = 'video') != (a.duration_ms > 0)")
+                     .value(0).value(0).toInt(), 0);
         // Every asset has its own thumbnail row; the files behind them are a small pool.
         QCOMPARE(query(db, "SELECT COUNT(*) FROM cache_entries WHERE tier = 'thumb'").value(0).value(0).toInt(),
                  20000 + s.sharedAlbumAssets);

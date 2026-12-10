@@ -21,7 +21,8 @@ namespace chitra::bench {
 // Bump whenever the generated rows, the image pool or the schema they are
 // written against change: bin/bench keys its fixture cache on this.
 // v2: albums, an album folder and a Shared Albums source; Display P3 images like an iPhone's.
-constexpr int kFixtureVersion = 2;
+// v3: video runtimes (assets.duration_ms, migration 005).
+constexpr int kFixtureVersion = 3;
 
 constexpr int kDefaultAssetCount = 300000;
 constexpr quint64 kDefaultSeed = 0xC417A2026ULL;

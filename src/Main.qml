@@ -1604,7 +1604,8 @@ ApplicationWindow {
                                                     }
                                                 }
 
-                                                // Video / Live Photo / Favorite badges
+                                                // Kind badge: a video's runtime ("1:23"; "VIDEO" until it is known)
+                                                // or "LIVE", all as the same plain text pill.
                                                 Row {
                                                     anchors.bottom: parent.bottom
                                                     anchors.left: parent.left
@@ -1615,16 +1616,24 @@ ApplicationWindow {
                                                         active: Boolean(tile.tileData && (tile.tileData.isVideo || tile.tileData.isLivePhoto))
                                                         visible: active
                                                         sourceComponent: Rectangle {
+                                                            objectName: "tileKindBadge"
+                                                            readonly property string badgeText: !tile.tileData ? ""
+                                                                : !tile.tileData.isVideo ? qsTr("LIVE")
+                                                                : (tile.tileData.durationText || qsTr("VIDEO"))
                                                             radius: Math.min(4, theme.radius)
                                                             color: "#B3000000"
                                                             width: kindLbl.implicitWidth + 10
                                                             height: 18
+                                                            Accessible.role: Accessible.StaticText
+                                                            Accessible.name: tile.tileData && tile.tileData.isVideo && tile.tileData.durationText
+                                                                             ? qsTr("Video, %1").arg(tile.tileData.durationText) : badgeText
                                                             Label {
                                                                 id: kindLbl
                                                                 anchors.centerIn: parent
-                                                                text: tile.tileData && tile.tileData.isVideo ? qsTr("VIDEO") : qsTr("LIVE")
+                                                                text: parent.badgeText
                                                                 font.pixelSize: 10
                                                                 font.bold: true
+                                                                font.features: { "tnum": 1 }
                                                                 color: "#FFFFFF"
                                                             }
                                                         }

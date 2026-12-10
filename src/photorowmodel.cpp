@@ -886,6 +886,7 @@ QVariantMap PhotoRowModel::lightAssetToMap(const CatalogSnapshot &snap, int flat
         {QStringLiteral("isFavorite"), a.isFavorite()},
         {QStringLiteral("isVideo"), a.isVideo()},
         {QStringLiteral("isLivePhoto"), a.isLivePhoto()},
+        {QStringLiteral("durationText"), a.isVideo() ? videoDurationText(a.durationSec) : QString()},
         {QStringLiteral("isEdited"), a.isEdited()},
         {QStringLiteral("isShared"), a.isShared()},
         {QStringLiteral("isLocal"), a.isLocal()},
