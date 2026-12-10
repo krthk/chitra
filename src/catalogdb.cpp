@@ -16,10 +16,21 @@ QString columnText(sqlite3_stmt *stmt, int col) {
     return text ? QString::fromUtf8(reinterpret_cast<const char *>(text)) : QString();
 }
 
-// Leaves out assets of kind='local' sources (F0.7). The subquery is not correlated, so SQLite
-// runs it once, and NOT IN doesn't change which index drives the scan.
-QString excludeLocalSql(QLatin1String sourceIdColumn) {
-    return QStringLiteral(" AND %1 NOT IN (SELECT s.source_id FROM sources s WHERE s.kind = 'local')")
+// Leaves out assets of kind='icloud_shared' (only when such a source exists, so normal
+// libraries keep pure covering-index scans) and, when includeLocal is false (F0.7),
+// kind='local' sources.
+QString excludeNonLibrarySql(QLatin1String sourceIdColumn, bool includeLocal, bool hasSharedAlbums) {
+    if (includeLocal && !hasSharedAlbums)
+        return QString();
+    if (includeLocal) {
+        return QStringLiteral(" AND %1 NOT IN (SELECT s.source_id FROM sources s WHERE s.kind = 'icloud_shared')")
+            .arg(sourceIdColumn);
+    }
+    if (!hasSharedAlbums) {
+        return QStringLiteral(" AND %1 NOT IN (SELECT s.source_id FROM sources s WHERE s.kind = 'local')")
+            .arg(sourceIdColumn);
+    }
+    return QStringLiteral(" AND %1 NOT IN (SELECT s.source_id FROM sources s WHERE s.kind IN ('local', 'icloud_shared'))")
         .arg(sourceIdColumn);
 }
 
@@ -156,6 +167,17 @@ bool CatalogDb::execSql(const char *sql, QString *errorOut) {
     return true;
 }
 
+bool CatalogDb::hasSharedAlbumsSourceLocked() const {
+    if (!m_db)
+        return false;
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "SELECT 1 FROM sources WHERE kind = 'icloud_shared' LIMIT 1;", -1, &stmt, nullptr) != SQLITE_OK)
+        return false;
+    const bool found = (sqlite3_step(stmt) == SQLITE_ROW);
+    sqlite3_finalize(stmt);
+    return found;
+}
+
 bool CatalogDb::upsertSource(const SourceInfo &source) {
     QMutexLocker locker(&m_mutex);
     if (!m_db)
@@ -238,6 +260,7 @@ QVector<SourceInfo> CatalogDb::listSources() const {
         "SELECT s.source_id, s.kind, s.label, s.config_json, s.last_opened_epoch_ms, "
         "       (SELECT COUNT(*) FROM assets a WHERE a.source_id = s.source_id AND a.is_deleted = 0 AND a.is_hidden = 0) "
         "FROM sources s "
+        "WHERE s.kind != 'icloud_shared' "
         "ORDER BY CASE s.kind WHEN 'icloud' THEN 0 ELSE 1 END, s.label COLLATE NOCASE;";
 
     sqlite3_stmt *stmt = nullptr;
@@ -274,12 +297,15 @@ QVector<LightAsset> CatalogDb::loadLightAssets(const QString &sourceFilter, bool
         "LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id "
         "WHERE a.is_deleted = 0 AND a.is_hidden = 0");
 
+    const bool hasShared = hasSharedAlbumsSourceLocked();
     if (!sourceFilter.isEmpty())
         sql += QStringLiteral(" AND a.source_id = ?1");
+    else
+        sql += excludeNonLibrarySql(QLatin1String("a.source_id"), includeLocal, hasShared);
     if (favoritesOnly)
         sql += QStringLiteral(" AND a.is_favorite = 1");
-    if (!includeLocal)
-        sql += excludeLocalSql(QLatin1String("a.source_id"));
+    if (!includeLocal && !sourceFilter.isEmpty())
+        sql += excludeNonLibrarySql(QLatin1String("a.source_id"), false, hasShared);
     sql += QStringLiteral(" ORDER BY a.local_day DESC, a.capture_epoch_ms DESC, a.asset_id DESC;");
 
     const QByteArray sqlUtf8 = sql.toUtf8();
@@ -314,22 +340,41 @@ QVector<QPair<int, int>> CatalogDb::loadDayCounts(const CatalogFilter &filter) c
     QVector<QPair<int, int>> out;
     if (!m_db)
         return out;
-    QString sql = QStringLiteral("SELECT local_day, COUNT(*) FROM assets WHERE is_deleted = 0 AND is_hidden = 0");
-    if (!filter.sourceId.isEmpty())
-        sql += QStringLiteral(" AND source_id = ?1");
-    if (filter.favoritesOnly)
-        sql += QStringLiteral(" AND is_favorite = 1");
-    if (!filter.includeLocal)
-        sql += excludeLocalSql(QLatin1String("assets.source_id"));
-    sql += QStringLiteral(" GROUP BY local_day ORDER BY local_day DESC;");
+    QString sql;
+    if (filter.isAlbum()) {
+        sql = QStringLiteral(
+            "SELECT a.local_day, COUNT(*) "
+            "FROM album_assets aa "
+            "INNER JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id "
+            "WHERE aa.source_id = ?3 AND aa.album_id = ?4 AND a.is_deleted = 0 AND a.is_hidden = 0 "
+            "GROUP BY a.local_day ORDER BY a.local_day DESC;");
+    } else {
+        const bool hasShared = hasSharedAlbumsSourceLocked();
+        sql = QStringLiteral("SELECT local_day, COUNT(*) FROM assets WHERE is_deleted = 0 AND is_hidden = 0");
+        if (!filter.sourceId.isEmpty())
+            sql += QStringLiteral(" AND source_id = ?1");
+        else
+            sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), filter.includeLocal, hasShared);
+        if (filter.favoritesOnly)
+            sql += QStringLiteral(" AND is_favorite = 1");
+        if (!filter.includeLocal && !filter.sourceId.isEmpty())
+            sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), false, hasShared);
+        sql += QStringLiteral(" GROUP BY local_day ORDER BY local_day DESC;");
+    }
 
     const QByteArray sqlUtf8 = sql.toUtf8();
     sqlite3_stmt *stmt = nullptr;
     if (sqlite3_prepare_v2(m_db, sqlUtf8.constData(), int(sqlUtf8.size()), &stmt, nullptr) != SQLITE_OK)
         return out;
     const QByteArray srcUtf8 = filter.sourceId.toUtf8();
-    if (!filter.sourceId.isEmpty())
+    const QByteArray albSrcUtf8 = filter.albumSourceId.toUtf8();
+    const QByteArray albIdUtf8 = filter.albumId.toUtf8();
+    if (filter.isAlbum()) {
+        sqlite3_bind_text(stmt, 3, albSrcUtf8.constData(), int(albSrcUtf8.size()), SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 4, albIdUtf8.constData(), int(albIdUtf8.size()), SQLITE_TRANSIENT);
+    } else if (!filter.sourceId.isEmpty()) {
         sqlite3_bind_text(stmt, 1, srcUtf8.constData(), int(srcUtf8.size()), SQLITE_TRANSIENT);
+    }
     while (sqlite3_step(stmt) == SQLITE_ROW)
         out.push_back({sqlite3_column_int(stmt, 0), sqlite3_column_int(stmt, 1)});
     sqlite3_finalize(stmt);
@@ -364,18 +409,29 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
         "       a.is_favorite, COALESCE(m.item_type, 'image'), a.is_live_photo, a.has_adjustments, a.zone_name "
         "FROM assets a "
         "LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id ");
-    // A delta read walks the rowid range; the unary + keeps SQLite from scanning the
-    // whole (is_deleted, is_hidden, ...) index instead.
-    if (afterRowid >= 0)
-        sql += QStringLiteral("WHERE a.rowid > ?2 AND +a.is_deleted = 0 AND +a.is_hidden = 0");
-    else
-        sql += QStringLiteral("WHERE a.is_deleted = 0 AND a.is_hidden = 0");
-    if (!filter.sourceId.isEmpty())
-        sql += QStringLiteral(" AND a.source_id = ?1");
-    if (filter.favoritesOnly)
-        sql += QStringLiteral(" AND a.is_favorite = 1");
-    if (!filter.includeLocal)
-        sql += excludeLocalSql(QLatin1String("a.source_id"));
+    if (filter.isAlbum()) {
+        sql += QStringLiteral(
+            "INNER JOIN album_assets aa ON aa.source_id = a.source_id AND aa.asset_id = a.asset_id "
+            "WHERE aa.source_id = ?3 AND aa.album_id = ?4 AND a.is_deleted = 0 AND a.is_hidden = 0");
+        if (afterRowid >= 0)
+            sql += QStringLiteral(" AND a.rowid > ?2");
+    } else {
+        const bool hasShared = hasSharedAlbumsSourceLocked();
+        // A delta read walks the rowid range; the unary + keeps SQLite from scanning the
+        // whole (is_deleted, is_hidden, ...) index instead.
+        if (afterRowid >= 0)
+            sql += QStringLiteral("WHERE a.rowid > ?2 AND +a.is_deleted = 0 AND +a.is_hidden = 0");
+        else
+            sql += QStringLiteral("WHERE a.is_deleted = 0 AND a.is_hidden = 0");
+        if (!filter.sourceId.isEmpty())
+            sql += QStringLiteral(" AND a.source_id = ?1");
+        else
+            sql += excludeNonLibrarySql(QLatin1String("a.source_id"), filter.includeLocal, hasShared);
+        if (filter.favoritesOnly)
+            sql += QStringLiteral(" AND a.is_favorite = 1");
+        if (!filter.includeLocal && !filter.sourceId.isEmpty())
+            sql += excludeNonLibrarySql(QLatin1String("a.source_id"), false, hasShared);
+    }
     sql += QStringLiteral(" ORDER BY a.local_day DESC, a.capture_epoch_ms DESC, a.asset_id DESC;");
 
     const QByteArray sqlUtf8 = sql.toUtf8();
@@ -383,8 +439,14 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
     if (sqlite3_prepare_v2(m_db, sqlUtf8.constData(), int(sqlUtf8.size()), &stmt, nullptr) != SQLITE_OK)
         return false;
     const QByteArray srcUtf8 = filter.sourceId.toUtf8();
-    if (!filter.sourceId.isEmpty())
+    const QByteArray albSrcUtf8 = filter.albumSourceId.toUtf8();
+    const QByteArray albIdUtf8 = filter.albumId.toUtf8();
+    if (filter.isAlbum()) {
+        sqlite3_bind_text(stmt, 3, albSrcUtf8.constData(), int(albSrcUtf8.size()), SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 4, albIdUtf8.constData(), int(albIdUtf8.size()), SQLITE_TRANSIENT);
+    } else if (!filter.sourceId.isEmpty()) {
         sqlite3_bind_text(stmt, 1, srcUtf8.constData(), int(srcUtf8.size()), SQLITE_TRANSIENT);
+    }
     if (afterRowid >= 0)
         sqlite3_bind_int64(stmt, 2, afterRowid);
 
@@ -457,13 +519,16 @@ int CatalogDb::countAssets(const QString &sourceFilter, bool favoritesOnly, bool
     if (!m_db)
         return 0;
 
+    const bool hasShared = hasSharedAlbumsSourceLocked();
     QString sql = QStringLiteral("SELECT COUNT(*) FROM assets WHERE is_deleted = 0 AND is_hidden = 0");
     if (!sourceFilter.isEmpty())
         sql += QStringLiteral(" AND source_id = ?1");
+    else
+        sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), includeLocal, hasShared);
     if (favoritesOnly)
         sql += QStringLiteral(" AND is_favorite = 1");
-    if (!includeLocal)
-        sql += excludeLocalSql(QLatin1String("assets.source_id"));
+    if (!includeLocal && !sourceFilter.isEmpty())
+        sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), false, hasShared);
     sql += QLatin1Char(';');
 
     const QByteArray sqlUtf8 = sql.toUtf8();
@@ -482,6 +547,31 @@ int CatalogDb::countAssets(const QString &sourceFilter, bool favoritesOnly, bool
     return count;
 }
 
+int CatalogDb::countAssetsForFilter(const CatalogFilter &filter) const {
+    if (!filter.isAlbum())
+        return countAssets(filter.sourceId, filter.favoritesOnly, filter.includeLocal);
+
+    QMutexLocker locker(&m_mutex);
+    if (!m_db)
+        return 0;
+    const char *sql =
+        "SELECT COUNT(*) FROM album_assets aa "
+        "INNER JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id "
+        "WHERE aa.source_id = ?1 AND aa.album_id = ?2 AND a.is_deleted = 0 AND a.is_hidden = 0;";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        return 0;
+    const QByteArray s = filter.albumSourceId.toUtf8();
+    const QByteArray a = filter.albumId.toUtf8();
+    sqlite3_bind_text(stmt, 1, s.constData(), s.size(), SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, a.constData(), a.size(), SQLITE_TRANSIENT);
+    int count = 0;
+    if (sqlite3_step(stmt) == SQLITE_ROW)
+        count = sqlite3_column_int(stmt, 0);
+    sqlite3_finalize(stmt);
+    return count;
+}
+
 int CatalogDb::countNewSince(const QString &sourceFilter, qint64 sinceEpochMs, bool includeLocal) const {
     if (sinceEpochMs <= 0)
         return 0;
@@ -489,12 +579,15 @@ int CatalogDb::countNewSince(const QString &sourceFilter, qint64 sinceEpochMs, b
     if (!m_db)
         return 0;
 
+    const bool hasShared = hasSharedAlbumsSourceLocked();
     QString sql = QStringLiteral(
         "SELECT COUNT(*) FROM assets WHERE is_deleted = 0 AND is_hidden = 0 AND added_epoch_ms > ?1");
     if (!sourceFilter.isEmpty())
         sql += QStringLiteral(" AND source_id = ?2");
-    if (!includeLocal)
-        sql += excludeLocalSql(QLatin1String("assets.source_id"));
+    else
+        sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), includeLocal, hasShared);
+    if (!includeLocal && !sourceFilter.isEmpty())
+        sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), false, hasShared);
     sql += QLatin1Char(';');
 
     const QByteArray sqlUtf8 = sql.toUtf8();
@@ -512,6 +605,244 @@ int CatalogDb::countNewSince(const QString &sourceFilter, qint64 sinceEpochMs, b
         count = sqlite3_column_int(stmt, 0);
     sqlite3_finalize(stmt);
     return count;
+}
+
+QVector<AlbumInfo> CatalogDb::listAlbums(const QString &sourceFilter) const {
+    QMutexLocker locker(&m_mutex);
+    QVector<AlbumInfo> out;
+    if (!m_db)
+        return out;
+
+    QString sql = QStringLiteral(
+        "SELECT al.source_id, al.album_id, al.zone_name, al.kind, al.title, al.parent_id, "
+        "       al.position, al.sort_ascending, al.cover_asset_id, "
+        "       CASE WHEN al.kind = 'folder' THEN 0 ELSE "
+        "           COALESCE((SELECT COUNT(*) FROM album_assets aa "
+        "                     INNER JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id "
+        "                     WHERE aa.source_id = al.source_id AND aa.album_id = al.album_id "
+        "                       AND a.is_deleted = 0 AND a.is_hidden = 0), al.item_count) "
+        "       END "
+        "FROM albums al "
+        "WHERE al.is_deleted = 0");
+    if (!sourceFilter.isEmpty())
+        sql += QStringLiteral(" AND al.source_id = ?1");
+    sql += QStringLiteral(" ORDER BY al.parent_id, al.position, al.title COLLATE NOCASE;");
+
+    const QByteArray sqlUtf8 = sql.toUtf8();
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sqlUtf8.constData(), int(sqlUtf8.size()), &stmt, nullptr) != SQLITE_OK)
+        return out;
+    const QByteArray srcUtf8 = sourceFilter.toUtf8();
+    if (!sourceFilter.isEmpty())
+        sqlite3_bind_text(stmt, 1, srcUtf8.constData(), int(srcUtf8.size()), SQLITE_TRANSIENT);
+
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        AlbumInfo a;
+        a.sourceId = columnText(stmt, 0);
+        a.albumId = columnText(stmt, 1);
+        a.zoneName = columnText(stmt, 2);
+        a.kind = columnText(stmt, 3);
+        a.title = columnText(stmt, 4);
+        a.parentId = columnText(stmt, 5);
+        a.position = sqlite3_column_int(stmt, 6);
+        a.sortAscending = sqlite3_column_int(stmt, 7) != 0;
+        a.coverAssetId = columnText(stmt, 8);
+        a.itemCount = sqlite3_column_int(stmt, 9);
+        out.push_back(std::move(a));
+    }
+    sqlite3_finalize(stmt);
+    return out;
+}
+
+bool CatalogDb::upsertAlbum(const AlbumInfo &album) {
+    QMutexLocker locker(&m_mutex);
+    if (!m_db || album.albumId.isEmpty())
+        return false;
+    const char *sql =
+        "INSERT INTO albums (source_id, album_id, zone_name, kind, title, parent_id, "
+        "                    position, sort_ascending, cover_asset_id, item_count, is_deleted) "
+        "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0) "
+        "ON CONFLICT(source_id, album_id) DO UPDATE SET "
+        "zone_name = excluded.zone_name, kind = excluded.kind, title = excluded.title, "
+        "parent_id = excluded.parent_id, position = excluded.position, "
+        "sort_ascending = excluded.sort_ascending, cover_asset_id = excluded.cover_asset_id, "
+        "item_count = excluded.item_count, is_deleted = 0;";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        return false;
+    const QByteArray s = album.sourceId.toUtf8();
+    const QByteArray id = album.albumId.toUtf8();
+    const QByteArray zn = album.zoneName.toUtf8();
+    const QByteArray kind = album.kind.isEmpty() ? QByteArray("album") : album.kind.toUtf8();
+    const QByteArray title = album.title.toUtf8();
+    const QByteArray parent = album.parentId.toUtf8();
+    const QByteArray cover = album.coverAssetId.toUtf8();
+    sqlite3_bind_text(stmt, 1, s.constData(), s.size(), SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, id.constData(), id.size(), SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 3, zn.constData(), zn.size(), SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 4, kind.constData(), kind.size(), SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 5, title.constData(), title.size(), SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 6, parent.constData(), parent.size(), SQLITE_TRANSIENT);
+    sqlite3_bind_int(stmt, 7, album.position);
+    sqlite3_bind_int(stmt, 8, album.sortAscending ? 1 : 0);
+    sqlite3_bind_text(stmt, 9, cover.constData(), cover.size(), SQLITE_TRANSIENT);
+    sqlite3_bind_int(stmt, 10, album.itemCount);
+    const bool ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
+bool CatalogDb::replaceAlbumAssets(const QString &sourceId, const QString &albumId, const QStringList &assetIds) {
+    QMutexLocker locker(&m_mutex);
+    if (!m_db || albumId.isEmpty())
+        return false;
+    if (!execSql("BEGIN IMMEDIATE;"))
+        return false;
+    const QByteArray s = sourceId.toUtf8();
+    const QByteArray aid = albumId.toUtf8();
+    bool ok = true;
+    {
+        sqlite3_stmt *del = nullptr;
+        if (sqlite3_prepare_v2(m_db, "DELETE FROM album_assets WHERE source_id = ?1 AND album_id = ?2;", -1, &del, nullptr) != SQLITE_OK) {
+            execSql("ROLLBACK;");
+            return false;
+        }
+        sqlite3_bind_text(del, 1, s.constData(), s.size(), SQLITE_TRANSIENT);
+        sqlite3_bind_text(del, 2, aid.constData(), aid.size(), SQLITE_TRANSIENT);
+        ok = sqlite3_step(del) == SQLITE_DONE;
+        sqlite3_finalize(del);
+    }
+    if (ok && !assetIds.isEmpty()) {
+        sqlite3_stmt *ins = nullptr;
+        if (sqlite3_prepare_v2(
+                m_db,
+                "INSERT OR REPLACE INTO album_assets (source_id, album_id, asset_id, position, is_key_asset) "
+                "VALUES (?1, ?2, ?3, ?4, ?5);",
+                -1, &ins, nullptr) != SQLITE_OK) {
+            execSql("ROLLBACK;");
+            return false;
+        }
+        for (int i = 0; i < assetIds.size(); ++i) {
+            const QByteArray item = assetIds.at(i).toUtf8();
+            sqlite3_reset(ins);
+            sqlite3_bind_text(ins, 1, s.constData(), s.size(), SQLITE_TRANSIENT);
+            sqlite3_bind_text(ins, 2, aid.constData(), aid.size(), SQLITE_TRANSIENT);
+            sqlite3_bind_text(ins, 3, item.constData(), item.size(), SQLITE_TRANSIENT);
+            sqlite3_bind_int(ins, 4, i);
+            sqlite3_bind_int(ins, 5, i == 0 ? 1 : 0);
+            if (sqlite3_step(ins) != SQLITE_DONE) {
+                ok = false;
+                break;
+            }
+        }
+        sqlite3_finalize(ins);
+    }
+    if (ok) {
+        sqlite3_stmt *upd = nullptr;
+        if (sqlite3_prepare_v2(
+                m_db,
+                "UPDATE albums SET item_count = ?1, "
+                "cover_asset_id = CASE WHEN cover_asset_id = '' THEN ?2 ELSE cover_asset_id END "
+                "WHERE source_id = ?3 AND album_id = ?4;",
+                -1, &upd, nullptr) == SQLITE_OK) {
+            const QByteArray first = assetIds.isEmpty() ? QByteArray() : assetIds.first().toUtf8();
+            sqlite3_bind_int(upd, 1, int(assetIds.size()));
+            sqlite3_bind_text(upd, 2, first.constData(), first.size(), SQLITE_TRANSIENT);
+            sqlite3_bind_text(upd, 3, s.constData(), s.size(), SQLITE_TRANSIENT);
+            sqlite3_bind_text(upd, 4, aid.constData(), aid.size(), SQLITE_TRANSIENT);
+            ok = sqlite3_step(upd) == SQLITE_DONE;
+            sqlite3_finalize(upd);
+        }
+    }
+    execSql(ok ? "COMMIT;" : "ROLLBACK;");
+    return ok;
+}
+
+int CatalogDb::countGeoAssets(bool includeLocal) const {
+    QMutexLocker locker(&m_mutex);
+    if (!m_db)
+        return 0;
+    const bool hasShared = hasSharedAlbumsSourceLocked();
+    QString sql = QStringLiteral(
+        "SELECT COUNT(*) FROM assets "
+        "WHERE is_deleted = 0 AND is_hidden = 0 AND latitude IS NOT NULL AND longitude IS NOT NULL");
+    sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), includeLocal, hasShared);
+    sql += QLatin1Char(';');
+    const QByteArray sqlUtf8 = sql.toUtf8();
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sqlUtf8.constData(), int(sqlUtf8.size()), &stmt, nullptr) != SQLITE_OK)
+        return 0;
+    int count = 0;
+    if (sqlite3_step(stmt) == SQLITE_ROW)
+        count = sqlite3_column_int(stmt, 0);
+    sqlite3_finalize(stmt);
+    return count;
+}
+
+QVector<GeoAsset> CatalogDb::loadGeoAssets(bool includeLocal) const {
+    QMutexLocker locker(&m_mutex);
+    QVector<GeoAsset> out;
+    if (!m_db)
+        return out;
+    const bool hasShared = hasSharedAlbumsSourceLocked();
+    QString sql = QStringLiteral(
+        "SELECT a.source_id, a.asset_id, COALESCE(m.filename, ''), COALESCE(m.thumb_checksum, ''), "
+        "       a.capture_epoch_ms, a.latitude, a.longitude, "
+        "       a.is_favorite, COALESCE(m.item_type, 'image'), a.is_live_photo, a.has_adjustments, "
+        "       a.zone_name, a.local_path "
+        "FROM assets a "
+        "LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id "
+        "WHERE a.is_deleted = 0 AND a.is_hidden = 0 "
+        "  AND a.latitude IS NOT NULL AND a.longitude IS NOT NULL");
+    sql += excludeNonLibrarySql(QLatin1String("a.source_id"), includeLocal, hasShared);
+    sql += QStringLiteral(" ORDER BY a.capture_epoch_ms DESC, a.asset_id DESC;");
+
+    const QByteArray sqlUtf8 = sql.toUtf8();
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sqlUtf8.constData(), int(sqlUtf8.size()), &stmt, nullptr) != SQLITE_OK)
+        return out;
+
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        GeoAsset g;
+        g.sourceId = columnText(stmt, 0);
+        g.assetId = columnText(stmt, 1);
+        g.filename = columnText(stmt, 2);
+        g.thumbChecksum = columnText(stmt, 3);
+        g.captureEpochMs = sqlite3_column_int64(stmt, 4);
+        g.latitude = sqlite3_column_double(stmt, 5);
+        g.longitude = sqlite3_column_double(stmt, 6);
+        quint8 flags = FlagNone;
+        if (sqlite3_column_int(stmt, 7) != 0) flags |= FlagFavorite;
+        const QString itemType = columnText(stmt, 8);
+        if (itemType == QLatin1String("video") || itemType == QLatin1String("movie")) flags |= FlagVideo;
+        if (sqlite3_column_int(stmt, 9) != 0) flags |= FlagLivePhoto;
+        if (sqlite3_column_int(stmt, 10) != 0) flags |= FlagEdited;
+        if (columnText(stmt, 11).startsWith(QLatin1String("SharedSync"))) flags |= FlagShared;
+        if (!columnText(stmt, 12).isEmpty()) flags |= FlagLocal;
+        g.flags = flags;
+        out.push_back(std::move(g));
+    }
+    sqlite3_finalize(stmt);
+    return out;
+}
+
+bool CatalogDb::setAssetLocation(const QString &sourceId, const QString &assetId, double latitude, double longitude) {
+    QMutexLocker locker(&m_mutex);
+    if (!m_db)
+        return false;
+    const char *sql = "UPDATE assets SET latitude = ?1, longitude = ?2 WHERE source_id = ?3 AND asset_id = ?4;";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        return false;
+    const QByteArray s = sourceId.toUtf8();
+    const QByteArray a = assetId.toUtf8();
+    sqlite3_bind_double(stmt, 1, latitude);
+    sqlite3_bind_double(stmt, 2, longitude);
+    sqlite3_bind_text(stmt, 3, s.constData(), s.size(), SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 4, a.constData(), a.size(), SQLITE_TRANSIENT);
+    const bool ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    return ok;
 }
 
 bool CatalogDb::syncLocalAssets(const QString &sourceId, const QVector<LightAsset> &assets) {

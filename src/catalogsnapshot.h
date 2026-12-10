@@ -79,14 +79,20 @@ struct DayGroup {
     int count = 0;
 };
 
-// The UI read filter (All/Favorites, source, and whether parked local folders show).
+// The UI read filter (All/Favorites/Album, source, and whether parked local folders show).
 struct CatalogFilter {
     QString sourceId;
     bool favoritesOnly = false;
     bool includeLocal = true;
+    QString albumSourceId;
+    QString albumId;
+
+    bool isAlbum() const { return !albumId.isEmpty(); }
 
     bool operator==(const CatalogFilter &o) const {
-        return sourceId == o.sourceId && favoritesOnly == o.favoritesOnly && includeLocal == o.includeLocal;
+        return sourceId == o.sourceId && favoritesOnly == o.favoritesOnly
+            && includeLocal == o.includeLocal
+            && albumSourceId == o.albumSourceId && albumId == o.albumId;
     }
 };
 
@@ -94,6 +100,7 @@ struct CatalogCounts {
     int all = 0;
     int favorites = 0;
     int newSince = 0;
+    int geo = 0;
 };
 
 struct CatalogSnapshot {

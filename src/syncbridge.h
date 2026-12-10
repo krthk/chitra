@@ -49,6 +49,8 @@ public:
 signals:
     void debugLogLine(const QString &line);
     void processStopped();
+    void albumsChanged();
+    void locationsChanged();
 
 private slots:
     void onReadyReadStdout();

@@ -31,9 +31,16 @@ bool CatalogLoader::ensureOpen(QString *error) {
 
 CatalogCounts CatalogLoader::readCounts(const CatalogFilter &filter, int total, qint64 newCutoffMs) const {
     CatalogCounts c;
-    c.all = filter.favoritesOnly ? m_db->countAssets(filter.sourceId, false, filter.includeLocal) : total;
-    c.favorites = filter.favoritesOnly ? total : m_db->countAssets(filter.sourceId, true, filter.includeLocal);
-    c.newSince = m_db->countNewSince(filter.sourceId, newCutoffMs, filter.includeLocal);
+    if (filter.isAlbum()) {
+        c.all = m_db->countAssets(QString(), false, filter.includeLocal);
+        c.favorites = m_db->countAssets(QString(), true, filter.includeLocal);
+        c.newSince = m_db->countNewSince(QString(), newCutoffMs, filter.includeLocal);
+    } else {
+        c.all = filter.favoritesOnly ? m_db->countAssets(filter.sourceId, false, filter.includeLocal) : total;
+        c.favorites = filter.favoritesOnly ? total : m_db->countAssets(filter.sourceId, true, filter.includeLocal);
+        c.newSince = m_db->countNewSince(filter.sourceId, newCutoffMs, filter.includeLocal);
+    }
+    c.geo = m_db->countGeoAssets(filter.includeLocal);
     return c;
 }
 
@@ -136,6 +143,8 @@ void CatalogLoader::startUpdate(int generation, const CatalogFilter &filter, qin
         const qint64 maxRowid = m_db->maxAssetRowid();
         SnapshotPtr next;
         QSet<int> touched;
+        if (filter.isAlbum())
+            verify = true;
         if (!verify) {
             // New rows only: rowids only grow, and the sidecar updates rows in place.
             QVector<GridAsset> inserted;
@@ -147,7 +156,7 @@ void CatalogLoader::startUpdate(int generation, const CatalogFilter &filter, qin
                                       : mergeInserted(*base, std::move(inserted), &touched);
             // Updates, tombstones and hard deletes don't show up as new rowids; a count that
             // disagrees with the merged snapshot means one happened, so read everything.
-            const int dbCount = m_db->countAssets(filter.sourceId, filter.favoritesOnly, filter.includeLocal);
+            const int dbCount = m_db->countAssetsForFilter(filter);
             if (dbCount != next->size()) {
                 verify = true;
                 touched.clear();

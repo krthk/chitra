@@ -50,7 +50,18 @@ public:
     std::optional<LightAsset> getAsset(const QString &sourceId, const QString &assetId) const;
     int countAssets(const QString &sourceFilter = QString(), bool favoritesOnly = false,
                     bool includeLocal = true) const;
+    int countAssetsForFilter(const CatalogFilter &filter) const;
     int countNewSince(const QString &sourceFilter, qint64 sinceEpochMs, bool includeLocal = true) const;
+
+    // Albums & Shared Albums (F2.1 / F4.7)
+    QVector<AlbumInfo> listAlbums(const QString &sourceFilter = QString()) const;
+    bool upsertAlbum(const AlbumInfo &album);
+    bool replaceAlbumAssets(const QString &sourceId, const QString &albumId, const QStringList &assetIds);
+
+    // Geospatial index (Map view)
+    int countGeoAssets(bool includeLocal = true) const;
+    QVector<GeoAsset> loadGeoAssets(bool includeLocal = true) const;
+    bool setAssetLocation(const QString &sourceId, const QString &assetId, double latitude, double longitude);
 
     // Grid index reads (F0.8), run by CatalogLoader on its own connection. beginRead/endRead
     // wrap several reads in one WAL snapshot so the day skeleton, counts and rows agree.
@@ -85,6 +96,7 @@ public:
 
 private:
     bool execSql(const char *sql, QString *errorOut = nullptr);
+    bool hasSharedAlbumsSourceLocked() const;
 
     QString m_dbPath;
     QString m_migrationsDir;

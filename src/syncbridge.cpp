@@ -284,12 +284,23 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
         return;
     }
 
+    if (event == QLatin1String("albums_updated")) {
+        emit albumsChanged();
+        return;
+    }
+
+    if (event == QLatin1String("locations_updated")) {
+        emit locationsChanged();
+        return;
+    }
+
     if (event == QLatin1String("asset_ready")) {
+        const QString evSourceId = obj.value(QStringLiteral("source_id")).toString(sourceId());
         const QString assetId = obj.value(QStringLiteral("asset_id")).toString();
         const CacheTier tier = parseTier(obj.value(QStringLiteral("tier")).toString());
         const QString relPath = obj.value(QStringLiteral("rel_path")).toString();
         const QString cacheKey = obj.value(QStringLiteral("cache_key")).toString(
-            sourceId() + QLatin1Char('|') + assetId);
+            evSourceId + QLatin1Char('|') + assetId);
 
         QString absPath;
         if (m_cache && !relPath.isEmpty()) {
@@ -307,27 +318,29 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
             }
         }
         if (!absPath.isEmpty())
-            emit assetReady(sourceId(), assetId, tier, absPath);
+            emit assetReady(evSourceId, assetId, tier, absPath);
         else
-            emit assetFailed(sourceId(), assetId, tier, QStringLiteral("Cached file missing"));
+            emit assetFailed(evSourceId, assetId, tier, QStringLiteral("Cached file missing"));
         return;
     }
 
     if (event == QLatin1String("asset_progress")) {
+        const QString evSourceId = obj.value(QStringLiteral("source_id")).toString(sourceId());
         const QString assetId = obj.value(QStringLiteral("asset_id")).toString();
         const CacheTier tier = parseTier(obj.value(QStringLiteral("tier")).toString());
         const qint64 received = static_cast<qint64>(obj.value(QStringLiteral("received")).toDouble(0));
         const qint64 total = static_cast<qint64>(obj.value(QStringLiteral("total")).toDouble(0));
         if (!assetId.isEmpty())
-            emit assetProgress(sourceId(), assetId, tier, received, total);
+            emit assetProgress(evSourceId, assetId, tier, received, total);
         return;
     }
 
     if (event == QLatin1String("asset_failed")) {
+        const QString evSourceId = obj.value(QStringLiteral("source_id")).toString(sourceId());
         const QString assetId = obj.value(QStringLiteral("asset_id")).toString();
         const CacheTier tier = parseTier(obj.value(QStringLiteral("tier")).toString());
         const QString reason = obj.value(QStringLiteral("reason")).toString();
-        emit assetFailed(sourceId(), assetId, tier, reason);
+        emit assetFailed(evSourceId, assetId, tier, reason);
         return;
     }
 

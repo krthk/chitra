@@ -261,7 +261,10 @@ private slots:
         QVERIFY(makeV01Database(path, false));
         CatalogDb db(path);
         QVERIFY(db.open());
-        QCOMPARE(db.migrationOutcome().applied, QVector<int>({1, 2, 3}));
+        QVector<int> expected;
+        for (int v = 1; v <= latestVersion(); ++v)
+            expected.push_back(v);
+        QCOMPARE(db.migrationOutcome().applied, expected);
         db.close();
         QCOMPARE(query(path, "SELECT crawl_offset FROM sync_zones;"), QStringList{"0"});
     }
@@ -282,7 +285,10 @@ private slots:
         CatalogDb db(path);
         QVERIFY(db.open());
         QCOMPARE(db.migrationOutcome().fromVersion, 2);
-        QCOMPARE(db.migrationOutcome().applied, QVector<int>{3});
+        QVector<int> expected;
+        for (int v = 3; v <= latestVersion(); ++v)
+            expected.push_back(v);
+        QCOMPARE(db.migrationOutcome().applied, expected);
         QVERIFY(!db.migrationOutcome().backupPath.isEmpty());
         db.close();
         QCOMPARE(query(path, "SELECT item_type FROM masters;"), QStringList{"video"});
@@ -299,9 +305,12 @@ private slots:
         const QStringList schemaBefore = schemaDump(path);
         const QStringList dataBefore = dataDump(path);
 
-        // Step 4 changes data and adds a table before it fails; none of it may stick.
+        // Next step changes data and adds a table before it fails; none of it may stick.
+        const int nextNum = latestVersion() + 1;
+        const QString brokenName = QStringLiteral("%1_broken.sql").arg(nextNum, 3, 10, QLatin1Char('0'));
+        const QString guardName = QStringLiteral("%1_guard.sql").arg(nextNum, 3, 10, QLatin1Char('0'));
         const QString broken = dir.filePath("broken");
-        QVERIFY(writeMigrationSet(broken, -1, {{"004_broken.sql",
+        QVERIFY(writeMigrationSet(broken, -1, {{brokenName,
                                                "CREATE TABLE half_done (x);\n"
                                                "UPDATE assets SET edited_checksum = 'clobbered';\n"
                                                "INSERT INTO no_such_table VALUES (1);\n"}}));
@@ -312,7 +321,7 @@ private slots:
             QVERIFY(!db.open(&err));
             QVERIFY(!db.isOpen());
             QCOMPARE(db.migrationOutcome().status, MigrationOutcome::Status::Failed);
-            QVERIFY2(err.contains("004_broken.sql") && err.contains("no_such_table"), qPrintable(err));
+            QVERIFY2(err.contains(brokenName) && err.contains("no_such_table"), qPrintable(err));
             QVERIFY2(err.contains("Nothing was changed") && err.contains(db.migrationOutcome().backupPath),
                      qPrintable(err));
             QVERIFY(QFileInfo::exists(db.migrationOutcome().backupPath));
@@ -329,11 +338,11 @@ private slots:
 
         // A failing skip-if guard also fails cleanly.
         const QString badGuard = dir.filePath("bad-guard");
-        QVERIFY(writeMigrationSet(badGuard, -1, {{"004_guard.sql", "-- skip-if: SELECT nope FROM nowhere\nSELECT 1;\n"}}));
+        QVERIFY(writeMigrationSet(badGuard, -1, {{guardName, "-- skip-if: SELECT nope FROM nowhere\nSELECT 1;\n"}}));
         CatalogDb db(path, badGuard);
         QString err;
         QVERIFY(!db.open(&err));
-        QVERIFY2(err.contains("004_guard.sql"), qPrintable(err));
+        QVERIFY2(err.contains(guardName), qPrintable(err));
         QCOMPARE(userVersion(path), latestVersion());
     }
 

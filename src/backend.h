@@ -23,6 +23,8 @@
 #include "catalogloader.h"
 #include "catalogdb.h"
 #include "filepicker.h"
+#include "mapcontroller.h"
+#include "maptileprovider.h"
 #include "photorowmodel.h"
 #include "syncbridge.h"
 #include "thumbimageprovider.h"
@@ -34,17 +36,24 @@ class LocalFolderSource;
 class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(QObject *rowModel READ rowModelObject CONSTANT)
+    Q_PROPERTY(QObject *mapController READ mapControllerObject CONSTANT)
     Q_PROPERTY(QString activeView READ activeView NOTIFY viewChanged)
     Q_PROPERTY(QString activeSourceId READ activeSourceId NOTIFY viewChanged)
+    Q_PROPERTY(QString activeAlbumId READ activeAlbumId NOTIFY viewChanged)
+    Q_PROPERTY(QString activeAlbumTitle READ activeAlbumTitle NOTIFY viewChanged)
     Q_PROPERTY(QVariantList sources READ sources NOTIFY sourcesChanged)
+    Q_PROPERTY(QVariantList userAlbums READ userAlbums NOTIFY albumsChanged)
+    Q_PROPERTY(QVariantList sharedAlbums READ sharedAlbums NOTIFY albumsChanged)
     Q_PROPERTY(bool localFoldersEnabled READ localFoldersEnabled CONSTANT)
     Q_PROPERTY(QVariantList dateBuckets READ dateBuckets NOTIFY catalogUpdated)
     Q_PROPERTY(int totalCount READ totalCount NOTIFY catalogUpdated)
     Q_PROPERTY(int allCount READ allCount NOTIFY catalogUpdated)
     Q_PROPERTY(int favoritesCount READ favoritesCount NOTIFY catalogUpdated)
+    Q_PROPERTY(int geoCount READ geoCount NOTIFY catalogUpdated)
     Q_PROPERTY(int newSinceLastOpenCount READ newSinceLastOpenCount NOTIFY catalogUpdated)
     Q_PROPERTY(bool viewerOpen READ viewerOpen NOTIFY viewerChanged)
     Q_PROPERTY(int viewerIndex READ viewerIndex NOTIFY viewerChanged)
+    Q_PROPERTY(int viewerTotalCount READ viewerTotalCount NOTIFY viewerChanged)
     Q_PROPERTY(QVariantMap viewerAsset READ viewerAsset NOTIFY viewerChanged)
     Q_PROPERTY(QString viewerMediaUrl READ viewerMediaUrl NOTIFY viewerMediaChanged)
     Q_PROPERTY(bool viewerMediaLoading READ viewerMediaLoading NOTIFY viewerMediaChanged)
@@ -103,24 +112,34 @@ public:
     // Ownership transfers to QQmlEngine::addImageProvider.
     ThumbImageProvider *createImageProvider();
     void detachImageProvider() { m_imageProvider = nullptr; }
+    MapTileProvider *createMapTileProvider();
+    void detachMapTileProvider();
     qint64 decodedImageCacheBytes() const { return m_imageProvider ? m_imageProvider->memoryCacheBytes() : 0; }
 
     PhotoRowModel *rowModel() { return &m_rowModel; }
     QObject *rowModelObject() { return &m_rowModel; }
+    MapController *mapController() { return m_mapController.get(); }
+    QObject *mapControllerObject() { return m_mapController.get(); }
     CatalogDb *database() { return &m_db; }
     CacheManager *cacheManager() { return &m_cache; }
 
     QString activeView() const { return m_activeView; }
     QString activeSourceId() const { return m_activeSourceId; }
+    QString activeAlbumId() const { return m_activeAlbumId; }
+    QString activeAlbumTitle() const { return m_activeAlbumTitle; }
     QVariantList sources() const { return m_sourcesList; }
+    QVariantList userAlbums() const { return m_userAlbumsList; }
+    QVariantList sharedAlbums() const { return m_sharedAlbumsList; }
     bool localFoldersEnabled() const { return m_opts.localFolders; }
     QVariantList dateBuckets() const { return m_rowModel.dateBuckets(); }
     int totalCount() const { return m_rowModel.totalAssets(); }
     int allCount() const { return m_allCount; }
     int favoritesCount() const { return m_favoritesCount; }
+    int geoCount() const { return m_geoCount; }
     int newSinceLastOpenCount() const { return m_newSinceLastOpenCount; }
     bool viewerOpen() const { return m_viewerOpen; }
     int viewerIndex() const { return m_viewerIndex; }
+    int viewerTotalCount() const { return m_mapViewerAssets.isEmpty() ? m_rowModel.totalAssets() : int(m_mapViewerAssets.size()); }
     QVariantMap viewerAsset() const;
     QString viewerMediaUrl() const { return m_viewerMediaUrl; }
     bool viewerMediaLoading() const { return m_viewerMediaLoading; }
@@ -140,6 +159,7 @@ public:
     bool syncBusy() const {
         return m_syncPhase == QLatin1String("crawl")
             || m_syncPhase == QLatin1String("changes")
+            || m_syncPhase == QLatin1String("albums")
             || m_syncPhase == QLatin1String("scanning");
     }
     QString errorMessage() const { return m_errorMessage; }
@@ -160,7 +180,12 @@ public:
     // Navigation & views
     Q_INVOKABLE void setView(const QString &view);
     Q_INVOKABLE void setSourceFilter(const QString &sourceId);
+    Q_INVOKABLE void openAlbum(const QString &sourceId, const QString &albumId);
+    Q_INVOKABLE void toggleAlbumFolder(const QString &albumId);
+    Q_INVOKABLE void openMap();
     Q_INVOKABLE void openViewer(int flatIndex);
+    Q_INVOKABLE void openViewerForKeys(const QStringList &compositeKeys, int startIndex = 0);
+    Q_INVOKABLE void requestMapThumbnails(const QStringList &compositeKeys);
     Q_INVOKABLE void closeViewer();
     Q_INVOKABLE void stepViewer(int delta);
     Q_INVOKABLE void retryViewerMedia();
@@ -217,6 +242,7 @@ public:
 signals:
     void viewChanged();
     void sourcesChanged();
+    void albumsChanged();
     void catalogUpdated();
     void viewerChanged();
     void viewerMediaChanged();
@@ -260,6 +286,9 @@ private:
     CatalogFilter currentFilter() const;
     RemapResult remapKeysAfterReload(bool assetsChanged);
     void rebuildSourcesList();
+    void rebuildAlbumsLists();
+    std::optional<LightAsset> currentViewerLightAsset() const;
+    static QVariantMap lightAssetToViewerMap(const LightAsset &a);
     void attachSource(PhotoSource *source);
     PhotoSource *sourceForId(const QString &sourceId) const;
     QString resolveExportableFile(const LightAsset &asset) const;
@@ -290,6 +319,8 @@ private:
     PhotoRowModel m_rowModel;
     FilePicker *m_filePicker = nullptr;
     ThumbImageProvider *m_imageProvider = nullptr; // non-owning; owned by QQmlEngine
+    MapTileProvider *m_mapTileProvider = nullptr;  // non-owning; owned by QQmlEngine
+    std::unique_ptr<MapController> m_mapController;
 
     std::unique_ptr<ICloudSource> m_icloudSource;
     QHash<QString, LocalFolderSource *> m_localSources;
@@ -297,14 +328,22 @@ private:
 
     QString m_activeView = QStringLiteral("all");
     QString m_activeSourceId;
+    QString m_activeAlbumSourceId;
+    QString m_activeAlbumId;
+    QString m_activeAlbumTitle;
     QVariantList m_sourcesList;
+    QVariantList m_userAlbumsList;
+    QVariantList m_sharedAlbumsList;
+    QSet<QString> m_collapsedFolders;
     int m_allCount = 0;
     int m_favoritesCount = 0;
+    int m_geoCount = 0;
     int m_newSinceLastOpenCount = 0;
 
     bool m_viewerOpen = false;
     int m_viewerIndex = -1;
     AssetLocator m_viewer;
+    QVector<LightAsset> m_mapViewerAssets; // non-empty only when viewer was opened from Map
     QString m_viewerMediaUrl;
     bool m_viewerMediaLoading = false;
     QString m_viewerMediaError;

@@ -1,0 +1,1 @@
+../../../../share/migrations/004_albums_and_locations.sql

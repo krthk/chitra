@@ -174,7 +174,7 @@ class MigrateTests(unittest.TestCase):
     def test_pre_crawl_offset_database_gets_the_column(self) -> None:
         make_v01_db(self.db, with_crawl_offset=False)
         result = schema.migrate(self.db)
-        self.assertEqual(result.applied, (1, 2, 3))
+        self.assertEqual(result.applied, tuple(range(1, self.latest + 1)))
         self.assertEqual(query(self.db, "SELECT crawl_offset FROM sync_zones"), [(0,)])
 
     def test_partially_migrated_database_runs_only_the_rest(self) -> None:
@@ -185,7 +185,7 @@ class MigrateTests(unittest.TestCase):
         conn.close()
         self.assertEqual(user_version(self.db), 2)
         result = schema.migrate(self.db)
-        self.assertEqual((result.from_version, result.applied), (2, (3,)))
+        self.assertEqual((result.from_version, result.applied), (2, tuple(range(3, self.latest + 1))))
         self.assertIsNotNone(result.backup_path)
         self.assertEqual(query(self.db, "SELECT item_type FROM masters"), [("video",)])
 
@@ -193,17 +193,20 @@ class MigrateTests(unittest.TestCase):
         make_v01_db(self.db)
         schema.migrate(self.db)
         schema_before, data_before = schema_dump(self.db), data_dump(self.db)
+        next_num = self.latest + 1
+        broken_name = f"{next_num:03d}_broken.sql"
+        guard_name = f"{next_num:03d}_guard.sql"
         broken = migration_set(self.tmp, None, {
-            "004_broken.sql": "CREATE TABLE half_done (x);\n"
-                              "UPDATE assets SET edited_checksum = 'clobbered';\n"
-                              "INSERT INTO no_such_table VALUES (1);\n",
+            broken_name: "CREATE TABLE half_done (x);\n"
+                         "UPDATE assets SET edited_checksum = 'clobbered';\n"
+                         "INSERT INTO no_such_table VALUES (1);\n",
         })
         backups = []
         for _ in range(5):
             with self.assertRaises(schema.MigrationError) as ctx:
                 schema.migrate(self.db, migrations=broken)
             err = ctx.exception
-            self.assertIn("004_broken.sql", str(err))
+            self.assertIn(broken_name, str(err))
             self.assertIn("no_such_table", str(err))
             self.assertIn("Nothing was changed", str(err))
             assert err.backup_path is not None
@@ -218,8 +221,8 @@ class MigrateTests(unittest.TestCase):
         self.assertEqual(kept[-1], backups[-1])
         self.assertEqual(data_dump(kept[-1]), data_before)
 
-        bad_guard = migration_set(self.tmp, None, {"004_guard.sql": "-- skip-if: SELECT nope FROM nowhere\nSELECT 1;\n"})
-        with self.assertRaisesRegex(schema.MigrationError, "004_guard.sql"):
+        bad_guard = migration_set(self.tmp, None, {guard_name: "-- skip-if: SELECT nope FROM nowhere\nSELECT 1;\n"})
+        with self.assertRaisesRegex(schema.MigrationError, guard_name):
             schema.migrate(self.db, migrations=bad_guard)
         self.assertEqual(user_version(self.db), self.latest)
 
