@@ -36,7 +36,9 @@ class PhotoRowModel : public QAbstractListModel {
     Q_PROPERTY(bool denseMode READ denseMode WRITE setDenseMode NOTIFY denseModeChanged)
     Q_PROPERTY(int totalAssets READ totalAssets NOTIFY assetsChanged)
     Q_PROPERTY(QVariantList dateBuckets READ dateBuckets NOTIFY assetsChanged)
-    Q_PROPERTY(QVariantList yearBuckets READ yearBuckets NOTIFY assetsChanged)
+    // Own signal, emitted only when the year/month counts or labels change: a column change
+    // must not rebuild every timeline rail delegate.
+    Q_PROPERTY(QVariantList yearBuckets READ yearBuckets NOTIFY yearBucketsChanged)
     Q_PROPERTY(qint64 newCutoffEpochMs READ newCutoffEpochMs WRITE setNewCutoffEpochMs NOTIFY assetsChanged)
 
 public:
@@ -125,6 +127,7 @@ signals:
     void columnsChanged();
     void denseModeChanged();
     void assetsChanged();
+    void yearBucketsChanged();
 
 private:
     struct Layout {

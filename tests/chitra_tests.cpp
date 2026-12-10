@@ -3170,6 +3170,47 @@ private slots:
         QCOMPARE(monthSums[2].toMap().value("month").toInt(), 6);
     }
 
+    // The timeline rail rebuilds every year/month delegate when yearBuckets notifies, so a
+    // resize (column change) or dense toggle must not notify; new photos must.
+    void photoRowModelYearBucketsNotifyOnlyOnContentChange() {
+        chitra::PhotoRowModel model;
+        model.setColumns(4);
+        auto asset = [](int year, int month, int day, int i) {
+            chitra::LightAsset a;
+            a.sourceId = QStringLiteral("icloud");
+            a.assetId = QStringLiteral("%1-%2-%3-%4").arg(year).arg(month).arg(day).arg(i);
+            a.filename = QStringLiteral("IMG_%1.HEIC").arg(i);
+            a.localDay = year * 10000 + month * 100 + day;
+            a.captureEpochMs = QDateTime(QDate(year, month, day), QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch() - i * 1000;
+            a.width = 4032;
+            a.height = 3024;
+            return a;
+        };
+        QVector<chitra::LightAsset> assets;
+        for (int i = 0; i < 9; ++i)
+            assets.push_back(asset(2024, 5, 18, i));
+        for (int i = 0; i < 7; ++i)
+            assets.push_back(asset(2019, 3, 2, i));
+
+        QSignalSpy spy(&model, &chitra::PhotoRowModel::yearBucketsChanged);
+        QVERIFY(model.setAssets(assets));
+        QCOMPARE(spy.count(), 1);
+        const QVariantList before = model.yearBuckets();
+        QCOMPARE(before.size(), 2);
+
+        model.setColumns(3);
+        model.setColumns(7);
+        model.setDenseMode(true);
+        model.setDenseMode(false);
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(model.yearBuckets(), before);
+
+        assets.push_back(asset(2021, 8, 1, 0));
+        QVERIFY(model.setAssets(assets));
+        QCOMPARE(spy.count(), 2);
+        QCOMPARE(model.yearBuckets().size(), 3);
+    }
+
     void backendPersistsTimelineStyleAndLazySummaries() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
