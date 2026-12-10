@@ -170,6 +170,7 @@ QString Basemap::findBasemapFile(const QString &appDir) {
     QStringList candidates;
     if (!baseDir.isEmpty()) {
         candidates << QDir(baseDir).filePath(QStringLiteral("../share/chitra/basemap/world.cbm"))
+                   << QDir(baseDir).filePath(QStringLiteral("../stage/share/chitra/basemap/world.cbm"))
                    << QDir(baseDir).filePath(QStringLiteral("../share/basemap/world.cbm"))
                    << QDir(baseDir).filePath(QStringLiteral("../../share/basemap/world.cbm"))
                    << QDir(baseDir).filePath(QStringLiteral("share/basemap/world.cbm"));
@@ -188,6 +189,10 @@ QString Basemap::findBasemapFile(const QString &appDir) {
     const QFileInfo usrInfo(QStringLiteral("/usr/share/chitra/basemap/world.cbm"));
     if (usrInfo.isFile())
         return usrInfo.absoluteFilePath();
+
+    const QString embedded = QStringLiteral(":/basemap/world.cbm");
+    if (QFile::exists(embedded))
+        return embedded;
 
     return QString();
 }
