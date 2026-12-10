@@ -6,17 +6,17 @@ Omarchy / Hyprland / Wayland, with an out-of-process Python sidecar
 and trust**, not feature count.
 
 This file is the entry point for every coding agent (Claude, Codex, Antigravity,
-Gemini, …). `CLAUDE.md` is a symlink to it; `GEMINI.md` points here.
+Gemini, …). `CLAUDE.md` and `GEMINI.md` are symlinks to it.
 
 ## Read before you start
 
 | When | Read |
 |---|---|
 | Any code change | [docs/architecture.md](docs/architecture.md): process boundary, schema, sidecar protocol |
-| Roadmap or feature work | [docs/ROADMAP.md](docs/ROADMAP.md) §0 (how to pick work), §1a library model, §2 Performance Constitution, §3 Feature Gate, §6 parked, §7 non-goals |
+| Feature work, or picking what to do next | [docs/product.md](docs/product.md): how to pick work, library model, performance constitution, feature gate, parked items, non-goals, owner decisions. Read the section you need, not the whole file |
 | Planning *any* app change (feature, fix, refactor, release) | [chitra-qa skill](.agents/skills/chitra-qa/SKILL.md) and its [change-risk table](.agents/skills/chitra-qa/checklists/change-risk.md). Read it **while planning**, not just before handoff |
 | QA commands and profiles | [docs/qa.md](docs/qa.md) |
-| Open requests from the owner | `gh issue list`: issues name their roadmap ID where one exists |
+| The backlog | GitHub issues: `gh issue list --label P0` (then `P1`, …). Titles keep feature IDs like `F1.1`. Skip `needs-decision` issues |
 
 Agents that don't auto-discover `.agents/skills` must open the skill file directly.
 
@@ -29,10 +29,10 @@ Agents that don't auto-discover `.agents/skills` must open the skill file direct
   removes local data. Expired sessions, API breakage, outages, sign-out or bugs
   never wipe the cache; Chitra keeps working read-only offline.
 - **Scope is an iCloud Photos client.** Local folders are parked behind
-  `experimental.local_folders` (F0.7). Never build anything in ROADMAP §6 (parked/dropped)
-  or §7 (non-goals: editor, default image viewer, background daemon/polling,
+  `experimental.local_folders` (F0.7). Never build anything parked, dropped or listed as a
+  non-goal in `docs/product.md` (non-goals: editor, default image viewer, background daemon/polling,
   Electron/WebView, social features…). Push back if asked, and ask the owner.
-- Items marked `❓` in the roadmap wait for an owner decision. Don't guess.
+- Issues labelled `needs-decision` wait for the owner. Don't guess.
 - Writes to iCloud (favorite, hide, delete, albums, upload) are approved but must
   be tested against a mocked CloudKit and guarded (F2.14 mass-delete guard).
 - Target scale is **300k+ assets** (the owner has ~60k today).
@@ -41,7 +41,7 @@ Agents that don't auto-discover `.agents/skills` must open the skill file direct
 
 The owner's top priority: the app must always feel instant, use little memory and
 CPU, and never lag while navigating. If a feature needs a performance trade-off,
-**stop and discuss it** instead of shipping a regression. Budgets are in ROADMAP §2
+**stop and discuss it** instead of shipping a regression. Budgets are in `docs/product.md`
 and gated by `bin/bench --compare` / `./bin/qa bench`. Invariants:
 
 - **Nothing blocking on the GUI thread**: no file/network I/O, image decoding or
@@ -151,8 +151,8 @@ Rules that keep this cheap and honest:
 - Match the surrounding style. Don't introduce new `-Wall -Wextra` warnings;
   `qmllint` runs in the QA gate. Test helpers stay in `tests/`, not `src/`.
 - User-facing docs: update README (features, shortcuts, settings) and
-  `architecture.md` when a contract changes; update the roadmap status when you
-  finish a roadmap item.
+  `architecture.md` when a contract changes; close the issue (`Closes #N`) when you
+  finish it.
 
 ## Plan → implement → verify → hand off
 
@@ -178,7 +178,7 @@ handed to you by another agent):
    something (map, video, thumbnails), confirm it actually renders.
 4. **Hand off** with: commit and dirty state, change summary, acceptance criteria
    covered, commands and results, scorecard path, and remaining FAIL / NOT_RUN /
-   desktop or live-account gaps. Mark a roadmap item done only with evidence.
+   desktop or live-account gaps. Close an issue only with evidence.
 
 Documentation-only edits need content and link review instead of the app gate.
 
@@ -186,6 +186,22 @@ Documentation-only edits need content and link review instead of the app gate.
 stop there if it passes. Open logs only for failures (search/tail them). Open at most
 3 screenshots, only when the change affects what is drawn, and say which ones you
 reviewed.
+
+## Token efficiency
+
+Most of an agent session's budget goes on reading, not on tests. Keep reads small:
+
+- **Search with `git grep -n` or `rg`, never `grep -r` from the repo root.** A
+  recursive grep also walks `.worktrees/` (full copies of the repo), `build/`,
+  `sync/.venv/` and the 9 MB binary basemap, so each hit comes back many times.
+  Scope searches to a path (`-- src/`), and start with `-l` or `-c` to see where
+  the matches are before printing lines.
+- **Make screenshots cheap.** Prefer pixel or asset-identity assertions in tests
+  over looking at images. When you must look, crop to the changed region first
+  (`magick in.png -crop WxH+X+Y out.png`) and stay within the 3-image limit.
+- **Ask instead of exploring.** If a requirement is ambiguous, one question to the
+  owner is cheaper than reading half the codebase to guess, and avoids building
+  the wrong thing.
 
 ## Working alongside other agents
 
@@ -202,51 +218,52 @@ the same time, and hands unfinished work from one to another.
   `git worktree add .worktrees/<id> -b feat/<id>-<slug>` (`.worktrees/` is
   git-excluded). Parallel subagents each get their own worktree and branch, and
   must not touch the same files without a plan for merging.
-- Before starting a roadmap item, check it isn't already claimed (`[~]` status,
-  an existing branch/worktree, or an active agent). Wait or pick another unclaimed item.
+- Before starting an issue, check it isn't already claimed (an assignee, an
+  existing branch/worktree, or an active agent). Wait or pick another unclaimed item.
 - When resuming another agent's half-finished work, rebuild and test it as if
   it were new; don't trust its claims of completion.
 - Prune worktrees and branches you created once they're merged.
 
 ## Commits, branches, PRs and issues
 
-- **One roadmap item per branch/PR.** Branch `feat/<ID>-<slug>`
-  (e.g. `feat/F1.1-viewer-zoom`); prototypes use `proto/<slug>`.
+- **One issue per branch/PR.** Branch `<type>/<issue>-<slug>`
+  (e.g. `feat/10-viewer-zoom`); prototypes use `proto/<slug>`.
 - **Titles of commits and PRs are [Conventional Commits](https://www.conventionalcommits.org/):**
   `type(scope): summary`. Types: `feat`, `fix`, `refactor`, `perf`, `test`,
   `docs`, `style`, `chore` (plus `build`/`ci` for build or CI-only changes).
   Scope is the area touched: `viewer`, `grid`, `timeline`, `map`, `albums`,
-  `sync`, `catalog`, `cache`, `qa`, `bench`, `i18n`, `packaging`, `roadmap`, …
+  `sync`, `catalog`, `cache`, `qa`, `bench`, `i18n`, `packaging`, `agents`, …
   The summary is a short, imperative, lowercase description of the change, with no
   trailing period, ideally ≤ 72 characters in total. Examples:
   `feat(viewer): add mouse-wheel zoom and drag to pan`,
   `fix(sync): keep shared album pages from refetching expired URLs`,
   `perf(grid): lay out rows per day off the GUI thread`,
   `docs(agents): adopt conventional commit titles`.
-  Merge commits use the same form: `feat(viewer): merge zoom and pan (F1.1)`.
+  Merge commits use the same form: `feat(viewer): merge zoom and pan`.
 - **Body explains why**: the problem, the user-visible effect, and the reasoning
   behind non-obvious choices or trade-offs. Don't narrate what the diff already
   shows (files touched, functions renamed). Leave out details that go stale,
   such as test counts, line counts or "all tests pass". Keep measurements that
   justify the change (e.g. RSS or startup before/after, binary size growth).
-  Put the roadmap ID and issues in the footer: `Roadmap: F1.1`, `Closes #4`.
+  Reference issues in the footer: `Closes #10`, `Refs #4`.
 - **Screenshots for visual changes.** When a PR adds or changes something visible
   (new view, control, layout, map styling), include screenshots that clearly
   show it, before/after when it changes existing UI. Take them from the
   synthetic QA fixture (`build/qa/<run>/*.png`) or a disposable test catalog,
   never from the owner's real library. If you can't attach images yourself, say
   in the PR which PNG paths should be added.
-- Keep commits focused: separate unrelated fixes, and don't mix roadmap items.
+- Keep commits focused: separate unrelated fixes, and don't mix issues.
 - PRs follow [.github/pull_request_template.md](.github/pull_request_template.md)
-  and the ROADMAP §3 Feature Gate (bench numbers, QA scorecard, screenshots reviewed).
+  and the feature gate in `docs/product.md` (bench numbers, QA scorecard, screenshots reviewed).
   The template's sections hold verification evidence; the description above them
   still follows the why-not-what rule.
 - The owner frequently asks to merge straight to `master` and push. Do that only
   when asked. Never force-push `master`, rewrite published history, or tag a
   release without being asked. Releases are cut by pushing a `v*` tag after
   `./bin/qa release` and the [release checklist](.agents/skills/chitra-qa/checklists/release.md).
-- Deferred phases and feature requests become GitHub issues (`gh issue create`)
-  with the roadmap ID in the title where one exists.
+- Deferred phases, follow-ups and feature requests become GitHub issues
+  (`gh issue create`) with priority (`P0`–`P4`, `future`) and `size:` labels.
+  Never reuse a feature ID; new issues don't need one.
 
 ## Safety and privacy
 
@@ -275,5 +292,6 @@ the same time, and hands unfinished work from one to another.
   minimal chrome, no flicker or half-loaded states (prioritize the visible
   viewport and newest items).
 - When asked to "think like a PM" or brainstorm, produce a prioritized list with
-  explicit questions for the owner, and write decisions back into ROADMAP §8.
+  explicit questions for the owner, open each question as a `needs-decision` issue, and record
+  the owner's answers under Owner decisions in `docs/product.md`.
 - Keep reports short: what changed, how it was verified, what is still unverified.
