@@ -139,14 +139,14 @@ class CompareTests(unittest.TestCase):
 
     def test_rss_regression_fails_on_any_host(self):
         cur = bench_doc(host="ci-runner")
-        cur["metrics"]["rss_steady_mb"] = 300.0 * 1.11
+        cur["metrics"]["rss_steady_mb"] = 300.0 * 1.10 + 13.0  # past 10% + 12.5 MB slack
         result = benchlib.compare(cur, bench_doc())
         self.assertTrue(result["failed"])
         self.assertEqual(status(result, "rss_steady_mb"), "fail")
 
     def test_rss_within_tolerance_passes(self):
         cur = bench_doc()
-        cur["metrics"]["rss_steady_mb"] = 300.0 * 1.09
+        cur["metrics"]["rss_steady_mb"] = 300.0 * 1.10 + 12.0
         self.assertFalse(benchlib.compare(cur, bench_doc())["failed"])
 
     def test_timing_regression_fails_on_baseline_host(self):
