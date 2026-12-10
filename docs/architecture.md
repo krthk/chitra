@@ -496,16 +496,37 @@ sequenceDiagram
     end
     Prov-->>QML: Render full-window image (P3 -> sRGB)
 
-    Note over User,QML: User drags photo out or hits Ctrl+S (Export Original)
-    User->>QML: Export / Drag original
+    Note over User,QML: User hits Ctrl+S (Export Original)
+    User->>QML: Export
     QML->>Cache: requestOriginal(assetId) (Tier 2b)
     opt Original not cached
         Cache->>Sync: fetch_assets(tier=original, priority=high)
         Sync->>CDN: Download untouched HEIC/JPEG bytes
         Sync->>Cache: Atomic write + LRU evict oldest originals
     end
-    Cache-->>QML: Byte-copy original to destination / file:// drag URL
+    Cache-->>QML: Byte-copy original to destination
+
+    Note over User,QML: User drags photos out (#2)
+    User->>QML: Press tile (prefetch), drag past threshold
+    QML->>Cache: beginDragOut: pick each photo's drag file
+    opt Some not cached (button still held, placeholder + busy cursor)
+        Cache->>Sync: fetch_assets(tier=display|original|video, priority=high)
+        Sync->>Cache: Atomic write
+    end
+    Cache->>Cache: Stage reflink/hardlink under cache/drag/<batch>/<real name> (I/O pool)
+    Cache-->>QML: QDrag with text/uri-list + preview (count badge)
 ```
+
+Drag-out hands other apps a file they can use, not necessarily the original: HEIC, RAW,
+edited photos and Live Photo stills go out as iCloud's display JPEG (the viewer's image,
+with edits) named `<name>.jpg`; unedited JPEG/PNG/GIF/WebP photos as their original; videos
+as the cached original, else the playback copy. Linux has no file promises (XDS is X11-only
+and ignored by browsers), so the system drag starts only once every file is on disk; until
+then an in-window placeholder follows the pointer and the busy cursor follows it outside.
+Releasing early keeps the downloads going and says to drag again. Staged batches live under
+`<cache>/drag/`, are swept after an hour on the next drag and all at startup; a reflink or
+hard link costs no disk space. A drag needing more than 50 downloads is refused in favour of
+Export.
 
 ### 7.3 Sync & Auth State Machine
 

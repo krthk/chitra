@@ -1,6 +1,10 @@
 #include "backend.h"
 
 #include <QClipboard>
+#include <QCursor>
+#include <QDrag>
+#include <QMimeData>
+#include <QPixmap>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
@@ -20,6 +24,7 @@
 #include <algorithm>
 
 #include "cli.h"
+#include "dragout.h"
 #include "localfoldersource.h"
 #include "memorytuning.h"
 #include "thumbnailcap.h"
@@ -28,36 +33,6 @@
 namespace chitra {
 
 namespace {
-
-QString sanitizeExportFilename(const QString &raw, const QString &fallbackAssetId) {
-    QString normalized = raw;
-    normalized.replace(QLatin1Char('\\'), QLatin1Char('/'));
-    const QString leaf = QFileInfo(normalized).fileName();
-
-    QString cleaned;
-    cleaned.reserve(leaf.size());
-    for (const QChar ch : leaf) {
-        if (ch == QLatin1Char('/') || ch == QLatin1Char('\\')
-            || ch.unicode() < 0x20 || ch.unicode() == 0x7F) {
-            continue;
-        }
-        cleaned.append(ch);
-    }
-    cleaned = cleaned.trimmed();
-
-    if (!cleaned.isEmpty() && cleaned != QLatin1String(".") && cleaned != QLatin1String(".."))
-        return cleaned;
-
-    QString fallback;
-    fallback.reserve(fallbackAssetId.size());
-    for (const QChar ch : fallbackAssetId) {
-        if (ch.isLetterOrNumber() || ch == QLatin1Char('-') || ch == QLatin1Char('_'))
-            fallback.append(ch);
-    }
-    if (fallback.isEmpty())
-        fallback = QStringLiteral("photo");
-    return fallback + QStringLiteral(".jpg");
-}
 
 bool isBusyPhase(const QString &phase) {
     return phase == QLatin1String("crawl")
@@ -141,6 +116,9 @@ Backend::~Backend() {
 
 void Backend::initialize(bool autoStartICloud) {
     m_ioPool.setMaxThreadCount(2);
+
+    // Files staged for earlier drags (#2) are no longer being read by anyone.
+    m_ioPool.start([root = dragStagingRoot()] { dragout::pruneStaging(root, 0); });
 
     // Load persisted preferences from settings in opts.dataDir.
     QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
@@ -409,6 +387,8 @@ void Backend::attachSource(PhotoSource *source) {
                     startAsyncFileCopy(localPath, destPath);
                 }
 
+                onDragAssetReady(key, tier, localPath);
+
                 if (tier == CacheTier::Video && m_viewerOpen && key == m_viewer.key) {
                     m_waitingVideoKey.clear();
                     m_waitingVideoSourceId.clear();
@@ -467,6 +447,7 @@ void Backend::attachSource(PhotoSource *source) {
                     m_waitingExportFiles.remove(key);
                     setError(reason.isEmpty() ? tr("Download failed.") : reason);
                 }
+                onDragAssetFailed(key, tier, reason);
                 if (tier == CacheTier::Thumb
                     && (sourceId == QLatin1String("icloud") || sourceId == QLatin1String("icloud_shared"))) {
                     m_activeViewportThumbIds.remove(assetId);
@@ -564,6 +545,16 @@ void Backend::failPendingTransfersForSource(const QString &sourceId) {
     }
     if (hadExports)
         setError(tr("Sync stopped before export completed."));
+
+    if (m_dragOut.active) {
+        for (auto it = m_dragOut.pending.cbegin(); it != m_dragOut.pending.cend(); ++it) {
+            if (it.key().startsWith(prefix)) {
+                resetDragOut();
+                setError(tr("Sync stopped before the photos were ready to drag."));
+                break;
+            }
+        }
+    }
 
     if (m_waitingVideoKey.startsWith(prefix)) {
         const auto cur = currentViewerLightAsset();
@@ -2221,37 +2212,236 @@ void Backend::copyBytesAtomically(const QString &srcPath, const QString &destPat
         *errorOut = out.errorString();
 }
 
-QVariantList Backend::dragUrlsForIndex(int flatIndex) const {
-    // Strictly side-effect-free! Never triggers network downloads while scrolling.
-    QVariantList urls;
-    QList<int> indices;
-    if (m_rowModel.isLoaded(flatIndex)) {
-        const QString clickedKey = m_rowModel.compositeKeyAt(flatIndex);
-        if (!m_selectedKeys.isEmpty() && m_selectedKeys.contains(clickedKey)) {
+namespace {
+// More missing photos than this make a drag wait too long; Export suits them better.
+constexpr int kMaxDragDownloads = 50;
+// Receiving apps may read a dropped file well after the drop (a browser reads it when the
+// page does), so staged batches stay for an hour and are swept on the next drag or start.
+constexpr qint64 kDragStagingMaxAgeSecs = 3600;
+} // namespace
+
+QString Backend::dragStagingRoot() const {
+    return QDir(m_cache.cacheRoot()).filePath(QStringLiteral("drag"));
+}
+
+void Backend::prefetchDragSource(int flatIndex) {
+    if (!m_rowModel.isLoaded(flatIndex))
+        return;
+    const LightAsset a = m_rowModel.assetDetail(flatIndex);
+    // Videos can be hundreds of MB: fetch them only when a drag really starts.
+    if (a.isLocal() || a.isVideo())
+        return;
+    const dragout::Source src = dragout::resolveSource(a, m_cache);
+    if (src.path.isEmpty())
+        requestAssetFromSource(a.sourceId, a.assetId, src.fetchTier, false);
+}
+
+void Backend::beginDragOut(int flatIndex, const QColor &accent, const QColor &accentText) {
+    if (m_dragOut.active)
+        return;
+
+    QVector<LightAsset> assets;
+    std::optional<LightAsset> pressed;
+    if (flatIndex < 0) {
+        pressed = currentViewerLightAsset();
+        if (pressed)
+            assets.push_back(*pressed);
+    } else if (m_rowModel.isLoaded(flatIndex)) {
+        pressed = m_rowModel.assetDetail(flatIndex);
+        if (m_selectedKeys.contains(pressed->compositeKey())) {
+            QList<int> indices;
             for (const AssetLocator &locator : std::as_const(m_selectedKeys)) {
                 const int idx = m_rowModel.findAsset(locator);
-                if (idx >= 0)
+                if (idx >= 0 && m_rowModel.isLoaded(idx))
                     indices.push_back(idx);
             }
             std::sort(indices.begin(), indices.end());
+            for (int idx : std::as_const(indices))
+                assets.push_back(m_rowModel.assetDetail(idx));
         } else {
-            indices << flatIndex;
+            assets.push_back(*pressed);
         }
+    }
+    if (assets.isEmpty() || !pressed)
+        return;
+
+    QVector<dragout::Source> sources;
+    QHash<QString, int> pending;
+    sources.reserve(assets.size());
+    for (const LightAsset &a : std::as_const(assets)) {
+        sources.push_back(dragout::resolveSource(a, m_cache));
+        if (sources.last().path.isEmpty())
+            pending.insert(a.compositeKey(), int(sources.size()) - 1);
+    }
+    if (pending.size() > kMaxDragDownloads) {
+        setNotice(tr("Too many of these photos still need downloading to drag them. Drag fewer, or use Export."));
+        return;
     }
 
-    for (int idx : indices) {
-        const LightAsset a = m_rowModel.assetDetail(idx);
-        QString path = resolveExportableFile(a);
-        if (path.isEmpty() && !a.isLocal()) {
-            const QString displayKey = !a.editedChecksum.isEmpty() ? a.editedChecksum : a.compositeKey();
-            path = m_cache.lookupPath(displayKey, CacheTier::Display, false);
-            if (path.isEmpty())
-                path = m_cache.lookupPath(a.compositeKey(), CacheTier::Display, false);
-        }
-        if (!path.isEmpty() && QFileInfo::exists(path))
-            urls.push_back(QUrl::fromLocalFile(path));
+    const QString thumbKey = pressed->thumbChecksum.isEmpty() ? pressed->compositeKey() : pressed->thumbChecksum;
+    QString thumbPath = m_cache.lookupPath(thumbKey, CacheTier::Thumb, false);
+    if (thumbPath.isEmpty() && pressed->isLocal() && !pressed->isVideo())
+        thumbPath = pressed->localPath;
+
+    m_dragOut.active = true;
+    m_dragOut.id = ++m_dragOutSeq;
+    m_dragOut.sources = std::move(sources);
+    m_dragOut.pending = std::move(pending);
+    m_dragOut.thumbPath = thumbPath;
+    m_dragOut.accent = accent;
+    m_dragOut.accentText = accentText;
+
+    for (const LightAsset &a : std::as_const(assets)) {
+        const auto it = m_dragOut.pending.constFind(a.compositeKey());
+        if (it != m_dragOut.pending.cend())
+            requestAssetFromSource(a.sourceId, a.assetId, m_dragOut.sources.at(it.value()).fetchTier, true);
     }
-    return urls;
+    emit dragOutChanged();
+
+    if (m_dragOut.pending.isEmpty())
+        stageDragOut();
+    else
+        setDragBusyCursor(true);
+}
+
+void Backend::endDragGesture() {
+    if (!m_dragOut.active)
+        return;
+    const bool downloading = !m_dragOut.pending.isEmpty();
+    resetDragOut();
+    // The downloads carry on, so the next drag of these photos starts at once.
+    if (downloading)
+        setNotice(tr("Still downloading. Drag again in a moment."));
+}
+
+void Backend::onDragAssetReady(const QString &key, CacheTier tier, const QString &localPath) {
+    if (!m_dragOut.active)
+        return;
+    const auto it = m_dragOut.pending.find(key);
+    if (it == m_dragOut.pending.end())
+        return;
+    dragout::Source &src = m_dragOut.sources[it.value()];
+    if (src.fetchTier != tier || localPath.isEmpty())
+        return;
+    src.path = localPath;
+    if (tier == CacheTier::Video)
+        src.fileName = QFileInfo(src.fileName).completeBaseName() + QLatin1Char('.') + QFileInfo(localPath).suffix();
+    m_dragOut.pending.erase(it);
+    if (m_dragOut.pending.isEmpty()) {
+        setDragBusyCursor(false);
+        stageDragOut();
+    }
+}
+
+void Backend::onDragAssetFailed(const QString &key, CacheTier tier, const QString &reason) {
+    if (!m_dragOut.active)
+        return;
+    const auto it = m_dragOut.pending.constFind(key);
+    if (it == m_dragOut.pending.cend() || m_dragOut.sources.at(it.value()).fetchTier != tier)
+        return;
+    resetDragOut();
+    setError(reason.isEmpty() ? tr("Download failed.") : reason);
+}
+
+void Backend::resetDragOut() {
+    const bool wasActive = m_dragOut.active;
+    m_dragOut.active = false;
+    m_dragOut.sources.clear();
+    m_dragOut.pending.clear();
+    m_dragOut.thumbPath.clear();
+    setDragBusyCursor(false);
+    if (wasActive)
+        emit dragOutChanged();
+}
+
+void Backend::setDragBusyCursor(bool busy) {
+    if (busy == m_dragBusyCursor || !qobject_cast<QGuiApplication *>(QCoreApplication::instance()))
+        return;
+    m_dragBusyCursor = busy;
+    // An override cursor follows the pointer outside the window while the button is held.
+    if (busy)
+        QGuiApplication::setOverrideCursor(QCursor(Qt::BusyCursor));
+    else
+        QGuiApplication::restoreOverrideCursor();
+}
+
+void Backend::stageDragOut() {
+    const int id = m_dragOut.id;
+    const QString root = dragStagingRoot();
+    const QString batchDir = QDir(root).filePath(
+        QStringLiteral("%1-%2").arg(QDateTime::currentMSecsSinceEpoch()).arg(id));
+    const QVector<dragout::Source> sources = m_dragOut.sources;
+    const QString thumbPath = m_dragOut.thumbPath;
+    const QColor accent = m_dragOut.accent;
+    const QColor accentText = m_dragOut.accentText;
+    const auto *gui = qobject_cast<QGuiApplication *>(QCoreApplication::instance());
+    const qreal dpr = gui ? gui->devicePixelRatio() : 1.0;
+
+    auto locker = std::make_shared<QEventLoopLocker>();
+    QPointer<Backend> self(this);
+    m_ioPool.start([self, id, root, batchDir, sources, thumbPath, accent, accentText, dpr, locker] {
+        dragout::pruneStaging(root, kDragStagingMaxAgeSecs);
+
+        QList<QUrl> urls;
+        QString firstErr;
+        QSet<QString> claimed;
+        bool madeDir = false;
+        for (const dragout::Source &src : sources) {
+            if (src.path.isEmpty() || !QFileInfo::exists(src.path)) {
+                if (firstErr.isEmpty())
+                    firstErr = QStringLiteral("%1 is missing").arg(src.fileName);
+                continue;
+            }
+            if (!src.stage) {
+                urls.push_back(QUrl::fromLocalFile(src.path));
+                continue;
+            }
+            if (!madeDir)
+                madeDir = QDir().mkpath(batchDir);
+            const QString name = dragout::uniqueName(dragout::nameMatchingContent(src.fileName, src.path), claimed);
+            const QString dest = QDir(batchDir).filePath(name);
+            QString err;
+            if (dragout::placeFile(src.path, dest, &err))
+                urls.push_back(QUrl::fromLocalFile(dest));
+            else if (firstErr.isEmpty())
+                firstErr = err;
+        }
+        const QImage preview = dragout::composePreview(thumbPath, int(sources.size()), accent, accentText, dpr);
+        if (!self)
+            return;
+        QMetaObject::invokeMethod(
+            self.data(),
+            [self, id, urls, preview, firstErr, locker] {
+                if (!self || !self->m_dragOut.active || self->m_dragOut.id != id)
+                    return; // released, or a newer drag began
+                self->resetDragOut();
+                if (!firstErr.isEmpty())
+                    self->appendDebugLog(QStringLiteral("Drag staging: %1").arg(firstErr));
+                if (urls.isEmpty()) {
+                    self->setError(tr("Could not prepare the photos for dragging."));
+                    return;
+                }
+                if (self->m_dragLauncher)
+                    self->m_dragLauncher(urls, preview);
+                else
+                    self->launchSystemDrag(urls, preview);
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+void Backend::launchSystemDrag(const QList<QUrl> &urls, const QImage &preview) {
+    auto *mime = new QMimeData;
+    mime->setUrls(urls); // text/uri-list: browsers, file managers, chat and Electron apps
+    // QDragManager deletes the QDrag once the drop is done.
+    auto *drag = new QDrag(this);
+    drag->setMimeData(mime);
+    if (!preview.isNull()) {
+        drag->setPixmap(QPixmap::fromImage(preview));
+        const qreal dpr = preview.devicePixelRatio();
+        drag->setHotSpot(QPoint(qRound(preview.width() / dpr / 2), qRound(preview.height() / dpr / 2)));
+    }
+    drag->exec(Qt::CopyAction, Qt::CopyAction);
 }
 
 void Backend::addLocalFolder() {

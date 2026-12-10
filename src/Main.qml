@@ -1404,6 +1404,9 @@ ApplicationWindow {
                                 cacheBuffer: 360
                                 maximumFlickVelocity: 11000
                                 flickDeceleration: 2400
+                                // A mouse drag on a tile drags photos out (#2); the wheel scrolls.
+                                // Touch still flicks.
+                                acceptedButtons: Qt.NoButton
                                 model: backend.rowModel
                                 spacing: gridArea.tileGap
                                 onContentYChanged: {
@@ -1665,30 +1668,34 @@ ApplicationWindow {
                                                     }
                                                 }
 
-                                                // External drag-and-drop: populate mimeData imperatively ONLY when drag starts
-                                                // so scrolling never triggers original downloads.
-                                                Drag.dragType: Drag.Automatic
-                                                Drag.supportedActions: Qt.CopyAction
-
+                                                // Drag-out (#2): a plain drag past the threshold drags this photo, or
+                                                // the whole selection when it is selected. The backend downloads
+                                                // what is missing and starts the system drag itself.
                                                 DragHandler {
                                                     id: tileDrag
                                                     target: null
-                                                    acceptedModifiers: Qt.AltModifier | Qt.ControlModifier
                                                     onActiveChanged: {
                                                         if (active && tile.flatIdx >= 0) {
-                                                            const urls = backend.dragUrlsForIndex(tile.flatIdx)
-                                                            if (urls.length > 0) {
-                                                                tile.Drag.mimeData = { "text/uri-list": urls }
-                                                                tile.Drag.active = true
-                                                            }
-                                                        } else {
-                                                            tile.Drag.active = false
+                                                            dragOutGhost.begin(tile.tileData ? tile.tileData.thumbUrl : "",
+                                                                               centroid.scenePosition)
+                                                            backend.beginDragOut(tile.flatIdx, theme.accent, theme.accentForeground)
+                                                        } else if (!active) {
+                                                            backend.endDragGesture()
                                                         }
+                                                    }
+                                                    onCentroidChanged: {
+                                                        if (active)
+                                                            dragOutGhost.moveTo(centroid.scenePosition)
                                                     }
                                                 }
 
                                                 MouseArea {
                                                     anchors.fill: parent
+                                                    // A press often turns into a drag: fetch what it would hand out.
+                                                    onPressed: {
+                                                        if (tile.flatIdx >= 0)
+                                                            backend.prefetchDragSource(tile.flatIdx)
+                                                    }
                                                     onClicked: function(mouse) {
                                                         if (tile.flatIdx < 0)
                                                             return
@@ -2138,21 +2145,20 @@ ApplicationWindow {
                                 running: backend.viewerOpen && viewerImage.status === Image.Loading
                             }
 
-                            Drag.dragType: Drag.Automatic
-                            Drag.supportedActions: Qt.CopyAction
                             DragHandler {
                                 id: viewerDrag
                                 target: null
                                 onActiveChanged: {
                                     if (active) {
-                                        const urls = backend.dragUrlsForIndex(backend.viewerIndex)
-                                        if (urls.length > 0) {
-                                            viewerCanvas.Drag.mimeData = { "text/uri-list": urls }
-                                            viewerCanvas.Drag.active = true
-                                        }
+                                        dragOutGhost.begin(backend.viewerAsset.thumbUrl || "", centroid.scenePosition)
+                                        backend.beginDragOut(-1, theme.accent, theme.accentForeground)
                                     } else {
-                                        viewerCanvas.Drag.active = false
+                                        backend.endDragGesture()
                                     }
+                                }
+                                onCentroidChanged: {
+                                    if (active)
+                                        dragOutGhost.moveTo(centroid.scenePosition)
                                 }
                             }
 
@@ -2283,6 +2289,107 @@ ApplicationWindow {
                     rightPadding: 10
                     text: qsTr("Dismiss")
                     onClicked: backend.clearNotice()
+                }
+            }
+        }
+
+        // Drag-out placeholder (#2): follows the pointer while dragged photos download, until
+        // the system drag takes over. Drags whose files are ready at once never show it.
+        Item {
+            id: dragOutGhost
+            objectName: "dragOutGhost"
+            property url thumbSource: ""
+            property bool shown: false
+            visible: shown && backend.dragOutPreparing
+            enabled: false
+            z: 30
+            width: 92
+            height: 92
+            Accessible.ignored: true
+
+            function begin(source, scenePos) {
+                thumbSource = source
+                shown = false
+                moveTo(scenePos)
+                ghostDelay.restart()
+            }
+            function moveTo(scenePos) {
+                const p = parent.mapFromItem(null, scenePos.x, scenePos.y)
+                x = p.x - width / 2
+                y = p.y - height / 2
+            }
+
+            Timer {
+                id: ghostDelay
+                interval: 120
+                onTriggered: dragOutGhost.shown = backend.dragOutPreparing
+            }
+
+            Rectangle {
+                visible: backend.dragOutCount > 1
+                anchors.fill: ghostFrame
+                rotation: 6
+                radius: ghostFrame.radius
+                color: theme.colors.lighter_background || theme.background
+                border.width: 1
+                border.color: theme.colors.selection || theme.foreground
+            }
+
+            Rectangle {
+                anchors.fill: ghostFrame
+                anchors.topMargin: 3
+                anchors.leftMargin: 2
+                anchors.rightMargin: -2
+                anchors.bottomMargin: -4
+                radius: ghostFrame.radius
+                color: "#66000000"
+            }
+
+            Rectangle {
+                id: ghostFrame
+                anchors.fill: parent
+                anchors.margins: 10
+                radius: Math.min(8, theme.radius + 2)
+                color: theme.colors.selection || theme.background
+                border.width: 2
+                border.color: theme.accent
+                clip: true
+
+                Image {
+                    anchors.fill: parent
+                    anchors.margins: 2
+                    asynchronous: true
+                    fillMode: Image.PreserveAspectCrop
+                    sourceSize: Qt.size(144, 144)
+                    source: dragOutGhost.thumbSource
+                    opacity: 0.75
+                }
+
+                BusyIndicator {
+                    anchors.centerIn: parent
+                    width: 36
+                    height: 36
+                    running: dragOutGhost.visible
+                }
+            }
+
+            Rectangle {
+                objectName: "dragOutGhostBadge"
+                visible: backend.dragOutCount > 1
+                anchors.top: parent.top
+                anchors.right: parent.right
+                height: 22
+                width: Math.max(height, ghostCount.implicitWidth + 12)
+                radius: height / 2
+                color: theme.accent
+
+                Label {
+                    id: ghostCount
+                    anchors.centerIn: parent
+                    text: Number(backend.dragOutCount).toLocaleString(Qt.locale(), "f", 0)
+                    font.pixelSize: 12
+                    font.bold: true
+                    color: theme.accentForeground
                 }
             }
         }
