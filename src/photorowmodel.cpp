@@ -610,8 +610,6 @@ void PhotoRowModel::rebuildBuckets() {
         int year = 0;
         int total = 0;
         int monthCounts[12] = {0};
-        int monthFirstRow[12] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
-        int firstRow = 0;
     };
     QVector<YearAccum> yearAccums;
     int maxYearCount = 1;
@@ -647,14 +645,11 @@ void PhotoRowModel::rebuildBuckets() {
                 if (yearAccums.isEmpty() || yearAccums.last().year != year) {
                     YearAccum ya;
                     ya.year = year;
-                    ya.firstRow = rowForDay;
                     yearAccums.push_back(ya);
                 }
                 YearAccum &cur = yearAccums.last();
                 cur.total += day.count;
                 cur.monthCounts[month - 1] += day.count;
-                if (cur.monthFirstRow[month - 1] < 0)
-                    cur.monthFirstRow[month - 1] = rowForDay;
                 if (cur.total > maxYearCount)
                     maxYearCount = cur.total;
                 if (cur.monthCounts[month - 1] > maxMonthCount)
@@ -692,7 +687,6 @@ void PhotoRowModel::rebuildBuckets() {
                 {QStringLiteral("letter"), letters[m - 1]},
                 {QStringLiteral("count"), c},
                 {QStringLiteral("hasPhotos"), c > 0},
-                {QStringLiteral("firstRow"), ya.monthFirstRow[m - 1]},
             });
         }
         yearList.push_back(QVariantMap{
@@ -702,13 +696,17 @@ void PhotoRowModel::rebuildBuckets() {
             {QStringLiteral("activeMonths"), activeMonths},
             {QStringLiteral("maxYearCount"), maxYearCount},
             {QStringLiteral("maxMonthCount"), maxMonthCount},
-            {QStringLiteral("firstRow"), ya.firstRow},
             {QStringLiteral("months"), months},
         });
     }
 
     m_dateBuckets = std::move(buckets);
-    m_yearBuckets = std::move(yearList);
+    // Year buckets hold no row numbers, so column changes leave them equal and the
+    // timeline rail keeps its delegates.
+    if (yearList != m_yearBuckets) {
+        m_yearBuckets = std::move(yearList);
+        emit yearBucketsChanged();
+    }
 }
 
 QVariantList PhotoRowModel::buildYearSummaries() const {
