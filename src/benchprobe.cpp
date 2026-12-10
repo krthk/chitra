@@ -318,7 +318,7 @@ private slots:
     }
 
 private:
-    enum class Stage { Startup, Settle, Fling, Viewer, Layout, Steady, Idle, Done };
+    enum class Stage { Startup, Settle, Fling, Scroll, Albums, Viewer, Layout, Steady, Idle, Done };
     enum class StepKind { Open, Next, Prev };
 
     struct Frame {
@@ -394,6 +394,17 @@ private:
                     else
                         finish();
                 });
+            } else if (m_stage == Stage::Scroll && m_scrollStartNs > 0 && f.swapNs > m_scrollStartNs && f.gridReady) {
+                m_scrollReadyMs.push_back(ms(f.swapNs - m_scrollStartNs));
+                m_scrollStartNs = 0;
+                m_wantGrid.storeRelease(0);
+                QTimer::singleShot(150, this, &Probe::nextScrollSample);
+            } else if (m_stage == Stage::Albums && m_albumStartNs > 0 && f.swapNs > m_albumStartNs && f.gridReady
+                       && albumViewSettled()) {
+                (m_albumStepIsOpen ? m_albumOpenMs : m_albumCloseMs).push_back(ms(f.swapNs - m_albumStartNs));
+                m_albumStartNs = 0;
+                m_wantGrid.storeRelease(0);
+                QTimer::singleShot(150, this, &Probe::nextAlbumStep);
             } else if (m_stage == Stage::Viewer && m_stepStartNs > 0 && f.swapNs > m_stepStartNs
                        && (f.viewerReady || f.viewerError)) {
                 const double latency = ms(f.swapNs - m_stepStartNs);
@@ -446,9 +457,9 @@ private:
             }
             m_flickTag.storeRelease(0);
             m_flingTravel = m_grid->property("contentY").toDouble() - m_flingStartContentY;
-            m_stage = Stage::Viewer;
-            GuiWatchdog::setStage(QStringLiteral("viewer"));
-            QTimer::singleShot(500, this, &Probe::nextViewerStep);
+            m_stage = Stage::Scroll;
+            GuiWatchdog::setStage(QStringLiteral("scroll"));
+            QTimer::singleShot(500, this, &Probe::nextScrollSample);
             return;
         }
         const qreal v = pattern[m_flickIndex++] * m_grid->property("maximumFlickVelocity").toReal();
@@ -462,6 +473,136 @@ private:
         });
         if (!m_grid->property("moving").toBool())
             QTimer::singleShot(150, this, &Probe::nextFlick);
+    }
+
+    // Scroll: spin the mouse wheel into a part of the library not on screen and
+    // time from the last wheel step to the first frame where every visible tile
+    // shows its thumbnail. The decoded-image cache is dropped first, so each
+    // sample reads thumbnails from the disk cache: the "scrolled to photos that
+    // are cached but not in memory" case. Five quick steps, like a fast spin, so
+    // requests for the rows passed over are queued (and must be cancelled) too.
+    void nextScrollSample() {
+        if (m_stage != Stage::Scroll)
+            return;
+        constexpr int kSamples = 8;
+        const int rows = m_backend->rowModel()->rowCount();
+        const int maxRow = qEnvironmentVariableIsSet("CHITRA_BENCH_SCROLL_MAX_ROW")
+            ? qMin(rows, qEnvironmentVariableIntValue("CHITRA_BENCH_SCROLL_MAX_ROW")) : rows;
+        if (m_scrollSample >= kSamples || !m_grid || maxRow < 40) {
+            m_stage = Stage::Albums;
+            GuiWatchdog::setStage(QStringLiteral("albums"));
+            QTimer::singleShot(300, this, &Probe::nextAlbumStep);
+            return;
+        }
+        const int sample = m_scrollSample++;
+        // Alternate between the newer and older half so no sample lands on rows a
+        // previous one decoded; the start row is reached first, untimed.
+        const double frac = (sample % 2 == 0 ? 0.1 : 0.55) + 0.05 * (sample / 2);
+        const int row = qBound(0, int(frac * maxRow), maxRow - 1);
+        QMetaObject::invokeMethod(m_grid, "positionViewAtIndex", Q_ARG(int, row), Q_ARG(int, 1 /* Beginning */));
+        m_backend->releaseMemory();
+        auto step = std::make_shared<std::function<void(int)>>();
+        *step = [this, step, sample](int left) {
+            if (m_stage != Stage::Scroll)
+                return;
+            const double y = m_grid->property("contentY").toDouble();
+            m_grid->setProperty("contentY", y + 600.0);
+            if (left > 1) {
+                QTimer::singleShot(40, this, [step, left] { (*step)(left - 1); });
+                return;
+            }
+            m_scrollStartNs = nowNs();
+            m_wantGrid.storeRelease(1);
+            m_window->update();
+            QTimer::singleShot(5000, this, [this, sample] {
+                if (m_stage == Stage::Scroll && m_scrollSample == sample + 1 && m_scrollStartNs > 0) {
+                    ++m_scrollTimeouts;
+                    m_scrollStartNs = 0;
+                    m_wantGrid.storeRelease(0);
+                    nextScrollSample();
+                }
+            });
+        };
+        QTimer::singleShot(200, this, [step] { (*step)(5); });
+    }
+
+    // Albums: open albums from the sidebar list and go back to the library, each
+    // timed from the call to the first frame with the album's (or library's)
+    // visible thumbnails drawn. Then cycle the album sort order, timing the call
+    // and the next frame (the sidebar list is rebuilt).
+    bool albumViewSettled() const {
+        if (m_backend->rowModel()->rowCount() <= 0)
+            return false;
+        return m_albumStepIsOpen ? m_backend->activeAlbumId() == m_albumWant
+                                 : m_backend->activeView() == QLatin1String("all");
+    }
+
+    void nextAlbumStep() {
+        if (m_stage != Stage::Albums)
+            return;
+        if (m_albumIds.isEmpty() && m_albumStep == 0) {
+            // The three largest albums (the slow ones), the smallest, and the largest shared album.
+            struct Candidate { QString sourceId, albumId; int count; };
+            auto candidates = [](const QVariantList &list) {
+                QVector<Candidate> out;
+                for (const QVariant &v : list) {
+                    const QVariantMap m = v.toMap();
+                    const int count = m.value(QStringLiteral("itemCount")).toInt();
+                    if (m.value(QStringLiteral("kind")).toString() != QLatin1String("folder") && count > 0)
+                        out.push_back({m.value(QStringLiteral("sourceId")).toString(),
+                                       m.value(QStringLiteral("albumId")).toString(), count});
+                }
+                std::stable_sort(out.begin(), out.end(), [](const Candidate &a, const Candidate &b) { return a.count > b.count; });
+                return out;
+            };
+            const QVector<Candidate> user = candidates(m_backend->userAlbums());
+            const QVector<Candidate> shared = candidates(m_backend->sharedAlbums());
+            m_albumCount = int(user.size() + shared.size());
+            for (int i = 0; i < qMin(3, int(user.size())); ++i)
+                m_albumIds.push_back({user[i].sourceId, user[i].albumId});
+            if (user.size() > 3)
+                m_albumIds.push_back({user.last().sourceId, user.last().albumId});
+            if (!shared.isEmpty())
+                m_albumIds.push_back({shared.first().sourceId, shared.first().albumId});
+        }
+        const int step = m_albumStep++;
+        const int opens = int(m_albumIds.size());
+        if (step < 2 * opens) {
+            m_albumStepIsOpen = step % 2 == 0;
+            const auto &album = m_albumIds.at(step / 2);
+            m_albumWant = album.second;
+            m_backend->releaseMemory();
+            m_albumStartNs = nowNs();
+            m_wantGrid.storeRelease(1);
+            if (m_albumStepIsOpen)
+                m_backend->openAlbum(album.first, album.second);
+            else
+                m_backend->setView(QStringLiteral("all"));
+            m_albumCallMs.push_back(ms(nowNs() - m_albumStartNs));
+            m_window->update();
+            QTimer::singleShot(5000, this, [this, step] {
+                if (m_stage == Stage::Albums && m_albumStep == step + 1 && m_albumStartNs > 0) {
+                    ++m_albumTimeouts;
+                    m_albumStartNs = 0;
+                    m_wantGrid.storeRelease(0);
+                    nextAlbumStep();
+                }
+            });
+            return;
+        }
+        // Sort: every order twice round, back to the one the run started with.
+        static const char *const orders[] = {"count", "name_asc", "name_desc", "custom", "recent"};
+        const int sortStep = step - 2 * opens;
+        if (opens > 0 && sortStep < 10) {
+            const qint64 t0 = nowNs();
+            m_backend->setAlbumSortOrder(QString::fromLatin1(orders[sortStep % 5]));
+            m_albumSortMs.push_back(ms(nowNs() - t0));
+            QTimer::singleShot(100, this, &Probe::nextAlbumStep);
+            return;
+        }
+        m_stage = Stage::Viewer;
+        GuiWatchdog::setStage(QStringLiteral("viewer"));
+        QTimer::singleShot(500, this, &Probe::nextViewerStep);
     }
 
     // Viewer: open the newest photo, step forward 20 times and back 20 times.
@@ -675,6 +816,18 @@ private:
             {QStringLiteral("frame_cost_ms"), distribution(costs)},
             {QStringLiteral("frames_over_1_5x_60hz"), overBudget},
         });
+        doc.insert(QStringLiteral("scroll"), QJsonObject{
+            {QStringLiteral("thumbs_ready_ms"), distribution(m_scrollReadyMs)},
+            {QStringLiteral("timeouts"), m_scrollTimeouts},
+        });
+        doc.insert(QStringLiteral("albums"), QJsonObject{
+            {QStringLiteral("albums"), m_albumCount},
+            {QStringLiteral("open_ms"), distribution(m_albumOpenMs)},
+            {QStringLiteral("back_to_library_ms"), distribution(m_albumCloseMs)},
+            {QStringLiteral("switch_call_ms"), distribution(m_albumCallMs)},
+            {QStringLiteral("sort_call_ms"), distribution(m_albumSortMs)},
+            {QStringLiteral("timeouts"), m_albumTimeouts},
+        });
         doc.insert(QStringLiteral("viewer"), QJsonObject{
             {QStringLiteral("open_ms"), m_viewerOpenMs},
             {QStringLiteral("next_ms"), distribution(m_viewerNextMs)},
@@ -753,6 +906,23 @@ private:
     int m_flingFrameEnd = 0;
     double m_flingStartContentY = 0;
     double m_flingTravel = 0;
+
+    int m_scrollSample = 0;
+    qint64 m_scrollStartNs = 0;
+    QVector<double> m_scrollReadyMs;
+    int m_scrollTimeouts = 0;
+
+    QVector<QPair<QString, QString>> m_albumIds;
+    int m_albumCount = 0;
+    int m_albumStep = 0;
+    bool m_albumStepIsOpen = true;
+    QString m_albumWant;
+    qint64 m_albumStartNs = 0;
+    QVector<double> m_albumOpenMs;
+    QVector<double> m_albumCloseMs;
+    QVector<double> m_albumCallMs;
+    QVector<double> m_albumSortMs;
+    int m_albumTimeouts = 0;
 
     int m_viewerStep = 0;
     StepKind m_stepKind = StepKind::Open;

@@ -31,6 +31,10 @@ def probe_full() -> dict:
         "viewer": {"open_ms": 20.0, "next_ms": dist(14.0, 18.0, 19.0, 20.0), "prev_ms": dist(4.0, 6.0, 7.0, 8.0),
                    "errors": 0},
         "layout": {"recompute_ms": dist(8.0, 9.0, 9.5, 9.9), "resize_to_frame_ms": dist(12.0, 13.0, 14.0, 15.0)},
+        "scroll": {"thumbs_ready_ms": dist(20.0, 30.0, 31.0, 32.0), "timeouts": 0},
+        "albums": {"albums": 27, "open_ms": dist(10.0, 20.0, 21.0, 22.0),
+                   "back_to_library_ms": dist(15.0, 40.0, 41.0, 42.0), "switch_call_ms": dist(1.0, 2.0, 2.5, 3.0),
+                   "sort_call_ms": dist(1.0, 2.0, 2.5, 3.0), "timeouts": 0},
         "memory_mb": {"after_startup": {"VmRSS": 200.0}, "steady": {"VmRSS": 300.0, "RssAnon": 250.0}},
         "idle": {"unfocused": {"cpu_percent": 0.001, "context_switches": 2.0},
                  "hidden": {"cpu_percent": 0.0, "context_switches": 1.0}},
@@ -106,6 +110,18 @@ class SanityTests(unittest.TestCase):
         problems = benchlib.sanity_failures([probe_startup(1.0, child_processes=["chitra-sync"])], None, 1000)
         self.assertTrue(any("child processes" in p for p in problems))
 
+    def test_scroll_and_album_timeouts_and_missing_albums(self):
+        full = probe_full()
+        full["scroll"]["timeouts"] = 1
+        full["albums"]["timeouts"] = 2
+        problems = benchlib.sanity_failures([probe_startup(1.0)], full, 1000)
+        self.assertTrue(any(p.startswith("scroll: 1") for p in problems), problems)
+        self.assertTrue(any(p.startswith("albums: 2") for p in problems), problems)
+        full = probe_full()
+        full["albums"]["albums"] = 0
+        problems = benchlib.sanity_failures([probe_startup(1.0)], full, 1000)
+        self.assertTrue(any("no albums" in p for p in problems), problems)
+
     def test_wrong_asset_count_and_errors(self):
         full = probe_full()
         full["viewer"]["errors"] = 2
@@ -155,6 +171,18 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(status(result, "layout_recompute_p50_ms"), "warn")
         self.assertFalse(result["failed"])
         self.assertTrue(any("advisory" in n for n in result["notes"]))
+
+    def test_gui_blocking_album_calls_fail_on_any_host(self):
+        # A slow album query blocked the GUI for 420 ms per switch and sort: a CI host
+        # only warns on timing, so these have a fixed limit instead.
+        base = bench_doc("host-a")
+        cur = bench_doc("host-b")
+        cur["metrics"]["album_sort_call_max_ms"] = 420.0
+        cur["metrics"]["album_switch_call_max_ms"] = 386.0
+        result = benchlib.compare(cur, base)
+        self.assertTrue(result["failed"])
+        self.assertEqual(status(result, "album_sort_call_max_ms"), "fail")
+        self.assertEqual(status(result, "album_switch_call_max_ms"), "fail")
 
     def test_idle_cpu_is_absolute(self):
         cur = bench_doc(host="ci-runner")
