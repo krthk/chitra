@@ -159,6 +159,11 @@ Item {
                 Layout.fillHeight: true
                 spacing: 2
 
+                // Height each year gets when none is expanded.
+                readonly property int yearCount: root.yearBuckets ? root.yearBuckets.length : 0
+                readonly property real restingBandHeight: yearCount > 0
+                    ? (height - spacing * (yearCount - 1)) / yearCount : 0
+
                 Repeater {
                     // Only the visible style builds its per-year delegates (~10 MB at 300k).
                     model: root.isHeatmap ? [] : root.yearBuckets
@@ -171,7 +176,12 @@ Item {
                         readonly property int yearValue: Number(modelData.year || 0)
                         readonly property bool isActiveYear: yearValue === root.activeYear
                         readonly property bool isExpanded: root.expandedYear === yearValue && root.granularity !== "years"
-                        readonly property int expandedHeight: Math.min(204, Math.max(128, Math.floor(fisheyeYearsCol.height * 0.44)))
+                        // Never shorter than the resting band: in a library spanning only a few
+                        // years, shrinking the hovered year would slide it out from under a still
+                        // cursor, expand the neighbour instead, and flicker between the two.
+                        readonly property real expandedHeight: Math.max(
+                            fisheyeYearsCol.restingBandHeight,
+                            Math.min(204, Math.max(128, Math.floor(fisheyeYearsCol.height * 0.44))))
                         readonly property int barMaxW: 18
                         readonly property int barW: Math.max(4, Math.round((Number(modelData.count || 0) / Math.max(1, Number(modelData.maxYearCount || 1))) * barMaxW))
 
