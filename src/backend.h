@@ -28,6 +28,7 @@
 #include "catalogdb.h"
 #include "dragout.h"
 #include "filepicker.h"
+#include "infopanel.h"
 #include "mapcontroller.h"
 #include "maptileprovider.h"
 #include "photorowmodel.h"
@@ -42,6 +43,7 @@ class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(QObject *rowModel READ rowModelObject CONSTANT)
     Q_PROPERTY(QObject *mapController READ mapControllerObject CONSTANT)
+    Q_PROPERTY(QObject *info READ infoObject CONSTANT)
     Q_PROPERTY(QString activeView READ activeView NOTIFY viewChanged)
     Q_PROPERTY(QString activeSourceId READ activeSourceId NOTIFY viewChanged)
     Q_PROPERTY(QString activeAlbumId READ activeAlbumId NOTIFY viewChanged)
@@ -154,6 +156,8 @@ public:
     QObject *rowModelObject() { return &m_rowModel; }
     MapController *mapController() { return m_mapController.get(); }
     QObject *mapControllerObject() { return m_mapController.get(); }
+    InfoPanel *info() { return m_info.get(); }
+    QObject *infoObject() { return m_info.get(); }
     CatalogDb *database() { return &m_db; }
     CacheManager *cacheManager() { return &m_cache; }
 
@@ -239,6 +243,9 @@ public:
     Q_INVOKABLE void openAlbum(const QString &sourceId, const QString &albumId);
     Q_INVOKABLE void toggleAlbumFolder(const QString &albumId);
     Q_INVOKABLE void openMap();
+    // Places centred on one spot (the info panel's map thumbnail), from the grid or viewer.
+    Q_INVOKABLE void showOnMap(double latitude, double longitude);
+    Q_INVOKABLE void copyInfoCoordinates();
     Q_INVOKABLE void openViewer(int flatIndex);
     Q_INVOKABLE void openViewerForKeys(const QStringList &compositeKeys, int startIndex = 0);
     Q_INVOKABLE void requestMapThumbnails(const QStringList &compositeKeys);
@@ -379,6 +386,11 @@ private:
     void rebuildAlbumsLists();
     void requestMissingAlbumCovers();
     std::optional<LightAsset> currentViewerLightAsset() const;
+    // Points the info panel at the viewer photo, the focused photo or the selection.
+    void updateInfoSubject();
+    void openMapView(bool autoFit);
+    static constexpr double kShowOnMapZoom = 12.0;
+    void scheduleInfoUpdate();
     static QVariantMap lightAssetToViewerMap(const LightAsset &a);
     void attachSource(PhotoSource *source);
     PhotoSource *sourceForId(const QString &sourceId) const;
@@ -424,6 +436,8 @@ private:
     ThumbImageProvider *m_imageProvider = nullptr; // non-owning; owned by QQmlEngine
     MapTileProvider *m_mapTileProvider = nullptr;  // non-owning; owned by QQmlEngine
     std::unique_ptr<MapController> m_mapController;
+    std::unique_ptr<InfoPanel> m_info;
+    bool m_infoUpdatePending = false;
 
     std::unique_ptr<ICloudSource> m_icloudSource;
     QHash<QString, LocalFolderSource *> m_localSources;
