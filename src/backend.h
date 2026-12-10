@@ -77,6 +77,13 @@ class Backend : public QObject {
     Q_PROPERTY(bool viewerLivePlaying READ viewerLivePlaying NOTIFY viewerMediaChanged)
     Q_PROPERTY(double viewerMediaReceivedMb READ viewerMediaReceivedMb NOTIFY viewerMediaChanged)
     Q_PROPERTY(double viewerMediaTotalMb READ viewerMediaTotalMb NOTIFY viewerMediaChanged)
+    Q_PROPERTY(int viewerContentWidth READ viewerContentWidth NOTIFY viewerContentChanged)
+    Q_PROPERTY(int viewerContentHeight READ viewerContentHeight NOTIFY viewerContentChanged)
+    Q_PROPERTY(int viewerDisplayWidth READ viewerDisplayWidth NOTIFY viewerContentChanged)
+    Q_PROPERTY(int viewerDisplayHeight READ viewerDisplayHeight NOTIFY viewerContentChanged)
+    Q_PROPERTY(bool viewerOriginalLoading READ viewerOriginalLoading NOTIFY viewerOriginalChanged)
+    Q_PROPERTY(bool viewerOriginalReady READ viewerOriginalReady NOTIFY viewerOriginalChanged)
+    Q_PROPERTY(bool viewerOriginalFailed READ viewerOriginalFailed NOTIFY viewerOriginalChanged)
     Q_PROPERTY(int focusedIndex READ focusedIndex NOTIFY focusChanged)
     Q_PROPERTY(int selectedCount READ selectedCount NOTIFY selectionChanged)
     Q_PROPERTY(int selectionRevision READ selectionRevision NOTIFY selectionChanged)
@@ -181,6 +188,13 @@ public:
     bool viewerLivePlaying() const { return m_viewerLivePlaying; }
     double viewerMediaReceivedMb() const { return static_cast<double>(m_viewerMediaReceivedBytes) / (1024.0 * 1024.0); }
     double viewerMediaTotalMb() const { return static_cast<double>(m_viewerMediaTotalBytes) / (1024.0 * 1024.0); }
+    int viewerContentWidth() const { return m_viewerContentW; }
+    int viewerContentHeight() const { return m_viewerContentH; }
+    int viewerDisplayWidth() const { return m_viewerDisplayW; }
+    int viewerDisplayHeight() const { return m_viewerDisplayH; }
+    bool viewerOriginalLoading() const { return m_viewerOriginalLoading; }
+    bool viewerOriginalReady() const { return m_viewerOriginalReady; }
+    bool viewerOriginalFailed() const { return m_viewerOriginalFailed; }
     int focusedIndex() const { return m_focusedIndex; }
     int selectedCount() const { return int(m_selectedKeys.size()); }
     int selectionRevision() const { return m_selectionRevision; }
@@ -230,6 +244,9 @@ public:
     Q_INVOKABLE void requestMapThumbnails(const QStringList &compositeKeys);
     Q_INVOKABLE void closeViewer();
     Q_INVOKABLE void stepViewer(int delta);
+    // Queues the unedited iCloud original once, when zoom needs more than the display
+    // derivative. Edited photos, local files and a failed fetch are no-ops (no error dialog).
+    Q_INVOKABLE void requestViewerOriginal();
     Q_INVOKABLE void retryViewerMedia();
     Q_INVOKABLE void startLivePhotoPlayback();
     Q_INVOKABLE void stopLivePhotoPlayback();
@@ -306,6 +323,8 @@ signals:
     void catalogUpdated();
     void viewerChanged();
     void viewerMediaChanged();
+    void viewerContentChanged();
+    void viewerOriginalChanged();
     void focusChanged();
     void selectionChanged();
     void authChanged();
@@ -366,6 +385,10 @@ private:
     QString resolveExportableFile(const LightAsset &asset) const;
     QString resolveVideoFile(const LightAsset &asset) const;
     void prepareViewerMedia();
+    void noteViewerPhoto();
+    void resetViewerZoomFetch();
+    void scheduleViewerContentProbe();
+    QString viewerTierPath(const LightAsset &asset, CacheTier tier) const;
     void clearViewerMedia(bool cancelPending = true);
     void cancelViewerVideoRequest();
     void cancelActiveViewportThumbs();
@@ -433,6 +456,15 @@ private:
     bool m_pendingLivePlay = false;
     qint64 m_viewerMediaReceivedBytes = 0;
     qint64 m_viewerMediaTotalBytes = 0;
+    int m_viewerContentW = 0;
+    int m_viewerContentH = 0;
+    int m_viewerDisplayW = 0;
+    int m_viewerDisplayH = 0;
+    bool m_viewerOriginalLoading = false;
+    bool m_viewerOriginalReady = false;
+    bool m_viewerOriginalFailed = false;
+    QString m_viewerOriginalKey;
+    int m_viewerProbeGen = 0;
     QString m_waitingVideoKey;
     QString m_waitingVideoSourceId;
     QString m_waitingVideoAssetId;

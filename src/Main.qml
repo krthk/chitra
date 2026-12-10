@@ -184,10 +184,31 @@ ApplicationWindow {
         enabled: !win.typing && !backend.viewerOpen
         onActivated: backend.activeView === "map" ? backend.setView("all") : backend.openMap()
     }
-    Shortcut { sequence: "+"; enabled: !win.typing && win.inMap; onActivated: backend.mapController.zoomIn() }
-    Shortcut { sequence: "="; enabled: !win.typing && win.inMap; onActivated: backend.mapController.zoomIn() }
-    Shortcut { sequence: "-"; enabled: !win.typing && win.inMap; onActivated: backend.mapController.zoomOut() }
-    Shortcut { sequence: "0"; enabled: !win.typing && win.inMap; onActivated: backend.mapController.fitAllPhotos() }
+    Shortcut {
+        sequence: "+"
+        enabled: !win.typing && (win.inMap || (backend.viewerOpen && !win.viewerIsVideo))
+        onActivated: win.inMap ? backend.mapController.zoomIn() : viewerZoom.zoomIn()
+    }
+    Shortcut {
+        sequence: "="
+        enabled: !win.typing && (win.inMap || (backend.viewerOpen && !win.viewerIsVideo))
+        onActivated: win.inMap ? backend.mapController.zoomIn() : viewerZoom.zoomIn()
+    }
+    Shortcut {
+        sequence: "-"
+        enabled: !win.typing && (win.inMap || (backend.viewerOpen && !win.viewerIsVideo))
+        onActivated: win.inMap ? backend.mapController.zoomOut() : viewerZoom.zoomOut()
+    }
+    Shortcut {
+        sequence: "0"
+        enabled: !win.typing && (win.inMap || (backend.viewerOpen && !win.viewerIsVideo))
+        onActivated: win.inMap ? backend.mapController.fitAllPhotos() : viewerZoom.resetToFit()
+    }
+    Shortcut {
+        sequence: "1"
+        enabled: !win.typing && backend.viewerOpen && !win.viewerIsVideo
+        onActivated: viewerZoom.zoomActual()
+    }
     Shortcut { sequence: "O"; enabled: backend.localFoldersEnabled && !win.typing; onActivated: backend.addLocalFolder() }
     Shortcut { sequence: "D"; enabled: !win.typing; onActivated: debugDialog.opened ? debugDialog.close() : debugDialog.open() }
     Shortcut { sequence: "1"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0; onActivated: backend.gridGranularity = "years" }
@@ -201,6 +222,8 @@ ApplicationWindow {
         onActivated: {
             if (help.opened)
                 help.close()
+            else if (backend.viewerOpen && viewerZoom.userZoomed)
+                viewerZoom.resetToFit()
             else if (backend.viewerOpen)
                 backend.closeViewer()
             else if (win.inMap && backend.mapController.drawerOpen)
@@ -260,6 +283,8 @@ ApplicationWindow {
                 backend.mapController.panByPixels(80, 0)
             else if (win.viewerIsVideo && win.activeVideoPlayer && win.activeVideoPlayer.playing)
                 win.activeVideoPlayer.seekBy(-5000)
+            else if (backend.viewerOpen && viewerZoom.userZoomed)
+                viewerZoom.panBy(-viewerZoom.panStepX, 0)
             else if (backend.viewerOpen)
                 backend.stepViewer(-1)
             else
@@ -274,6 +299,8 @@ ApplicationWindow {
                 backend.mapController.panByPixels(-80, 0)
             else if (win.viewerIsVideo && win.activeVideoPlayer && win.activeVideoPlayer.playing)
                 win.activeVideoPlayer.seekBy(5000)
+            else if (backend.viewerOpen && viewerZoom.userZoomed)
+                viewerZoom.panBy(viewerZoom.panStepX, 0)
             else if (backend.viewerOpen)
                 backend.stepViewer(1)
             else
@@ -282,13 +309,27 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Up"
-        enabled: !win.typing && !backend.viewerOpen && (win.inMap || backend.totalCount > 0)
-        onActivated: win.inMap ? backend.mapController.panByPixels(0, 80) : backend.moveFocusRow(-1)
+        enabled: !win.typing && (win.inMap || (backend.viewerOpen && viewerZoom.userZoomed) || (!backend.viewerOpen && backend.totalCount > 0))
+        onActivated: {
+            if (win.inMap)
+                backend.mapController.panByPixels(0, 80)
+            else if (backend.viewerOpen)
+                viewerZoom.panBy(0, -viewerZoom.panStepY)
+            else
+                backend.moveFocusRow(-1)
+        }
     }
     Shortcut {
         sequence: "Down"
-        enabled: !win.typing && !backend.viewerOpen && (win.inMap || backend.totalCount > 0)
-        onActivated: win.inMap ? backend.mapController.panByPixels(0, -80) : backend.moveFocusRow(1)
+        enabled: !win.typing && (win.inMap || (backend.viewerOpen && viewerZoom.userZoomed) || (!backend.viewerOpen && backend.totalCount > 0))
+        onActivated: {
+            if (win.inMap)
+                backend.mapController.panByPixels(0, -80)
+            else if (backend.viewerOpen)
+                viewerZoom.panBy(0, viewerZoom.panStepY)
+            else
+                backend.moveFocusRow(1)
+        }
     }
     Shortcut {
         sequence: "PgDown"
@@ -313,12 +354,26 @@ ApplicationWindow {
     Shortcut {
         sequence: "H"
         enabled: !win.typing && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
-        onActivated: backend.viewerOpen ? backend.stepViewer(-1) : backend.moveFocus(-1)
+        onActivated: {
+            if (backend.viewerOpen && viewerZoom.userZoomed)
+                viewerZoom.panBy(-viewerZoom.panStepX, 0)
+            else if (backend.viewerOpen)
+                backend.stepViewer(-1)
+            else
+                backend.moveFocus(-1)
+        }
     }
     Shortcut {
         sequence: "L"
         enabled: !win.typing && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
-        onActivated: backend.viewerOpen ? backend.stepViewer(1) : backend.moveFocus(1)
+        onActivated: {
+            if (backend.viewerOpen && viewerZoom.userZoomed)
+                viewerZoom.panBy(viewerZoom.panStepX, 0)
+            else if (backend.viewerOpen)
+                backend.stepViewer(1)
+            else
+                backend.moveFocus(1)
+        }
     }
     Shortcut {
         sequence: "K"
@@ -1942,38 +1997,405 @@ ApplicationWindow {
                             }
                         }
 
-                        // Viewer canvas with instant thumbnail preview and imperative drag-out
+                        // Viewer canvas. The still is a full-resolution pixel grid that fit, 100%
+                        // and wheel zoom share; a region decode replaces the scaled display image
+                        // once the gesture settles (#10).
                         Item {
                             id: viewerCanvas
                             Layout.fillWidth: true
                             Layout.fillHeight: true
 
-                            // Instant cached thumbnail preview while full-resolution display loads.
-                            Image {
+                            Item {
+                                id: viewerZoom
+                                objectName: "viewerZoom"
                                 anchors.fill: parent
                                 anchors.margins: 16
-                                visible: backend.viewerOpen && viewerImage.status !== Image.Ready
-                                asynchronous: true
-                                cache: false
-                                fillMode: Image.PreserveAspectFit
-                                source: backend.viewerOpen && backend.viewerAsset.thumbUrl
-                                        ? backend.viewerAsset.thumbUrl : ""
-                            }
+                                clip: true
+                                visible: !win.viewerIsVideo
 
-                            Image {
-                                id: viewerImage
-                                objectName: "viewerImage"
-                                anchors.fill: parent
-                                anchors.margins: 16
-                                asynchronous: true
-                                cache: false
-                                fillMode: Image.PreserveAspectFit
-                                source: backend.viewerOpen && backend.viewerAsset.displayUrl
-                                        ? backend.viewerAsset.displayUrl : ""
-                                sourceSize: Qt.size(
-                                    Math.ceil(width * Screen.devicePixelRatio),
-                                    Math.ceil(height * Screen.devicePixelRatio)
-                                )
+                                readonly property int contentW: {
+                                    const w = backend.viewerContentWidth
+                                    if (w > 0)
+                                        return w
+                                    const aw = backend.viewerAsset.width || 0
+                                    return aw > 0 ? aw : 1
+                                }
+                                readonly property int contentH: {
+                                    const h = backend.viewerContentHeight
+                                    if (h > 0)
+                                        return h
+                                    const ah = backend.viewerAsset.height || 0
+                                    return ah > 0 ? ah : 1
+                                }
+                                readonly property real dpr: Math.max(0.1, Screen.devicePixelRatio)
+                                readonly property real fitScale: (width < 2 || height < 2)
+                                                                 ? 1
+                                                                 : Math.min(width / contentW, height / contentH)
+                                readonly property real oneToOne: 1 / dpr
+                                readonly property real maxScale: Math.max(oneToOne * 8, fitScale * 4)
+                                readonly property real panStepX: Math.max(24, width * 0.15)
+                                readonly property real panStepY: Math.max(24, height * 0.15)
+                                property real zoomScale: 1
+                                property real originX: 0
+                                property real originY: 0
+                                property bool userZoomed: false
+                                property bool detailReady: false
+                                property int detailSlot: 0
+                                property string photoKey: backend.viewerOpen
+                                                          ? (backend.viewerAsset.compositeKey || "")
+                                                          : ""
+
+                                readonly property bool needsFullRes: {
+                                    const a = backend.viewerAsset
+                                    if (!a || a.isLocal || a.isEdited || a.isVideo)
+                                        return false
+                                    const dw = backend.viewerDisplayWidth
+                                    if (dw <= 0 || contentW <= 0)
+                                        return false
+                                    return zoomScale * dpr > (dw / contentW) * 1.05
+                                }
+
+                                onPhotoKeyChanged: resetToFit()
+                                onWidthChanged: if (!userZoomed) resetToFit()
+                                onHeightChanged: if (!userZoomed) resetToFit()
+                                onContentWChanged: if (!userZoomed) resetToFit()
+                                onContentHChanged: if (!userZoomed) resetToFit()
+                                Component.onCompleted: resetToFit()
+
+                                function clampPan() {
+                                    // Only an axis that overflows may be clamped. Centering a letterboxed
+                                    // axis here would move the point under the cursor while zooming in.
+                                    const sw = contentW * zoomScale
+                                    const sh = contentH * zoomScale
+                                    if (sw > width)
+                                        originX = Math.min(0, Math.max(width - sw, originX))
+                                    if (sh > height)
+                                        originY = Math.min(0, Math.max(height - sh, originY))
+                                }
+
+                                function resetToFit() {
+                                    userZoomed = false
+                                    zoomScale = fitScale
+                                    originX = (width - contentW * zoomScale) / 2
+                                    originY = (height - contentH * zoomScale) / 2
+                                    clearDetail()
+                                }
+
+                                function zoomAt(sx, sy, next, allowBelowFit) {
+                                    if (zoomScale <= 0)
+                                        zoomScale = fitScale
+                                    const minScale = allowBelowFit ? Math.min(fitScale, oneToOne) : fitScale
+                                    next = Math.min(maxScale, Math.max(minScale, next))
+                                    if (next <= fitScale * 1.001) {
+                                        resetToFit()
+                                        return
+                                    }
+                                    const cx = (sx - originX) / zoomScale
+                                    const cy = (sy - originY) / zoomScale
+                                    zoomScale = next
+                                    originX = sx - cx * next
+                                    originY = sy - cy * next
+                                    // Do not clamp here: filling a letterbox gap would move the point
+                                    // under the cursor. Pan still clamps so a drag cannot open a gap.
+                                    userZoomed = true
+                                    if (userZoomed)
+                                        detailTimer.restart()
+                                    else
+                                        clearDetail()
+                                }
+
+                                function zoomBy(factor) {
+                                    zoomAt(width / 2, height / 2, zoomScale * factor, false)
+                                }
+
+                                function zoomIn() { zoomBy(1.25) }
+                                function zoomOut() { zoomBy(1 / 1.25) }
+                                function zoomActual() { zoomAt(width / 2, height / 2, oneToOne, true) }
+
+                                function toggleAt(sx, sy) {
+                                    if (userZoomed)
+                                        resetToFit()
+                                    else
+                                        zoomAt(sx, sy, oneToOne, true)
+                                }
+
+                                function panBy(dx, dy) {
+                                    if (!userZoomed)
+                                        return
+                                    if (contentW * zoomScale > width + 0.5)
+                                        originX += dx
+                                    if (contentH * zoomScale > height + 0.5)
+                                        originY += dy
+                                    clampPan()
+                                    scheduleDetail()
+                                }
+
+                                function scheduleDetail() {
+                                    detailTimer.restart()
+                                }
+
+                                function visibleRect() {
+                                    const x0 = Math.max(0, -originX / zoomScale)
+                                    const y0 = Math.max(0, -originY / zoomScale)
+                                    const x1 = Math.min(contentW, (width - originX) / zoomScale)
+                                    const y1 = Math.min(contentH, (height - originY) / zoomScale)
+                                    return { x: x0, y: y0, w: Math.max(0, x1 - x0), h: Math.max(0, y1 - y0) }
+                                }
+
+                                function regionUrl(tier, rect) {
+                                    const key = backend.viewerAsset.compositeKey || ""
+                                    if (!key)
+                                        return ""
+                                    return "image://chitra/region/" + encodeURIComponent(key)
+                                        + "?s=" + tier
+                                        + "&x=" + (rect.x / contentW).toFixed(5)
+                                        + "&y=" + (rect.y / contentH).toFixed(5)
+                                        + "&w=" + (rect.w / contentW).toFixed(5)
+                                        + "&h=" + (rect.h / contentH).toFixed(5)
+                                }
+
+                                function clearDetail() {
+                                    detailReady = false
+                                    detailA.source = ""
+                                    detailB.source = ""
+                                    detailA.wanted = ""
+                                    detailB.wanted = ""
+                                }
+
+                                function publishDetail() {
+                                    if (!backend.viewerOpen || !userZoomed || win.viewerIsVideo) {
+                                        clearDetail()
+                                        return
+                                    }
+                                    if (needsFullRes && !backend.viewerOriginalReady && !backend.viewerOriginalFailed)
+                                        backend.requestViewerOriginal()
+                                    const rect = visibleRect()
+                                    if (rect.w < 1 || rect.h < 1)
+                                        return
+                                    const tier = (needsFullRes && backend.viewerOriginalReady) ? "original" : "display"
+                                    const url = regionUrl(tier, rect)
+                                    const out = Qt.size(
+                                        Math.max(1, Math.ceil(rect.w * zoomScale * dpr)),
+                                        Math.max(1, Math.ceil(rect.h * zoomScale * dpr)))
+                                    // The hidden buffer loads the new region; the other stays up until it is ready.
+                                    if (detailSlot === 0)
+                                        loadDetail(detailB, 1, url, rect, out)
+                                    else
+                                        loadDetail(detailA, 0, url, rect, out)
+                                }
+
+                                function loadDetail(img, slotIndex, url, rect, out) {
+                                    img.cx = rect.x
+                                    img.cy = rect.y
+                                    img.cw = rect.w
+                                    img.ch = rect.h
+                                    img.outSize = out
+                                    if (String(img.source) === url && img.status === Image.Ready) {
+                                        detailSlot = slotIndex
+                                        detailReady = true
+                                        return
+                                    }
+                                    img.wanted = url
+                                    img.source = url
+                                }
+
+                                function noteDetailReady(slotIndex) {
+                                    const readyA = slotIndex === 0 && detailA.status === Image.Ready
+                                            && detailA.wanted !== "" && String(detailA.source) === detailA.wanted
+                                    const readyB = slotIndex === 1 && detailB.status === Image.Ready
+                                            && detailB.wanted !== "" && String(detailB.source) === detailB.wanted
+                                    if (!readyA && !readyB)
+                                        return
+                                    detailSlot = slotIndex
+                                    detailReady = true
+                                }
+
+                                Timer {
+                                    id: detailTimer
+                                    interval: 90
+                                    repeat: false
+                                    onTriggered: viewerZoom.publishDetail()
+                                }
+
+                                Image {
+                                    id: viewerThumb
+                                    x: viewerZoom.originX
+                                    y: viewerZoom.originY
+                                    width: viewerZoom.contentW
+                                    height: viewerZoom.contentH
+                                    scale: viewerZoom.zoomScale
+                                    transformOrigin: Item.TopLeft
+                                    visible: backend.viewerOpen && viewerImage.status !== Image.Ready
+                                    asynchronous: true
+                                    cache: false
+                                    fillMode: Image.Stretch
+                                    source: backend.viewerOpen && backend.viewerAsset.thumbUrl
+                                            ? backend.viewerAsset.thumbUrl : ""
+                                }
+
+                                Image {
+                                    id: viewerImage
+                                    objectName: "viewerImage"
+                                    x: viewerZoom.originX
+                                    y: viewerZoom.originY
+                                    width: viewerZoom.contentW
+                                    height: viewerZoom.contentH
+                                    scale: viewerZoom.zoomScale
+                                    transformOrigin: Item.TopLeft
+                                    asynchronous: true
+                                    cache: false
+                                    fillMode: Image.Stretch
+                                    source: backend.viewerOpen && backend.viewerAsset.displayUrl
+                                            ? backend.viewerAsset.displayUrl : ""
+                                    sourceSize: Qt.size(
+                                        Math.max(1, Math.ceil(viewerZoom.width * viewerZoom.dpr)),
+                                        Math.max(1, Math.ceil(viewerZoom.height * viewerZoom.dpr))
+                                    )
+                                }
+
+                                Image {
+                                    id: detailA
+                                    objectName: "viewerDetailA"
+                                    property real cx: 0
+                                    property real cy: 0
+                                    property real cw: 0
+                                    property real ch: 0
+                                    property string wanted: ""
+                                    property size outSize: Qt.size(1, 1)
+                                    asynchronous: true
+                                    cache: false
+                                    smooth: false
+                                    fillMode: Image.Stretch
+                                    z: 1
+                                    x: viewerZoom.originX + cx * viewerZoom.zoomScale
+                                    y: viewerZoom.originY + cy * viewerZoom.zoomScale
+                                    width: Math.max(1, cw * viewerZoom.zoomScale)
+                                    height: Math.max(1, ch * viewerZoom.zoomScale)
+                                    sourceSize: outSize
+                                    visible: viewerZoom.detailSlot === 0 && status === Image.Ready && wanted !== ""
+                                    onStatusChanged: viewerZoom.noteDetailReady(0)
+                                }
+                                Image {
+                                    id: detailB
+                                    objectName: "viewerDetailB"
+                                    property real cx: 0
+                                    property real cy: 0
+                                    property real cw: 0
+                                    property real ch: 0
+                                    property string wanted: ""
+                                    property size outSize: Qt.size(1, 1)
+                                    asynchronous: true
+                                    cache: false
+                                    smooth: false
+                                    fillMode: Image.Stretch
+                                    z: 1
+                                    x: viewerZoom.originX + cx * viewerZoom.zoomScale
+                                    y: viewerZoom.originY + cy * viewerZoom.zoomScale
+                                    width: Math.max(1, cw * viewerZoom.zoomScale)
+                                    height: Math.max(1, ch * viewerZoom.zoomScale)
+                                    sourceSize: outSize
+                                    visible: viewerZoom.detailSlot === 1 && status === Image.Ready && wanted !== ""
+                                    onStatusChanged: viewerZoom.noteDetailReady(1)
+                                }
+
+                                Rectangle {
+                                    objectName: "viewerZoomLabel"
+                                    visible: viewerZoom.userZoomed
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    anchors.bottom: parent.bottom
+                                    anchors.bottomMargin: 8
+                                    z: 4
+                                    width: zoomPct.implicitWidth + 16
+                                    height: 26
+                                    radius: Math.max(4, Math.min(8, theme.radius))
+                                    color: theme.colors.lighter_background || theme.background
+                                    border.width: 1
+                                    border.color: theme.colors.selection || theme.accent
+                                    Label {
+                                        id: zoomPct
+                                        anchors.centerIn: parent
+                                        font.pixelSize: 12
+                                        color: theme.foreground
+                                        text: Math.round(viewerZoom.zoomScale / viewerZoom.oneToOne * 100) + "%"
+                                    }
+                                }
+
+                                Rectangle {
+                                    objectName: "viewerOriginalStatus"
+                                    visible: viewerZoom.userZoomed && viewerZoom.needsFullRes
+                                             && backend.viewerOriginalLoading
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    z: 4
+                                    width: originalStatusLabel.implicitWidth + 36
+                                    height: Math.max(36, originalStatusLabel.implicitHeight + 14)
+                                    radius: Math.max(6, Math.min(12, theme.radius + 4))
+                                    color: theme.colors.lighter_background || theme.background
+                                    border.width: 1
+                                    border.color: theme.colors.selection || theme.accent
+                                    Accessible.role: Accessible.StaticText
+                                    Accessible.name: qsTr("Loading full resolution…")
+
+                                    Row {
+                                        anchors.centerIn: parent
+                                        spacing: 8
+                                        BusyIndicator {
+                                            running: parent.parent.visible
+                                            implicitWidth: 16
+                                            implicitHeight: 16
+                                        }
+                                        Label {
+                                            id: originalStatusLabel
+                                            font.pixelSize: 13
+                                            color: theme.foreground
+                                            text: qsTr("Loading full resolution…")
+                                        }
+                                    }
+                                }
+
+                                // MouseArea, not WheelHandler: the handler's event position is not in
+                                // this item's coordinates, so the point under the cursor would drift.
+                                MouseArea {
+                                    objectName: "viewerWheel"
+                                    anchors.fill: parent
+                                    acceptedButtons: Qt.NoButton
+                                    enabled: backend.viewerOpen && !win.viewerIsVideo
+                                    onWheel: function(wheel) {
+                                        let factor = 1
+                                        if (wheel.pixelDelta.y !== 0)
+                                            factor = Math.pow(1.0018, wheel.pixelDelta.y)
+                                        else if (wheel.angleDelta.y !== 0)
+                                            factor = Math.pow(1.25, wheel.angleDelta.y / 120)
+                                        else
+                                            return
+                                        viewerZoom.zoomAt(wheel.x, wheel.y, viewerZoom.zoomScale * factor, false)
+                                        wheel.accepted = true
+                                    }
+                                }
+
+                                TapHandler {
+                                    enabled: backend.viewerOpen && !win.viewerIsVideo
+                                    acceptedButtons: Qt.LeftButton
+                                    onDoubleTapped: function(eventPoint) {
+                                        viewerZoom.toggleAt(eventPoint.position.x, eventPoint.position.y)
+                                    }
+                                }
+
+                                PinchHandler {
+                                    id: viewerPinch
+                                    target: null
+                                    enabled: backend.viewerOpen && !win.viewerIsVideo
+                                    property real startScale: 1
+                                    onActiveChanged: {
+                                        if (active)
+                                            startScale = viewerZoom.zoomScale
+                                        else
+                                            scheduleDetail()
+                                    }
+                                    onActiveScaleChanged: viewerZoom.zoomAt(
+                                        centroid.position.x, centroid.position.y,
+                                        startScale * activeScale, false)
+                                }
                             }
 
                             // Lazy-loaded QtMultimedia video / Live Photo player (zero startup/idle cost).
@@ -2010,7 +2432,7 @@ ApplicationWindow {
                                 id: viewerLiveHoldArea
                                 objectName: "viewerLiveHoldArea"
                                 anchors.fill: parent
-                                enabled: win.viewerIsLivePhoto
+                                enabled: win.viewerIsLivePhoto && !viewerZoom.userZoomed
                                 pressAndHoldInterval: 220
                                 property bool holdingLive: false
                                 onPressAndHold: {
@@ -2148,17 +2570,35 @@ ApplicationWindow {
                             DragHandler {
                                 id: viewerDrag
                                 target: null
+                                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad | PointerDevice.TouchScreen
+                                property point dragLast: Qt.point(0, 0)
+                                property bool draggingOut: false
                                 onActiveChanged: {
                                     if (active) {
-                                        dragOutGhost.begin(backend.viewerAsset.thumbUrl || "", centroid.scenePosition)
-                                        backend.beginDragOut(-1, theme.accent, theme.accentForeground)
+                                        dragLast = centroid.scenePosition
+                                        draggingOut = !viewerZoom.userZoomed
+                                        if (draggingOut) {
+                                            dragOutGhost.begin(backend.viewerAsset.thumbUrl || "", centroid.scenePosition)
+                                            backend.beginDragOut(-1, theme.accent, theme.accentForeground)
+                                        }
                                     } else {
-                                        backend.endDragGesture()
+                                        if (draggingOut) {
+                                            draggingOut = false
+                                            backend.endDragGesture()
+                                        } else if (viewerZoom.userZoomed) {
+                                            viewerZoom.scheduleDetail()
+                                        }
                                     }
                                 }
                                 onCentroidChanged: {
-                                    if (active)
-                                        dragOutGhost.moveTo(centroid.scenePosition)
+                                    if (!active)
+                                        return
+                                    const p = centroid.scenePosition
+                                    if (viewerZoom.userZoomed)
+                                        viewerZoom.panBy(p.x - dragLast.x, p.y - dragLast.y)
+                                    else if (draggingOut)
+                                        dragOutGhost.moveTo(p)
+                                    dragLast = p
                                 }
                             }
 
@@ -2668,7 +3108,7 @@ ApplicationWindow {
             Repeater {
                 objectName: "shortcutRows"
                 model: [
-                    { keys: "← → ↑ ↓ / H J K L", action: qsTr("Navigate photos") },
+                    { keys: "← → ↑ ↓ / H J K L", action: qsTr("Navigate photos, or pan a zoomed photo") },
                     { keys: "PgUp / PgDn / Home / End", action: qsTr("Jump by page or to start/end") },
                     { keys: "Enter / Space", action: qsTr("Open, close, or play/pause video") },
                     { keys: "Shift+Space", action: qsTr("Play Live Photo") },
@@ -2679,13 +3119,13 @@ ApplicationWindow {
                     { keys: "Ctrl+S", action: qsTr("Export original photo(s)") },
                     { keys: "R", action: qsTr("Refresh library") },
                     { keys: "P", action: qsTr("Open or close Places map") },
-                    { keys: "+ / - / 0", action: qsTr("Zoom map or fit all photos") },
+                    { keys: "+ / - / 0 / 1", action: qsTr("Zoom a photo or the map") },
                     { keys: "1 / 2 / 3 / 4", action: qsTr("Switch Years / Months / Days / All Photos") },
                     { keys: "T", action: qsTr("Switch timeline style") },
                     { keys: "S", action: qsTr("Toggle sidebar") },
                     { keys: "O", action: qsTr("Add local folder"), localFolders: true },
                     { keys: "D", action: qsTr("Diagnostics and cache") },
-                    { keys: "Esc", action: qsTr("Close viewer or clear selection") },
+                    { keys: "Esc", action: qsTr("Fit photo, close viewer, or clear selection") },
                     { keys: "?", action: qsTr("Show or hide the shortcuts") },
                     { keys: "Q", action: qsTr("Quit") }
                 ].filter(row => !row.localFolders || backend.localFoldersEnabled)

@@ -15,6 +15,10 @@
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QBuffer>
+#include <QImageReader>
+#include <QImageWriter>
+#include <QSet>
 #include <QRegularExpression>
 #include <QScopeGuard>
 #include <QSettings>
@@ -48,6 +52,10 @@
 #include "maptileprovider.h"
 #include "memorytuning.h"
 #include "photorowmodel.h"
+#include "regiondecoder.h"
+#ifdef CHITRA_HAVE_LIBHEIF
+#include <libheif/heif.h>
+#endif
 #include "thumbimageprovider.h"
 #include "thumbnailcap.h"
 #include "theme.h"
@@ -502,6 +510,100 @@ constexpr double kLayoutBudgetMs = 50.0;
 #endif
 
 } // namespace
+
+// Smooth gradients plus a blue block, so a wrongly oriented or shifted region shows.
+QImage zoomPattern(int w, int h) {
+    QImage img(w, h, QImage::Format_RGB32);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x)
+            img.setPixelColor(x, y, QColor(x * 255 / (w - 1), y * 255 / (h - 1), (x < w / 3 && y < h / 2) ? 220 : 40));
+    return img;
+}
+
+double meanAbsDiff(const QImage &a, const QImage &b) {
+    if (a.size() != b.size() || a.isNull())
+        return 1e9;
+    const QImage x = a.convertToFormat(QImage::Format_RGB32);
+    const QImage y = b.convertToFormat(QImage::Format_RGB32);
+    double sum = 0;
+    for (int j = 0; j < x.height(); ++j)
+        for (int i = 0; i < x.width(); ++i) {
+            const QRgb p = x.pixel(i, j), q = y.pixel(i, j);
+            sum += qAbs(qRed(p) - qRed(q)) + qAbs(qGreen(p) - qGreen(q)) + qAbs(qBlue(p) - qBlue(q));
+        }
+    return sum / (3.0 * x.width() * x.height());
+}
+
+#ifdef CHITRA_HAVE_LIBHEIF
+// heif_context_encode_grid ignores image_orientation; add_grid_image writes the irot box.
+bool writeHeifGrid(const QString &path, const QList<QColor> &colors, int tile, heif_orientation orientation) {
+    heif_context *ctx = heif_context_alloc();
+    heif_encoder *encoder = nullptr;
+    heif_image_handle *grid = nullptr;
+    const auto cleanup = qScopeGuard([&] {
+        if (grid)
+            heif_image_handle_release(grid);
+        if (encoder)
+            heif_encoder_release(encoder);
+        heif_context_free(ctx);
+    });
+    if (heif_context_get_encoder_for_format(ctx, heif_compression_HEVC, &encoder).code != heif_error_Ok)
+        return false;
+    heif_encoder_set_lossy_quality(encoder, 95);
+    heif_encoding_options *opts = heif_encoding_options_alloc();
+    opts->image_orientation = orientation;
+    const heif_error gridErr = heif_context_add_grid_image(
+        ctx, uint32_t(tile * 2), uint32_t(tile * 2), 2, 2, opts, &grid);
+    heif_encoding_options_free(opts);
+    if (gridErr.code != heif_error_Ok || !grid)
+        return false;
+    for (int i = 0; i < colors.size(); ++i) {
+        heif_image *img = nullptr;
+        if (heif_image_create(tile, tile, heif_colorspace_RGB, heif_chroma_interleaved_RGB, &img).code != heif_error_Ok)
+            return false;
+        const auto freeImg = qScopeGuard([img] { heif_image_release(img); });
+        heif_image_add_plane(img, heif_channel_interleaved, tile, tile, 8);
+        size_t stride = 0;
+        uint8_t *p = heif_image_get_plane2(img, heif_channel_interleaved, &stride);
+        const QColor color = colors.at(i);
+        for (int y = 0; y < tile; ++y)
+            for (int x = 0; x < tile; ++x) {
+                uint8_t *px = p + y * stride + x * 3;
+                px[0] = uint8_t(color.red());
+                px[1] = uint8_t(color.green());
+                px[2] = uint8_t(color.blue());
+            }
+        if (heif_context_add_image_tile(ctx, grid, uint32_t(i % 2), uint32_t(i / 2), img, encoder).code != heif_error_Ok)
+            return false;
+    }
+    return heif_context_write_to_file(ctx, QFile::encodeName(path).constData()).code == heif_error_Ok;
+}
+#endif
+
+// Qt's JPEG writer bakes orientation into pixels, so the EXIF tag is inserted by hand.
+QByteArray jpegWithExifOrientation(const QByteArray &jpeg, int orientation) {
+    if (jpeg.size() < 2 || jpeg.at(0) != char(0xff) || jpeg.at(1) != char(0xd8))
+        return {};
+    QByteArray tiff;
+    tiff.append("II", 2);
+    tiff.append("\x2a\x00", 2);
+    tiff.append("\x08\x00\x00\x00", 4);
+    tiff.append("\x01\x00", 2);
+    tiff.append("\x12\x01\x03\x00\x01\x00\x00\x00", 8);
+    tiff.append(char(orientation));
+    tiff.append("\x00\x00\x00", 3);
+    tiff.append(4, '\0');
+    QByteArray payload;
+    payload.append("Exif\0\0", 6);
+    payload.append(tiff);
+    QByteArray app1;
+    app1.append("\xff\xe1", 2);
+    const quint16 len = quint16(payload.size() + 2);
+    app1.append(char(len >> 8));
+    app1.append(char(len & 0xff));
+    app1.append(payload);
+    return jpeg.left(2) + app1 + jpeg.mid(2);
+}
 
 class ChitraTests : public QObject {
     Q_OBJECT
@@ -3799,6 +3901,269 @@ private slots:
         reloaded.refreshNow();
         QTRY_COMPARE(ids(reloaded.userAlbums()), QStringList({"u-zebra", "u-beta", "f-trips", "u-mid", "u-empty"}));
         QCOMPARE(ids(reloaded.sharedAlbums()), QStringList({"sh-old", "sh-new", "sh-zero"}));
+    }
+
+    // #10: a zoomed region decodes exactly the displayed pixels, for every EXIF orientation.
+    void regionDecoderMatchesOrientedJpegPixels() {
+        QTemporaryDir dir;
+        const QImage pattern = zoomPattern(160, 96);
+        const QRect rect(24, 16, 64, 40);
+        QByteArray plainJpeg;
+        {
+            QBuffer buf(&plainJpeg);
+            QVERIFY(buf.open(QIODevice::WriteOnly));
+            QVERIFY(pattern.save(&buf, "JPEG", 100));
+        }
+        QSet<int> seen;
+        for (int exif = 1; exif <= 8; ++exif) {
+            const QString path = dir.filePath(QStringLiteral("o%1.jpg").arg(exif));
+            QVERIFY(write(path, jpegWithExifOrientation(plainJpeg, exif)));
+            QImageReader probe(path);
+            const int transform = int(probe.transformation());
+            if (exif != 1 && transform == int(QImageIOHandler::TransformationNone))
+                continue;
+            seen.insert(transform);
+            QImageReader full(path);
+            full.setAutoTransform(true);
+            const QImage oracle = full.read().convertToFormat(QImage::Format_RGB32);
+            QVERIFY2(!oracle.isNull(), qPrintable(path));
+            QCOMPARE(chitra::region::orientedSize(path), oracle.size());
+
+            const QRect r = rect.intersected(oracle.rect());
+            const QImage region = chitra::region::decodeRegion(path, r, r.size());
+            QVERIFY2(!region.isNull(), qPrintable(path));
+            QCOMPARE(region.size(), r.size());
+            QVERIFY2(meanAbsDiff(region, oracle.copy(r)) < 3.0, qPrintable(QStringLiteral("orientation %1").arg(exif)));
+
+            // Scaled down to fit the requested output (the screen), same picture.
+            const QSize half(r.width() / 2, r.height() / 2);
+            const QImage small = chitra::region::decodeRegion(path, r, half);
+            QCOMPARE(small.size(), chitra::region::regionOutputSize(r.size(), half));
+            const QImage expected = oracle.copy(r).scaled(small.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+            QVERIFY2(meanAbsDiff(small, expected) < 8.0, qPrintable(QStringLiteral("scaled orientation %1").arg(exif)));
+        }
+        QVERIFY2(seen.size() >= 2, "JPEG reader must honor the injected EXIF orientation");
+
+        // Never upscaled past the source pixels; rects are clipped to the image.
+        const QString plain = dir.filePath("o1.jpg");
+        QCOMPARE(chitra::region::decodeRegion(plain, QRect(150, 90, 40, 40), QSize(400, 400)).size(), QSize(10, 6));
+        QVERIFY(chitra::region::decodeRegion(plain, QRect(500, 500, 10, 10), QSize(10, 10)).isNull());
+        QVERIFY(chitra::region::decodeRegion(dir.filePath("missing.jpg"), rect, rect.size()).isNull());
+        QVERIFY(!chitra::region::orientedSize(dir.filePath("missing.jpg")).isValid());
+        QVERIFY(chitra::region::decodeRegion(plain, rect, rect.size(), [] { return true; }).isNull());
+    }
+
+    // #10: formats that can only decode whole refuse huge images instead of spiking RAM.
+    void regionDecoderRefusesHugeWholeImageDecodes() {
+        QTemporaryDir dir;
+        // A PPM header claiming 6000x5000 (30 MP). Qt reports the size without pixel data;
+        // a truncated PNG does not.
+        const QString path = dir.filePath("huge.ppm");
+        QVERIFY(write(path, QByteArray("P6\n6000 5000\n255\n")));
+        QCOMPARE(chitra::region::orientedSize(path), QSize(6000, 5000));
+        QVERIFY(qint64(6000) * 5000 > chitra::region::kMaxWholeDecodePixels);
+        QVERIFY(chitra::region::decodeRegion(path, QRect(0, 0, 100, 100), QSize(100, 100)).isNull());
+    }
+
+    // #10: HEIC grids decode only the overlapping tiles, in displayed orientation.
+    void regionDecoderReadsHeifGridTiles() {
+#ifndef CHITRA_HAVE_LIBHEIF
+        QSKIP("built without libheif");
+#else
+        QVERIFY(chitra::region::hasTiledHeif());
+        heif_encoder *encoder = nullptr;
+        heif_context *probe = heif_context_alloc();
+        const bool canEncode = heif_context_get_encoder_for_format(probe, heif_compression_HEVC, &encoder).code == heif_error_Ok;
+        if (encoder)
+            heif_encoder_release(encoder);
+        heif_context_free(probe);
+        if (!canEncode)
+            QSKIP("no HEVC encoder to build the fixture");
+
+        QTemporaryDir dir;
+        // 2x2 grid of 64 px tiles: red, green / blue, white.
+        const QList<QColor> colors{Qt::red, Qt::green, Qt::blue, Qt::white};
+        for (const auto &[orientation, name] : {std::pair{heif_orientation_normal, "n"}, std::pair{heif_orientation_rotate_90_cw, "r"}}) {
+            const QString path = dir.filePath(QStringLiteral("grid-%1.heic").arg(name));
+            QVERIFY(writeHeifGrid(path, colors, 64, orientation));
+
+            const QSize size = chitra::region::orientedSize(path);
+            QCOMPARE(size, QSize(128, 128));
+            // Oracle: the whole image through the system HEIF plugin.
+            QImageReader full(path);
+            full.setAutoTransform(true);
+            const QImage oracle = full.read().convertToFormat(QImage::Format_RGB32);
+            if (oracle.isNull())
+                QSKIP("no Qt HEIF image plugin for the oracle");
+            QCOMPARE(oracle.size(), size);
+
+            const QRect r(32, 32, 64, 64); // straddles all four tiles
+            const QImage region = chitra::region::decodeRegion(path, r, r.size());
+            QVERIFY(!region.isNull());
+            QCOMPARE(region.size(), r.size());
+            QVERIFY2(meanAbsDiff(region, oracle.copy(r)) < 6.0, name);
+            const QImage small = chitra::region::decodeRegion(path, r, QSize(32, 32));
+            QCOMPARE(small.size(), QSize(32, 32));
+            QVERIFY2(meanAbsDiff(small, oracle.copy(r).scaled(32, 32, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)) < 8.0, name);
+        }
+        // Rotated 90 CW, the top-left quadrant is the stored bottom-left tile (blue).
+        const QImage rotated = chitra::region::decodeRegion(dir.filePath("grid-r.heic"), QRect(8, 8, 16, 16), QSize(16, 16));
+        const QColor tl = rotated.pixelColor(8, 8);
+        QVERIFY2(tl.blue() > 200 && tl.red() < 60 && tl.green() < 60, qPrintable(tl.name()));
+#endif
+    }
+
+    // #10: zoom asks for the unedited original once. Edited photos never do, and a failure
+    // or an offline sidecar leaves no error dialog and does not retry.
+    void viewerZoomFetchesOriginalOnceAndSkipsEdited() {
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(dir.filePath("data")));
+        QVERIFY(QDir().mkpath(dir.filePath("cache")));
+        {
+            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            chitra::LightAsset plain;
+            plain.sourceId = "icloud";
+            plain.assetId = "plain";
+            plain.filename = "IMG_0001.HEIC";
+            plain.captureEpochMs = 1760000030000LL;
+            plain.localDay = 20251009;
+            plain.width = 4032;
+            plain.height = 3024;
+            chitra::LightAsset edited;
+            edited.sourceId = "icloud";
+            edited.assetId = "edited";
+            edited.filename = "IMG_0002.HEIC";
+            edited.captureEpochMs = 1760000020000LL;
+            edited.localDay = 20251009;
+            edited.width = 2048;
+            edited.height = 1536;
+            edited.flags = chitra::FlagEdited;
+            edited.editedChecksum = "edited-deriv";
+            chitra::LightAsset bad;
+            bad.sourceId = "icloud";
+            bad.assetId = "bad";
+            bad.filename = "IMG_0003.HEIC";
+            bad.captureEpochMs = 1760000010000LL;
+            bad.localDay = 20251009;
+            bad.width = 4032;
+            bad.height = 3024;
+            QVERIFY(db.syncLocalAssets("icloud", {plain, edited, bad}));
+            chitra::CacheManager cache(&db, dir.filePath("cache"));
+            QVERIFY(!cache.storeBytes("icloud|plain", chitra::CacheTier::Display, "jpg", QByteArray("display-plain")).isEmpty());
+            QVERIFY(!cache.storeBytes("edited-deriv", chitra::CacheTier::Display, "jpg", QByteArray("display-edited")).isEmpty());
+            QVERIFY(!cache.storeBytes("icloud|bad", chitra::CacheTier::Display, "jpg", QByteArray("display-bad")).isEmpty());
+        }
+        QVERIFY(execSql(dir.filePath("data/catalog.db"),
+                        "UPDATE assets SET has_adjustments = 1, edited_checksum = 'edited-deriv' "
+                        "WHERE asset_id = 'edited';"));
+
+        const QString logPath = dir.filePath("cache/fetches.log");
+        const QString fakeSync = dir.filePath("fake-sync");
+        QVERIFY(write(fakeSync, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "args = sys.argv[1:]\n"
+            "cache_dir = Path(args[args.index('--cache-dir') + 1])\n"
+            "log_path = cache_dir / 'fetches.log'\n"
+            "def emit(obj):\n"
+            "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
+            "    sys.stdout.flush()\n"
+            "def note(line):\n"
+            "    with log_path.open('a') as f:\n"
+            "        f.write(line + '\\n')\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    cmd = msg.get('cmd')\n"
+            "    if cmd == 'hello':\n"
+            "        emit({'event': 'hello', 'id': msg.get('id'), 'ok': True})\n"
+            "    elif cmd == 'auth_resume':\n"
+            "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com', 'hint': ''})\n"
+            "    elif cmd == 'fetch_assets':\n"
+            "        tier = msg.get('tier')\n"
+            "        for aid in msg.get('asset_ids', []):\n"
+            "            note(tier + ' ' + aid + ' ' + msg.get('priority', ''))\n"
+            "            if tier != 'original':\n"
+            "                continue\n"
+            "            if aid == 'bad':\n"
+            "                emit({'event': 'asset_failed', 'asset_id': aid, 'tier': 'original', 'reason': 'CDN said no'})\n"
+            "                continue\n"
+            "            rel = 'original/aa/bb/' + aid + '.jpg'\n"
+            "            p = cache_dir / rel\n"
+            "            p.parent.mkdir(parents=True, exist_ok=True)\n"
+            "            p.write_bytes(b'original-' + aid.encode())\n"
+            "            emit({'event': 'asset_ready', 'asset_id': aid, 'tier': 'original', 'cache_key': 'icloud|' + aid, 'rel_path': rel})\n"
+            "    elif cmd == 'shutdown':\n"
+            "        emit({'event': 'shutdown', 'ok': True})\n"
+            "        break\n")));
+        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+
+        chitra::Backend::Options opts = backendOptions(dir, false);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = fakeSync;
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QCOMPARE(backend.totalCount(), 3);
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+
+        const auto fetchLines = [&] {
+            return QString::fromUtf8(readFile(logPath)).split('\n', Qt::SkipEmptyParts);
+        };
+        const auto originalCount = [&](const QString &id) {
+            int n = 0;
+            for (const QString &line : fetchLines())
+                if (line.startsWith(QStringLiteral("original ") + id + QLatin1Char(' ')))
+                    ++n;
+            return n;
+        };
+
+        // Newest first: plain, edited, bad.
+        backend.openViewer(0);
+        QCOMPARE(backend.viewerAsset().value(QStringLiteral("assetId")).toString(), QString("plain"));
+        QVERIFY(!backend.viewerOriginalLoading());
+        backend.requestViewerOriginal();
+        QVERIFY(backend.viewerOriginalLoading());
+        backend.requestViewerOriginal();
+        QTRY_VERIFY(backend.viewerOriginalReady());
+        QVERIFY(!backend.viewerOriginalLoading());
+        QCOMPARE(backend.errorMessage(), QString());
+        QCOMPARE(originalCount(QStringLiteral("plain")), 1);
+        backend.requestViewerOriginal();
+        QTest::qWait(150);
+        QCOMPARE(originalCount(QStringLiteral("plain")), 1);
+
+        backend.stepViewer(1);
+        QCOMPARE(backend.viewerAsset().value(QStringLiteral("assetId")).toString(), QString("edited"));
+        QVERIFY(!backend.viewerOriginalLoading());
+        backend.requestViewerOriginal();
+        QTest::qWait(150);
+        QCOMPARE(originalCount(QStringLiteral("edited")), 0);
+        QVERIFY(!backend.viewerOriginalLoading());
+        QVERIFY(!backend.viewerOriginalReady());
+
+        backend.stepViewer(1);
+        QCOMPARE(backend.viewerAsset().value(QStringLiteral("assetId")).toString(), QString("bad"));
+        backend.requestViewerOriginal();
+        QTRY_VERIFY(backend.viewerOriginalFailed());
+        QVERIFY(!backend.viewerOriginalLoading());
+        QCOMPARE(backend.errorMessage(), QString());
+        QCOMPARE(originalCount(QStringLiteral("bad")), 1);
+        backend.requestViewerOriginal();
+        QTest::qWait(150);
+        QCOMPARE(originalCount(QStringLiteral("bad")), 1);
+
+        backend.closeViewer();
+
+        // Offline, and the original is not already cached: the request fails without a dialog.
+        chitra::Backend offline(backendOptions(dir, false), &picker);
+        offline.openViewer(2);
+        QCOMPARE(offline.viewerAsset().value(QStringLiteral("assetId")).toString(), QString("bad"));
+        offline.requestViewerOriginal();
+        QTRY_VERIFY(offline.viewerOriginalFailed());
+        QVERIFY(!offline.viewerOriginalLoading());
+        QCOMPARE(offline.errorMessage(), QString());
     }
 };
 

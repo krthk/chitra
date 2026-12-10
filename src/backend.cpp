@@ -22,6 +22,7 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <cmath>
 
 #include "cli.h"
 #include "dragout.h"
@@ -29,6 +30,7 @@
 #include "memorytuning.h"
 #include "thumbnailcap.h"
 #include "portalfilepicker.h"
+#include "regiondecoder.h"
 
 namespace chitra {
 
@@ -412,6 +414,17 @@ void Backend::attachSource(PhotoSource *source) {
 
                 onDragAssetReady(key, tier, localPath);
 
+                if (m_viewerOpen && key == m_viewer.key
+                    && (tier == CacheTier::Display || tier == CacheTier::Original)) {
+                    if (tier == CacheTier::Original && key == m_viewerOriginalKey) {
+                        m_viewerOriginalLoading = false;
+                        m_viewerOriginalReady = true;
+                        m_viewerOriginalFailed = false;
+                        emit viewerOriginalChanged();
+                    }
+                    scheduleViewerContentProbe();
+                }
+
                 if (tier == CacheTier::Video && m_viewerOpen && key == m_viewer.key) {
                     m_waitingVideoKey.clear();
                     m_waitingVideoSourceId.clear();
@@ -471,6 +484,13 @@ void Backend::attachSource(PhotoSource *source) {
                     setError(reason.isEmpty() ? tr("Download failed.") : reason);
                 }
                 onDragAssetFailed(key, tier, reason);
+                if (tier == CacheTier::Original && m_viewerOriginalLoading && key == m_viewerOriginalKey) {
+                    // Keep the display image. No error dialog: offline and a failed original
+                    // must not loop or block zoom (#10).
+                    m_viewerOriginalLoading = false;
+                    m_viewerOriginalFailed = true;
+                    emit viewerOriginalChanged();
+                }
                 if (tier == CacheTier::Thumb
                     && (sourceId == QLatin1String("icloud") || sourceId == QLatin1String("icloud_shared"))) {
                     m_activeViewportThumbIds.remove(assetId);
@@ -737,6 +757,11 @@ void Backend::applyCounts(const CatalogCounts &counts, bool assetsChanged) {
     const QString prevViewerKey = m_viewer.key;
     const bool prevViewerOpen = m_viewerOpen;
     const RemapResult remap = remapKeysAfterReload(assetsChanged);
+
+    if (prevViewerOpen && m_viewerOpen && m_viewer.key != prevViewerKey)
+        noteViewerPhoto();
+    else if (prevViewerOpen && !m_viewerOpen)
+        resetViewerZoomFetch();
 
     if (prevViewerOpen && (!m_viewerOpen || m_viewer.key != prevViewerKey))
         prepareViewerMedia();
@@ -1426,6 +1451,7 @@ void Backend::openViewer(int flatIndex) {
     if (!a.isLocal())
         requestAssetFromSource(a.sourceId(), a.assetId(), CacheTier::Display, true);
 
+    noteViewerPhoto();
     prepareViewerMedia();
     emit viewerChanged();
     emit focusChanged();
@@ -1462,6 +1488,7 @@ void Backend::openViewerForKeys(const QStringList &compositeKeys, int startIndex
     if (!a.isLocal())
         requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Display, true);
 
+    noteViewerPhoto();
     prepareViewerMedia();
     emit viewerChanged();
 }
@@ -1492,14 +1519,150 @@ void Backend::requestMapThumbnails(const QStringList &compositeKeys) {
 void Backend::closeViewer() {
     if (!m_viewerOpen)
         return;
+    resetViewerZoomFetch();
     m_viewerOpen = false;
     m_viewer = {};
     m_mapViewerAssets.clear();
+    m_viewerContentW = 0;
+    m_viewerContentH = 0;
+    m_viewerDisplayW = 0;
+    m_viewerDisplayH = 0;
     clearViewerMedia(true);
     // Full-size viewer images are tens of MB each; reopening decodes from the disk cache.
     if (m_imageProvider)
         m_imageProvider->releaseDisplayCache();
+    emit viewerContentChanged();
+    emit viewerOriginalChanged();
     emit viewerChanged();
+}
+
+QString Backend::viewerTierPath(const LightAsset &asset, CacheTier tier) const {
+    if (asset.isLocal())
+        return QFileInfo::exists(asset.localPath) ? asset.localPath : QString();
+    if (tier == CacheTier::Original) {
+        if (asset.isEdited())
+            return {};
+        if (!asset.originalChecksum.isEmpty()) {
+            if (const QString p = m_cache.lookupPath(asset.originalChecksum, CacheTier::Original, false); !p.isEmpty())
+                return p;
+        }
+        return m_cache.lookupPath(asset.compositeKey(), CacheTier::Original, false);
+    }
+    const QString primary = !asset.editedChecksum.isEmpty() ? asset.editedChecksum : asset.compositeKey();
+    if (const QString p = m_cache.lookupPath(primary, CacheTier::Display, false); !p.isEmpty())
+        return p;
+    if (primary != asset.compositeKey())
+        return m_cache.lookupPath(asset.compositeKey(), CacheTier::Display, false);
+    return {};
+}
+
+void Backend::resetViewerZoomFetch() {
+    if (m_viewerOriginalLoading && !m_viewerOriginalKey.isEmpty()) {
+        const int sep = m_viewerOriginalKey.indexOf(QLatin1Char('|'));
+        if (sep > 0)
+            cancelAssetFromSource(m_viewerOriginalKey.left(sep), m_viewerOriginalKey.mid(sep + 1),
+                                  CacheTier::Original);
+    }
+    m_viewerOriginalLoading = false;
+    m_viewerOriginalReady = false;
+    m_viewerOriginalFailed = false;
+    m_viewerOriginalKey.clear();
+    ++m_viewerProbeGen;
+}
+
+void Backend::noteViewerPhoto() {
+    resetViewerZoomFetch();
+    const auto asset = currentViewerLightAsset();
+    m_viewerContentW = asset ? qMax(0, asset->width) : 0;
+    m_viewerContentH = asset ? qMax(0, asset->height) : 0;
+    m_viewerDisplayW = 0;
+    m_viewerDisplayH = 0;
+    if (m_viewerOpen)
+        scheduleViewerContentProbe();
+    emit viewerContentChanged();
+    emit viewerOriginalChanged();
+}
+
+void Backend::scheduleViewerContentProbe() {
+    const auto asset = currentViewerLightAsset();
+    if (!asset || !m_viewerOpen)
+        return;
+    const int gen = ++m_viewerProbeGen;
+    const QSize meta(asset->width, asset->height);
+    const bool edited = asset->isEdited();
+    const bool local = asset->isLocal();
+    const QString displayPath = viewerTierPath(*asset, CacheTier::Display);
+    const QString originalPath = (local || edited) ? QString() : viewerTierPath(*asset, CacheTier::Original);
+    QPointer<Backend> self(this);
+    m_ioPool.start([self, gen, meta, edited, local, displayPath, originalPath] {
+        if (!self)
+            return;
+        const QSize display = displayPath.isEmpty() ? QSize() : region::orientedSize(displayPath);
+        const QSize original = originalPath.isEmpty() ? QSize() : region::orientedSize(originalPath);
+        QSize content = meta;
+        if ((local || edited) && display.isValid()) {
+            content = display;
+        } else if (original.isValid()) {
+            content = original;
+        } else if (display.isValid() && meta.width() > 0 && meta.height() > 0
+                   && display.width() > 0 && display.height() > 0) {
+            const double metaRatio = double(meta.width()) / meta.height();
+            const double dispRatio = double(display.width()) / display.height();
+            const double swapped = double(meta.height()) / meta.width();
+            if (std::abs(swapped - dispRatio) + 0.02 < std::abs(metaRatio - dispRatio))
+                content = meta.transposed();
+        } else if (display.isValid()) {
+            content = display;
+        }
+        QMetaObject::invokeMethod(
+            self.data(),
+            [self, gen, content, display] {
+                if (!self || gen != self->m_viewerProbeGen || !self->m_viewerOpen)
+                    return;
+                const int cw = content.isValid() ? content.width() : self->m_viewerContentW;
+                const int ch = content.isValid() ? content.height() : self->m_viewerContentH;
+                const int dw = display.isValid() ? display.width() : self->m_viewerDisplayW;
+                const int dh = display.isValid() ? display.height() : self->m_viewerDisplayH;
+                if (cw == self->m_viewerContentW && ch == self->m_viewerContentH
+                    && dw == self->m_viewerDisplayW && dh == self->m_viewerDisplayH)
+                    return;
+                self->m_viewerContentW = cw;
+                self->m_viewerContentH = ch;
+                self->m_viewerDisplayW = dw;
+                self->m_viewerDisplayH = dh;
+                emit self->viewerContentChanged();
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+void Backend::requestViewerOriginal() {
+    const auto asset = currentViewerLightAsset();
+    if (!asset || asset->isLocal() || asset->isEdited() || asset->isVideo())
+        return;
+    const QString key = asset->compositeKey();
+    if (m_viewerOriginalFailed && m_viewerOriginalKey == key)
+        return;
+    if (!viewerTierPath(*asset, CacheTier::Original).isEmpty()) {
+        const bool changed = !m_viewerOriginalReady || m_viewerOriginalLoading || m_viewerOriginalKey != key;
+        m_viewerOriginalKey = key;
+        m_viewerOriginalLoading = false;
+        m_viewerOriginalFailed = false;
+        m_viewerOriginalReady = true;
+        if (changed)
+            emit viewerOriginalChanged();
+        scheduleViewerContentProbe();
+        return;
+    }
+    if (m_viewerOriginalLoading && m_viewerOriginalKey == key)
+        return;
+    m_viewerOriginalKey = key;
+    m_viewerOriginalLoading = true;
+    m_viewerOriginalReady = false;
+    m_viewerOriginalFailed = false;
+    emit viewerOriginalChanged();
+    // A sidecar that is already gone fails this synchronously, before we return.
+    requestAssetFromSource(asset->sourceId, asset->assetId, CacheTier::Original, true);
 }
 
 void Backend::stepViewer(int delta) {
@@ -1514,6 +1677,7 @@ void Backend::stepViewer(int delta) {
         m_viewer = AssetLocator{a.compositeKey(), a.localDay, a.captureEpochMs};
         if (!a.isLocal())
             requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Display, true);
+        noteViewerPhoto();
         prepareViewerMedia();
         emit viewerChanged();
         return;
@@ -1532,6 +1696,7 @@ void Backend::stepViewer(int delta) {
     if (!a.isLocal())
         requestAssetFromSource(a.sourceId(), a.assetId(), CacheTier::Display, true);
 
+    noteViewerPhoto();
     prepareViewerMedia();
     emit viewerChanged();
     emit focusChanged();

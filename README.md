@@ -25,7 +25,9 @@ See [docs/architecture.md](docs/architecture.md) for the full architecture, Merm
 
 | Shortcut | Action |
 |---|---|
-| `←` `→` `↑` `↓` / `H` `J` `K` `L` | Navigate photos (grid or viewer) |
+| `←` `→` `↑` `↓` / `H` `J` `K` `L` | Navigate photos; pan when a photo is zoomed |
+| Mouse wheel | Zoom a photo at the cursor (drag pans while zoomed; double-click toggles fit and 100%) |
+| `+` / `-` / `0` / `1` | Zoom a photo or the map: in, out, fit, or 100% |
 | `Enter` / `Space` | Open or close viewer; play/pause video |
 | `Shift+Space` / press-and-hold | Play Live Photo motion clip in viewer |
 | `←` `→` (while playing) / `,` `.` | Seek video (±5 s) or step frames |
@@ -35,11 +37,10 @@ See [docs/architecture.md](docs/architecture.md) for the full architecture, Merm
 | `Ctrl+S` | Export original photo(s) |
 | `R` | Refresh library (incremental sync) |
 | `P` | Open or close Places map |
-| `+` / `-` / `0` | Zoom map in/out or fit all photos |
 | `S` | Toggle sidebar |
 | `O` | Add local folder (only with experimental local folders on) |
 | `D` | Diagnostics and cache usage |
-| `Esc` | Close viewer or clear selection |
+| `Esc` | Fit a zoomed photo, then close the viewer, or clear selection |
 | `?` | Show or hide shortcuts overlay |
 | `Q` | Quit |
 

@@ -3,15 +3,19 @@
 #include <QAtomicInt>
 #include <QBuffer>
 #include <QFileInfo>
+
+#include <cmath>
 #include <QMetaObject>
 #include <QPainter>
 #include <QPointer>
 #include <QRunnable>
 #include <QThread>
 #include <QUrl>
+#include <QUrlQuery>
 
 #include "cachemanager.h"
 #include "catalogdb.h"
+#include "regiondecoder.h"
 
 namespace chitra {
 
@@ -188,6 +192,63 @@ private:
     QString m_saveThumbKey;
 };
 
+class RegionDecodeRunnable : public QRunnable {
+public:
+    RegionDecodeRunnable(QPointer<AsyncPhotoResponse> response,
+                         std::shared_ptr<ThumbImageProvider::ResponseState> state,
+                         QString path, double nx, double ny, double nw, double nh, QSize out)
+        : m_response(response),
+          m_state(std::move(state)),
+          m_path(std::move(path)),
+          m_nx(nx),
+          m_ny(ny),
+          m_nw(nw),
+          m_nh(nh),
+          m_out(out) {
+        setAutoDelete(true);
+    }
+
+    void run() override {
+        auto cancelled = [state = m_state] { return state->cancelled.loadAcquire() != 0; };
+        if (cancelled())
+            return;
+        const QSize oriented = chitra::region::orientedSize(m_path);
+        QImage img;
+        if (oriented.isValid() && m_nw > 0 && m_nh > 0) {
+            const int W = oriented.width();
+            const int H = oriented.height();
+            const int x = qBound(0, int(std::floor(m_nx * W)), W - 1);
+            const int y = qBound(0, int(std::floor(m_ny * H)), H - 1);
+            const int r = qBound(x + 1, int(std::ceil((m_nx + m_nw) * W)), W);
+            const int b = qBound(y + 1, int(std::ceil((m_ny + m_nh) * H)), H);
+            img = chitra::region::decodeRegion(m_path, QRect(x, y, r - x, b - y), m_out, cancelled);
+        }
+        if (cancelled())
+            return;
+        QMetaObject::invokeMethod(
+            m_response.data(),
+            [resp = m_response, state = m_state, decoded = std::move(img)]() mutable {
+                if (!resp || state->cancelled.loadAcquire() != 0)
+                    return;
+                if (decoded.isNull())
+                    resp->fail(QStringLiteral("Could not decode region"));
+                else
+                    resp->deliver(std::move(decoded));
+            },
+            Qt::QueuedConnection);
+    }
+
+private:
+    QPointer<AsyncPhotoResponse> m_response;
+    std::shared_ptr<ThumbImageProvider::ResponseState> m_state;
+    QString m_path;
+    double m_nx = 0;
+    double m_ny = 0;
+    double m_nw = 0;
+    double m_nh = 0;
+    QSize m_out;
+};
+
 } // namespace
 
 ThumbImageProvider::ThumbImageProvider(CatalogDb *db, CacheManager *cache,
@@ -312,6 +373,9 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
     const QString sourceId = sep > 0 ? key.left(sep) : QString();
     const QString assetId = sep > 0 ? key.mid(sep + 1) : key;
 
+    if (tierStr == QLatin1String("region"))
+        return requestRegion(key, sourceId, assetId, queryPart, requestedSize);
+
     const CacheTier tier = (tierStr == QLatin1String("display")) ? CacheTier::Display : CacheTier::Thumb;
     const QSize targetSize = requestedSize.isValid() && !requestedSize.isEmpty()
         ? requestedSize
@@ -431,12 +495,118 @@ bool ThumbImageProvider::onAssetReady(const QString &sourceId, const QString &as
         if (!resp)
             continue;
         served = true;
-        m_pool.start(
-            new DecodeRunnable(resp, entry.state, localPath, entry.memKey, &m_memMutex,
-                               tier == CacheTier::Display ? &m_displayCache : &m_memCache, entry.isVideo),
-            tier == CacheTier::Display ? 2 : 1);
+        if (entry.region) {
+            m_pool.start(new RegionDecodeRunnable(resp, entry.state, localPath, entry.regionX, entry.regionY,
+                                                  entry.regionW, entry.regionH, entry.regionOut),
+                         2);
+        } else {
+            m_pool.start(
+                new DecodeRunnable(resp, entry.state, localPath, entry.memKey, &m_memMutex,
+                                   tier == CacheTier::Display ? &m_displayCache : &m_memCache, entry.isVideo),
+                tier == CacheTier::Display ? 2 : 1);
+        }
     }
     return served;
+}
+
+QQuickImageResponse *ThumbImageProvider::requestRegion(const QString &key, const QString &sourceId,
+                                                       const QString &assetId, const QString &query,
+                                                       const QSize &requestedSize) {
+    QUrlQuery q(query);
+    const bool askedOriginal = q.queryItemValue(QStringLiteral("s")) == QLatin1String("original");
+    double x = qBound(0.0, q.queryItemValue(QStringLiteral("x")).toDouble(), 1.0);
+    double y = qBound(0.0, q.queryItemValue(QStringLiteral("y")).toDouble(), 1.0);
+    double w = q.queryItemValue(QStringLiteral("w")).toDouble();
+    double h = q.queryItemValue(QStringLiteral("h")).toDouble();
+    if (x + w > 1.0)
+        w = 1.0 - x;
+    if (y + h > 1.0)
+        h = 1.0 - y;
+
+    auto state = std::make_shared<ResponseState>();
+    state->requestedSize = requestedSize;
+    // An empty cancel callback: dropping a region must not cancel the original download
+    // the base image, or the next region, is still waiting on.
+    auto *response = new AsyncPhotoResponse(sourceId, assetId, CacheTier::Display, state, {});
+
+    const auto failNow = [response, state](const QString &reason) {
+        QMetaObject::invokeMethod(
+            response,
+            [resp = QPointer<AsyncPhotoResponse>(response), state, reason]() {
+                if (resp && state->cancelled.loadAcquire() == 0)
+                    resp->fail(reason);
+            },
+            Qt::QueuedConnection);
+        return response;
+    };
+    if (w <= 1e-6 || h <= 1e-6)
+        return failNow(QStringLiteral("Empty region"));
+
+    const auto assetOpt = m_db ? m_db->getAsset(sourceId, assetId) : std::nullopt;
+    if (!assetOpt || assetOpt->isVideo())
+        return failNow(QStringLiteral("No still image"));
+    const LightAsset asset = *assetOpt;
+
+    const auto lookup = [this](const QString &cacheKey, CacheTier tier) {
+        return (m_cache && !cacheKey.isEmpty()) ? m_cache->lookupPath(cacheKey, tier, false) : QString();
+    };
+    const auto displayPath = [&]() {
+        if (asset.isLocal())
+            return asset.localPath;
+        const QString primary = !asset.editedChecksum.isEmpty() ? asset.editedChecksum : asset.compositeKey();
+        if (QString p = lookup(primary, CacheTier::Display); !p.isEmpty())
+            return p;
+        if (primary != asset.compositeKey())
+            return lookup(asset.compositeKey(), CacheTier::Display);
+        return QString();
+    };
+    const auto originalPath = [&]() {
+        if (asset.isLocal() || asset.isEdited())
+            return QString();
+        if (QString p = lookup(asset.originalChecksum, CacheTier::Original); !p.isEmpty())
+            return p;
+        return lookup(asset.compositeKey(), CacheTier::Original);
+    };
+
+    // Edited photos stay on the edited derivative. An unedited original is used only when
+    // the view asked for it and the file is already cached; otherwise the display image.
+    const bool useOriginal = askedOriginal && !asset.isEdited() && !asset.isLocal();
+    QString path = useOriginal ? originalPath() : displayPath();
+    if (path.isEmpty() && !useOriginal && !asset.isEdited())
+        path = originalPath();
+    CacheTier fetchTier = useOriginal ? CacheTier::Original : CacheTier::Display;
+    if (path.isEmpty() && asset.isLocal())
+        return failNow(QStringLiteral("Local file missing"));
+
+    const QSize out = requestedSize.isValid() && !requestedSize.isEmpty()
+        ? requestedSize
+        : QSize(1920, 1920);
+    if (!path.isEmpty() && QFileInfo::exists(path)) {
+        m_pool.start(new RegionDecodeRunnable(response, state, path, x, y, w, h, out), 2);
+        return response;
+    }
+
+    state->remoteWaiter.storeRelease(1);
+    const QString waitKey = cacheTierName(fetchTier) + QLatin1Char('|') + key;
+    {
+        QMutexLocker lock(&m_waitMutex);
+        WaiterEntry entry;
+        entry.response = response;
+        entry.state = state;
+        entry.sourceId = sourceId;
+        entry.assetId = assetId;
+        entry.tier = fetchTier;
+        entry.region = true;
+        entry.regionX = x;
+        entry.regionY = y;
+        entry.regionW = w;
+        entry.regionH = h;
+        entry.regionOut = out;
+        m_waiters.insert(waitKey, std::move(entry));
+    }
+    if (m_fetchCb)
+        m_fetchCb(sourceId, assetId, fetchTier, true);
+    return response;
 }
 
 void ThumbImageProvider::onAssetFailed(const QString &sourceId, const QString &assetId,

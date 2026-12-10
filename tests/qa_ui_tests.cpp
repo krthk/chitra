@@ -30,6 +30,7 @@
 #include <QTimeZone>
 #include <QWheelEvent>
 #include <QtTest>
+#include <cmath>
 #include <functional>
 #include <memory>
 #include <tuple>
@@ -125,6 +126,14 @@ void wheel(QQuickWindow *window, QQuickItem *item, int delta) {
     QVERIFY2(item != nullptr, "Attempted to wheel null QQuickItem");
     const QPointF pos = item->mapToScene(QPointF(item->width() / 2, item->height() / 2));
     QWheelEvent event(pos, window->mapToGlobal(pos.toPoint()), QPoint(), QPoint(0, delta),
+                      Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    event.setTimestamp(QTest::lastMouseTimestamp += 10);
+    QCoreApplication::sendEvent(window, &event);
+}
+
+void wheelAt(QQuickWindow *window, const QPoint &scenePos, int delta) {
+    const QPointF pos(scenePos);
+    QWheelEvent event(pos, window->mapToGlobal(scenePos), QPoint(), QPoint(0, delta),
                       Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
     event.setTimestamp(QTest::lastMouseTimestamp += 10);
     QCoreApplication::sendEvent(window, &event);
@@ -570,6 +579,59 @@ bool isRedPixel(const QColor &c) { return c.red() > 150 && c.green() < 100 && c.
 bool isBluePixel(const QColor &c) { return c.blue() > 150 && c.red() < 100; }
 bool isYellowPixel(const QColor &c) { return c.red() > 180 && c.green() > 160 && c.blue() < 90; }
 
+// #10 fixture: a 2400x1600 photo with a solid red third, a 1 px checker, and a solid blue third,
+// plus a second small photo so stepping can reset zoom.
+bool seedZoomCatalog(const QString &dataDir, const QString &rootDir) {
+    chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+    if (!db.open())
+        return false;
+    chitra::SourceInfo source;
+    source.sourceId = "local:qa";
+    source.kind = "local";
+    source.label = "Synthetic QA";
+    source.configJson = "{}";
+    if (!db.upsertSource(source))
+        return false;
+
+    QImage big(2400, 1600, QImage::Format_RGB32);
+    const QRgb red = qRgb(0xc0, 0x20, 0x30);
+    const QRgb blue = qRgb(0x20, 0x40, 0xc0);
+    for (int y = 0; y < big.height(); ++y) {
+        QRgb *line = reinterpret_cast<QRgb *>(big.scanLine(y));
+        for (int x = 0; x < big.width(); ++x) {
+            if (x < 800)
+                line[x] = red;
+            else if (x < 1600)
+                line[x] = ((x + y) & 1) ? qRgb(255, 255, 255) : qRgb(0, 0, 0);
+            else
+                line[x] = blue;
+        }
+    }
+    const QString bigPath = QDir(rootDir).filePath("zoom.png");
+    const QString smallPath = QDir(rootDir).filePath("other.png");
+    if (!big.save(bigPath, "PNG") || !saveSolidPng(smallPath, QColor("#208050")))
+        return false;
+
+    chitra::LightAsset zoom;
+    zoom.sourceId = source.sourceId;
+    zoom.assetId = "zoom-0";
+    zoom.filename = "zoom.png";
+    zoom.localPath = bigPath;
+    zoom.localDay = 20240615;
+    zoom.captureEpochMs = QDateTime(QDate(2024, 6, 15), QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch();
+    zoom.flags = chitra::FlagLocal;
+    zoom.width = 2400;
+    zoom.height = 1600;
+    chitra::LightAsset other = zoom;
+    other.assetId = "other-0";
+    other.filename = "other.png";
+    other.localPath = smallPath;
+    other.captureEpochMs -= 1000;
+    other.width = 96;
+    other.height = 72;
+    return db.syncLocalAssets(source.sourceId, {zoom, other});
+}
+
 } // namespace
 
 class QaUiTests : public QObject {
@@ -870,7 +932,9 @@ private slots:
         QVERIFY(viewerImg);
         QTRY_COMPARE(viewerImg->property("status").toInt(), 1);
         ui.window->update();
-        QTRY_VERIFY(viewerImg->width() > 100 && viewerImg->height() > 100); // laid out, hit-testable
+        // Width is source pixels; the on-screen size is width * scale (zoom transform).
+        QTRY_VERIFY(viewerImg->width() * viewerImg->scale() > 100
+                    && viewerImg->height() * viewerImg->scale() > 100);
         end = pressAndDrag(ui.window, viewerImg, QPoint(80, 20));
         QTRY_COMPARE(launched.size(), 3);
         QCOMPARE(launched.at(2), QStringList({"2019-03.png"}));
@@ -2736,6 +2800,150 @@ private slots:
         QVERIFY(ui.snapshot("albums-sorted-sidebar"));
         QTest::keyClick(ui.window, Qt::Key_Escape);
 
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #10: wheel zooms at the cursor, keys and double-click fit/100%, zoomed drag pans
+    // without drag-out, arrows pan, and a settled zoom decodes the fixture's real pixels.
+    void viewerZoomsAtCursorAndPans() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("viewer-zoom", "en", false, seedZoomCatalog));
+        int launches = 0;
+        ui.backend->setDragLauncher([&](const QList<QUrl> &, const QImage &) { ++launches; });
+
+        auto *tile = ui.visibleTile("local:qa|zoom-0");
+        QVERIFY(tile);
+        doubleClick(ui.window, tile);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->viewerAsset().value("filename").toString(), QString("zoom.png"));
+        auto *zoom = named(ui.root, "viewerZoom");
+        auto *viewerImg = named(ui.root, "viewerImage");
+        QVERIFY(zoom && viewerImg);
+        QTRY_COMPARE(viewerImg->property("status").toInt(), 1);
+        QTRY_VERIFY(zoom->width() > 200 && zoom->height() > 200);
+        QTRY_COMPARE(ui.backend->viewerContentWidth(), 2400);
+        QTRY_COMPARE(ui.backend->viewerContentHeight(), 1600);
+        QTRY_VERIFY(!zoom->property("userZoomed").toBool());
+
+        const auto sceneFor = [&](qreal cx, qreal cy) {
+            const qreal s = zoom->property("zoomScale").toReal();
+            const qreal ox = zoom->property("originX").toReal();
+            const qreal oy = zoom->property("originY").toReal();
+            return zoom->mapToScene(QPointF(ox + cx * s, oy + cy * s)).toPoint();
+        };
+        const auto contentAt = [&](const QPoint &scene) {
+            const QPointF local = zoom->mapFromScene(scene);
+            const qreal s = zoom->property("zoomScale").toReal();
+            const qreal ox = zoom->property("originX").toReal();
+            const qreal oy = zoom->property("originY").toReal();
+            return QPointF((local.x() - ox) / s, (local.y() - oy) / s);
+        };
+        const auto pixelAt = [&](const QPoint &scene) {
+            ui.window->update();
+            const QImage frame = ui.window->grabWindow();
+            const QPoint px = (QPointF(scene) * frame.devicePixelRatio()).toPoint();
+            return frame.rect().contains(px) ? frame.pixelColor(px) : QColor();
+        };
+
+        const QPoint anchor = sceneFor(200, 200);
+        const QPointF contentBefore = contentAt(anchor);
+        const qreal scaleBefore = zoom->property("zoomScale").toReal();
+        const QColor before = pixelAt(anchor);
+        QVERIFY2(before.red() > 140 && before.green() < 80 && before.blue() < 80, qPrintable(before.name()));
+
+        wheelAt(ui.window, anchor, 120);
+        QTRY_VERIFY(zoom->property("zoomScale").toReal() > scaleBefore * 1.2);
+        QVERIFY(zoom->property("userZoomed").toBool());
+        const QPointF contentAfter = contentAt(anchor);
+        QVERIFY2(std::abs(contentAfter.x() - contentBefore.x()) < 1.5
+                     && std::abs(contentAfter.y() - contentBefore.y()) < 1.5,
+                 qPrintable(QStringLiteral("%1,%2 vs %3,%4")
+                                .arg(contentAfter.x()).arg(contentAfter.y())
+                                .arg(contentBefore.x()).arg(contentBefore.y())));
+        const QColor after = pixelAt(anchor);
+        QVERIFY2(after.red() > 140 && after.green() < 80 && after.blue() < 80, qPrintable(after.name()));
+
+        const qreal fit = zoom->property("fitScale").toReal();
+        for (int i = 0; i < 8; ++i)
+            wheelAt(ui.window, anchor, -240);
+        QVERIFY(zoom->property("zoomScale").toReal() >= fit * 0.99);
+        QVERIFY(!zoom->property("userZoomed").toBool());
+
+        pressChar(ui.window, '+');
+        QTRY_VERIFY(zoom->property("userZoomed").toBool());
+        const qreal plus = zoom->property("zoomScale").toReal();
+        pressChar(ui.window, '-');
+        QTRY_VERIFY(zoom->property("zoomScale").toReal() < plus - 0.01);
+        pressKey(ui.window, Qt::Key_1);
+        const qreal one = zoom->property("oneToOne").toReal();
+        QTRY_VERIFY(std::abs(zoom->property("zoomScale").toReal() - one) < 0.05);
+        pressKey(ui.window, Qt::Key_0);
+        QTRY_VERIFY(!zoom->property("userZoomed").toBool());
+        QVERIFY(std::abs(zoom->property("zoomScale").toReal() - zoom->property("fitScale").toReal()) < 0.02);
+
+        const QPoint dbl = sceneFor(300, 300);
+        QTest::mouseDClick(ui.window, Qt::LeftButton, Qt::NoModifier, dbl);
+        QTRY_VERIFY(zoom->property("userZoomed").toBool());
+        QTest::mouseDClick(ui.window, Qt::LeftButton, Qt::NoModifier, dbl);
+        QTRY_VERIFY(!zoom->property("userZoomed").toBool());
+
+        pressKey(ui.window, Qt::Key_1);
+        QTRY_VERIFY(zoom->property("userZoomed").toBool());
+        const qreal ox = zoom->property("originX").toReal();
+        const QPoint dragEnd = pressAndDrag(ui.window, zoom, QPoint(60, -30));
+        QVERIFY(!ui.backend->dragOutPreparing());
+        QCOMPARE(launches, 0);
+        QVERIFY2(std::abs(zoom->property("originX").toReal() - ox) > 20,
+                 qPrintable(QStringLiteral("originX %1 -> %2 userZoomed %3")
+                                .arg(ox)
+                                .arg(zoom->property("originX").toReal())
+                                .arg(zoom->property("userZoomed").toBool())));
+        QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, dragEnd);
+        QCOMPARE(launches, 0);
+
+        const int index = ui.backend->viewerIndex();
+        const qreal panned = zoom->property("originX").toReal();
+        pressKey(ui.window, Qt::Key_Right);
+        QCOMPARE(ui.backend->viewerIndex(), index);
+        QVERIFY2(std::abs(zoom->property("originX").toReal() - panned) > 10,
+                 qPrintable(QStringLiteral("originX %1 -> %2").arg(panned).arg(zoom->property("originX").toReal())));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!zoom->property("userZoomed").toBool());
+        QVERIFY(ui.backend->viewerOpen());
+        pressKey(ui.window, Qt::Key_Right);
+        QTRY_COMPARE(ui.backend->viewerAsset().value("filename").toString(), QString("other.png"));
+        QVERIFY(!zoom->property("userZoomed").toBool());
+
+        click(ui.window, named(ui.root, "viewerPrevButton"));
+        QTRY_COMPARE(ui.backend->viewerAsset().value("filename").toString(), QString("zoom.png"));
+        const qreal oneToOne = zoom->property("oneToOne").toReal();
+        QPoint checker = sceneFor(1000.5, 800.5);
+        for (int i = 0; i < 14 && zoom->property("zoomScale").toReal() < oneToOne * 3.0; ++i) {
+            wheelAt(ui.window, checker, 240);
+            checker = sceneFor(1000.5, 800.5);
+        }
+        QVERIFY2(zoom->property("zoomScale").toReal() >= oneToOne * 2.5, "zoom did not reach the checker");
+        QTRY_VERIFY_WITH_TIMEOUT(zoom->property("detailReady").toBool(), 5000);
+        {
+            QSignalSpy rendered(ui.window, &QQuickWindow::frameSwapped);
+            ui.window->update();
+            QVERIFY(rendered.wait(2000));
+        }
+        const QColor dark = pixelAt(sceneFor(1000.5, 800.5));
+        const QColor light = pixelAt(sceneFor(1001.5, 800.5));
+        QVERIFY2(dark.red() < 40 && light.red() > 200,
+                 qPrintable(QStringLiteral("detail pixels %1 / %2").arg(dark.name(), light.name())));
+        QVERIFY(ui.snapshot("zoomed"));
+
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!zoom->property("userZoomed").toBool());
+        QVERIFY(ui.backend->viewerOpen());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 };
