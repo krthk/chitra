@@ -37,6 +37,17 @@ Agents that don't auto-discover `.agents/skills` must open the skill file direct
   be tested against a mocked CloudKit and guarded (F2.14 mass-delete guard).
 - Target scale is **300k+ assets** (the owner has ~60k today).
 
+## Keep it simple; one user for now
+
+- **Don't over-engineer.** Build the simplest thing that solves the problem at hand.
+  Extra abstractions, options, fallbacks and handling for hypothetical cases add
+  complexity that causes more bugs than it prevents.
+- **The owner is the only user**, building and dogfooding Chitra. Don't spend effort
+  on backward compatibility (no shims or legacy code paths). The blast radius is
+  small, so it's fine to take reasonable risks and fix forward rather than guard
+  against every possible breakage. This doesn't relax the guardrails above or the
+  safety of the owner's photos and local data.
+
 ## Performance is the first requirement
 
 The owner's top priority: the app must always feel instant, use little memory and
@@ -160,8 +171,8 @@ Rules that keep this cheap and honest:
   Offer new behaviour toggles there rather than inventing a new mechanism.
 - Sidecar protocol (stdio JSON lines) changes must update `docs/sync-protocol.md`
   (and `architecture.md` §6 if the summary changes) and both ends' contract tests.
-  Keep new events backward-compatible. New iCloud write actions bind to the
-  sidecar's capability flags (`backend.canFavorite` …), never a hard-coded `true`.
+  New iCloud write actions bind to the sidecar's capability flags
+  (`backend.canFavorite` …), never a hard-coded `true`.
 - Match the surrounding style. Don't introduce new `-Wall -Wextra` warnings;
   `qmllint` runs in the QA gate. Test helpers stay in `tests/`, not `src/`.
 - User-facing docs: update README (features, shortcuts, settings) and
