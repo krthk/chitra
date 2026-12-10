@@ -13,6 +13,9 @@ Rectangle {
     objectName: "infoPanel"
 
     property var details: ({})
+    // What is drawn. A photo's location, albums and camera arrive a moment after the rest, so
+    // the previous photo stays up until they do instead of collapsing and refilling.
+    property var shown: ({})
     property var themeObj: null
     property bool lightTheme: false
     property string languageKey: "en"
@@ -20,13 +23,21 @@ Rectangle {
     signal copyCoordinates()
     signal showOnMap(real latitude, real longitude)
 
-    readonly property bool hasSubject: !!details && details.key !== undefined
-    readonly property bool multi: hasSubject && !!details.multi
-    readonly property bool hasLocation: hasSubject && details.latitude !== undefined && details.longitude !== undefined
-    readonly property bool hasCamera: hasSubject && (!!details.camera || !!details.aperture || !!details.shutter || !!details.iso)
+    readonly property bool hasSubject: !!shown && shown.key !== undefined
+    readonly property bool multi: hasSubject && !!shown.multi
+    readonly property bool hasLocation: hasSubject && shown.latitude !== undefined && shown.longitude !== undefined
+    readonly property bool hasCamera: hasSubject && (!!shown.camera || !!shown.aperture || !!shown.shutter || !!shown.iso)
     readonly property color fg: themeObj ? themeObj.foreground : "white"
     readonly property color muted: themeObj ? (themeObj.colors.muted || themeObj.foreground) : "gray"
     readonly property color line: themeObj ? themeObj.colors.selection : "#333"
+
+    function follow() {
+        const partial = !!details && details.multi === false && !details.ready
+        if (!partial || !shown.key)
+            shown = details
+    }
+    onDetailsChanged: follow()
+    Component.onCompleted: follow()
 
     color: themeObj ? (themeObj.colors.lighter_background || themeObj.background) : "#151518"
     Accessible.role: Accessible.Pane
@@ -66,6 +77,59 @@ Rectangle {
             wrapMode: Text.Wrap
             horizontalAlignment: Text.AlignRight
             Layout.fillWidth: true
+        }
+    }
+
+    // The offline basemap around one spot, centred. `loaded` once every tile in view is drawn.
+    component MapTiles: Item {
+        id: tileLayer
+        property var spot: null
+        signal loaded()
+
+        readonly property int zoom: 11
+        readonly property int tiles: Math.pow(2, zoom)
+        readonly property real originX: spot ? (spot.longitude + 180) / 360 * tiles * 256 - width / 2 : 0
+        readonly property real originY: {
+            if (!spot)
+                return 0
+            const lat = Math.max(-85, Math.min(85, spot.latitude)) * Math.PI / 180
+            return (1 - Math.log(Math.tan(lat) + 1 / Math.cos(lat)) / Math.PI) / 2 * tiles * 256 - height / 2
+        }
+
+        function check() {
+            if (!spot || repeater.count === 0)
+                return
+            for (let i = 0; i < repeater.count; ++i) {
+                const tile = repeater.itemAt(i) as Image
+                if (!tile || tile.status === Image.Loading)
+                    return
+            }
+            loaded()
+        }
+        onSpotChanged: Qt.callLater(check)
+
+        Repeater {
+            id: repeater
+            // Up to 3 x 2 tiles cover a 300 x 104 window.
+            model: tileLayer.spot && tileLayer.width > 0 ? 6 : 0
+            delegate: Image {
+                required property int index
+                readonly property int tx: Math.floor(tileLayer.originX / 256) + index % 3
+                readonly property int ty: Math.floor(tileLayer.originY / 256) + Math.floor(index / 3)
+                x: tx * 256 - tileLayer.originX
+                y: ty * 256 - tileLayer.originY
+                width: 256
+                height: 256
+                visible: ty >= 0 && ty < tileLayer.tiles && x < tileLayer.width
+                asynchronous: true
+                cache: false
+                sourceSize: Qt.size(256, 256)
+                source: tileLayer.spot && ty >= 0 && ty < tileLayer.tiles && x < tileLayer.width
+                    ? "image://maptile/" + (root.lightTheme ? "light" : "dark") + "/" + tileLayer.zoom
+                      + "/" + (((tx % tileLayer.tiles) + tileLayer.tiles) % tileLayer.tiles) + "/" + ty
+                    : ""
+                onStatusChanged: Qt.callLater(tileLayer.check)
+            }
         }
     }
 
@@ -114,7 +178,7 @@ Rectangle {
                 spacing: 3
                 Label {
                     objectName: "infoSummaryCount"
-                    text: { const _lang = root.languageKey; return qsTr("%Ln items", "", root.details.count || 0) }
+                    text: { const _lang = root.languageKey; return qsTr("%Ln items", "", root.shown.count || 0) }
                     color: root.fg
                     font.pixelSize: 15
                     font.bold: true
@@ -123,18 +187,18 @@ Rectangle {
                     text: {
                         const _lang = root.languageKey
                         const parts = []
-                        if (root.details.photos > 0)
-                            parts.push(qsTr("%Ln photos", "", root.details.photos))
-                        if (root.details.videos > 0)
-                            parts.push(qsTr("%Ln videos", "", root.details.videos))
+                        if (root.shown.photos > 0)
+                            parts.push(qsTr("%Ln photos", "", root.shown.photos))
+                        if (root.shown.videos > 0)
+                            parts.push(qsTr("%Ln videos", "", root.shown.videos))
                         return parts.join(", ")
                     }
                     color: root.muted
                     font.pixelSize: 12
                 }
                 Divider {}
-                InfoRow { label: { const _lang = root.languageKey; return qsTr("Dates") } value: root.multi ? (root.details.dateRange || "") : "" }
-                InfoRow { label: { const _lang = root.languageKey; return qsTr("Places") } value: root.multi ? (root.details.places || "") : "" }
+                InfoRow { label: { const _lang = root.languageKey; return qsTr("Dates") } value: root.multi ? (root.shown.dateRange || "") : "" }
+                InfoRow { label: { const _lang = root.languageKey; return qsTr("Places") } value: root.multi ? (root.shown.places || "") : "" }
             }
 
             // ---- One photo: when and where ----
@@ -146,7 +210,7 @@ Rectangle {
                 Label {
                     objectName: "infoTitle"
                     Layout.fillWidth: true
-                    text: root.details.place || root.details.dateText || ""
+                    text: root.shown.place || root.shown.dateText || ""
                     color: root.fg
                     font.pixelSize: 15
                     font.bold: true
@@ -157,7 +221,7 @@ Rectangle {
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
                     text: {
-                        const d = root.details
+                        const d = root.shown
                         const parts = []
                         if (d.place && d.dateText)
                             parts.push(d.dateText)
@@ -180,46 +244,40 @@ Rectangle {
                     implicitHeight: 104
                     clip: true
 
-                    readonly property int zoom: 11
-                    readonly property real worldPx: Math.pow(2, zoom) * 256
-                    readonly property real px: root.hasLocation ? (root.details.longitude + 180) / 360 * worldPx : 0
-                    readonly property real py: {
-                        if (!root.hasLocation)
-                            return 0
-                        const lat = Math.max(-85, Math.min(85, root.details.latitude)) * Math.PI / 180
-                        return (1 - Math.log(Math.tan(lat) + 1 / Math.cos(lat)) / Math.PI) / 2 * worldPx
+                    // Two layers: a new spot loads in the hidden one, which then swaps in, so the
+                    // old map stays up until the new one is drawn.
+                    property MapTiles front: mapA
+                    property MapTiles next: mapA
+                    readonly property var spot: root.hasLocation
+                        ? ({ latitude: root.shown.latitude, longitude: root.shown.longitude }) : null
+                    function load() {
+                        if (!spot) {
+                            mapA.spot = null
+                            mapB.spot = null
+                            return
+                        }
+                        next = front === mapA ? mapB : mapA
+                        next.spot = spot
                     }
-                    readonly property real originX: px - width / 2
-                    readonly property real originY: py - height / 2
-                    readonly property int firstTileX: Math.floor(originX / 256)
-                    readonly property int firstTileY: Math.floor(originY / 256)
+                    onSpotChanged: load()
+                    Component.onCompleted: load()
 
                     Rectangle {
                         anchors.fill: parent
                         radius: 6
                         color: root.line
                     }
-                    Repeater {
-                        // Up to 3 x 2 tiles cover a 300 x 104 window.
-                        model: mapThumb.visible && mapThumb.width > 0 ? 6 : 0
-                        delegate: Image {
-                            required property int index
-                            readonly property int tx: mapThumb.firstTileX + index % 3
-                            readonly property int ty: mapThumb.firstTileY + Math.floor(index / 3)
-                            readonly property int tiles: Math.pow(2, mapThumb.zoom)
-                            x: tx * 256 - mapThumb.originX
-                            y: ty * 256 - mapThumb.originY
-                            width: 256
-                            height: 256
-                            visible: ty >= 0 && ty < tiles && x < mapThumb.width
-                            asynchronous: true
-                            cache: false
-                            sourceSize: Qt.size(256, 256)
-                            source: visible
-                                ? "image://maptile/" + (root.lightTheme ? "light" : "dark") + "/" + mapThumb.zoom
-                                  + "/" + (((tx % tiles) + tiles) % tiles) + "/" + ty
-                                : ""
-                        }
+                    MapTiles {
+                        id: mapA
+                        anchors.fill: parent
+                        opacity: mapThumb.front === mapA ? 1 : 0
+                        onLoaded: if (mapThumb.next === mapA) mapThumb.front = mapA
+                    }
+                    MapTiles {
+                        id: mapB
+                        anchors.fill: parent
+                        opacity: mapThumb.front === mapB ? 1 : 0
+                        onLoaded: if (mapThumb.next === mapB) mapThumb.front = mapB
                     }
                     Rectangle {
                         width: 12
@@ -234,11 +292,11 @@ Rectangle {
                     MouseArea {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: root.showOnMap(root.details.latitude, root.details.longitude)
+                        onClicked: root.showOnMap(root.shown.latitude, root.shown.longitude)
                     }
                     Accessible.role: Accessible.Button
                     Accessible.name: qsTr("Show in Places")
-                    Accessible.onPressAction: root.showOnMap(root.details.latitude, root.details.longitude)
+                    Accessible.onPressAction: root.showOnMap(root.shown.latitude, root.shown.longitude)
                 }
 
                 RowLayout {
@@ -247,7 +305,7 @@ Rectangle {
                     spacing: 8
                     Label {
                         objectName: "infoGps"
-                        text: root.details.gpsText || ""
+                        text: root.shown.gpsText || ""
                         color: root.muted
                         font.pixelSize: 12
                         Layout.fillWidth: true
@@ -291,7 +349,7 @@ Rectangle {
                 Divider {}
                 SectionTitle { text: { const _lang = root.languageKey; return qsTr("Camera") } }
                 Label {
-                    text: root.details.camera || ""
+                    text: root.shown.camera || ""
                     visible: text !== ""
                     color: root.fg
                     font.pixelSize: 13
@@ -299,7 +357,7 @@ Rectangle {
                     wrapMode: Text.Wrap
                 }
                 Label {
-                    text: root.details.lens || ""
+                    text: root.shown.lens || ""
                     visible: text !== ""
                     color: root.muted
                     font.pixelSize: 12
@@ -310,8 +368,8 @@ Rectangle {
                 Rectangle {
                     id: exposureStrip
                     objectName: "infoExposure"
-                    readonly property var parts: [root.details.iso, root.details.focal, root.details.bias,
-                                                  root.details.aperture, root.details.shutter].filter(p => !!p)
+                    readonly property var parts: [root.shown.iso, root.shown.focal, root.shown.bias,
+                                                  root.shown.aperture, root.shown.shutter].filter(p => !!p)
                     visible: parts.length > 0
                     Layout.fillWidth: true
                     Layout.topMargin: 4
@@ -348,22 +406,22 @@ Rectangle {
                 SectionTitle { text: { const _lang = root.languageKey; return qsTr("File") } }
                 Label {
                     objectName: "infoFilename"
-                    text: root.details.filename || ""
+                    text: root.shown.filename || ""
                     visible: text !== ""
                     color: root.fg
                     font.pixelSize: 13
                     Layout.fillWidth: true
                     wrapMode: Text.WrapAnywhere
                 }
-                InfoRow { label: { const _lang = root.languageKey; return qsTr("Size") } value: root.details.sizeText || "" }
-                InfoRow { label: { const _lang = root.languageKey; return qsTr("Format") } value: root.details.formatText || "" }
-                InfoRow { label: { const _lang = root.languageKey; return qsTr("Duration") } value: root.details.durationText || "" }
-                InfoRow { label: { const _lang = root.languageKey; return qsTr("Added") } value: root.details.addedText || "" }
+                InfoRow { label: { const _lang = root.languageKey; return qsTr("Size") } value: root.shown.sizeText || "" }
+                InfoRow { label: { const _lang = root.languageKey; return qsTr("Format") } value: root.shown.formatText || "" }
+                InfoRow { label: { const _lang = root.languageKey; return qsTr("Duration") } value: root.shown.durationText || "" }
+                InfoRow { label: { const _lang = root.languageKey; return qsTr("Added") } value: root.shown.addedText || "" }
                 InfoRow {
                     label: { const _lang = root.languageKey; return qsTr("Status") }
                     value: {
                         const _lang = root.languageKey
-                        const d = root.details
+                        const d = root.shown
                         const f = []
                         if (d.isFavorite) f.push(qsTr("Favorite"))
                         if (d.isLivePhoto) f.push(qsTr("Live Photo"))
@@ -375,7 +433,7 @@ Rectangle {
 
             // ---- Library ----
             ColumnLayout {
-                visible: root.hasSubject && !root.multi && (!!root.details.library || !!root.details.albums)
+                visible: root.hasSubject && !root.multi && (!!root.shown.library || !!root.shown.albums)
                 Layout.fillWidth: true
                 spacing: 3
                 Divider {}
@@ -384,15 +442,15 @@ Rectangle {
                     objectName: "infoLibrary"
                     text: {
                         const _lang = root.languageKey
-                        if (root.details.library === "shared") return qsTr("Shared Library")
-                        if (root.details.library === "personal") return qsTr("Personal Library")
+                        if (root.shown.library === "shared") return qsTr("Shared Library")
+                        if (root.shown.library === "personal") return qsTr("Personal Library")
                         return ""
                     }
                     visible: text !== ""
                     color: root.fg
                     font.pixelSize: 13
                 }
-                InfoRow { label: { const _lang = root.languageKey; return qsTr("Albums") } value: root.details.albums || "" }
+                InfoRow { label: { const _lang = root.languageKey; return qsTr("Albums") } value: root.shown.albums || "" }
             }
         }
     }
