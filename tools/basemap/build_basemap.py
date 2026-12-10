@@ -1,45 +1,34 @@
 #!/usr/bin/env python3
-"""Build Chitra's bundled offline world basemap from Natural Earth 1:10m data.
+"""Build Chitra's bundled offline world basemap (CBM2) from Natural Earth + GeoNames.
 
-The output (share/basemap/world.cbm) is a small pyramid of pre-clipped,
-pre-simplified vector tiles plus a global label table. Chitra draws map tiles
-from it with QPainter, so the map works with no network and no API key.
+Output: share/basemap/world.cbm — a pre-clipped, pre-simplified Web Mercator
+vector pyramid (bathymetry, land, glaciers, urban areas, lakes, rivers, roads,
+state/country borders), a grayscale JPEG shaded-relief land pyramid (z0/z2/z4),
+and a global collision-free label table (countries, states, Natural Earth +
+GeoNames cities15000, oceans/seas, and major mountain ranges/deserts).
 
 Usage (developer tool, not run by the build):
 
-    uv run --no-project --with pyshp --with shapely --with numpy \
+    uv run --no-project --with pyshp --with shapely --with numpy --with pillow \
         tools/basemap/build_basemap.py --src build/basemap-src --out share/basemap/world.cbm
 
---src must contain the unzipped Natural Earth 10m layers listed in LAYERS and
-LABEL_SOURCES (see tools/basemap/README.md for the download commands).
+File format (CBM2, little-endian unless noted):
 
-File format (all integers little-endian unless noted):
-
-    header   "CBM1" u16 version u8 extent u8 buffer u8 levelCount u8[levelCount] levels
+    header   "CBM2" u16 version(=2) u8 extentShift u8 bufferShift
+             u8 levelCount u8[levelCount] levels
              u32 labelOffset u32 labelLength
-    per level: u32 tileCount, then tileCount x (u32 key = x | y << 16, u32 offset, u32 length)
-             sorted by key
-    chunks   qCompress() blobs: u32 big-endian raw length + zlib stream
-
-A tile chunk is a sequence of features until the end of the blob:
-
-    u8 layer, u8 minZoom*10, u8 kind, varint partCount,
-    per part: varint pointCount, pointCount x (zigzag varint dx, zigzag varint dy)
-
-Coordinates are tile-local in [-buffer, extent + buffer]; deltas restart at 0,0
-for each part. Polygon parts are rings filled with the odd-even rule.
-
-The label blob is a sequence of records:
-
-    u8 kind, u8 sizeClass, u16 zoomMask, u32 worldX, u32 worldY, u8 nameLen, utf8 name
-
-worldX/worldY are Web Mercator world coordinates scaled to 2^32. Bit z of zoomMask
-says the label is shown at integer zoom z (bit MAX_LABEL_ZOOM covers all deeper zooms).
+             u8 reliefLevelCount u8[reliefLevelCount] reliefLevels
+    vec idx  per level: u32 tileCount, tileCount x (u32 key=x|y<<16, u32 off, u32 len)
+    rel idx  per reliefLevel: u32 tileCount, tileCount x (u32 key=x|y<<16, u32 off, u32 len)
+    chunks   vector tiles: qCompress() blobs (u32 BE rawLen + zlib)
+             relief tiles: raw 256x256 grayscale JPEG blobs
+             label blob:   qCompress() blob of packed label records
 """
 
 from __future__ import annotations
 
 import argparse
+import io
 import math
 import struct
 import sys
@@ -50,32 +39,73 @@ from pathlib import Path
 import numpy as np
 import shapefile
 import shapely
+from PIL import Image
 from shapely.geometry import shape as to_shape
 
-VERSION = 1
+Image.MAX_IMAGE_PIXELS = 250_000_000
+
+VERSION = 2
 EXTENT = 4096
 BUFFER = 128
 LEVELS = [0, 2, 4, 6]
+RELIEF_LEVELS = [0, 2, 4]
+RELIEF_TILE_PX = 256
 MAX_LAT = 85.05112878
 MAX_LABEL_ZOOM = 15
 
-# Layer ids shared with src/basemap.cpp.
-LAYER_LAND, LAYER_URBAN, LAYER_LAKE, LAYER_RIVER, LAYER_ROAD, LAYER_STATE, LAYER_COUNTRY = range(7)
-POLYGON_LAYERS = {LAYER_LAND, LAYER_URBAN, LAYER_LAKE}
+# Layer ids shared with src/basemap.h.
+(
+    LAYER_BATHY_200,
+    LAYER_BATHY_2000,
+    LAYER_BATHY_4000,
+    LAYER_LAND,
+    LAYER_GLACIER,
+    LAYER_URBAN,
+    LAYER_LAKE,
+    LAYER_RIVER,
+    LAYER_ROAD,
+    LAYER_STATE,
+    LAYER_COUNTRY,
+) = range(11)
 
-# (layer id, shapefile, default min zoom, kind function)
+POLYGON_LAYERS = {
+    LAYER_BATHY_200,
+    LAYER_BATHY_2000,
+    LAYER_BATHY_4000,
+    LAYER_LAND,
+    LAYER_GLACIER,
+    LAYER_URBAN,
+    LAYER_LAKE,
+}
+
+# (layer id, shapefile, default min zoom, max pyramid level or None, kind fn)
 LAYERS = [
-    (LAYER_LAND, "ne_10m_land", 0.0, None),
-    (LAYER_LAND, "ne_10m_minor_islands", 6.5, None),
-    (LAYER_URBAN, "ne_10m_urban_areas", 4.0, None),
-    (LAYER_LAKE, "ne_10m_lakes", 1.0, None),
-    (LAYER_RIVER, "ne_10m_rivers_lake_centerlines", 2.0, None),
-    (LAYER_ROAD, "ne_10m_roads", 5.0, "road"),
-    (LAYER_STATE, "ne_10m_admin_1_states_provinces_lines", 2.0, None),
-    (LAYER_COUNTRY, "ne_10m_admin_0_boundary_lines_land", 0.0, "border"),
+    (LAYER_BATHY_200, "ne_10m_bathymetry_K_200", 0.0, 4, None),
+    (LAYER_BATHY_2000, "ne_10m_bathymetry_I_2000", 0.0, 4, None),
+    (LAYER_BATHY_4000, "ne_10m_bathymetry_G_4000", 0.0, 4, None),
+    (LAYER_LAND, "ne_10m_land", 0.0, None, None),
+    (LAYER_LAND, "ne_10m_minor_islands", 6.0, None, None),
+    (LAYER_GLACIER, "ne_10m_glaciated_areas", 1.5, None, None),
+    (LAYER_URBAN, "ne_10m_urban_areas", 4.5, None, None),
+    (LAYER_LAKE, "ne_10m_lakes", 1.0, None, None),
+    (LAYER_RIVER, "ne_10m_rivers_lake_centerlines", 4.5, None, None),
+    (LAYER_ROAD, "ne_10m_roads", 5.0, None, "road"),
+    (LAYER_STATE, "ne_10m_admin_1_states_provinces_lines", 3.5, None, None),
+    (LAYER_COUNTRY, "ne_10m_admin_0_boundary_lines_land", 0.0, None, "border"),
 ]
 
-LABEL_COUNTRY, LABEL_STATE, LABEL_CITY = range(3)
+LABEL_COUNTRY, LABEL_STATE, LABEL_CITY, LABEL_MARINE, LABEL_LANDFORM = range(5)
+
+LANDFORM_KEEP_CLASSES = {
+    "mountain range",
+    "range/mtn",
+    "desert",
+    "plateau",
+    "plains",
+    "basin",
+    "peninsula",
+    "tundra",
+}
 
 
 def log(*args):
@@ -121,8 +151,8 @@ def border_kind(rec) -> int:
 
 
 def load_layers(src: Path):
-    feats = []  # (layer, minzoom, kind, projected geometry)
-    for layer, name, default_mz, kind_fn in LAYERS:
+    feats = []  # (layer, minzoom, max_level, kind, projected geometry)
+    for layer, name, default_mz, max_level, kind_fn in LAYERS:
         path = src / name / f"{name}.shp"
         r = shapefile.Reader(str(path))
         n = 0
@@ -137,27 +167,36 @@ def load_layers(src: Path):
                 mz = default_mz
             if mz < 0 or mz > 20:
                 mz = default_mz
-            # Keep continental views clean: urban polygons at z5+, highways at z5+, secondary roads at z7+.
+
+            # Clean zoom thresholds per layer
             if layer == LAYER_URBAN:
                 mz = max(mz, 4.5)
+            elif layer == LAYER_RIVER:
+                mz = max(mz, 4.5)
+            elif layer == LAYER_STATE:
+                mz = max(mz, 3.5)
+            elif layer == LAYER_GLACIER:
+                mz = min(mz, 3.0) if field(rec, "scalerank", default=6) <= 3 else max(mz, 4.5)
+
             kind = 0
             if kind_fn == "road":
                 kind = road_kind(rec)
                 if kind == 0:
                     mz = max(mz, 5.0)
                 elif kind == 1:
-                    mz = max(mz, 7.0)
+                    mz = max(mz, 8.0)
             elif kind_fn == "border":
                 kind = border_kind(rec)
             if kind == 255:
                 continue
+
             g = to_shape(sr.shape.__geo_interface__)
             g = shapely.transform(g, project_coords)
             if g.is_empty:
                 continue
             if layer in POLYGON_LAYERS and not g.is_valid:
                 g = shapely.make_valid(g)
-            feats.append((layer, mz, kind, g))
+            feats.append((layer, mz, max_level, kind, g))
             n += 1
         log(f"  {name}: {n} features")
     return feats
@@ -175,7 +214,6 @@ def varint(out: bytearray, v: int):
 
 
 def parts_of(g, polygon: bool):
-    """Yield coordinate arrays (rings for polygons, lines otherwise)."""
     if g.is_empty:
         return
     gt = g.geom_type
@@ -227,25 +265,29 @@ def encode_feature(out: bytearray, layer, mz, kind, g, z, tx, ty) -> int:
 
 
 def build_level(feats, level, next_level, stats):
-    # Simplify for the deepest zoom this level is drawn at (a level-z tile is
-    # drawn up to 2x, so next_level is the effective zoom); the top level keeps
-    # detail for ~z10 because it is overzoomed to street zooms.
-    eff = next_level if next_level is not None else 10
+    # Use tighter simplification at overview levels (z0/z2/z4) so HiDPI / 2x screens
+    # never see coarse jagged coastlines when zoomed out.
+    eff = (next_level + 1) if next_level is not None else 10
     px_world = 1.0 / (256.0 * (1 << eff))
-    tol = 0.6 * px_world
-    min_area = (1.5 * px_world) ** 2
+    tol = 0.45 * px_world
+    bathy_tol = 1.6 * px_world  # bathymetry contours are soft background fills
+    min_area = (1.2 * px_world) ** 2
     max_mz = (next_level - 0.01) if next_level is not None else 99.0
 
     geoms, meta = [], []
-    for layer, mz, kind, g in feats:
+    for layer, mz, max_lv, kind, g in feats:
+        if max_lv is not None and level > max_lv:
+            continue
         if mz > max_mz:
             continue
-        if layer in POLYGON_LAYERS and g.area < min_area:
+        is_bathy = layer in (LAYER_BATHY_200, LAYER_BATHY_2000, LAYER_BATHY_4000)
+        area_cut = (min_area * 12.0) if is_bathy else min_area
+        if layer in POLYGON_LAYERS and g.area < area_cut:
             continue
-        sg = shapely.simplify(g, tol, preserve_topology=layer in POLYGON_LAYERS)
+        sg = shapely.simplify(g, bathy_tol if is_bathy else tol, preserve_topology=layer in POLYGON_LAYERS)
         if sg.is_empty:
             continue
-        if layer in POLYGON_LAYERS and sg.area < min_area:
+        if layer in POLYGON_LAYERS and sg.area < area_cut:
             continue
         geoms.append(sg)
         meta.append((layer, mz, kind))
@@ -259,7 +301,6 @@ def build_level(feats, level, next_level, stats):
             return
         if z == level:
             out = bytearray()
-            # Draw order: polygons first (land, urban, lakes), then lines.
             order = sorted(range(len(idx)), key=lambda i: (meta[idx[i]][0], meta[idx[i]][1]))
             for i in order:
                 layer, mz, kind = meta[idx[i]]
@@ -269,7 +310,7 @@ def build_level(feats, level, next_level, stats):
             return
         cz = z + 1
         n = 1 << cz
-        b = BUFFER / EXTENT / (1 << level)  # buffer in world units at the target level
+        b = BUFFER / EXTENT / (1 << level)
         bounds = shapely.bounds(gs)
         for cy in (2 * y, 2 * y + 1):
             for cx in (2 * x, 2 * x + 1):
@@ -291,27 +332,105 @@ def build_level(feats, level, next_level, stats):
 
 
 # ---------------------------------------------------------------------------
-# Labels
+# Shaded Relief Pyramid (GRAY_50M_SR.tif -> Web Mercator grayscale JPEG tiles)
 
-LABEL_FONT_PX = {  # (kind, sizeClass) -> pixel size; mirrored in src/basemap.cpp
-    (LABEL_COUNTRY, 0): 13, (LABEL_COUNTRY, 1): 12, (LABEL_COUNTRY, 2): 11,
+def build_relief_pyramid(src: Path):
+    tif_path = src / "GRAY_50M_SR" / "GRAY_50M_SR.tif"
+    if not tif_path.exists():
+        log("  GRAY_50M_SR.tif not found; skipping shaded relief")
+        return [{} for _ in RELIEF_LEVELS]
+
+    log("  loading GRAY_50M_SR.tif")
+    arr = np.asarray(Image.open(tif_path).convert("L"), dtype=np.uint8)
+    H, W = arr.shape
+    # Natural Earth GRAY_50M_SR uses ~204 for flat plains/ocean; normalize contrast slightly
+    # so terrain ridges/valleys pop subtly when blended over land in both dark & light themes.
+    median_val = float(np.median(arr))
+    log(f"  relief raster {W}x{H}, median={median_val:.1f}")
+
+    relief_levels = []
+    for lv in RELIEF_LEVELS:
+        n = 1 << lv
+        tiles = {}
+        # Precompute pixel-center y -> latitude -> source row once per tile row
+        ys_local = (np.arange(RELIEF_TILE_PX, dtype=np.float64) + 0.5) / RELIEF_TILE_PX
+        xs_local = (np.arange(RELIEF_TILE_PX, dtype=np.float64) + 0.5) / RELIEF_TILE_PX
+
+        for ty in range(n):
+            wy = (ty + ys_local) / n
+            lat = np.degrees(np.arctan(np.sinh(math.pi * (1.0 - 2.0 * wy))))
+            sy = np.clip(((90.0 - lat) / 180.0) * (H - 1), 0.0, H - 1.0001)
+            y0 = sy.astype(np.int32)
+            y1 = np.minimum(y0 + 1, H - 1)
+            fy = (sy - y0)[:, None]
+
+            for tx in range(n):
+                wx = (tx + xs_local) / n
+                lon = wx * 360.0 - 180.0
+                sx = np.clip(((lon + 180.0) / 360.0) * (W - 1), 0.0, W - 1.0001)
+                x0 = sx.astype(np.int32)
+                x1 = np.minimum(x0 + 1, W - 1)
+                fx = (sx - x0)[None, :]
+
+                # Bilinear sample
+                c00 = arr[y0[:, None], x0[None, :]].astype(np.float32)
+                c01 = arr[y0[:, None], x1[None, :]].astype(np.float32)
+                c10 = arr[y1[:, None], x0[None, :]].astype(np.float32)
+                c11 = arr[y1[:, None], x1[None, :]].astype(np.float32)
+                sampled = (c00 * (1 - fx) + c01 * fx) * (1 - fy) + (c10 * (1 - fx) + c11 * fx) * fy
+
+                # Skip completely flat ocean/ice tiles (std < 1.2)
+                if float(np.std(sampled)) < 1.2:
+                    continue
+
+                # Center around 128 so Renderer can compute (gray - 128) cleanly for light/dark shading
+                centered = np.clip(128.0 + (sampled - median_val) * 2.1, 0.0, 255.0).astype(np.uint8)
+                buf = io.BytesIO()
+                Image.fromarray(centered, mode="L").save(buf, format="JPEG", quality=76, optimize=True)
+                tiles[(tx, ty)] = buf.getvalue()
+
+        sz = sum(len(v) for v in tiles.values())
+        log(f"  relief level {lv}: {len(tiles)}/{n*n} tiles, {sz / 1e6:.2f} MB")
+        relief_levels.append(tiles)
+    return relief_levels
+
+
+# ---------------------------------------------------------------------------
+# Labels (Natural Earth Countries, States, Populated Places, Marine, Landforms + GeoNames cities15000)
+
+LABEL_FONT_PX = {
+    (LABEL_COUNTRY, 0): 14, (LABEL_COUNTRY, 1): 12, (LABEL_COUNTRY, 2): 11,
     (LABEL_STATE, 0): 11,
-    (LABEL_CITY, 0): 13, (LABEL_CITY, 1): 12, (LABEL_CITY, 2): 11,
+    (LABEL_CITY, 0): 13, (LABEL_CITY, 1): 12, (LABEL_CITY, 2): 11, (LABEL_CITY, 3): 11,
+    (LABEL_MARINE, 0): 13, (LABEL_MARINE, 1): 11,
+    (LABEL_LANDFORM, 0): 11, (LABEL_LANDFORM, 1): 10,
 }
+
+
+def wrap_ocean_name(name: str) -> str:
+    words = name.split()
+    if len(words) >= 3 and len(name) > 15:
+        mid = len(words) // 2
+        return " ".join(words[:mid]) + "\n" + " ".join(words[mid:])
+    return name
 
 
 def label_box(kind, size_class, text):
     px = LABEL_FONT_PX[(kind, size_class)]
-    w = len(text) * px * (0.78 if kind == LABEL_COUNTRY else 0.66) + 12
-    h = px + 8
-    if kind == LABEL_CITY:  # dot at the anchor, text centered just above it
+    lines = text.split("\n")
+    max_len = max(len(ln) for ln in lines)
+    factor = 0.84 if kind in (LABEL_COUNTRY, LABEL_MARINE) else 0.68
+    w = max_len * px * factor + 14
+    h = len(lines) * (px + 4) + 6
+    if kind == LABEL_CITY:
         return (-w / 2, -h - 4, w / 2, 5)
     return (-w / 2, -h / 2, w / 2, h / 2)
 
 
 def load_labels(src: Path):
-    labels = []  # dicts: kind, size, name, wx, wy, minz, maxz, prio
+    labels = []
 
+    # 1. Countries
     r = shapefile.Reader(str(src / "ne_10m_admin_0_countries" / "ne_10m_admin_0_countries.shp"))
     for rec in r.iterRecords():
         rec = rec.as_dict()
@@ -329,6 +448,62 @@ def load_labels(src: Path):
         labels.append(dict(kind=LABEL_COUNTRY, size=size, name=name, wx=wx, wy=wy,
                            minz=minz, maxz=maxz, prio=(0, lr, minz)))
 
+    # 2. Marine labels (Oceans, Seas, Bays, Gulfs)
+    marine_path = src / "ne_10m_geography_marine_polys" / "ne_10m_geography_marine_polys.shp"
+    if marine_path.exists():
+        r = shapefile.Reader(str(marine_path))
+        for sr in r.iterShapeRecords():
+            if not sr.shape.points:
+                continue
+            rec = sr.record.as_dict()
+            fcla = (field(rec, "featurecla", default="") or "").lower()
+            name = field(rec, "label", "name_en", "name")
+            if not name:
+                continue
+            srk = int(field(rec, "scalerank", default=6))
+            minz = float(field(rec, "min_label", default=3.0))
+            maxz = float(field(rec, "max_label", default=7.0))
+            if srk > 5 and fcla != "ocean":
+                continue
+            g = to_shape(sr.shape.__geo_interface__)
+            pt = g.representative_point()
+            wx, wy = project_point(pt.x, pt.y)
+            is_ocean = fcla == "ocean"
+            disp = wrap_ocean_name(name.strip().upper()) if is_ocean else name.strip().upper()
+            size = 0 if is_ocean else 1
+            if is_ocean:
+                minz = min(minz, 1.0)
+                maxz = min(maxz, 5.5)
+            labels.append(dict(kind=LABEL_MARINE, size=size, name=disp, wx=wx, wy=wy,
+                               minz=minz, maxz=maxz, prio=(1 if is_ocean else 4, srk, minz)))
+
+    # 3. Landform labels (Major Mountain Ranges, Deserts, Plateaus)
+    reg_path = src / "ne_10m_geography_regions_polys" / "ne_10m_geography_regions_polys.shp"
+    if reg_path.exists():
+        r = shapefile.Reader(str(reg_path))
+        for sr in r.iterShapeRecords():
+            if not sr.shape.points:
+                continue
+            rec = sr.record.as_dict()
+            fcla = (field(rec, "FEATURECLA", default="") or "").lower()
+            if fcla not in LANDFORM_KEEP_CLASSES:
+                continue
+            srk = int(field(rec, "SCALERANK", default=8))
+            if srk > 3:
+                continue
+            name = field(rec, "LABEL", "NAME_EN", "NAME")
+            if not name:
+                continue
+            minz = max(2.0, float(field(rec, "MIN_LABEL", default=3.0)))
+            maxz = min(7.5, float(field(rec, "MAX_LABEL", default=7.0)))
+            g = to_shape(sr.shape.__geo_interface__)
+            pt = g.representative_point()
+            wx, wy = project_point(pt.x, pt.y)
+            size = 0 if srk <= 1 else 1
+            labels.append(dict(kind=LABEL_LANDFORM, size=size, name=name.strip().upper(), wx=wx, wy=wy,
+                               minz=minz, maxz=maxz, prio=(5, srk, minz)))
+
+    # 4. States / Provinces
     r = shapefile.Reader(str(src / "ne_10m_admin_1_states_provinces" / "ne_10m_admin_1_states_provinces.shp"))
     for rec in r.iterRecords():
         rec = rec.as_dict()
@@ -338,15 +513,17 @@ def load_labels(src: Path):
         lon, lat = field(rec, "longitude"), field(rec, "latitude")
         if not name or lon is None or lat is None:
             continue
-        minz = float(field(rec, "min_label", default=6))
+        minz = max(3.5, float(field(rec, "min_label", default=6)))
         maxz = float(field(rec, "max_label", default=11))
         if minz > 10:
             continue
         wx, wy = project_point(float(lon), float(lat))
         lr = int(field(rec, "labelrank", default=5))
         labels.append(dict(kind=LABEL_STATE, size=0, name=name, wx=wx, wy=wy,
-                           minz=minz, maxz=maxz, prio=(2, lr, minz)))
+                           minz=minz, maxz=maxz, prio=(3, lr, minz)))
 
+    # 5. Natural Earth Populated Places (major/regional cities)
+    ne_city_grid = defaultdict(list)  # spatial hash for deduplicating GeoNames
     r = shapefile.Reader(str(src / "ne_10m_populated_places" / "ne_10m_populated_places.shp"))
     for rec in r.iterRecords():
         rec = rec.as_dict()
@@ -354,14 +531,62 @@ def load_labels(src: Path):
         lon, lat = field(rec, "LONGITUDE"), field(rec, "LATITUDE")
         if not name or lon is None or lat is None:
             continue
+        lon_f, lat_f = float(lon), float(lat)
         minz = float(field(rec, "MIN_ZOOM", default=7))
         sr = int(field(rec, "SCALERANK", default=8))
         pop = int(field(rec, "POP_MAX", default=0) or 0)
         size = 0 if sr <= 2 else (1 if sr <= 5 else 2)
-        cls = 1 if sr <= 3 else 3  # major cities outrank state names
-        wx, wy = project_point(float(lon), float(lat))
+        cls = 2 if sr <= 3 else 6
+        wx, wy = project_point(lon_f, lat_f)
         labels.append(dict(kind=LABEL_CITY, size=size, name=name, wx=wx, wy=wy,
                            minz=minz, maxz=99.0, prio=(cls, sr, -pop)))
+        ne_city_grid[(int(round(lat_f * 4)), int(round(lon_f * 4)))].append((lat_f, lon_f, name.lower()))
+
+    # 6. GeoNames cities15000 (towns & suburbs worldwide at z7..15 + offline geocoding/search)
+    geo_path = src / "cities15000.txt"
+    geo_added = 0
+    if geo_path.exists():
+        with geo_path.open("r", encoding="utf-8") as f:
+            for line in f:
+                cols = line.rstrip("\n").split("\t")
+                if len(cols) < 15:
+                    continue
+                name = cols[1].strip()
+                if not name or len(name) > 40:
+                    continue
+                try:
+                    lat_f = float(cols[4])
+                    lon_f = float(cols[5])
+                    pop = int(cols[14] or 0)
+                except ValueError:
+                    continue
+                if pop < 15000:
+                    continue
+
+                # Skip if already represented by a nearby Natural Earth city (~12 km)
+                glat, glon = int(round(lat_f * 4)), int(round(lon_f * 4))
+                dup = False
+                for dlat in (-1, 0, 1):
+                    for dlon in (-1, 0, 1):
+                        for nlat, nlon, nname in ne_city_grid.get((glat + dlat, glon + dlon), ()):
+                            dist2 = (lat_f - nlat) ** 2 + ((lon_f - nlon) * math.cos(math.radians(lat_f))) ** 2
+                            if dist2 < 0.012 or (dist2 < 0.08 and nname == name.lower()):
+                                dup = True
+                                break
+                        if dup:
+                            break
+                    if dup:
+                        break
+                if dup:
+                    continue
+
+                minz = 7.0 if pop >= 200000 else (8.0 if pop >= 60000 else 9.0)
+                size = 2 if pop >= 100000 else 3
+                wx, wy = project_point(lon_f, lat_f)
+                labels.append(dict(kind=LABEL_CITY, size=size, name=name, wx=wx, wy=wy,
+                                   minz=minz, maxz=99.0, prio=(7, 0 if pop >= 100000 else 1, -pop)))
+                geo_added += 1
+        log(f"  cities15000: added {geo_added} non-duplicate cities/towns")
 
     labels.sort(key=lambda l: l["prio"])
     return labels
@@ -376,13 +601,11 @@ def place_labels(labels):
         grid = defaultdict(list)
         placed = 0
         for l in labels:
-            # A level-z tile is drawn at zooms [z, z+1); show a label if it is
-            # eligible anywhere in that range (fractional NE min zooms).
             if l["minz"] >= z + 1 or l["maxz"] < z:
                 continue
             bx0, by0, bx1, by1 = label_box(l["kind"], l["size"], l["name"])
             x, y = l["wx"] * world, l["wy"] * world
-            box = (x + bx0 - 4, y + by0 - 3, x + bx1 + 4, y + by1 + 3)
+            box = (x + bx0 - 5, y + by0 - 4, x + bx1 + 5, y + by1 + 4)
             cx0, cy0 = int(box[0] // cell), int(box[1] // cell)
             cx1, cy1 = int(box[2] // cell), int(box[3] // cell)
             hit = False
@@ -428,7 +651,7 @@ def main():
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
 
-    log("loading layers")
+    log("loading vector layers")
     feats = load_layers(args.src)
 
     level_tiles = []
@@ -439,24 +662,31 @@ def main():
         tiles = build_level(feats, level, nxt, stats)
         level_tiles.append({k: qcompress(bytes(v)) for k, v in tiles.items()})
         size = sum(len(v) for v in level_tiles[-1].values())
-        log(f"  level {level}: {len(tiles)} tiles, {size / 1e6:.2f} MB, points {dict(stats)}")
+        log(f"  level {level}: {len(tiles)} tiles, {size / 1e6:.2f} MB")
         for k, v in stats.items():
             layer_points[k] += v
+
+    log("building shaded relief pyramid")
+    relief_tiles = build_relief_pyramid(args.src)
 
     log("placing labels")
     labels = place_labels(load_labels(args.src))
     label_blob = qcompress(encode_labels(labels))
     log(f"  {len(labels)} labels, {len(label_blob) / 1e6:.2f} MB")
 
-    header = bytearray(b"CBM1")
+    header = bytearray(b"CBM2")
     header += struct.pack("<HBBB", VERSION, EXTENT.bit_length() - 1, BUFFER.bit_length() - 1, len(LEVELS))
     header += bytes(LEVELS)
     label_fixup = len(header)
     header += struct.pack("<II", 0, 0)
-    index_len = sum(4 + 12 * len(t) for t in level_tiles)
+    header += struct.pack("<B", len(RELIEF_LEVELS))
+    header += bytes(RELIEF_LEVELS)
+
+    index_len = sum(4 + 12 * len(t) for t in level_tiles) + sum(4 + 12 * len(t) for t in relief_tiles)
     offset = len(header) + index_len
     index = bytearray()
     blobs = []
+
     for tiles in level_tiles:
         index += struct.pack("<I", len(tiles))
         for (x, y) in sorted(tiles, key=lambda k: k[0] | (k[1] << 16)):
@@ -464,13 +694,20 @@ def main():
             index += struct.pack("<III", x | (y << 16), offset, len(blob))
             blobs.append(blob)
             offset += len(blob)
+
+    for tiles in relief_tiles:
+        index += struct.pack("<I", len(tiles))
+        for (x, y) in sorted(tiles, key=lambda k: k[0] | (k[1] << 16)):
+            blob = tiles[(x, y)]
+            index += struct.pack("<III", x | (y << 16), offset, len(blob))
+            blobs.append(blob)
+            offset += len(blob)
+
     struct.pack_into("<II", header, label_fixup, offset, len(label_blob))
     data = bytes(header) + bytes(index) + b"".join(blobs) + label_blob
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_bytes(data)
-    names = ["land", "urban", "lake", "river", "road", "state", "country"]
-    log("points per layer (all levels): " + ", ".join(f"{names[k]}={v}" for k, v in sorted(layer_points.items())))
     log(f"wrote {args.out} ({len(data) / 1e6:.2f} MB)")
 
 

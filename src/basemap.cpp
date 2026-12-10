@@ -4,8 +4,6 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QFont>
-#include <QFontMetricsF>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPen>
@@ -20,13 +18,19 @@ namespace chitra {
 
 namespace {
 
-constexpr quint16 kSupportedVersion = 1;
+constexpr quint16 kSupportedVersion = 2;
 constexpr int kMaxLabelZoom = 15;
 constexpr double kWorldScale = 4294967296.0; // 2^32
+constexpr double kPi = 3.14159265358979323846;
+constexpr double kEarthRadiusKm = 6371.0;
 
 struct Palette {
-    QColor ocean;
+    QColor ocean;       // shallow coastal shelf
+    QColor bathy200;    // 200 m
+    QColor bathy2000;   // 2000 m
+    QColor bathy4000;   // 4000 m abyss
     QColor land;
+    QColor glacier;
     QColor coastline;
     QColor urban;
     QColor lake;
@@ -36,57 +40,49 @@ struct Palette {
     QColor roadMinor;
     QColor stateBorder;
     QColor countryBorder;
-    QColor countryLabel;
-    QColor stateLabel;
-    QColor cityMajorLabel;
-    QColor cityMinorLabel;
-    QColor cityDot;
-    QColor cityDotRing;
-    QColor labelHalo;
+    double reliefStrength = 0.0;
 };
 
 Palette paletteForStyle(const QString &style) {
     if (style == QLatin1String("light")) {
         return Palette{
-            QColor(QStringLiteral("#D8E5F0")), // ocean (matches MapView.qml)
+            QColor(QStringLiteral("#D4E3F0")), // ocean shelf
+            QColor(QStringLiteral("#CBDCED")), // 200 m
+            QColor(QStringLiteral("#C2D6E8")), // 2000 m
+            QColor(QStringLiteral("#B9CFE3")), // 4000 m
             QColor(QStringLiteral("#F2F0EB")), // land
-            QColor(QStringLiteral("#B6C7D6")), // coastline
+            QColor(QStringLiteral("#F9FBFD")), // glacier
+            QColor(QStringLiteral("#AEC0D1")), // coastline
             QColor(QStringLiteral("#E5E2DA")), // urban
-            QColor(QStringLiteral("#D8E5F0")), // lake
-            QColor(QStringLiteral("#B6C7D6")), // lakeStroke
-            QColor(QStringLiteral("#B7D1E6")), // river
-            QColor(QStringLiteral("#CEC6B8")), // roadMajor
-            QColor(QStringLiteral("#DDD7CC")), // roadMinor
-            QColor(QStringLiteral("#CBD1D8")), // stateBorder
-            QColor(QStringLiteral("#9AA7B5")), // countryBorder
-            QColor(QStringLiteral("#4F5D6B")), // countryLabel
-            QColor(QStringLiteral("#6E7B88")), // stateLabel
-            QColor(QStringLiteral("#252F3A")), // cityMajorLabel
-            QColor(QStringLiteral("#48535F")), // cityMinorLabel
-            QColor(QStringLiteral("#465361")), // cityDot
-            QColor(QStringLiteral("#F2F0EB")), // cityDotRing
-            QColor(242, 240, 235, 224),        // labelHalo
+            QColor(QStringLiteral("#CCDCEA")), // lake
+            QColor(QStringLiteral("#AEC0D1")), // lakeStroke
+            QColor(QStringLiteral("#AECBE3")), // river
+            QColor(QStringLiteral("#D2C9BB")), // roadMajor
+            QColor(QStringLiteral("#E0DACE")), // roadMinor
+            QColor(QStringLiteral("#C5CDD6")), // stateBorder
+            QColor(QStringLiteral("#92A0AF")), // countryBorder
+            0.30,                              // reliefStrength
         };
     }
+    // Refined dark cartography: clear continent-vs-ocean separation (dL* ~9)
+    // with subtle bathymetry depth and subdued state lines.
     return Palette{
-        QColor(QStringLiteral("#121C26")), // ocean (matches MapView.qml)
-        QColor(QStringLiteral("#1E252D")), // land
-        QColor(QStringLiteral("#2E3B49")), // coastline
-        QColor(QStringLiteral("#26303B")), // urban
-        QColor(QStringLiteral("#14212D")), // lake
-        QColor(QStringLiteral("#293746")), // lakeStroke
-        QColor(QStringLiteral("#1B3145")), // river
-        QColor(QStringLiteral("#3D4B5B")), // roadMajor
-        QColor(QStringLiteral("#2F3B48")), // roadMinor
-        QColor(QStringLiteral("#334150")), // stateBorder
-        QColor(QStringLiteral("#4F6277")), // countryBorder
-        QColor(QStringLiteral("#96AABB")), // countryLabel
-        QColor(QStringLiteral("#728598")), // stateLabel
-        QColor(QStringLiteral("#CDD9E5")), // cityMajorLabel
-        QColor(QStringLiteral("#9DB0C3")), // cityMinorLabel
-        QColor(QStringLiteral("#A6BCD1")), // cityDot
-        QColor(QStringLiteral("#1E252D")), // cityDotRing
-        QColor(30, 37, 45, 224),           // labelHalo
+        QColor(QStringLiteral("#132030")), // ocean shelf
+        QColor(QStringLiteral("#101B29")), // 200 m
+        QColor(QStringLiteral("#0D1622")), // 2000 m
+        QColor(QStringLiteral("#0A121C")), // 4000 m
+        QColor(QStringLiteral("#232A32")), // land
+        QColor(QStringLiteral("#2E3742")), // glacier
+        QColor(QStringLiteral("#3B4A5B")), // coastline
+        QColor(QStringLiteral("#2C3540")), // urban
+        QColor(QStringLiteral("#111D2B")), // lake
+        QColor(QStringLiteral("#303F50")), // lakeStroke
+        QColor(QStringLiteral("#1D354C")), // river
+        QColor(QStringLiteral("#425162")), // roadMajor
+        QColor(QStringLiteral("#33404F")), // roadMinor
+        QColor(QStringLiteral("#374555")), // stateBorder
+        QColor(QStringLiteral("#596E84")), // countryBorder
+        0.24,                              // reliefStrength
     };
 }
 
@@ -118,37 +114,75 @@ qint64 unzigzag(quint64 v) {
     return qint64((v >> 1) ^ (~(v & 1ULL) + 1ULL));
 }
 
-int labelFontPx(quint8 kind, quint8 sizeClass) {
-    switch (kind) {
-    case Basemap::LabelCountry:
-        return sizeClass == 0 ? 13 : (sizeClass == 1 ? 12 : 11);
-    case Basemap::LabelState:
-        return 11;
-    case Basemap::LabelCity:
-        return sizeClass == 0 ? 13 : (sizeClass == 1 ? 12 : 11);
-    default:
-        return 11;
-    }
+double worldXToLon(double wx) {
+    double r = std::fmod(wx, 1.0);
+    if (r < 0.0)
+        r += 1.0;
+    return r * 360.0 - 180.0;
 }
 
-void drawHaloText(QPainter &painter, const QFont &font, const QPointF &baselinePos,
-                  const QString &text, const QColor &fill, const QColor &halo) {
-    QPainterPath path;
-    path.addText(baselinePos, font, text);
-    QPen haloPen(halo, 3.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
-    painter.setPen(haloPen);
-    painter.setBrush(Qt::NoBrush);
-    painter.drawPath(path);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(fill);
-    painter.drawPath(path);
+double worldYToLat(double wy) {
+    const double clamped = std::clamp(wy, 0.0, 1.0);
+    const double n = kPi * (1.0 - 2.0 * clamped);
+    return std::atan(std::sinh(n)) * 180.0 / kPi;
+}
+
+double lonToWorldX(double lon) {
+    double r = std::fmod(lon + 180.0, 360.0);
+    if (r < 0.0)
+        r += 360.0;
+    return r / 360.0;
+}
+
+double latToWorldY(double lat) {
+    const double clamped = std::clamp(lat, -85.05112878, 85.05112878);
+    const double s = std::sin(clamped * kPi / 180.0);
+    return 0.5 - std::log((1.0 + s) / (1.0 - s)) / (4.0 * kPi);
+}
+
+double haversineKm(double lat1, double lon1, double lat2, double lon2) {
+    const double dLat = (lat2 - lat1) * kPi / 180.0;
+    const double dLon = (lon2 - lon1) * kPi / 180.0;
+    const double a = std::sin(dLat * 0.5) * std::sin(dLat * 0.5)
+        + std::cos(lat1 * kPi / 180.0) * std::cos(lat2 * kPi / 180.0)
+            * std::sin(dLon * 0.5) * std::sin(dLon * 0.5);
+    return 2.0 * kEarthRadiusKm * std::asin(std::min(1.0, std::sqrt(a)));
+}
+
+// Converts a grayscale relief image (centered at 128) into a transparent
+// highlight/shadow overlay where 128 is fully transparent (preserving flat land color).
+QImage reliefToShadingOverlay(const QImage &grayImg) {
+    const QImage src = (grayImg.format() == QImage::Format_Grayscale8)
+        ? grayImg
+        : grayImg.convertToFormat(QImage::Format_Grayscale8);
+    QImage out(src.size(), QImage::Format_ARGB32_Premultiplied);
+    const int w = src.width();
+    const int h = src.height();
+    for (int y = 0; y < h; ++y) {
+        const uchar *sp = src.constScanLine(y);
+        auto *dp = reinterpret_cast<QRgb *>(out.scanLine(y));
+        for (int x = 0; x < w; ++x) {
+            const int d = int(sp[x]) - 128;
+            if (std::abs(d) <= 4) {
+                dp[x] = 0;
+            } else if (d > 0) {
+                const int a = std::min(255, (d - 4) * 2);
+                dp[x] = qRgba(a, a, a, a); // premultiplied white highlight
+            } else {
+                const int a = std::min(255, (-d - 4) * 2);
+                dp[x] = qRgba(0, 0, 0, a); // premultiplied black shadow
+            }
+        }
+    }
+    return out;
 }
 
 } // namespace
 
 Basemap::Basemap(QString filePath)
     : m_configuredPath(std::move(filePath)),
-      m_tileCache(kDecodedTileCacheBytes) {}
+      m_tileCache(kDecodedTileCacheBytes),
+      m_reliefCache(kReliefTileCacheBytes) {}
 
 Basemap::~Basemap() = default;
 
@@ -210,6 +244,7 @@ bool Basemap::ensureLoaded() {
     m_valid = loadLocked();
     if (!m_valid) {
         m_levels.clear();
+        m_reliefLevels.clear();
         m_labels.clear();
     }
     return m_valid;
@@ -218,13 +253,17 @@ bool Basemap::ensureLoaded() {
 void Basemap::clearCache() {
     QMutexLocker locker(&m_mutex);
     m_tileCache.clear();
+    m_reliefCache.clear();
 }
 
 void Basemap::unload() {
     QMutexLocker locker(&m_mutex);
     m_tileCache.clear();
+    m_reliefCache.clear();
     m_levels.clear();
     m_levels.squeeze();
+    m_reliefLevels.clear();
+    m_reliefLevels.squeeze();
     m_labels.clear();
     m_labels.squeeze();
     m_loadAttempted = false;
@@ -241,11 +280,11 @@ bool Basemap::loadLocked() {
         return false;
 
     const qint64 fileSize = f.size();
-    if (fileSize < 17)
+    if (fileSize < 18)
         return false;
 
     const QByteArray fixedHdr = f.read(9);
-    if (fixedHdr.size() != 9 || std::memcmp(fixedHdr.constData(), "CBM1", 4) != 0)
+    if (fixedHdr.size() != 9 || std::memcmp(fixedHdr.constData(), "CBM2", 4) != 0)
         return false;
 
     const auto *h = reinterpret_cast<const uchar *>(fixedHdr.constData());
@@ -261,8 +300,8 @@ bool Basemap::loadLocked() {
     m_extent = 1 << extentShift;
     m_buffer = 1 << bufferShift;
 
-    const QByteArray levelsAndLabels = f.read(qint64(levelCount) + 8);
-    if (levelsAndLabels.size() != qint64(levelCount) + 8)
+    const QByteArray levelsAndLabels = f.read(qint64(levelCount) + 9);
+    if (levelsAndLabels.size() != qint64(levelCount) + 9)
         return false;
 
     const auto *lp = reinterpret_cast<const uchar *>(levelsAndLabels.constData());
@@ -282,34 +321,60 @@ bool Basemap::loadLocked() {
     if (quint64(labelOffset) + quint64(labelLength) > quint64(fileSize))
         return false;
 
-    for (int i = 0; i < levelCount; ++i) {
-        uchar countBuf[4];
-        if (f.read(reinterpret_cast<char *>(countBuf), 4) != 4)
-            return false;
-        const quint32 tileCount = readU32LE(countBuf);
-        if (tileCount > 200000U)
-            return false;
-        const qint64 bytesNeeded = qint64(tileCount) * 12;
-        if (f.pos() + bytesNeeded > fileSize)
-            return false;
-        const QByteArray idxBuf = f.read(bytesNeeded);
-        if (idxBuf.size() != bytesNeeded)
-            return false;
+    const quint8 reliefLevelCount = lp[levelCount + 8];
+    if (reliefLevelCount > 12)
+        return false;
 
-        auto &tiles = m_levels[i].tiles;
-        tiles.resize(int(tileCount));
-        const auto *tp = reinterpret_cast<const uchar *>(idxBuf.constData());
-        quint32 prevKey = 0;
-        for (quint32 j = 0; j < tileCount; ++j) {
-            const quint32 key = readU32LE(tp + j * 12);
-            const quint32 off = readU32LE(tp + j * 12 + 4);
-            const quint32 len = readU32LE(tp + j * 12 + 8);
-            if ((j > 0 && key <= prevKey) || quint64(off) + quint64(len) > quint64(fileSize))
+    m_reliefLevels.clear();
+    if (reliefLevelCount > 0) {
+        const QByteArray rLevels = f.read(reliefLevelCount);
+        if (rLevels.size() != reliefLevelCount)
+            return false;
+        m_reliefLevels.resize(reliefLevelCount);
+        int prevRZ = -1;
+        for (int i = 0; i < reliefLevelCount; ++i) {
+            const int rz = uchar(rLevels.at(i));
+            if (rz <= prevRZ || rz > 14)
                 return false;
-            prevKey = key;
-            tiles[int(j)] = TileEntry{key, off, len};
+            prevRZ = rz;
+            m_reliefLevels[i].zoom = rz;
         }
     }
+
+    auto readIndexList = [&](QVector<LevelIndex> &list) -> bool {
+        for (int i = 0; i < list.size(); ++i) {
+            uchar countBuf[4];
+            if (f.read(reinterpret_cast<char *>(countBuf), 4) != 4)
+                return false;
+            const quint32 tileCount = readU32LE(countBuf);
+            if (tileCount > 200000U)
+                return false;
+            const qint64 bytesNeeded = qint64(tileCount) * 12;
+            if (f.pos() + bytesNeeded > fileSize)
+                return false;
+            const QByteArray idxBuf = f.read(bytesNeeded);
+            if (idxBuf.size() != bytesNeeded)
+                return false;
+
+            auto &tiles = list[i].tiles;
+            tiles.resize(int(tileCount));
+            const auto *tp = reinterpret_cast<const uchar *>(idxBuf.constData());
+            quint32 prevKey = 0;
+            for (quint32 j = 0; j < tileCount; ++j) {
+                const quint32 key = readU32LE(tp + j * 12);
+                const quint32 off = readU32LE(tp + j * 12 + 4);
+                const quint32 len = readU32LE(tp + j * 12 + 8);
+                if ((j > 0 && key <= prevKey) || quint64(off) + quint64(len) > quint64(fileSize))
+                    return false;
+                prevKey = key;
+                tiles[int(j)] = TileEntry{key, off, len};
+            }
+        }
+        return true;
+    };
+
+    if (!readIndexList(m_levels) || !readIndexList(m_reliefLevels))
+        return false;
 
     m_labels.clear();
     if (labelLength > 0) {
@@ -431,7 +496,7 @@ std::shared_ptr<const Basemap::DecodedTile> Basemap::loadSourceTile(int levelIdx
         auto it = std::lower_bound(tiles.begin(), tiles.end(), tileKey,
                                    [](const TileEntry &e, quint32 k) { return e.key < k; });
         if (it == tiles.end() || it->key != tileKey)
-            return nullptr; // Ocean-only tile (valid, just no features)
+            return nullptr;
         entry = *it;
         path = m_filePath;
     }
@@ -461,6 +526,50 @@ std::shared_ptr<const Basemap::DecodedTile> Basemap::loadSourceTile(int levelIdx
     return decoded;
 }
 
+std::shared_ptr<const QImage> Basemap::loadReliefTile(int reliefLevelIdx, int rx, int ry) {
+    const quint32 tileKey = quint32(rx) | (quint32(ry) << 16);
+    const quint64 cacheKey = (quint64(reliefLevelIdx) << 32) | quint64(tileKey);
+
+    TileEntry entry{};
+    QString path;
+    {
+        QMutexLocker locker(&m_mutex);
+        if (!m_valid || reliefLevelIdx < 0 || reliefLevelIdx >= m_reliefLevels.size())
+            return nullptr;
+        if (const auto *cached = m_reliefCache.object(cacheKey))
+            return *cached;
+
+        const auto &tiles = m_reliefLevels.at(reliefLevelIdx).tiles;
+        auto it = std::lower_bound(tiles.begin(), tiles.end(), tileKey,
+                                   [](const TileEntry &e, quint32 k) { return e.key < k; });
+        if (it == tiles.end() || it->key != tileKey)
+            return nullptr;
+        entry = *it;
+        path = m_filePath;
+    }
+
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly) || !f.seek(entry.offset))
+        return nullptr;
+    const QByteArray jpegBytes = f.read(entry.length);
+    if (jpegBytes.size() != qint64(entry.length))
+        return nullptr;
+
+    QImage gray;
+    if (!gray.loadFromData(jpegBytes, "JPG") || gray.isNull())
+        return nullptr;
+
+    auto overlay = std::make_shared<const QImage>(reliefToShadingOverlay(gray));
+    {
+        QMutexLocker locker(&m_mutex);
+        if (m_valid) {
+            const int cost = int(std::min<qint64>(overlay->sizeInBytes(), kReliefTileCacheBytes));
+            m_reliefCache.insert(cacheKey, new std::shared_ptr<const QImage>(overlay), std::max(1, cost));
+        }
+    }
+    return overlay;
+}
+
 QImage Basemap::renderTile(const QString &style, int z, int x, int y, int pixelSize) {
     if (pixelSize <= 0 || z < 0 || z > 19)
         return QImage();
@@ -473,7 +582,8 @@ QImage Basemap::renderTile(const QString &style, int z, int x, int y, int pixelS
     int levelIdx = 0;
     int srcZ = 0;
     int extent = 4096;
-    QVector<Label> visibleLabels;
+    int reliefIdx = -1;
+    int reliefZ = 0;
 
     {
         QMutexLocker locker(&m_mutex);
@@ -487,38 +597,14 @@ QImage Basemap::renderTile(const QString &style, int z, int x, int y, int pixelS
         srcZ = m_levels.at(levelIdx).zoom;
         extent = m_extent;
 
-        // Collect labels whose bounding box can intersect this tile (including
-        // horizontal wrap-around at the antimeridian).
-        const int labelBit = std::min(z, kMaxLabelZoom);
-        const quint16 zoomBit = quint16(1U << labelBit);
-        const double invTiles = 1.0 / double(numTiles);
-        const double padWorld = (180.0 / 256.0) * invTiles; // 180 logical px around tile
-        const double wyMin = std::max(0.0, y * invTiles - padWorld);
-        const double wyMax = std::min(1.0, (y + 1) * invTiles + padWorld);
-        const double wxMin = x * invTiles - padWorld;
-        const double wxMax = (x + 1) * invTiles + padWorld;
-
-        auto collectRange = [&](double lo, double hi) {
-            const quint32 uLo = quint32(std::clamp(std::floor(lo * kWorldScale), 0.0, kWorldScale - 1.0));
-            const quint32 uHi = quint32(std::clamp(std::ceil(hi * kWorldScale), 0.0, kWorldScale - 1.0));
-            const quint32 yLo = quint32(std::clamp(std::floor(wyMin * kWorldScale), 0.0, kWorldScale - 1.0));
-            const quint32 yHi = quint32(std::clamp(std::ceil(wyMax * kWorldScale), 0.0, kWorldScale - 1.0));
-            auto it = std::lower_bound(m_labels.begin(), m_labels.end(), uLo,
-                                       [](const Label &l, quint32 wx) { return l.worldX < wx; });
-            for (; it != m_labels.end() && it->worldX <= uHi; ++it) {
-                if ((it->zoomMask & zoomBit) && it->worldY >= yLo && it->worldY <= yHi)
-                    visibleLabels.push_back(*it);
+        // Fade shaded relief smoothly out by z=8 (resolution is 1:50m)
+        if (z <= 7 && !m_reliefLevels.isEmpty()) {
+            reliefIdx = 0;
+            for (int i = 0; i < m_reliefLevels.size(); ++i) {
+                if (m_reliefLevels.at(i).zoom <= z)
+                    reliefIdx = i;
             }
-        };
-
-        if (wxMin < 0.0) {
-            collectRange(0.0, std::min(1.0, wxMax));
-            collectRange(std::max(0.0, wxMin + 1.0), 1.0);
-        } else if (wxMax > 1.0) {
-            collectRange(std::max(0.0, wxMin), 1.0);
-            collectRange(0.0, std::min(1.0, wxMax - 1.0));
-        } else {
-            collectRange(wxMin, wxMax);
+            reliefZ = m_reliefLevels.at(reliefIdx).zoom;
         }
     }
 
@@ -527,13 +613,24 @@ QImage Basemap::renderTile(const QString &style, int z, int x, int y, int pixelS
     const int srcY = y >> dz;
     const std::shared_ptr<const DecodedTile> srcTile = loadSourceTile(levelIdx, srcX, srcY);
 
+    std::shared_ptr<const QImage> reliefTile;
+    int rdz = 0;
+    int rx = 0;
+    int ry = 0;
+    if (reliefIdx >= 0) {
+        rdz = std::max(0, z - reliefZ);
+        rx = x >> rdz;
+        ry = y >> rdz;
+        reliefTile = loadReliefTile(reliefIdx, rx, ry);
+    }
+
     const Palette pal = paletteForStyle(style);
     QImage img(pixelSize, pixelSize, QImage::Format_RGB32);
     img.fill(pal.ocean);
 
     QPainter painter(&img);
     painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.setRenderHint(QPainter::TextAntialiasing, true);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
 
     const double dpr = double(pixelSize) / 256.0;
 
@@ -561,26 +658,20 @@ QImage Basemap::renderTile(const QString &style, int z, int x, int y, int pixelS
             return pen;
         };
 
-        const QPen coastPen = makePen(pal.coastline, z >= 5 ? 0.9 : 0.7);
+        const QPen coastPen = makePen(pal.coastline, z >= 5 ? 0.95 : 0.8);
         const QPen lakePen = makePen(pal.lakeStroke, 0.7);
-        const QPen riverPen = makePen(pal.river, z >= 7 ? 1.1 : 0.75);
-        const QPen roadMajorPen = makePen(pal.roadMajor, z >= 9 ? 1.5 : (z >= 7 ? 1.15 : 0.85));
-        const QPen roadMinorPen = makePen(pal.roadMinor, z >= 9 ? 1.0 : 0.7);
-        QPen statePen = makePen(pal.stateBorder, z >= 6 ? 0.85 : 0.65);
-        statePen.setDashPattern({3.0, 3.0});
-        const QPen countryPen = makePen(pal.countryBorder, z >= 5 ? 1.25 : 0.9);
-        QPen countryDisputedPen = makePen(pal.countryBorder, z >= 5 ? 1.1 : 0.8);
+        const QPen riverPen = makePen(pal.river, z >= 7 ? 1.05 : 0.75);
+        const QPen roadMajorPen = makePen(pal.roadMajor, z >= 9 ? 1.35 : (z >= 7 ? 1.0 : 0.75));
+        const QPen roadMinorPen = makePen(pal.roadMinor, z >= 9 ? 0.85 : 0.65);
+        // State borders: faint solid below z5, subtle dashed z5+ (clamped to z >= 4 / 3.5+)
+        QPen statePen = makePen(pal.stateBorder, z >= 6 ? 0.8 : 0.65);
+        if (z >= 5)
+            statePen.setDashPattern({3.0, 3.0});
+        const QPen countryPen = makePen(pal.countryBorder, z >= 5 ? 1.25 : 0.95);
+        QPen countryDisputedPen = makePen(pal.countryBorder, z >= 5 ? 1.05 : 0.8);
         countryDisputedPen.setDashPattern({4.0, 3.0});
 
-        // Features in each tile are pre-sorted by layer (land, urban, lake, river, road, state, country).
-        for (const Feature &feat : srcTile->features) {
-            if (int(feat.minZoomTenths) > maxMzTenths)
-                continue;
-            if (feat.maxX < cullMinX || feat.minX > cullMaxX
-                || feat.maxY < cullMinY || feat.minY > cullMaxY)
-                continue;
-
-            const bool isPolygon = (feat.layer == LayerLand || feat.layer == LayerUrban || feat.layer == LayerLake);
+        auto buildPath = [](const Feature &feat, bool isPolygon) {
             QPainterPath path;
             path.setFillRule(Qt::OddEvenFill);
             for (const auto &pts : feat.parts) {
@@ -592,13 +683,100 @@ QImage Basemap::renderTile(const QString &style, int z, int x, int y, int pixelS
                 if (isPolygon)
                     path.closeSubpath();
             }
+            return path;
+        };
+
+        // Pass 1: Ocean bathymetry bands (0, 1, 2)
+        for (const Feature &feat : srcTile->features) {
+            if (feat.layer > LayerBathy4000)
+                break;
+            if (feat.maxX < cullMinX || feat.minX > cullMaxX
+                || feat.maxY < cullMinY || feat.minY > cullMaxY)
+                continue;
+            const QPainterPath path = buildPath(feat, true);
+            if (path.isEmpty())
+                continue;
+            painter.setPen(Qt::NoPen);
+            if (feat.layer == LayerBathy200)
+                painter.setBrush(pal.bathy200);
+            else if (feat.layer == LayerBathy2000)
+                painter.setBrush(pal.bathy2000);
+            else
+                painter.setBrush(pal.bathy4000);
+            painter.drawPath(path);
+        }
+
+        // Pass 2: Land fill (accumulate landPath to clip shaded relief cleanly onto land)
+        QPainterPath landClip;
+        landClip.setFillRule(Qt::OddEvenFill);
+        bool hasLand = false;
+        for (const Feature &feat : srcTile->features) {
+            if (feat.layer != LayerLand)
+                continue;
+            if (int(feat.minZoomTenths) > maxMzTenths)
+                continue;
+            if (feat.maxX < cullMinX || feat.minX > cullMaxX
+                || feat.maxY < cullMinY || feat.minY > cullMaxY)
+                continue;
+            const QPainterPath path = buildPath(feat, true);
+            if (path.isEmpty())
+                continue;
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(pal.land);
+            painter.drawPath(path);
+            landClip.addPath(path);
+            hasLand = true;
+        }
+
+        // Pass 2b: Subtle shaded relief clipped strictly inside land polygons
+        if (hasLand && reliefTile && !reliefTile->isNull()) {
+            double fade = 1.0;
+            if (z == 6)
+                fade = 0.65;
+            else if (z == 7)
+                fade = 0.30;
+            const double opacity = pal.reliefStrength * fade;
+            if (opacity > 0.01) {
+                painter.save();
+                painter.setClipPath(landClip);
+                painter.resetTransform();
+                painter.setOpacity(opacity);
+
+                const double rSpan = double(reliefTile->width()) / double(1 << rdz);
+                const double rx0 = double(x - (rx << rdz)) * rSpan;
+                const double ry0 = double(y - (ry << rdz)) * rSpan;
+                const QRectF srcRect(rx0, ry0, rSpan, rSpan);
+                painter.drawImage(QRectF(0, 0, pixelSize, pixelSize), *reliefTile, srcRect);
+                painter.restore();
+            }
+        }
+
+        // Pass 2c: Crisp coastline stroke over land + relief
+        if (hasLand) {
+            painter.setPen(coastPen);
+            painter.setBrush(Qt::NoBrush);
+            painter.drawPath(landClip);
+        }
+
+        // Pass 3: Glaciers, urban areas, lakes, rivers, roads, state & country borders
+        for (const Feature &feat : srcTile->features) {
+            if (feat.layer <= LayerLand)
+                continue;
+            if (int(feat.minZoomTenths) > maxMzTenths)
+                continue;
+            if (feat.maxX < cullMinX || feat.minX > cullMaxX
+                || feat.maxY < cullMinY || feat.minY > cullMaxY)
+                continue;
+
+            const bool isPolygon = (feat.layer == LayerGlacier || feat.layer == LayerUrban || feat.layer == LayerLake);
+            const QPainterPath path = buildPath(feat, isPolygon);
             if (path.isEmpty())
                 continue;
 
             switch (feat.layer) {
-            case LayerLand:
-                painter.setPen(coastPen);
-                painter.setBrush(pal.land);
+            case LayerGlacier:
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(pal.glacier);
                 painter.drawPath(path);
                 break;
             case LayerUrban:
@@ -637,76 +815,215 @@ QImage Basemap::renderTile(const QString &style, int z, int x, int y, int pixelS
         }
     }
 
-    // Draw labels in logical 256x256 tile space scaled by DPR.
-    if (!visibleLabels.isEmpty()) {
-        painter.resetTransform();
-        painter.scale(dpr, dpr);
+    painter.end();
+    return img;
+}
 
-        const double worldPx = 256.0 * double(numTiles);
-        const double tileOriginX = double(x) * 256.0;
-        const double tileOriginY = double(y) * 256.0;
+QVector<Basemap::LabelItem> Basemap::visibleLabels(double centerWorldX, double centerWorldY,
+                                                   double zoom, double viewportWidth,
+                                                   double viewportHeight) {
+    QVector<LabelItem> out;
+    if (viewportWidth <= 0.0 || viewportHeight <= 0.0 || !ensureLoaded())
+        return out;
 
-        // Draw countries first, then states, then cities on top.
-        std::stable_sort(visibleLabels.begin(), visibleLabels.end(),
-                         [](const Label &a, const Label &b) { return a.kind < b.kind; });
+    const int labelZ = std::clamp(int(std::floor(zoom + 0.5)), 0, kMaxLabelZoom);
+    const quint16 zoomBit = quint16(1U << labelZ);
+    const double worldPx = 256.0 * std::pow(2.0, zoom);
+    const double halfW = (viewportWidth * 0.5 + 180.0) / worldPx;
+    const double halfH = (viewportHeight * 0.5 + 64.0) / worldPx;
 
-        for (const Label &lbl : visibleLabels) {
-            const double wx = double(lbl.worldX) / kWorldScale;
-            const double wy = double(lbl.worldY) / kWorldScale;
-            double lx = wx * worldPx - tileOriginX;
-            const double ly = wy * worldPx - tileOriginY;
+    const double wyMin = std::max(0.0, centerWorldY - halfH);
+    const double wyMax = std::min(1.0, centerWorldY + halfH);
+    const quint32 yLo = quint32(std::clamp(std::floor(wyMin * kWorldScale), 0.0, kWorldScale - 1.0));
+    const quint32 yHi = quint32(std::clamp(std::ceil(wyMax * kWorldScale), 0.0, kWorldScale - 1.0));
 
-            // Handle antimeridian wrap so labels near +/-180 deg render on both sides.
-            if (lx < -200.0)
-                lx += worldPx;
-            else if (lx > 256.0 + 200.0)
-                lx -= worldPx;
-            if (lx < -200.0 || lx > 256.0 + 200.0 || ly < -48.0 || ly > 256.0 + 48.0)
-                continue;
+    QMutexLocker locker(&m_mutex);
+    if (!m_valid || m_labels.isEmpty())
+        return out;
 
-            QFont font;
-            font.setStyleHint(QFont::SansSerif);
-            const int px = labelFontPx(lbl.kind, lbl.sizeClass);
-            font.setPixelSize(px);
-
-            QString display = lbl.name;
-            QColor color = pal.cityMinorLabel;
-
-            if (lbl.kind == LabelCountry) {
-                display = display.toUpper();
-                font.setWeight(QFont::DemiBold);
-                font.setLetterSpacing(QFont::AbsoluteSpacing, 1.0);
-                color = pal.countryLabel;
-            } else if (lbl.kind == LabelState) {
-                display = display.toUpper();
-                font.setWeight(QFont::Medium);
-                font.setLetterSpacing(QFont::AbsoluteSpacing, 0.7);
-                color = pal.stateLabel;
-            } else {
-                font.setWeight(lbl.sizeClass == 0 ? QFont::DemiBold : QFont::Normal);
-                color = (lbl.sizeClass == 0) ? pal.cityMajorLabel : pal.cityMinorLabel;
+    auto collect = [&](double lo, double hi) {
+        const quint32 uLo = quint32(std::clamp(std::floor(lo * kWorldScale), 0.0, kWorldScale - 1.0));
+        const quint32 uHi = quint32(std::clamp(std::ceil(hi * kWorldScale), 0.0, kWorldScale - 1.0));
+        auto it = std::lower_bound(m_labels.begin(), m_labels.end(), uLo,
+                                   [](const Label &l, quint32 wx) { return l.worldX < wx; });
+        for (; it != m_labels.end() && it->worldX <= uHi; ++it) {
+            if ((it->zoomMask & zoomBit) && it->worldY >= yLo && it->worldY <= yHi) {
+                out.push_back(LabelItem{
+                    it->kind,
+                    it->sizeClass,
+                    double(it->worldX) / kWorldScale,
+                    double(it->worldY) / kWorldScale,
+                    it->name,
+                });
             }
+        }
+    };
 
-            const QFontMetricsF fm(font);
-            const double textW = fm.horizontalAdvance(display);
-
-            if (lbl.kind == LabelCity) {
-                const double r = (lbl.sizeClass == 0) ? 2.4 : 1.8;
-                painter.setPen(QPen(pal.cityDotRing, 1.2));
-                painter.setBrush(pal.cityDot);
-                painter.drawEllipse(QPointF(lx, ly), r, r);
-
-                const QPointF baseline(lx - textW * 0.5, ly - r - 3.5);
-                drawHaloText(painter, font, baseline, display, color, pal.labelHalo);
-            } else {
-                const QPointF baseline(lx - textW * 0.5, ly + fm.ascent() * 0.35);
-                drawHaloText(painter, font, baseline, display, color, pal.labelHalo);
-            }
+    if (halfW >= 0.5) {
+        collect(0.0, 1.0);
+    } else {
+        const double wxMin = centerWorldX - halfW;
+        const double wxMax = centerWorldX + halfW;
+        if (wxMin < 0.0) {
+            collect(0.0, std::min(1.0, wxMax));
+            collect(std::max(0.0, wxMin + 1.0), 1.0);
+        } else if (wxMax > 1.0) {
+            collect(std::max(0.0, wxMin), 1.0);
+            collect(0.0, std::min(1.0, wxMax - 1.0));
+        } else {
+            collect(wxMin, wxMax);
         }
     }
 
-    painter.end();
-    return img;
+    return out;
+}
+
+QString Basemap::nearestPlaceName(double lat, double lon, double maxKm) {
+    if (!ensureLoaded())
+        return QString();
+
+    const double qx = lonToWorldX(lon);
+    const double qy = latToWorldY(lat);
+    const double cosLat = std::max(0.15, std::cos(lat * kPi / 180.0));
+    const double degLonSearch = (maxKm / (111.32 * cosLat)) * 1.4;
+    const double halfWX = std::min(0.5, degLonSearch / 360.0);
+
+    QMutexLocker locker(&m_mutex);
+    if (!m_valid || m_labels.isEmpty())
+        return QString();
+
+    QString bestCity;
+    double bestCityScore = 1e18;
+    QString bestRegion;
+    double bestRegionKm = maxKm * 3.0;
+
+    auto scanRange = [&](double lo, double hi) {
+        const quint32 uLo = quint32(std::clamp(std::floor(lo * kWorldScale), 0.0, kWorldScale - 1.0));
+        const quint32 uHi = quint32(std::clamp(std::ceil(hi * kWorldScale), 0.0, kWorldScale - 1.0));
+        auto it = std::lower_bound(m_labels.begin(), m_labels.end(), uLo,
+                                   [](const Label &l, quint32 wx) { return l.worldX < wx; });
+        for (; it != m_labels.end() && it->worldX <= uHi; ++it) {
+            if (it->kind != LabelCity && it->kind != LabelState && it->kind != LabelCountry)
+                continue;
+            const double ly = double(it->worldY) / kWorldScale;
+            if (std::abs(ly - qy) > 0.06)
+                continue;
+            const double lLat = worldYToLat(ly);
+            const double lLon = worldXToLon(double(it->worldX) / kWorldScale);
+            const double km = haversineKm(lat, lon, lLat, lLon);
+            if (it->kind == LabelCity) {
+                if (km <= maxKm) {
+                    // Gently prefer major cities when equidistant within metro areas.
+                    const double rankBias = 1.0 + double(it->sizeClass) * 0.12;
+                    const double score = km * rankBias;
+                    if (score < bestCityScore) {
+                        bestCityScore = score;
+                        bestCity = it->name;
+                    }
+                }
+            } else if (km < bestRegionKm) {
+                bestRegionKm = km;
+                bestRegion = it->name;
+            }
+        }
+    };
+
+    const double wxMin = qx - halfWX;
+    const double wxMax = qx + halfWX;
+    if (wxMin < 0.0) {
+        scanRange(0.0, std::min(1.0, wxMax));
+        scanRange(std::max(0.0, wxMin + 1.0), 1.0);
+    } else if (wxMax > 1.0) {
+        scanRange(std::max(0.0, wxMin), 1.0);
+        scanRange(0.0, std::min(1.0, wxMax - 1.0));
+    } else {
+        scanRange(wxMin, wxMax);
+    }
+
+    return !bestCity.isEmpty() ? bestCity : bestRegion;
+}
+
+QVariantList Basemap::searchPlaces(const QString &query, int limit) {
+    QVariantList results;
+    const QString q = query.trimmed().toLower();
+    if (q.size() < 2 || limit <= 0 || !ensureLoaded())
+        return results;
+
+    struct Match {
+        int score = 0; // 0 = exact, 1 = prefix, 2 = contains
+        int kindRank = 0;
+        int sizeClass = 0;
+        const Label *lbl = nullptr;
+    };
+
+    QMutexLocker locker(&m_mutex);
+    if (!m_valid || m_labels.isEmpty())
+        return results;
+
+    QVector<Match> matches;
+    matches.reserve(64);
+    for (const Label &lbl : m_labels) {
+        if (lbl.kind == LabelMarine || lbl.kind == LabelLandform)
+            continue;
+        const QString lower = lbl.name.toLower();
+        int score = -1;
+        if (lower == q)
+            score = 0;
+        else if (lower.startsWith(q))
+            score = 1;
+        else if (lower.contains(q))
+            score = 2;
+        if (score < 0)
+            continue;
+        // Prefer countries & major cities over tiny towns
+        int kindRank = 0;
+        if (lbl.kind == LabelCountry)
+            kindRank = 0;
+        else if (lbl.kind == LabelCity && lbl.sizeClass <= 1)
+            kindRank = 1;
+        else if (lbl.kind == LabelState)
+            kindRank = 2;
+        else
+            kindRank = 3 + lbl.sizeClass;
+        matches.push_back(Match{score, kindRank, lbl.sizeClass, &lbl});
+    }
+
+    std::sort(matches.begin(), matches.end(), [](const Match &a, const Match &b) {
+        if (a.score != b.score)
+            return a.score < b.score;
+        if (a.kindRank != b.kindRank)
+            return a.kindRank < b.kindRank;
+        if (a.sizeClass != b.sizeClass)
+            return a.sizeClass < b.sizeClass;
+        return a.lbl->name.size() < b.lbl->name.size();
+    });
+
+    const int n = std::min(limit, int(matches.size()));
+    results.reserve(n);
+    for (int i = 0; i < n; ++i) {
+        const Label &lbl = *matches.at(i).lbl;
+        const double lat = worldYToLat(double(lbl.worldY) / kWorldScale);
+        const double lon = worldXToLon(double(lbl.worldX) / kWorldScale);
+        double suggestedZoom = 8.0;
+        QString kindTag = QStringLiteral("city");
+        if (lbl.kind == LabelCountry) {
+            suggestedZoom = lbl.sizeClass == 0 ? 4.2 : 5.5;
+            kindTag = QStringLiteral("country");
+        } else if (lbl.kind == LabelState) {
+            suggestedZoom = 6.2;
+            kindTag = QStringLiteral("state");
+        } else {
+            suggestedZoom = lbl.sizeClass == 0 ? 8.5 : (lbl.sizeClass == 1 ? 9.5 : 10.5);
+        }
+        results.push_back(QVariantMap{
+            {QStringLiteral("name"), lbl.name},
+            {QStringLiteral("kind"), kindTag},
+            {QStringLiteral("lat"), lat},
+            {QStringLiteral("lon"), lon},
+            {QStringLiteral("zoom"), suggestedZoom},
+        });
+    }
+    return results;
 }
 
 } // namespace chitra
