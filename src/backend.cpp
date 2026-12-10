@@ -62,6 +62,7 @@ QString sanitizeExportFilename(const QString &raw, const QString &fallbackAssetI
 bool isBusyPhase(const QString &phase) {
     return phase == QLatin1String("crawl")
         || phase == QLatin1String("changes")
+        || phase == QLatin1String("albums")
         || phase == QLatin1String("scanning");
 }
 
@@ -112,6 +113,7 @@ Backend::~Backend() {
     m_stopping.store(true);
     m_reloadCoalesceTimer.stop();
     m_loader.reset(); // stops and joins the catalog reader before anything it reports to goes
+    m_mapController.reset();
     m_budgetTimer.stop();
     m_noticeTimer.stop();
     if (m_icloudSource) {
@@ -172,6 +174,15 @@ void Backend::initialize(bool autoStartICloud) {
     // Grid index reads run on their own connection and thread (F0.8).
     m_loader = std::make_unique<CatalogLoader>(m_db.dbPath());
     m_loader->setHandler([this](CatalogLoader::Message &&msg) { onLoaderMessage(std::move(msg)); });
+
+    const bool mapOffline = !m_opts.autoStartICloud
+        || qEnvironmentVariable("CHITRA_OFFLINE") == QLatin1String("1")
+        || qEnvironmentVariableIsSet("CHITRA_BENCH");
+    m_mapController = std::make_unique<MapController>(m_db.dbPath(), m_opts.dataDir, &m_ioPool, mapOffline);
+    connect(m_mapController.get(), &MapController::openViewerRequested,
+            this, &Backend::openViewerForKeys);
+    connect(m_mapController.get(), &MapController::mapThumbnailsNeeded,
+            this, &Backend::requestMapThumbnails);
 
     // Trigger one background budget enforcement pass now that the database is open.
     runOriginalsBudgetEnforce();
@@ -241,10 +252,22 @@ void Backend::initialize(bool autoStartICloud) {
     connect(m_icloudSource.get(), &ICloudSource::processStopped, this, [this] {
         appendDebugLog(QStringLiteral("iCloud sync process stopped."));
         failPendingTransfersForSource(QStringLiteral("icloud"));
+        failPendingTransfersForSource(QStringLiteral("icloud_shared"));
+    });
+    connect(m_icloudSource.get(), &ICloudSource::albumsChanged, this, [this] {
+        rebuildAlbumsLists();
+        if (m_activeView == QLatin1String("album"))
+            reloadCatalog(ReloadKind::Verify);
+    });
+    connect(m_icloudSource.get(), &ICloudSource::locationsChanged, this, [this] {
+        reloadCatalog(ReloadKind::Verify);
+        if (m_activeView == QLatin1String("map") && m_mapController)
+            m_mapController->loadFromCatalog(!m_hideLocalAssets, false);
     });
 
     // The window's first frame needs the day skeleton, the counts and the newest photos;
     // wait for just that part (tens of ms at 300k) and let the rest stream in behind it.
+    rebuildAlbumsLists();
     reloadCatalog(ReloadKind::Full);
     if (m_loader && !m_loader->waitAndDeliver(10000))
         qWarning("chitra: catalog read did not answer within 10 s; starting with an empty grid");
@@ -278,6 +301,28 @@ ThumbImageProvider *Backend::createImageProvider() {
     return provider;
 }
 
+MapTileProvider *Backend::createMapTileProvider() {
+    const bool offline = !m_opts.autoStartICloud
+        || qEnvironmentVariable("CHITRA_OFFLINE") == QLatin1String("1")
+        || qEnvironmentVariableIsSet("CHITRA_BENCH");
+    QString customUrl = qEnvironmentVariable("CHITRA_MAP_TILE_URL").trimmed();
+    if (customUrl.isEmpty()) {
+        QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
+        customUrl = settings.value(QStringLiteral("map/tile_url")).toString().trimmed();
+    }
+    auto *provider = new MapTileProvider(m_opts.cacheDir, offline, customUrl);
+    m_mapTileProvider = provider;
+    if (m_mapController)
+        m_mapController->setTileProvider(provider);
+    return provider;
+}
+
+void Backend::detachMapTileProvider() {
+    if (m_mapController)
+        m_mapController->setTileProvider(nullptr);
+    m_mapTileProvider = nullptr;
+}
+
 void Backend::setThumbnailViewport(int tiles, int tilePixels) {
     if (tiles <= 0 || tilePixels <= 0)
         return;
@@ -303,6 +348,10 @@ void Backend::setThumbnailViewport(int tiles, int tilePixels) {
 void Backend::releaseMemory() {
     if (m_imageProvider)
         m_imageProvider->clearMemoryCache();
+    if (m_mapTileProvider)
+        m_mapTileProvider->clearMemoryCache();
+    if (m_mapController && m_activeView != QLatin1String("map"))
+        m_mapController->clear();
     auto locker = std::make_shared<QEventLoopLocker>();
     m_ioPool.start([locker] { memory::releaseFreeMemory(); });
 }
@@ -361,8 +410,10 @@ void Backend::attachSource(PhotoSource *source) {
                     emit viewerMediaChanged();
                 }
 
-                if (tier == CacheTier::Thumb && sourceId == QLatin1String("icloud"))
+                if (tier == CacheTier::Thumb
+                    && (sourceId == QLatin1String("icloud") || sourceId == QLatin1String("icloud_shared"))) {
                     m_activeViewportThumbIds.remove(assetId);
+                }
 
                 // Disk-use totals are summed off the GUI thread by that pass: summing
                 // cache_entries here took ~20 ms per download at 300k thumbnails.
@@ -401,15 +452,17 @@ void Backend::attachSource(PhotoSource *source) {
                     m_waitingExportFiles.remove(key);
                     setError(reason.isEmpty() ? tr("Download failed.") : reason);
                 }
-                if (tier == CacheTier::Thumb && sourceId == QLatin1String("icloud"))
+                if (tier == CacheTier::Thumb
+                    && (sourceId == QLatin1String("icloud") || sourceId == QLatin1String("icloud_shared"))) {
                     m_activeViewportThumbIds.remove(assetId);
+                }
                 if (tier == CacheTier::Video && m_viewerOpen && key == m_viewer.key) {
                     m_waitingVideoKey.clear();
                     m_waitingVideoSourceId.clear();
                     m_waitingVideoAssetId.clear();
+                    const auto cur = currentViewerLightAsset();
                     const bool showErr = m_pendingLivePlay || m_viewerMediaLoading
-                        || (m_rowModel.isLoaded(m_viewerIndex)
-                            && m_rowModel.assetRef(m_viewerIndex).isVideo());
+                        || (cur && cur->isVideo());
                     m_viewerMediaLoading = false;
                     m_viewerMediaReceivedBytes = 0;
                     m_viewerMediaTotalBytes = 0;
@@ -450,7 +503,10 @@ void Backend::attachSource(PhotoSource *source) {
                 // so only this verify pass shows them.
                 if (phase == QLatin1String("idle") && (m_reloadCoalesceTimer.isActive() || isBusyPhase(prevPhase))) {
                     m_reloadCoalesceTimer.stop();
+                    rebuildAlbumsLists();
                     reloadCatalog(ReloadKind::Verify);
+                    if (m_activeView == QLatin1String("map") && m_mapController)
+                        m_mapController->loadFromCatalog(!m_hideLocalAssets, false);
                 }
             });
 
@@ -493,10 +549,10 @@ void Backend::failPendingTransfersForSource(const QString &sourceId) {
         setError(tr("Sync stopped before export completed."));
 
     if (m_waitingVideoKey.startsWith(prefix)) {
+        const auto cur = currentViewerLightAsset();
         const bool showErr = m_viewerOpen && m_viewer.key == m_waitingVideoKey
             && (m_pendingLivePlay || m_viewerMediaLoading
-                || (m_rowModel.isLoaded(m_viewerIndex)
-                    && m_rowModel.assetRef(m_viewerIndex).isVideo()));
+                || (cur && cur->isVideo()));
         m_waitingVideoKey.clear();
         m_waitingVideoSourceId.clear();
         m_waitingVideoAssetId.clear();
@@ -510,7 +566,7 @@ void Backend::failPendingTransfersForSource(const QString &sourceId) {
 }
 
 PhotoSource *Backend::sourceForId(const QString &sourceId) const {
-    if (sourceId == QLatin1String("icloud"))
+    if (sourceId == QLatin1String("icloud") || sourceId == QLatin1String("icloud_shared"))
         return m_icloudSource.get();
     return m_localSources.value(sourceId, nullptr);
 }
@@ -536,6 +592,10 @@ CatalogFilter Backend::currentFilter() const {
     f.sourceId = m_activeSourceId;
     f.favoritesOnly = (m_activeView == QLatin1String("favorites"));
     f.includeLocal = !m_hideLocalAssets;
+    if (m_activeView == QLatin1String("album")) {
+        f.albumSourceId = m_activeAlbumSourceId;
+        f.albumId = m_activeAlbumId;
+    }
     return f;
 }
 
@@ -612,12 +672,15 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
 void Backend::applyCounts(const CatalogCounts &counts, bool assetsChanged) {
     const bool countsChanged = (counts.all != m_allCount)
         || (counts.favorites != m_favoritesCount)
+        || (counts.geo != m_geoCount)
         || (counts.newSince != m_newSinceLastOpenCount);
     m_allCount = counts.all;
     m_favoritesCount = counts.favorites;
+    m_geoCount = counts.geo;
     m_newSinceLastOpenCount = counts.newSince;
 
     rebuildSourcesList();
+    rebuildAlbumsLists();
     const QString prevViewerKey = m_viewer.key;
     const bool prevViewerOpen = m_viewerOpen;
     const RemapResult remap = remapKeysAfterReload(assetsChanged);
@@ -663,7 +726,7 @@ Backend::RemapResult Backend::remapKeysAfterReload(bool assetsChanged) {
             ++m_selectionRevision;
             res.selectionChanged = true;
         }
-        if (m_viewerOpen) {
+        if (m_viewerOpen && m_mapViewerAssets.isEmpty()) {
             m_viewerOpen = false;
             m_viewerIndex = -1;
             m_viewer = {};
@@ -684,7 +747,8 @@ Backend::RemapResult Backend::remapKeysAfterReload(bool assetsChanged) {
     res.focusChanged = (m_focusedIndex != oldFocusedIndex || m_focused.key != oldFocusedKey);
 
     // Remap the viewer by key so the open photo never jumps to a different photo mid-sync.
-    if (m_viewerOpen) {
+    // When viewing photos opened from the Map, keep m_mapViewerAssets independent of the grid.
+    if (m_viewerOpen && m_mapViewerAssets.isEmpty()) {
         const int idx = m_viewer.isValid() ? m_rowModel.findAsset(m_viewer) : -1;
         m_viewerIndex = (idx >= 0) ? idx : qBound(0, m_viewerIndex, n - 1);
         m_viewer = m_rowModel.locatorAt(m_viewerIndex);
@@ -692,7 +756,7 @@ Backend::RemapResult Backend::remapKeysAfterReload(bool assetsChanged) {
     res.viewerChanged = (m_viewerOpen != oldViewerOpen
                          || m_viewerIndex != oldViewerIndex
                          || m_viewer.key != oldViewerKey
-                         || (m_viewerOpen && assetsChanged));
+                         || (m_viewerOpen && m_mapViewerAssets.isEmpty() && assetsChanged));
 
     // Prune selected photos that left the view; refresh where the others now sit.
     bool pruned = false;
@@ -733,8 +797,152 @@ void Backend::rebuildSourcesList() {
     emit sourcesChanged();
 }
 
+void Backend::rebuildAlbumsLists() {
+    const QVector<AlbumInfo> all = m_db.listAlbums();
+
+    QHash<QString, AlbumInfo> userById;
+    QHash<QString, QVector<QString>> childrenByParent;
+    QVector<QString> userOrder;
+    QVariantList sharedList;
+
+    auto makeCoverUrl = [](const QString &sourceId, const QString &coverAssetId) -> QString {
+        if (coverAssetId.isEmpty())
+            return QString();
+        const QString key = sourceId + QLatin1Char('|') + coverAssetId;
+        const QString encoded = QString::fromUtf8(QUrl::toPercentEncoding(key));
+        return QStringLiteral("image://chitra/thumb/") + encoded;
+    };
+
+    for (const AlbumInfo &a : all) {
+        if (a.kind == QLatin1String("shared") || a.sourceId == QLatin1String("icloud_shared")) {
+            sharedList.push_back(QVariantMap{
+                {QStringLiteral("sourceId"), a.sourceId},
+                {QStringLiteral("albumId"), a.albumId},
+                {QStringLiteral("kind"), QStringLiteral("shared")},
+                {QStringLiteral("title"), a.title},
+                {QStringLiteral("itemCount"), a.itemCount},
+                {QStringLiteral("coverKey"), a.coverAssetId.isEmpty() ? QString() : (a.sourceId + QLatin1Char('|') + a.coverAssetId)},
+                {QStringLiteral("coverUrl"), makeCoverUrl(a.sourceId, a.coverAssetId)},
+            });
+            if (m_activeView == QLatin1String("album")
+                && m_activeAlbumSourceId == a.sourceId && m_activeAlbumId == a.albumId
+                && m_activeAlbumTitle != a.title) {
+                m_activeAlbumTitle = a.title;
+                emit viewChanged();
+            }
+        } else {
+            userById.insert(a.albumId, a);
+            userOrder.push_back(a.albumId);
+            if (m_activeView == QLatin1String("album")
+                && m_activeAlbumSourceId == a.sourceId && m_activeAlbumId == a.albumId
+                && m_activeAlbumTitle != a.title) {
+                m_activeAlbumTitle = a.title;
+                emit viewChanged();
+            }
+        }
+    }
+
+    QVector<QString> roots;
+    for (const QString &id : userOrder) {
+        const AlbumInfo &a = userById[id];
+        if (!a.parentId.isEmpty() && userById.contains(a.parentId) && a.parentId != a.albumId)
+            childrenByParent[a.parentId].push_back(id);
+        else
+            roots.push_back(id);
+    }
+
+    QVariantList userList;
+    QSet<QString> visited;
+    std::function<void(const QString &, int)> visit = [&](const QString &id, int depth) {
+        if (visited.contains(id) || depth > 16)
+            return;
+        visited.insert(id);
+        const AlbumInfo &a = userById[id];
+        const QVector<QString> &kids = childrenByParent[id];
+        const bool isFolder = (a.kind == QLatin1String("folder"));
+        const bool expanded = isFolder && !m_collapsedFolders.contains(id);
+        userList.push_back(QVariantMap{
+            {QStringLiteral("sourceId"), a.sourceId},
+            {QStringLiteral("albumId"), a.albumId},
+            {QStringLiteral("kind"), a.kind},
+            {QStringLiteral("title"), a.title},
+            {QStringLiteral("parentId"), a.parentId},
+            {QStringLiteral("depth"), depth},
+            {QStringLiteral("itemCount"), a.itemCount},
+            {QStringLiteral("coverKey"), a.coverAssetId.isEmpty() ? QString() : (a.sourceId + QLatin1Char('|') + a.coverAssetId)},
+            {QStringLiteral("coverUrl"), makeCoverUrl(a.sourceId, a.coverAssetId)},
+            {QStringLiteral("expanded"), expanded},
+            {QStringLiteral("hasChildren"), !kids.isEmpty()},
+        });
+        if (!isFolder || expanded) {
+            for (const QString &childId : kids)
+                visit(childId, depth + 1);
+        }
+    };
+    for (const QString &rootId : roots)
+        visit(rootId, 0);
+
+    if (userList == m_userAlbumsList && sharedList == m_sharedAlbumsList)
+        return;
+    m_userAlbumsList = std::move(userList);
+    m_sharedAlbumsList = std::move(sharedList);
+    emit albumsChanged();
+}
+
+std::optional<LightAsset> Backend::currentViewerLightAsset() const {
+    if (!m_viewerOpen || m_viewerIndex < 0)
+        return std::nullopt;
+    if (!m_mapViewerAssets.isEmpty()) {
+        if (m_viewerIndex < m_mapViewerAssets.size())
+            return m_mapViewerAssets.at(m_viewerIndex);
+        return std::nullopt;
+    }
+    if (!m_rowModel.isLoaded(m_viewerIndex))
+        return std::nullopt;
+    return m_rowModel.assetDetail(m_viewerIndex);
+}
+
+QVariantMap Backend::lightAssetToViewerMap(const LightAsset &a) {
+    const QString key = a.compositeKey();
+    const QString encodedKey = QString::fromUtf8(QUrl::toPercentEncoding(key));
+    const QString revPart = a.thumbChecksum.isEmpty()
+        ? QStringLiteral("0")
+        : QString::fromUtf8(QUrl::toPercentEncoding(a.thumbChecksum.left(16)));
+    const QString thumbUrl = QStringLiteral("image://chitra/thumb/%1?r=%2").arg(encodedKey, revPart);
+    const QString displayUrl = QStringLiteral("image://chitra/display/%1?r=%2").arg(encodedKey, revPart);
+    const QDateTime dt = QDateTime::fromMSecsSinceEpoch(a.captureEpochMs);
+    return QVariantMap{
+        {QStringLiteral("flatIndex"), -1},
+        {QStringLiteral("sourceId"), a.sourceId},
+        {QStringLiteral("assetId"), a.assetId},
+        {QStringLiteral("compositeKey"), key},
+        {QStringLiteral("filename"), a.filename},
+        {QStringLiteral("localDay"), a.localDay},
+        {QStringLiteral("width"), a.width},
+        {QStringLiteral("height"), a.height},
+        {QStringLiteral("isFavorite"), a.isFavorite()},
+        {QStringLiteral("isVideo"), a.isVideo()},
+        {QStringLiteral("isLivePhoto"), a.isLivePhoto()},
+        {QStringLiteral("isEdited"), a.isEdited()},
+        {QStringLiteral("isShared"), a.isShared()},
+        {QStringLiteral("isLocal"), a.isLocal()},
+        {QStringLiteral("isNew"), false},
+        {QStringLiteral("localPath"), a.localPath},
+        {QStringLiteral("thumbUrl"), thumbUrl},
+        {QStringLiteral("displayUrl"), displayUrl},
+        {QStringLiteral("dateText"), QLocale().toString(dt, QLocale::ShortFormat)},
+    };
+}
+
 QVariantMap Backend::viewerAsset() const {
-    if (!m_viewerOpen || m_viewerIndex < 0 || m_viewerIndex >= m_rowModel.totalAssets())
+    if (!m_viewerOpen || m_viewerIndex < 0)
+        return {};
+    if (!m_mapViewerAssets.isEmpty()) {
+        if (m_viewerIndex >= m_mapViewerAssets.size())
+            return {};
+        return lightAssetToViewerMap(m_mapViewerAssets.at(m_viewerIndex));
+    }
+    if (m_viewerIndex >= m_rowModel.totalAssets())
         return {};
     return m_rowModel.assetAt(m_viewerIndex);
 }
@@ -904,10 +1112,20 @@ QDate Backend::thumbnailsKeptSince() const {
 }
 
 void Backend::setView(const QString &view) {
-    const QString normalized = (view == QLatin1String("favorites")) ? QStringLiteral("favorites") : QStringLiteral("all");
-    if (m_activeView == normalized)
+    if (view == QLatin1String("map")) {
+        openMap();
         return;
+    }
+    const QString normalized = (view == QLatin1String("favorites")) ? QStringLiteral("favorites") : QStringLiteral("all");
+    if (m_activeView == normalized && m_activeAlbumId.isEmpty())
+        return;
+    const bool leavingMap = (m_activeView == QLatin1String("map"));
     m_activeView = normalized;
+    m_activeAlbumSourceId.clear();
+    m_activeAlbumId.clear();
+    m_activeAlbumTitle.clear();
+    if (leavingMap && m_mapController)
+        m_mapController->clear();
     cancelActiveViewportThumbs();
     clearSelection();
     closeViewer();
@@ -918,11 +1136,20 @@ void Backend::setView(const QString &view) {
 }
 
 void Backend::setSourceFilter(const QString &sourceId) {
-    if (m_activeSourceId == sourceId)
+    if (m_activeSourceId == sourceId && m_activeView != QLatin1String("album") && m_activeView != QLatin1String("map"))
         return;
     if (!m_opts.localFolders && sourceId.startsWith(QLatin1String("local:")))
         return;
+    const bool leavingMap = (m_activeView == QLatin1String("map"));
     m_activeSourceId = sourceId;
+    if (m_activeView == QLatin1String("album") || leavingMap) {
+        m_activeView = QStringLiteral("all");
+        m_activeAlbumSourceId.clear();
+        m_activeAlbumId.clear();
+        m_activeAlbumTitle.clear();
+        if (leavingMap && m_mapController)
+            m_mapController->clear();
+    }
     cancelActiveViewportThumbs();
     clearSelection();
     closeViewer();
@@ -932,10 +1159,71 @@ void Backend::setSourceFilter(const QString &sourceId) {
     emit viewChanged();
 }
 
+void Backend::openAlbum(const QString &sourceId, const QString &albumId) {
+    if (albumId.isEmpty())
+        return;
+    const QString src = sourceId.isEmpty() ? QStringLiteral("icloud") : sourceId;
+    if (m_activeView == QLatin1String("album") && m_activeAlbumSourceId == src && m_activeAlbumId == albumId)
+        return;
+    QString title = albumId;
+    for (const AlbumInfo &a : m_db.listAlbums(src)) {
+        if (a.albumId == albumId) {
+            if (a.kind == QLatin1String("folder")) {
+                toggleAlbumFolder(albumId);
+                return;
+            }
+            title = a.title;
+            break;
+        }
+    }
+    const bool leavingMap = (m_activeView == QLatin1String("map"));
+    m_activeView = QStringLiteral("album");
+    m_activeSourceId.clear();
+    m_activeAlbumSourceId = src;
+    m_activeAlbumId = albumId;
+    m_activeAlbumTitle = title;
+    if (leavingMap && m_mapController)
+        m_mapController->clear();
+    cancelActiveViewportThumbs();
+    clearSelection();
+    closeViewer();
+    m_focusedIndex = -1;
+    m_focused = {};
+    reloadCatalog(ReloadKind::Full);
+    emit viewChanged();
+}
+
+void Backend::toggleAlbumFolder(const QString &albumId) {
+    if (albumId.isEmpty())
+        return;
+    if (m_collapsedFolders.contains(albumId))
+        m_collapsedFolders.remove(albumId);
+    else
+        m_collapsedFolders.insert(albumId);
+    rebuildAlbumsLists();
+}
+
+void Backend::openMap() {
+    if (m_activeView == QLatin1String("map"))
+        return;
+    m_activeView = QStringLiteral("map");
+    m_activeSourceId.clear();
+    m_activeAlbumSourceId.clear();
+    m_activeAlbumId.clear();
+    m_activeAlbumTitle.clear();
+    cancelActiveViewportThumbs();
+    clearSelection();
+    closeViewer();
+    if (m_mapController)
+        m_mapController->loadFromCatalog(!m_hideLocalAssets, true);
+    emit viewChanged();
+}
+
 void Backend::openViewer(int flatIndex) {
     // A photo still loading at startup has nothing to show yet.
     if (!m_rowModel.isLoaded(flatIndex))
         return;
+    m_mapViewerAssets.clear();
     cancelActiveViewportThumbs();
     m_viewerOpen = true;
     m_viewerIndex = flatIndex;
@@ -953,11 +1241,70 @@ void Backend::openViewer(int flatIndex) {
     emit focusChanged();
 }
 
+void Backend::openViewerForKeys(const QStringList &compositeKeys, int startIndex) {
+    if (compositeKeys.isEmpty())
+        return;
+    QVector<LightAsset> loaded;
+    loaded.reserve(compositeKeys.size());
+    int mappedStart = 0;
+    for (int i = 0; i < compositeKeys.size(); ++i) {
+        const QString &key = compositeKeys.at(i);
+        const int sep = key.indexOf(QLatin1Char('|'));
+        if (sep <= 0)
+            continue;
+        const QString sid = key.left(sep);
+        const QString aid = key.mid(sep + 1);
+        if (auto asset = m_db.getAsset(sid, aid)) {
+            if (i == startIndex)
+                mappedStart = int(loaded.size());
+            loaded.push_back(std::move(*asset));
+        }
+    }
+    if (loaded.isEmpty())
+        return;
+
+    m_mapViewerAssets = std::move(loaded);
+    m_viewerOpen = true;
+    m_viewerIndex = qBound(0, mappedStart, int(m_mapViewerAssets.size()) - 1);
+    const LightAsset &a = m_mapViewerAssets.at(m_viewerIndex);
+    m_viewer = AssetLocator{a.compositeKey(), a.localDay, a.captureEpochMs};
+
+    if (!a.isLocal())
+        requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Display, true);
+
+    prepareViewerMedia();
+    emit viewerChanged();
+}
+
+void Backend::requestMapThumbnails(const QStringList &compositeKeys) {
+    if (!m_icloudSource || !m_icloudSource->isRunning() || compositeKeys.isEmpty())
+        return;
+    QStringList missing;
+    for (const QString &key : compositeKeys) {
+        const int sep = key.indexOf(QLatin1Char('|'));
+        if (sep <= 0)
+            continue;
+        const QString sid = key.left(sep);
+        const QString aid = key.mid(sep + 1);
+        if (sid != QLatin1String("icloud") && sid != QLatin1String("icloud_shared"))
+            continue;
+        const auto asset = m_db.getAsset(sid, aid);
+        if (!asset)
+            continue;
+        const QString thumbKey = asset->thumbChecksum.isEmpty() ? asset->compositeKey() : asset->thumbChecksum;
+        if (m_cache.lookupPath(thumbKey, CacheTier::Thumb, false).isEmpty())
+            missing.push_back(aid);
+    }
+    if (!missing.isEmpty())
+        m_icloudSource->requestAssets(missing, CacheTier::Thumb, true);
+}
+
 void Backend::closeViewer() {
     if (!m_viewerOpen)
         return;
     m_viewerOpen = false;
     m_viewer = {};
+    m_mapViewerAssets.clear();
     clearViewerMedia(true);
     // Full-size viewer images are tens of MB each; reopening decodes from the disk cache.
     if (m_imageProvider)
@@ -966,7 +1313,22 @@ void Backend::closeViewer() {
 }
 
 void Backend::stepViewer(int delta) {
-    if (!m_viewerOpen || m_rowModel.totalAssets() == 0)
+    if (!m_viewerOpen)
+        return;
+    if (!m_mapViewerAssets.isEmpty()) {
+        const int next = qBound(0, m_viewerIndex + delta, int(m_mapViewerAssets.size()) - 1);
+        if (next == m_viewerIndex)
+            return;
+        m_viewerIndex = next;
+        const LightAsset &a = m_mapViewerAssets.at(next);
+        m_viewer = AssetLocator{a.compositeKey(), a.localDay, a.captureEpochMs};
+        if (!a.isLocal())
+            requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Display, true);
+        prepareViewerMedia();
+        emit viewerChanged();
+        return;
+    }
+    if (m_rowModel.totalAssets() == 0)
         return;
     const int next = qBound(0, m_viewerIndex + delta, m_rowModel.totalAssets() - 1);
     if (next == m_viewerIndex || !m_rowModel.isLoaded(next))
@@ -1063,14 +1425,13 @@ void Backend::cancelActiveViewportThumbs() {
 
 void Backend::prepareViewerMedia() {
     clearViewerMedia(true);
-    if (!m_viewerOpen || !m_rowModel.isLoaded(m_viewerIndex))
+    const auto maybeAsset = currentViewerLightAsset();
+    if (!maybeAsset)
         return;
 
-    const GridAsset &g = m_rowModel.assetRef(m_viewerIndex);
-    if (!g.isVideo() && !g.isLivePhoto())
+    const LightAsset &a = *maybeAsset;
+    if (!a.isVideo() && !a.isLivePhoto())
         return;
-
-    const LightAsset a = m_rowModel.assetDetail(m_viewerIndex);
 
     const QString existing = resolveVideoFile(a);
     if (!existing.isEmpty()) {
@@ -1107,19 +1468,20 @@ void Backend::prepareViewerMedia() {
 }
 
 void Backend::retryViewerMedia() {
-    if (!m_viewerOpen || !m_rowModel.isLoaded(m_viewerIndex))
+    const auto a = currentViewerLightAsset();
+    if (!a)
         return;
-    const GridAsset &a = m_rowModel.assetRef(m_viewerIndex);
-    if (a.isVideo())
+    if (a->isVideo())
         prepareViewerMedia();
-    else if (a.isLivePhoto())
+    else if (a->isLivePhoto())
         startLivePhotoPlayback();
 }
 
 void Backend::startLivePhotoPlayback() {
-    if (!m_viewerOpen || !m_rowModel.isLoaded(m_viewerIndex))
+    const auto maybeAsset = currentViewerLightAsset();
+    if (!maybeAsset)
         return;
-    const LightAsset a = m_rowModel.assetDetail(m_viewerIndex);
+    const LightAsset &a = *maybeAsset;
     if (!a.isLivePhoto() || a.isVideo())
         return;
 
@@ -1342,7 +1704,8 @@ void Backend::prioritizeViewport(int firstRow, int lastRow) {
             if (!m_rowModel.isLoaded(idx))
                 continue;
             const GridAsset &a = m_rowModel.assetRef(idx);
-            if (a.isLocal() || a.field(GridAsset::SourceId) != "icloud")
+            const std::string_view srcId = a.field(GridAsset::SourceId);
+            if (a.isLocal() || (srcId != "icloud" && srcId != "icloud_shared"))
                 continue;
             const QString thumbChecksum = a.string(GridAsset::ThumbChecksum);
             const QString thumbKey = thumbChecksum.isEmpty() ? a.compositeKey() : thumbChecksum;
@@ -1372,11 +1735,18 @@ void Backend::prioritizeViewport(int firstRow, int lastRow) {
 }
 
 void Backend::copyAssetToClipboard(int flatIndex) {
-    const int idx = (flatIndex >= 0) ? flatIndex : (m_viewerOpen ? m_viewerIndex : m_focusedIndex);
-    if (!m_rowModel.isLoaded(idx))
+    std::optional<LightAsset> maybeAsset;
+    if (flatIndex < 0 && m_viewerOpen && !m_mapViewerAssets.isEmpty()) {
+        maybeAsset = currentViewerLightAsset();
+    } else {
+        const int idx = (flatIndex >= 0) ? flatIndex : (m_viewerOpen ? m_viewerIndex : m_focusedIndex);
+        if (m_rowModel.isLoaded(idx))
+            maybeAsset = m_rowModel.assetDetail(idx);
+    }
+    if (!maybeAsset)
         return;
 
-    const LightAsset a = m_rowModel.assetDetail(idx);
+    const LightAsset &a = *maybeAsset;
     QString path;
     if (a.isLocal()) {
         path = a.localPath;
@@ -1458,7 +1828,10 @@ QString Backend::resolveExportableFile(const LightAsset &asset) const {
 
 void Backend::exportCurrentOrSelected() {
     QVector<LightAsset> targets;
-    if (!m_selectedKeys.isEmpty()) {
+    if (m_viewerOpen && !m_mapViewerAssets.isEmpty()) {
+        if (auto a = currentViewerLightAsset())
+            targets.push_back(*a);
+    } else if (!m_selectedKeys.isEmpty()) {
         QList<int> indices;
         for (const AssetLocator &locator : std::as_const(m_selectedKeys)) {
             const int idx = m_rowModel.findAsset(locator);

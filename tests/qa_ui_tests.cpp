@@ -203,8 +203,10 @@ struct UiHarness {
     bool localFolders = true;
 
     ~UiHarness() {
-        if (backend)
+        if (backend) {
             backend->detachImageProvider();
+            backend->detachMapTileProvider();
+        }
         if (translator)
             QCoreApplication::removeTranslator(translator.get());
         QLocale::setDefault(oldLocale);
@@ -252,6 +254,7 @@ struct UiHarness {
                 warnings << error.toString();
         });
         engine.addImageProvider("chitra", backend->createImageProvider());
+        engine.addImageProvider("maptile", backend->createMapTileProvider());
         engine.rootContext()->setContextProperty("backend", backend.get());
         engine.rootContext()->setContextProperty("translator", translator.get());
         engine.rootContext()->setContextProperty("theme", theme.get());
@@ -1326,12 +1329,14 @@ private slots:
                          && qAbs(pixel.blue() - placeholder.blue()) < 8,
                      qPrintable(QString("tile %1 shows %2, placeholder is %3").arg(key, pixel.name(), placeholder.name())));
         }
-        // Each tile asks while the initial layout settles (at most twice: its source size
-        // settles once), then never again.
+        // Each tile asks while the initial layout settles (on offscreen at most twice as
+        // sourceSize settles once; on a live tiling compositor the window may animate across
+        // several configure widths on map), then never again.
         QTRY_VERIFY(failures() >= 4);
         QTest::qWait(500);
         const int settled = failures();
-        QVERIFY2(settled <= 8, qPrintable(QString::number(settled)));
+        const int maxInitialSettled = isOffscreenPlatform() ? 8 : 40;
+        QVERIFY2(settled <= maxInitialSettled, qPrintable(QString::number(settled)));
         const int warningsAfter = ui.warnings.size();
         QTest::qWait(1500);
         QCOMPARE(failures(), settled); // no retry loop
@@ -1553,7 +1558,7 @@ private slots:
         auto *helpContent = qvariant_cast<QQuickItem *>(help->property("contentItem"));
         auto *shortcutRows = named(helpContent, "shortcutRows");
         QVERIFY(shortcutRows);
-        QCOMPARE(shortcutRows->property("count").toInt(), localFolders ? 16 : 15);
+        QCOMPARE(shortcutRows->property("count").toInt(), localFolders ? 18 : 17);
         const QString addLocalText = tr("Add local folder");
         auto *addLocalRow = findItem(helpContent, [&](QQuickItem *i) {
             return i->property("text").toString() == addLocalText && i->isVisible();
@@ -1891,6 +1896,217 @@ private slots:
         pressKey(ui.window, Qt::Key_Space);
         QTRY_VERIFY(!ui.backend->viewerOpen());
         QVERIFY(!loader->property("active").toBool());
+
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void albumsSidebarFolderToggleAndAlbumFiltering() {
+        UiHarness ui;
+        ui.localFolders = false;
+        QString kyotoImgPath;
+        QString sharedImgPath;
+        QVERIFY(ui.init("albums", "en", false, [&](const QString &dataDir, const QString &rootDir) {
+            const QString cacheDir = QDir(rootDir).filePath("cache");
+            QDir().mkpath(cacheDir);
+            kyotoImgPath = QDir(cacheDir).filePath("thumbs/ky/ot/kyoto.png");
+            sharedImgPath = QDir(cacheDir).filePath("thumbs/sh/ar/shared.png");
+            QDir().mkpath(QFileInfo(kyotoImgPath).absolutePath());
+            QDir().mkpath(QFileInfo(sharedImgPath).absolutePath());
+            if (!saveSolidPng(kyotoImgPath, QColor("#d9480f"), 120, 90))
+                return false;
+            if (!saveSolidPng(sharedImgPath, QColor("#2b8a3e"), 120, 90))
+                return false;
+
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0});
+            db.upsertSource({"icloud_shared", "icloud_shared", "Shared Albums", "{}", 0, 0});
+
+            auto mk = [](const QString &sid, const QString &aid, const QString &cs, int day, qint64 ts) {
+                chitra::LightAsset a;
+                a.sourceId = sid;
+                a.assetId = aid;
+                a.filename = aid + ".jpg";
+                a.thumbChecksum = cs;
+                a.editedChecksum = cs;
+                a.localDay = day;
+                a.captureEpochMs = ts;
+                a.width = 120;
+                a.height = 90;
+                return a;
+            };
+            db.syncLocalAssets("icloud", {
+                mk("icloud", "all-only", "cs-all", 20260701, 1782864000000LL),
+                mk("icloud", "kyoto-1", "cs-kyoto", 20260702, 1782950400000LL),
+            });
+            db.syncLocalAssets("icloud_shared", {
+                mk("icloud_shared", "hike-1", "cs-shared", 20260703, 1783036800000LL),
+            });
+            db.recordCacheEntry("cs-all", chitra::CacheTier::Thumb, "thumbs/ky/ot/kyoto.png", 1024, 1000);
+            db.recordCacheEntry("cs-kyoto", chitra::CacheTier::Thumb, "thumbs/ky/ot/kyoto.png", 1024, 1000);
+            db.recordCacheEntry("cs-shared", chitra::CacheTier::Thumb, "thumbs/sh/ar/shared.png", 1024, 1000);
+
+            db.upsertAlbum({"icloud", "folder-travel", "PrimarySync", "folder", "Travel", "", 0, true, "", 0});
+            db.upsertAlbum({"icloud", "alb-kyoto", "PrimarySync", "album", "Kyoto Trip", "folder-travel", 1, true, "kyoto-1", 1});
+            db.replaceAlbumAssets("icloud", "alb-kyoto", {"kyoto-1"});
+            db.upsertAlbum({"icloud_shared", "sh-hike", "SharedStream:sh-hike", "shared", "Weekend Hike", "", 0, true, "hike-1", 1});
+            db.replaceAlbumAssets("icloud_shared", "sh-hike", {"hike-1"});
+            return true;
+        }));
+
+        // All Photos shows only the 2 library items (never the shared album item)
+        QTRY_COMPARE(ui.backend->totalCount(), 2);
+        QCOMPARE(ui.backend->allCount(), 2);
+        QTRY_VERIFY(inViewport(named(ui.root, "userAlbum_0"), ui.root));
+        QTRY_VERIFY(inViewport(named(ui.root, "userAlbum_1"), ui.root));
+        QTRY_VERIFY(inViewport(named(ui.root, "sharedAlbum_0"), ui.root));
+
+        // Click folder row -> collapses child album; click again -> expands
+        click(ui.window, named(ui.root, "userAlbum_0"));
+        QTRY_COMPARE(ui.backend->userAlbums().size(), 1);
+        QTRY_VERIFY(inViewport(named(ui.root, "userAlbum_0"), ui.root));
+        click(ui.window, named(ui.root, "userAlbum_0"));
+        QTRY_COMPARE(ui.backend->userAlbums().size(), 2);
+
+        // Click Kyoto Trip album in sidebar -> heading updates and only kyoto-1 is in grid
+        QTRY_VERIFY(inViewport(named(ui.root, "userAlbum_1"), ui.root));
+        click(ui.window, named(ui.root, "userAlbum_1"));
+        QTRY_COMPARE(ui.backend->activeView(), QString("album"));
+        QTRY_COMPARE(ui.backend->totalCount(), 1);
+        QCOMPARE(named(ui.root, "viewHeading")->property("text").toString(), QString("Kyoto Trip"));
+        QTRY_VERIFY(ui.visibleTile("icloud|kyoto-1") != nullptr);
+        QVERIFY(ui.visibleTile("icloud|all-only") == nullptr);
+        QVERIFY(ui.snapshot("album-kyoto"));
+
+        // Click Shared Album -> switches to Weekend Hike and renders hike-1
+        click(ui.window, named(ui.root, "sharedAlbum_0"));
+        QTRY_COMPARE(ui.backend->activeAlbumTitle(), QString("Weekend Hike"));
+        QTRY_COMPARE(ui.backend->totalCount(), 1);
+        QTRY_VERIFY(ui.visibleTile("icloud_shared|hike-1") != nullptr);
+
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void mapViewClusterZoomDrawerAndViewerRoundTrip() {
+        UiHarness ui;
+        ui.localFolders = false;
+        QVERIFY(ui.init("map", "en", false, [&](const QString &dataDir, const QString &rootDir) {
+            const QString cacheDir = QDir(rootDir).filePath("cache");
+            QDir().mkpath(cacheDir);
+            const QString sfPath1 = QDir(cacheDir).filePath("thumbs/sf/01/sf1.png");
+            const QString sfPath2 = QDir(cacheDir).filePath("thumbs/sf/02/sf2.png");
+            const QString tkPath = QDir(cacheDir).filePath("thumbs/tk/01/tk1.png");
+            QDir().mkpath(QFileInfo(sfPath1).absolutePath());
+            QDir().mkpath(QFileInfo(sfPath2).absolutePath());
+            QDir().mkpath(QFileInfo(tkPath).absolutePath());
+            if (!saveSolidPng(sfPath1, QColor("#e8590c"), 160, 120)
+                || !saveSolidPng(sfPath2, QColor("#1971c2"), 160, 120)
+                || !saveSolidPng(tkPath, QColor("#2f9e44"), 160, 120)) {
+                return false;
+            }
+
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0});
+
+            auto mk = [](const QString &aid, const QString &fname, const QString &cs, int day, qint64 ts) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = aid;
+                a.filename = fname;
+                a.thumbChecksum = cs;
+                a.editedChecksum = cs;
+                a.localDay = day;
+                a.captureEpochMs = ts;
+                a.width = 160;
+                a.height = 120;
+                return a;
+            };
+            db.syncLocalAssets("icloud", {
+                mk("sf-1", "GOLDEN_GATE.JPG", "cs-sf1", 20260710, 1783641600000LL),
+                mk("sf-2", "FERRY_BLDG.JPG", "cs-sf2", 20260709, 1783555200000LL),
+                mk("tk-1", "SHIBUYA.JPG", "cs-tk1", 20260708, 1783468800000LL),
+            });
+            db.setAssetLocation("icloud", "sf-1", 37.8199, -122.4783);
+            db.setAssetLocation("icloud", "sf-2", 37.7955, -122.3937);
+            db.setAssetLocation("icloud", "tk-1", 35.6595, 139.7004);
+
+            db.recordCacheEntry("cs-sf1", chitra::CacheTier::Thumb, "thumbs/sf/01/sf1.png", 1024, 1000);
+            db.recordCacheEntry("icloud|sf-1", chitra::CacheTier::Display, "thumbs/sf/01/sf1.png", 1024, 1000);
+            db.recordCacheEntry("cs-sf2", chitra::CacheTier::Thumb, "thumbs/sf/02/sf2.png", 1024, 1000);
+            db.recordCacheEntry("icloud|sf-2", chitra::CacheTier::Display, "thumbs/sf/02/sf2.png", 1024, 1000);
+            db.recordCacheEntry("cs-tk1", chitra::CacheTier::Thumb, "thumbs/tk/01/tk1.png", 1024, 1000);
+            db.recordCacheEntry("icloud|tk-1", chitra::CacheTier::Display, "thumbs/tk/01/tk1.png", 1024, 1000);
+            return true;
+        }));
+
+        // MapView Loader MUST be inactive at startup (zero startup cost!)
+        auto *mapLoader = named(ui.root, "mapViewLoader");
+        QVERIFY(mapLoader != nullptr);
+        QVERIFY(!mapLoader->property("active").toBool());
+        QTRY_COMPARE(ui.backend->geoCount(), 3);
+
+        // Click Places in sidebar -> Loader activates, geo photos load and render as clustered pins!
+        click(ui.window, named(ui.root, "navMap"));
+        QTRY_COMPARE(ui.backend->activeView(), QString("map"));
+        QTRY_VERIFY(mapLoader->property("active").toBool());
+        QTRY_COMPARE(ui.backend->mapController()->totalGeoCount(), 3);
+        QTRY_VERIFY(named(ui.root, "mapViewport") != nullptr);
+
+        // Frame Pacific view so SF (2 photos) is a cluster and Tokyo (1 photo) is a single pin
+        ui.backend->mapController()->setCenterAndZoom(36.0, -170.0, 2.0);
+        QTRY_COMPARE(ui.backend->mapController()->clusters().size(), 2);
+        QTRY_VERIFY(named(ui.root, "mapPin_0") != nullptr);
+        QTRY_VERIFY(named(ui.root, "mapPin_1") != nullptr);
+        QVERIFY(ui.snapshot("map-overview"));
+
+        // Find the SF cluster pin (count == 2) and click it via real window mouse click!
+        QQuickItem *sfClusterPin = nullptr;
+        for (int i = 0; i < 2; ++i) {
+            auto *pin = named(ui.root, QString("mapPin_%1").arg(i));
+            if (pin && mapProperty(pin, "modelData").value("count").toInt() == 2)
+                sfClusterPin = pin;
+        }
+        QVERIFY(sfClusterPin != nullptr);
+        const double zoomBeforeClick = ui.backend->mapController()->zoom();
+        click(ui.window, sfClusterPin);
+
+        // Clicking cluster zooms in AND opens the bottom cluster photo drawer with both SF photos!
+        QTRY_VERIFY(ui.backend->mapController()->zoom() > zoomBeforeClick + 4.0);
+        QTRY_VERIFY(ui.backend->mapController()->drawerOpen());
+        QTRY_COMPARE(ui.backend->mapController()->drawerPhotos().size(), 2);
+        QTRY_VERIFY(named(ui.root, "mapDrawerTile_1") != nullptr);
+        QVERIFY(ui.snapshot("map-cluster-drawer"));
+
+        // Click second photo in drawer (FERRY_BLDG.JPG) -> opens full-screen Viewer on that exact photo!
+        click(ui.window, named(ui.root, "mapDrawerTile_1"));
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->viewerAsset().value("filename").toString(), QString("FERRY_BLDG.JPG"));
+        auto *viewerImg = named(ui.root, "viewerImage");
+        QVERIFY(viewerImg != nullptr);
+        QTRY_COMPARE(viewerImg->property("status").toInt(), 1);
+
+        // Pressing Left steps within the cluster to GOLDEN_GATE.JPG
+        pressKey(ui.window, Qt::Key_Left);
+        QTRY_COMPARE(ui.backend->viewerAsset().value("filename").toString(), QString("GOLDEN_GATE.JPG"));
+
+        // Pressing Esc closes Viewer and returns directly to Map view with drawer intact!
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->activeView(), QString("map"));
+        QVERIFY(ui.backend->mapController()->drawerOpen());
+
+        // Pressing Esc again closes the cluster drawer
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->mapController()->drawerOpen());
+
+        // Switching back to All Photos unloads MapView Loader and frees geo memory
+        click(ui.window, named(ui.root, "navAll"));
+        QTRY_COMPARE(ui.backend->activeView(), QString("all"));
+        QTRY_VERIFY(!mapLoader->property("active").toBool());
+        QCOMPARE(ui.backend->mapController()->totalGeoCount(), 0);
 
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }

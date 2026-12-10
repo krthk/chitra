@@ -1356,6 +1356,246 @@ class SyncServerTests(unittest.TestCase):
             finally:
                 srv.shutdown()
 
+    def test_location_extraction_from_fields_bplist_and_invalid_values(self) -> None:
+        import base64
+        import plistlib
+
+        # Direct latitude/longitude fields
+        rec_direct = {"fields": {"locationLatitude": {"value": 37.7749}, "locationLongitude": {"value": -122.4194}}}
+        self.assertEqual(server_mod._extract_location(rec_direct, None), (37.7749, -122.4194))
+
+        # Apple NSKeyedArchiver bplist00 CLLocation in locationEnc
+        archived = {
+            "$archiver": "NSKeyedArchiver",
+            "$version": 100000,
+            "$objects": [
+                "$null",
+                {
+                    "kCLLocationCodingKeyCoordinateLatitude": 35.6762,
+                    "kCLLocationCodingKeyCoordinateLongitude": 139.6503,
+                },
+            ],
+        }
+        bplist_b64 = base64.b64encode(plistlib.dumps(archived, fmt=plistlib.FMT_BINARY)).decode("ascii")
+        rec_bplist = {"fields": {"locationEnc": {"value": bplist_b64}}}
+        lat, lon = server_mod._extract_location(rec_bplist, None)
+        assert lat is not None and lon is not None
+        self.assertAlmostEqual(lat, 35.6762, places=4)
+        self.assertAlmostEqual(lon, 139.6503, places=4)
+
+        # Zero sentinel, out-of-range, and corrupt bytes return (None, None)
+        self.assertEqual(
+            server_mod._extract_location(
+                {"fields": {"locationLatitude": {"value": 0.0}, "locationLongitude": {"value": 0.0}}}, None
+            ),
+            (None, None),
+        )
+        self.assertEqual(
+            server_mod._extract_location(
+                {"fields": {"locationLatitude": {"value": 999.0}, "locationLongitude": {"value": 10.0}}}, None
+            ),
+            (None, None),
+        )
+        self.assertEqual(
+            server_mod._extract_location({"fields": {"locationEnc": {"value": "!!!not-valid-bplist!!!"}}}, None),
+            (None, None),
+        )
+
+    def test_sync_user_albums_folders_shared_albums_and_location_backfill(self) -> None:
+        import base64
+        import sqlite3
+
+        now = dt.datetime(2026, 12, 9, 16, 0, tzinfo=dt.timezone.utc)
+        sf_photo = _FakeAsset("a-sf", "SF.JPG", now)
+        sf_photo.asset_record["fields"]["locationLatitude"] = {"value": 37.7749}
+        sf_photo.asset_record["fields"]["locationLongitude"] = {"value": -122.4194}
+        kyoto_photo = _FakeAsset("a-kyoto", "KYOTO.JPG", now - dt.timedelta(days=1))
+        kyoto_photo.asset_record["fields"]["locationLatitude"] = {"value": 35.0116}
+        kyoto_photo.asset_record["fields"]["locationLongitude"] = {"value": 135.7681}
+
+        class _FakeUserAlbum:
+            def __init__(self, rec_id: str, name: str, assets: list[Any], parent_id: str | None = None) -> None:
+                self.id = rec_id
+                self.name = name
+                self.parent_id = parent_id
+                self.photos = list(assets)
+
+            def _get_photos_at(self, offset: int, _direction: Any, page_size: int):
+                return self.photos[offset : offset + page_size]
+
+        class _FakeAlbumLibrary(_FakeLibrary):
+            def __init__(self, zone_name: str, assets: list[Any]) -> None:
+                super().__init__(zone_name, assets)
+                self._album_records: list[dict[str, Any]] = []
+                self._album_members: dict[str, list[Any]] = {}
+                orig_lookup = self.all._client.lookup
+
+                def _lookup_with_fields(*, record_names: list[str], zone_id: CKZoneIDReq, desired_keys=None):
+                    resp = orig_lookup(record_names=record_names, zone_id=zone_id, desired_keys=desired_keys)
+                    for rec in resp.records:
+                        a = self.all._by_id.get(rec.recordName)
+                        if a is not None and rec.recordType == "CPLAsset":
+                            rec.fields = a.asset_record.get("fields", {})
+                    return resp
+
+                self.all._client.lookup = _lookup_with_fields
+
+            def _fetch_album_records(self) -> list[dict[str, Any]]:
+                return list(self._album_records)
+
+            def _convert_record_to_album(self, rec: dict[str, Any]):
+                rid = rec["recordName"]
+                name = base64.b64decode(rec["fields"]["albumNameEnc"]["value"]).decode("utf-8")
+                return _FakeUserAlbum(rid, name, self._album_members.get(rid, []), rec["fields"].get("parentId", {}).get("value"))
+
+        class _FakeSharedAlbum:
+            def __init__(self, guid: str, name: str, ctag: str, assets: list[Any]) -> None:
+                self.id = guid
+                self.name = name
+                self._album_ctag = ctag
+                self.assets = list(assets)
+                self.crawl_calls = 0
+
+            def _get_photos_at(self, offset: int, _direction: Any, page_size: int):
+                if offset == 0:
+                    self.crawl_calls += 1
+                return self.assets[offset : offset + page_size]
+
+        class PhotoStreamLibrary:
+            def __init__(self, albums: list[_FakeSharedAlbum]) -> None:
+                self.albums = list(albums)
+
+            def refresh_albums(self):
+                return list(self.albums)
+
+        def _make_album_rec(rec_id: str, title: str, atype: int = 0, parent_id: str | None = None, pos: int = 0):
+            fields: dict[str, Any] = {
+                "albumNameEnc": {"value": base64.b64encode(title.encode("utf-8")).decode("ascii")},
+                "albumType": {"value": atype},
+                "position": {"value": pos},
+                "sortAscending": {"value": 1},
+            }
+            if parent_id:
+                fields["parentId"] = {"value": parent_id}
+            return {"recordName": rec_id, "recordChangeTag": "t1", "fields": fields}
+
+        lib = _FakeAlbumLibrary("PrimarySync", [sf_photo, kyoto_photo])
+        lib._album_records = [
+            _make_album_rec("----Root-Folder----", "Root", atype=3, pos=0),
+            _make_album_rec("folder-trips", "Trips", atype=3, parent_id="----Root-Folder----", pos=1),
+            _make_album_rec("alb-japan", "Japan 2025", atype=0, parent_id="folder-trips", pos=2),
+            _make_album_rec("alb-favs-smart", "Smart", atype=6, pos=3),
+        ]
+        lib._album_members["alb-japan"] = [kyoto_photo]
+
+        shared_asset = _FakeAsset("shared-p1", "HIKE.JPG", now - dt.timedelta(days=2), payload_override=b"\xff\xd8\xff\xe0SHAREDJPG")
+        shared_alb = _FakeSharedAlbum("guid-hike", "Weekend Hike", "ctag-v1", [shared_asset])
+        shared_lib = PhotoStreamLibrary([shared_alb])
+
+        fake_api = _FakeService({"root": lib})
+        fake_api.photos._shared_library = shared_lib
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "catalog.db"
+            cache_dir = Path(tmp) / "cache"
+            out = io.StringIO()
+            srv = SyncServer(
+                db_path=db_path,
+                cache_dir=cache_dir,
+                session_dir=Path(tmp) / "session",
+                out_stream=out,
+                err_stream=io.StringIO(),
+                service_factory=lambda *a, **kw: fake_api,
+                load_apple_id_fn=lambda: "alice@example.com",
+                save_apple_id_fn=lambda _: True,
+            )
+            try:
+                srv._do_auth_resume("alice@example.com")
+                with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
+                    srv._run_sync("incremental")
+
+                conn = sqlite3.connect(str(db_path))
+                # 1. GPS coordinates saved on assets
+                coords = dict(
+                    conn.execute("SELECT asset_id, latitude || ',' || longitude FROM assets WHERE source_id = 'icloud'").fetchall()
+                )
+                self.assertEqual(coords["a-sf"], "37.7749,-122.4194")
+                self.assertEqual(coords["a-kyoto"], "35.0116,135.7681")
+
+                # 2. User albums & folder synced (smart album & root sentinel excluded)
+                user_albums = conn.execute(
+                    "SELECT album_id, kind, title, parent_id, item_count, cover_asset_id "
+                    "FROM albums WHERE source_id = 'icloud' AND is_deleted = 0 ORDER BY album_id"
+                ).fetchall()
+                self.assertEqual(
+                    user_albums,
+                    [
+                        ("alb-japan", "album", "Japan 2025", "folder-trips", 1, "a-kyoto"),
+                        ("folder-trips", "folder", "Trips", "", 0, ""),
+                    ],
+                )
+                members = conn.execute(
+                    "SELECT asset_id FROM album_assets WHERE source_id = 'icloud' AND album_id = 'alb-japan'"
+                ).fetchall()
+                self.assertEqual(members, [("a-kyoto",)])
+
+                # 3. Shared Album synced into icloud_shared (isolated from icloud library)
+                shared_rows = conn.execute(
+                    "SELECT album_id, kind, title, item_count, cover_asset_id, sync_tag "
+                    "FROM albums WHERE source_id = 'icloud_shared' AND is_deleted = 0"
+                ).fetchall()
+                self.assertEqual(shared_rows, [("guid-hike", "shared", "Weekend Hike", 1, "shared-p1", "ctag-v1")])
+                self.assertEqual(shared_alb.crawl_calls, 1)
+
+                # 4. Shared Album asset downloads cleanly via PhotoStreamLibrary with source_id='icloud_shared'
+                srv._download_one("shared-p1", "thumb")
+                events = _parse_events(out)
+                self.assertTrue(any(e.get("event") == "albums_updated" for e in events))
+                shared_ready = [
+                    e for e in events
+                    if e.get("event") == "asset_ready" and e.get("asset_id") == "shared-p1"
+                ]
+                self.assertGreaterEqual(len(shared_ready), 1)
+                self.assertEqual(shared_ready[0]["source_id"], "icloud_shared")
+                self.assertEqual((cache_dir / shared_ready[0]["rel_path"]).read_bytes(), b"\xff\xd8\xff\xe0SHAREDJPG")
+
+                # 5. Incremental sync skips unchanged shared album (same ctag), and handles
+                #    CPLAlbum change events without creating asset tombstones.
+                lib._album_records.append(_make_album_rec("alb-sf", "San Francisco", atype=0, pos=4))
+                lib._album_members["alb-sf"] = [sf_photo]
+                lib._changes = [
+                    SimpleNamespace(record_name="alb-sf", record_type="CPLAlbum", deleted=False),
+                    SimpleNamespace(record_name="old-rel", record_type="CPLContainerRelation", deleted=True),
+                ]
+                with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
+                    srv._run_sync("incremental")
+                self.assertEqual(shared_alb.crawl_calls, 1)  # unchanged ctag skipped!
+                alb_ids = {
+                    r[0]
+                    for r in conn.execute("SELECT album_id FROM albums WHERE source_id = 'icloud' AND is_deleted = 0").fetchall()
+                }
+                self.assertEqual(alb_ids, {"folder-trips", "alb-japan", "alb-sf"})
+
+                # 6. Pre-v4 location backfill populates missing lat/lon and marks zone backfilled
+                conn.execute("UPDATE assets SET latitude = NULL, longitude = NULL WHERE asset_id = 'a-sf'")
+                conn.execute("UPDATE sync_zones SET locations_backfilled = 0, location_backfill_rowid = 0 WHERE zone_name = 'PrimarySync'")
+                conn.commit()
+                lib._changes = []
+                with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
+                    srv._run_sync("incremental")
+                lat_after, lon_after = conn.execute(
+                    "SELECT latitude, longitude FROM assets WHERE source_id = 'icloud' AND asset_id = 'a-sf'"
+                ).fetchone()
+                self.assertAlmostEqual(lat_after, 37.7749, places=4)
+                self.assertAlmostEqual(lon_after, -122.4194, places=4)
+                done_flag = conn.execute(
+                    "SELECT locations_backfilled FROM sync_zones WHERE zone_name = 'PrimarySync'"
+                ).fetchone()[0]
+                self.assertEqual(done_flag, 1)
+                conn.close()
+            finally:
+                srv.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

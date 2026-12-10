@@ -39,6 +39,8 @@
 #include "filepicker.h"
 #include "guiwatchdog.h"
 #include "localfoldersource.h"
+#include "mapcontroller.h"
+#include "maptileprovider.h"
 #include "memorytuning.h"
 #include "photorowmodel.h"
 #include "thumbimageprovider.h"
@@ -1942,7 +1944,7 @@ private slots:
         QTRY_VERIFY(help->property("opened").toBool());
         auto *shortcutRows = item(qvariant_cast<QQuickItem *>(help->property("contentItem")), "shortcutRows");
         QVERIFY(shortcutRows);
-        QCOMPARE(shortcutRows->property("count").toInt(), 16);
+        QCOMPARE(shortcutRows->property("count").toInt(), 18);
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
 
@@ -2017,7 +2019,7 @@ private slots:
         QTRY_VERIFY(help->property("opened").toBool());
         auto *shortcutRows = item(qvariant_cast<QQuickItem *>(help->property("contentItem")), "shortcutRows");
         QVERIFY(shortcutRows);
-        QCOMPARE(shortcutRows->property("count").toInt(), 15);
+        QCOMPARE(shortcutRows->property("count").toInt(), 17);
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
 
@@ -2341,6 +2343,164 @@ private slots:
         QVERIFY(!backend.viewerLivePlaying());
         QVERIFY(!backend.viewerMediaLoading());
         QVERIFY(backend.viewerMediaError().isEmpty());
+    }
+
+    void albumsTreeFilteringAndSharedIsolation() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir, false);
+        QDir().mkpath(opts.dataDir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            chitra::SourceInfo icloud{"icloud", "icloud", "iCloud Photos", "{}", 0, 0};
+            chitra::SourceInfo shared{"icloud_shared", "icloud_shared", "Shared Albums", "{}", 0, 0};
+            QVERIFY(db.upsertSource(icloud));
+            QVERIFY(db.upsertSource(shared));
+
+            auto makeAsset = [](const QString &sid, const QString &aid, int day, qint64 ts, bool fav) {
+                chitra::LightAsset a;
+                a.sourceId = sid;
+                a.assetId = aid;
+                a.filename = aid + ".jpg";
+                a.localDay = day;
+                a.captureEpochMs = ts;
+                a.flags = fav ? chitra::FlagFavorite : chitra::FlagNone;
+                a.width = 400;
+                a.height = 300;
+                return a;
+            };
+            QVERIFY(db.syncLocalAssets("icloud", {
+                makeAsset("icloud", "lib-1", 20260601, 1780272000000LL, true),
+                makeAsset("icloud", "lib-2", 20260602, 1780358400000LL, false),
+                makeAsset("icloud", "lib-3", 20260603, 1780444800000LL, false),
+            }));
+            QVERIFY(db.syncLocalAssets("icloud_shared", {
+                makeAsset("icloud_shared", "sh-1", 20260604, 1780531200000LL, true),
+                makeAsset("icloud_shared", "sh-2", 20260605, 1780617600000LL, false),
+            }));
+
+            QVERIFY(db.upsertAlbum({"icloud", "f-trips", "PrimarySync", "folder", "Trips", "", 0, true, "", 0}));
+            QVERIFY(db.upsertAlbum({"icloud", "alb-kyoto", "PrimarySync", "album", "Kyoto", "f-trips", 1, true, "lib-2", 2}));
+            QVERIFY(db.replaceAlbumAssets("icloud", "alb-kyoto", {"lib-2", "lib-3"}));
+
+            QVERIFY(db.upsertAlbum({"icloud_shared", "sh-hike", "SharedStream:sh-hike", "shared", "Weekend Hike", "", 0, true, "sh-1", 2}));
+            QVERIFY(db.replaceAlbumAssets("icloud_shared", "sh-hike", {"sh-1", "sh-2"}));
+        }
+
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QAbstractItemModelTester tester(backend.rowModel(), QAbstractItemModelTester::FailureReportingMode::QtTest);
+        QTRY_COMPARE(backend.allCount(), 3);
+        QCOMPARE(backend.favoritesCount(), 1);
+        QCOMPARE(backend.totalCount(), 3);
+
+        QCOMPARE(backend.userAlbums().size(), 2);
+        QCOMPARE(backend.userAlbums().at(0).toMap().value("albumId").toString(), QString("f-trips"));
+        QCOMPARE(backend.userAlbums().at(0).toMap().value("depth").toInt(), 0);
+        QCOMPARE(backend.userAlbums().at(1).toMap().value("albumId").toString(), QString("alb-kyoto"));
+        QCOMPARE(backend.userAlbums().at(1).toMap().value("depth").toInt(), 1);
+        QCOMPARE(backend.userAlbums().at(1).toMap().value("itemCount").toInt(), 2);
+
+        QCOMPARE(backend.sharedAlbums().size(), 1);
+        QCOMPARE(backend.sharedAlbums().at(0).toMap().value("albumId").toString(), QString("sh-hike"));
+        QCOMPARE(backend.sharedAlbums().at(0).toMap().value("itemCount").toInt(), 2);
+
+        backend.toggleAlbumFolder("f-trips");
+        QCOMPARE(backend.userAlbums().size(), 1);
+        backend.toggleAlbumFolder("f-trips");
+        QCOMPARE(backend.userAlbums().size(), 2);
+
+        backend.openAlbum("icloud", "alb-kyoto");
+        QCOMPARE(backend.activeView(), QString("album"));
+        QCOMPARE(backend.activeAlbumTitle(), QString("Kyoto"));
+        QTRY_COMPARE(backend.totalCount(), 2);
+        QCOMPARE(backend.allCount(), 3);
+        QCOMPARE(backend.rowModel()->assetAt(0).value("assetId").toString(), QString("lib-3"));
+        QCOMPARE(backend.rowModel()->assetAt(1).value("assetId").toString(), QString("lib-2"));
+
+        backend.openAlbum("icloud_shared", "sh-hike");
+        QCOMPARE(backend.activeAlbumTitle(), QString("Weekend Hike"));
+        QTRY_COMPARE(backend.rowModel()->assetAt(0).value("sourceId").toString(), QString("icloud_shared"));
+        QCOMPARE(backend.totalCount(), 2);
+        QCOMPARE(backend.allCount(), 3);
+    }
+
+    void mapControllerProjectionClusteringZoomAndTileCache() {
+        const double lat = 37.7749;
+        const double lon = -122.4194;
+        const double wx = chitra::MapController::lonToWorldX(lon);
+        const double wy = chitra::MapController::latToWorldY(lat);
+        QVERIFY(std::abs(chitra::MapController::worldXToLon(wx) - lon) < 1e-6);
+        QVERIFY(std::abs(chitra::MapController::worldYToLat(wy) - lat) < 1e-6);
+
+        QTemporaryDir dir;
+        chitra::MapController map(dir.filePath("catalog.db"), dir.path(), nullptr, /*offline=*/true);
+        map.setViewportWidth(900);
+        map.setViewportHeight(600);
+
+        QVector<chitra::GeoAsset> pts = {
+            {"icloud", "sf-1", "SF1.JPG", "", 1780500000000LL, 37.7749, -122.4194, chitra::FlagNone},
+            {"icloud", "sf-2", "SF2.JPG", "", 1780400000000LL, 37.7751, -122.4190, chitra::FlagNone},
+            {"icloud", "sf-3", "SF3.JPG", "", 1780300000000LL, 37.8024, -122.4058, chitra::FlagNone},
+            {"icloud", "tokyo-1", "TK1.JPG", "", 1780200000000LL, 35.6762, 139.6503, chitra::FlagNone},
+        };
+        map.setGeoAssetsForTest(pts, /*autoFit=*/false);
+        map.setCenterAndZoom(36.0, -170.0, 2.0);
+        QCOMPARE(map.totalGeoCount(), 4);
+
+        QCOMPARE(map.clusters().size(), 2);
+        int sfClusterIdx = -1;
+        int tokyoClusterIdx = -1;
+        for (int i = 0; i < map.clusters().size(); ++i) {
+            const QVariantMap c = map.clusters().at(i).toMap();
+            if (c.value("count").toInt() == 3) {
+                sfClusterIdx = i;
+                QCOMPARE(c.value("coverKey").toString(), QString("icloud|sf-1"));
+            } else if (c.value("count").toInt() == 1) {
+                tokyoClusterIdx = i;
+                QCOMPARE(c.value("coverKey").toString(), QString("icloud|tokyo-1"));
+            }
+        }
+        QVERIFY(sfClusterIdx >= 0);
+        QVERIFY(tokyoClusterIdx >= 0);
+
+        QSignalSpy viewerSpy(&map, &chitra::MapController::openViewerRequested);
+        map.activateCluster(tokyoClusterIdx);
+        QCOMPARE(viewerSpy.count(), 1);
+        QCOMPARE(viewerSpy.first().at(0).toStringList(), QStringList{"icloud|tokyo-1"});
+
+        const double zoomBefore = map.zoom();
+        map.activateCluster(sfClusterIdx);
+        QVERIFY(map.zoom() > zoomBefore + 5.0);
+        QVERIFY(map.drawerOpen());
+        QCOMPARE(map.drawerPhotos().size(), 3);
+        QCOMPARE(map.clusters().size(), 2);
+
+        viewerSpy.clear();
+        map.openDrawerPhoto(1);
+        QCOMPARE(viewerSpy.count(), 1);
+        QCOMPARE(viewerSpy.first().at(0).toStringList(), QStringList({"icloud|sf-1", "icloud|sf-2", "icloud|sf-3"}));
+        QCOMPARE(viewerSpy.first().at(1).toInt(), 1);
+
+        chitra::MapTileProvider tileProv(dir.path(), /*offline=*/true);
+        const QString cachedTilePath = tileProv.tileDiskPath("dark", 2, 1, 1);
+        QDir().mkpath(QFileInfo(cachedTilePath).absolutePath());
+        QVERIFY(writeTestImage(cachedTilePath, QColor("#2266aa"), 256, 256));
+
+        std::unique_ptr<QQuickImageResponse> hitResp(tileProv.requestImageResponse("dark/2/1/1", QSize(256, 256)));
+        QSignalSpy hitDone(hitResp.get(), &QQuickImageResponse::finished);
+        QTRY_COMPARE(hitDone.count(), 1);
+        std::unique_ptr<QQuickTextureFactory> tex(hitResp->textureFactory());
+        QVERIFY(tex != nullptr);
+        QCOMPARE(tex->image().pixelColor(10, 10), QColor("#2266aa"));
+
+        std::unique_ptr<QQuickImageResponse> missResp(tileProv.requestImageResponse("dark/2/3/3", QSize(256, 256)));
+        QSignalSpy missDone(missResp.get(), &QQuickImageResponse::finished);
+        QTRY_COMPARE(missDone.count(), 1);
+
+        std::unique_ptr<QQuickImageResponse> cancelResp(tileProv.requestImageResponse("light/2/0/0", QSize(256, 256)));
+        cancelResp->cancel();
+        QTest::qWait(50);
     }
 };
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import collections
 import dataclasses
 import datetime as dt
@@ -9,7 +10,9 @@ import gc
 import heapq
 import itertools
 import json
+import math
 import os
+import plistlib
 import shutil
 import sys
 import tempfile
@@ -31,9 +34,17 @@ from pyicloud.exceptions import (
     PyiCloudTrustedDevicePromptException,
     PyiCloudTrustedDeviceVerificationException,
 )
-from pyicloud.services.photos.constants import DirectionEnum
+from pyicloud.services.photos.constants import AlbumTypeEnum, DirectionEnum
 
-from .db import AssetRow, SyncDatabase, ZoneState, compute_local_day, sharded_rel_path
+from .db import (
+    AlbumMemberRow,
+    AlbumRow,
+    AssetRow,
+    SyncDatabase,
+    ZoneState,
+    compute_local_day,
+    sharded_rel_path,
+)
 from .probe import (
     _discover_libraries,
     _ensure_private_dir,
@@ -184,6 +195,122 @@ def _extract_record_download_url(record: Any, field_name: str) -> str | None:
     return str(url) if url else None
 
 
+def _valid_lat_lon(lat: Any, lon: Any) -> tuple[float, float] | None:
+    try:
+        flat = float(lat)
+        flon = float(lon)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(flat) and math.isfinite(flon)):
+        return None
+    if not (-90.0 <= flat <= 90.0 and -180.0 <= flon <= 180.0):
+        return None
+    # Apple uses (0, 0) / (-180, -180) as uninitialized location sentinels.
+    if flat == 0.0 and flon == 0.0:
+        return None
+    return (flat, flon)
+
+
+def _find_coords_in_obj(obj: Any) -> tuple[float, float] | None:
+    if isinstance(obj, dict):
+        for lat_k, lon_k in (
+            ("kCLLocationCodingKeyCoordinateLatitude", "kCLLocationCodingKeyCoordinateLongitude"),
+            ("latitude", "longitude"),
+            ("lat", "lon"),
+            ("lat", "lng"),
+        ):
+            if lat_k in obj and lon_k in obj:
+                pair = _valid_lat_lon(obj.get(lat_k), obj.get(lon_k))
+                if pair is not None:
+                    return pair
+        for val in obj.values():
+            if isinstance(val, (dict, list)):
+                found = _find_coords_in_obj(val)
+                if found is not None:
+                    return found
+    elif isinstance(obj, list):
+        for item in obj:
+            if isinstance(item, (dict, list)):
+                found = _find_coords_in_obj(item)
+                if found is not None:
+                    return found
+    return None
+
+
+def _decode_location_blob(raw_val: Any) -> tuple[float, float] | None:
+    if raw_val is None:
+        return None
+    if isinstance(raw_val, dict):
+        return _find_coords_in_obj(raw_val)
+    raw_bytes: bytes | None = None
+    if isinstance(raw_val, bytes):
+        raw_bytes = raw_val
+    elif isinstance(raw_val, str) and raw_val.strip():
+        text = raw_val.strip()
+        if text.startswith("{"):
+            try:
+                return _find_coords_in_obj(json.loads(text))
+            except Exception:
+                return None
+        try:
+            raw_bytes = base64.b64decode(text, validate=False)
+        except Exception:
+            return None
+    if not raw_bytes:
+        return None
+    # Apple's CPLAsset.locationEnc is a base64-encoded bplist00 NSKeyedArchiver CLLocation.
+    if raw_bytes.startswith(b"bplist") or raw_bytes.lstrip().startswith(b"<?xml"):
+        try:
+            parsed = plistlib.loads(raw_bytes)
+            return _find_coords_in_obj(parsed)
+        except Exception:
+            return None
+    if raw_bytes.lstrip().startswith(b"{"):
+        try:
+            return _find_coords_in_obj(json.loads(raw_bytes.decode("utf-8", errors="ignore")))
+        except Exception:
+            return None
+    return None
+
+
+def _extract_location(asset_rec: Any, master_rec: Any) -> tuple[float | None, float | None]:
+    for rec in (asset_rec, master_rec):
+        if not rec:
+            continue
+        direct = _valid_lat_lon(
+            _field_val(rec, "locationLatitude", None),
+            _field_val(rec, "locationLongitude", None),
+        )
+        if direct is not None:
+            return direct
+        for field_name in ("locationEnc", "locationV2Enc"):
+            decoded = _decode_location_blob(_field_val(rec, field_name, None))
+            if decoded is not None:
+                return decoded
+    return (None, None)
+
+
+def _decode_b64_text(raw: Any) -> str | None:
+    if raw is None:
+        return None
+    if isinstance(raw, bytes):
+        raw_bytes = raw
+    elif isinstance(raw, str):
+        try:
+            raw_bytes = raw.encode("ascii")
+        except UnicodeEncodeError:
+            return raw
+    else:
+        return None
+    try:
+        return base64.b64decode(raw_bytes, validate=True).decode("utf-8")
+    except Exception:
+        try:
+            return raw_bytes.decode("utf-8")
+        except Exception:
+            return None
+
+
 def _asset_to_row(asset: Any, zone_name: str, source_id: str = "icloud") -> AssetRow:
     asset_rec = getattr(asset, "asset_record", None) or {}
     master_rec = getattr(asset, "master_record", None) or {}
@@ -249,6 +376,8 @@ def _asset_to_row(asset: Any, zone_name: str, source_id: str = "icloud") -> Asse
         )
     )
 
+    lat, lon = _extract_location(asset_rec, master_rec)
+
     return AssetRow(
         source_id=source_id,
         asset_id=asset_id,
@@ -272,24 +401,27 @@ def _asset_to_row(asset: Any, zone_name: str, source_id: str = "icloud") -> Asse
         edited_checksum=edited_cs,
         original_checksum=orig_cs,
         resources_meta={},
+        latitude=lat,
+        longitude=lon,
     )
 
 
 def _cache_plan_for_info(asset_id: str, tier: str, info: dict[str, Any]) -> tuple[str, str, tuple[str, ...]]:
     filename = str(info.get("filename") or "")
+    source_id = str(info.get("source_id") or "icloud")
     is_video = _normalize_item_type(info.get("item_type")) == "video"
 
     if tier == "thumb":
-        cache_key = str(info.get("thumb_checksum") or f"icloud|{asset_id}")
+        cache_key = str(info.get("thumb_checksum") or f"{source_id}|{asset_id}")
         ext = "jpg"
         # Never fall back to "original" for thumbnails (avoids caching multi-MB originals as thumbs).
         candidate_versions = ("thumb_image", "medium_image") if is_video else ("thumb", "medium")
     elif tier == "display":
-        cache_key = str(info.get("edited_checksum") or f"icloud|{asset_id}")
+        cache_key = str(info.get("edited_checksum") or f"{source_id}|{asset_id}")
         ext = "jpg"
         candidate_versions = ("medium_image", "thumb_image") if is_video else ("alternative", "medium", "original", "thumb")
     elif tier == "video":
-        cache_key = f"icloud|{asset_id}"
+        cache_key = f"{source_id}|{asset_id}"
         if is_video:
             suffix = Path(filename).suffix.lstrip(".").lower()
             ext = suffix if suffix in ("mp4", "mov", "m4v", "mkv", "webm") else "mp4"
@@ -298,7 +430,7 @@ def _cache_plan_for_info(asset_id: str, tier: str, info: dict[str, Any]) -> tupl
             ext = "mov"
             candidate_versions = ("original_video", "medium_video", "thumb_video")
     else:
-        cache_key = str(info.get("original_checksum") or f"icloud|{asset_id}")
+        cache_key = str(info.get("original_checksum") or f"{source_id}|{asset_id}")
         ext = Path(filename).suffix.lstrip(".") or ("mov" if is_video else "heic")
         candidate_versions = ("original", "alternative", "medium")
 
@@ -389,6 +521,8 @@ class SyncServer:
         self._api: Any = None
         self._apple_id: str = ""
         self._libraries: dict[str, Any] = {}
+        self._shared_stream_lib: Any = None
+        self._shared_stream_albums: dict[str, Any] = {}
 
         # Separate pinned newest-300 asset dict so background crawl never evicts
         # newest viewport items from the bounded LRU _live_assets cache.
@@ -673,6 +807,8 @@ class SyncServer:
             self._api = None
             self._apple_id = ""
             self._libraries.clear()
+            self._shared_stream_lib = None
+            self._shared_stream_albums.clear()
             self._live_assets.clear()
             self._pinned_head_assets.clear()
             self._batch_resolved_miss.clear()
@@ -727,6 +863,8 @@ class SyncServer:
                 with self._state_lock:
                     self._api = candidate
                     self._libraries.clear()
+                    self._shared_stream_lib = None
+                    self._shared_stream_albums.clear()
                 self._auth_ready.set()
                 self.db.ensure_icloud_source(redact_email(resolved))
                 self._log(f"Resumed cached iCloud session for {resolved}")
@@ -785,6 +923,8 @@ class SyncServer:
         with self._state_lock:
             self._api = api
             self._libraries.clear()
+            self._shared_stream_lib = None
+            self._shared_stream_albums.clear()
         try:
             self._save_apple_id(apple_id)
         except Exception as exc:
@@ -859,6 +999,12 @@ class SyncServer:
                 return {}
             photos = api.photos
             libs = _discover_libraries(photos)
+            shared_stream = getattr(photos, "_shared_library", None)
+            if shared_stream is None:
+                for candidate in libs.values():
+                    if type(candidate).__name__ == "PhotoStreamLibrary":
+                        shared_stream = candidate
+                        break
             cloudkit_libs = {
                 k: v
                 for k, v in libs.items()
@@ -866,7 +1012,16 @@ class SyncServer:
             }
             with self._state_lock:
                 self._libraries = cloudkit_libs
+                self._shared_stream_lib = shared_stream
             return dict(cloudkit_libs)
+
+    def _get_shared_stream_library(self) -> Any | None:
+        with self._state_lock:
+            if self._shared_stream_lib is not None:
+                return self._shared_stream_lib
+        self._ensure_libraries()
+        with self._state_lock:
+            return self._shared_stream_lib
 
     def _find_library_for_zone(self, zone_name: str) -> Any | None:
         libs = self._ensure_libraries()
@@ -1014,19 +1169,54 @@ class SyncServer:
                     self._emit({"event": "error", "code": "network", "message": redact_text(f"Sync discovery failed: {exc}")})
                 return
 
+            albums_need_sync = mode == "full"
+            primary_zone_lib: tuple[str, Any] | None = None
+            zones_for_loc_backfill: list[tuple[str, Any, ZoneState]] = []
+
             for lib_key, lib in libs.items():
                 if self._stop_event.is_set():
                     return
                 zone_id = getattr(lib, "zone_id", None)
                 zone_name = str(zone_id["zoneName"]) if isinstance(zone_id, dict) and "zoneName" in zone_id else str(lib_key)
+                if primary_zone_lib is None and (zone_name == "PrimarySync" or getattr(lib, "scope", "private") == "private"):
+                    primary_zone_lib = (zone_name, lib)
                 state = self.db.get_zone_state(zone_name)
 
                 if mode != "full" and state and state.initial_crawl_done and state.sync_token:
-                    if self._sync_zone_incremental(zone_name, lib, state.sync_token, state.total_remote_count):
+                    ok, inc_albums_dirty = self._sync_zone_incremental(
+                        zone_name, lib, state.sync_token, state.total_remote_count
+                    )
+                    if ok:
+                        if inc_albums_dirty:
+                            albums_need_sync = True
+                        refreshed = self.db.get_zone_state(zone_name)
+                        if refreshed and refreshed.initial_crawl_done and not refreshed.locations_backfilled:
+                            zones_for_loc_backfill.append((zone_name, lib, refreshed))
                         continue
                     self._log(f"Sync token stale for {zone_name}; falling back to newest-first crawl")
 
                 self._crawl_zone_newest_first(zone_name, lib, mode=mode, existing_state=state)
+                albums_need_sync = True
+
+            # Sync user iCloud Albums & folders (PrimarySync) when initial crawl ran,
+            # album/container records changed, full sync was requested, or no albums exist yet.
+            if not self._stop_event.is_set() and primary_zone_lib is not None:
+                p_zone, p_lib = primary_zone_lib
+                if albums_need_sync or self.db.count_active_albums("icloud") == 0:
+                    self._sync_user_albums(p_zone, p_lib)
+
+            # Sync iCloud Shared Albums (PhotoStreamLibrary, cheap via album_ctag skip).
+            if not self._stop_event.is_set():
+                shared_lib = self._get_shared_stream_library()
+                if shared_lib is not None:
+                    self._sync_shared_albums(shared_lib, mode=mode)
+
+            # Resumable location backfill for pre-v4 zones that finished initial crawl before
+            # GPS coordinates were stored. Fresh crawls mark locations_backfilled=1 directly.
+            for zname, zlib, zstate in zones_for_loc_backfill:
+                if self._stop_event.is_set():
+                    return
+                self._backfill_zone_locations(zname, zlib, zstate)
         finally:
             # The UI reloads on the idle transition; never leave coalesced changes behind it.
             self._flush_catalog_batch()
@@ -1066,7 +1256,9 @@ class SyncServer:
     # ------------------------------------------------------------------
     # changes/zone
     # ------------------------------------------------------------------
-    def _sync_zone_incremental(self, zone_name: str, lib: Any, sync_token: str, known_total: int) -> bool:
+    def _sync_zone_incremental(
+        self, zone_name: str, lib: Any, sync_token: str, known_total: int
+    ) -> tuple[bool, bool]:
         """Apply one changes/zone delta in bounded steps.
 
         Changes are applied as they stream in, CHANGES_APPLY_CHUNK changed assets
@@ -1075,11 +1267,13 @@ class SyncServer:
         the delta. Whenever every change up to the end of a changes/zone page has
         been applied, that page's sync token is saved, so a delta interrupted after
         hours resumes there instead of starting over.
+
+        Returns ``(ok, albums_dirty)``.
         """
         self._emit_sync_progress(zone_name, 0, known_total, "changes", force=True)
         iter_changes = getattr(lib, "iter_changes", None)
         if not callable(iter_changes):
-            return False
+            return (False, False)
 
         changed: dict[str, None] = {}  # insertion-ordered set of changed asset ids
         dead_assets: list[str] = []
@@ -1088,6 +1282,7 @@ class SyncServer:
         eager: list[tuple[int, str]] = []
         safe_token: str | None = None  # every change up to this token has been read
         records_read = 0
+        albums_dirty = False
 
         def _flush() -> None:
             if changed:
@@ -1142,7 +1337,7 @@ class SyncServer:
             page_token: str | None = None
             for change in iter_changes(since=sync_token):
                 if self._stop_event.is_set():
-                    return True
+                    return (True, albums_dirty)
                 tok = getattr(lib, "current_sync_token", None)
                 if tok != page_token:
                     # A new page started: every record of page_token's page has been read.
@@ -1153,6 +1348,9 @@ class SyncServer:
                 rec_name = str(getattr(change, "record_name", "") or "")
                 rec_type = str(getattr(change, "record_type", "") or "")
                 if not rec_name:
+                    continue
+                if rec_type in ("CPLAlbum", "CPLContainerRelation"):
+                    albums_dirty = True
                     continue
                 if bool(getattr(change, "deleted", False)):
                     if rec_type == "CPLMaster":
@@ -1186,10 +1384,10 @@ class SyncServer:
             self._flush_catalog_batch()
             if auth:
                 self._emit_session_expired()
-                return True
+                return (True, albums_dirty)
             # Failing before the first record may mean a stale token: fall back to the
             # newest-first crawl as before (see F2.14 for reconciling deletions then).
-            return records_read > 0
+            return (records_read > 0, albums_dirty)
 
         latest_token = getattr(lib, "current_sync_token", None) or sync_token
         self.db.upsert_zone_state(
@@ -1208,7 +1406,7 @@ class SyncServer:
                 priority=PRIO_EAGER_NEWEST,
                 order_ms={aid: ms for ms, aid in eager},
             )
-        return True
+        return (True, albums_dirty)
 
     # ------------------------------------------------------------------
     # Initial newest-first crawl
@@ -1456,9 +1654,347 @@ class SyncServer:
                 initial_crawl_done=True,
                 crawl_offset=max(offset, total),
                 preserve_sync_token=preserve_token,
+                locations_backfilled=True,
             )
             if rewinds:
                 self._log(f"Crawl of {zone_name} rewound {rewinds} time(s) over remote deletions")
+
+    # ------------------------------------------------------------------
+    # iCloud User Albums & Folders (CPLAlbum + CPLContainerRelation)
+    # ------------------------------------------------------------------
+    def _sync_user_albums(self, zone_name: str, lib: Any) -> None:
+        """Sync user-created iCloud albums and folder hierarchy from PrimarySync."""
+        if self._stop_event.is_set():
+            return
+        root_sentinel = "----Root-Folder----"
+        album_rows: list[AlbumRow] = []
+        albums_to_populate: list[tuple[str, Any]] = []
+
+        try:
+            fetch_records = getattr(lib, "_fetch_album_records", None)
+            convert_rec = getattr(lib, "_convert_record_to_album", None)
+            if callable(fetch_records):
+                raw_records = list(fetch_records() or [])
+                seen_ids: set[str] = set()
+                for idx, rec in enumerate(raw_records):
+                    if self._stop_event.is_set():
+                        return
+                    rec_id = str(
+                        getattr(rec, "recordName", None)
+                        or (rec.get("recordName") if isinstance(rec, dict) else "")
+                        or ""
+                    )
+                    if not rec_id or rec_id == root_sentinel or rec_id in seen_ids:
+                        continue
+                    if bool(_field_val(rec, "isDeleted", False)):
+                        continue
+                    raw_type = _field_val(rec, "albumType", AlbumTypeEnum.ALBUM.value)
+                    try:
+                        atype = int(raw_type)
+                    except (TypeError, ValueError):
+                        atype = AlbumTypeEnum.ALBUM.value
+                    if atype == AlbumTypeEnum.SMART_ALBUM.value:
+                        continue
+                    title = _decode_b64_text(_field_val(rec, "albumNameEnc", None))
+                    if title is None:
+                        continue
+                    seen_ids.add(rec_id)
+                    parent_raw = str(_field_val(rec, "parentId", "") or "")
+                    parent_id = "" if parent_raw == root_sentinel else parent_raw
+                    pos_raw = _field_val(rec, "position", idx)
+                    try:
+                        position = int(pos_raw)
+                    except (TypeError, ValueError):
+                        position = idx
+                    sort_asc_raw = _field_val(rec, "sortAscending", 1)
+                    sort_asc = int(sort_asc_raw) == 1 if sort_asc_raw is not None else True
+                    change_tag = str(
+                        getattr(rec, "recordChangeTag", None)
+                        or (rec.get("recordChangeTag") if isinstance(rec, dict) else "")
+                        or ""
+                    )
+                    kind = "folder" if atype == AlbumTypeEnum.FOLDER.value else "album"
+                    album_rows.append(
+                        AlbumRow(
+                            source_id="icloud",
+                            album_id=rec_id,
+                            zone_name=zone_name,
+                            kind=kind,
+                            title=title,
+                            parent_id=parent_id,
+                            position=position,
+                            sort_ascending=sort_asc,
+                            sync_tag=change_tag,
+                        )
+                    )
+                    if kind == "album" and callable(convert_rec):
+                        converted = convert_rec(rec)
+                        if converted is not None:
+                            albums_to_populate.append((rec_id, converted))
+            else:
+                # Fallback for simplified libraries/mocks exposing lib.albums directly.
+                raw_albums = getattr(lib, "albums", None)
+                if raw_albums is None:
+                    return
+                iter_vals = raw_albums.values() if isinstance(raw_albums, dict) else raw_albums
+                for idx, alb in enumerate(iter_vals):
+                    if self._stop_event.is_set():
+                        return
+                    cls_name = type(alb).__name__
+                    if cls_name == "SmartPhotoAlbum":
+                        continue
+                    aid = str(getattr(alb, "id", "") or "")
+                    title = str(getattr(alb, "name", "") or "")
+                    if not aid or aid == root_sentinel or not title:
+                        continue
+                    parent_raw = str(getattr(alb, "parent_id", "") or "")
+                    parent_id = "" if parent_raw == root_sentinel else parent_raw
+                    kind = "folder" if cls_name == "PhotoAlbumFolder" or bool(getattr(alb, "is_folder", False)) else "album"
+                    album_rows.append(
+                        AlbumRow(
+                            source_id="icloud",
+                            album_id=aid,
+                            zone_name=zone_name,
+                            kind=kind,
+                            title=title,
+                            parent_id=parent_id,
+                            position=int(getattr(alb, "position", idx) or idx),
+                            sync_tag=str(getattr(alb, "record_change_tag", "") or ""),
+                        )
+                    )
+                    if kind == "album":
+                        albums_to_populate.append((aid, alb))
+        except Exception as exc:
+            if _is_auth_error(exc):
+                self._emit_session_expired()
+                return
+            self._log(f"Album listing failed in {zone_name}: {exc}")
+            return
+
+        changed = self.db.sync_albums_metadata("icloud", album_rows)
+        cover_ids: list[str] = []
+
+        if albums_to_populate:
+            self._emit_sync_progress(zone_name, 0, len(albums_to_populate), "albums", force=True)
+
+        for idx, (album_id, album_obj) in enumerate(albums_to_populate):
+            if self._stop_event.is_set():
+                break
+            try:
+                members, extra_rows = self._crawl_album_members(album_obj, zone_name, source_id="icloud")
+                if extra_rows:
+                    for start in range(0, len(extra_rows), DB_COMMIT_BATCH_SIZE):
+                        u, d = self.db.upsert_asset_batch(extra_rows[start : start + DB_COMMIT_BATCH_SIZE])
+                        self._note_catalog_change(u, 0, d)
+                changed += self.db.replace_album_members("icloud", album_id, members)
+                if members:
+                    cover_id = next((m.asset_id for m in members if m.is_key_asset), members[0].asset_id)
+                    if cover_id:
+                        cover_ids.append(cover_id)
+            except Exception as exc:
+                if _is_auth_error(exc):
+                    self._emit_session_expired()
+                    return
+                self._log(f"Album member sync failed for {album_id}: {exc}")
+            self._emit_sync_progress(zone_name, idx + 1, len(albums_to_populate), "albums")
+
+        if changed > 0:
+            self._emit({"event": "albums_updated"})
+        if cover_ids:
+            self._queue_fetches(tier="thumb", asset_ids=cover_ids, priority=PRIO_EAGER_NEWEST)
+
+    def _crawl_album_members(
+        self,
+        album_obj: Any,
+        zone_name: str,
+        *,
+        source_id: str,
+        cache_live: bool = False,
+    ) -> tuple[list[AlbumMemberRow], list[AssetRow]]:
+        members: list[AlbumMemberRow] = []
+        extra_rows: list[AssetRow] = []
+        seen: set[str] = set()
+        get_at = getattr(album_obj, "_get_photos_at", None)
+        direction = getattr(album_obj, "direction", DirectionEnum.ASCENDING)
+        offset = 0
+        pos = 0
+
+        while not self._stop_event.is_set():
+            if callable(get_at):
+                page = list(get_at(offset, direction, CRAWL_PAGE_SIZE))
+            elif offset == 0:
+                page = list(getattr(album_obj, "photos", None) or album_obj)
+            else:
+                page = []
+            if not page:
+                break
+            for asset in page:
+                aid = str(getattr(asset, "asset_id", None) or getattr(asset, "id", "") or "")
+                if not aid or aid in seen:
+                    continue
+                seen.add(aid)
+                asset_rec = getattr(asset, "asset_record", None) or {}
+                is_key = bool(_field_val(asset_rec, "isKeyAsset", False))
+                added_ms = 0
+                try:
+                    row = _asset_to_row(asset, zone_name, source_id=source_id)
+                    added_ms = row.added_epoch_ms
+                    extra_rows.append(row)
+                    if cache_live:
+                        self._cache_live_asset(row.asset_id, zone_name, asset, pin=False)
+                except Exception as exc:
+                    self._log(f"Skipping malformed album asset {aid}: {exc}")
+                members.append(
+                    AlbumMemberRow(
+                        asset_id=aid,
+                        position=pos,
+                        added_epoch_ms=added_ms,
+                        is_key_asset=is_key,
+                    )
+                )
+                pos += 1
+            if not callable(get_at) or len(page) < CRAWL_PAGE_SIZE:
+                break
+            offset += len(page)
+
+        return members, extra_rows
+
+    # ------------------------------------------------------------------
+    # iCloud Shared Albums (PhotoStreamLibrary)
+    # ------------------------------------------------------------------
+    def _sync_shared_albums(self, shared_lib: Any, *, mode: str = "incremental") -> None:
+        if self._stop_event.is_set():
+            return
+        try:
+            refresh_fn = getattr(shared_lib, "refresh_albums", None)
+            albums_container = refresh_fn() if callable(refresh_fn) else getattr(shared_lib, "albums", None)
+            if albums_container is None:
+                return
+            shared_albums = list(albums_container.values() if isinstance(albums_container, dict) else albums_container)
+        except Exception as exc:
+            if _is_auth_error(exc):
+                self._emit_session_expired()
+                return
+            self._log(f"Shared Albums listing failed: {exc}")
+            return
+
+        self.db.ensure_shared_albums_source()
+        existing_tags = self.db.get_album_sync_tags("icloud_shared")
+
+        album_rows: list[AlbumRow] = []
+        album_map: dict[str, Any] = {}
+        for idx, alb in enumerate(shared_albums):
+            aid = str(getattr(alb, "id", "") or "")
+            title = str(getattr(alb, "name", "") or "")
+            if not aid or not title:
+                continue
+            album_map[aid] = alb
+            album_rows.append(
+                AlbumRow(
+                    source_id="icloud_shared",
+                    album_id=aid,
+                    zone_name=f"SharedStream:{aid}",
+                    kind="shared",
+                    title=title,
+                    parent_id="",
+                    position=idx,
+                    sync_tag="",
+                )
+            )
+
+        with self._state_lock:
+            self._shared_stream_albums = album_map
+
+        changed = self.db.sync_albums_metadata("icloud_shared", album_rows)
+        cover_ids: list[str] = []
+
+        for aid, alb in album_map.items():
+            if self._stop_event.is_set():
+                break
+            ctag = str(getattr(alb, "_album_ctag", "") or "")
+            if mode != "full" and ctag and existing_tags.get(aid) == ctag:
+                continue
+            zone_name = f"SharedStream:{aid}"
+            try:
+                members, asset_rows = self._crawl_album_members(
+                    alb, zone_name, source_id="icloud_shared", cache_live=True
+                )
+                for start in range(0, len(asset_rows), DB_COMMIT_BATCH_SIZE):
+                    self.db.upsert_asset_batch(asset_rows[start : start + DB_COMMIT_BATCH_SIZE])
+                changed += self.db.replace_album_members(
+                    "icloud_shared", aid, members, sync_tag=ctag
+                )
+                if members:
+                    cover_ids.append(members[0].asset_id)
+            except Exception as exc:
+                if _is_auth_error(exc):
+                    self._emit_session_expired()
+                    return
+                self._log(f"Shared Album sync failed for {aid}: {exc}")
+
+        if changed > 0:
+            self._emit({"event": "albums_updated"})
+        if cover_ids:
+            self._queue_fetches(tier="thumb", asset_ids=cover_ids, priority=PRIO_EAGER_NEWEST)
+
+    # ------------------------------------------------------------------
+    # Resumable GPS location backfill for pre-v4 synced zones
+    # ------------------------------------------------------------------
+    def _backfill_zone_locations(self, zone_name: str, lib: Any, state: ZoneState) -> None:
+        all_album = getattr(lib, "all", None)
+        client = getattr(all_album, "_client", None)
+        if client is None or not hasattr(client, "lookup"):
+            self.db.update_asset_locations([], zone_name=zone_name, last_rowid=state.location_backfill_rowid, done=True)
+            return
+
+        zone_id_req = _make_zone_id_req(getattr(lib, "zone_id", None), fallback_zone_name=zone_name)
+        cursor_rowid = state.location_backfill_rowid
+        total_updated = 0
+
+        while not self._stop_event.is_set():
+            batch = self.db.list_assets_needing_location(zone_name, cursor_rowid, LOOKUP_BATCH_ASSETS)
+            if not batch:
+                self.db.update_asset_locations([], zone_name=zone_name, last_rowid=cursor_rowid, done=True)
+                break
+            last_rowid = batch[-1][0]
+            asset_ids = [aid for _, aid, _ in batch]
+            try:
+                resp = client.lookup(record_names=asset_ids, zone_id=zone_id_req)
+                records = list(getattr(resp, "records", None) or [])
+            except Exception as exc:
+                if _is_auth_error(exc):
+                    self._emit_session_expired()
+                    return
+                self._log(f"Location backfill lookup failed in {zone_name}: {exc}")
+                return
+
+            updates: list[tuple[float, float, str, str]] = []
+            for rec in records:
+                rname = str(
+                    getattr(rec, "recordName", None)
+                    or (rec.get("recordName") if isinstance(rec, dict) else "")
+                    or ""
+                )
+                if not rname:
+                    continue
+                lat, lon = _extract_location(rec, None)
+                if lat is not None and lon is not None:
+                    updates.append((lat, lon, "icloud", rname))
+
+            n = self.db.update_asset_locations(
+                updates,
+                zone_name=zone_name,
+                last_rowid=last_rowid,
+                done=(len(batch) < LOOKUP_BATCH_ASSETS),
+            )
+            self.db.pace_bulk_write()
+            total_updated += n
+            cursor_rowid = last_rowid
+            if len(batch) < LOOKUP_BATCH_ASSETS:
+                break
+
+        if total_updated > 0:
+            self._emit({"event": "locations_updated", "updated": total_updated})
 
     # ------------------------------------------------------------------
     # Download queue
@@ -1666,16 +2202,20 @@ class SyncServer:
                 if zname:
                     lib_by_zone[zname] = lib
             for zone_name, pairs in by_zone.items():
-                target_lib = lib_by_zone.get(zone_name)
                 resolved: dict[str, Any] = {}
-                if target_lib is not None:
-                    try:
-                        resolved = self._batch_lookup_assets(target_lib, zone_name, pairs)
-                    except Exception as exc:
-                        if _is_auth_error(exc):
-                            self._emit_session_expired()
-                            return
-                        self._log(f"Batch resolve failed for {zone_name}: {exc}")
+                if zone_name.startswith("SharedStream:"):
+                    album_id = zone_name[len("SharedStream:") :]
+                    resolved = self._lookup_shared_stream_assets(album_id, zone_name, [aid for aid, _ in pairs])
+                else:
+                    target_lib = lib_by_zone.get(zone_name)
+                    if target_lib is not None:
+                        try:
+                            resolved = self._batch_lookup_assets(target_lib, zone_name, pairs)
+                        except Exception as exc:
+                            if _is_auth_error(exc):
+                                self._emit_session_expired()
+                                return
+                            self._log(f"Batch resolve failed for {zone_name}: {exc}")
                 with self._state_lock:
                     for aid, _ in pairs:
                         if aid not in resolved and aid not in self._live_assets and aid not in self._pinned_head_assets:
@@ -1684,6 +2224,53 @@ class SyncServer:
             with self._state_lock:
                 for aid in unresolvable:
                     self._batch_resolved_miss[aid] = now
+
+    def _lookup_shared_stream_assets(
+        self, album_id: str, zone_name: str, asset_ids: list[str]
+    ) -> dict[str, Any]:
+        wanted = set(asset_ids)
+        if not wanted:
+            return {}
+        with self._state_lock:
+            alb = self._shared_stream_albums.get(album_id)
+        if alb is None:
+            shared_lib = self._get_shared_stream_library()
+            if shared_lib is not None:
+                try:
+                    albums_container = getattr(shared_lib, "albums", None)
+                    if albums_container is not None:
+                        items = albums_container.values() if isinstance(albums_container, dict) else albums_container
+                        with self._state_lock:
+                            for candidate in items:
+                                cid = str(getattr(candidate, "id", "") or "")
+                                if cid:
+                                    self._shared_stream_albums[cid] = candidate
+                            alb = self._shared_stream_albums.get(album_id)
+                except Exception as exc:
+                    self._log(f"Shared album lookup failed for {album_id}: {exc}")
+        if alb is None:
+            return {}
+
+        found: dict[str, Any] = {}
+        try:
+            get_at = getattr(alb, "_get_photos_at", None)
+            offset = 0
+            while wanted and not self._stop_event.is_set():
+                page = list(get_at(offset, DirectionEnum.ASCENDING, CRAWL_PAGE_SIZE)) if callable(get_at) else list(alb)
+                if not page:
+                    break
+                for asset in page:
+                    aid = str(getattr(asset, "asset_id", None) or getattr(asset, "id", "") or "")
+                    if aid in wanted:
+                        self._cache_live_asset(aid, zone_name, asset, pin=False)
+                        found[aid] = asset
+                        wanted.discard(aid)
+                if not callable(get_at) or len(page) < CRAWL_PAGE_SIZE:
+                    break
+                offset += len(page)
+        except Exception as exc:
+            self._log(f"Shared stream asset resolution failed ({album_id}): {exc}")
+        return found
 
     def _download_worker_loop(self, *, viewer_only: bool = False) -> None:
         while not self._stop_event.is_set():
@@ -1757,6 +2344,14 @@ class SyncServer:
         if not zone_name:
             return None
 
+        if zone_name.startswith("SharedStream:"):
+            album_id = zone_name[len("SharedStream:") :]
+            resolved = self._lookup_shared_stream_assets(album_id, zone_name, [asset_id])
+            fresh = resolved.get(asset_id)
+            if fresh is not None:
+                return (zone_name, fresh)
+            return None
+
         target_lib = self._find_library_for_zone(zone_name)
         if target_lib is None:
             return None
@@ -1769,11 +2364,13 @@ class SyncServer:
 
     def _download_one(self, asset_id: str, tier: str, gen: int = 0) -> None:
         key = (asset_id, tier)
+        source_id = "icloud"
         try:
             if self._stop_event.is_set() or (gen > 0 and self._is_cancelled(asset_id, tier, gen)):
                 return
 
             info = self.db.lookup_asset_zone(asset_id) or {}
+            source_id = str(info.get("source_id") or "icloud")
             cache_key, ext, candidate_versions = _cache_plan_for_info(asset_id, tier, info)
 
             rel_path = sharded_rel_path(tier, cache_key, ext)
@@ -1782,6 +2379,7 @@ class SyncServer:
                 self.db.record_cache_entry(cache_key, tier, rel_path, abs_path.stat().st_size)
                 self._emit({
                     "event": "asset_ready",
+                    "source_id": source_id,
                     "asset_id": asset_id,
                     "tier": tier,
                     "cache_key": cache_key,
@@ -1801,6 +2399,7 @@ class SyncServer:
             if not written_bytes:
                 self._emit({
                     "event": "asset_failed",
+                    "source_id": source_id,
                     "asset_id": asset_id,
                     "tier": tier,
                     "reason": "Download returned no data",
@@ -1810,6 +2409,7 @@ class SyncServer:
             self.db.record_cache_entry(cache_key, tier, rel_path, written_bytes)
             self._emit({
                 "event": "asset_ready",
+                "source_id": source_id,
                 "asset_id": asset_id,
                 "tier": tier,
                 "cache_key": cache_key,
@@ -1819,6 +2419,7 @@ class SyncServer:
             self._log(f"Blocked video payload in image tier ({tier} {asset_id}): {exc}")
             self._emit({
                 "event": "asset_failed",
+                "source_id": source_id,
                 "asset_id": asset_id,
                 "tier": tier,
                 "reason": str(exc),
@@ -1829,6 +2430,7 @@ class SyncServer:
                 self._emit_session_expired()
             self._emit({
                 "event": "asset_failed",
+                "source_id": source_id,
                 "asset_id": asset_id,
                 "tier": tier,
                 "reason": redact_text(str(exc)),

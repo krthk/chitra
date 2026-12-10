@@ -57,6 +57,32 @@ class AssetRow:
     edited_checksum: str
     original_checksum: str
     resources_meta: dict[str, Any]
+    latitude: float | None = None
+    longitude: float | None = None
+
+
+@dataclass
+class AlbumRow:
+    source_id: str
+    album_id: str
+    zone_name: str
+    kind: str  # "album" | "folder" | "shared"
+    title: str
+    parent_id: str = ""
+    position: int = 0
+    sort_ascending: bool = True
+    cover_asset_id: str = ""
+    item_count: int = 0
+    sync_tag: str = ""
+    is_deleted: bool = False
+
+
+@dataclass
+class AlbumMemberRow:
+    asset_id: str
+    position: int = 0
+    added_epoch_ms: int = 0
+    is_key_asset: bool = False
 
 
 @dataclass
@@ -67,6 +93,8 @@ class ZoneState:
     initial_crawl_done: bool
     last_sync_epoch_ms: int
     crawl_offset: int = 0
+    locations_backfilled: bool = False
+    location_backfill_rowid: int = 0
 
 
 # Rows per tombstone write transaction. Marking a row deleted rewrites it in the four
@@ -175,12 +203,22 @@ class SyncDatabase:
                 (cfg,),
             )
 
+    def ensure_shared_albums_source(self) -> None:
+        with self._write() as cur:
+            cur.execute(
+                """
+                INSERT INTO sources (source_id, kind, label, config_json, last_opened_epoch_ms)
+                VALUES ('icloud_shared', 'icloud_shared', 'Shared Albums', '{}', 0)
+                ON CONFLICT(source_id) DO NOTHING
+                """
+            )
+
     def get_zone_state(self, zone_name: str, source_id: str = "icloud") -> ZoneState | None:
         with self._lock:
             row = self._conn.execute(
                 """
                 SELECT zone_name, sync_token, total_remote_count, initial_crawl_done,
-                       last_sync_epoch_ms, crawl_offset
+                       last_sync_epoch_ms, crawl_offset, locations_backfilled, location_backfill_rowid
                 FROM sync_zones WHERE source_id = ? AND zone_name = ?
                 """,
                 (source_id, zone_name),
@@ -194,6 +232,8 @@ class SyncDatabase:
             initial_crawl_done=bool(row["initial_crawl_done"]),
             last_sync_epoch_ms=int(row["last_sync_epoch_ms"]),
             crawl_offset=int(row["crawl_offset"] or 0),
+            locations_backfilled=bool(row["locations_backfilled"]),
+            location_backfill_rowid=int(row["location_backfill_rowid"] or 0),
         )
 
     def upsert_zone_state(
@@ -205,6 +245,7 @@ class SyncDatabase:
         initial_crawl_done: bool,
         crawl_offset: int | None = None,
         preserve_sync_token: bool = False,
+        locations_backfilled: bool | None = None,
         source_id: str = "icloud",
     ) -> None:
         now_ms = int(time.time() * 1000)
@@ -214,20 +255,26 @@ class SyncDatabase:
             else "COALESCE(excluded.sync_token, sync_zones.sync_token)"
         )
         offset_expr = "excluded.crawl_offset" if crawl_offset is not None else "sync_zones.crawl_offset"
+        loc_expr = (
+            "excluded.locations_backfilled"
+            if locations_backfilled is not None
+            else "sync_zones.locations_backfilled"
+        )
         with self._write() as cur:
             cur.execute(
                 f"""
                 INSERT INTO sync_zones (
                     source_id, zone_name, sync_token, total_remote_count,
-                    initial_crawl_done, last_sync_epoch_ms, crawl_offset
+                    initial_crawl_done, last_sync_epoch_ms, crawl_offset, locations_backfilled
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(source_id, zone_name) DO UPDATE SET
                     sync_token = {token_expr},
                     total_remote_count = excluded.total_remote_count,
                     initial_crawl_done = excluded.initial_crawl_done,
                     last_sync_epoch_ms = excluded.last_sync_epoch_ms,
-                    crawl_offset = {offset_expr}
+                    crawl_offset = {offset_expr},
+                    locations_backfilled = {loc_expr}
                 """,
                 (
                     source_id,
@@ -237,6 +284,7 @@ class SyncDatabase:
                     1 if initial_crawl_done else 0,
                     now_ms,
                     int(crawl_offset or 0),
+                    1 if locations_backfilled else 0,
                 ),
             )
 
@@ -329,6 +377,8 @@ class SyncDatabase:
                 1 if r.is_live_photo else 0,
                 1 if r.has_adjustments else 0,
                 r.edited_checksum,
+                r.latitude,
+                r.longitude,
             )
             for r in batch
         ]
@@ -372,8 +422,8 @@ class SyncDatabase:
                     source_id, asset_id, zone_name, master_id,
                     capture_epoch_ms, tz_offset_sec, local_day, added_epoch_ms,
                     is_favorite, is_hidden, is_deleted, is_live_photo,
-                    has_adjustments, edited_checksum, local_path
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')
+                    has_adjustments, edited_checksum, local_path, latitude, longitude
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)
                 ON CONFLICT(source_id, asset_id) DO UPDATE SET
                     zone_name = excluded.zone_name,
                     master_id = excluded.master_id,
@@ -385,7 +435,9 @@ class SyncDatabase:
                     is_deleted = excluded.is_deleted,
                     is_live_photo = excluded.is_live_photo,
                     has_adjustments = excluded.has_adjustments,
-                    edited_checksum = excluded.edited_checksum
+                    edited_checksum = excluded.edited_checksum,
+                    latitude = COALESCE(excluded.latitude, assets.latitude),
+                    longitude = COALESCE(excluded.longitude, assets.longitude)
                 WHERE
                     excluded.zone_name IS NOT assets.zone_name
                     OR excluded.master_id IS NOT assets.master_id
@@ -398,6 +450,8 @@ class SyncDatabase:
                     OR excluded.is_live_photo IS NOT assets.is_live_photo
                     OR excluded.has_adjustments IS NOT assets.has_adjustments
                     OR excluded.edited_checksum IS NOT assets.edited_checksum
+                    OR (excluded.latitude IS NOT NULL AND excluded.latitude IS NOT assets.latitude)
+                    OR (excluded.longitude IS NOT NULL AND excluded.longitude IS NOT assets.longitude)
                 """,
                 asset_params,
             )
@@ -474,23 +528,38 @@ class SyncDatabase:
     def mark_master_deleted(self, master_id: str, source_id: str = "icloud") -> int:
         return self.apply_tombstones((), [master_id], source_id=source_id)
 
-    def lookup_asset_zone(self, asset_id: str, source_id: str = "icloud") -> dict[str, Any] | None:
+    def lookup_asset_zone(self, asset_id: str, source_id: str | None = None) -> dict[str, Any] | None:
         with self._lock:
-            row = self._conn.execute(
-                """
-                SELECT a.asset_id, a.zone_name, a.master_id, a.edited_checksum,
-                       a.is_live_photo, a.has_adjustments,
-                       m.filename, m.item_type, m.thumb_checksum, m.medium_checksum, m.original_checksum
-                FROM assets a
-                LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id
-                WHERE a.source_id = ? AND a.asset_id = ?
-                """,
-                (source_id, asset_id),
-            ).fetchone()
+            if source_id:
+                row = self._conn.execute(
+                    """
+                    SELECT a.source_id, a.asset_id, a.zone_name, a.master_id, a.edited_checksum,
+                           a.is_live_photo, a.has_adjustments,
+                           m.filename, m.item_type, m.thumb_checksum, m.medium_checksum, m.original_checksum
+                    FROM assets a
+                    LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id
+                    WHERE a.source_id = ? AND a.asset_id = ?
+                    """,
+                    (source_id, asset_id),
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    """
+                    SELECT a.source_id, a.asset_id, a.zone_name, a.master_id, a.edited_checksum,
+                           a.is_live_photo, a.has_adjustments,
+                           m.filename, m.item_type, m.thumb_checksum, m.medium_checksum, m.original_checksum
+                    FROM assets a
+                    LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id
+                    WHERE a.source_id IN ('icloud', 'icloud_shared') AND a.asset_id = ?
+                    ORDER BY CASE a.source_id WHEN 'icloud' THEN 0 ELSE 1 END
+                    LIMIT 1
+                    """,
+                    (asset_id,),
+                ).fetchone()
         return dict(row) if row is not None else None
 
     def lookup_assets_zone_batch(
-        self, asset_ids: Iterable[str], source_id: str = "icloud"
+        self, asset_ids: Iterable[str], source_id: str | None = None
     ) -> dict[str, dict[str, Any]]:
         unique_ids = list(dict.fromkeys(aid for aid in asset_ids if aid))
         if not unique_ids:
@@ -500,20 +569,279 @@ class SyncDatabase:
             for start in range(0, len(unique_ids), 500):
                 chunk = unique_ids[start : start + 500]
                 placeholders = ",".join("?" for _ in chunk)
-                rows = self._conn.execute(
-                    f"""
-                    SELECT a.asset_id, a.zone_name, a.master_id, a.edited_checksum, a.capture_epoch_ms,
-                           a.is_live_photo, a.has_adjustments,
-                           m.filename, m.item_type, m.thumb_checksum, m.medium_checksum, m.original_checksum
-                    FROM assets a
-                    LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id
-                    WHERE a.source_id = ? AND a.asset_id IN ({placeholders})
-                    """,
-                    [source_id, *chunk],
-                ).fetchall()
+                if source_id:
+                    rows = self._conn.execute(
+                        f"""
+                        SELECT a.source_id, a.asset_id, a.zone_name, a.master_id, a.edited_checksum, a.capture_epoch_ms,
+                               a.is_live_photo, a.has_adjustments,
+                               m.filename, m.item_type, m.thumb_checksum, m.medium_checksum, m.original_checksum
+                        FROM assets a
+                        LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id
+                        WHERE a.source_id = ? AND a.asset_id IN ({placeholders})
+                        """,
+                        [source_id, *chunk],
+                    ).fetchall()
+                else:
+                    rows = self._conn.execute(
+                        f"""
+                        SELECT a.source_id, a.asset_id, a.zone_name, a.master_id, a.edited_checksum, a.capture_epoch_ms,
+                               a.is_live_photo, a.has_adjustments,
+                               m.filename, m.item_type, m.thumb_checksum, m.medium_checksum, m.original_checksum
+                        FROM assets a
+                        LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id
+                        WHERE a.source_id IN ('icloud', 'icloud_shared') AND a.asset_id IN ({placeholders})
+                        ORDER BY CASE a.source_id WHEN 'icloud' THEN 1 ELSE 0 END
+                        """,
+                        list(chunk),
+                    ).fetchall()
                 for row in rows:
                     results[str(row["asset_id"])] = dict(row)
         return results
+
+    # ------------------------------------------------------------------
+    # Albums & Shared Albums
+    # ------------------------------------------------------------------
+    def count_active_albums(self, source_id: str = "icloud") -> int:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) FROM albums WHERE source_id = ? AND is_deleted = 0",
+                (source_id,),
+            ).fetchone()
+        return int(row[0]) if row is not None else 0
+
+    def get_album_sync_tags(self, source_id: str) -> dict[str, str]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT album_id, sync_tag FROM albums WHERE source_id = ? AND is_deleted = 0",
+                (source_id,),
+            ).fetchall()
+        return {str(r["album_id"]): str(r["sync_tag"] or "") for r in rows}
+
+    def sync_albums_metadata(self, source_id: str, albums: Iterable[AlbumRow]) -> int:
+        """Upsert active albums/folders for ``source_id`` and mark vanished ones deleted."""
+        batch = list(albums)
+        now_ms = int(time.time() * 1000)
+        keep_ids = [a.album_id for a in batch if a.album_id and not a.is_deleted]
+        params = [
+            (
+                a.source_id,
+                a.album_id,
+                a.zone_name,
+                a.kind,
+                a.title,
+                a.parent_id,
+                a.position,
+                1 if a.sort_ascending else 0,
+                a.cover_asset_id,
+                a.item_count,
+                a.sync_tag,
+                1 if a.is_deleted else 0,
+                now_ms,
+            )
+            for a in batch
+            if a.album_id
+        ]
+        with self._write() as cur:
+            before = self._conn.total_changes
+            if params:
+                cur.executemany(
+                    """
+                    INSERT INTO albums (
+                        source_id, album_id, zone_name, kind, title, parent_id,
+                        position, sort_ascending, cover_asset_id, item_count,
+                        sync_tag, is_deleted, updated_epoch_ms
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(source_id, album_id) DO UPDATE SET
+                        zone_name = excluded.zone_name,
+                        kind = excluded.kind,
+                        title = excluded.title,
+                        parent_id = excluded.parent_id,
+                        position = excluded.position,
+                        sort_ascending = excluded.sort_ascending,
+                        cover_asset_id = CASE WHEN excluded.cover_asset_id != '' THEN excluded.cover_asset_id ELSE albums.cover_asset_id END,
+                        item_count = CASE WHEN excluded.item_count > 0 THEN excluded.item_count ELSE albums.item_count END,
+                        sync_tag = CASE WHEN excluded.sync_tag != '' THEN excluded.sync_tag ELSE albums.sync_tag END,
+                        is_deleted = excluded.is_deleted,
+                        updated_epoch_ms = excluded.updated_epoch_ms
+                    WHERE
+                        excluded.zone_name IS NOT albums.zone_name
+                        OR excluded.kind IS NOT albums.kind
+                        OR excluded.title IS NOT albums.title
+                        OR excluded.parent_id IS NOT albums.parent_id
+                        OR excluded.position IS NOT albums.position
+                        OR excluded.sort_ascending IS NOT albums.sort_ascending
+                        OR (excluded.cover_asset_id != '' AND excluded.cover_asset_id IS NOT albums.cover_asset_id)
+                        OR (excluded.item_count > 0 AND excluded.item_count IS NOT albums.item_count)
+                        OR (excluded.sync_tag != '' AND excluded.sync_tag IS NOT albums.sync_tag)
+                        OR excluded.is_deleted IS NOT albums.is_deleted
+                    """,
+                    params,
+                )
+            if keep_ids:
+                keep_json = json.dumps(keep_ids)
+                cur.execute(
+                    """
+                    DELETE FROM album_assets
+                    WHERE source_id = ?
+                      AND album_id NOT IN (SELECT value FROM json_each(?))
+                    """,
+                    (source_id, keep_json),
+                )
+                cur.execute(
+                    """
+                    UPDATE albums
+                    SET is_deleted = 1, updated_epoch_ms = ?
+                    WHERE source_id = ? AND is_deleted = 0
+                      AND album_id NOT IN (SELECT value FROM json_each(?))
+                    """,
+                    (now_ms, source_id, keep_json),
+                )
+            else:
+                cur.execute("DELETE FROM album_assets WHERE source_id = ?", (source_id,))
+                cur.execute(
+                    "UPDATE albums SET is_deleted = 1, updated_epoch_ms = ? WHERE source_id = ? AND is_deleted = 0",
+                    (now_ms, source_id),
+                )
+            changed = self._conn.total_changes - before
+        return changed
+
+    def replace_album_members(
+        self,
+        source_id: str,
+        album_id: str,
+        members: Iterable[AlbumMemberRow],
+        *,
+        cover_asset_id: str = "",
+        sync_tag: str | None = None,
+    ) -> int:
+        """Atomically replace the membership of one album and refresh its cover & count."""
+        rows = [m for m in members if m.asset_id]
+        now_ms = int(time.time() * 1000)
+        resolved_cover = cover_asset_id
+        if not resolved_cover:
+            for m in rows:
+                if m.is_key_asset:
+                    resolved_cover = m.asset_id
+                    break
+            if not resolved_cover and rows:
+                resolved_cover = rows[0].asset_id
+        with self._write() as cur:
+            before = self._conn.total_changes
+            cur.execute(
+                "DELETE FROM album_assets WHERE source_id = ? AND album_id = ?",
+                (source_id, album_id),
+            )
+            if rows:
+                cur.executemany(
+                    """
+                    INSERT OR REPLACE INTO album_assets (
+                        source_id, album_id, asset_id, position, added_epoch_ms, is_key_asset
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        (
+                            source_id,
+                            album_id,
+                            m.asset_id,
+                            m.position,
+                            m.added_epoch_ms,
+                            1 if m.is_key_asset else 0,
+                        )
+                        for m in rows
+                    ],
+                )
+            # Compute count of active visible assets belonging to this album.
+            cnt_row = cur.execute(
+                """
+                SELECT COUNT(*)
+                FROM album_assets aa
+                JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id
+                WHERE aa.source_id = ? AND aa.album_id = ?
+                  AND a.is_deleted = 0 AND a.is_hidden = 0
+                """,
+                (source_id, album_id),
+            ).fetchone()
+            visible_count = int(cnt_row[0]) if cnt_row is not None else len(rows)
+            if visible_count == 0 and rows:
+                visible_count = len(rows)
+            if sync_tag is not None:
+                cur.execute(
+                    """
+                    UPDATE albums
+                    SET cover_asset_id = ?, item_count = ?, sync_tag = ?, updated_epoch_ms = ?
+                    WHERE source_id = ? AND album_id = ?
+                    """,
+                    (resolved_cover, visible_count, sync_tag, now_ms, source_id, album_id),
+                )
+            else:
+                cur.execute(
+                    """
+                    UPDATE albums
+                    SET cover_asset_id = ?, item_count = ?, updated_epoch_ms = ?
+                    WHERE source_id = ? AND album_id = ?
+                    """,
+                    (resolved_cover, visible_count, now_ms, source_id, album_id),
+                )
+            changed = self._conn.total_changes - before
+        return changed
+
+    # ------------------------------------------------------------------
+    # Location backfill (upgraded catalogs whose assets lack lat/lon)
+    # ------------------------------------------------------------------
+    def list_assets_needing_location(
+        self,
+        zone_name: str,
+        after_rowid: int,
+        limit: int,
+        source_id: str = "icloud",
+    ) -> list[tuple[int, str, str]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT rowid, asset_id, master_id
+                FROM assets
+                WHERE source_id = ? AND zone_name = ? AND is_deleted = 0
+                  AND latitude IS NULL AND rowid > ?
+                ORDER BY rowid ASC
+                LIMIT ?
+                """,
+                (source_id, zone_name, int(after_rowid), max(1, int(limit))),
+            ).fetchall()
+        return [(int(r["rowid"]), str(r["asset_id"]), str(r["master_id"] or "")) for r in rows]
+
+    def update_asset_locations(
+        self,
+        updates: Iterable[tuple[float, float, str, str]],
+        *,
+        zone_name: str,
+        last_rowid: int,
+        done: bool = False,
+        source_id: str = "icloud",
+    ) -> int:
+        batch = list(updates)
+        with self._write() as cur:
+            before = self._conn.total_changes
+            if batch:
+                cur.executemany(
+                    """
+                    UPDATE assets
+                    SET latitude = ?, longitude = ?
+                    WHERE source_id = ? AND asset_id = ?
+                      AND (latitude IS NOT ? OR longitude IS NOT ?)
+                    """,
+                    [(lat, lon, sid, aid, lat, lon) for lat, lon, sid, aid in batch],
+                )
+            updated = self._conn.total_changes - before
+            cur.execute(
+                """
+                UPDATE sync_zones
+                SET location_backfill_rowid = MAX(location_backfill_rowid, ?),
+                    locations_backfilled = CASE WHEN ? THEN 1 ELSE locations_backfilled END
+                WHERE source_id = ? AND zone_name = ?
+                """,
+                (int(last_rowid), 1 if done else 0, source_id, zone_name),
+            )
+        return updated
 
     def list_cache_entries_for_tiers(self, tiers: tuple[str, ...]) -> list[tuple[str, str, str]]:
         if not tiers:

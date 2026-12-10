@@ -67,6 +67,7 @@ int main(int argc, char *argv[]) {
 
     QQmlApplicationEngine engine;
     engine.addImageProvider(QStringLiteral("chitra"), backend.createImageProvider());
+    engine.addImageProvider(QStringLiteral("maptile"), backend.createMapTileProvider());
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
     QObject::connect(&translator, &Translator::changed, &backend, &chitra::Backend::reformatDates);
     engine.rootContext()->setContextProperty("translator", &translator);
@@ -129,5 +130,6 @@ int main(int argc, char *argv[]) {
     const int rc = app.exec();
     chitra::GuiWatchdog::uninstall();
     backend.detachImageProvider();
+    backend.detachMapTileProvider();
     return rc;
 }

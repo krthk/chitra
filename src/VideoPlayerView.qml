@@ -116,9 +116,9 @@ Item {
                 play()
         }
 
-        onPositionChanged: {
+        onPositionChanged: function(pos) {
             if (!seekSlider.pressed)
-                seekSlider.value = position
+                seekSlider.value = pos
         }
 
         onMediaStatusChanged: {

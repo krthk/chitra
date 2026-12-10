@@ -81,4 +81,35 @@ struct DateBucket {
     int firstRow = 0;
 };
 
+struct AlbumInfo {
+    QString sourceId;
+    QString albumId;
+    QString zoneName;
+    QString kind; // "album" | "folder" | "shared"
+    QString title;
+    QString parentId;
+    int position = 0;
+    bool sortAscending = true;
+    QString coverAssetId;
+    int itemCount = 0;
+};
+
+// Compact geospatial entry loaded off the GUI thread ONLY when Map view is open.
+struct GeoAsset {
+    QString sourceId;
+    QString assetId;
+    QString filename;
+    QString thumbChecksum;
+    qint64 captureEpochMs = 0;
+    double latitude = 0.0;
+    double longitude = 0.0;
+    quint8 flags = FlagNone;
+
+    bool isVideo() const { return (flags & FlagVideo) != 0; }
+    bool isLivePhoto() const { return (flags & FlagLivePhoto) != 0; }
+    bool isFavorite() const { return (flags & FlagFavorite) != 0; }
+    bool isLocal() const { return (flags & FlagLocal) != 0; }
+    QString compositeKey() const { return sourceId + QLatin1Char('|') + assetId; }
+};
+
 } // namespace chitra

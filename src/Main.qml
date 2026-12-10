@@ -24,7 +24,9 @@ ApplicationWindow {
 
     readonly property bool viewerIsVideo: backend.viewerOpen && Boolean(backend.viewerAsset.isVideo)
     readonly property bool viewerIsLivePhoto: backend.viewerOpen && Boolean(backend.viewerAsset.isLivePhoto && !backend.viewerAsset.isVideo)
+    readonly property bool inMap: backend.activeView === "map" && !backend.viewerOpen
     readonly property var activeVideoPlayer: videoPlayerLoader.item
+    readonly property var activeMapView: mapViewLoader.item
     readonly property bool dialogTyping: signInDialog.opened || twoFactorDialog.opened || debugDialog.opened
     readonly property bool typing: dialogTyping || help.opened
 
@@ -105,6 +107,8 @@ ApplicationWindow {
         }
         if (backend.syncPhase === "changes")
             return qsTr("Checking for new photos…")
+        if (backend.syncPhase === "albums")
+            return qsTr("Syncing albums…")
         if (backend.syncPhase === "scanning")
             return qsTr("Scanning local folder…")
         if (backend.authState === "authenticated")
@@ -133,9 +137,11 @@ ApplicationWindow {
             viewportPrioTimer.restart()
         }
         function onViewChanged() {
-            gridList.positionViewAtBeginning()
-            gridArea.updateActiveMonth()
-            viewportPrioTimer.restart()
+            if (backend.activeView !== "map") {
+                gridList.positionViewAtBeginning()
+                gridArea.updateActiveMonth()
+                viewportPrioTimer.restart()
+            }
         }
         function onViewerChanged() {
             if (!backend.viewerOpen)
@@ -149,7 +155,7 @@ ApplicationWindow {
         interval: 120
         repeat: false
         onTriggered: {
-            if (gridList.count <= 0 || backend.viewerOpen)
+            if (gridList.count <= 0 || backend.viewerOpen || backend.activeView === "map")
                 return
             let first = gridList.indexAt(16, gridList.contentY + 8)
             if (first < 0)
@@ -166,6 +172,15 @@ ApplicationWindow {
     Shortcut { sequence: "Q"; enabled: !win.typing; onActivated: Qt.quit() }
     Shortcut { sequence: "S"; enabled: !win.typing; onActivated: win.sidebarOpen = !win.sidebarOpen }
     Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.refreshNow() }
+    Shortcut {
+        sequence: "P"
+        enabled: !win.typing && !backend.viewerOpen
+        onActivated: backend.activeView === "map" ? backend.setView("all") : backend.openMap()
+    }
+    Shortcut { sequence: "+"; enabled: !win.typing && win.inMap; onActivated: backend.mapController.zoomIn() }
+    Shortcut { sequence: "="; enabled: !win.typing && win.inMap; onActivated: backend.mapController.zoomIn() }
+    Shortcut { sequence: "-"; enabled: !win.typing && win.inMap; onActivated: backend.mapController.zoomOut() }
+    Shortcut { sequence: "0"; enabled: !win.typing && win.inMap; onActivated: backend.mapController.fitAllPhotos() }
     Shortcut { sequence: "O"; enabled: backend.localFoldersEnabled && !win.typing; onActivated: backend.addLocalFolder() }
     Shortcut { sequence: "D"; enabled: !win.typing; onActivated: debugDialog.opened ? debugDialog.close() : debugDialog.open() }
     Shortcut {
@@ -176,6 +191,8 @@ ApplicationWindow {
                 help.close()
             else if (backend.viewerOpen)
                 backend.closeViewer()
+            else if (win.inMap && backend.mapController.drawerOpen)
+                backend.mapController.closeDrawer()
             else if (backend.selectedCount > 0)
                 backend.clearSelection()
             else if (backend.errorMessage !== "" || backend.noticeMessage !== "")
@@ -184,12 +201,12 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Return"
-        enabled: !win.typing && !backend.viewerOpen && backend.totalCount > 0
+        enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0
         onActivated: backend.openFocused()
     }
     Shortcut {
         sequence: "Space"
-        enabled: !win.typing && backend.totalCount > 0
+        enabled: !win.typing && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
         onActivated: {
             if (!backend.viewerOpen) {
                 backend.openFocused()
@@ -225,9 +242,11 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Left"
-        enabled: !win.typing && backend.totalCount > 0
+        enabled: !win.typing && (win.inMap || backend.viewerOpen || backend.totalCount > 0)
         onActivated: {
-            if (win.viewerIsVideo && win.activeVideoPlayer && win.activeVideoPlayer.playing)
+            if (win.inMap)
+                backend.mapController.panByPixels(80, 0)
+            else if (win.viewerIsVideo && win.activeVideoPlayer && win.activeVideoPlayer.playing)
                 win.activeVideoPlayer.seekBy(-5000)
             else if (backend.viewerOpen)
                 backend.stepViewer(-1)
@@ -237,9 +256,11 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Right"
-        enabled: !win.typing && backend.totalCount > 0
+        enabled: !win.typing && (win.inMap || backend.viewerOpen || backend.totalCount > 0)
         onActivated: {
-            if (win.viewerIsVideo && win.activeVideoPlayer && win.activeVideoPlayer.playing)
+            if (win.inMap)
+                backend.mapController.panByPixels(-80, 0)
+            else if (win.viewerIsVideo && win.activeVideoPlayer && win.activeVideoPlayer.playing)
                 win.activeVideoPlayer.seekBy(5000)
             else if (backend.viewerOpen)
                 backend.stepViewer(1)
@@ -249,67 +270,67 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Up"
-        enabled: !win.typing && !backend.viewerOpen && backend.totalCount > 0
-        onActivated: backend.moveFocusRow(-1)
+        enabled: !win.typing && !backend.viewerOpen && (win.inMap || backend.totalCount > 0)
+        onActivated: win.inMap ? backend.mapController.panByPixels(0, 80) : backend.moveFocusRow(-1)
     }
     Shortcut {
         sequence: "Down"
-        enabled: !win.typing && !backend.viewerOpen && backend.totalCount > 0
-        onActivated: backend.moveFocusRow(1)
+        enabled: !win.typing && !backend.viewerOpen && (win.inMap || backend.totalCount > 0)
+        onActivated: win.inMap ? backend.mapController.panByPixels(0, -80) : backend.moveFocusRow(1)
     }
     Shortcut {
         sequence: "PgDown"
-        enabled: !win.typing && !backend.viewerOpen && backend.totalCount > 0
+        enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0
         onActivated: backend.moveFocusPage(1)
     }
     Shortcut {
         sequence: "PgUp"
-        enabled: !win.typing && !backend.viewerOpen && backend.totalCount > 0
+        enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0
         onActivated: backend.moveFocusPage(-1)
     }
     Shortcut {
         sequence: "Home"
-        enabled: !win.typing && !backend.viewerOpen && backend.totalCount > 0
+        enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0
         onActivated: backend.moveFocusHome()
     }
     Shortcut {
         sequence: "End"
-        enabled: !win.typing && !backend.viewerOpen && backend.totalCount > 0
+        enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0
         onActivated: backend.moveFocusEnd()
     }
     Shortcut {
         sequence: "H"
-        enabled: !win.typing && backend.totalCount > 0
+        enabled: !win.typing && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
         onActivated: backend.viewerOpen ? backend.stepViewer(-1) : backend.moveFocus(-1)
     }
     Shortcut {
         sequence: "L"
-        enabled: !win.typing && backend.totalCount > 0
+        enabled: !win.typing && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
         onActivated: backend.viewerOpen ? backend.stepViewer(1) : backend.moveFocus(1)
     }
     Shortcut {
         sequence: "K"
-        enabled: !win.typing && !backend.viewerOpen && backend.totalCount > 0
+        enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0
         onActivated: backend.moveFocusRow(-1)
     }
     Shortcut {
         sequence: "J"
-        enabled: !win.typing && !backend.viewerOpen && backend.totalCount > 0
+        enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0
         onActivated: backend.moveFocusRow(1)
     }
     Shortcut {
         sequence: "X"
-        enabled: !win.typing && !backend.viewerOpen && backend.focusedIndex >= 0
+        enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.focusedIndex >= 0
         onActivated: backend.toggleSelected(backend.focusedIndex)
     }
     Shortcut {
         sequences: [StandardKey.Copy]
-        enabled: !win.typing && backend.totalCount > 0
+        enabled: !win.typing && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
         onActivated: backend.copyAssetToClipboard(-1)
     }
     Shortcut {
         sequences: [StandardKey.Save]
-        enabled: !win.typing && backend.totalCount > 0
+        enabled: !win.typing && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
         onActivated: backend.exportCurrentOrSelected()
     }
 
@@ -355,163 +376,403 @@ ApplicationWindow {
                         }
                     }
 
-                    Label {
-                        Layout.topMargin: 8
-                        text: qsTr("Library")
-                        font.pixelSize: 11
-                        font.bold: true
-                        color: theme.colors.muted || theme.foreground
-                    }
-
-                    // All Photos item
-                    Rectangle {
-                        id: navAllItem
-                        objectName: "navAll"
-                        readonly property bool isActive: backend.activeView === "all" && backend.activeSourceId === ""
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 36
-                        radius: Math.min(4, theme.radius)
-                        color: isActive ? theme.colors.selection : "transparent"
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 10
-                            anchors.rightMargin: 10
-                            Label {
-                                text: qsTr("All Photos")
-                                Layout.fillWidth: true
-                                elide: Text.ElideRight
-                            }
-                            Label {
-                                text: {
-                                    const _lang = translator.language
-                                    return backend.allCount.toLocaleString(Qt.locale(), 'f', 0)
-                                }
-                                font.pixelSize: 12
-                                color: navAllItem.isActive ? theme.foreground : (theme.colors.muted || theme.foreground)
-                            }
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            onClicked: {
-                                backend.setSourceFilter("")
-                                backend.setView("all")
-                            }
-                        }
-                    }
-
-                    // Favorites item
-                    Rectangle {
-                        id: navFavItem
-                        objectName: "navFavorites"
-                        readonly property bool isActive: backend.activeView === "favorites"
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 36
-                        radius: Math.min(4, theme.radius)
-                        color: isActive ? theme.colors.selection : "transparent"
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 10
-                            anchors.rightMargin: 10
-                            Label {
-                                text: qsTr("Favorites")
-                                Layout.fillWidth: true
-                                elide: Text.ElideRight
-                            }
-                            Label {
-                                text: {
-                                    const _lang = translator.language
-                                    return backend.favoritesCount.toLocaleString(Qt.locale(), 'f', 0)
-                                }
-                                font.pixelSize: 12
-                                color: navFavItem.isActive ? theme.foreground : (theme.colors.muted || theme.foreground)
-                            }
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            onClicked: backend.setView("favorites")
-                        }
-                    }
-
-                    Label {
-                        Layout.topMargin: 12
-                        text: qsTr("Sources")
-                        font.pixelSize: 11
-                        font.bold: true
-                        color: theme.colors.muted || theme.foreground
-                    }
-
-                    ListView {
-                        objectName: "sourcesList"
+                    // Scrollable sidebar navigation: Library, Places, My Albums, Shared Albums, Sources
+                    Flickable {
+                        id: sidebarScroll
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         clip: true
-                        spacing: 2
-                        model: backend.sources
-                        delegate: Rectangle {
-                            id: sourceDelegate
-                            required property var modelData
-                            readonly property bool isActiveSource: backend.activeSourceId === modelData.sourceId
-                            width: ListView.view.width
-                            height: 36
-                            radius: Math.min(4, theme.radius)
-                            color: isActiveSource ? theme.colors.selection : "transparent"
+                        contentWidth: width
+                        contentHeight: sidebarNavCol.implicitHeight
+                        boundsBehavior: Flickable.StopAtBounds
 
-                            MouseArea {
-                                anchors.fill: parent
-                                onClicked: {
-                                    backend.setView("all")
-                                    backend.setSourceFilter(sourceDelegate.modelData.sourceId)
+                        ColumnLayout {
+                            id: sidebarNavCol
+                            width: sidebarScroll.width
+                            spacing: 4
+
+                            Label {
+                                Layout.topMargin: 4
+                                text: qsTr("Library")
+                                font.pixelSize: 11
+                                font.bold: true
+                                color: theme.colors.muted || theme.foreground
+                            }
+
+                            // All Photos item
+                            Rectangle {
+                                id: navAllItem
+                                objectName: "navAll"
+                                readonly property bool isActive: backend.activeView === "all" && backend.activeSourceId === ""
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 34
+                                radius: Math.min(4, theme.radius)
+                                color: isActive ? theme.colors.selection : "transparent"
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 10
+                                    anchors.rightMargin: 10
+                                    Label {
+                                        text: qsTr("All Photos")
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
+                                    }
+                                    Label {
+                                        text: {
+                                            const _lang = translator.language
+                                            return backend.allCount.toLocaleString(Qt.locale(), 'f', 0)
+                                        }
+                                        font.pixelSize: 12
+                                        color: navAllItem.isActive ? theme.foreground : (theme.colors.muted || theme.foreground)
+                                    }
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onClicked: {
+                                        backend.setSourceFilter("")
+                                        backend.setView("all")
+                                    }
                                 }
                             }
 
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.leftMargin: 10
-                                anchors.rightMargin: 8
-                                spacing: 6
+                            // Favorites item
+                            Rectangle {
+                                id: navFavItem
+                                objectName: "navFavorites"
+                                readonly property bool isActive: backend.activeView === "favorites"
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 34
+                                radius: Math.min(4, theme.radius)
+                                color: isActive ? theme.colors.selection : "transparent"
 
-                                Label {
-                                    text: sourceDelegate.modelData.label
-                                    Layout.fillWidth: true
-                                    elide: Text.ElideRight
-                                }
-                                Label {
-                                    text: {
-                                        const _lang = translator.language
-                                        return Number(sourceDelegate.modelData.itemCount).toLocaleString(Qt.locale(), 'f', 0)
-                                    }
-                                    font.pixelSize: 12
-                                    color: sourceDelegate.isActiveSource ? theme.foreground : (theme.colors.muted || theme.foreground)
-                                }
-                                Rectangle {
-                                    objectName: "removeSourceButton"
-                                    visible: sourceDelegate.modelData.kind === "local"
-                                    Layout.preferredWidth: 20
-                                    Layout.preferredHeight: 20
-                                    radius: Math.min(4, theme.radius)
-                                    color: removeMouse.containsMouse ? theme.background : "transparent"
-
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 10
+                                    anchors.rightMargin: 10
                                     Label {
-                                        anchors.centerIn: parent
-                                        text: "×"
-                                        font.pixelSize: 13
-                                        color: removeMouse.containsMouse
-                                               ? theme.foreground
-                                               : (sourceDelegate.isActiveSource ? theme.foreground : (theme.colors.muted || theme.foreground))
+                                        text: qsTr("Favorites")
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
+                                    }
+                                    Label {
+                                        text: {
+                                            const _lang = translator.language
+                                            return backend.favoritesCount.toLocaleString(Qt.locale(), 'f', 0)
+                                        }
+                                        font.pixelSize: 12
+                                        color: navFavItem.isActive ? theme.foreground : (theme.colors.muted || theme.foreground)
+                                    }
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onClicked: backend.setView("favorites")
+                                }
+                            }
+
+                            // Places (Map) item
+                            Rectangle {
+                                id: navMapItem
+                                objectName: "navMap"
+                                readonly property bool isActive: backend.activeView === "map"
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 34
+                                radius: Math.min(4, theme.radius)
+                                color: isActive ? theme.colors.selection : "transparent"
+
+                                Accessible.role: Accessible.Button
+                                Accessible.name: qsTr("Places")
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 10
+                                    anchors.rightMargin: 10
+                                    Label {
+                                        text: qsTr("Places")
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
+                                    }
+                                    Label {
+                                        visible: backend.geoCount > 0
+                                        text: {
+                                            const _lang = translator.language
+                                            return backend.geoCount.toLocaleString(Qt.locale(), 'f', 0)
+                                        }
+                                        font.pixelSize: 12
+                                        color: navMapItem.isActive ? theme.foreground : (theme.colors.muted || theme.foreground)
+                                    }
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onClicked: backend.openMap()
+                                }
+                            }
+
+                            // My Albums section (iCloud user albums & nested folders)
+                            Label {
+                                objectName: "myAlbumsHeading"
+                                visible: backend.userAlbums.length > 0
+                                Layout.topMargin: 10
+                                text: qsTr("My Albums")
+                                font.pixelSize: 11
+                                font.bold: true
+                                color: theme.colors.muted || theme.foreground
+                            }
+
+                            ListView {
+                                objectName: "userAlbumsList"
+                                visible: backend.userAlbums.length > 0
+                                interactive: false
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: contentHeight
+                                spacing: 2
+                                model: backend.userAlbums
+                                delegate: Rectangle {
+                                    id: userAlbumDelegate
+                                    required property var modelData
+                                    required property int index
+                                    objectName: "userAlbum_" + index
+                                    readonly property bool isFolder: modelData.kind === "folder"
+                                    readonly property bool isActiveAlbum: backend.activeView === "album"
+                                                                          && backend.activeAlbumId === modelData.albumId
+                                    width: ListView.view ? ListView.view.width : 0
+                                    height: 34
+                                    radius: Math.min(4, theme.radius)
+                                    color: isActiveAlbum ? theme.colors.selection : "transparent"
+
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: modelData.title
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 10 + Math.min(4, Number(userAlbumDelegate.modelData.depth || 0)) * 12
+                                        anchors.rightMargin: 8
+                                        spacing: 7
+
+                                        // Folder disclosure indicator or album cover thumbnail
+                                        Label {
+                                            visible: userAlbumDelegate.isFolder
+                                            Layout.preferredWidth: 16
+                                            horizontalAlignment: Text.AlignHCenter
+                                            text: userAlbumDelegate.modelData.expanded ? "▾" : "▸"
+                                            font.pixelSize: 11
+                                            color: theme.colors.muted || theme.foreground
+                                        }
+
+                                        Rectangle {
+                                            visible: !userAlbumDelegate.isFolder
+                                            Layout.preferredWidth: 22
+                                            Layout.preferredHeight: 22
+                                            radius: Math.min(4, theme.radius)
+                                            clip: true
+                                            color: theme.colors.selection
+
+                                            Image {
+                                                anchors.fill: parent
+                                                asynchronous: true
+                                                cache: false
+                                                fillMode: Image.PreserveAspectCrop
+                                                source: userAlbumDelegate.modelData.coverUrl || ""
+                                                sourceSize: Qt.size(
+                                                    Math.ceil(22 * Screen.devicePixelRatio),
+                                                    Math.ceil(22 * Screen.devicePixelRatio)
+                                                )
+                                            }
+                                        }
+
+                                        Label {
+                                            text: userAlbumDelegate.modelData.title
+                                            Layout.fillWidth: true
+                                            font.bold: userAlbumDelegate.isFolder
+                                            elide: Text.ElideRight
+                                        }
+
+                                        Label {
+                                            visible: !userAlbumDelegate.isFolder
+                                            text: {
+                                                const _lang = translator.language
+                                                return Number(userAlbumDelegate.modelData.itemCount || 0).toLocaleString(Qt.locale(), 'f', 0)
+                                            }
+                                            font.pixelSize: 11
+                                            color: userAlbumDelegate.isActiveAlbum ? theme.foreground : (theme.colors.muted || theme.foreground)
+                                        }
                                     }
 
                                     MouseArea {
-                                        id: removeMouse
                                         anchors.fill: parent
-                                        hoverEnabled: true
-                                        onClicked: backend.removeLocalFolder(sourceDelegate.modelData.sourceId)
+                                        onClicked: {
+                                            if (userAlbumDelegate.isFolder)
+                                                backend.toggleAlbumFolder(userAlbumDelegate.modelData.albumId)
+                                            else
+                                                backend.openAlbum(userAlbumDelegate.modelData.sourceId, userAlbumDelegate.modelData.albumId)
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Shared Albums section (iCloud Shared Albums)
+                            Label {
+                                objectName: "sharedAlbumsHeading"
+                                visible: backend.sharedAlbums.length > 0
+                                Layout.topMargin: 10
+                                text: qsTr("Shared Albums")
+                                font.pixelSize: 11
+                                font.bold: true
+                                color: theme.colors.muted || theme.foreground
+                            }
+
+                            ListView {
+                                objectName: "sharedAlbumsList"
+                                visible: backend.sharedAlbums.length > 0
+                                interactive: false
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: contentHeight
+                                spacing: 2
+                                model: backend.sharedAlbums
+                                delegate: Rectangle {
+                                    id: sharedAlbumDelegate
+                                    required property var modelData
+                                    required property int index
+                                    objectName: "sharedAlbum_" + index
+                                    readonly property bool isActiveAlbum: backend.activeView === "album"
+                                                                          && backend.activeAlbumId === modelData.albumId
+                                    width: ListView.view ? ListView.view.width : 0
+                                    height: 34
+                                    radius: Math.min(4, theme.radius)
+                                    color: isActiveAlbum ? theme.colors.selection : "transparent"
+
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: modelData.title
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 10
+                                        anchors.rightMargin: 8
+                                        spacing: 7
+
+                                        Rectangle {
+                                            Layout.preferredWidth: 22
+                                            Layout.preferredHeight: 22
+                                            radius: Math.min(4, theme.radius)
+                                            clip: true
+                                            color: theme.colors.selection
+
+                                            Image {
+                                                anchors.fill: parent
+                                                asynchronous: true
+                                                cache: false
+                                                fillMode: Image.PreserveAspectCrop
+                                                source: sharedAlbumDelegate.modelData.coverUrl || ""
+                                                sourceSize: Qt.size(
+                                                    Math.ceil(22 * Screen.devicePixelRatio),
+                                                    Math.ceil(22 * Screen.devicePixelRatio)
+                                                )
+                                            }
+                                        }
+
+                                        Label {
+                                            text: sharedAlbumDelegate.modelData.title
+                                            Layout.fillWidth: true
+                                            elide: Text.ElideRight
+                                        }
+
+                                        Label {
+                                            text: {
+                                                const _lang = translator.language
+                                                return Number(sharedAlbumDelegate.modelData.itemCount || 0).toLocaleString(Qt.locale(), 'f', 0)
+                                            }
+                                            font.pixelSize: 11
+                                            color: sharedAlbumDelegate.isActiveAlbum ? theme.foreground : (theme.colors.muted || theme.foreground)
+                                        }
                                     }
 
-                                    ToolTip.visible: removeMouse.containsMouse
-                                    ToolTip.delay: 400
-                                    ToolTip.text: qsTr("Remove folder")
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        onClicked: backend.openAlbum(sharedAlbumDelegate.modelData.sourceId, sharedAlbumDelegate.modelData.albumId)
+                                    }
+                                }
+                            }
+
+                            Label {
+                                Layout.topMargin: 10
+                                text: qsTr("Sources")
+                                font.pixelSize: 11
+                                font.bold: true
+                                color: theme.colors.muted || theme.foreground
+                            }
+
+                            ListView {
+                                objectName: "sourcesList"
+                                interactive: false
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: contentHeight
+                                spacing: 2
+                                model: backend.sources
+                                delegate: Rectangle {
+                                    id: sourceDelegate
+                                    required property var modelData
+                                    readonly property bool isActiveSource: backend.activeSourceId === modelData.sourceId
+                                    width: ListView.view ? ListView.view.width : 0
+                                    height: 34
+                                    radius: Math.min(4, theme.radius)
+                                    color: isActiveSource ? theme.colors.selection : "transparent"
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        onClicked: {
+                                            backend.setView("all")
+                                            backend.setSourceFilter(sourceDelegate.modelData.sourceId)
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 10
+                                        anchors.rightMargin: 8
+                                        spacing: 6
+
+                                        Label {
+                                            text: sourceDelegate.modelData.label
+                                            Layout.fillWidth: true
+                                            elide: Text.ElideRight
+                                        }
+                                        Label {
+                                            text: {
+                                                const _lang = translator.language
+                                                return Number(sourceDelegate.modelData.itemCount).toLocaleString(Qt.locale(), 'f', 0)
+                                            }
+                                            font.pixelSize: 12
+                                            color: sourceDelegate.isActiveSource ? theme.foreground : (theme.colors.muted || theme.foreground)
+                                        }
+                                        Rectangle {
+                                            objectName: "removeSourceButton"
+                                            visible: sourceDelegate.modelData.kind === "local"
+                                            Layout.preferredWidth: 20
+                                            Layout.preferredHeight: 20
+                                            radius: Math.min(4, theme.radius)
+                                            color: removeMouse.containsMouse ? theme.background : "transparent"
+
+                                            Label {
+                                                anchors.centerIn: parent
+                                                text: "×"
+                                                font.pixelSize: 13
+                                                color: removeMouse.containsMouse
+                                                       ? theme.foreground
+                                                       : (sourceDelegate.isActiveSource ? theme.foreground : (theme.colors.muted || theme.foreground))
+                                            }
+
+                                            MouseArea {
+                                                id: removeMouse
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                onClicked: backend.removeLocalFolder(sourceDelegate.modelData.sourceId)
+                                            }
+
+                                            ToolTip.visible: removeMouse.containsMouse
+                                            ToolTip.delay: 400
+                                            ToolTip.text: qsTr("Remove folder")
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -545,11 +806,11 @@ ApplicationWindow {
                 color: theme.colors.selection || theme.background
             }
 
-            // Right side: StackLayout switching between Grid (0) and Full-Window Viewer (1).
+            // Right side: StackLayout switching between Grid (0), Full-Window Viewer (1), and Places Map (2).
             StackLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                currentIndex: backend.viewerOpen ? 1 : 0
+                currentIndex: backend.viewerOpen ? 1 : (backend.activeView === "map" ? 2 : 0)
 
                 // Page 0: Chronological Photo Grid + Toolbar + Scrubber
                 Item {
@@ -573,9 +834,12 @@ ApplicationWindow {
 
                                 Label {
                                     objectName: "viewHeading"
-                                    text: backend.activeView === "favorites" ? qsTr("Favorites") : qsTr("All Photos")
+                                    text: backend.activeView === "album"
+                                          ? backend.activeAlbumTitle
+                                          : (backend.activeView === "favorites" ? qsTr("Favorites") : qsTr("All Photos"))
                                     font.pixelSize: 16
                                     font.bold: true
+                                    elide: Text.ElideRight
                                 }
 
                                 Label {
@@ -1151,9 +1415,11 @@ ApplicationWindow {
                                 Label {
                                     Layout.fillWidth: true
                                     horizontalAlignment: Text.AlignHCenter
-                                    text: backend.activeView === "favorites"
-                                          ? qsTr("No favorite photos yet")
-                                          : qsTr("No photos yet")
+                                    text: backend.activeView === "album"
+                                          ? qsTr("No photos in this album")
+                                          : (backend.activeView === "favorites"
+                                             ? qsTr("No favorite photos yet")
+                                             : qsTr("No photos yet"))
                                     font.pixelSize: 20
                                     font.bold: true
                                 }
@@ -1237,7 +1503,7 @@ ApplicationWindow {
                                 SecondaryButton {
                                     objectName: "viewerCopyButton"
                                     text: qsTr("Copy")
-                                    onClicked: backend.copyAssetToClipboard(backend.viewerIndex)
+                                    onClicked: backend.copyAssetToClipboard(-1)
                                 }
 
                                 PrimaryButton {
@@ -1501,7 +1767,7 @@ ApplicationWindow {
                                 anchors.right: parent.right
                                 anchors.verticalCenter: parent.verticalCenter
                                 anchors.rightMargin: 16
-                                visible: backend.viewerIndex >= 0 && backend.viewerIndex < backend.totalCount - 1
+                                visible: backend.viewerIndex >= 0 && backend.viewerIndex < backend.viewerTotalCount - 1
                                 width: 40
                                 height: 40
                                 text: "›"
@@ -1519,6 +1785,37 @@ ApplicationWindow {
                                     verticalAlignment: Text.AlignVCenter
                                 }
                             }
+                        }
+                    }
+                }
+
+                // Page 2: Places (Interactive Clustered Photo Map — lazy-loaded via Loader)
+                Item {
+                    id: mapPage
+                    objectName: "mapPage"
+
+                    Loader {
+                        id: mapViewLoader
+                        objectName: "mapViewLoader"
+                        anchors.fill: parent
+                        active: backend.activeView === "map"
+                        source: "qrc:/MapView.qml"
+                        onLoaded: {
+                            const m = win.activeMapView
+                            if (!m)
+                                return
+                            m.controller = Qt.binding(() => backend.mapController)
+                            m.backendRef = Qt.binding(() => backend)
+                            m.backgroundColor = Qt.binding(() => theme.background)
+                            m.surfaceColor = Qt.binding(() => theme.colors.lighter_background || theme.background)
+                            m.foregroundColor = Qt.binding(() => theme.foreground)
+                            m.mutedColor = Qt.binding(() => theme.colors.muted || theme.foreground)
+                            m.selectionColor = Qt.binding(() => theme.colors.selection || theme.background)
+                            m.accentColor = Qt.binding(() => theme.accent)
+                            m.accentForegroundColor = Qt.binding(() => theme.accentForeground)
+                            m.lightTheme = Qt.binding(() => theme.light)
+                            m.cornerRadius = Qt.binding(() => theme.radius)
+                            m.languageKey = Qt.binding(() => translator.language)
                         }
                     }
                 }
@@ -1854,6 +2151,8 @@ ApplicationWindow {
                     { keys: "Ctrl+C", action: qsTr("Copy photo to clipboard") },
                     { keys: "Ctrl+S", action: qsTr("Export original photo(s)") },
                     { keys: "R", action: qsTr("Refresh library") },
+                    { keys: "P", action: qsTr("Open or close Places map") },
+                    { keys: "+ / - / 0", action: qsTr("Zoom map or fit all photos") },
                     { keys: "S", action: qsTr("Toggle sidebar") },
                     { keys: "O", action: qsTr("Add local folder"), localFolders: true },
                     { keys: "D", action: qsTr("Diagnostics and cache") },
