@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include "cli.h"
 #include "dragout.h"
@@ -731,7 +732,10 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
         m_rowModel.resetSnapshot(std::move(msg.snapshot));
         applyCounts(msg.counts, true);
         rebuildSummariesIfActive();
-        emit scrollToRowRequested(0);
+        if (m_navPending.active)
+            resolveNavPending(m_snapshotComplete);
+        else
+            emit scrollToRowRequested(0);
         break;
     }
     case CatalogLoader::Message::Kind::Chunk: {
@@ -739,12 +743,14 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
         // Focus moved onto a photo that hadn't loaded yet (End, a scrubber jump): it has a key now.
         if (!m_focused.isValid() && m_rowModel.isLoaded(m_focusedIndex))
             m_focused = m_rowModel.locatorAt(m_focusedIndex);
+        resolveNavPending(false);
         break;
     }
     case CatalogLoader::Message::Kind::LoadDone:
         m_loadInFlight = false;
         m_snapshotComplete = true;
         rebuildSummariesIfActive();
+        resolveNavPending(true);
         if (!msg.consistent)
             m_pendingReload = ReloadKind::Verify;
         startNextReload();
@@ -1426,20 +1432,9 @@ void Backend::setView(const QString &view) {
     const QString normalized = (view == QLatin1String("favorites")) ? QStringLiteral("favorites") : QStringLiteral("all");
     if (m_activeView == normalized && m_activeAlbumId.isEmpty())
         return;
-    const bool leavingMap = (m_activeView == QLatin1String("map"));
-    m_activeView = normalized;
-    m_activeAlbumSourceId.clear();
-    m_activeAlbumId.clear();
-    m_activeAlbumTitle.clear();
-    if (leavingMap && m_mapController)
-        m_mapController->clear();
-    cancelActiveViewportThumbs();
-    clearSelection();
-    closeViewer();
-    m_focusedIndex = -1;
-    m_focused = {};
-    reloadCatalog(ReloadKind::Full);
-    emit viewChanged();
+    const NavEntry leaving = captureNav();
+    applyGridView(normalized, m_activeSourceId, {}, {}, {});
+    commitNavigation(leaving);
 }
 
 void Backend::setSourceFilter(const QString &sourceId) {
@@ -1447,23 +1442,20 @@ void Backend::setSourceFilter(const QString &sourceId) {
         return;
     if (!m_opts.localFolders && sourceId.startsWith(QLatin1String("local:")))
         return;
-    const bool leavingMap = (m_activeView == QLatin1String("map"));
-    m_activeSourceId = sourceId;
-    if (m_activeView == QLatin1String("album") || leavingMap) {
-        m_activeView = QStringLiteral("all");
-        m_activeAlbumSourceId.clear();
-        m_activeAlbumId.clear();
-        m_activeAlbumTitle.clear();
-        if (leavingMap && m_mapController)
-            m_mapController->clear();
-    }
-    cancelActiveViewportThumbs();
-    clearSelection();
-    closeViewer();
-    m_focusedIndex = -1;
-    m_focused = {};
-    reloadCatalog(ReloadKind::Full);
-    emit viewChanged();
+    const bool keepView = m_activeView != QLatin1String("album") && m_activeView != QLatin1String("map");
+    const NavEntry leaving = captureNav();
+    applyGridView(keepView ? m_activeView : QStringLiteral("all"), sourceId, {}, {}, {});
+    commitNavigation(leaving);
+}
+
+void Backend::showSource(const QString &sourceId) {
+    if (!m_opts.localFolders && sourceId.startsWith(QLatin1String("local:")))
+        return;
+    if (m_activeView == QLatin1String("all") && m_activeSourceId == sourceId)
+        return;
+    const NavEntry leaving = captureNav();
+    applyGridView(QStringLiteral("all"), sourceId, {}, {}, {});
+    commitNavigation(leaving);
 }
 
 void Backend::openAlbum(const QString &sourceId, const QString &albumId) {
@@ -1483,14 +1475,23 @@ void Backend::openAlbum(const QString &sourceId, const QString &albumId) {
             break;
         }
     }
+    const NavEntry leaving = captureNav();
+    applyGridView(QStringLiteral("album"), {}, src, albumId, title);
+    commitNavigation(leaving);
+}
+
+void Backend::applyGridView(const QString &view, const QString &sourceId, const QString &albumSourceId,
+                            const QString &albumId, const QString &albumTitle) {
     const bool leavingMap = (m_activeView == QLatin1String("map"));
-    m_activeView = QStringLiteral("album");
-    m_activeSourceId.clear();
-    m_activeAlbumSourceId = src;
+    m_activeView = view;
+    m_activeSourceId = sourceId;
+    m_activeAlbumSourceId = albumSourceId;
     m_activeAlbumId = albumId;
-    m_activeAlbumTitle = title;
+    m_activeAlbumTitle = albumTitle;
     if (leavingMap && m_mapController)
         m_mapController->clear();
+    m_navPending = {};
+    m_viewportTopRow = -1;
     cancelActiveViewportThumbs();
     clearSelection();
     closeViewer();
@@ -1513,16 +1514,20 @@ void Backend::toggleAlbumFolder(const QString &albumId) {
 void Backend::openMap() {
     if (m_activeView == QLatin1String("map"))
         return;
+    const NavEntry leaving = captureNav();
     openMapView(true);
+    commitNavigation(leaving);
 }
 
 void Backend::showOnMap(double latitude, double longitude) {
+    const NavEntry leaving = captureNav();
     if (m_activeView == QLatin1String("map"))
         closeViewer(); // a photo opened from Places
     else
         openMapView(false); // a fit to all photos would land after, and undo, the jump
     if (m_mapController)
         m_mapController->jumpToPlace(latitude, longitude, kShowOnMapZoom);
+    commitNavigation(leaving, true);
 }
 
 void Backend::copyInfoCoordinates() {
@@ -1531,6 +1536,7 @@ void Backend::copyInfoCoordinates() {
 }
 
 void Backend::openMapView(bool autoFit) {
+    m_navPending = {};
     m_activeView = QStringLiteral("map");
     m_activeSourceId.clear();
     m_activeAlbumSourceId.clear();
@@ -1548,7 +1554,14 @@ void Backend::openViewer(int flatIndex) {
     // A photo still loading at startup has nothing to show yet.
     if (!m_rowModel.isLoaded(flatIndex))
         return;
+    const NavEntry leaving = captureNav();
+    openViewerAt(flatIndex);
+    commitNavigation(leaving);
+}
+
+void Backend::openViewerAt(int flatIndex) {
     m_mapViewerAssets.clear();
+    m_viewerDetached = false;
     cancelActiveViewportThumbs();
     m_viewerOpen = true;
     m_viewerIndex = flatIndex;
@@ -1588,10 +1601,18 @@ void Backend::openViewerForKeys(const QStringList &compositeKeys, int startIndex
     }
     if (loaded.isEmpty())
         return;
+    const NavEntry leaving = captureNav();
+    showViewerAssets(std::move(loaded), mappedStart, false);
+    commitNavigation(leaving);
+}
 
-    m_mapViewerAssets = std::move(loaded);
+void Backend::showViewerAssets(QVector<LightAsset> assets, int index, bool detached) {
+    if (assets.isEmpty())
+        return;
+    m_mapViewerAssets = std::move(assets);
+    m_viewerDetached = detached;
     m_viewerOpen = true;
-    m_viewerIndex = qBound(0, mappedStart, int(m_mapViewerAssets.size()) - 1);
+    m_viewerIndex = qBound(0, index, int(m_mapViewerAssets.size()) - 1);
     const LightAsset &a = m_mapViewerAssets.at(m_viewerIndex);
     m_viewer = AssetLocator{a.compositeKey(), a.localDay, a.captureEpochMs};
 
@@ -1633,6 +1654,7 @@ void Backend::closeViewer() {
     m_viewerOpen = false;
     m_viewer = {};
     m_mapViewerAssets.clear();
+    m_viewerDetached = false;
     m_viewerContentW = 0;
     m_viewerContentH = 0;
     m_viewerDisplayW = 0;
@@ -3006,6 +3028,270 @@ void Backend::setError(const QString &msg) {
     m_noticeTimer.stop();
     m_errorMessage = msg;
     emit noticeChanged();
+}
+
+// ---- Back/Forward history ------------------------------------------------------------------
+
+AssetLocator Backend::viewportTopLocator() const {
+    const int rows = m_rowModel.rowCount();
+    if (m_viewportTopRow < 0 || rows == 0)
+        return {};
+    int row = qMin(m_viewportTopRow, rows - 1);
+    PhotoRowModel::GridRow r = m_rowModel.rowAt(row);
+    if (r.isHeader && row + 1 < rows)
+        r = m_rowModel.rowAt(++row);
+    if (r.isHeader || r.count <= 0)
+        return {};
+    if (m_rowModel.isLoaded(r.startIndex))
+        return m_rowModel.locatorAt(r.startIndex);
+    // Not loaded yet: the start of its day is as close as we can say.
+    return AssetLocator{QString(), r.localDay, std::numeric_limits<qint64>::max()};
+}
+
+NavEntry Backend::captureNav() const {
+    NavEntry e;
+    e.view = m_activeView;
+    e.sourceId = m_activeSourceId;
+    e.albumSourceId = m_activeAlbumSourceId;
+    e.albumId = m_activeAlbumId;
+    e.albumTitle = m_activeAlbumTitle;
+    e.granularity = m_gridGranularity;
+    if (m_activeView == QLatin1String("map")) {
+        if (m_mapController) {
+            e.hasMapViewport = true;
+            e.mapLat = m_mapController->centerLat();
+            e.mapLon = m_mapController->centerLon();
+            e.mapZoom = m_mapController->zoom();
+        }
+    } else {
+        e.top = viewportTopLocator();
+        e.focus = m_focused;
+        e.topYear = m_viewportYear;
+        e.topMonth = m_viewportMonth;
+        // Left again before the restored position landed: keep the one still on its way.
+        if (m_navPending.active) {
+            if (!m_navPending.scrolled) {
+                e.top = m_navPending.top;
+                e.topYear = m_navPending.topYear;
+                e.topMonth = m_navPending.topMonth;
+            }
+            if (!m_navPending.focusDone)
+                e.focus = m_navPending.focus;
+        }
+    }
+    if (m_viewerOpen) {
+        if (!m_mapViewerAssets.isEmpty() && !m_viewerDetached) {
+            e.viewerAssets = m_mapViewerAssets;
+            e.viewerIndex = m_viewerIndex;
+        } else if (const auto a = currentViewerLightAsset()) {
+            e.viewerAssets = {*a};
+            e.viewerIndex = 0;
+            e.viewerInGrid = true;
+            e.viewer = m_viewer;
+        }
+    }
+    return e;
+}
+
+void Backend::commitNavigation(const NavEntry &leaving, bool jump) {
+    NavEntry arriving = captureNav();
+    arriving.jump = jump;
+    m_nav.navigate(leaving, std::move(arriving));
+    emit navigationChanged();
+}
+
+void Backend::recordNavigation() {
+    m_navPending = {};
+    const NavEntry here = captureNav();
+    m_nav.navigate(here, here);
+    emit navigationChanged();
+}
+
+void Backend::noteViewportTop(int row, int year, int month) {
+    if (row >= 0)
+        m_viewportTopRow = row;
+    if (year > 0) {
+        m_viewportYear = year;
+        m_viewportMonth = month;
+    }
+}
+
+void Backend::goBack() {
+    stepHistory(-1);
+}
+
+void Backend::goForward() {
+    stepHistory(1);
+}
+
+bool Backend::navEntryReachable(const NavEntry &e) const {
+    if (e.view != QLatin1String("album") || !m_albumsRead)
+        return true;
+    for (const AlbumInfo &a : m_albums) {
+        if (a.sourceId == e.albumSourceId && a.albumId == e.albumId)
+            return true;
+    }
+    return false;
+}
+
+void Backend::stepHistory(int delta) {
+    if (delta < 0 ? !m_nav.canGoBack() : !m_nav.canGoForward())
+        return;
+    const NavEntry leaving = captureNav();
+    std::optional<NavEntry> target = delta < 0 ? m_nav.back(leaving) : m_nav.forward(leaving);
+    // An album deleted since: skip it. Running out leaves the user where they are, and that
+    // place replaces the unreachable step the next time they move.
+    while (target && !navEntryReachable(*target))
+        target = delta < 0 ? m_nav.back(*target) : m_nav.forward(*target);
+    if (target)
+        restoreNav(*target, leaving);
+    emit navigationChanged();
+}
+
+void Backend::restoreNav(const NavEntry &target, const NavEntry &leaving) {
+    m_navPending = {};
+    if (target.view == QLatin1String("map")) {
+        if (m_activeView != QLatin1String("map"))
+            openMapView(false);
+        else
+            closeViewer();
+        if (target.hasMapViewport && m_mapController)
+            m_mapController->setCenterAndZoom(target.mapLat, target.mapLon, target.mapZoom);
+        if (target.viewerOpen())
+            showViewerAssets(target.viewerAssets, target.viewerIndex, false);
+        return;
+    }
+
+    if (target.granularity != m_gridGranularity)
+        setGridGranularity(target.granularity);
+    NavPending p;
+    p.active = true;
+    p.top = target.top;
+    p.focus = target.focus;
+    p.topYear = target.topYear;
+    p.topMonth = target.topMonth;
+    if (target.viewerOpen() && target.viewerInGrid)
+        p.viewer = target.viewer;
+
+    if (!target.sameView(leaving)) {
+        applyGridView(target.view, target.sourceId, target.albumSourceId, target.albumId, target.albumTitle);
+        m_navPending = p;
+        // The photo shows at once; it joins its grid (←/→) when that grid has loaded.
+        if (p.viewer.isValid())
+            showViewerAssets({target.viewerAssets.at(target.viewerIndex)}, 0, true);
+        return;
+    }
+    if (leaving.viewerInGrid && leaving.viewerOpen() && !target.viewerOpen()) {
+        // Out of a photo opened from this grid: the grid already follows the photo you're on.
+        closeViewer();
+        return;
+    }
+    closeViewer();
+    m_navPending = p;
+    resolveNavPending(m_snapshotComplete);
+}
+
+void Backend::resolveNavPending(bool loadDone) {
+    NavPending &p = m_navPending;
+    if (!p.active)
+        return;
+    if (m_rowModel.totalAssets() == 0) {
+        if (loadDone) {
+            if (m_viewerDetached)
+                closeViewer();
+            p = {};
+        }
+        return;
+    }
+
+    if (!p.scrolled) {
+        const bool compressed = m_gridGranularity == QLatin1String("years") || m_gridGranularity == QLatin1String("months");
+        if (compressed) {
+            // Years/Months summarise the whole snapshot: wait for all of it.
+            if (loadDone) {
+                emit navigationPositionRequested(-1, p.topYear, p.topMonth);
+                p.scrolled = true;
+            }
+        } else {
+            int row = 0;
+            if (p.top.localDay > 0) {
+                int idx = (p.top.isValid() && m_rowModel.isLoadedThrough(p.top)) ? m_rowModel.findAsset(p.top) : -1;
+                if (idx < 0)
+                    idx = m_rowModel.indexNear(p.top);
+                row = qMax(0, m_rowModel.rowForAssetIndex(idx));
+                if (row > 0 && m_rowModel.rowAt(row - 1).isHeader)
+                    --row; // the day's heading, as it was on screen
+            }
+            emit navigationPositionRequested(row, 0, 0);
+            p.scrolled = true;
+        }
+    }
+
+    // A photo's index is final once everything up to its date has loaded; -1 until then.
+    const auto locate = [&](const AssetLocator &l, bool *exact) {
+        *exact = false;
+        if (!loadDone && !m_rowModel.isLoadedThrough(l))
+            return -1;
+        const int i = l.isValid() ? m_rowModel.findAsset(l) : -1;
+        *exact = i >= 0;
+        return i >= 0 ? i : qMax(0, m_rowModel.indexNear(l));
+    };
+    bool exact = false;
+    if (!p.focusDone) {
+        if (p.focus.localDay <= 0) {
+            p.focusDone = true;
+        } else if (const int i = locate(p.focus, &exact); i >= 0) {
+            setFocusedIndex(i);
+            p.focusDone = true;
+        }
+    }
+    if (!p.viewerDone) {
+        if (!p.viewer.isValid()) {
+            p.viewerDone = true;
+        } else if (const int i = locate(p.viewer, &exact); i >= 0) {
+            p.viewerDone = true;
+            if (exact && m_viewerOpen && m_viewerDetached && m_viewer.key == p.viewer.key) {
+                // The detached photo joins its grid.
+                m_mapViewerAssets.clear();
+                m_viewerDetached = false;
+                m_viewerIndex = i;
+                m_viewer = m_rowModel.locatorAt(i);
+                m_focusedIndex = i;
+                m_focused = m_viewer;
+                emit viewerChanged();
+                emit focusChanged();
+            } else if (exact && !m_viewerOpen) {
+                openViewerAt(i);
+            } else if (!exact) {
+                // Deleted since: land on the grid next to where it was.
+                if (m_viewerDetached)
+                    closeViewer();
+                setFocusedIndex(i);
+            }
+        }
+    }
+    if (p.scrolled && p.focusDone && p.viewerDone)
+        p = {};
+}
+
+QVariantMap Backend::backTarget() const {
+    const NavEntry *prev = m_nav.previous();
+    if (!prev)
+        return {};
+    QVariantMap t;
+    if (prev->viewerOpen()) {
+        t.insert(QStringLiteral("kind"), QStringLiteral("photo"));
+        t.insert(QStringLiteral("thumbUrl"),
+                 lightAssetToViewerMap(prev->viewerAssets.at(prev->viewerIndex)).value(QStringLiteral("thumbUrl")));
+    } else if (prev->view == QLatin1String("map")) {
+        t.insert(QStringLiteral("kind"), QStringLiteral("places"));
+    } else if (prev->view == QLatin1String("album")) {
+        t.insert(QStringLiteral("kind"), QStringLiteral("album"));
+        t.insert(QStringLiteral("title"), prev->albumTitle);
+    } else {
+        t.insert(QStringLiteral("kind"), prev->view == QLatin1String("favorites") ? QStringLiteral("favorites") : QStringLiteral("all"));
+    }
+    return t;
 }
 
 } // namespace chitra

@@ -111,6 +111,12 @@ public:
     AssetLocator locatorAt(int flatIndex) const;
     // Binary search by the locator's grid position, then a linear scan if the photo moved.
     int findAsset(const AssetLocator &locator) const;
+    // True once every photo at or before the locator's date has loaded, so findAsset's
+    // answer is final (a startup or view switch fills the snapshot in chunks).
+    bool isLoadedThrough(const AssetLocator &locator) const;
+    // The photo at the locator's date or the next older one, using only the day skeleton
+    // when that day hasn't loaded yet; -1 when the view is empty.
+    int indexNear(const AssetLocator &locator) const;
     // Linear scan; prefer findAsset.
     int indexForKey(const QString &compositeKey) const;
     GridRow rowAt(int row) const;
