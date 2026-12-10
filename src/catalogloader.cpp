@@ -172,6 +172,10 @@ void CatalogLoader::startUpdate(int generation, const CatalogFilter &filter, qin
             next->rebuildDays();
             touched = changedDays(*base, *next);
         }
+        if (cancelled(generation) || !next) {
+            m_db->endRead();
+            return;
+        }
         next->loaded = next->size();
         next->maxRowid = maxRowid;
         const CatalogCounts counts = readCounts(filter, next->size(), newCutoffMs);
