@@ -61,6 +61,7 @@ cd sync && uv sync --frozen && cd ..
 ./bin/build
 ./bin/test -V
 ./bin/qa pr  # repeatable offline gate, scorecard, logs and UI screenshots
+./bin/qa ci  # everything PR CI runs, in the same pinned container (podman)
 
 # Install into ~/.local (shows up in the Omarchy app launcher)
 cmake --install build --prefix ~/.local
