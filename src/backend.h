@@ -17,6 +17,7 @@
 #include <memory>
 
 #include "cachemanager.h"
+#include "catalogloader.h"
 #include "catalogdb.h"
 #include "filepicker.h"
 #include "photorowmodel.h"
@@ -105,7 +106,7 @@ public:
     int viewerIndex() const { return m_viewerIndex; }
     QVariantMap viewerAsset() const;
     int focusedIndex() const { return m_focusedIndex; }
-    int selectedCount() const { return m_selectedKeys.size(); }
+    int selectedCount() const { return int(m_selectedKeys.size()); }
     int selectionRevision() const { return m_selectionRevision; }
     QString authState() const { return m_authState; }
     QString authHint() const { return m_authHint; }
@@ -202,10 +203,19 @@ private:
         bool selectionChanged = false;
     };
 
+    // How much a catalog reload has to read (F0.8). Delta: rows inserted since the current
+    // snapshot (a crawl page). Verify: every row, diffed against the snapshot (updates,
+    // tombstones, local rescans). Full: a new snapshot from scratch (other view or filter).
+    enum class ReloadKind { None, Delta, Verify, Full };
+
     static Options defaultOptions();
     void initialize(bool autoStartICloud);
     void scheduleCatalogReload();
-    void reloadCatalog();
+    void reloadCatalog(ReloadKind kind = ReloadKind::Verify);
+    void startNextReload();
+    void onLoaderMessage(CatalogLoader::Message &&msg);
+    void applyCounts(const CatalogCounts &counts, bool assetsChanged);
+    CatalogFilter currentFilter() const;
     RemapResult remapKeysAfterReload(bool assetsChanged);
     void rebuildSourcesList();
     void attachSource(PhotoSource *source);
@@ -246,11 +256,11 @@ private:
 
     bool m_viewerOpen = false;
     int m_viewerIndex = -1;
-    QString m_viewerKey;
+    AssetLocator m_viewer;
     int m_focusedIndex = -1;
-    QString m_focusedKey;
-    QSet<QString> m_selectedKeys;
-    QString m_lastSelectedAnchorKey;
+    AssetLocator m_focused;                     // empty while the focused photo is still loading
+    QHash<QString, AssetLocator> m_selectedKeys; // compositeKey -> where it was
+    AssetLocator m_lastSelectedAnchor;
     int m_selectionRevision = 0;
 
     QString m_authState = QStringLiteral("offline");
@@ -275,6 +285,11 @@ private:
     QTimer m_budgetTimer;
     QTimer m_noticeTimer;
     QThreadPool m_ioPool;
+    std::unique_ptr<CatalogLoader> m_loader;
+    int m_loadGeneration = 0;
+    bool m_loadInFlight = false;    // a full load (until LoadDone) or an update is running
+    bool m_snapshotComplete = false; // the current snapshot has every row
+    ReloadKind m_pendingReload = ReloadKind::None;
     bool m_hasLoadedFirstBatch = false;
     bool m_budgetEnforceRunning = false;
     bool m_budgetEnforcePending = false;
