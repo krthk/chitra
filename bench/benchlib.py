@@ -12,7 +12,10 @@ Gating policy (see POLICY below and README "Benchmarking"):
                runners, another laptop) they only warn, and only past
                ``off_host_tolerance``, because a different CPU says nothing
                about a regression.
-* ``absolute`` fail above a fixed ``limit`` regardless of baseline (idle CPU %).
+* ``absolute`` fail above a fixed ``limit`` regardless of baseline (idle CPU %, and
+               how long one album switch or sort blocks the GUI thread: these
+               should take a few ms on any machine, so a limit catches a slow
+               query that a CI host would otherwise only warn about).
 * ``info``     reported, never gated.
 
 Constitution budgets (docs/product.md, "Performance constitution") are shown next to each metric
@@ -50,6 +53,15 @@ POLICY: dict[str, dict[str, Any]] = {
     "layout_recompute_p50_ms": {"mode": "timing", "tolerance": 0.10, "slack": 2.0, "budget": 10},
     "layout_recompute_max_ms": {"mode": "info", "budget": 10},
     "resize_to_frame_p50_ms": {"mode": "timing", "tolerance": 0.10, "slack": 3.0},
+    # Wheel-spin into rows not in memory -> every visible thumbnail drawn from the disk cache.
+    "scroll_thumbs_ready_p50_ms": {"mode": "info"},
+    "scroll_thumbs_ready_p95_ms": {"mode": "timing", "tolerance": 0.25, "slack": 10.0},
+    # Album open / back to the library -> first frame with the visible thumbnails drawn.
+    "album_open_p95_ms": {"mode": "timing", "tolerance": 0.25, "slack": 10.0},
+    "album_back_to_library_p95_ms": {"mode": "timing", "tolerance": 0.25, "slack": 20.0},
+    # Time the GUI thread is blocked inside one album switch or album sort change.
+    "album_switch_call_max_ms": {"mode": "absolute", "limit": 50.0},
+    "album_sort_call_max_ms": {"mode": "absolute", "limit": 50.0},
     "search_latency_ms": {"mode": "info", "budget": 50},
     "rss_after_startup_mb": {"mode": "info"},
     "rss_steady_mb": {"mode": "hard", "tolerance": 0.10, "slack": 0.0},
@@ -143,6 +155,12 @@ def flatten(startup_docs: list[dict[str, Any]], full_doc: dict[str, Any] | None)
             "layout_recompute_p50_ms": _get(f, "layout", "recompute_ms", "p50"),
             "layout_recompute_max_ms": _get(f, "layout", "recompute_ms", "max"),
             "resize_to_frame_p50_ms": _get(f, "layout", "resize_to_frame_ms", "p50"),
+            "scroll_thumbs_ready_p50_ms": _get(f, "scroll", "thumbs_ready_ms", "p50"),
+            "scroll_thumbs_ready_p95_ms": _get(f, "scroll", "thumbs_ready_ms", "p95"),
+            "album_open_p95_ms": _get(f, "albums", "open_ms", "p95"),
+            "album_back_to_library_p95_ms": _get(f, "albums", "back_to_library_ms", "p95"),
+            "album_switch_call_max_ms": _get(f, "albums", "switch_call_ms", "max"),
+            "album_sort_call_max_ms": _get(f, "albums", "sort_call_ms", "max"),
             # Search doesn't exist yet (F1.7); the slot is here so the budget shows up.
             "search_latency_ms": None,
             "rss_after_startup_mb": _get(f, "memory_mb", "after_startup", "VmRSS"),
@@ -175,6 +193,13 @@ def sanity_failures(startup_docs: list[dict[str, Any]], full_doc: dict[str, Any]
             problems.append(f"{mode} run: {_get(d, 'startup', 'visible_thumb_errors')} visible thumbnails failed to load")
     if full_doc is not None and _get(full_doc, "viewer", "errors"):
         problems.append(f"viewer: {_get(full_doc, 'viewer', 'errors')} steps failed to show the display image")
+    if full_doc is not None:
+        if _get(full_doc, "scroll", "timeouts"):
+            problems.append(f"scroll: {_get(full_doc, 'scroll', 'timeouts')} samples never drew every visible thumbnail")
+        if "albums" in full_doc and not _get(full_doc, "albums", "albums"):
+            problems.append("albums: the library has no albums, so album open and sort were not measured")
+        if _get(full_doc, "albums", "timeouts"):
+            problems.append(f"albums: {_get(full_doc, 'albums', 'timeouts')} album switches never drew their thumbnails")
     if full_doc is not None:
         wd = full_doc.get("watchdog") or {}
         if require_watchdog and not wd.get("enabled"):

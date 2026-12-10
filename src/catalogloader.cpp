@@ -13,12 +13,37 @@ CatalogLoader::CatalogLoader(const QString &dbPath, QObject *parent)
     : QObject(parent), m_dbPath(dbPath) {
     // One thread, so jobs run in order and the connection is never used concurrently.
     m_pool.setMaxThreadCount(1);
+    m_albumPool.setMaxThreadCount(1);
 }
 
 CatalogLoader::~CatalogLoader() {
     m_minGeneration.store(INT_MAX);
     m_pool.waitForDone();
+    m_albumPool.waitForDone();
     m_db.reset();
+    m_albumDb.reset();
+}
+
+void CatalogLoader::startAlbumsRead() {
+    // A read already waiting to start will see whatever changed: don't queue another.
+    if (m_albumsQueued.exchange(true))
+        return;
+    m_albumPool.start([this] {
+        m_albumsQueued.store(false);
+        if (m_minGeneration.load() == INT_MAX)
+            return;
+        Message m;
+        m.kind = Message::Kind::Albums;
+        if (!m_albumDb) {
+            m_albumDb = std::make_unique<CatalogDb>(m_dbPath);
+            m_albumDb->open(&m.error);
+        }
+        if (m_albumDb->isOpen())
+            m.albums = m_albumDb->listAlbums();
+        else if (m.error.isEmpty())
+            m.error = QStringLiteral("catalog not open");
+        post(std::move(m));
+    });
 }
 
 bool CatalogLoader::ensureOpen(QString *error) {
@@ -41,6 +66,7 @@ CatalogCounts CatalogLoader::readCounts(const CatalogFilter &filter, int total, 
         c.newSince = m_db->countNewSince(filter.sourceId, newCutoffMs, filter.includeLocal);
     }
     c.geo = m_db->countGeoAssets(filter.includeLocal);
+    c.sources = m_db->listSources();
     return c;
 }
 

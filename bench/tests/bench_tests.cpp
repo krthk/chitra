@@ -104,24 +104,38 @@ private slots:
         QVERIFY(s.days > 500);
 
         const QString db = dir.filePath("data/catalog.db");
-        const auto zones = query(db, "SELECT DISTINCT zone_name FROM assets ORDER BY zone_name");
+        const auto zones = query(db, "SELECT DISTINCT zone_name FROM assets WHERE source_id = 'icloud' ORDER BY zone_name");
         QCOMPARE(zones.size(), 2);
         QCOMPARE(zones[0][0].toString(), QStringLiteral("PrimarySync"));
         QVERIFY(zones[1][0].toString().startsWith(QLatin1String("SharedSync-")));
         QVERIFY(query(db, "SELECT COUNT(DISTINCT width || 'x' || height) FROM masters").value(0).value(0).toInt() >= 6);
-        QCOMPARE(query(db, "SELECT COUNT(*) FROM masters WHERE item_type = 'video'").value(0).value(0).toInt(), s.videos);
+        QCOMPARE(query(db, "SELECT COUNT(*) FROM masters WHERE source_id = 'icloud' AND item_type = 'video'").value(0).value(0).toInt(), s.videos);
         // Every asset has its own thumbnail row; the files behind them are a small pool.
-        QCOMPARE(query(db, "SELECT COUNT(*) FROM cache_entries WHERE tier = 'thumb'").value(0).value(0).toInt(), 20000);
+        QCOMPARE(query(db, "SELECT COUNT(*) FROM cache_entries WHERE tier = 'thumb'").value(0).value(0).toInt(),
+                 20000 + s.sharedAlbumAssets);
         QCOMPARE(query(db, "SELECT COUNT(DISTINCT rel_path) FROM cache_entries WHERE tier = 'thumb'").value(0).value(0).toInt(),
                  s.thumbPoolFiles);
         QCOMPARE(s.displayEntries, 256);
+
+        // Albums (v2): 24 user albums (3 in a folder) and 3 shared albums whose photos
+        // live in their own source; every membership points at a visible photo.
+        QCOMPARE(s.albums, 27);
+        QCOMPARE(query(db, "SELECT COUNT(*) FROM albums WHERE kind = 'folder'").value(0).value(0).toInt(), 1);
+        QCOMPARE(query(db, "SELECT COUNT(*) FROM albums WHERE parent_id = 'bench-folder'").value(0).value(0).toInt(), 3);
+        QCOMPARE(query(db, "SELECT COUNT(*) FROM album_assets").value(0).value(0).toInt(), s.albumMemberships);
+        QCOMPARE(query(db, "SELECT COUNT(*) FROM album_assets aa JOIN assets a ON a.source_id = aa.source_id "
+                           "AND a.asset_id = aa.asset_id WHERE a.is_hidden = 0 AND a.is_deleted = 0")
+                     .value(0).value(0).toInt(), s.albumMemberships);
+        QCOMPARE(query(db, "SELECT COUNT(*) FROM assets WHERE source_id = 'icloud_shared'").value(0).value(0).toInt(),
+                 s.sharedAlbumAssets);
+        QVERIFY(query(db, "SELECT MAX(item_count) FROM albums").value(0).value(0).toInt() > 10000);
     }
 
     void localDayMatchesCaptureTimezone() {
         QTemporaryDir dir;
         generate(dir, 2000);
         const auto rows = query(dir.filePath("data/catalog.db"),
-                                "SELECT capture_epoch_ms, tz_offset_sec, local_day FROM assets");
+                                "SELECT capture_epoch_ms, tz_offset_sec, local_day FROM assets WHERE source_id = 'icloud'");
         QCOMPARE(rows.size(), 2000);
         QSet<qint64> offsets;
         for (const QVariantList &r : rows) {
@@ -183,6 +197,16 @@ private slots:
             QVERIFY2(!backend.cacheManager()->lookupPath(key, chitra::CacheTier::Display, false).isEmpty(),
                      qPrintable(a.compositeKey()));
         }
+
+        // The sidebar lists the folder, its albums and the shared albums; the shared
+        // photos stay out of the library, and an album opens to exactly its members.
+        QTRY_COMPARE(backend.userAlbums().size(), 25);
+        QCOMPARE(backend.sharedAlbums().size(), 3);
+        const QVariantMap shared0 = backend.sharedAlbums().first().toMap();
+        backend.openAlbum(shared0.value(QStringLiteral("sourceId")).toString(),
+                          shared0.value(QStringLiteral("albumId")).toString());
+        QTRY_COMPARE(backend.totalCount(), shared0.value(QStringLiteral("itemCount")).toInt());
+        QVERIFY(backend.totalCount() > 0);
     }
 };
 

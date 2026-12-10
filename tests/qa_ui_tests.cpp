@@ -442,7 +442,7 @@ bool seedMultiYearCatalog(const QString &dataDir, const QString &rootDir) {
 // each of those months. The local source has no rootPath, so the flag-on run shows exactly
 // these rows instead of rescanning a folder. Favorites spans 2 months whenever All does, so
 // switching views never moves the scrubber across its 1-month threshold, which has its own
-// pre-existing binding loop (knownBugScrubberBindingLoopWhenMonthCountCrossesOne).
+// own regression test (scrubberHasNoBindingLoopWhenMonthCountCrossesOne).
 bool seedICloudWithParkedLocalFolder(const QString &dataDir, const QString &rootDir) {
     chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
     if (!db.open())
@@ -1805,16 +1805,14 @@ private slots:
 
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
-    // Known bug, found during F0.7 QA and reproduced on f37e5be without F0.7: when a view switch
-    // moves the month count across 1, gridArea.scrubberWidth changes, computedColumns changes,
-    // and PhotoRowModel::setColumns re-emits assetsChanged synchronously. That re-triggers
-    // scrubberWidth (which reads rowModel.dateBuckets) while it is still updating, and QML logs
-    // "Binding loop detected for property scrubberWidth". It is recorded as an expected failure,
-    // so the run reports XFAIL until it is fixed and XPASS (a failure) afterwards: then delete the
-    // QEXPECT_FAIL line.
-    void knownBugScrubberBindingLoopWhenMonthCountCrossesOne() {
+    // Found during F0.7 QA: when a view switch moved the month count across 1, the scrubber's
+    // width changed the column count, setColumns re-emitted the buckets (they carry rows), and
+    // the timeline's visibility, which read them, re-triggered the width: QML logged a binding
+    // loop. Opening a one-month album does the same. Visibility now reads the bucket counts,
+    // which a column change never touches.
+    void scrubberHasNoBindingLoopWhenMonthCountCrossesOne() {
         UiHarness ui;
-        QVERIFY(ui.init("known-bug-scrubber-loop", "en", false, [](const QString &dataDir, const QString &) {
+        QVERIFY(ui.init("scrubber-loop", "en", false, [](const QString &dataDir, const QString &) {
             chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
             if (!db.open())
                 return false;
@@ -1848,8 +1846,9 @@ private slots:
         click(ui.window, named(ui.root, "navAll"));
         QTRY_COMPARE(ui.backend->totalCount(), 6);
 
-        QEXPECT_FAIL("", "Pre-existing scrubberWidth binding loop when the month count crosses 1", Abort);
-        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+        // The photos have no cached thumbnails and sync is off: those image errors are expected.
+        for (const QString &warning : std::as_const(ui.warnings))
+            QVERIFY2(warning.contains("iCloud sync is offline"), qPrintable(warning));
     }
 
     // 7. In-app video & Live Photo playback: lazy Loader, play/pause/mute/frame-step, offline fallback,

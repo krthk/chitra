@@ -40,6 +40,13 @@ class PhotoRowModel : public QAbstractListModel {
     // must not rebuild every timeline rail delegate.
     Q_PROPERTY(QVariantList yearBuckets READ yearBuckets NOTIFY yearBucketsChanged)
     Q_PROPERTY(qint64 newCutoffEpochMs READ newCutoffEpochMs WRITE setNewCutoffEpochMs NOTIFY assetsChanged)
+    // Month and year counts change only with the photos, never with the column count
+    // (the buckets above carry rows, so they do). Layout bindings that decide whether
+    // the timeline shows read these: reading the buckets made the scrubber's width
+    // feed back into itself through the column count (a binding loop on every resize
+    // or view switch that moved the month count across one).
+    Q_PROPERTY(int monthBucketCount READ monthBucketCount NOTIFY bucketCountsChanged)
+    Q_PROPERTY(int yearBucketCount READ yearBucketCount NOTIFY bucketCountsChanged)
 
 public:
     enum Roles {
@@ -74,6 +81,8 @@ public:
     int totalAssets() const { return m_snap ? m_snap->size() : 0; }
     QVariantList dateBuckets() const { return m_dateBuckets; }
     QVariantList yearBuckets() const { return m_yearBuckets; }
+    int monthBucketCount() const { return int(m_dateBuckets.size()); }
+    int yearBucketCount() const { return int(m_yearBuckets.size()); }
 
     qint64 newCutoffEpochMs() const { return m_newCutoffEpochMs; }
     void setNewCutoffEpochMs(qint64 epochMs);
@@ -128,8 +137,10 @@ signals:
     void denseModeChanged();
     void assetsChanged();
     void yearBucketsChanged();
+    void bucketCountsChanged();
 
 private:
+    void notifyAssetsChanged(); // bucketCountsChanged (if due), then assetsChanged
     struct Layout {
         const CatalogSnapshot *snap = nullptr;
         const QVector<int> *firstRow = nullptr; // per day, plus the total at the end
@@ -164,6 +175,7 @@ private:
     Transition m_transition;
     QVariantList m_dateBuckets;
     QVariantList m_yearBuckets;
+    bool m_bucketCountsDirty = false;
     mutable QDate m_dayLabelCacheDate;
     mutable QHash<int, QString> m_dayLabelCache;
     mutable QHash<int, QString> m_monthLabelCache;

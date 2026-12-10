@@ -194,7 +194,7 @@ ApplicationWindow {
     Shortcut { sequence: "2"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0; onActivated: backend.gridGranularity = "months" }
     Shortcut { sequence: "3"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0; onActivated: backend.gridGranularity = "days" }
     Shortcut { sequence: "4"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0; onActivated: backend.gridGranularity = "all" }
-    Shortcut { sequence: "T"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.rowModel.dateBuckets.length > 1; onActivated: backend.toggleTimelineStyle() }
+    Shortcut { sequence: "T"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.rowModel.monthBucketCount > 1; onActivated: backend.toggleTimelineStyle() }
     Shortcut {
         sequence: "Escape"
         enabled: !win.dialogTyping
@@ -1269,7 +1269,7 @@ ApplicationWindow {
                             Layout.fillHeight: true
 
                             readonly property bool isCompressedView: backend.gridGranularity === "years" || backend.gridGranularity === "months"
-                            readonly property bool showTimeline: backend.rowModel.dateBuckets.length > 1 && backend.rowModel.yearBuckets.length > 0
+                            readonly property bool showTimeline: backend.rowModel.monthBucketCount > 1 && backend.rowModel.yearBucketCount > 0
                             readonly property int scrubberWidth: showTimeline ? scrubberRail.restingWidth : 0
                             readonly property int usableWidth: Math.max(200, width - scrubberWidth - 24)
                             readonly property int targetTileWidth: backend.gridGranularity === "all" ? 112 : 168

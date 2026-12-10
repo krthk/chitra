@@ -59,6 +59,12 @@
     "layout_recompute_p50_ms": 1.971,
     "layout_recompute_max_ms": 3.358,
     "resize_to_frame_p50_ms": 8.616,
+    "scroll_thumbs_ready_p50_ms": 5.692,
+    "scroll_thumbs_ready_p95_ms": 6.593,
+    "album_open_p95_ms": 7.344,
+    "album_back_to_library_p95_ms": 6.007,
+    "album_switch_call_max_ms": 1.932,
+    "album_sort_call_max_ms": 6.253,
     "search_latency_ms": null,
     "rss_after_startup_mb": 146.492,
     "rss_steady_mb": 152.285,
@@ -179,5 +185,8 @@
       "libzstd.so"
     ]
   },
-  "sanity_failures": []
+  "sanity_failures": [],
+  "notes": [
+    "scroll_* and album_* recorded 2026-12-10 on this host from fixture v2 (albums, shared albums); every other metric is still the fixture v1 recording. Re-record the whole baseline on v2 once issue #47 (timeline RSS) has landed."
+  ]
 }
