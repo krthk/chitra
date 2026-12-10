@@ -31,9 +31,11 @@ Reuse the existing harness before adding an automation framework or test API.
 
 ## Before handoff
 
-Run `./bin/qa pr` from any directory. Dependencies are the same as `bin/test`,
-plus Qt's `qmllint`; sync dependencies must already be installed with
-`cd sync && uv sync --frozen`. The command does not install dependencies.
+Run `./bin/qa ci` from any directory: the same profiles PR CI runs (`pr`,
+`sanitizer`, `bench`) in the same pinned container (podman or docker; the first run
+builds the image from `ci/`). Its scorecard has one line per core journey
+(`tests/journeys.json`). `./bin/qa pr` alone is a faster check while iterating, not
+the handoff gate. Land PRs with `bin/land <pr>`, never by pushing to `master`.
 
 Read `build/qa/<run>/scorecard.md` first. If everything passes, stop there; open
 `results.json`, logs or `ctest.xml` only for a failure, and search or tail them
@@ -59,7 +61,7 @@ scale fixture, and generated `release-checklist.md` completion record, then foll
 [release checks](checklists/release.md). Run `./bin/qa desktop` on a live Wayland
 session to verify hardware GPU rendering and native Wayland UI/smoke behavior on
 an isolated synthetic catalog. Run `./bin/qa sanitizer` for C++ ownership,
-thread/lifetime, image-decoding or model changes; this separate build checks ASan
+thread/lifetime, image-decoding or model changes (`bin/qa ci` already includes it); this separate build checks ASan
 and UBSan, with leak detection explicitly disabled for framework allocations.
 For opt-in cached iCloud verification (never run automatically, never prompts for
 a password), run `./bin/qa live-probe`.
