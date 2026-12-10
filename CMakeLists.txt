@@ -49,7 +49,9 @@ add_test(NAME chitra_tests COMMAND chitra_tests)
 set_tests_properties(chitra_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
 add_executable(chitra_ui_tests tests/qa_ui_tests.cpp src/resources.qrc)
-target_link_libraries(chitra_ui_tests PRIVATE chitra_core Qt6::Test)
+# QuickTest only for qWaitForPolish; the app doesn't link it.
+find_package(Qt6 REQUIRED COMPONENTS QuickTest)
+target_link_libraries(chitra_ui_tests PRIVATE chitra_core Qt6::Test Qt6::QuickTest)
 add_test(NAME chitra_ui_tests COMMAND chitra_ui_tests)
 set_tests_properties(chitra_ui_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen TIMEOUT 180)
 
