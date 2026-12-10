@@ -1332,8 +1332,14 @@ private slots:
 
     // 6. End-to-end iCloud UI states via mock JSONL sidecar:
     //    needs_login -> Sign In dialog -> needs_2fa auto-open -> 2FA submit -> authenticated + sync progress
-    //    -> adp_blocked Retry -> Sign Out in Diagnostics, plus VIDEO and LIVE badges.
+    //    -> adp_blocked Retry -> Sign Out in Diagnostics, plus media glyphs and LIVE badges.
+    void icloudAuthSyncBannerAndMediaBadges_data() {
+        scrubberViewportAndReflow_data();
+    }
+
     void icloudAuthSyncBannerAndMediaBadges() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
         QTemporaryDir scriptDir;
         QVERIFY(scriptDir.isValid());
         const QString cmdLogPath = scriptDir.filePath("commands.jsonl");
@@ -1422,6 +1428,12 @@ private slots:
             live.width = 96;
             live.height = 72;
             assets.push_back(live);
+            chitra::LightAsset still = live;
+            still.assetId = "photo-1";
+            still.filename = "still.heic";
+            still.captureEpochMs -= 1000;
+            still.flags = chitra::FlagLocal;
+            assets.push_back(still);
             if (!db.syncLocalAssets(source.sourceId, assets))
                 return false;
             // Mark live-1 as is_live_photo=1 (as iCloud sidecar does in catalog.db) so the LIVE badge renders.
@@ -1441,18 +1453,49 @@ private slots:
             if (QTest::currentTestFailed())
                 ui.snapshot("failure");
         });
-        QVERIFY(ui.init("workflow-icloud", "en", false, seedBadges, mockPath, true));
+        QVERIFY(ui.init("workflow-icloud-" + QString::fromLatin1(QTest::currentDataTag()), language, light, seedBadges, mockPath, true));
 
-        // Verify VIDEO and LIVE badges render visibly on tiles.
+        // The same known assets must render different media glyphs; LIVE supplements the photo glyph.
         auto *vidTile = ui.visibleTile("local:badges|vid-1");
         auto *liveTile = ui.visibleTile("local:badges|live-1");
         QTRY_VERIFY(ui.visibleTile("local:badges|vid-1") && ui.visibleTile("local:badges|live-1"));
         vidTile = ui.visibleTile("local:badges|vid-1");
         liveTile = ui.visibleTile("local:badges|live-1");
-        QVERIFY(findItem(vidTile, [](QQuickItem *i) { return i->isVisible() && i->property("text").toString() == "VIDEO"; }));
+        auto *glyphFont = ui.window->findChild<QObject *>("mediaGlyphFont");
+        QVERIFY(glyphFont);
+        QTRY_COMPARE(glyphFont->property("status").toInt(), 1);
+        auto glyphPixels = [&](QQuickItem *tile) -> QImage {
+            auto *glyph = named(tile, "tileMediaGlyph");
+            if (!glyph || !glyph->isVisible())
+                return {};
+            const QRect rect = glyph->mapRectToScene(glyph->boundingRect()).toAlignedRect();
+            return ui.window->grabWindow().copy(rect);
+        };
+        QTRY_VERIFY(named(vidTile, "tileMediaGlyph"));
+        QCOMPARE(named(vidTile, "tileMediaGlyph")->property("text").toString(), QString(QChar(0xe001)));
+        QTRY_VERIFY(!glyphPixels(vidTile).isNull());
+        auto glyphWhitePixels = [&](QQuickItem *tile) {
+            const QImage pixels = glyphPixels(tile);
+            int white = 0;
+            for (int y = 0; y < pixels.height(); ++y)
+                for (int x = 0; x < pixels.width(); ++x)
+                    if (pixels.pixelColor(x, y).lightness() > 200)
+                        ++white;
+            return white;
+        };
+        QTRY_VERIFY2(glyphWhitePixels(vidTile) > 10, "video glyph must actually render white pixels");
+        const auto videoPixels = glyphPixels(vidTile);
+        QCOMPARE(named(liveTile, "tileMediaGlyph")->property("text").toString(), QString(QChar(0xe000)));
+        QTRY_VERIFY(glyphWhitePixels(liveTile) > 10);
+        QVERIFY(glyphPixels(liveTile) != videoPixels);
+        ui.verifyTileRenderedColor("local:badges|photo-1", [](const QColor &c) { return c.green() > c.red() * 2; }, "still photo");
+        auto *photoTile = ui.visibleTile("local:badges|photo-1");
+        QVERIFY(photoTile);
+        QCOMPARE(named(photoTile, "tileMediaGlyph")->property("text").toString(), QString(QChar(0xe000)));
+        QVERIFY(!named(photoTile, "tileKindBadge")->isVisible());
         QVERIFY(findItem(liveTile, [](QQuickItem *i) { return i->isVisible() && i->property("text").toString() == "LIVE"; }));
 
-        // A video with a known runtime shows it in the same plain text pill, bottom-left,
+        // A video with a known runtime shows it beside its glyph, bottom-left,
         // inside the tile and clear of the favorite heart in the bottom-right corner.
         QTRY_VERIFY(ui.visibleTile("local:badges|vid-2"));
         auto *timedTile = ui.visibleTile("local:badges|vid-2");
@@ -1460,14 +1503,37 @@ private slots:
         QVERIFY(runtimeBadge && runtimeBadge->isVisible());
         QCOMPARE(runtimeBadge->property("badgeText").toString(), QString("1:02:05"));
         QVERIFY(findItem(runtimeBadge, [](QQuickItem *i) { return i->property("text").toString() == "1:02:05"; }));
-        QCOMPARE(named(vidTile, "tileKindBadge")->property("badgeText").toString(), QString("VIDEO"));
+        QVERIFY(!named(vidTile, "tileKindBadge")->isVisible());
         const QRectF tileRect = timedTile->mapRectToScene(timedTile->boundingRect());
         const QRectF badgeRect = runtimeBadge->mapRectToScene(runtimeBadge->boundingRect());
         QVERIFY2(tileRect.contains(badgeRect), "runtime badge is clipped by its tile");
-        QVERIFY(badgeRect.center().x() < tileRect.center().x() && badgeRect.center().y() > tileRect.center().y());
+        QCOMPARE(badgeRect.center().x() < tileRect.center().x(), language != "ar");
+        QVERIFY(badgeRect.center().y() > tileRect.center().y());
         auto *heart = findItem(timedTile, [](QQuickItem *i) { return i->isVisible() && i->property("text").toString() == QStringLiteral("♥"); });
         QVERIFY(heart);
         QVERIFY(!badgeRect.intersects(heart->mapRectToScene(heart->boundingRect())));
+        if (isOffscreenPlatform()) {
+            QSignalSpy rendered(ui.window, &QQuickWindow::frameSwapped);
+            ui.window->resize(QSize(760, 540));
+            ui.window->update();
+            QVERIFY(rendered.wait(2000));
+            QTRY_COMPARE(ui.window->size(), QSize(760, 540));
+            QTRY_COMPARE(ui.root->width(), qreal(760));
+            QTRY_VERIFY(ui.visibleTile("local:badges|vid-2"));
+            auto *narrowTile = ui.visibleTile("local:badges|vid-2");
+            auto *overlay = named(narrowTile, "tileMediaOverlay");
+            QVERIFY(overlay);
+            const QRectF narrowRect = narrowTile->mapRectToScene(narrowTile->boundingRect());
+            const QRectF overlayRect = overlay->mapRectToScene(overlay->boundingRect());
+            QVERIFY(narrowRect.contains(overlayRect));
+            auto *narrowHeart = findItem(narrowTile, [](QQuickItem *i) { return i->isVisible() && i->property("text").toString() == QStringLiteral("♥"); });
+            QVERIFY(narrowHeart);
+            QVERIFY(!overlayRect.intersects(narrowHeart->mapRectToScene(narrowHeart->boundingRect())));
+            QTRY_VERIFY(glyphWhitePixels(narrowTile) > 10);
+            QTRY_VERIFY(ui.visibleTile("local:badges|vid-1") && glyphWhitePixels(ui.visibleTile("local:badges|vid-1")) > 10);
+            ui.verifyTileRenderedColor("local:badges|live-1", [](const QColor &c) { return c.green() > c.red() * 2; }, "Live Photo after resize");
+            QTRY_VERIFY(ui.visibleTile("local:badges|live-1") && glyphWhitePixels(ui.visibleTile("local:badges|live-1")) > 10);
+        }
         QVERIFY(ui.snapshot("media-badges"));
 
         // 1. Mock starts in needs_login -> banner & Sign In button visible.
@@ -1506,7 +1572,7 @@ private slots:
         auto *syncBar = named(ui.root, "syncProgressBar");
         QVERIFY(syncBar && syncBar->isVisible());
         QVERIFY(banner->isVisible());
-        QCOMPARE(bannerBtn->property("text").toString(), QString("Retry"));
+        QCOMPARE(bannerBtn->property("text").toString(), QCoreApplication::translate("Main", "Retry"));
         {
             QSignalSpy bannerRendered(ui.window, &QQuickWindow::frameSwapped);
             ui.window->update();

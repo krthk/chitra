@@ -31,6 +31,12 @@ ApplicationWindow {
     readonly property bool dialogTyping: signInDialog.opened || twoFactorDialog.opened || debugDialog.opened
     readonly property bool typing: dialogTyping || help.opened || (albumSortCombo.popup && albumSortCombo.popup.visible)
 
+    FontLoader {
+        id: mediaGlyphFont
+        objectName: "mediaGlyphFont"
+        source: "qrc:/glyphs/media.ttf"
+    }
+
     component SecondaryButton: Button {
         id: secBtn
         implicitHeight: 34
@@ -1659,39 +1665,54 @@ ApplicationWindow {
                                                     }
                                                 }
 
-                                                // Kind badge: a video's runtime ("1:23"; "VIDEO" until it is known)
-                                                // or "LIVE", all as the same plain text pill.
-                                                Row {
+                                                // Two bundled font glyphs share the text renderer and its glyph cache.
+                                                Rectangle {
+                                                    objectName: "tileMediaOverlay"
+                                                    visible: Boolean(tile.tileData)
                                                     anchors.bottom: parent.bottom
                                                     anchors.left: parent.left
                                                     anchors.margins: 5
-                                                    spacing: 4
-
-                                                    Loader {
-                                                        active: Boolean(tile.tileData && (tile.tileData.isVideo || tile.tileData.isLivePhoto))
-                                                        visible: active
-                                                        sourceComponent: Rectangle {
-                                                            objectName: "tileKindBadge"
-                                                            readonly property string badgeText: !tile.tileData ? ""
-                                                                : !tile.tileData.isVideo ? qsTr("LIVE")
-                                                                : (tile.tileData.durationText || qsTr("VIDEO"))
-                                                            radius: Math.min(4, theme.radius)
-                                                            color: "#B3000000"
-                                                            width: kindLbl.implicitWidth + 10
-                                                            height: 18
-                                                            Accessible.role: Accessible.StaticText
-                                                            Accessible.name: tile.tileData && tile.tileData.isVideo && tile.tileData.durationText
-                                                                             ? qsTr("Video, %1").arg(tile.tileData.durationText) : badgeText
-                                                            Label {
-                                                                id: kindLbl
-                                                                anchors.centerIn: parent
-                                                                text: parent.badgeText
-                                                                font.pixelSize: 10
-                                                                font.bold: true
-                                                                font.features: { "tnum": 1 }
-                                                                color: "#FFFFFF"
-                                                            }
-                                                        }
+                                                    radius: Math.min(4, theme.radius)
+                                                    color: "#B3000000"
+                                                    width: mediaGlyph.width + 10 + (kindLbl.visible ? kindLbl.implicitWidth + 4 : 0)
+                                                    height: 18
+                                                    Accessible.role: Accessible.StaticText
+                                                    Accessible.name: !tile.tileData ? ""
+                                                        : tile.tileData.isVideo
+                                                            ? (tile.tileData.durationText ? qsTr("Video, %1").arg(tile.tileData.durationText) : qsTr("Video"))
+                                                            : (tile.tileData.isLivePhoto ? qsTr("Live Photo") : qsTr("Photo"))
+                                                    Text {
+                                                        id: mediaGlyph
+                                                        objectName: "tileMediaGlyph"
+                                                        anchors.left: parent.left
+                                                        anchors.leftMargin: 5
+                                                        anchors.verticalCenter: parent.verticalCenter
+                                                        width: 14
+                                                        height: 14
+                                                        text: tile.tileData && tile.tileData.isVideo ? "\ue001" : "\ue000"
+                                                        font.family: mediaGlyphFont.name
+                                                        font.pixelSize: 14
+                                                        color: "#FFFFFF"
+                                                        horizontalAlignment: Text.AlignHCenter
+                                                        verticalAlignment: Text.AlignVCenter
+                                                        Accessible.ignored: true
+                                                    }
+                                                    Text {
+                                                        id: kindLbl
+                                                        objectName: "tileKindBadge"
+                                                        readonly property string badgeText: !tile.tileData ? ""
+                                                            : tile.tileData.isVideo ? (tile.tileData.durationText || "")
+                                                            : tile.tileData.isLivePhoto ? qsTr("LIVE") : ""
+                                                        visible: text.length > 0
+                                                        anchors.left: mediaGlyph.right
+                                                        anchors.leftMargin: 4
+                                                        anchors.verticalCenter: parent.verticalCenter
+                                                        text: badgeText
+                                                        font.pixelSize: 10
+                                                        font.bold: true
+                                                        font.features: { "tnum": 1 }
+                                                        color: "#FFFFFF"
+                                                        Accessible.ignored: true
                                                     }
                                                 }
 
