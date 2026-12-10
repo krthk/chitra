@@ -1,6 +1,6 @@
 # Chitra — Product Roadmap
 
-**Status:** Living document. Last revised 2026-12-09 (after v0.1 MVP, commit `c1bb407`). All owner questions (Q1–Q16) decided. **P0 progress:** F0.1, F0.2, F0.3 and F0.7 merged to `master`; F0.4, F0.5, F0.6 and F0.8 open. **Chitra is now scoped as an iCloud Photos client.**
+**Status:** Living document. Last revised 2026-12-09 (after v0.1 MVP, commit `c1bb407`). Owner questions Q1–Q16 decided; Q17 (thumbnail backfill) open. **P0 progress:** F0.1, F0.2, F0.3, F0.7 and F0.8 merged to `master`; F0.4, F0.5 and F0.6 open. **Chitra is now scoped as an iCloud Photos client.**
 **Audience:** The owner, plus any coding agent that picks up work from this file.
 **Companion doc:** [architecture.md](architecture.md) covers *how* v0.1 is built. This file covers *what* to build next, in what order, and under what constraints.
 
@@ -74,7 +74,7 @@ These budgets are **product requirements**, not aspirations. They are measured b
 | Scroll / fling | **No dropped frames** at display refresh (60/120 Hz) | p99 frame time < 1 frame interval during scripted fling |
 | Viewer next/prev (cached display image) | **≤ 50 ms** | Neighbors are prefetched |
 | Idle CPU (window unfocused or hidden) | **0%** (no timers, no polling) | Only event-driven wakeups |
-| RSS, browsing 300k library | **≤ 608 MB** (F0.1 baseline 553 MB + 10%) | Steady-state VmRSS after fling, viewer and resize, offscreen software renderer. Gated in CI by `bin/bench --compare`. Higher than the old provisional 350 MB guess; bringing it down is F0.8 work |
+| RSS, browsing 300k library | **≤ 168 MB** (post-F0.8 baseline 152 MB + 10%) | Steady-state VmRSS after fling, viewer and resize, offscreen software renderer. Gated in CI by `bin/bench --compare`. Was 553 MB before F0.8 |
 | RSS of optional modules when unused | **0 bytes** | Video player and future intelligence code load lazily and unload when done |
 | Search keystroke → results updated | **≤ 50 ms** (300k) | Indexed SQL or in-RAM filtering only |
 | Row layout recompute on resize | **≤ 10 ms** (300k) | Includes the justified layout |
@@ -183,7 +183,8 @@ These budgets are **product requirements**, not aspirations. They are measured b
 - Existing local sources in a user's catalog stay readable when the flag is on, and are hidden when it's off. Their data is never deleted automatically.
 - Update the README and shortcuts overlay.
 
-#### F0.8 300k-scale hardening — **M** `[ ]`
+#### F0.8 300k-scale hardening — **M** `[x]` (branches `feat/F0.8a-startup-layout`, `feat/F0.8b-sync-scale`, `feat/F0.8c-footprint`, merged in `a3b5c57`, `63c36ac`, `b02dd0c`; C++ WAL-switch race fixed in `2937f18`)
+- **Verified (integrated, `2937f18`):** `bin/qa pr`, `sanitizer` and `release` PASS on a clean tree. Release `bin/bench` at 300k, load ≤ 0.6: first grid frame 855 → **127 ms**, layout recompute max 89.6 → **3.4 ms** (p50 1.97 ms), resize to frame 86 → 8.7 ms, steady RSS 553 → **152 MB**, idle unchanged (1 wakeup per 30 s), startup modules unchanged. Debug `bin/bench --require-watchdog` at 300k: **0 stalls**. `bench/baseline.json` re-recorded from this build. Viewer open 17 → 17–23 ms (noisy; display images are now released when the viewer closes), within the 50 ms budget.
 - Profile and fix any step that grows faster than linearly with library size: initial crawl resumability across restarts, thumbnail backfill throughput and ordering (newest first, on-screen first), `changes/zone` handling of very large deltas, catalog reload cost after `catalog_batch`, and SQL indexes for every filter the UI uses.
 - **Bench findings from F0.1** (see the F0.1 table): cold start at 300k is 855 ms against a 400 ms budget because `Backend` loads every `LightAsset` and builds the row layout on the GUI thread before `engine.load`; a resize that changes the column count costs ~84 ms against 10 ms because `PhotoRowModel::setColumns` does a full model reset and rebuilds the 300k-entry key hash; steady RSS is 553 MB, mostly `LightAsset` strings (RssAnon 498 MB). `QtNetwork` is only used for the Hyprland `QLocalSocket` in `theme.cpp`, yet it maps curl, krb5 and libproxy into every start; a plain socket would drop them.
 - **Part a — cold start, grid layout, reload cost (branch `feat/F0.8a-startup-layout`):**
@@ -474,6 +475,10 @@ Answered questions keep their decision text so agents can see why the backlog ch
 **Q16. Where should Download Originals store files?** ✅
 *Recommendation:* Default to `~/.local/share/chitra/originals/`, not `~/.cache`, because cache cleaners may wipe `~/.cache` and these files are your safety copy. You can pick another location, such as an external disk. If that location isn't mounted, Chitra keeps working in Optimize Storage behavior and says so, and never treats the missing files as deleted.
 ✅ **Decided (2026-12-09):** Recommendation accepted.
+
+**Q17. Should Chitra download every thumbnail in the background?** ❓ Raised by F0.8b. Today the sidecar fetches thumbnails for the newest 80 photos plus whatever is on screen, so older years show placeholders when offline until visited. A whole-library backfill makes offline scrolling complete but costs ~5 GB per 50k photos (~30 GB at 300k, measured by F0.8c) and must respect the optional thumbnail cap (Q14).
+*Recommendation:* Backfill newest-first in the background while Chitra is open and on AC power, stopping at the cap if one is set. Revisit Q14's "keep everything by default" given the measured ~30 GB.
+Decision: _____
 
 ---
 
