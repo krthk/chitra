@@ -6,6 +6,7 @@
         <file alias="TimelineRail.qml">TimelineRail.qml</file>
         <file alias="CompressedViews.qml">CompressedViews.qml</file>
         <file alias="WheelScroller.qml">WheelScroller.qml</file>
+        <file alias="InfoPanel.qml">InfoPanel.qml</file>
         <file>glyphs/media.ttf</file>
         <file alias="chitra.svg">../share/chitra.svg</file>
         <file alias="i18n/en.json">i18n/en.json</file>

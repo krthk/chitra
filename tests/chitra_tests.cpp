@@ -39,6 +39,9 @@
 #include <thread>
 
 #include "backend.h"
+#include "exifreader.h"
+#include "infopanel.h"
+#include "maptileprovider.h"
 #include "catalogloader.h"
 #include "heropicker.h"
 #include "cachemanager.h"
@@ -604,6 +607,94 @@ QByteArray jpegWithExifOrientation(const QByteArray &jpeg, int orientation) {
     app1.append(char(len & 0xff));
     app1.append(payload);
     return jpeg.left(2) + app1 + jpeg.mid(2);
+}
+
+// A TIFF block for an EXIF APP1 segment: IFD0 entries plus an Exif sub-IFD, in either byte order.
+struct TiffEntry {
+    quint16 tag = 0;
+    quint16 type = 0;
+    quint32 count = 0;
+    QByteArray data; // already in the TIFF's byte order
+};
+
+struct TiffWriter {
+    bool le = true;
+    QByteArray u16(quint16 v) const {
+        QByteArray b(2, '\0');
+        b[le ? 0 : 1] = char(v & 0xff);
+        b[le ? 1 : 0] = char(v >> 8);
+        return b;
+    }
+    QByteArray u32(quint32 v) const {
+        QByteArray b(4, '\0');
+        for (int i = 0; i < 4; ++i)
+            b[le ? i : 3 - i] = char((v >> (8 * i)) & 0xff);
+        return b;
+    }
+    TiffEntry ascii(quint16 tag, const QByteArray &text) const {
+        return {tag, 2, quint32(text.size() + 1), text + '\0'};
+    }
+    TiffEntry shortValue(quint16 tag, quint16 v) const { return {tag, 3, 1, u16(v)}; }
+    TiffEntry rational(quint16 tag, qint32 num, qint32 den, bool sign = false) const {
+        return {tag, quint16(sign ? 10 : 5), 1, u32(quint32(num)) + u32(quint32(den))};
+    }
+    QByteArray build(const QVector<TiffEntry> &ifd0In, const QVector<TiffEntry> &exif) const {
+        QVector<TiffEntry> ifd0 = ifd0In;
+        const quint32 ifd0Size = quint32(2 + 12 * (ifd0.size() + (exif.isEmpty() ? 0 : 1)) + 4);
+        const quint32 exifOffset = 8 + ifd0Size;
+        if (!exif.isEmpty())
+            ifd0.push_back({0x8769, 4, 1, u32(exifOffset)});
+        const quint32 exifSize = exif.isEmpty() ? 0 : quint32(2 + 12 * exif.size() + 4);
+        quint32 dataOffset = exifOffset + exifSize;
+        QByteArray data;
+        auto table = [&](const QVector<TiffEntry> &entries) {
+            QByteArray t = u16(quint16(entries.size()));
+            for (const TiffEntry &e : entries) {
+                t += u16(e.tag) + u16(e.type) + u32(e.count);
+                if (e.data.size() <= 4) {
+                    t += e.data + QByteArray(4 - e.data.size(), '\0');
+                } else {
+                    t += u32(dataOffset + quint32(data.size()));
+                    data += e.data;
+                }
+            }
+            return t + u32(0);
+        };
+        QByteArray out = le ? QByteArray("II\x2a\x00", 4) : QByteArray("MM\x00\x2a", 4);
+        out += u32(8);
+        out += table(ifd0);
+        if (!exif.isEmpty())
+            out += table(exif);
+        return out + data;
+    }
+};
+
+// What an iPhone writes into Apple's thumbnail derivative (values from a synthetic shot).
+QByteArray iphoneExifTiff(bool littleEndian) {
+    TiffWriter w{littleEndian};
+    return w.build({w.ascii(0x010F, "Apple"), w.ascii(0x0110, "iPhone 16 Pro")},
+                   {w.rational(0x829A, 1, 120), w.rational(0x829D, 178, 100), w.shortValue(0x8827, 80),
+                    w.rational(0x9204, -1, 3, true), w.rational(0x920A, 6765, 1000), w.shortValue(0xA405, 24),
+                    w.ascii(0xA434, "iPhone 16 Pro back triple camera 6.765mm f/1.78")});
+}
+
+QByteArray jpegWithApp1(const QByteArray &jpeg, const QByteArray &tiff) {
+    QByteArray payload = QByteArray("Exif\0\0", 6) + tiff;
+    QByteArray app1("\xff\xe1", 2);
+    const quint16 len = quint16(payload.size() + 2);
+    app1.append(char(len >> 8));
+    app1.append(char(len & 0xff));
+    return jpeg.left(2) + app1 + payload + jpeg.mid(2);
+}
+
+QByteArray tinyJpeg() {
+    QImage img(16, 12, QImage::Format_RGB32);
+    img.fill(Qt::darkCyan);
+    QByteArray bytes;
+    QBuffer buf(&bytes);
+    buf.open(QIODevice::WriteOnly);
+    img.save(&buf, "JPEG");
+    return bytes;
 }
 
 class ChitraTests : public QObject {
@@ -1320,6 +1411,223 @@ private slots:
         QVERIFY(!tile(seed.at(3).id).value("isVideo").toBool());
         QCOMPARE(tile(seed.at(3).id).value("durationText").toString(), QString());
         QCOMPARE(tile(seed.at(4).id).value("durationText").toString(), QString());
+    }
+
+    void exifReaderReadsCameraAndExposureInBothByteOrders() {
+        for (const bool le : {true, false}) {
+            const chitra::ExifInfo e = chitra::ExifReader::parseJpeg(jpegWithApp1(tinyJpeg(), iphoneExifTiff(le)));
+            QCOMPARE(e.cameraName(), QString("Apple iPhone 16 Pro"));
+            QCOMPARE(e.lensName(), QString("Back triple camera 6.765mm f/1.78"));
+            QCOMPARE(e.apertureText(), QString("ƒ1.78"));
+            QCOMPARE(e.shutterText(), QString("1/120 s"));
+            QCOMPARE(e.isoText(), QString("ISO 80"));
+            QCOMPARE(e.focalText(), QString("24 mm"));
+            QCOMPARE(e.exposureBiasText(), QString("−0.3 ev"));
+        }
+        // A camera whose model doesn't repeat the maker, a long exposure, no bias.
+        TiffWriter w{true};
+        const chitra::ExifInfo fuji = chitra::ExifReader::parseJpeg(jpegWithApp1(tinyJpeg(),
+            w.build({w.ascii(0x010F, "FUJIFILM"), w.ascii(0x0110, "X100V")},
+                    {w.rational(0x829A, 2, 1), w.rational(0x920A, 23, 1)})));
+        QCOMPARE(fuji.cameraName(), QString("FUJIFILM X100V"));
+        QCOMPARE(fuji.shutterText(), QString("2 s"));
+        QCOMPARE(fuji.focalText(), QString("23 mm"));
+        QVERIFY(fuji.exposureBiasText().isEmpty());
+        QVERIFY(fuji.apertureText().isEmpty());
+        // An iPhone model already names its maker in some exports ("Apple iPhone 8").
+        const chitra::ExifInfo apple = chitra::ExifReader::parseJpeg(jpegWithApp1(tinyJpeg(),
+            w.build({w.ascii(0x010F, "Apple"), w.ascii(0x0110, "Apple iPhone 8")}, {})));
+        QCOMPARE(apple.cameraName(), QString("Apple iPhone 8"));
+    }
+
+    void exifReaderSurvivesCorruptAndMissingData() {
+        const QByteArray good = jpegWithApp1(tinyJpeg(), iphoneExifTiff(true));
+        QVERIFY(chitra::ExifReader::parseJpeg(tinyJpeg()).isEmpty());               // no APP1
+        QVERIFY(chitra::ExifReader::parseJpeg(QByteArray("not a jpeg")).isEmpty());
+        QVERIFY(chitra::ExifReader::parseJpeg(QByteArray()).isEmpty());
+        QVERIFY(chitra::ExifReader::readFile(QString()).isEmpty());
+        QVERIFY(chitra::ExifReader::readFile("/nonexistent/thumb.jpg").isEmpty());
+        // Every truncation, and garbage over the TIFF block, must neither crash nor read out of bounds.
+        for (int n = 0; n < 220 && n < good.size(); ++n)
+            chitra::ExifReader::parseJpeg(good.left(n));
+        for (int at = 12; at < 200; at += 3) {
+            QByteArray bad = good;
+            for (int k = 0; k < 4 && at + k < bad.size(); ++k)
+                bad[at + k] = char(0xff);
+            chitra::ExifReader::parseJpeg(bad);
+        }
+    }
+
+    void infoPanelDescribesViewerPhotosWithoutWaitingOnSteps() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir, false);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("info", QDate(2025, 3, 15), 1, 4);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        const QByteArray a0 = rows[0].id.toUtf8(), a1 = rows[1].id.toUtf8(), a2 = rows[2].id.toUtf8();
+        QVERIFY(execSql(dbPath,
+            "UPDATE assets SET latitude = 38.7139, longitude = -9.1334 WHERE asset_id = '" + a0 + "';"
+            "UPDATE assets SET latitude = 0, longitude = 0, zone_name = 'SharedSync-1' WHERE asset_id = '" + a1 + "';"
+            "INSERT INTO albums (source_id, album_id, kind, title) VALUES ('icloud', 'al1', 'album', 'Lisbon 2025'),"
+            " ('icloud', 'al2', 'folder', 'Trips'), ('icloud', 'al3', 'album', 'Gone');"
+            "UPDATE albums SET is_deleted = 1 WHERE album_id = 'al3';"
+            "INSERT INTO album_assets (source_id, album_id, asset_id) VALUES ('icloud', 'al1', '" + a0 + "'),"
+            " ('icloud', 'al2', '" + a0 + "'), ('icloud', 'al3', '" + a0 + "');"));
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            chitra::CacheManager cache(&db, opts.cacheDir);
+            // Photo 0 and 2 have Apple's EXIF in the thumbnail; photo 1 has a plain JPEG.
+            QVERIFY(!cache.storeBytes("t-" + rows[0].id, chitra::CacheTier::Thumb, "jpg",
+                                      jpegWithApp1(tinyJpeg(), iphoneExifTiff(true))).isEmpty());
+            QVERIFY(!cache.storeBytes("t-" + rows[1].id, chitra::CacheTier::Thumb, "jpg", tinyJpeg()).isEmpty());
+            QVERIFY(!cache.storeBytes("t-" + rows[2].id, chitra::CacheTier::Thumb, "jpg",
+                                      jpegWithApp1(tinyJpeg(), iphoneExifTiff(false))).isEmpty());
+        }
+
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        std::unique_ptr<chitra::MapTileProvider> tiles(backend.createMapTileProvider());
+        auto detach = qScopeGuard([&backend] { backend.detachMapTileProvider(); });
+        QTRY_COMPARE(backend.totalCount(), 4);
+        chitra::InfoPanel *info = backend.info();
+        QVERIFY(!info->isOpen());
+        // Grid with the drawer closed: nothing to describe, nothing read.
+        backend.setFocusedIndex(0);
+        QVERIFY(info->details().isEmpty());
+
+        // The viewer header needs when and where even with the drawer closed.
+        backend.openViewer(0);
+        QVariantMap d = info->details();
+        QCOMPARE(d.value("key").toString(), "icloud|" + rows[0].id);
+        QCOMPARE(d.value("filename").toString(), rows[0].id + ".HEIC");
+        QCOMPARE(d.value("formatText").toString(), QString("HEIC"));
+        QVERIFY(!d.value("dateText").toString().isEmpty());
+        QCOMPARE(d.value("offsetText").toString(), QString("GMT"));
+        QCOMPARE(d.value("library").toString(), QString("personal"));
+        QTRY_VERIFY(info->details().value("ready").toBool());
+        d = info->details();
+        QCOMPARE(d.value("place").toString(), QString("Lisbon"));
+        QCOMPARE(d.value("gpsText").toString(), QString("38.7139° N, 9.1334° W"));
+        QCOMPARE(d.value("albums").toString(), QString("Lisbon 2025")); // not the folder, not the deleted album
+        QCOMPARE(d.value("camera").toString(), QString("Apple iPhone 16 Pro"));
+        QCOMPARE(d.value("shutter").toString(), QString("1/120 s"));
+
+        // Stepping lands on read-ahead details in the same call: no frame without them.
+        QTRY_VERIFY(info->isCached("icloud|" + rows[1].id));
+        backend.stepViewer(1);
+        d = info->details();
+        QCOMPARE(d.value("key").toString(), "icloud|" + rows[1].id);
+        QVERIFY(d.value("ready").toBool());
+        QCOMPARE(d.value("library").toString(), QString("shared"));
+        QVERIFY(!d.contains("latitude")); // 0,0 is "no location", not the Gulf of Guinea
+        QVERIFY(!d.contains("place"));
+        QVERIFY(!d.contains("camera")); // a thumbnail without EXIF hides the section
+        QTRY_VERIFY(info->isCached("icloud|" + rows[2].id));
+        backend.stepViewer(1);
+        QCOMPARE(info->details().value("iso").toString(), QString("ISO 80")); // big-endian EXIF
+
+        // Photo 3's thumbnail isn't on disk yet: no camera, until it arrives.
+        QTRY_VERIFY(info->isCached("icloud|" + rows[3].id));
+        backend.stepViewer(1);
+        QVERIFY(info->details().value("ready").toBool());
+        QVERIFY(!info->details().contains("camera"));
+        QVERIFY(!backend.cacheManager()->storeBytes("t-" + rows[3].id, chitra::CacheTier::Thumb, "jpg",
+                                                    jpegWithApp1(tinyJpeg(), iphoneExifTiff(true))).isEmpty());
+        emit backend.assetThumbReady("icloud|" + rows[3].id);
+        QTRY_COMPARE(info->details().value("camera").toString(), QString("Apple iPhone 16 Pro"));
+
+        // Closing the viewer with the drawer closed stops describing anything.
+        backend.closeViewer();
+        QVERIFY(info->details().isEmpty());
+    }
+
+    void infoPanelFollowsGridFocusAndSummarisesSelection() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir, false);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVector<SyncRow> rows = syncRows("sel", QDate(2025, 3, 16), 2, 3);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        QVERIFY(execSql(dbPath, "UPDATE assets SET latitude = 38.7139, longitude = -9.1334;"
+                                "UPDATE masters SET item_type = 'video' WHERE master_id = 'm-" + rows[1].id.toUtf8() + "';"));
+
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        std::unique_ptr<chitra::MapTileProvider> tiles(backend.createMapTileProvider());
+        auto detach = qScopeGuard([&backend] { backend.detachMapTileProvider(); });
+        QTRY_COMPARE(backend.totalCount(), 6);
+        chitra::InfoPanel *info = backend.info();
+
+        backend.setFocusedIndex(2);
+        QVERIFY(info->details().isEmpty());
+        info->toggle();
+        QVERIFY(info->isOpen());
+        QCOMPARE(info->details().value("key").toString(), "icloud|" + rows[2].id);
+        backend.moveFocus(1);
+        QCOMPARE(info->details().value("key").toString(), "icloud|" + rows[3].id);
+
+        // Three selected (one video) across both days.
+        backend.toggleSelected(0);
+        backend.toggleSelected(1);
+        backend.toggleSelected(4);
+        QTRY_VERIFY(info->details().value("multi").toBool());
+        QTRY_VERIFY(info->details().value("ready").toBool());
+        const QVariantMap d = info->details();
+        QCOMPARE(d.value("count").toInt(), 3);
+        QCOMPARE(d.value("photos").toInt(), 2);
+        QCOMPARE(d.value("videos").toInt(), 1);
+        QVERIFY(d.value("dateRange").toString().contains(QStringLiteral(" – ")));
+        QCOMPARE(d.value("places").toString(), QString("Lisbon"));
+
+        backend.clearSelection();
+        QTRY_VERIFY(!info->details().value("multi").toBool());
+        QCOMPARE(info->details().value("key").toString(), "icloud|" + rows[3].id);
+
+        // Places has no drawer.
+        backend.openMap();
+        QVERIFY(info->details().isEmpty());
+    }
+
+    void infoPanelTapTogglesHoldPeeksAndRemembersTheDrawer() {
+        QTemporaryDir dir;
+        const QString settings = dir.filePath("settings.ini");
+        {
+            chitra::InfoPanel info(nullptr, nullptr, settings);
+            QVERIFY(!info.isOpen());
+            info.setPeekHoldMs(60 * 60 * 1000); // every release is a tap
+            info.keyPressed();
+            QVERIFY(info.isOpen()); // opens on the way down, so a peek shows at once
+            info.keyReleased();
+            QVERIFY(info.isOpen()); // tap: stays open
+            info.keyPressed();
+            info.keyReleased();
+            QVERIFY(!info.isOpen()); // tap again: closed
+
+            info.setPeekHoldMs(0); // every release is a hold
+            info.keyPressed();
+            QVERIFY(info.isOpen());
+            info.keyReleased();
+            QVERIFY(!info.isOpen()); // peek from closed: back to closed
+            info.toggle();
+            QVERIFY(info.isOpen());
+            info.keyPressed();
+            info.keyReleased();
+            QVERIFY(info.isOpen()); // a hold while open leaves it open
+            info.keyReleased();     // a stray release (no press seen) changes nothing
+            QVERIFY(info.isOpen());
+        }
+        chitra::InfoPanel again(nullptr, nullptr, settings);
+        QVERIFY(again.isOpen()); // remembered across launches
+    }
+
+    void infoPanelFormatsCoordinatesAndOffsets() {
+        QCOMPARE(chitra::InfoPanel::gpsText(-33.8568, 151.2153), QString("33.8568° S, 151.2153° E"));
+        QCOMPARE(chitra::InfoPanel::offsetText(3600), QString("GMT+1"));
+        QCOMPARE(chitra::InfoPanel::offsetText(19800), QString("GMT+5:30"));
+        QCOMPARE(chitra::InfoPanel::offsetText(-12600), QString("GMT−3:30"));
+        QCOMPARE(chitra::InfoPanel::offsetText(0), QString("GMT"));
     }
 
     void backendRemapsSelectionAndViewerByKeyOnReload() {
@@ -2732,7 +3040,7 @@ private slots:
         QTRY_VERIFY(help->property("opened").toBool());
         auto *shortcutRows = item(qvariant_cast<QQuickItem *>(help->property("contentItem")), "shortcutRows");
         QVERIFY(shortcutRows);
-        QCOMPARE(shortcutRows->property("count").toInt(), 20);
+        QCOMPARE(shortcutRows->property("count").toInt(), 21);
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
 
@@ -2807,7 +3115,7 @@ private slots:
         QTRY_VERIFY(help->property("opened").toBool());
         auto *shortcutRows = item(qvariant_cast<QQuickItem *>(help->property("contentItem")), "shortcutRows");
         QVERIFY(shortcutRows);
-        QCOMPARE(shortcutRows->property("count").toInt(), 19);
+        QCOMPARE(shortcutRows->property("count").toInt(), 20);
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
 
