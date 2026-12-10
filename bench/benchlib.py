@@ -15,9 +15,9 @@ Gating policy (see POLICY below and README "Benchmarking"):
 * ``absolute`` fail above a fixed ``limit`` regardless of baseline (idle CPU %).
 * ``info``     reported, never gated.
 
-Constitution budgets (docs/ROADMAP.md section 2) are shown next to each metric
+Constitution budgets (docs/product.md, "Performance constitution") are shown next to each metric
 and flagged when exceeded, but never fail the run on their own: a budget that
-the baseline already misses is tracked as roadmap work, not as a CI failure.
+the baseline already misses is tracked as issue work, not as a CI failure.
 
 Startup modules: a Qt module or Qt/QML plugin that the baseline didn't load
 fails the run (an optional subsystem leaked into startup). New system libraries

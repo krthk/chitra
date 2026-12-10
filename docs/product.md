@@ -1,0 +1,200 @@
+# Chitra — Product principles
+
+**Audience:** the owner and any coding agent working on Chitra.
+This file holds the product rules that don't change from feature to feature:
+vision, library model, performance budgets, the per-PR feature gate, what's
+parked, non-goals and owner decisions. **The backlog lives in GitHub issues**
+(`gh issue list`), labelled by priority (`P0`–`P4`, `future`) and size. Feature
+IDs such as `F1.1` stay in issue titles so older commits and docs still resolve.
+[architecture.md](architecture.md) covers how Chitra is built.
+
+## Picking work
+
+1. Take the lowest-priority-label open issue (`gh issue list --label P0`, then `P1`, …)
+   that isn't assigned or claimed by an open branch/worktree.
+2. Skip issues labelled `needs-decision` until the owner decides. Never build
+   anything listed under [Parked & dropped](#parked--dropped) or [Non-goals](#non-goals-to-prevent-bloat).
+3. Read the library model and performance constitution below before writing code.
+   If an item can't meet a budget, stop and record why on its issue instead of
+   shipping a regression.
+4. One issue per PR. Close it from the PR/commit (`Closes #N`) and put measured
+   bench numbers in the PR when the change touches performance.
+5. New work found along the way becomes a new issue. Never reuse feature IDs.
+
+---
+
+## Vision
+
+> **Chitra is iCloud Photos for Linux.** It brings the experience of Photos on a Mac to Omarchy, but faster, lighter and keyboard-first.
+
+### Who it's for
+An Omarchy or Hyprland user whose photos all come from an iPhone and live in iCloud Photos (60k today, possibly 200–300k later). They want to:
+- see new iPhone photos on the desktop **immediately**;
+- browse, find, tidy (favorite, hide, delete) and grab photos without waiting;
+- see changes made on the iPhone (including deletes) reflected in Chitra, and changes made in Chitra reflected on the iPhone;
+- keep their photos on disk if Apple ever cuts off web access;
+- use Chitra on more than one machine.
+
+### The six jobs Chitra must do excellently
+| # | Job | Today (v0.1) | Target |
+|---|---|---|---|
+| J1 | **See it:** fast browsing and viewing | Grid + basic viewer | Zoom, in-app video and Live Photos, info panel, justified grid |
+| J2 | **Find it:** get to any photo in seconds | Scroll + scrubber | Search, media types, albums, library switcher; later a dedicated intelligent-search release |
+| J3 | **Grab it:** get photos into other apps | Copy, drag, export | Export presets, right-click Open with…, wallpaper, CLI |
+| J4 | **Tidy it:** changes that sync with iCloud | Read-only | Favorite, hide, delete (with Recently Deleted), albums |
+| J5 | **Keep it:** your library survives on disk | Optimize Storage cache | Download Originals mode, sync-safety guards, export the whole library |
+| J6 | **Add to it:** get files into iCloud | None | Upload from Chitra or the file manager (low priority) |
+
+### What "excellent" means here
+Chitra competes on **speed, focus and trust**, not on feature count. When choosing between a feature that's 80% as capable but costs nothing at idle and one that's 100% capable but adds a resident process, choose the first.
+
+---
+
+## Library model (decided)
+
+This is the product's foundation. Every item must respect it.
+
+1. **iCloud is the home of every photo.** Chitra is a client, like Photos on a Mac. Anything on local disk is a cache of iCloud.
+2. **No Chitra-only data.** Chitra never stores anything you create (albums, tags, ratings, captions, edits) that doesn't sync to iCloud. If iCloud can't store it, Chitra doesn't offer it. Indexes derived from photos (thumbnails, search indexes) are fine because they're caches.
+3. **Two storage modes per machine**, the same as Photos on a Mac:
+   - **Optimize Storage** (default, as in v0.1): thumbnails are kept, and full-size images and originals are downloaded on demand into a bounded cache.
+   - **Download Originals:** every original is kept on this machine, in a location you choose (for example an external disk).
+4. **Deletes follow iCloud.** A photo deleted anywhere (iPhone, Mac, icloud.com or Chitra) shows up in Chitra's **Recently Deleted**. When iCloud permanently removes it (about 30 days later), Chitra removes its local copies too.
+5. **Local data survives broken sync.** Local data is only removed because of an explicit deletion or expiry from iCloud, protected by a mass-delete guard (F2.14). An expired sign-in, a broken Apple API, a network outage, sign-out or a sync bug never wipe local data. If sync stops working, Chitra keeps working read-only from what's on disk.
+6. **Getting photos out:** copy, drag, export, Open with… and a full **Export Library** escape hatch (F2.13).
+7. **Getting photos in:** upload to iCloud (F3.7, low priority).
+8. **Multiple machines:** each machine is an independent iCloud client with its own trusted session, cache and storage mode. iCloud is the only shared state; Chitra never syncs anything between machines itself. Settings travel via dotfiles (`config.toml`).
+9. **Scale:** must handle libraries of **300k+ assets** without slowing down.
+
+---
+
+## Performance constitution (non-negotiable)
+
+These budgets are **product requirements**, not aspirations. They are measured by the bench harness (`bin/bench`) on a synthetic **300k-asset** library unless noted.
+
+| Metric | Budget | Notes |
+|---|---|---|
+| Cold start → first painted grid (cached library) | **≤ 400 ms** | Process exec to first frame with thumbnails from disk |
+| Scroll / fling | **No dropped frames** at display refresh (60/120 Hz) | p99 frame time < 1 frame interval during scripted fling |
+| Viewer next/prev (cached display image) | **≤ 50 ms** | Neighbors are prefetched |
+| Idle CPU (window unfocused or hidden) | **0%** (no timers, no polling) | Only event-driven wakeups |
+| RSS, browsing 300k library | **≤ 168 MB** (post-F0.8 baseline 152 MB + 10%) | Steady-state VmRSS after fling, viewer and resize, offscreen software renderer. Gated in CI by `bin/bench --compare`. Was 553 MB before F0.8 |
+| RSS of optional modules when unused | **0 bytes** | Video player and future intelligence code load lazily and unload when done |
+| Search keystroke → results updated | **≤ 50 ms** (300k) | Indexed SQL or in-RAM filtering only |
+| Row layout recompute on resize | **≤ 10 ms** (300k) | Includes the justified layout |
+| Binary / package size growth per feature | Flag anything **> 1 MB** | Large dependencies need an owner decision |
+| Background downloads (Download Originals, upload) | **No visible jank** while browsing | Background work always yields to on-screen requests |
+
+### Architectural rules that protect the budgets
+- **Lazy everything optional.** Qt Multimedia and any future ML code load via `Loader` or plugins only when first used, and never at startup.
+- **Network and auth live only in the sidecar.** `chitra-sync` only runs while it has work and exits when idle.
+- **SQLite is the index; RAM holds only `LightAsset`.** New metadata goes into new tables or columns read on demand, never into the in-RAM struct unless it's needed for grid layout or filtering.
+- **No background polling.** Sync runs on window focus, `R`, and explicit actions. "Eventually reflected" means "on the next focus or refresh".
+- **Every new dependency needs a written justification** in its PR, covering what it costs in size, startup and idle time and why no in-tree option works.
+
+---
+
+## Feature gate (every PR)
+
+- [ ] `bin/bench` shows no budget regression (paste before/after numbers into the PR).
+- [ ] No new work on the GUI thread (I/O, decoding, SQL writes); verified by the GUI-thread watchdog (F0.2).
+- [ ] Optional subsystems are not loaded at startup (`bin/bench --startup-modules` shows an unchanged module list).
+- [ ] Acceptance-criteria table written per the chitra-qa change-risk checklist, with evidence for each row.
+- [ ] `./bin/qa pr` passes. Report the scorecard path, plus any FAIL or NOT_RUN checks. UI changes also run `./bin/qa release` with the PNGs inspected; model, thread or image changes also run `./bin/qa sanitizer`.
+- [ ] Unit/QML tests added; `bin/test` green; `qmllint` clean. iCloud writes are tested against a mocked CloudKit.
+- [ ] Respects the library model: no Chitra-only user data, and no path that deletes local data except an iCloud deletion or expiry.
+- [ ] Every new shortcut appears in the `?` overlay and the README; all new strings are in `en.json` and `da.json`.
+- [ ] Works offline; cloud-dependent UI degrades gracefully.
+- [ ] Dark, light and RTL screenshots checked (`omarchy agent look app`).
+- [ ] Any schema change ships as a numbered migration in `share/migrations/`.
+- [ ] Docs updated: README for user-facing changes, `architecture.md` if a contract changed, this file if a budget or rule changed. The PR closes its issue.
+
+---
+
+## Parked & dropped
+
+**Parked** items may come back later and need an owner decision first. **Dropped** items won't be built. Agents must build neither.
+
+| ID | Item | Status | Reason |
+|---|---|---|---|
+| — | **Local folder support** (browsing, watching, multiple roots) | Parked | Chitra is an iCloud client for now. Local folders need their own design: identity, metadata storage, deletes. Existing code is kept behind a flag (F0.7) |
+| F1.14 | Screenshots / XDG Pictures as a source | Parked | Depends on local folder support |
+| F1.15 | Multiple local folders, recursive & watched | Parked | Depends on local folder support |
+| F2.2 | Ratings, tags and Chitra-only albums | Parked (local only) | iCloud has no ratings or tags, and there's no Chitra-only data for iCloud photos. Might return as a **local-folders-only** feature |
+| F2.11 | Date/time & location fixes | Parked | Planned for local files only; for iCloud it would need write-back that hasn't been approved |
+| F3.6 | Cross-source dedup | Parked | Only matters with more than one source |
+| F3.9 | Google Photos sync | Parked | **Blocker:** since March 2025 Google's Photos Library API only exposes media the app uploaded itself, and the Picker API only handles one-off selections. Revisit if Google's policy changes |
+| F3.2–F3.5, F3.8 | Immich, rclone clouds, Takeout import, WebDAV, Android | Parked | Not wanted for now |
+| F4.6 | Light editing (rotate, crop) | Parked | Edits must sync to iCloud, which would mean writing Apple's edit format through an unofficial API. Not feasible now. Use Open with… |
+| F1.9 | Chitra as the system image viewer | **Dropped** | Owner decision (Q8): `imv` or another viewer stays the default |
+| F2.5 | Import from cameras, SD cards and phones | **Dropped** | No non-iPhone photos; the iPhone syncs through iCloud. Getting files in is handled by upload (F3.7) |
+| F3.1 | Unified multi-source timeline | **Dropped** | Replaced by the library switcher (F1.19) |
+
+---
+
+## Non-goals (to prevent bloat)
+
+These are **out of scope**. Agents should push back if asked to build them without the owner explicitly overriding this list.
+- Chitra-only metadata for iCloud photos (albums, tags, ratings, captions or edits that don't sync to iCloud).
+- Being the system's default image viewer.
+- A photo editor of any kind, including a RAW development pipeline. Use Open with….
+- Social features, comments, likes, or a web UI or server mode.
+- A resident background daemon or periodic polling; sync happens on focus, on explicit action, or through a user-scheduled CLI.
+- Generated movies, music slideshows, or generative AI edits.
+- Electron, WebView or a browser engine anywhere in the process.
+- Syncing anything between Chitra machines other than through iCloud.
+- Printing services and photo-book ordering.
+
+---
+
+## Owner decisions
+
+These decisions explain why the backlog looks the way it does. Don't reopen them without the owner.
+
+**Q1. Write-back to iCloud?** ✅ **Decided:** Yes, for **favorite, hide, delete (to Recently Deleted, with restore) and upload**. If Apple's API breaks, disable it in a release or fix forward. All writes go behind the `icloud.writes` switch and capability flags. Album editing is a separate question (Q15).
+
+**Q2. Which clouds?** ✅ **Decided:** iCloud only. Google Photos was of interest but is blocked by Google's API policy (parked as F3.9). No rclone, Takeout or Immich.
+
+**Q3. Where do Chitra-only albums, tags and ratings live?** ✅ **Decided:** Nowhere. There's no Chitra-only data for iCloud photos (library model rule 2). Ratings and tags might return later as a feature for local folders only (F2.2, parked).
+
+**Q4. Video playback?** ✅ **Decided:** In-app for videos and Live Photos, with no external player (F1.3).
+
+**Q5. Library model?** ✅ **Decided:** iCloud is the home, and local data is a cache, like Photos on a Mac. This was the owner leaning towards A or C, combined as follows: model A, plus C's survival benefit through a **Download Originals** storage mode (F2.6), **sync safety guards** (F2.14) and **Export Library** (F2.13), with no separate backup folder. Deletes follow iCloud into Recently Deleted. Multiple machines are independent iCloud clients. Scale target is 300k+. Full rules are in [Library model](#library-model-decided).
+
+**Q6. How should saved searches and export presets be stored?** ✅
+*Recommendation:* In `config.toml`. They're settings rather than photo metadata, so they don't conflict with the "everything in iCloud" rule, and the dotfile carries them between machines.
+✅ **Decided (2026-12-09):** Recommendation accepted.
+
+**Q7. Is it OK for the map view to fetch map tiles from the network?** ✅ (Part of the Intelligence release design.)
+*Recommendation:* Yes, but off by default with a configurable tile server. The offline Places browser covers most needs without any network calls.
+✅ **Decided (2026-12-09):** Recommendation accepted.
+
+**Q8. Should Chitra be the system image viewer?** ✅ **Decided:** No. F1.9 is dropped. Upload from the file manager uses a hidden "Add to iCloud Photos" entry that never becomes the default (F3.7).
+
+**Q9. Local intelligence?** ✅ **Decided:** One big future release with Google Photos-class search. Design doc first.
+
+**Q10. Lock for the Hidden collection?** ✅
+*Recommendation:* An optional lock via a polkit or system auth prompt instead of a custom password, matching how Photos on a Mac locks Hidden behind your login password.
+✅ **Decided (2026-12-09):** Recommendation accepted.
+
+**Q11. Editing?** ✅ **Resolved by Q3:** edits would have to sync to iCloud, which isn't feasible, so editing is parked (F4.6).
+
+**Q12. Scale target?** ✅ **Decided:** 300k+ assets. The bench and all budgets use 300k.
+
+**Q13. Positioning?** ✅ **Decided:** "iCloud Photos for Linux".
+
+**Q14. Thumbnail disk use at 300k.** ✅ v0.1 keeps every grid thumbnail on disk permanently, which is roughly 1–2 GB per 50k photos, so about **6–12 GB at 300k** (F0.8 will measure the real number; F0.8c measured ~100 KB per real thumbnail, so **~5 GB per 50k and ~30 GB at 300k**). Options:
+- **(a)** keep all thumbnails permanently, so scrolling is always instant, even offline;
+- **(b)** cap thumbnail disk use, keeping recent years permanently and re-downloading older ones as you scroll to them.
+*Recommendation:* **(a) by default** (instant scrolling is the product), with an optional cap in Preferences for small disks.
+✅ **Decided (2026-12-09):** Recommendation accepted.
+
+**Q15. Album editing synced with iCloud (create, rename, delete, add/remove photos)?** ✅ Photos on a Mac does this, and it fits the "everything in iCloud" rule, but it's another write path through the unofficial API.
+*Recommendation:* Yes, after F2.3 and F2.4 have run reliably for a few weeks.
+✅ **Decided (2026-12-09):** Recommendation accepted.
+
+**Q16. Where should Download Originals store files?** ✅
+*Recommendation:* Default to `~/.local/share/chitra/originals/`, not `~/.cache`, because cache cleaners may wipe `~/.cache` and these files are your safety copy. You can pick another location, such as an external disk. If that location isn't mounted, Chitra keeps working in Optimize Storage behavior and says so, and never treats the missing files as deleted.
+✅ **Decided (2026-12-09):** Recommendation accepted.
+
+Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

@@ -1,4 +1,4 @@
-// Optional cap on Tier 1 thumbnail disk use (F0.8c, roadmap Q14).
+// Optional cap on Tier 1 thumbnail disk use (F0.8c, owner decision Q14 in docs/product.md).
 //
 // By default every grid thumbnail stays on disk, so scrolling is instant even
 // offline. With a cap, the newest photos' thumbnails stay and the oldest are

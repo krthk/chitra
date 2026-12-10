@@ -30,7 +30,7 @@ release. Record lower-severity exceptions and an explicit owner decision.
 - [ ] Measure applicable performance budgets against a fixed large fixture and
   hardware baseline. Record workload, warm/cold state, elapsed measurement window,
   idle CPU/RSS, growth after repeated browsing, startup/scroll latency and pending
-  work. If roadmap `bin/bench`/watchdog tooling is absent, record that gap and
+  work. If `bin/bench`/watchdog tooling is absent, record that gap and
   use documented reproducible measurements; do not invent benchmark results.
 - [ ] Test the release package in a disposable prefix/VM: install/start, bundled
   resources, sidecar discovery, upgrade a synthetic prior-version catalog/cache,
