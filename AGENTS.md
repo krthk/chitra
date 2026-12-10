@@ -236,7 +236,7 @@ Rules that keep this cheap and honest:
   `architecture.md` when a contract changes; close the issue (`Closes #N`) when you
   finish it.
 
-## Plan → implement → verify → hand off
+## Plan → implement → verify → ship → hand off
 
 For application features, bug fixes, refactors and release prep (including work
 handed to you by another agent):
@@ -259,10 +259,17 @@ handed to you by another agent):
    every failure. Don't retry until green, skip checks
    or weaken assertions. "It builds" is not verification: if a feature draws
    something (map, video, thumbnails), confirm it actually renders.
-4. **Hand off** with: commit and dirty state, change summary, acceptance criteria
-   covered, commands and results, scorecard path, and remaining FAIL / NOT_RUN /
-   desktop or live-account gaps. List the cleanups you made and the issues you
-   filed for ones you left. Close an issue only with evidence.
+4. **Ship.** When the work is complete and the gate passes, commit, push your
+   branch and open a PR (following the template) without waiting to be asked.
+   Finished work isn't done while it sits uncommitted in a worktree. If the gate
+   fails or you are blocked on an owner decision, don't open the PR; hand off
+   with what's failing or open instead. Merging is still the owner's call (see
+   [Commits, branches, PRs and issues](#commits-branches-prs-and-issues)).
+5. **Hand off** with: the PR link, commit and dirty state, change summary,
+   acceptance criteria covered, commands and results, scorecard path, and
+   remaining FAIL / NOT_RUN / desktop or live-account gaps. List the cleanups you
+   made and the issues you filed for ones you left. Close an issue only with
+   evidence.
 
 Documentation-only edits need content and link review instead of the app gate.
 
@@ -344,8 +351,10 @@ the same time, and hands unfinished work from one to another.
   and the feature gate in `docs/product.md` (bench numbers, QA scorecard, screenshots reviewed).
   The template's sections hold verification evidence; the description above them
   still follows the why-not-what rule.
-- The owner frequently asks to merge straight to `master` and push. Do that only
-  when asked. Never force-push `master`, rewrite published history, or tag a
+- **Finished work ends as an open PR.** Commit, push and open the PR yourself
+  once the gate passes; don't wait to be asked. Merging is different: land a PR
+  (`bin/land <pr>`) or merge straight to `master` only when the owner asks, which
+  they often do. Never force-push `master`, rewrite published history, or tag a
   release without being asked. Releases are cut by pushing a `v*` tag after
   `./bin/qa release` and the [release checklist](.agents/skills/chitra-qa/checklists/release.md).
 - Deferred phases, follow-ups and feature requests become GitHub issues
