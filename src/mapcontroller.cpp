@@ -65,6 +65,7 @@ QVariant MapTileModel::data(const QModelIndex &index, int role) const {
     case ScreenYRole: return t.screenY;
     case TileSizeRole: return t.tileSize;
     case TileKeyRole: return t.tileKey;
+    case RetainedRole: return t.retained;
     default: return QVariant();
     }
 }
@@ -78,6 +79,7 @@ QHash<int, QByteArray> MapTileModel::roleNames() const {
         {ScreenYRole, "screenY"},
         {TileSizeRole, "tileSize"},
         {TileKeyRole, "tileKey"},
+        {RetainedRole, "tileRetained"},
     };
 }
 
@@ -115,10 +117,12 @@ void MapTileModel::syncTiles(QVector<MapTileEntry> nextTiles) {
         MapTileEntry &dst = m_tiles[i];
         if (std::abs(dst.screenX - src.screenX) > 0.05
             || std::abs(dst.screenY - src.screenY) > 0.05
-            || std::abs(dst.tileSize - src.tileSize) > 0.05) {
+            || std::abs(dst.tileSize - src.tileSize) > 0.05
+            || dst.retained != src.retained) {
             dst.screenX = src.screenX;
             dst.screenY = src.screenY;
             dst.tileSize = src.tileSize;
+            dst.retained = src.retained;
             if (firstChanged < 0)
                 firstChanged = i;
             lastChanged = i;
@@ -126,7 +130,7 @@ void MapTileModel::syncTiles(QVector<MapTileEntry> nextTiles) {
     }
     if (firstChanged >= 0) {
         emit dataChanged(index(firstChanged), index(lastChanged),
-                         {ScreenXRole, ScreenYRole, TileSizeRole});
+                         {ScreenXRole, ScreenYRole, TileSizeRole, RetainedRole});
     }
 
     // 3. Append newly visible tiles in one batch.
@@ -464,6 +468,8 @@ void MapController::clear() {
     if (m_tileProvider)
         m_tileProvider->clearMemoryCache();
     m_tileModel.clear();
+    m_activeTiles.clear();
+    m_retainedTiles.clear();
     m_labelModel.clear();
     if (m_points.isEmpty() && m_clusters.isEmpty() && !m_drawerOpen && !m_loading && m_visibleTiles.isEmpty())
         return;
@@ -486,14 +492,14 @@ void MapController::panByPixels(double dx, double dy) {
     if (worldPx <= 0.0)
         return;
     const double cx = lonToWorldX(m_centerLon) - dx / worldPx;
-    const double cy = std::clamp(latToWorldY(m_centerLat) - dy / worldPx, 0.02, 0.98);
+    const double cy = latToWorldY(m_centerLat) - dy / worldPx;
     m_centerLon = worldXToLon(cx);
     m_centerLat = worldYToLat(cy);
     recomputeViewport();
 }
 
 void MapController::zoomAt(double deltaZoom, double anchorX, double anchorY) {
-    const double nextZoom = std::clamp(m_zoom + deltaZoom, kMinZoom, effectiveMaxZoom());
+    const double nextZoom = std::clamp(m_zoom + deltaZoom, minimumZoom(), effectiveMaxZoom());
     if (std::abs(nextZoom - m_zoom) < 1e-6)
         return;
 
@@ -504,10 +510,10 @@ void MapController::zoomAt(double deltaZoom, double anchorX, double anchorY) {
     const double offsetY = anchorY - m_viewportHeight * 0.5;
 
     const double anchorWorldX = lonToWorldX(m_centerLon) + offsetX / oldWorldPx;
-    const double anchorWorldY = std::clamp(latToWorldY(m_centerLat) + offsetY / oldWorldPx, 0.001, 0.999);
+    const double anchorWorldY = std::clamp(latToWorldY(m_centerLat) + offsetY / oldWorldPx, 0.0, 1.0);
 
     const double newCenterWorldX = anchorWorldX - offsetX / newWorldPx;
-    const double newCenterWorldY = std::clamp(anchorWorldY - offsetY / newWorldPx, 0.02, 0.98);
+    const double newCenterWorldY = anchorWorldY - offsetY / newWorldPx;
 
     m_zoom = nextZoom;
     m_centerLon = worldXToLon(newCenterWorldX);
@@ -524,9 +530,9 @@ void MapController::zoomOut() {
 }
 
 void MapController::setCenterAndZoom(double lat, double lon, double zoom) {
-    m_centerLat = std::clamp(lat, -82.0, 82.0);
+    m_centerLat = clampLat(lat);
     m_centerLon = wrapLon(lon);
-    m_zoom = std::clamp(zoom, kMinZoom, effectiveMaxZoom());
+    m_zoom = std::clamp(zoom, minimumZoom(), effectiveMaxZoom());
     recomputeViewport();
 }
 
@@ -566,20 +572,26 @@ void MapController::fitBounds(double minLat, double maxLat, double minLon, doubl
     if (dx > 1e-6 || dy > 1e-6) {
         const double zx = (dx > 1e-7) ? std::log2(padW / (kTileSizePx * dx)) : maxFitZoom;
         const double zy = (dy > 1e-7) ? std::log2(padH / (kTileSizePx * dy)) : maxFitZoom;
-        targetZoom = std::clamp(std::min(zx, zy), kMinZoom, maxFitZoom);
+        targetZoom = std::clamp(std::min(zx, zy), minimumZoom(), maxFitZoom);
     }
 
     const double worldPx = kTileSizePx * std::pow(2.0, targetZoom);
     // Offset map center downward by bottomInset/2 so the pins sit centered above the drawer!
-    const double midY = std::clamp((y0 + y1) * 0.5 + (m_bottomInset * 0.5) / worldPx, 0.02, 0.98);
+    const double midY = (y0 + y1) * 0.5 + (m_bottomInset * 0.5) / worldPx;
     const double midX = (x0 + x1) * 0.5;
-    m_centerLat = std::clamp(worldYToLat(midY), -82.0, 82.0);
+    m_centerLat = worldYToLat(midY);
     m_centerLon = worldXToLon(midX);
     m_zoom = targetZoom;
     recomputeViewport();
 }
 
 void MapController::recomputeViewport() {
+    // At most one world's width is visible, including after a window resize.
+    m_zoom = std::clamp(m_zoom, minimumZoom(), effectiveMaxZoom());
+    // Clamp the whole viewport inside the finite north/south Mercator extent.
+    const double worldPx = kTileSizePx * std::pow(2.0, m_zoom);
+    const double halfHeight = std::min(0.5, m_viewportHeight / (2.0 * worldPx));
+    m_centerLat = worldYToLat(std::clamp(latToWorldY(m_centerLat), halfHeight, 1.0 - halfHeight));
     recomputeTiles();
     recomputeLabels();
     recomputeScaleBar();
@@ -680,8 +692,41 @@ void MapController::recomputeTiles() {
         }
     }
 
+    if (!m_activeTiles.isEmpty() && m_activeTiles.first().z != tileZ && m_retainedTiles.isEmpty()) {
+        m_retainedTiles = m_activeTiles;
+        m_retainedTileCenterX = m_activeTileCenterX;
+    }
+    // Reversing back to the retained level reuses those delegates as active tiles.
+    if (!m_retainedTiles.isEmpty() && m_retainedTiles.first().z == tileZ)
+        m_retainedTiles.clear();
+    m_activeTiles = entries;
+    m_activeTileCenterX = lonToWorldX(m_centerLon);
+    // Shift the entire outgoing layer together across the date line. Wrapping
+    // each tile separately would collapse the partial copies at viewport edges.
+    const int retainedCopy = int(std::round(m_activeTileCenterX - m_retainedTileCenterX));
+    for (MapTileEntry &tile : m_retainedTiles) {
+        const double size = kTileSizePx * std::pow(2.0, m_zoom - tile.z);
+        const int count = 1 << tile.z;
+        tile.screenX = (tile.tx + retainedCopy * count) * size - originPxX;
+        tile.screenY = tile.y * size - originPxY;
+        tile.tileSize = size;
+        tile.retained = true;
+        entries.push_back(tile);
+    }
     m_visibleTiles = std::move(tilesVariant);
     m_tileModel.syncTiles(std::move(entries));
+}
+
+double MapController::minimumZoom() const {
+    return std::min(effectiveMaxZoom(),
+                    std::max(kMinZoom, std::log2(std::max(m_viewportWidth, m_viewportHeight) / kTileSizePx)));
+}
+
+void MapController::finishTileTransition(int tileZoom) {
+    if (m_retainedTiles.isEmpty() || m_activeTiles.isEmpty() || m_activeTiles.first().z != tileZoom)
+        return;
+    m_retainedTiles.clear();
+    m_tileModel.syncTiles(m_activeTiles);
 }
 
 void MapController::recomputeScaleBar() {
