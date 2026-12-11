@@ -25,6 +25,58 @@ iterating, then the standard gate before handoff:
 ./bin/qa bench         # 300k-asset performance bench vs bench/baseline.json (build/qa-bench, bench.json)
 ```
 
+### Optional interactive preview
+
+Use a synthetic native app when the owner wants to judge a feature's feel, or an
+agent would benefit from that feedback before finishing the feature set:
+
+```bash
+./bin/qa try                       # build this checkout and open a native preview
+./bin/qa try --count 25000         # choose a smaller synthetic library
+./bin/qa try --prepare-only        # prepare a runnable preview without opening it
+```
+
+Once focused tests give reasonable confidence, prepare a preview and offer it
+early for interaction, layout, keyboard/mouse feel or desktop behavior changes.
+Keep doing independent work while the owner tries it. This is a normal option,
+not a required approval: lack of feedback does not block completion, opening a PR
+or an otherwise authorized merge unless the owner asks to wait. Automated checks
+and the existing requirement for merge authorization remain unchanged. Do not run
+performance benchmarks while someone is interacting with a preview.
+
+The command builds only the app and existing fixture generator. Each invocation
+gets a private `build/qa/try-*/` profile and a copy of that build, so a subsequent
+rebuild cannot silently change the preview already handed to the owner. The
+starting library has about 65k primary synthetic assets, albums, favorites, shared
+photos and known map locations. Cached pictures are generated patterns; video
+badges/metadata are present, but playable clips and most originals are absent.
+For video, cache failures, auth or sync changes, prepare matching synthetic media
+or the existing mocked boundary before offering a trial; the default fixture is
+not evidence for those behaviors.
+
+HOME and data/cache/config/state directories are private. The desktop's display,
+GPU and session remain available. Only the current theme palette and language are
+copied as appearance snapshots; library, settings, credentials and sessions are
+never copied. The real sync executable is replaced with `/usr/bin/false`, startup
+sync and iCloud writes are disabled, and inherited Chitra/benchmark/screenshot
+overrides are removed. Do not enter real credentials. No install, desktop setting
+change or replacement of the personal app occurs.
+
+The command prints the source branch/commit and dirty state, profile location and
+an executable `launch` path. Hand that exact launcher to the owner to reopen the
+same build and profile. `preview.json` records the source/fixture, `generator.log`
+records setup and `app.log` records each launch. Profiles remain available after
+closing the window; delete an old `build/qa/try-*` directory when it is no longer
+needed. Logs/profile contents stay local unless explicitly reviewed for sharing.
+A failed build/setup/launch is reported; there is no automatic retry or PASS
+scorecard for this manual activity.
+
+Include in the handoff or PR:
+
+- Launcher and source identity, plus what synthetic state/media it contains.
+- A few concrete actions to try and the behavior to judge.
+- Whether it was tried, is pending, or is not relevant; pending is informational.
+
 ### Local runs match CI
 
 CI and `bin/qa ci` / `bin/qa --container <profile>` run in the same environment:
