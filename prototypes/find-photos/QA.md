@@ -1,15 +1,22 @@
-# Prototype verification — 2026-12-11
+# Prototype verification — round two, 2026-12-11
 
 | Check | Result | Evidence |
 | --- | --- | --- |
-| Model behavior | PASS | `node --test prototypes/find-photos/model.test.mjs`: 9 tests; exact identities/orders, AND combinations, captured/added chronology, deterministic ties, inclusive date boundaries, empty results, duration, album/screenshots exclusions, structured query errors, full state round-trip |
-| JavaScript syntax | PASS | `node --check` on `dist/app.js` and `dist/model.js` |
-| Static serving | PASS | Python HTTP check: all 22 files return 200 and exact source bytes |
-| HTML resource integrity | PASS | HTMLParser: unique IDs, all local src/href paths exist |
+| Metadata filtering/sorting | PASS | 7 model tests: exact IDs/order, AND composition, capture/added chronology, deterministic ties, inclusive boundaries, empty results, duration, exclusions |
+| Scripted assistant states | PASS | 8 tests: metadata plans, scope-preserving follow-up, ambiguity, no visual claim without evidence, consent, candidate bounds/ID allowlist, no-match candidates, unavailable/unsupported requests, old capture/added sort |
+| JavaScript syntax | PASS | `node --check` on app, assistant and model |
+| Static serving and HTML resource integrity | PASS | 23 static files: exact served bytes, unique IDs and all local resource references exist |
 | Whitespace | PASS | `git diff --check` |
-| Browser render/mouse/keyboard, focus, light/dark, narrow layout | NOT_RUN | CUA inventory reports `The browser access host is unavailable`; no browsers available. No browser or screenshot validation claimed |
-| Native build/full suite/container/release/performance/desktop/live | N/A | Standalone prototype files only; no C++, QML, sidecar, app resources or schema changes |
+| Browser rendering/input/focus, light/dark, narrow layout | NOT_RUN | CUA previously reported `The browser access host is unavailable`; no recovery evidence, so browser checks were not retried. No current screenshot captured/reviewed |
+| Real agent invocation, vision and image transmission | NOT_RUN | Deliberately a scripted interaction study, no provider requests or uploads; no real-account access |
+| Native build/full suite/container/release/performance/desktop/live | N/A for this edit | Standalone prototype/docs only, no native source changes; see prior native CI failure below |
 
-The initial model run had three incorrect fixture-order expectations. They were corrected by checking the fixture's capture dates (October 2025 precedes October 2025's earlier day, followed by June/February); filter behavior was unchanged. Both run logs remain in `/tmp/chitra-prototype-tests.log` and `/tmp/chitra-prototype-tests-fixed.log`. No app bug was being fixed.
+Command: `node --test prototypes/find-photos/model.test.mjs prototypes/find-photos/assistant.test.mjs`. Both new test attempts are retained in `/tmp/chitra-prototype-v2-tests.log` and `/tmp/chitra-prototype-v2-tests-fixed.log`. The first exposed no summer still in the regular media/month fixture pattern; one known still was moved to July and its identity pinned. A second expectation incorrectly ordered an old-photo result by capture instead of added date; it was corrected after checking both dates. The fixed run passes 15 tests.
 
-Browser interaction and visual acceptance remain unverified. Source inspection and model tests do not substitute for those checks. No screenshots were captured or reviewed. Native metadata availability and performance at 300k assets require separate implementation work.
+## Prior PR CI failure — unresolved
+
+Run https://github.com/krthk/chitra/actions/runs/48835147448 at 3965c0e: `pr` FAIL, sanitizer and both bench profiles PASS. `QaUiTests::delayedGridThumbnailKeepsPlaceholderThenShowsCorrectPixels()` observed pixel `#24262c` for `icloud|old-0`, failing `colorMatch(pixel)`. UI totals: 50 passed, 1 failed, 1 skipped. Core journeys: 8/9, installed-smoke NOT_RUN after the test failure. Native source/tests are unchanged by this branch; that does not explain the failure. No retry or infrastructure-cause claim. Tracked in #124; original log `/tmp/chitra-prototype-ci-failure.log`.
+
+The Sites connector supplied a platform screenshot (`/tmp/chitra-site-platform.png`), but inspection showed the old three-concept page. It is a stale round-one preview, not visual evidence for round two.
+
+No native gate is claimed green. Browser/source checks do not establish actual rendered layout, focus, provider integration, sandbox guarantees or 300k performance. PR remains draft for design feedback.

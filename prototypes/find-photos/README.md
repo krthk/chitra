@@ -1,30 +1,24 @@
-# Chitra — Ways to find
+# Chitra — Browse or ask
 
-Three interactive design concepts for owner feedback, sharing one fixed, fictional 48-asset library:
+Round two replaces the time ribbon and programmatic recipe with two surfaces:
 
-- **Lens dock:** photo-backed media lenses plus stackable favorites and refinements. Recommended primary surface.
-- **Time ribbon:** capture-date histogram, two mouse/keyboard range handles, exact dates and month/year shortcuts.
-- **Recipe bar:** readable structured choices and a keyboard token query. Press `/` to focus it.
+- **Browse with lenses:** media, favorites and explicit Refine controls for capture dates, library, duration and exclusions; album scope and sorting stay visible.
+- **Ask Chitra:** a natural-language interaction study with five scripted examples, clarification, follow-up refinement, unavailable-agent recovery and two image-privacy approaches. It does not call a model.
 
-All concepts share state. Album scope, personal/shared library, media type, favorites, duration, screenshots, date range and sort order change actual asset identities. Click a tile to inspect capture/add dates. Sort by date captured or added to iCloud, ascending/descending, or video duration. Filters are temporary; nothing writes to iCloud or personal storage. Clips are still previews.
+The shared 48-asset library is fictional. Filtering/sorting operate on real fixture identities. Water matches are authored labels, not AI recognition. The selected-thumbnail flow previews consent and enforces 1–4 chosen candidates; nothing is uploaded. Press `/` to focus Ask. Video tiles are still previews.
 
-## Run
+## Run and check
 
 From the repository root:
 
 ```sh
 python -m http.server 4873 --bind 127.0.0.1 --directory prototypes/find-photos/dist
-```
-
-Open http://127.0.0.1:4873. No package installation or build step. Imagery is bundled; Google Fonts is optional, with system-font fallbacks.
-
-```sh
-node --test prototypes/find-photos/model.test.mjs
+node --test prototypes/find-photos/model.test.mjs prototypes/find-photos/assistant.test.mjs
 node --check prototypes/find-photos/dist/app.js
 ```
 
-## Review
+Open http://127.0.0.1:4873. No package installation/build. Imagery is bundled; optional Google Fonts has system-font fallbacks.
 
-Try the four task shortcuts below the playground. Switch concepts without losing filters; reverse chronology; inspect an old photo with a recent added date; combine album and favorites; remove a chip; recover from zero results. Test dark/light and a narrow viewport. Feedback can be copied into the conversation; it is not submitted to a server.
+Try the four task shortcuts. In Ask, compare “Keep pixels local” with “Selected thumbnails,” then request water photos. Choose thumbnails and preview the fixture matches. Try “Photos from summer” and the unavailable-agent simulation. All language behavior is visibly marked scripted. Copy feedback into the conversation; it is not submitted.
 
-Native feature decisions remain in [#120](https://github.com/krthk/chitra/issues/120); existing implementation scope is in #13, #14 and #15. No native app behavior changes here. See [PLAN.md](PLAN.md) for acceptance criteria and [QA.md](QA.md) for verification limits. Stock imagery provenance is in [SOURCES.md](dist/assets/SOURCES.md).
+The private Site uses `dist/` and `.openai/hosting.json`. [AGENT-SEARCH.md](AGENT-SEARCH.md) explores a real Omarchy integration and provider boundaries. Owner choices remain #120/#123; intelligence implementation requires #34's approved design. [PLAN.md](PLAN.md) has acceptance criteria; [QA.md](QA.md) records evidence and limits. [Image provenance](dist/assets/SOURCES.md).

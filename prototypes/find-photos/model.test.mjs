@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {assets,defaults,filterAssets,parseQuery,queryFor} from './dist/model.js';
+import {assets,defaults,filterAssets} from './dist/model.js';
 const ids=s=>filterAssets(assets,{...defaults(),...s}).map(a=>a.id);
 test('complete fixture has 48 identifiable assets and four media types',()=>{assert.equal(new Set(assets.map(a=>a.id)).size,48);for(const type of ['photo','video','live','screenshot'])assert.equal(ids({type}).length,12);});
 test('media, favorites, album and library compose with AND semantics',()=>{assert.deepEqual(ids({type:'video',favorite:true}),['demo-46','demo-34','demo-22','demo-10']);assert.deepEqual(ids({type:'video',favorite:true,album:'Into the green'}),[]);assert.deepEqual(ids({type:'video',favorite:true,library:'shared'}),['demo-46']);});
@@ -9,5 +9,3 @@ test('added sort ties use asset identity deterministically',()=>{assert.deepEqua
 test('capture date endpoints are inclusive; no match is a real empty set',()=>{assert.deepEqual(ids({start:'2024-01-01',end:'2024-01-01'}),['demo-01']);assert.deepEqual(ids({start:'2026-01-01'}),[]);assert.deepEqual(ids({start:'2025-01-01',end:'2025-01-31',type:'video',favorite:true,library:'shared'}),[]);});
 test('short video and longest-first never include still images',()=>{assert.deepEqual(ids({duration:'short'}),['demo-46','demo-30','demo-26','demo-22','demo-06','demo-02']);assert.ok(filterAssets(assets,{...defaults(),sort:'duration-desc'}).every(a=>a.type==='video'));const a=filterAssets(assets,{...defaults(),sort:'duration-desc'});assert.equal(a[0].duration,125);});
 test('album exclusions and screenshot exclusions use actual metadata',()=>{assert.deepEqual([...ids({noAlbum:true})].sort(),['demo-01','demo-08','demo-15','demo-22','demo-29','demo-36','demo-43']);assert.equal(ids({noScreenshots:true}).length,36);});
-test('structured query parses quoted album names, not free-form AI',()=>{assert.deepEqual(ids(parseQuery('is:video is:fav 2025')),['demo-46','demo-34']);assert.deepEqual(ids(parseQuery('in:"Coast days" library:shared')),['demo-46','demo-31','demo-16']);assert.throws(()=>parseQuery('dogs at the beach'),/not supported/);assert.throws(()=>parseQuery('is:video is:photo'),/one media type/);});
-test('visible filter state round-trips through the keyboard recipe',()=>{for(const s of [defaults(),{...defaults(),type:'video',duration:'long',sort:'duration-asc',favorite:true,library:'shared',start:'2024-02-01',end:'2025-08-09',noAlbum:true,noScreenshots:true},{...defaults(),album:'Coast days',sort:'added-asc',start:'2025-01-01',end:'2025-12-31'}])assert.deepEqual(parseQuery(queryFor(s)),s);});

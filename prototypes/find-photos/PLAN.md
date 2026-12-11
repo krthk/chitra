@@ -1,22 +1,23 @@
-# Filter and sort exploration
+# Filter and agent-search exploration
 
-Refs #120, #13, #14, #15. This is a standalone web design study, not a Chitra web client or native implementation. No personal catalog, iCloud access, production dependencies, saved albums or photo writes.
+Refs #120, #123, #13, #14, #15 and #34. Standalone web design study: no iCloud connection or native implementation.
 
-## Priorities and decisions
+## Owner feedback and scope
 
-1. P1: find photos, videos and favorites; combine with current album and a capture-date range; recover clearly from no results.
-2. P1: explicitly distinguish date captured from date added, with ascending/descending order.
-3. P2: screenshots, Live Photos, library scope, video duration and not-in-album refinement. Metadata availability must be audited before native implementation; the demo fixture supplies it.
+The owner rejected the time ribbon because the native rail already navigates time, and found the recipe bar too programmatic. Explore an explicit Lens dock and a separate natural-language, agent-assisted search. The owner requested comparison of both image-privacy approaches: keep pixels local versus explicitly selected thumbnails. No native implementation or image transmission has been approved. Full local intelligence remains behind #34's design gate.
 
-Question tracked in #120: Which primary interaction should ship, and which parts should be combined? Recommendation: visual Lens dock plus a keyboard Recipe bar; evaluate Time ribbon as an optional date-range tool. Do not record an owner decision until feedback arrives.
+Recommendation: P1 manual filters, then request-to-metadata interpretation with the selected agent; P2 bounded read-only tool iteration. Selected-thumbnail inspection and local visual indexing need a separate decision (#123). Feasibility, adapter boundaries, trade-offs and recovery are in [AGENT-SEARCH.md](AGENT-SEARCH.md).
 
-| Outcome | Fixture/state | Automated check | Visual/input evidence |
+| Outcome | Fixture/state | Automated check | Browser/live evidence |
 | --- | --- | --- | --- |
-| Filters narrow real assets and compose with album/library scope | Fixed fictional mixed-media library, known IDs | Node tests assert exact identity, AND semantics and counts | Browser clicks in all three concepts |
-| Sorting distinguishes captured/added and reverses deterministically | Old capture uploaded recently, tied dates | Node test exact ordered IDs | Sort control and metadata in viewer |
-| Date ribbon changes inclusive capture-date range | Multi-year fixture, date boundary records | Boundary and empty-result tests | Range handles, month shortcuts, narrow layout |
-| Structured query matches filters and rejects unsupported terms | Media/favorite/year/album tokens | Query parser and unknown token tests | Keyboard query submission and error recovery |
-| No-match state preserves criteria and can recover | Deliberately conflicting filters | Empty result and reset checks | Clear-filters button; album scope remains explicit |
-| Light/dark and keyboard operation remain usable | Same fictional library | Browser inspection | Three concept screenshots; narrow layout check |
+| Explicit media, favorite, album/library, date and duration filters compose | Fixed fictional 48-asset library | Model tests assert IDs, counts and AND combinations | NOT_RUN: browser unavailable |
+| Captured/added chronology differs and reverses | Old capture added recently, tied dates | Exact ordered IDs and tie ordering | NOT_RUN |
+| Language request produces ordinary filters | Five explicitly scripted requests | Known asset identities; follow-up scope preservation | NOT_RUN; no AI connected |
+| Ambiguity leads to clarification | “Photos from summer” | No query before choice; exact dates/asset after choice | NOT_RUN |
+| Catalog-only mode cannot claim visual recognition | Water request without image access | Capability branch returns no matches | NOT_RUN |
+| Thumbnail review requires explicit candidates and bounded scope | 1–4 selected photos, out-of-scope/duplicate IDs | Consent branch; ID validation; authored matches within selection; empty result | NOT_RUN; uploads nothing |
+| Missing agent/unsupported request preserves last results | Simulated unavailable, unknown language | No replacement state on failed interpretation | NOT_RUN |
+| No matches can recover without losing explicit scope | Conflicting filters | Empty result and deterministic default query checks | NOT_RUN |
+| Light/dark, narrow layout and keyboard selection/focus | Shared demo fixture | Syntax/resource checks only | NOT_RUN |
 
-Native QA profiles are N/A: no C++, QML, sidecar, schema or app resources change. Standalone checks cover the prototype only; no native performance claims. Photo imagery is bundled public stock imagery with fictional metadata, never the owner's photos. Demo clips use still thumbnails and do not play video. Saved-search persistence and intelligence are not implemented.
+Prototype imagery is public stock with fictional metadata; video tiles are still previews. AI answers and content matches are scripted fixtures. Native QA profiles are N/A for this isolated web change; a prior native CI pixel failure remains open as #124. No 300k performance or provider integration claims.
