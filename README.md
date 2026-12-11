@@ -70,8 +70,8 @@ sudo pacman -S --needed base-devel cmake sqlite \
 cd sync && uv sync --frozen && cd ..
 ./bin/build
 ./bin/test -V
-./bin/qa pr  # repeatable offline gate, scorecard, logs and UI screenshots
-./bin/qa ci  # everything PR CI runs, in the same pinned container (podman)
+./bin/qa --container pr  # offline QA gate in CI's pinned container (podman): scorecard, logs, screenshots
+./bin/qa ci  # optional: everything PR CI runs, including sanitizer and bench
 ./bin/qa try # optional native preview, synthetic library and private storage
 
 # Install into ~/.local (shows up in the Omarchy app launcher)
