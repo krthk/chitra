@@ -618,15 +618,58 @@ Item {
                         if (root.controller)
                             root.controller.zoomAt(1.5, mouse.x, mouse.y)
                     }
+                    // Zoom applied by the latest touchpad scroll gesture, so a pinch can undo it.
+                    property real scrollZoom: 0
+                    property real scrollAnchorX: 0
+                    property real scrollAnchorY: 0
+                    property double scrollLastMs: 0
+
                     onWheel: function(wheel) {
                         if (!root.controller)
                             return
+                        if (wheel.phase !== Qt.NoScrollPhase) {
+                            const now = Date.now()
+                            if (now - scrollLastMs > 150)
+                                scrollZoom = 0
+                            scrollLastMs = now
+                        }
                         const delta = wheel.angleDelta.y !== 0
                             ? (wheel.angleDelta.y / 120.0) * 0.3
                             : (wheel.pixelDelta.y / 120.0) * 0.5
                         if (Math.abs(delta) > 0.001) {
+                            const before = root.controller.zoom
                             root.controller.zoomAt(delta, wheel.x, wheel.y)
+                            if (wheel.phase !== Qt.NoScrollPhase) {
+                                scrollZoom += root.controller.zoom - before
+                                scrollAnchorX = wheel.x
+                                scrollAnchorY = wheel.y
+                            }
                             wheel.accepted = true
+                        }
+                    }
+
+                    // Touchpad pinch (a native zoom gesture on Wayland) zooms around the fingers.
+                    PinchHandler {
+                        target: null
+                        property real lastScale: 1
+                        onActiveChanged: {
+                            lastScale = 1
+                            // libinput often reads the first ~100 ms of a pinch as a two-finger
+                            // scroll, which zooms the map (often the wrong way) just before the
+                            // pinch starts. Take that zoom back.
+                            if (active && root.controller && Date.now() - mapPanArea.scrollLastMs < 100
+                                    && mapPanArea.scrollZoom !== 0) {
+                                root.controller.zoomAt(-mapPanArea.scrollZoom,
+                                                       mapPanArea.scrollAnchorX, mapPanArea.scrollAnchorY)
+                            }
+                            mapPanArea.scrollZoom = 0
+                        }
+                        onActiveScaleChanged: {
+                            if (!root.controller || activeScale <= 0)
+                                return
+                            root.controller.zoomAt(Math.log2(activeScale / lastScale),
+                                                   centroid.position.x, centroid.position.y)
+                            lastScale = activeScale
                         }
                     }
                 }
