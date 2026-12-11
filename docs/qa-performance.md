@@ -13,7 +13,7 @@ both bench parts. No dedicated hardware or desktop resource coordinator is added
 | Known memory regression blocks a PR | #47-style +13 MiB allocation | Injected RSS test branch; unit test | N/A |
 | Small regression needs its recorded reason | +4 MiB allocation in warn band | Same test SHA without and with Perf-Accepted; both results retained | N/A |
 | Missing measurements/crashes cannot become green | Missing head RSS or Callgrind; failed probe | Regression tests; bench and journey failures; preserve logs, no retries | N/A |
-| Several small changes cannot hide cumulative drift | Fixed anchor; synthetic +14% memory and +15% timing | Drift tests and perf-debt dry run; master reporter | N/A |
+| Several small changes cannot hide cumulative drift | Landed-harness anchor; synthetic +14% memory and +15% timing | Drift tests and perf-debt dry run; master reporter | N/A |
 | PRs do not publish new compiler/binary caches | Restore-only PR steps; capped master caches | Workflow and cache-step logs | N/A |
 | Interrupted rebuild recovers for either build | Existing QA build roots; Ninja in CI image | Both base/head use Ninja; #98 interrupted-build evidence | N/A |
 
@@ -82,6 +82,9 @@ for startup/render latency retain their product budgets so slower behavior remai
 visible. A new noise file requires recalibration and owner review, never a change
 made just to turn a failing PR green.
 
-The initial cumulative anchor is the fixed pre-change master commit in
-`bench/anchor.txt`. Release or owner-created `perf-anchor/*` tags supersede it.
-Without a fixed anchor, comparing successive parents would lose cumulative drift.
+The initial cumulative anchor is the first first-parent master commit introducing
+`bench/noise.json`: the commit landing the calibrated harness, which already has
+its structural instrumentation. This survives squash merges and deletion of the
+feature branch. A pre-feature parent lacks those metrics; comparing successive
+parents loses cumulative drift. Release or owner-created `perf-anchor/*` tags
+supersede the bootstrap anchor.
