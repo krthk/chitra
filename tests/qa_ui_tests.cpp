@@ -1791,7 +1791,11 @@ private slots:
         QTRY_COMPARE(ui.backend->thumbnailFiles(), 8);
         auto *label = named(ui.root, "thumbnailDiskLabel");
         QVERIFY(label);
-        QTRY_VERIFY(label->property("text").toString().contains("2026"));
+        // The UI formats dates in the active locale, including Arabic digits.
+        // Asset identity, thumbnail pixels and the kept date are asserted above.
+        const QString keptMonth = QLocale().toString(QDate(2026, 11, 15), QStringLiteral("MMMM yyyy"));
+        QTRY_VERIFY2(label->property("text").toString().contains(keptMonth),
+                     qPrintable(label->property("text").toString()));
         QVERIFY(label->isVisible() && label->height() > 0);
         QVERIFY(ui.snapshot("diagnostics"));
         pressKey(ui.window, Qt::Key_Escape);
