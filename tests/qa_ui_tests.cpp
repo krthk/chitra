@@ -36,12 +36,14 @@
 #include <functional>
 #include <memory>
 #include <tuple>
+#include <utility>
 #include <sqlite3.h>
 
 #include "backend.h"
 #include "cachemanager.h"
 #include "catalogdb.h"
 #include "infopanel.h"
+#include "maptileprovider.h"
 #include "filepicker.h"
 #include "theme.h"
 #include "thumbnailcap.h"
@@ -262,6 +264,41 @@ public:
 private:
     QQueue<QString> m_dirs;
     QQueue<QString> m_files;
+};
+
+// Hold tile delivery at the async image boundary, so intermediate frames can be
+// checked deterministically without slowing a real renderer or sleeping in tests.
+class HeldMapTiles : public QQuickAsyncImageProvider {
+public:
+    bool hold = false;
+    QObject delivery;
+    QVector<QPair<QPointer<chitra::MapTileResponse>, QImage>> pending;
+
+    QQuickImageResponse *requestImageResponse(const QString &id, const QSize &) override {
+        auto *response = new chitra::MapTileResponse(nullptr, id);
+        const QPointer<chitra::MapTileResponse> guarded(response);
+        const int z = id.section('/', 1, 1).toInt();
+        QMetaObject::invokeMethod(&delivery, [this, guarded, z] {
+            if (!guarded)
+                return;
+            QImage image(16, 16, QImage::Format_RGB32);
+            image.fill(QColor(z <= 4 ? "#208050" : "#2050d0"));
+            if (hold)
+                pending.append({guarded, image});
+            else
+                guarded->finishWithImage(image);
+        }, Qt::QueuedConnection);
+        return response;
+    }
+
+    void release() {
+        hold = false;
+        const auto ready = std::exchange(pending, {});
+        for (const auto &entry : ready) {
+            if (entry.first)
+                entry.first->finishWithImage(entry.second);
+        }
+    }
 };
 
 struct UiHarness {
@@ -1754,7 +1791,11 @@ private slots:
         QTRY_COMPARE(ui.backend->thumbnailFiles(), 8);
         auto *label = named(ui.root, "thumbnailDiskLabel");
         QVERIFY(label);
-        QTRY_VERIFY(label->property("text").toString().contains("2026"));
+        // The UI formats dates in the active locale, including Arabic digits.
+        // Asset identity, thumbnail pixels and the kept date are asserted above.
+        const QString keptMonth = QLocale().toString(QDate(2026, 11, 15), QStringLiteral("MMMM yyyy"));
+        QTRY_VERIFY2(label->property("text").toString().contains(keptMonth),
+                     qPrintable(label->property("text").toString()));
         QVERIFY(label->isVisible() && label->height() > 0);
         QVERIFY(ui.snapshot("diagnostics"));
         pressKey(ui.window, Qt::Key_Escape);
@@ -2607,6 +2648,130 @@ private slots:
         QTRY_COMPARE(ui.backend->totalCount(), 1);
         QTRY_VERIFY(ui.visibleTile("icloud_shared|hike-1") != nullptr);
 
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void mapWheelZoomKeepsPixelsWhileReplacementTilesWait() {
+        UiHarness ui;
+        QVERIFY(ui.init("map-zoom", "en", false, seedInfoCatalog));
+        // Replace only the tile image boundary; exercise the production controller,
+        // delegate lifecycle and real window input unchanged.
+        ui.backend->detachMapTileProvider();
+        ui.engine.removeImageProvider("maptile");
+        auto *tiles = new HeldMapTiles;
+        ui.engine.addImageProvider("maptile", tiles);
+        click(ui.window, named(ui.root, "navMap"));
+        auto *map = ui.backend->mapController();
+        QTRY_VERIFY(!map->loading());
+        map->setCenterAndZoom(0, 0, 4.4);
+        auto *layer = named(ui.root, "mapTileLayer");
+        auto *surface = named(ui.root, "mapPanArea");
+        QVERIFY(layer && surface);
+        const auto settled = [&] {
+            int count = 0;
+            for (auto *child : layer->childItems()) {
+                if (!child->inherits("QQuickImage"))
+                    continue;
+                ++count;
+                if (child->property("tileRetained").toBool() || child->property("status").toInt() != 1)
+                    return false;
+            }
+            return count > 0;
+        };
+        QTRY_VERIFY(settled());
+        const QPointF sampleLocal(surface->width() / 2, surface->height() / 3);
+        const QPointF sampleScene = surface->mapToScene(sampleLocal);
+        const auto pixel = [&] {
+            const QImage frame = ui.window->grabWindow();
+            return frame.pixelColor((sampleScene * frame.devicePixelRatio()).toPoint());
+        };
+        QCOMPARE(pixel(), QColor("#208050"));
+        QPointer<QQuickItem> outgoing;
+        for (auto *child : layer->childItems()) {
+            if (child->inherits("QQuickImage") && child->x() >= 0 && child->x() < layer->width()
+                    && child->y() >= 0 && child->y() < layer->height()) {
+                outgoing = child;
+                break;
+            }
+        }
+        QVERIFY(outgoing);
+        tiles->hold = true;
+        wheel(ui.window, surface, 120);
+        QVERIFY(std::abs(map->zoom() - 4.7) < 0.001);
+        QVERIFY(outgoing && outgoing->property("tileRetained").toBool());
+        QCOMPARE(outgoing->property("status").toInt(), 1);
+        QTRY_VERIFY(!tiles->pending.isEmpty());
+        QCOMPARE(pixel(), QColor("#208050")); // no background while the next level waits
+        wheel(ui.window, surface, 480);
+        wheel(ui.window, surface, -120);
+        QSet<int> levels;
+        for (auto *child : layer->childItems()) {
+            if (child->inherits("QQuickImage"))
+                levels.insert(child->property("tileZ").toInt());
+        }
+        QVERIFY(levels.size() <= 2); // repeated input cannot accumulate outgoing layers
+        QCOMPARE(pixel(), QColor("#208050"));
+        QTRY_VERIFY(!tiles->pending.isEmpty());
+        tiles->release();
+        QTRY_VERIFY(settled());
+        QCOMPARE(pixel(), QColor("#2050d0"));
+        QVERIFY(!outgoing); // old texture is released after replacement
+        QVERIFY(ui.snapshot("replacement-ready"));
+
+        // One-world zoom-out must keep both partial copies of an edge tile;
+        // independently wrapping each retained tile collapses them onto one side.
+        ui.window->resize(ui.window->width() + 1024 - qRound(surface->width()), ui.window->height());
+        QTRY_COMPARE(qRound(surface->width()), 1024);
+        map->setCenterAndZoom(0, 22, 2.51);
+        QTRY_VERIFY(settled());
+        tiles->hold = true;
+        wheel(ui.window, surface, -480);
+        QCOMPARE(map->zoom(), 2.0);
+        QTRY_VERIFY(!tiles->pending.isEmpty());
+        const QPointF rightEdge = surface->mapToScene(QPointF(1023, surface->height() / 2));
+        const QImage transition = ui.window->grabWindow();
+        QCOMPARE(transition.pixelColor((rightEdge * transition.devicePixelRatio()).toPoint()), QColor("#208050"));
+        tiles->release();
+        QTRY_VERIFY(settled());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void mapVerticalDragNeverExposesOutsideWorldPixels() {
+        UiHarness ui;
+        QVERIFY(ui.init("map-vertical-bounds", "en", false, seedInfoCatalog));
+        ui.backend->detachMapTileProvider();
+        ui.engine.removeImageProvider("maptile");
+        ui.engine.addImageProvider("maptile", new HeldMapTiles);
+        click(ui.window, named(ui.root, "navMap"));
+        auto *map = ui.backend->mapController();
+        QTRY_VERIFY(!map->loading());
+        map->setCenterAndZoom(0, 0, 2);
+        auto *surface = named(ui.root, "mapPanArea");
+        auto *layer = named(ui.root, "mapTileLayer");
+        QVERIFY(surface && layer);
+        const auto ready = [&] {
+            int count = 0;
+            for (auto *child : layer->childItems()) {
+                if (child->inherits("QQuickImage")) {
+                    ++count;
+                    if (child->property("status").toInt() != 1)
+                        return false;
+                }
+            }
+            return count > 0;
+        };
+        QTRY_VERIFY(ready());
+        for (const bool north : {true, false}) {
+            const QPoint top = surface->mapToScene(QPointF(surface->width() / 3, 10)).toPoint();
+            const QPoint bottom = surface->mapToScene(QPointF(surface->width() / 3, surface->height() - 10)).toPoint();
+            QTest::mousePress(ui.window, Qt::LeftButton, Qt::NoModifier, north ? top : bottom);
+            QTest::mouseMove(ui.window, north ? bottom : top);
+            QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, north ? bottom : top);
+            QTRY_VERIFY(ready());
+            const QImage frame = ui.window->grabWindow();
+            QCOMPARE(frame.pixelColor((QPointF(top) * frame.devicePixelRatio()).toPoint()), QColor("#208050"));
+            QCOMPARE(frame.pixelColor((QPointF(bottom) * frame.devicePixelRatio()).toPoint()), QColor("#208050"));
+        }
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
