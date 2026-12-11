@@ -271,6 +271,18 @@ handed to you by another agent):
    made and the issues you filed for ones you left. Close an issue only with
    evidence.
 
+**Offer an optional owner preview early.** For changes whose interaction, layout,
+keyboard/mouse feel or native behavior would benefit from human input, prepare
+`./bin/qa try --prepare-only` once focused checks give reasonable confidence,
+and offer its launcher before finishing the whole feature set. Launch it when
+requested, using a fixture suited to the change. Include the build identity,
+synthetic fixture, relaunch command and a few things to try in the handoff/PR.
+Continue independent work while feedback is pending. This adds no approval gate:
+waiting for a trial must not block feature completion, PR creation or an otherwise
+authorized merge unless the owner explicitly asks to wait. Existing automated
+checks and merge authorization still apply. See the
+[interactive preview workflow](docs/qa.md#optional-interactive-preview).
+
 Documentation-only edits need content and link review instead of the app gate.
 
 **Be token-efficient with QA evidence.** Read `build/qa/<run>/scorecard.md` first and

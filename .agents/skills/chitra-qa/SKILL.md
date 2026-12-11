@@ -29,6 +29,21 @@ Reuse the existing harness before adding an automation framework or test API.
   deliberate mutation. Preserve the developer's changes; never mutate a live
   catalog or silently include someone else's fixes in your commit.
 
+## Optional owner preview
+
+For interaction, visual design, mouse/keyboard feel or native desktop behavior,
+offer a runnable synthetic preview once focused checks pass, early enough for the
+owner to shape the feature. Use `./bin/qa try --prepare-only` to prepare it or
+`./bin/qa try` to open it when requested. Tailor the disposable fixture to the
+behavior; the default library does not exercise playable video or real sync.
+
+Give the owner the launcher, branch/commit and dirty state, fixture summary and a
+few concrete things to try. Keep working independently while feedback is pending.
+The trial is optional: record tried/pending/N/A, and do not hold completion, a PR
+or an authorized merge for a reply unless the owner explicitly requests a pause.
+It does not replace automated tests or authorize installing the checkout over the
+personal app. See [the workflow](../../../docs/qa.md#optional-interactive-preview).
+
 ## Before handoff
 
 Run `./bin/qa ci` from any directory: the same profiles PR CI runs (`pr`,
