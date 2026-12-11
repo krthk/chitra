@@ -691,7 +691,7 @@ bool seedCappedICloud(const QString &dataDir, const QString &rootDir) {
             return false;
     }
     QSettings settings(QDir(dataDir).filePath("settings.ini"), QSettings::IniFormat);
-    settings.setValue("cache/thumbnail_cap_gb", "0.000000001");
+    settings.setValue("cache/limit_gb", "0.00000001"); // ~10 bytes: only the newest year's thumbnails stay
     settings.sync();
     const auto result = chitra::ThumbnailCap::enforce(dbPath, cacheDir, 1);
     if (result.evicted != 4)
@@ -1305,14 +1305,26 @@ private slots:
         QTest::qWait(50);
         QVERIFY(sidebar->isVisible());
 
-        // Adjust originalsBudgetSpinBox and verify backend persists the new budget.
-        auto *spinBox = named(ui.root, "originalsBudgetSpinBox");
-        QVERIFY(spinBox);
-        const int beforeBudget = ui.backend->originalsBudgetGb();
-        const int targetBudget = (beforeBudget == 8) ? 10 : 8;
-        QVERIFY(spinBox->setProperty("value", targetBudget));
+        // Cache limit: Auto by default; turning Auto off fixes it at the limit in force (no
+        // eviction from the click itself), the spin box then sets it, and Auto comes back.
+        auto *autoBox = named(ui.root, "cacheLimitAutoButton");
+        auto *spinBox = named(ui.root, "cacheLimitSpinBox");
+        QVERIFY(autoBox && spinBox);
+        QCOMPARE(ui.backend->cacheLimitGb(), 0);
+        QTRY_VERIFY(ui.backend->cacheLimitInForceGb() > 0);
+        QVERIFY(autoBox->property("checked").toBool());
+        QVERIFY(!spinBox->property("enabled").toBool());
+        const int inForce = qMax(1, qRound(ui.backend->cacheLimitInForceGb()));
+        click(ui.window, autoBox);
+        QTRY_COMPARE(ui.backend->cacheLimitGb(), inForce);
+        QTRY_VERIFY(spinBox->property("enabled").toBool());
+        QCOMPARE(spinBox->property("value").toInt(), inForce);
+        const int target = inForce == 8 ? 10 : 8;
+        QVERIFY(spinBox->setProperty("value", target));
         QMetaObject::invokeMethod(spinBox, "valueModified");
-        QTRY_COMPARE(ui.backend->originalsBudgetGb(), targetBudget);
+        QTRY_COMPARE(ui.backend->cacheLimitGb(), target);
+        click(ui.window, autoBox);
+        QTRY_COMPARE(ui.backend->cacheLimitGb(), 0);
 
         // Click Clear Cache -> verify original file evicted from disk and toast appears.
         click(ui.window, named(ui.root, "clearCacheButton"));

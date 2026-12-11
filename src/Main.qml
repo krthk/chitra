@@ -3180,7 +3180,8 @@ ApplicationWindow {
         }
         standardButtons: Dialog.Close
         onOpened: {
-            budgetSpinBox.value = backend.originalsBudgetGb
+            cacheLimitSpinBox.value = backend.cacheLimitGb > 0 ? backend.cacheLimitGb
+                                                               : Math.max(1, Math.round(backend.cacheLimitInForceGb))
             backend.refreshCacheStats()
         }
 
@@ -3198,15 +3199,21 @@ ApplicationWindow {
                     const _lang = translator.language
                     if (!debugDialog.opened)
                         return ""
-                    return qsTr("Thumbnails: %1 MB · Originals: %2 MB / %3 GB")
-                        .arg(backend.cacheThumbMb.toLocaleString(Qt.locale(), 'f', 1))
-                        .arg(backend.cacheOriginalsMb.toLocaleString(Qt.locale(), 'f', 1))
-                        .arg(backend.originalsBudgetGb)
+                    const loc = Qt.locale()
+                    let lines = [qsTr("Cache: %1 GB of %2 GB (thumbnails %3 GB, opened photos and videos %4 GB)")
+                        .arg(((backend.cacheThumbMb + backend.cacheOriginalsMb) / 1024).toLocaleString(loc, 'f', 1))
+                        .arg(backend.cacheLimitInForceGb.toLocaleString(loc, 'f', 1))
+                        .arg((backend.cacheThumbMb / 1024).toLocaleString(loc, 'f', 1))
+                        .arg((backend.cacheOriginalsMb / 1024).toLocaleString(loc, 'f', 1))]
+                    if (backend.cacheLowDisk)
+                        lines.push(qsTr("Disk nearly full: the cache is held to %1 GB until space is freed")
+                            .arg(backend.cacheLimitInForceGb.toLocaleString(loc, 'f', 1)))
+                    return lines.join("\n")
                 }
             }
 
             // Thumbnail disk use (F0.8c): files on disk, the whole library at today's
-            // average size, and the optional cap from settings.ini.
+            // average size, and how far back the cache limit kept them.
             Label {
                 objectName: "thumbnailDiskLabel"
                 Layout.fillWidth: true
@@ -3224,15 +3231,9 @@ ApplicationWindow {
                             .arg(backend.thumbnailFiles.toLocaleString(loc, 'f', 0))
                             .arg(Math.max(backend.allCount, backend.thumbnailFiles).toLocaleString(loc, 'f', 0))
                             .arg((backend.thumbnailProjectedMb / 1024).toLocaleString(loc, 'f', 1)))
-                    if (backend.thumbnailCapGb <= 0)
-                        lines.push(qsTr("Thumbnail cap: none, every thumbnail stays on disk"))
-                    else if (!isNaN(backend.thumbnailsKeptSince.getTime()))
-                        lines.push(qsTr("Thumbnail cap: %1 GB. Thumbnails from %2 on stay on disk; older ones download again when shown")
-                            .arg(backend.thumbnailCapGb.toLocaleString(loc, 'f', 1))
+                    if (!isNaN(backend.thumbnailsKeptSince.getTime()))
+                        lines.push(qsTr("Thumbnails from %1 on stay on disk; older ones download again when shown")
                             .arg(backend.thumbnailsKeptSince.toLocaleDateString(loc, "MMMM yyyy")))
-                    else
-                        lines.push(qsTr("Thumbnail cap: %1 GB, not reached")
-                            .arg(backend.thumbnailCapGb.toLocaleString(loc, 'f', 1)))
                     return lines.join("\n")
                 }
             }
@@ -3242,19 +3243,41 @@ ApplicationWindow {
                 spacing: 10
 
                 Label {
-                    text: qsTr("Originals cache budget (GB)")
+                    text: qsTr("Cache limit (GB)")
                     font.pixelSize: 13
                     Layout.fillWidth: true
                 }
 
+                // Auto sizes the limit from the disk (10%); turning it off fixes the limit,
+                // starting from the one in force so nothing is evicted by the click itself.
+                // A plain toggle button: a Material CheckBox's indicator image loads every
+                // image-format plugin (and Qt Widgets) at startup.
+                SecondaryButton {
+                    objectName: "cacheLimitAutoButton"
+                    text: qsTr("Auto")
+                    checkable: true
+                    checked: backend.cacheLimitGb === 0
+                    focusPolicy: Qt.StrongFocus
+                    Accessible.name: qsTr("Size the cache limit automatically from the disk")
+                    onToggled: {
+                        if (checked) {
+                            backend.cacheLimitGb = 0
+                        } else {
+                            cacheLimitSpinBox.value = Math.max(1, Math.round(backend.cacheLimitInForceGb))
+                            backend.cacheLimitGb = cacheLimitSpinBox.value
+                        }
+                    }
+                }
+
                 SpinBox {
-                    id: budgetSpinBox
-                    objectName: "originalsBudgetSpinBox"
+                    id: cacheLimitSpinBox
+                    objectName: "cacheLimitSpinBox"
                     from: 1
-                    to: 100
-                    value: backend.originalsBudgetGb
+                    to: 1000
+                    enabled: backend.cacheLimitGb > 0
                     editable: true
-                    onValueModified: backend.originalsBudgetGb = value
+                    Accessible.name: qsTr("Cache limit in GB")
+                    onValueModified: backend.cacheLimitGb = value
                 }
             }
 

@@ -207,4 +207,12 @@ more buffering instead of automatically reducing quality. The owner explicitly
 authorized a reversible patch of the local installation for real-library trials.
 No merge or release was requested.
 
+**Q20. How big may the cache get?** ✅ **Decided (2026-12-10):** One cache limit
+for every cached photo file, configurable, and on Auto by default so it suits
+both roomy and small disks: 10% of the cache disk, never below 2 GB, lowered when
+other files leave less than 10% of the disk free (the cache's own size counts as
+room, so the limit doesn't move as the cache grows). Thumbnails may take up to 75%
+(newest kept, as in Q14 (b)); opened photos, videos and originals get the rest. On
+typical disks this still keeps every thumbnail, so Q14 (a) holds in practice.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

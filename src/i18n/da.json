@@ -130,7 +130,6 @@
   "Open or close Places map": "Åbn eller luk Steder-kortet",
   "Open photo": "Åbn foto",
   "Open, close, or play/pause video": "Åbn, luk eller afspil/sæt video på pause",
-  "Originals cache budget (GB)": "Cache-budget til originaler (GB)",
   "Password": "Adgangskode",
   "Pause": "Pause",
   "Peek": "Kig",
@@ -190,10 +189,6 @@
   "Syncing library…": "Synkroniserer bibliotek…",
   "The desktop file picker closed unexpectedly.": "Filvælgeren lukkede uventet.",
   "This photo library was made by a newer version of Chitra (schema %1; this version supports up to %2). Update Chitra to open it. The library was not changed.": "Dette fotobibliotek blev lavet af en nyere version af Chitra (skema %1; denne version understøtter op til %2). Opdater Chitra for at åbne det. Biblioteket blev ikke ændret.",
-  "Thumbnail cap: %1 GB, not reached": "Grænse for miniaturer: %1 GB, ikke nået",
-  "Thumbnail cap: %1 GB. Thumbnails from %2 on stay on disk; older ones download again when shown": "Grænse for miniaturer: %1 GB. Miniaturer fra %2 og frem bliver på disken; ældre hentes igen, når de vises",
-  "Thumbnail cap: none, every thumbnail stays on disk": "Grænse for miniaturer: ingen, alle miniaturer bliver på disken",
-  "Thumbnails: %1 MB · Originals: %2 MB / %3 GB": "Miniaturer: %1 MB · Originaler: %2 MB / %3 GB",
   "Today": "I dag",
   "Toggle sidebar": "Vis eller skjul sidepanel",
   "Too many of these photos still need downloading to drag them. Drag fewer, or use Export.": "For mange af disse fotos skal stadig downloades, før de kan trækkes. Træk færre, eller brug Eksportér.",
@@ -214,5 +209,12 @@
   "Zoom a photo or the map": "Zoom et foto eller kortet",
   "Zoom in": "Zoom ind",
   "Zoom out": "Zoom ud",
-  "iCloud connected": "Forbundet til iCloud"
+  "iCloud connected": "Forbundet til iCloud",
+  "Auto": "Auto",
+  "Cache limit (GB)": "Cachegrænse (GB)",
+  "Cache limit in GB": "Cachegrænse i GB",
+  "Cache: %1 GB of %2 GB (thumbnails %3 GB, opened photos and videos %4 GB)": "Cache: %1 GB af %2 GB (miniaturer %3 GB, åbnede fotos og videoer %4 GB)",
+  "Disk nearly full: the cache is held to %1 GB until space is freed": "Disken er næsten fuld: cachen holdes på %1 GB, indtil der frigøres plads",
+  "Size the cache limit automatically from the disk": "Sæt cachegrænsen automatisk ud fra disken",
+  "Thumbnails from %1 on stay on disk; older ones download again when shown": "Miniaturer fra %1 og frem bliver på disken; ældre hentes igen, når de vises"
 }

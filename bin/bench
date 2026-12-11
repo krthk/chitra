@@ -91,6 +91,9 @@ def app_env(run_dir: Path, platform_name: str, mode: str, out: Path, idle_ms: in
         "CHITRA_BENCH": mode,
         "CHITRA_BENCH_OUT": str(out),
         "CHITRA_BENCH_IDLE_MS": str(idle_ms),
+        # With the pinned cache limit below: the fixture records ~13 GB of thumbnails, so
+        # on a runner with less free disk the low-disk guard would evict them mid-run.
+        "CHITRA_CACHE_DISK_GUARD": "0",
         "QT_QPA_PLATFORM": platform_name,
     }
     # Lets a sanitizer/debug build run with its options or test-injected stalls.
@@ -164,6 +167,11 @@ def main() -> int:
             (run_dir / sub).mkdir()
         copy_tree(fixture / "data", run_dir / "xdg-data" / "chitra")
         copy_tree(fixture / "cache", run_dir / "xdg-cache" / "chitra")
+        # The fixture's catalog records ~13 GB of thumbnails, and run dirs often sit on a
+        # small tmpfs, where Auto would size the cache limit at 2 GB and evict thumbnails
+        # during the run. Pin a limit that fits so the bench measures browsing, not eviction.
+        with open(run_dir / "xdg-data" / "chitra" / "settings.ini", "a", encoding="utf-8") as f:
+            f.write("\n[cache]\nlimit_gb=1000\n")
 
         # A warm-up start fills the QML and fontconfig caches, as on any start after the first.
         log("warm-up start ...")
