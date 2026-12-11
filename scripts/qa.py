@@ -28,9 +28,25 @@ def build_dir_for_profile(root: Path, profile: str, build_root: Path | None = No
     return (build_root or root / "build") / f"qa-{profile}"
 
 
-def cmake_configure_command(root: Path, build: Path, profile: str, ccache: str | None = None) -> list:
+def cmake_generator() -> str:
+    """Ninja where installed (always in the CI container). Ninja logs a command only
+    once it finishes, so an object left empty or truncated by an interrupted build is
+    rebuilt; Make trusts its timestamp and every later run fails to link (#74)."""
+    return "Ninja" if shutil.which("ninja") else "Unix Makefiles"
+
+
+def drop_tree_of_other_generator(build: Path, generator: str) -> None:
+    """CMake refuses to reconfigure a tree made by another generator, e.g. a Makefile
+    tree from before the switch to Ninja. QA build trees are disposable, so start over."""
+    cache = build / "CMakeCache.txt"
+    if cache.is_file() and f"CMAKE_GENERATOR:INTERNAL={generator}\n" not in cache.read_text():
+        shutil.rmtree(build)
+
+
+def cmake_configure_command(root: Path, build: Path, profile: str, ccache: str | None = None,
+                            generator: str = "Unix Makefiles") -> list:
     build_type = "Debug" if profile == "sanitizer" else "Release"
-    cmd = ["cmake", "-S", root, "-B", build, f"-DCMAKE_BUILD_TYPE={build_type}"]
+    cmd = ["cmake", "-S", root, "-B", build, "-G", generator, f"-DCMAKE_BUILD_TYPE={build_type}"]
     if ccache:
         cmd.append(f"-DCMAKE_CXX_COMPILER_LAUNCHER={ccache}")
     if profile == "sanitizer":
@@ -343,6 +359,8 @@ def main():
 
     build_root = args.build_root.resolve() if args.build_root else root / "build"
     build = build_dir_for_profile(root, args.profile, build_root)
+    generator = cmake_generator()
+    drop_tree_of_other_generator(build, generator)
     venv_python = args.venv.absolute() if args.venv else root / "sync/.venv/bin/python"
     ccache = shutil.which("ccache")
     lint = shutil.which("qmllint") or "/usr/lib/qt6/bin/qmllint"
@@ -380,7 +398,7 @@ def main():
             else:
                 env.update(QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software", QT_SCALE_FACTOR="1")
 
-        configure = cmake_configure_command(root, build, args.profile, ccache) + [f"-DCHITRA_SYNC_PYTHON={venv_python}"]
+        configure = cmake_configure_command(root, build, args.profile, ccache, generator) + [f"-DCHITRA_SYNC_PYTHON={venv_python}"]
         if ccache:
             # One cache shared by every profile; HOME is a throwaway sandbox here.
             env.setdefault("CCACHE_DIR", str(build_root / "ccache"))
