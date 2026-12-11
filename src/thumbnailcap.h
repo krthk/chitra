@@ -17,6 +17,8 @@ namespace chitra {
 
 struct ThumbnailDiskUsage {
     qint64 thumbBytes = 0;
+    qint64 previewBytes = 0; // retained previews plus bounded preparation working copies
+    int previewFiles = 0;
     int thumbFiles = 0;
     qint64 originalsBytes = 0; // Tier 2: display + video + original, as CacheManager evicts it
     bool ok = false;

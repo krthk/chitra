@@ -147,7 +147,8 @@ public:
                    QCache<QString, QImage> *memCache,
                    bool isVideo,
                    CacheManager *cache = nullptr,
-                   QString saveThumbKey = QString())
+                   QString saveThumbKey = QString(),
+                   QString previewKey = QString())
         : m_state(std::move(state)),
           m_path(std::move(path)),
           m_memKey(std::move(memKey)),
@@ -155,7 +156,7 @@ public:
           m_memCache(memCache),
           m_isVideo(isVideo),
           m_cache(cache),
-          m_saveThumbKey(std::move(saveThumbKey)) {
+          m_saveThumbKey(std::move(saveThumbKey)), m_previewKey(std::move(previewKey)) {
         setAutoDelete(true);
     }
 
@@ -165,6 +166,15 @@ public:
 
         QImage img = CacheManager::decodeImage(m_path, m_state->requestedSize);
         const bool decodedOk = !img.isNull();
+        if (!decodedOk && m_cache && !m_previewKey.isEmpty()
+            && !m_cache->lookupPath(m_previewKey, CacheTier::Preview, false).isEmpty()) {
+            // Leave the recognizable underlay visible instead of covering it
+            // with a successful gray placeholder. A later asset_ready retries.
+            postToResponse(m_state, [](AsyncPhotoResponse *resp) {
+                resp->fail(QStringLiteral("Could not decode thumbnail"));
+            });
+            return;
+        }
         if (!decodedOk)
             img = makePlaceholder(m_state->requestedSize, m_isVideo);
 
@@ -214,6 +224,7 @@ private:
     bool m_isVideo = false;
     CacheManager *m_cache = nullptr;
     QString m_saveThumbKey;
+    QString m_previewKey;
 };
 
 class RegionDecodeRunnable : public QRunnable {
@@ -363,6 +374,11 @@ QString ThumbImageProvider::resolveDiskPath(const LightAsset &asset, CacheTier t
     if (!m_cache)
         return {};
 
+    if (tier == CacheTier::Preview) {
+        const QString key = asset.thumbChecksum.isEmpty() ? asset.compositeKey() : asset.thumbChecksum;
+        return m_cache->lookupPath(key, CacheTier::Preview, false);
+    }
+
     if (asset.isLocal()) {
         if (asset.isVideo())
             return {};
@@ -415,7 +431,8 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
     if (tierStr == QLatin1String("region"))
         return requestRegion(key, sourceId, assetId, queryPart, requestedSize);
 
-    const CacheTier tier = (tierStr == QLatin1String("display")) ? CacheTier::Display : CacheTier::Thumb;
+    const CacheTier tier = tierStr == QLatin1String("preview") ? CacheTier::Preview
+        : tierStr == QLatin1String("display") ? CacheTier::Display : CacheTier::Thumb;
     const QSize targetSize = requestedSize.isValid() && !requestedSize.isEmpty()
         ? requestedSize
         : (tier == CacheTier::Thumb ? QSize(360, 360) : QSize(2560, 2560));
@@ -443,6 +460,43 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
     }
 
     const auto assetOpt = m_db ? m_db->getAsset(sourceId, assetId) : std::nullopt;
+    if (tier == CacheTier::Preview) {
+        const QString path = assetOpt ? resolveDiskPath(*assetOpt, tier) : QString();
+        const QString previewKey = assetOpt
+            ? (assetOpt->thumbChecksum.isEmpty() ? assetOpt->compositeKey() : assetOpt->thumbChecksum) : QString();
+        // This local-only layer has no remote waiter. A missing/corrupt preview
+        // is a transparent 1px sentinel, never a gray successful photo or error
+        // warning. QML uses its implicit dimensions to keep the existing cue.
+        m_pool.start([this, state, path, memKey, previewKey] {
+            if (state->cancelled.loadAcquire())
+                return;
+            QImage pixels = path.isEmpty() ? QImage() : CacheManager::decodeImage(path, state->requestedSize);
+            if (pixels.isNull()) {
+                // A stale row must not exclude this photo from later preparation.
+                // Only invalidate metadata here; never remove another worker's file.
+                if (m_db && !previewKey.isEmpty()) {
+                    const QString rel = m_db->lookupCacheRelPath(previewKey, CacheTier::Preview);
+                    if (!rel.isEmpty()) {
+                        // A busy sidecar writer must not hold the shared reader's
+                        // mutex while invalidation waits for the WAL write lock.
+                        CatalogDb writer(m_db->dbPath());
+                        if (writer.open())
+                            writer.removeCacheEntry(previewKey, CacheTier::Preview, rel);
+                    }
+                }
+                pixels = QImage(1, 1, QImage::Format_ARGB32_Premultiplied);
+                pixels.fill(Qt::transparent);
+            } else if (!state->cancelled.loadAcquire()) {
+                QMutexLocker lock(&m_memMutex);
+                const int cost = qMin<qint64>(pixels.sizeInBytes(), INT_MAX);
+                m_memCache.insert(memKey, new QImage(pixels), cost);
+            }
+            postToResponse(state, [pixels = std::move(pixels)](AsyncPhotoResponse *resp) mutable {
+                resp->deliver(std::move(pixels));
+            });
+        });
+        return response;
+    }
     if (!assetOpt) {
         postToResponse(state, [size = state->requestedSize](AsyncPhotoResponse *resp) {
             resp->deliver(makePlaceholder(size, false));
@@ -473,7 +527,9 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
 
         m_pool.start(
             new DecodeRunnable(state, diskPath, memKey, &m_memMutex, memCache,
-                               asset.isVideo(), saveThumbKey.isEmpty() ? nullptr : m_cache, saveThumbKey),
+                               asset.isVideo(), tier == CacheTier::Thumb ? m_cache : nullptr, saveThumbKey,
+                               tier == CacheTier::Thumb ? (asset.thumbChecksum.isEmpty() ? asset.compositeKey() : asset.thumbChecksum)
+                                                        : QString()),
             tier == CacheTier::Display ? 2 : 0);
         return response;
     }

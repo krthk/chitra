@@ -4,6 +4,7 @@
     {
       "id": "cold-start",
       "name": "Cold start to a drawn grid",
+      "qt": ["chitra_ui_tests::cachedThumbnailsDoNotInstantiatePreviews"],
       "steps": ["installed-smoke"],
       "bench": ["cold_start_first_grid_ms", "rss_after_startup_mb", "startup_modules.qt", "binary_size_bytes"]
     },
@@ -19,7 +20,8 @@
       "id": "scrub-to-month",
       "name": "Jump to a month with the scrubber",
       "qt": ["chitra_ui_tests::scrubberViewportAndReflow", "chitra_ui_tests::resizeKeepsAnchorFocusAndSelection",
-             "chitra_ui_tests::compressedViewsYearsMonthsAllPhotosDrilldown"],
+             "chitra_ui_tests::compressedViewsYearsMonthsAllPhotosDrilldown",
+             "chitra_ui_tests::mixedMediaKeepsCachedPixelsDuringReflow"],
       "bench": ["layout_recompute_p50_ms", "layout_recompute_instructions"]
     },
     {
@@ -54,7 +56,10 @@
       "qt": ["chitra_ui_tests::icloudAuthSyncBannerAndMediaBadges", "chitra_ui_tests::syncHeaderNeverOverlapsBrand",
              "chitra_ui_tests::syncStatusActionsAndDetails", "chitra_ui_tests::syncRecoveryKeyboardWithSidebarHidden",
              "chitra_ui_tests::syncStatusAccessibleNameDoesNotAnnounceProgress", "chitra_ui_tests::syncControlsReturnFocusToPhotos",
-             "chitra_ui_tests::syncDetailsTabReturnsToAction", "chitra_ui_tests::syncAttentionTabDoesNotTrapFocus", "chitra_ui_tests::thumbnailCapOfflineShowsPlaceholderWithoutRetrying",
+             "chitra_ui_tests::syncDetailsTabReturnsToAction", "chitra_ui_tests::syncAttentionTabDoesNotTrapFocus", "chitra_ui_tests::thumbnailCapOfflineKeepsPreviewWithoutRetrying",
+             "chitra_ui_tests::gridPreviewRemainsVisibleDuringDelayedThumbnail",
+             "chitra_ui_tests::gridPreviewSurvivesCorruptThumbnailAndRecovers",
+             "chitra_tests::previewPreparationBackfillsInBoundedBatchesAndRecovers",
              "chitra_tests::syncProtocolV2CapabilitiesComeFromTheSidecar"],
       "bench": ["idle_unfocused_cpu_percent", "idle_hidden_cpu_percent"]
     },

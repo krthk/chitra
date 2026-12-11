@@ -167,12 +167,33 @@ Item {
         }
     }
 
+    Component {
+        id: heroPreviewPixels
+        Image {
+            objectName: "heroPreview"
+            readonly property var host: parent
+            readonly property bool hasPreview: status === Image.Ready
+                && (implicitWidth > 1 || implicitHeight > 1)
+            asynchronous: true
+            cache: false
+            fillMode: Image.PreserveAspectCrop
+            source: host ? host.previewUrl : ""
+        }
+    }
+
     component HeroImage: Rectangle {
         id: heroBox
         property string url: ""
         property string compositeKey: ""
         property int retryRev: 0
-        onCompositeKeyChanged: retryRev = 0
+        property int previewRetryRev: 0
+        property bool previewDue: false
+        onCompositeKeyChanged: {
+            retryRev = 0
+            previewRetryRev = 0
+            previewDue = false
+        }
+        onUrlChanged: previewDue = false
 
         color: root.selectionColor
         clip: true
@@ -181,9 +202,31 @@ Item {
             target: root.backendRef
             enabled: heroBox.visible && heroBox.compositeKey !== ""
             function onAssetThumbReady(key) {
-                if (heroBox.compositeKey === key && heroImg.status !== Image.Ready)
-                    heroBox.retryRev += 1
+                if (heroBox.compositeKey === key) {
+                    if (heroImg.status === Image.Error || heroImg.status === Image.Null)
+                        heroBox.retryRev += 1
+                    if (!heroFallback.hasPreview)
+                        heroBox.previewRetryRev += 1
+                }
             }
+        }
+
+        Timer {
+            interval: 180
+            running: (heroImg.status === Image.Loading || heroImg.status === Image.Error) && !heroBox.previewDue
+            onTriggered: heroBox.previewDue = true
+        }
+
+        Loader {
+            id: heroFallback
+            anchors.fill: parent
+            readonly property Image previewImage: item as Image
+            readonly property bool hasPreview: previewImage !== null && previewImage.status === Image.Ready
+                && (previewImage.implicitWidth > 1 || previewImage.implicitHeight > 1)
+            readonly property string previewUrl: "image://chitra/preview/" + encodeURIComponent(heroBox.compositeKey)
+                + "?r=" + encodeURIComponent(heroBox.url) + "&v=" + heroBox.previewRetryRev
+            active: heroBox.previewDue && heroBox.compositeKey !== "" && heroImg.status !== Image.Ready
+            sourceComponent: heroPreviewPixels
         }
 
         Image {

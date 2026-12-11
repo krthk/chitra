@@ -16,6 +16,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QPointer>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQmlProperty>
@@ -519,25 +520,30 @@ struct UiHarness {
                                  const QString &desc) {
         QTRY_VERIFY2(visibleTile(compositeKey) != nullptr,
                      qPrintable(QStringLiteral("Tile not visible in viewport: %1").arg(compositeKey)));
-        auto *tile = visibleTile(compositeKey);
-        auto *image = findItem(tile, [](QQuickItem *i) {
-            return i->property("source").isValid() && i->property("status").isValid();
-        });
-        QVERIFY(image);
-        QTRY_COMPARE(image->property("status").toInt(), 1); // Image.Ready
-        QSignalSpy rendered(window, &QQuickWindow::frameSwapped);
-        window->update();
-        rendered.wait(1500);
-        const QImage frame = window->grabWindow();
-        QVERIFY(!frame.isNull());
-        const QPointF pos = tile->mapToScene(QPointF(tile->width() / 2, tile->height() / 2));
-        const QPoint px = (pos * frame.devicePixelRatio()).toPoint();
-        QVERIFY2(frame.rect().contains(px),
-                 qPrintable(QStringLiteral("Sample point (%1,%2) outside frame %3x%4")
-                                .arg(px.x()).arg(px.y()).arg(frame.width()).arg(frame.height())));
-        const QColor pixel = frame.pixelColor(px);
-        QVERIFY2(colorMatch(pixel),
-                 qPrintable(QStringLiteral("Unexpected pixel %1 for %2 (%3)").arg(pixel.name(), compositeKey, desc)));
+        QString observed = QStringLiteral("image not ready");
+        QTRY_VERIFY2(([&] {
+            // Layout can replace a delegate while we wait. Resolve the asset on
+            // each attempt and keep no raw item pointer across frame delivery.
+            QPointer<QQuickItem> tile = visibleTile(compositeKey);
+            if (!tile || !findItem(tile, [](QQuickItem *i) {
+                    // A loaded Loader or transparent sentinel is not a photo.
+                    return i->property("paintedWidth").isValid() && i->property("status").toInt() == 1
+                        && qFuzzyCompare(i->opacity(), 1.0)
+                        && (i->objectName() != "tilePreview" || i->property("hasPreview").toBool());
+                }))
+                return false;
+            window->update();
+            const QImage frame = window->grabWindow();
+            if (frame.isNull() || !tile || tile->property("compositeKey").toString() != compositeKey)
+                return false;
+            const QPointF pos = tile->mapToScene(QPointF(tile->width() / 2, tile->height() / 2));
+            const QPoint px = (pos * frame.devicePixelRatio()).toPoint();
+            if (!frame.rect().contains(px))
+                return false;
+            const QColor pixel = frame.pixelColor(px);
+            observed = pixel.name();
+            return colorMatch(pixel);
+        })(), qPrintable(QStringLiteral("Expected %1 for %2; observed %3").arg(desc, compositeKey, observed)));
     }
 };
 
@@ -2264,7 +2270,17 @@ private slots:
             "    elif msg.get('cmd') == 'shutdown': break\n");
         QVERIFY(writeFile(mock, script));
         QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        QVERIFY(ui.init("delayed-grid", "en", false, seedCappedICloud, mock, true));
+        const auto seedWithoutPixels = [](const QString &data, const QString &root) {
+            if (!seedCappedICloud(data, root))
+                return false;
+            chitra::CatalogDb db(QDir(data).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            for (const QString &path : db.clearTiers({chitra::CacheTier::Preview}))
+                QFile::remove(QDir(root).filePath("cache/" + path));
+            return true; // model a first visit before any preview has been acquired
+        };
+        QVERIFY(ui.init("delayed-grid", "en", false, seedWithoutPixels, mock, true));
         ui.verifyTileRenderedColor("icloud|new-0", isGreenPixel, "warm thumbnail stays immediate");
         auto *warm = ui.visibleTile("icloud|new-0");
         QVERIFY(warm);
@@ -2288,9 +2304,188 @@ private slots:
         QVERIFY(ui.snapshot("ready"));
     }
 
-    // 9. F0.8c offline: with no sidecar, an evicted thumbnail's tile shows its placeholder
-    //    background (no stale or broken image), is asked for once, and is not retried in a loop.
-    void thumbnailCapOfflineShowsPlaceholderWithoutRetrying() {
+    void cachedThumbnailsDoNotInstantiatePreviews() {
+        UiHarness ui;
+        QVERIFY(ui.init("cached-without-preview-work", "en", false, seedCappedICloud));
+        ui.verifyTileRenderedColor("icloud|new-0", isGreenPixel, "sharp cached asset");
+        auto *tile = ui.visibleTile("icloud|new-0");
+        QVERIFY(tile);
+        QVERIFY2(!named(tile, "tilePreview"), "cached tiles must not instantiate a second image");
+        click(ui.window, named(ui.root, "granularity_years"));
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("years"));
+        auto *card = named(ui.root, "yearCard_2026");
+        QTRY_VERIFY(card != nullptr);
+        auto *hero = findItem(card, [](QQuickItem *item) {
+            return item->property("compositeKey").toString().startsWith("icloud|new-");
+        });
+        QVERIFY(hero);
+        QTRY_VERIFY(findItem(hero, [](QQuickItem *item) {
+            return item->property("paintedWidth").isValid() && item->property("status").toInt() == 1;
+        }));
+        QVERIFY2(!named(hero, "heroPreview"), "cached heroes must not instantiate a second image");
+    }
+
+    void mixedMediaKeepsCachedPixelsDuringReflow() {
+        UiHarness ui;
+        const auto seed = [](const QString &data, const QString &root) {
+            chitra::CatalogDb db(QDir(data).filePath("catalog.db"));
+            if (!db.open() || !db.upsertSource({"icloud", "icloud", "Synthetic", "{}", 0, 0}))
+                return false;
+            chitra::CacheManager cache(&db, QDir(root).filePath("cache"));
+            QVector<chitra::LightAsset> assets;
+            for (int i = 0; i < 72; ++i) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = QString(i % 2 == 0 ? "video-%1" : "photo-%1").arg(i);
+                a.filename = a.assetId + (i % 2 == 0 ? ".MP4" : ".HEIC");
+                a.flags = i % 2 == 0 ? chitra::FlagVideo : 0;
+                a.thumbChecksum = "t-" + a.assetId;
+                const QDate day = QDate(2026, 11, 15).addDays(-i / 6);
+                a.localDay = day.year() * 10000 + day.month() * 100 + day.day();
+                a.captureEpochMs = QDateTime(day, QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch() - i * 1000;
+                a.width = 96; a.height = 72;
+                QImage image(96, 72, QImage::Format_RGB32);
+                image.fill(i % 2 == 0 ? QColor("#208050") : QColor("#d02040"));
+                QByteArray png; QBuffer buffer(&png);
+                if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "PNG")
+                    || cache.storeBytes(a.thumbChecksum, chitra::CacheTier::Thumb, "png", png).isEmpty())
+                    return false;
+                assets.push_back(a);
+            }
+            return db.syncLocalAssets("icloud", assets);
+        };
+        QVERIFY(ui.init("video-cue-reflow", "en", false, seed));
+        ui.verifyTileRenderedColor("icloud|video-0", isGreenPixel, "known cached video poster");
+        for (const int width : {760, 1120, 800, 1000, 760, 1120}) {
+            ui.window->resize(width, 740);
+            ui.verifyTileRenderedColor("icloud|video-0", isGreenPixel, "same video after window reflow");
+        }
+
+    }
+
+    void gridPreviewRemainsVisibleDuringDelayedThumbnail_data() {
+        QTest::addColumn<bool>("light");
+        QTest::newRow("dark") << false;
+        QTest::newRow("light") << true;
+    }
+
+    void gridPreviewRemainsVisibleDuringDelayedThumbnail() {
+        QFETCH(bool, light);
+        UiHarness ui;
+        const QString blue = ui.dir.filePath("blue.png"), red = ui.dir.filePath("red.png");
+        const QString release = ui.dir.filePath("release"), mock = ui.dir.filePath("delayed-sync");
+        QVERIFY(saveSolidPng(blue, QColor("#2050d0")));
+        QVERIFY(saveSolidPng(red, QColor("#d02040")));
+        const QByteArray script = QByteArray(
+            "#!/usr/bin/env python3\nimport json, os, shutil, sys, time\nfrom pathlib import Path\n"
+            "args=sys.argv[1:]\ncache=Path(args[args.index('--cache-dir')+1])\n"
+            "red, release = ") + QStringLiteral("'%1', '%2'\n").arg(red, release).toUtf8() + QByteArray(
+            "for line in sys.stdin:\n"
+            "    msg=json.loads(line)\n"
+            "    if msg.get('cmd')=='auth_resume':\n"
+            "        print(json.dumps({'event':'auth_state','state':'authenticated'}),flush=True)\n"
+            "    elif msg.get('cmd')=='fetch_assets' and msg.get('tier')=='thumb':\n"
+            "        while not os.path.exists(release): time.sleep(0.01)\n"
+            "        for aid in msg.get('asset_ids',[]):\n"
+            "            rel='thumbs/test/'+aid+'.png'\n"
+            "            target=cache/rel\n"
+            "            target.parent.mkdir(parents=True,exist_ok=True)\n"
+            "            shutil.copy(red,target)\n"
+            "            print(json.dumps({'event':'asset_ready','asset_id':aid,'tier':'thumb','rel_path':rel,'cache_key':'t-'+aid}),flush=True)\n"
+            "    elif msg.get('cmd')=='shutdown': break\n");
+        QVERIFY(writeFile(mock, script));
+        QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const auto seed = [&blue](const QString &data, const QString &root) {
+            if (!seedCappedICloud(data, root))
+                return false;
+            chitra::CatalogDb db(QDir(data).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            chitra::CacheManager cache(&db, QDir(root).filePath("cache"));
+            return !cache.ensurePreview("t-old-0", blue).isEmpty();
+        };
+        QVERIFY(ui.init("preview-" + QString(light ? "light" : "dark"), "en", light, seed, mock, true));
+        auto *tile = ui.visibleTile("icloud|old-0");
+        QVERIFY(tile);
+        ui.verifyTileRenderedColor("icloud|old-0", isBluePixel, "recognizable preview while larger thumbnail is held");
+        auto *sharp = named(tile, "tileThumbnail");
+        QVERIFY(sharp);
+        QVERIFY(sharp->property("delayedLoad").toBool());
+        QTRY_COMPARE(sharp->property("status").toInt(), 2);
+        const QUrl pendingSource = sharp->property("source").toUrl();
+        // Preview readiness uses the same keyed notification as cache arrival.
+        // It must not cancel/restart the sharp request already in flight.
+        ui.backend->assetThumbReady("icloud|old-0");
+        QCOMPARE(sharp->property("source").toUrl(), pendingSource);
+        QVERIFY(!named(tile, "tilePhotoPlaceholder"));
+        QVERIFY(ui.snapshot("waiting"));
+        QVERIFY(writeFile(release, "ready"));
+        QTRY_COMPARE(named(tile, "tileThumbnail")->property("status").toInt(), 1);
+        QTRY_COMPARE(named(tile, "tileThumbnail")->opacity(), 1.0);
+        ui.verifyTileRenderedColor("icloud|old-0", isRedPixel, "sharp thumbnail replaces the same asset preview");
+        QVERIFY(ui.snapshot("ready"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void gridPreviewSurvivesCorruptThumbnailAndRecovers() {
+        UiHarness ui;
+        QString corrupt;
+        const auto seed = [&corrupt](const QString &data, const QString &root) {
+            if (!seedCappedICloud(data, root))
+                return false;
+            // This case isolates decode failure, rather than racing a startup
+            // cap pass that intentionally removes this newly reintroduced file.
+            QSettings settings(QDir(data).filePath("settings.ini"), QSettings::IniFormat);
+            settings.remove("cache/thumbnail_cap_gb");
+            settings.remove("cache/limit_gb");
+            settings.sync();
+            chitra::CatalogDb db(QDir(data).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            chitra::CacheManager cache(&db, QDir(root).filePath("cache"));
+            corrupt = cache.storeBytes("t-old-0", chitra::CacheTier::Thumb, "jpg", "broken thumbnail");
+            return !corrupt.isEmpty();
+        };
+        QVERIFY(ui.init("preview-corrupt", "en", false, seed));
+        auto *tile = ui.visibleTile("icloud|old-0");
+        QVERIFY(tile);
+        auto *image = named(tile, "tileThumbnail");
+        QVERIFY(image);
+        QTRY_COMPARE(image->property("status").toInt(), 3); // failed sharp decode keeps the preview
+        ui.verifyTileRenderedColor("icloud|old-0", isBluePixel, "preview remains after corrupt thumbnail decode");
+        QVERIFY(saveSolidPng(corrupt, QColor("#d02040")));
+        // The production signal for repaired/downloaded pixels; no input handler is invoked.
+        ui.backend->assetThumbReady("icloud|old-0");
+        QTRY_COMPARE(image->property("status").toInt(), 1);
+        QTRY_COMPARE(image->opacity(), 1.0);
+        ui.verifyTileRenderedColor("icloud|old-0", isRedPixel, "repaired thumbnail replaces preview");
+    }
+
+    void compressedYearKeepsPreviewOffline() {
+        UiHarness ui;
+        QVERIFY(ui.init("preview-years-offline", "en", false, seedCappedICloud));
+        click(ui.window, named(ui.root, "granularity_years"));
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("years"));
+        auto *card = named(ui.root, "yearCard_2015");
+        QTRY_VERIFY(card != nullptr);
+        auto *hero = findItem(card, [](QQuickItem *item) {
+            return item->property("compositeKey").toString().startsWith("icloud|old-");
+        });
+        QVERIFY(hero);
+        QTRY_VERIFY(named(hero, "heroPreview"));
+        auto *preview = named(hero, "heroPreview");
+        QTRY_VERIFY(preview->property("hasPreview").toBool());
+        ui.window->update();
+        QTest::qWait(50);
+        const QImage frame = ui.window->grabWindow();
+        const QPointF point = hero->mapToScene(QPointF(hero->width() / 2, hero->height() / 2));
+        const QPoint pixel = (point * frame.devicePixelRatio()).toPoint();
+        QVERIFY(frame.rect().contains(pixel));
+        QVERIFY(isBluePixel(frame.pixelColor(pixel)));
+    }
+
+    // Offline: an evicted thumbnail retains its known preview pixels, with no retry loop.
+    void thumbnailCapOfflineKeepsPreviewWithoutRetrying() {
         UiHarness ui;
         const auto failureShot = qScopeGuard([&] {
             if (QTest::currentTestFailed())
@@ -2309,23 +2504,11 @@ private slots:
             const QString key = QString("icloud|old-%1").arg(i);
             QTRY_VERIFY(ui.visibleTile(key) != nullptr);
             auto *tile = ui.visibleTile(key);
-            auto *image = findItem(tile, [](QQuickItem *it) {
-                return it->property("source").isValid() && it->property("status").isValid();
-            });
+            auto *image = named(tile, "tileThumbnail");
             QVERIFY(image);
-            QTRY_COMPARE(image->property("status").toInt(), 3); // Image.Error
-            QVERIFY(tile->isVisible());
-
-            QSignalSpy rendered(ui.window, &QQuickWindow::frameSwapped);
-            ui.window->update();
-            rendered.wait(1500);
-            const QImage frame = ui.window->grabWindow();
-            const QPointF pos = tile->mapToScene(QPointF(tile->width() / 4, tile->height() / 4));
-            const QColor pixel = frame.pixelColor((pos * frame.devicePixelRatio()).toPoint());
-            const QColor placeholder = tile->property("color").value<QColor>();
-            QVERIFY2(qAbs(pixel.red() - placeholder.red()) < 8 && qAbs(pixel.green() - placeholder.green()) < 8
-                         && qAbs(pixel.blue() - placeholder.blue()) < 8,
-                     qPrintable(QString("tile %1 shows %2, placeholder is %3").arg(key, pixel.name(), placeholder.name())));
+            QTRY_COMPARE(image->property("status").toInt(), 3); // sharp image is unavailable
+            ui.verifyTileRenderedColor(key, isBluePixel, "retained preview survives offline thumbnail miss");
+            QVERIFY(!named(tile, "tilePhotoPlaceholder"));
         }
         // Each tile asks while the initial layout settles (on offscreen at most twice as
         // sourceSize settles once; on a live tiling compositor the window may animate across

@@ -14,6 +14,8 @@ namespace chitra {
 namespace {
 
 CacheTier parseTier(const QString &tierStr) {
+    if (tierStr == QLatin1String("preview_source"))
+        return CacheTier::PreviewSource;
     if (tierStr == QLatin1String("display"))
         return CacheTier::Display;
     if (tierStr == QLatin1String("original"))
@@ -206,6 +208,7 @@ void ICloudSource::requestAssets(const QStringList &assetIds, CacheTier tier, bo
 }
 
 void ICloudSource::cancelAssetRequests(const QStringList &assetIds, CacheTier tier) {
+    emit assetRequestsCancelled(assetIds, tier);
     if (m_process.state() == QProcess::NotRunning || assetIds.isEmpty())
         return;
     QJsonArray ids;

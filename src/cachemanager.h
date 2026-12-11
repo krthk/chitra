@@ -56,7 +56,13 @@ public:
 
     // Decodes any Qt/kimageformats-supported image (JPEG, PNG, HEIC/HEIF, AVIF, WebP) with
     // EXIF auto-transform, optional target downscale, and Display P3 -> sRGB color conversion.
-    static QImage decodeImage(const QString &filePath, const QSize &targetSize = QSize());
+    static QImage decodeImage(const QString &filePath, const QSize &targetSize = QSize(),
+                              Qt::AspectRatioMode scaleMode = Qt::KeepAspectRatioByExpanding);
+
+    // Derived, persistent preview; callers run decoding/writes off the GUI thread.
+    // Maximum edge 192 px, JPEG quality 60. Never participates in larger-image eviction.
+    QString ensurePreview(const QString &cacheKey, const QString &thumbnailPath);
+    bool discardPreviewSource(const QString &cacheKey);
 
     // Saves a scaled JPEG thumbnail for a local image file into Tier 1.
     QString ensureLocalThumbnail(const QString &cacheKey, const QString &localFilePath, int maxDim = 480);
