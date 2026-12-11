@@ -3201,17 +3201,26 @@ private slots:
         for (int i = 0; i < 6; ++i)
             waylandWheel(ui.window, grid, -1);
         QTRY_VERIFY(grid->property("contentY").toReal() > start);
+        auto *scroller = grid->findChild<QObject *>("gridWheelScroller");
+        QVERIFY(scroller);
+        QVERIFY2(scroller->property("easing").toBool(), "the viewer must open mid-ease for this test to mean anything");
         pressKey(ui.window, Qt::Key_Return);
         QVERIFY(ui.backend->viewerOpen());
         QVERIFY(!grid->isVisible());
         QCOMPARE(ui.backend->viewerAsset().value("filename").toString(), QString("2026-12-0.png"));
+        // The hidden grid may round contentY to a whole pixel once (#66); a continued
+        // ease moves it by many pixels in 650 ms.
         const qreal openedY = grid->property("contentY").toReal();
         QTest::qWait(650);
-        QCOMPARE(grid->property("contentY").toReal(), openedY);
+        QVERIFY2(qAbs(grid->property("contentY").toReal() - openedY) < 1.0,
+                 qPrintable(QStringLiteral("grid moved from %1 to %2 behind the viewer")
+                                .arg(openedY).arg(grid->property("contentY").toReal())));
 
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(grid->isVisible());
-        QCOMPARE(grid->property("contentY").toReal(), openedY);
+        QVERIFY2(qAbs(grid->property("contentY").toReal() - openedY) < 1.0,
+                 qPrintable(QStringLiteral("grid moved from %1 to %2 while the viewer was open")
+                                .arg(openedY).arg(grid->property("contentY").toReal())));
         waylandWheel(ui.window, grid, -1);
         QTRY_VERIFY(grid->property("contentY").toReal() > openedY);
         pressKey(ui.window, Qt::Key_Home);
