@@ -65,6 +65,8 @@ public:
     void requestAsset(const QString &assetId, CacheTier tier, bool highPriority) override;
     void requestAssets(const QStringList &assetIds, CacheTier tier, bool highPriority) override;
     void cancelAssetRequests(const QStringList &assetIds, CacheTier tier) override;
+    bool requestVideoStream(const QString &assetId);
+    void cancelVideoStream();
 
 signals:
     void debugLogLine(const QString &line);
@@ -72,6 +74,8 @@ signals:
     void albumsChanged();
     void locationsChanged();
     void capabilitiesChanged();
+    // Empty URL requests the existing complete-download fallback.
+    void videoStreamReady(const QString &sourceId, const QString &assetId, const QString &url);
 
 private slots:
     void onReadyReadStdout();
@@ -92,6 +96,8 @@ private:
     QByteArray m_stdoutBuffer;
     QByteArray m_stderrBuffer;
     int m_nextId = 1;
+    int m_videoStreamRequest = 0;
+    bool m_videoStreaming = false;
     bool m_stopping = false;
     bool m_schemaErrorReported = false;
     QString m_authState = QStringLiteral("offline");
