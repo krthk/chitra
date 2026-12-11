@@ -263,7 +263,7 @@ ApplicationWindow {
     Shortcut {
         sequence: "0"
         enabled: !win.typing && (win.inMap || (backend.viewerOpen && !win.viewerIsVideo))
-        onActivated: win.inMap ? backend.mapController.fitAllPhotos() : viewerZoom.resetToFit()
+        onActivated: win.inMap ? backend.mapController.fitAllPhotos() : viewerZoom.zoomToFit()
     }
     Shortcut {
         sequence: "1"
@@ -284,7 +284,7 @@ ApplicationWindow {
             if (help.opened)
                 help.close()
             else if (backend.viewerOpen && viewerZoom.userZoomed)
-                viewerZoom.resetToFit()
+                viewerZoom.zoomToFit()
             else if (backend.viewerOpen)
                 win.leaveViewer()
             else if (win.inMap && backend.mapController.drawerOpen)
@@ -2218,17 +2218,22 @@ ApplicationWindow {
                                 Component.onCompleted: resetToFit()
 
                                 function clampPan() {
-                                    // Only an axis that overflows may be clamped. Centering a letterboxed
-                                    // axis here would move the point under the cursor while zooming in.
+                                    // An overflowing axis never shows a gap past the photo's edge, and a
+                                    // letterboxed one stays inside the viewport. Either way it is a clamp,
+                                    // not a recentre, so the point under the cursor holds while zooming in
+                                    // and an axis passes from letterboxed to overflowing without a jump.
                                     const sw = contentW * zoomScale
                                     const sh = contentH * zoomScale
-                                    if (sw > width)
-                                        originX = Math.min(0, Math.max(width - sw, originX))
-                                    if (sh > height)
-                                        originY = Math.min(0, Math.max(height - sh, originY))
+                                    originX = Math.min(Math.max(0, width - sw), Math.max(Math.min(0, width - sw), originX))
+                                    originY = Math.min(Math.max(0, height - sh), Math.max(Math.min(0, height - sh), originY))
                                 }
 
                                 function resetToFit() {
+                                    zoomAnim.stop()
+                                    applyFit()
+                                }
+
+                                function applyFit() {
                                     userZoomed = false
                                     zoomScale = fitScale
                                     originX = (width - contentW * zoomScale) / 2
@@ -2250,16 +2255,31 @@ ApplicationWindow {
                                     const minScale = allowBelowFit ? Math.min(fitScale, oneToOne) : fitScale
                                     next = Math.min(maxScale, Math.max(minScale, next))
                                     if (!allowBelowFit && next <= fitScale * 1.001) {
-                                        resetToFit()
+                                        applyFit()
                                         return
                                     }
-                                    const cx = (sx - originX) / zoomScale
-                                    const cy = (sy - originY) / zoomScale
+                                    const prev = zoomScale
+                                    const cx = (sx - originX) / prev
+                                    const cy = (sy - originY) / prev
+                                    const sw = contentW * next
+                                    const sh = contentH * next
+                                    let ox = sx - cx * next
+                                    let oy = sy - cy * next
+                                    // Zooming out stays anchored at the cursor only as far as the photo
+                                    // also closes in on centre in step with the scale, so it lands on
+                                    // the fitted position instead of snapping there.
+                                    if (next < prev && prev > fitScale) {
+                                        const t = Math.max(0, (next - fitScale) / (prev - fitScale))
+                                        const midX = (width - sw) / 2
+                                        const midY = (height - sh) / 2
+                                        const limX = Math.abs(originX - (width - contentW * prev) / 2) * t
+                                        const limY = Math.abs(originY - (height - contentH * prev) / 2) * t
+                                        ox = midX + Math.max(-limX, Math.min(limX, ox - midX))
+                                        oy = midY + Math.max(-limY, Math.min(limY, oy - midY))
+                                    }
                                     zoomScale = next
-                                    const sw = contentW * zoomScale
-                                    const sh = contentH * zoomScale
-                                    originX = sx - cx * next
-                                    originY = sy - cy * next
+                                    originX = ox
+                                    originY = oy
                                     // 100% of a photo smaller than the viewport is centered, not fitted.
                                     if (allowBelowFit) {
                                         if (sw <= width)
@@ -2267,6 +2287,7 @@ ApplicationWindow {
                                         if (sh <= height)
                                             originY = (height - sh) / 2
                                     }
+                                    clampPan()
                                     userZoomed = zoomScale > fitScale * 1.01
                                     if (userZoomed)
                                         detailTimer.restart()
@@ -2274,19 +2295,57 @@ ApplicationWindow {
                                         clearDetail()
                                 }
 
+                                // Wheel notches, keys and double-clicks glide to their scale. A step
+                                // that lands mid-glide retargets it from the scale it was heading to,
+                                // so a fast flick zooms as far as its notches add up to, smoothly.
+                                property real animScale: 1
+                                property real animX: 0
+                                property real animY: 0
+                                property bool animBelowFit: false
+                                readonly property bool zoomAnimating: zoomAnim.running
+                                readonly property real targetScale: zoomAnim.running ? zoomAnim.to : zoomScale
+
+                                NumberAnimation {
+                                    id: zoomAnim
+                                    target: viewerZoom
+                                    property: "animScale"
+                                    duration: 140
+                                    easing.type: Easing.OutCubic
+                                }
+                                onAnimScaleChanged: if (zoomAnim.running)
+                                    zoomAt(animX, animY, animScale, animBelowFit)
+
+                                function glideTo(sx, sy, next, allowBelowFit) {
+                                    const minScale = allowBelowFit ? Math.min(fitScale, oneToOne) : fitScale
+                                    next = Math.min(maxScale, Math.max(minScale, next))
+                                    zoomAnim.stop()
+                                    if (Math.abs(next - zoomScale) < 1e-6) {
+                                        zoomAt(sx, sy, next, allowBelowFit)
+                                        return
+                                    }
+                                    animX = sx
+                                    animY = sy
+                                    animBelowFit = allowBelowFit
+                                    animScale = zoomScale
+                                    zoomAnim.from = zoomScale
+                                    zoomAnim.to = next
+                                    zoomAnim.start()
+                                }
+
                                 function zoomBy(factor) {
-                                    zoomAt(width / 2, height / 2, zoomScale * factor, false)
+                                    glideTo(width / 2, height / 2, targetScale * factor, false)
                                 }
 
                                 function zoomIn() { zoomBy(1.25) }
                                 function zoomOut() { zoomBy(1 / 1.25) }
-                                function zoomActual() { zoomAt(width / 2, height / 2, oneToOne, true) }
+                                function zoomActual() { glideTo(width / 2, height / 2, oneToOne, true) }
+                                function zoomToFit() { glideTo(width / 2, height / 2, fitScale, false) }
 
                                 function toggleAt(sx, sy) {
                                     if (userZoomed)
-                                        resetToFit()
+                                        glideTo(sx, sy, fitScale, false)
                                     else
-                                        zoomAt(sx, sy, oneToOne, true)
+                                        glideTo(sx, sy, oneToOne, true)
                                 }
 
                                 function panBy(dx, dy) {
@@ -2304,12 +2363,18 @@ ApplicationWindow {
                                     detailTimer.restart()
                                 }
 
-                                function visibleRect() {
-                                    const x0 = Math.max(0, -originX / zoomScale)
-                                    const y0 = Math.max(0, -originY / zoomScale)
-                                    const x1 = Math.min(contentW, (width - originX) / zoomScale)
-                                    const y1 = Math.min(contentH, (height - originY) / zoomScale)
-                                    return { x: x0, y: y0, w: Math.max(0, x1 - x0), h: Math.max(0, y1 - y0) }
+                                // The visible part of the photo in content pixels, widened to whole
+                                // pixels of the file the region is decoded from (tierW x tierH), so the
+                                // decoded image lines up exactly with the base image under it.
+                                function visibleRect(tierW, tierH) {
+                                    const kx = tierW / contentW
+                                    const ky = tierH / contentH
+                                    const x0 = Math.max(0, Math.floor(-originX / zoomScale * kx))
+                                    const y0 = Math.max(0, Math.floor(-originY / zoomScale * ky))
+                                    const x1 = Math.min(tierW, Math.ceil((width - originX) / zoomScale * kx))
+                                    const y1 = Math.min(tierH, Math.ceil((height - originY) / zoomScale * ky))
+                                    return { x: x0 / kx, y: y0 / ky,
+                                             w: Math.max(0, x1 - x0) / kx, h: Math.max(0, y1 - y0) / ky }
                                 }
 
                                 function regionUrl(tier, rect) {
@@ -2318,10 +2383,10 @@ ApplicationWindow {
                                         return ""
                                     return "image://chitra/region/" + encodeURIComponent(key)
                                         + "?s=" + tier
-                                        + "&x=" + (rect.x / contentW).toFixed(5)
-                                        + "&y=" + (rect.y / contentH).toFixed(5)
-                                        + "&w=" + (rect.w / contentW).toFixed(5)
-                                        + "&h=" + (rect.h / contentH).toFixed(5)
+                                        + "&x=" + (rect.x / contentW).toFixed(7)
+                                        + "&y=" + (rect.y / contentH).toFixed(7)
+                                        + "&w=" + (rect.w / contentW).toFixed(7)
+                                        + "&h=" + (rect.h / contentH).toFixed(7)
                                 }
 
                                 function clearDetail() {
@@ -2339,10 +2404,12 @@ ApplicationWindow {
                                     }
                                     if (needsFullRes && !backend.viewerOriginalReady && !backend.viewerOriginalFailed)
                                         backend.requestViewerOriginal()
-                                    const rect = visibleRect()
+                                    const tier = (needsFullRes && backend.viewerOriginalReady) ? "original" : "display"
+                                    const original = tier === "original" || backend.viewerDisplayWidth <= 0
+                                    const rect = visibleRect(original ? contentW : backend.viewerDisplayWidth,
+                                                             original ? contentH : backend.viewerDisplayHeight)
                                     if (rect.w < 1 || rect.h < 1)
                                         return
-                                    const tier = (needsFullRes && backend.viewerOriginalReady) ? "original" : "display"
                                     const url = regionUrl(tier, rect)
                                     const out = Qt.size(
                                         Math.max(1, Math.ceil(rect.w * zoomScale * dpr)),
@@ -2460,7 +2527,6 @@ ApplicationWindow {
                                     property size outSize: Qt.size(1, 1)
                                     asynchronous: true
                                     cache: false
-                                    smooth: false
                                     fillMode: Image.Stretch
                                     z: 1
                                     x: viewerZoom.originX + cx * viewerZoom.zoomScale
@@ -2482,7 +2548,6 @@ ApplicationWindow {
                                     property size outSize: Qt.size(1, 1)
                                     asynchronous: true
                                     cache: false
-                                    smooth: false
                                     fillMode: Image.Stretch
                                     z: 1
                                     x: viewerZoom.originX + cx * viewerZoom.zoomScale
@@ -2567,7 +2632,14 @@ ApplicationWindow {
                                             factor = Math.pow(1.25, wheel.angleDelta.y / 120)
                                         else
                                             return
-                                        viewerZoom.zoomAt(wheel.x, wheel.y, viewerZoom.zoomScale * factor, false)
+                                        // A touchpad streams many small steps: follow it directly. A
+                                        // mouse notch glides, adding up with notches still in flight.
+                                        if (factor !== 1 && wheel.phase !== Qt.NoScrollPhase) {
+                                            zoomAnim.stop()
+                                            viewerZoom.zoomAt(wheel.x, wheel.y, viewerZoom.zoomScale * factor, false)
+                                        } else {
+                                            viewerZoom.glideTo(wheel.x, wheel.y, viewerZoom.targetScale * factor, false)
+                                        }
                                         wheel.accepted = true
                                     }
                                 }
@@ -2586,8 +2658,10 @@ ApplicationWindow {
                                     enabled: backend.viewerOpen && !win.viewerIsVideo
                                     property real startScale: 1
                                     onActiveChanged: {
-                                        if (active)
+                                        if (active) {
+                                            zoomAnim.stop()
                                             startScale = viewerZoom.zoomScale
+                                        }
                                         else
                                             viewerZoom.scheduleDetail()
                                     }
@@ -3180,7 +3254,8 @@ ApplicationWindow {
         }
         standardButtons: Dialog.Close
         onOpened: {
-            budgetSpinBox.value = backend.originalsBudgetGb
+            cacheLimitSpinBox.value = backend.cacheLimitGb > 0 ? backend.cacheLimitGb
+                                                               : Math.max(1, Math.round(backend.cacheLimitInForceGb))
             backend.refreshCacheStats()
         }
 
@@ -3198,15 +3273,21 @@ ApplicationWindow {
                     const _lang = translator.language
                     if (!debugDialog.opened)
                         return ""
-                    return qsTr("Thumbnails: %1 MB · Originals: %2 MB / %3 GB")
-                        .arg(backend.cacheThumbMb.toLocaleString(Qt.locale(), 'f', 1))
-                        .arg(backend.cacheOriginalsMb.toLocaleString(Qt.locale(), 'f', 1))
-                        .arg(backend.originalsBudgetGb)
+                    const loc = Qt.locale()
+                    let lines = [qsTr("Cache: %1 GB of %2 GB (thumbnails %3 GB, opened photos and videos %4 GB)")
+                        .arg(((backend.cacheThumbMb + backend.cacheOriginalsMb) / 1024).toLocaleString(loc, 'f', 1))
+                        .arg(backend.cacheLimitInForceGb.toLocaleString(loc, 'f', 1))
+                        .arg((backend.cacheThumbMb / 1024).toLocaleString(loc, 'f', 1))
+                        .arg((backend.cacheOriginalsMb / 1024).toLocaleString(loc, 'f', 1))]
+                    if (backend.cacheLowDisk)
+                        lines.push(qsTr("Disk nearly full: the cache is held to %1 GB until space is freed")
+                            .arg(backend.cacheLimitInForceGb.toLocaleString(loc, 'f', 1)))
+                    return lines.join("\n")
                 }
             }
 
             // Thumbnail disk use (F0.8c): files on disk, the whole library at today's
-            // average size, and the optional cap from settings.ini.
+            // average size, and how far back the cache limit kept them.
             Label {
                 objectName: "thumbnailDiskLabel"
                 Layout.fillWidth: true
@@ -3224,15 +3305,9 @@ ApplicationWindow {
                             .arg(backend.thumbnailFiles.toLocaleString(loc, 'f', 0))
                             .arg(Math.max(backend.allCount, backend.thumbnailFiles).toLocaleString(loc, 'f', 0))
                             .arg((backend.thumbnailProjectedMb / 1024).toLocaleString(loc, 'f', 1)))
-                    if (backend.thumbnailCapGb <= 0)
-                        lines.push(qsTr("Thumbnail cap: none, every thumbnail stays on disk"))
-                    else if (!isNaN(backend.thumbnailsKeptSince.getTime()))
-                        lines.push(qsTr("Thumbnail cap: %1 GB. Thumbnails from %2 on stay on disk; older ones download again when shown")
-                            .arg(backend.thumbnailCapGb.toLocaleString(loc, 'f', 1))
+                    if (!isNaN(backend.thumbnailsKeptSince.getTime()))
+                        lines.push(qsTr("Thumbnails from %1 on stay on disk; older ones download again when shown")
                             .arg(backend.thumbnailsKeptSince.toLocaleDateString(loc, "MMMM yyyy")))
-                    else
-                        lines.push(qsTr("Thumbnail cap: %1 GB, not reached")
-                            .arg(backend.thumbnailCapGb.toLocaleString(loc, 'f', 1)))
                     return lines.join("\n")
                 }
             }
@@ -3242,19 +3317,41 @@ ApplicationWindow {
                 spacing: 10
 
                 Label {
-                    text: qsTr("Originals cache budget (GB)")
+                    text: qsTr("Cache limit (GB)")
                     font.pixelSize: 13
                     Layout.fillWidth: true
                 }
 
+                // Auto sizes the limit from the disk (10%); turning it off fixes the limit,
+                // starting from the one in force so nothing is evicted by the click itself.
+                // A plain toggle button: a Material CheckBox's indicator image loads every
+                // image-format plugin (and Qt Widgets) at startup.
+                SecondaryButton {
+                    objectName: "cacheLimitAutoButton"
+                    text: qsTr("Auto")
+                    checkable: true
+                    checked: backend.cacheLimitGb === 0
+                    focusPolicy: Qt.StrongFocus
+                    Accessible.name: qsTr("Size the cache limit automatically from the disk")
+                    onToggled: {
+                        if (checked) {
+                            backend.cacheLimitGb = 0
+                        } else {
+                            cacheLimitSpinBox.value = Math.max(1, Math.round(backend.cacheLimitInForceGb))
+                            backend.cacheLimitGb = cacheLimitSpinBox.value
+                        }
+                    }
+                }
+
                 SpinBox {
-                    id: budgetSpinBox
-                    objectName: "originalsBudgetSpinBox"
+                    id: cacheLimitSpinBox
+                    objectName: "cacheLimitSpinBox"
                     from: 1
-                    to: 100
-                    value: backend.originalsBudgetGb
+                    to: 1000
+                    enabled: backend.cacheLimitGb > 0
                     editable: true
-                    onValueModified: backend.originalsBudgetGb = value
+                    Accessible.name: qsTr("Cache limit in GB")
+                    onValueModified: backend.cacheLimitGb = value
                 }
             }
 

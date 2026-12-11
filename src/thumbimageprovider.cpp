@@ -240,10 +240,15 @@ public:
             return {};
         const int W = oriented.width();
         const int H = oriented.height();
-        const int x = qBound(0, int(std::floor(nx * W)), W - 1);
-        const int y = qBound(0, int(std::floor(ny * H)), H - 1);
-        const int r = qBound(x + 1, int(std::ceil((nx + nw) * W)), W);
-        const int b = qBound(y + 1, int(std::ceil((ny + nh) * H)), H);
+        // The viewer snaps its rect to this file's pixel grid and places the result at
+        // exactly that rect, so absorb the URL's decimal rounding instead of growing the
+        // rect by a pixel; a grown rect is stretched into the smaller one and the detail
+        // shifts against the base image when it appears.
+        constexpr double kSlack = 1e-3;
+        const int x = qBound(0, int(std::floor(nx * W + kSlack)), W - 1);
+        const int y = qBound(0, int(std::floor(ny * H + kSlack)), H - 1);
+        const int r = qBound(x + 1, int(std::ceil((nx + nw) * W - kSlack)), W);
+        const int b = qBound(y + 1, int(std::ceil((ny + nh) * H - kSlack)), H);
         return chitra::region::decodeRegion(path, QRect(x, y, r - x, b - y), out, cancelled);
     }
 
