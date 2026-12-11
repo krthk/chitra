@@ -147,6 +147,7 @@ void Backend::initialize(bool autoStartICloud) {
     const QString savedStyle = settings.value(QStringLiteral("ui/timeline_style"), QStringLiteral("fisheye")).toString();
     m_timelineStyle = (savedStyle == QLatin1String("heatmap")) ? QStringLiteral("heatmap") : QStringLiteral("fisheye");
     m_heatmapPinned = settings.value(QStringLiteral("ui/heatmap_pinned"), true).toBool();
+    m_syncPaused = settings.value(QStringLiteral("icloud/sync_paused"), false).toBool();
     m_albumSortOrder = normalizeAlbumSortOrder(
         settings.value(QStringLiteral("albums/sort_order"), QStringLiteral("recent")).toString());
     m_thumbCapBytes = ThumbnailCap::readCapBytes(m_opts.dataDir);
@@ -272,6 +273,7 @@ void Backend::initialize(bool autoStartICloud) {
 
     m_icloudSource = std::make_unique<ICloudSource>(&m_db, &m_cache, m_opts.sessionDir, m_opts.syncExecutable,
                                                     m_opts.icloudWrites);
+    m_icloudSource->setSyncPaused(m_syncPaused);
     attachSource(m_icloudSource.get());
     connect(m_icloudSource.get(), &ICloudSource::videoStreamReady, this,
             [this](const QString &sourceId, const QString &assetId, const QString &url) {
@@ -2949,6 +2951,18 @@ void Backend::refreshNow() {
         if (m_activeSourceId.isEmpty() || m_activeSourceId == local->sourceId())
             local->refresh();
     }
+}
+
+void Backend::setSyncPaused(bool paused) {
+    if (m_syncPaused == paused)
+        return;
+    m_syncPaused = paused;
+    QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
+    settings.setValue(QStringLiteral("icloud/sync_paused"), paused);
+    appendDebugLog(paused ? QStringLiteral("iCloud sync paused.") : QStringLiteral("iCloud sync resumed."));
+    if (m_icloudSource)
+        m_icloudSource->setSyncPaused(paused);
+    emit syncChanged();
 }
 
 void Backend::onWindowActivated() {
