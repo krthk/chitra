@@ -542,7 +542,11 @@ double meanAbsDiff(const QImage &a, const QImage &b) {
 
 #ifdef CHITRA_HAVE_LIBHEIF
 // heif_context_encode_grid ignores image_orientation; add_grid_image writes the irot box.
-bool writeHeifGrid(const QString &path, const QList<QColor> &colors, int tile, heif_orientation orientation) {
+// A size smaller than the 2x2 grid pads the right and bottom tiles, as cameras do.
+bool writeHeifGrid(const QString &path, const QList<QColor> &colors, int tile, heif_orientation orientation,
+                   QSize size = {}) {
+    if (!size.isValid())
+        size = QSize(tile * 2, tile * 2);
     heif_context *ctx = heif_context_alloc();
     heif_encoder *encoder = nullptr;
     heif_image_handle *grid = nullptr;
@@ -559,7 +563,7 @@ bool writeHeifGrid(const QString &path, const QList<QColor> &colors, int tile, h
     heif_encoding_options *opts = heif_encoding_options_alloc();
     opts->image_orientation = orientation;
     const heif_error gridErr = heif_context_add_grid_image(
-        ctx, uint32_t(tile * 2), uint32_t(tile * 2), 2, 2, opts, &grid);
+        ctx, uint32_t(size.width()), uint32_t(size.height()), 2, 2, opts, &grid);
     heif_encoding_options_free(opts);
     if (gridErr.code != heif_error_Ok || !grid)
         return false;
@@ -5106,6 +5110,38 @@ private slots:
         const QImage rotated = chitra::region::decodeRegion(dir.filePath("grid-r.heic"), QRect(8, 8, 16, 16), QSize(16, 16));
         const QColor tl = rotated.pixelColor(8, 8);
         QVERIFY2(tl.blue() > 200 && tl.red() < 60 && tl.green() < 60, qPrintable(tl.name()));
+
+        // A camera's grid is rarely a whole number of tiles: the padding of the right and
+        // bottom tiles lands on the left or top once rotated or mirrored, and every tile then
+        // starts that far further up-left. iPhone portraits are mostly rotated, so a region
+        // decoded at the wrong shift showed another part of the photo while zoomed.
+        const QList<std::pair<heif_orientation, const char *>> transforms{
+            {heif_orientation_normal, "normal"},
+            {heif_orientation_rotate_90_cw, "rotate-90"},
+            {heif_orientation_rotate_180, "rotate-180"},
+            {heif_orientation_rotate_270_cw, "rotate-270"},
+            {heif_orientation_flip_horizontally, "mirror"},
+            {heif_orientation_flip_vertically, "flip"},
+            {heif_orientation_rotate_90_cw_then_flip_horizontally, "rotate-90-mirror"},
+            {heif_orientation_rotate_90_cw_then_flip_vertically, "rotate-90-flip"},
+        };
+        for (const auto &[orientation, name] : transforms) {
+            const QString path = dir.filePath(QStringLiteral("padded-%1.heic").arg(name));
+            QVERIFY(writeHeifGrid(path, colors, 64, orientation, QSize(120, 100)));
+            QImageReader full(path);
+            full.setAutoTransform(true);
+            const QImage oracle = full.read().convertToFormat(QImage::Format_RGB32);
+            if (oracle.isNull())
+                QSKIP("no Qt HEIF image plugin for the oracle");
+            const QSize size = chitra::region::orientedSize(path);
+            QCOMPARE(size, oracle.size());
+            // Off-centre, so a shift by the padding moves tile edges through it.
+            const QRect r(size.width() / 4, size.height() / 3, size.width() / 2, size.height() / 2);
+            const QImage region = chitra::region::decodeRegion(path, r, r.size());
+            QCOMPARE(region.size(), r.size());
+            QVERIFY2(meanAbsDiff(region, oracle.copy(r)) < 6.0,
+                     qPrintable(QStringLiteral("%1: diff %2").arg(name).arg(meanAbsDiff(region, oracle.copy(r)))));
+        }
 #endif
     }
 
@@ -5276,6 +5312,7 @@ private slots:
         QVERIFY(!offline.viewerOriginalLoading());
         QCOMPARE(offline.errorMessage(), QString());
     }
+
 };
 
 int main(int argc, char *argv[]) {
