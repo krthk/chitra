@@ -23,6 +23,7 @@
 #include <memory>
 #include <optional>
 
+#include "cachelimit.h"
 #include "cachemanager.h"
 #include "catalogloader.h"
 #include "catalogdb.h"
@@ -35,6 +36,7 @@
 #include "photorowmodel.h"
 #include "syncbridge.h"
 #include "thumbimageprovider.h"
+#include "thumbnailcap.h"
 
 namespace chitra {
 
@@ -102,15 +104,18 @@ class Backend : public QObject {
     Q_PROPERTY(QString noticeMessage READ noticeMessage NOTIFY noticeChanged)
     Q_PROPERTY(bool debugLogEnabled READ debugLogEnabled WRITE setDebugLogEnabled NOTIFY debugLogChanged)
     Q_PROPERTY(QStringList debugLogs READ debugLogs NOTIFY debugLogChanged)
-    Q_PROPERTY(int originalsBudgetGb READ originalsBudgetGb WRITE setOriginalsBudgetGb NOTIFY cacheChanged)
+    // Cache limit for every cached photo file: 0 = Auto (sized from the disk) or a fixed
+    // number of GB; the limit in force after the low-disk guard, and whether it lowered it.
+    Q_PROPERTY(int cacheLimitGb READ cacheLimitGb WRITE setCacheLimitGb NOTIFY cacheChanged)
+    Q_PROPERTY(double cacheLimitInForceGb READ cacheLimitInForceGb NOTIFY cacheChanged)
+    Q_PROPERTY(bool cacheLowDisk READ cacheLowDisk NOTIFY cacheChanged)
     Q_PROPERTY(double cacheThumbMb READ cacheThumbMb NOTIFY cacheChanged)
     Q_PROPERTY(double cacheOriginalsMb READ cacheOriginalsMb NOTIFY cacheChanged)
     // Thumbnail disk use (F0.8c): files on disk, what every photo in the library would
-    // take at today's average, the optional cap (0 = none) and, once a cap pass has run,
-    // the capture date from which it removed nothing (invalid otherwise).
+    // take at today's average and, once the cache limit has removed old thumbnails, the
+    // capture date from which it removed nothing (invalid otherwise).
     Q_PROPERTY(int thumbnailFiles READ thumbnailFiles NOTIFY cacheChanged)
     Q_PROPERTY(double thumbnailProjectedMb READ thumbnailProjectedMb NOTIFY cacheChanged)
-    Q_PROPERTY(double thumbnailCapGb READ thumbnailCapGb CONSTANT)
     Q_PROPERTY(QDate thumbnailsKeptSince READ thumbnailsKeptSince NOTIFY cacheChanged)
     Q_PROPERTY(QString activeMonthLabel READ activeMonthLabel NOTIFY activeMonthChanged)
     Q_PROPERTY(QString gridGranularity READ gridGranularity WRITE setGridGranularity NOTIFY gridGranularityChanged)
@@ -229,13 +234,14 @@ public:
     bool debugLogEnabled() const { return m_debugLogEnabled; }
     void setDebugLogEnabled(bool enabled);
     QStringList debugLogs() const { return m_debugLogs; }
-    int originalsBudgetGb() const { return m_originalsBudgetGb; }
-    void setOriginalsBudgetGb(int gb);
+    int cacheLimitGb() const;
+    void setCacheLimitGb(int gb);
+    double cacheLimitInForceGb() const;
+    bool cacheLowDisk() const { return m_cacheLimit.lowDisk; }
     double cacheThumbMb() const;
     double cacheOriginalsMb() const;
     int thumbnailFiles() const { return m_thumbFiles; }
     double thumbnailProjectedMb() const;
-    double thumbnailCapGb() const;
     QDate thumbnailsKeptSince() const;
     QString activeMonthLabel() const { return m_activeMonthLabel; }
     QString gridGranularity() const { return m_gridGranularity; }
@@ -459,9 +465,9 @@ private:
     void startAsyncClipboardCopy(const QString &localPath);
     void startAsyncClipboardFileCopy(const dragout::Source &src);
     static void copyBytesAtomically(const QString &srcPath, const QString &destPath, QString *errorOut);
-    void scheduleOriginalsBudgetEnforce();
-    void runOriginalsBudgetEnforce();
-    void applyCacheStats(qint64 thumbBytes, int thumbFiles, qint64 originalsBytes);
+    void scheduleCacheLimitEnforce();
+    void runCacheLimitEnforce();
+    void applyCacheStats(const ThumbnailDiskUsage &usage, const CacheLimit &limit);
     void failPendingTransfersForSource(const QString &sourceId);
     void appendDebugLog(const QString &line);
     void updateActiveMonthForRow(int rowIndex);
@@ -552,7 +558,6 @@ private:
     QString m_noticeMessage;
     bool m_debugLogEnabled = false;
     QStringList m_debugLogs;
-    int m_originalsBudgetGb = 4;
 
     PickerPurpose m_pickerPurpose = PickerPurpose::None;
     QVector<LightAsset> m_pendingExportAssets;
@@ -612,7 +617,8 @@ private:
     qint64 m_lastThumbBytes = -1;
     int m_thumbFiles = 0;
     int m_thumbKeptSinceDay = 0;
-    std::optional<qint64> m_thumbCapBytes;
+    std::optional<qint64> m_cacheLimitFixedBytes; // unset: Auto
+    CacheLimit m_cacheLimit;                      // from the last pass; 0 until then
     std::atomic<bool> m_stopping{false};
     qint64 m_thumbBudgetBytes = ThumbImageProvider::kDefaultThumbBudgetBytes;
     int m_thumbTilePixels = 0;
