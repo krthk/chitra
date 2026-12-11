@@ -201,6 +201,42 @@ void waylandWheel(QQuickWindow *window, QQuickItem *item, int notches, int gapMs
     QCoreApplication::sendEvent(window, &event);
 }
 
+// A two-finger touchpad scroll as Qt Wayland delivers it: ScrollUpdate events (no
+// ScrollBegin) whose angleDelta is 12 x the unrounded pixel distance and whose pixelDelta
+// is rounded, then ScrollEnd. libinput sends them about every 8 ms; pass gapMs to space
+// them in real time when the receiver measures finger speed.
+void touchpadScroll(QQuickWindow *window, const QPointF &scenePos, int angleDeltaY, int events,
+                    int gapMs = 0) {
+    const QPointF global = window->mapToGlobal(scenePos);
+    const auto send = [&](Qt::ScrollPhase phase, int angle) {
+        QWheelEvent event(scenePos, global, QPoint(0, qRound(angle / 12.0)), QPoint(0, angle), Qt::NoButton,
+                          Qt::NoModifier, phase, false, Qt::MouseEventNotSynthesized, waylandSeatDevice());
+        event.setTimestamp(QTest::lastMouseTimestamp += 8);
+        QCoreApplication::sendEvent(window, &event);
+    };
+    for (int i = 0; i < events; ++i) {
+        send(Qt::ScrollUpdate, angleDeltaY);
+        if (gapMs > 0)
+            QTest::qWait(gapMs);
+    }
+    send(Qt::ScrollEnd, 0);
+}
+
+// A touchpad pinch as Qt Wayland delivers it (zwp_pointer_gestures): native zoom gestures
+// whose value is the scale change since the previous event.
+void touchpadPinch(QQuickWindow *window, const QPointF &scenePos, const QList<qreal> &steps) {
+    const QPointF global = window->mapToGlobal(scenePos);
+    const auto send = [&](Qt::NativeGestureType type, qreal value) {
+        QNativeGestureEvent event(type, waylandSeatDevice(), 2, scenePos, scenePos, global, value, QPointF());
+        event.setTimestamp(QTest::lastMouseTimestamp += 8);
+        QCoreApplication::sendEvent(window, &event);
+    };
+    send(Qt::BeginNativeGesture, 0);
+    for (qreal step : steps)
+        send(Qt::ZoomNativeGesture, step);
+    send(Qt::EndNativeGesture, 0);
+}
+
 void pressKey(QQuickWindow *window, Qt::Key key, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
     if (!window->isActive()) {
         window->requestActivate();
@@ -3229,6 +3265,125 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // The zoom column stays one clean stack: equal buttons on one axis, each icon's ink
+    // centred on its button (font glyphs for + − ◎ sat off-centre and in mixed weights),
+    // and the buttons zoom by one level and fit.
+    void mapZoomControlsAlignAndWork() {
+        UiHarness ui;
+        QVERIFY(ui.init("map-zoom-controls", "en", false, seedInfoCatalog));
+        click(ui.window, named(ui.root, "navMap"));
+        auto *map = ui.backend->mapController();
+        QTRY_VERIFY(!map->loading());
+        const QStringList names{"mapZoomInButton", "mapZoomOutButton", "mapZoomFitButton"};
+        QList<QQuickItem *> buttons;
+        for (const QString &name : names) {
+            auto *b = named(ui.root, name);
+            QVERIFY2(b && b->isVisible(), qPrintable(name));
+            buttons << b;
+        }
+        settle(ui.window);
+        const QImage frame = ui.window->grabWindow();
+        const qreal dpr = frame.devicePixelRatio();
+        for (int i = 0; i < buttons.size(); ++i) {
+            QQuickItem *b = buttons[i];
+            const QRectF r = b->mapRectToScene(QRectF(0, 0, b->width(), b->height()));
+            QCOMPARE(r.width(), buttons[0]->width());
+            QCOMPARE(r.height(), buttons[0]->height());
+            QCOMPARE(r.left(), buttons[0]->mapRectToScene(QRectF(0, 0, 1, 1)).left());
+            // Centroid of the icon's ink, weighted by how far each pixel is from the background.
+            const QRect px((r.topLeft() * dpr).toPoint(), (r.size() * dpr).toSize());
+            const QColor bg = frame.pixelColor(px.left() + 3, px.top() + px.height() / 2);
+            double sum = 0, sx = 0, sy = 0;
+            for (int y = px.top(); y <= px.bottom(); ++y) {
+                for (int x = px.left(); x <= px.right(); ++x) {
+                    const QColor c = frame.pixelColor(x, y);
+                    const double d = std::abs(c.red() - bg.red()) + std::abs(c.green() - bg.green())
+                                     + std::abs(c.blue() - bg.blue());
+                    if (d < 90)
+                        continue;
+                    sum += d;
+                    sx += d * (x + 0.5);
+                    sy += d * (y + 0.5);
+                }
+            }
+            QVERIFY2(sum > 0, qPrintable(names[i] + " has no visible icon"));
+            const QPointF ink(sx / sum / dpr, sy / sum / dpr);
+            const QPointF off = ink - r.center();
+            QVERIFY2(std::abs(off.x()) <= 0.75 && std::abs(off.y()) <= 0.75,
+                     qPrintable(QStringLiteral("%1 icon is %2,%3 px off centre").arg(names[i]).arg(off.x()).arg(off.y())));
+        }
+
+        map->setCenterAndZoom(0, 0, 4);
+        click(ui.window, buttons[0]);
+        QTRY_VERIFY(std::abs(map->zoom() - 5) < 0.001);
+        click(ui.window, buttons[1]);
+        QTRY_VERIFY(std::abs(map->zoom() - 4) < 0.001);
+        map->fitAllPhotos();
+        const double fitZoom = map->zoom();
+        const double fitLon = map->centerLon();
+        map->setCenterAndZoom(-60, 120, 3);
+        click(ui.window, buttons[2]);
+        QTRY_VERIFY(std::abs(map->zoom() - fitZoom) < 0.001 && std::abs(map->centerLon() - fitLon) < 0.001);
+        QVERIFY(ui.snapshot("zoom-controls"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // A touchpad pinch zooms the map around the fingers, both ways, without the zoom of
+    // the scroll libinput reports just before it. The map had no pinch handler, so
+    // pinching on a Wayland touchpad did nothing.
+    void mapTouchpadPinchZoomsAroundFingers() {
+        UiHarness ui;
+        QVERIFY(ui.init("map-pinch", "en", false, seedInfoCatalog));
+        click(ui.window, named(ui.root, "navMap"));
+        auto *map = ui.backend->mapController();
+        QTRY_VERIFY(!map->loading());
+        auto *surface = named(ui.root, "mapPanArea");
+        QVERIFY(surface);
+        settle(ui.window);
+        map->setCenterAndZoom(10, 20, 4);
+        const QPointF local(surface->width() * 0.7, surface->height() * 0.35);
+        const auto lonLatAt = [&] {
+            const double worldPx = 256.0 * std::pow(2.0, map->zoom());
+            const double wx = (map->centerLon() + 180.0) / 360.0 + (local.x() - map->viewportWidth() / 2) / worldPx;
+            const double latRad = map->centerLat() * M_PI / 180.0;
+            const double wy = (1.0 - std::log(std::tan(latRad) + 1.0 / std::cos(latRad)) / M_PI) / 2.0
+                              + (local.y() - map->viewportHeight() / 2) / worldPx;
+            return QPointF(wx, wy);
+        };
+        const QPointF before = lonLatAt();
+
+        // Spread the fingers: 10 steps of +5% ~ x1.63, about 0.7 zoom levels in.
+        touchpadPinch(ui.window, surface->mapToScene(local), QList<qreal>(10, 0.05));
+        const double zoomedIn = map->zoom();
+        QVERIFY2(zoomedIn > 4.5 && zoomedIn < 4.9, qPrintable(QString::number(zoomedIn)));
+        const QPointF after = lonLatAt();
+        const double driftPx = QLineF(before, after).length() * 256.0 * std::pow(2.0, zoomedIn);
+        QVERIFY2(driftPx < 1.0, qPrintable(QStringLiteral("point under fingers moved %1 px").arg(driftPx)));
+
+        // Pinch closed zooms back out.
+        touchpadPinch(ui.window, surface->mapToScene(local), QList<qreal>(10, -0.05));
+        QVERIFY2(map->zoom() < zoomedIn - 0.5, qPrintable(QString::number(map->zoom())));
+
+        // libinput often starts a pinch as a short two-finger scroll, which zooms the map
+        // the other way first. The pinch takes that back: only the pinch's zoom remains.
+        map->setCenterAndZoom(10, 20, 4);
+        touchpadScroll(ui.window, surface->mapToScene(local), -40, 10);
+        QVERIFY2(map->zoom() < 3.5, qPrintable(QString::number(map->zoom())));
+        touchpadPinch(ui.window, surface->mapToScene(local), QList<qreal>(10, 0.05));
+        const double expected = 4 + std::log2(std::pow(1.05, 10));
+        QVERIFY2(std::abs(map->zoom() - expected) < 0.02,
+                 qPrintable(QStringLiteral("zoom %1, expected %2").arg(map->zoom()).arg(expected)));
+
+        // A deliberate scroll zoom long before a pinch is kept.
+        map->setCenterAndZoom(10, 20, 4);
+        touchpadScroll(ui.window, surface->mapToScene(local), -40, 10);
+        const double scrolled = map->zoom();
+        QTest::qWait(150);
+        touchpadPinch(ui.window, surface->mapToScene(local), QList<qreal>(10, 0.05));
+        QVERIFY2(std::abs(map->zoom() - (scrolled + expected - 4)) < 0.02, qPrintable(QString::number(map->zoom())));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void mapWheelZoomKeepsPixelsWhileReplacementTilesWait() {
         UiHarness ui;
         QVERIFY(ui.init("map-zoom", "en", false, seedInfoCatalog));
@@ -3718,6 +3873,81 @@ private slots:
             QVERIFY(y() >= grid->property("originY").toReal() - 0.5);
         }
         QTRY_VERIFY(grid->property("atYBeginning").toBool());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // 13b. Two-finger touchpad scrolling is as quick as the wheel. Recorded on a MacBook
+    //      trackpad under Hyprland (Omarchy's 0.4 scroll_factor), a fast flick is ~10
+    //      events of ~15 px and moved the grid only ~330 px: a couple of rows. Now a slow
+    //      swipe tracks the unrounded finger distance, a flick goes several screens by
+    //      coasting after the fingers lift, landing the fingers stops the coast, and the
+    //      top bound holds.
+    void touchpadScrollIsPreciseAndCoasts() {
+        UiHarness ui;
+        QVERIFY(ui.init("touchpad-scroll", "en", false, seedMultiYearCatalog));
+        auto *grid = named(ui.root, "gridList");
+        QVERIFY(grid);
+        QTRY_VERIFY(grid->property("count").toInt() > 50);
+        settle(ui.window);
+        const QPointF at = grid->mapToScene(QPointF(grid->width() / 2, grid->height() / 2));
+        auto y = [grid] { return grid->property("contentY").toReal(); };
+        auto settled = [&] {
+            qreal last = -1e9;
+            for (int i = 0; i < 200 && qAbs(y() - last) > 0.01; ++i) {
+                last = y();
+                QTest::qWait(30);
+            }
+            return y();
+        };
+
+        // A slow swipe of quarter-pixel steps: pixelDelta rounds those to 0, so only the
+        // unrounded angleDelta moves the view. Too slow to coast even if the events bunch up.
+        const qreal y0 = y();
+        touchpadScroll(ui.window, at, -3, 20, 8);
+        const qreal slowEnd = y();
+        QVERIFY2(qAbs((slowEnd - y0) - 15.0) <= 2.0,
+                 qPrintable(QStringLiteral("20 quarter-pixel steps moved %1 px, expected 15").arg(slowEnd - y0)));
+        QCOMPARE(settled(), slowEnd);
+
+        // A fast flick keeps going after the fingers lift, then comes to rest.
+        const qreal flickStart = y();
+        touchpadScroll(ui.window, at, -180, 10, 8);
+        const qreal atLift = y();
+        QTest::qWait(60);
+        QVERIFY2(y() > atLift + 1.0, "the view stopped dead when the fingers lifted");
+        const qreal flick = settled() - flickStart;
+        QVERIFY2(flick >= 3 * grid->height(),
+                 qPrintable(QStringLiteral("a fast flick moved only %1 px (%2 px viewport)")
+                                .arg(flick).arg(grid->height())));
+
+        // Fingers landing mid-coast stop it where they land. Resting fingers send nothing
+        // (Qt Wayland passes on no hold gesture), so landing shows up as a few tiny moves,
+        // often in the coast's own direction: those must not relaunch it.
+        touchpadScroll(ui.window, at, -180, 10, 8);
+        QTest::qWait(40);
+        touchpadScroll(ui.window, at, -6, 4, 8);
+        const qreal caught = y();
+        QTest::qWait(150);
+        QVERIFY2(qAbs(y() - caught) < 0.5, qPrintable(QStringLiteral("coast went on %1 px").arg(y() - caught)));
+
+        // Flicking again mid-coast in the same direction does build up speed.
+        touchpadScroll(ui.window, at, -180, 10, 8);
+        QTest::qWait(40);
+        const qreal second = y();
+        touchpadScroll(ui.window, at, -180, 10, 8);
+        QVERIFY2(settled() - second > flick,
+                 qPrintable(QStringLiteral("a repeated flick moved %1 px, a single one %2 px").arg(y() - second).arg(flick)));
+
+        // Flicking back up stops exactly at the top, never past it.
+        for (int i = 0; i < 40 && !grid->property("atYBeginning").toBool(); ++i) {
+            touchpadScroll(ui.window, at, 240, 10, 8);
+            for (int f = 0; f < 10; ++f) {
+                QTest::qWait(16);
+                QVERIFY(y() >= grid->property("originY").toReal() - 0.5);
+            }
+        }
+        settled();
+        QCOMPARE(y(), grid->property("originY").toReal());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

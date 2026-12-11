@@ -618,15 +618,58 @@ Item {
                         if (root.controller)
                             root.controller.zoomAt(1.5, mouse.x, mouse.y)
                     }
+                    // Zoom applied by the latest touchpad scroll gesture, so a pinch can undo it.
+                    property real scrollZoom: 0
+                    property real scrollAnchorX: 0
+                    property real scrollAnchorY: 0
+                    property double scrollLastMs: 0
+
                     onWheel: function(wheel) {
                         if (!root.controller)
                             return
+                        if (wheel.phase !== Qt.NoScrollPhase) {
+                            const now = Date.now()
+                            if (now - scrollLastMs > 150)
+                                scrollZoom = 0
+                            scrollLastMs = now
+                        }
                         const delta = wheel.angleDelta.y !== 0
                             ? (wheel.angleDelta.y / 120.0) * 0.3
                             : (wheel.pixelDelta.y / 120.0) * 0.5
                         if (Math.abs(delta) > 0.001) {
+                            const before = root.controller.zoom
                             root.controller.zoomAt(delta, wheel.x, wheel.y)
+                            if (wheel.phase !== Qt.NoScrollPhase) {
+                                scrollZoom += root.controller.zoom - before
+                                scrollAnchorX = wheel.x
+                                scrollAnchorY = wheel.y
+                            }
                             wheel.accepted = true
+                        }
+                    }
+
+                    // Touchpad pinch (a native zoom gesture on Wayland) zooms around the fingers.
+                    PinchHandler {
+                        target: null
+                        property real lastScale: 1
+                        onActiveChanged: {
+                            lastScale = 1
+                            // libinput often reads the first ~100 ms of a pinch as a two-finger
+                            // scroll, which zooms the map (often the wrong way) just before the
+                            // pinch starts. Take that zoom back.
+                            if (active && root.controller && Date.now() - mapPanArea.scrollLastMs < 100
+                                    && mapPanArea.scrollZoom !== 0) {
+                                root.controller.zoomAt(-mapPanArea.scrollZoom,
+                                                       mapPanArea.scrollAnchorX, mapPanArea.scrollAnchorY)
+                            }
+                            mapPanArea.scrollZoom = 0
+                        }
+                        onActiveScaleChanged: {
+                            if (!root.controller || activeScale <= 0)
+                                return
+                            root.controller.zoomAt(Math.log2(activeScale / lastScale),
+                                                   centroid.position.x, centroid.position.y)
+                            lastScale = activeScale
                         }
                     }
                 }
@@ -813,114 +856,134 @@ Item {
                     }
                 }
 
-                // Floating Zoom + Fit controls (bottom-right; shifts cleanly above overlay drawer)
+                // Floating Zoom + Fit controls (bottom-right; shifts cleanly above overlay drawer).
+                // Icons are drawn from rectangles, not glyphs: font glyphs for + − ◎ differ in
+                // weight and sit off their visual centre, so the column looked misaligned.
                 Rectangle {
                     id: zoomControls
                     objectName: "mapZoomControls"
+                    readonly property int buttonSize: 34
+                    readonly property real innerRadius: Math.max(0, radius - 1)
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
                     anchors.rightMargin: 16
                     anchors.bottomMargin: clusterDrawer.visible ? (clusterDrawer.height + 26) : 16
                     z: 30
-                    width: 38
-                    height: 114
+                    width: buttonSize + 2
+                    height: zoomColumn.implicitHeight + 2
                     radius: Math.min(10, root.cornerRadius + 2)
                     color: root.hudBg
                     border.color: root.hudBorder
                     border.width: 1
 
+                    component MapHudButton: AbstractButton {
+                        id: hudButton
+                        // 0 = top, 1 = middle, 2 = bottom: only the outer corners are rounded.
+                        property int slot: 1
+                        Layout.preferredWidth: zoomControls.buttonSize
+                        Layout.preferredHeight: zoomControls.buttonSize
+                        focusPolicy: Qt.NoFocus
+                        hoverEnabled: true
+                        Accessible.role: Accessible.Button
+                        Accessible.name: text
+                        background: Rectangle {
+                            topLeftRadius: hudButton.slot === 0 ? zoomControls.innerRadius : 0
+                            topRightRadius: topLeftRadius
+                            bottomLeftRadius: hudButton.slot === 2 ? zoomControls.innerRadius : 0
+                            bottomRightRadius: bottomLeftRadius
+                            color: hudButton.down ? root.selectionColor
+                                                  : (hudButton.hovered ? root.surfaceColor : "transparent")
+                        }
+                    }
+
+                    component HudSeparator: Rectangle {
+                        Layout.preferredWidth: zoomControls.buttonSize
+                        Layout.preferredHeight: 1
+                        color: root.hudBorder
+                    }
+
                     ColumnLayout {
-                        anchors.fill: parent
+                        id: zoomColumn
+                        anchors.centerIn: parent
                         spacing: 0
 
-                        Button {
+                        MapHudButton {
                             id: zoomInBtn
                             objectName: "mapZoomInButton"
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            focusPolicy: Qt.NoFocus
-                            Accessible.role: Accessible.Button
-                            Accessible.name: qsTr("Zoom in")
-                            text: "+"
+                            slot: 0
+                            text: qsTr("Zoom in")
                             onClicked: {
                                 if (root.controller)
                                     root.controller.zoomIn()
                             }
-                            background: Rectangle {
-                                radius: Math.min(9, root.cornerRadius + 1)
-                                color: zoomInBtn.down ? root.selectionColor : (zoomInBtn.hovered ? root.surfaceColor : "transparent")
-                            }
-                            contentItem: Label {
-                                text: zoomInBtn.text
-                                font.pixelSize: 18
-                                font.bold: true
-                                color: root.foregroundColor
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
+                            contentItem: Item {
+                                Rectangle {
+                                    anchors.centerIn: parent
+                                    width: 12; height: 2; radius: 1
+                                    color: root.foregroundColor
+                                }
+                                Rectangle {
+                                    anchors.centerIn: parent
+                                    width: 2; height: 12; radius: 1
+                                    color: root.foregroundColor
+                                }
                             }
                         }
 
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 1
-                            color: root.hudBorder
-                        }
+                        HudSeparator {}
 
-                        Button {
+                        MapHudButton {
                             id: zoomOutBtn
                             objectName: "mapZoomOutButton"
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            focusPolicy: Qt.NoFocus
-                            Accessible.role: Accessible.Button
-                            Accessible.name: qsTr("Zoom out")
-                            text: "−"
+                            text: qsTr("Zoom out")
                             onClicked: {
                                 if (root.controller)
                                     root.controller.zoomOut()
                             }
-                            background: Rectangle {
-                                color: zoomOutBtn.down ? root.selectionColor : (zoomOutBtn.hovered ? root.surfaceColor : "transparent")
-                            }
-                            contentItem: Label {
-                                text: zoomOutBtn.text
-                                font.pixelSize: 18
-                                font.bold: true
-                                color: root.foregroundColor
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
+                            contentItem: Item {
+                                Rectangle {
+                                    anchors.centerIn: parent
+                                    width: 12; height: 2; radius: 1
+                                    color: root.foregroundColor
+                                }
                             }
                         }
 
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 1
-                            color: root.hudBorder
-                        }
+                        HudSeparator {}
 
-                        Button {
+                        MapHudButton {
                             id: zoomFitBtn
                             objectName: "mapZoomFitButton"
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            focusPolicy: Qt.NoFocus
-                            Accessible.role: Accessible.Button
-                            Accessible.name: qsTr("Fit all photos")
-                            text: "◎"
+                            slot: 2
+                            text: qsTr("Fit all photos")
                             onClicked: {
                                 if (root.controller)
                                     root.controller.fitAllPhotos()
                             }
-                            background: Rectangle {
-                                radius: Math.min(9, root.cornerRadius + 1)
-                                color: zoomFitBtn.down ? root.selectionColor : (zoomFitBtn.hovered ? root.surfaceColor : "transparent")
-                            }
-                            contentItem: Label {
-                                text: zoomFitBtn.text
-                                font.pixelSize: 14
-                                color: root.foregroundColor
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
+                            // Four corner brackets: "fit to frame".
+                            contentItem: Item {
+                                Repeater {
+                                    model: 4
+                                    delegate: Item {
+                                        id: bracket
+                                        required property int index
+                                        readonly property bool isRight: index % 2 === 1
+                                        readonly property bool isBottom: index >= 2
+                                        width: 5; height: 5
+                                        x: parent.width / 2 + (isRight ? 2 : -7)
+                                        y: parent.height / 2 + (isBottom ? 2 : -7)
+                                        Rectangle {
+                                            x: 0; y: bracket.isBottom ? 3 : 0
+                                            width: 5; height: 2; radius: 1
+                                            color: root.foregroundColor
+                                        }
+                                        Rectangle {
+                                            x: bracket.isRight ? 3 : 0; y: 0
+                                            width: 2; height: 5; radius: 1
+                                            color: root.foregroundColor
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
