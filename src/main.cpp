@@ -1,6 +1,5 @@
 // chitra — Lightweight Apple Photos viewer for Linux.
 
-#include <vector>
 #include <QDir>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -26,8 +25,10 @@
 int main(int argc, char *argv[]) {
     // Before any thread exists, so every arena uses the same threshold (F0.8c).
     chitra::memory::tuneAllocator();
-    // #58 warn-band evidence (do not merge): 4 MiB of touched memory held for the app's life.
-    static std::vector<char> ballast(4 << 20, 1);
+    // #58 warning evidence (do not merge): a deterministic ~1% loaded binary increase.
+    static const volatile char ballast[128 * 1024] = {1};
+    if (ballast[0] == 0)
+        return 2;
 
     // bin/bench counts objects and SQL statements from the very first one.
     if (qEnvironmentVariableIsSet("CHITRA_BENCH"))
