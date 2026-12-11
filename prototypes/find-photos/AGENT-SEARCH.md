@@ -17,6 +17,20 @@ The installed `omarchy-default-agent` reports `claude`. The installed `/usr/bin/
 
 Start with a Claude adapter because it is the owner's chosen harness. Discover its executable and use supported CLI/session configuration; do not extract tokens or modify global agent settings. Treat other adapters as explicit follow-up scope, with a clear unsupported-provider fallback to manual filters.
 
+## Small live feasibility spike
+
+A headless call through the configured `claude` CLI successfully returned this exact structured plan for the fictional request “Favorite videos under 30 seconds, capture date newest first”:
+
+```json
+{"type":"video","favorite":true,"durationMaxSeconds":30,"sort":"captured-desc"}
+```
+
+The process ran in an empty disposable directory with no built-in tools (`--tools ""`), no MCP servers (`--strict-mcp-config` plus an empty config), user/project settings excluded, hooks disabled, no session persistence and a 45-second guard. No library records or images were supplied. Exit code 0, `is_error` false, exact schema output matched. Raw evidence is retained locally at `/tmp/chitra-agent-spike-corrected.json`; the executed command is in `/tmp/chitra-agent-spike-corrected.py`.
+
+The first attempt used `--bare`, which the installed help explicitly says bypasses OAuth/keychain auth and requires an API key/helper. It returned `Not logged in · Please run /login`; no login was attempted. Removing that OAuth-incompatible flag, while retaining explicit tool/MCP/settings restrictions, allowed the normal configured CLI authentication to work. First-attempt evidence is retained at `/tmp/chitra-agent-spike.json`. No credentials were extracted or global configuration changed.
+
+This is one real interpretation check, not an NL quality evaluation, enforced OS sandbox demonstration, image-capability test, latency benchmark or embedded UI integration. The webpage remains scripted. Full adapter isolation, account compatibility and error handling still need design and tests.
+
 ## Proposed boundary
 
 ```mermaid

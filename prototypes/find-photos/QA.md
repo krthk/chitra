@@ -8,7 +8,8 @@
 | Static serving and HTML resource integrity | PASS | 23 static files: exact served bytes, unique IDs and all local resource references exist |
 | Whitespace | PASS | `git diff --check` |
 | Browser rendering/input/focus, light/dark, narrow layout | NOT_RUN | CUA previously reported `The browser access host is unavailable`; no recovery evidence, so browser checks were not retried. No current screenshot captured/reviewed |
-| Real agent invocation, vision and image transmission | NOT_RUN | Deliberately a scripted interaction study, no provider requests or uploads; no real-account access |
+| Real metadata interpretation spike | PASS (one fictional request) | Configured Claude CLI, no built-in/MCP tools, exact structured plan, exit 0; no photo records/images. See AGENT-SEARCH.md for both attempts and limits |
+| Web-to-agent integration, vision and image transmission | NOT_RUN | Webpage remains scripted; no web provider calls or image uploads |
 | Native build/full suite/container/release/performance/desktop/live | N/A for this edit | Standalone prototype/docs only, no native source changes; see prior native CI failure below |
 
 Command: `node --test prototypes/find-photos/model.test.mjs prototypes/find-photos/assistant.test.mjs`. Both new test attempts are retained in `/tmp/chitra-prototype-v2-tests.log` and `/tmp/chitra-prototype-v2-tests-fixed.log`. The first exposed no summer still in the regular media/month fixture pattern; one known still was moved to July and its identity pinned. A second expectation incorrectly ordered an old-photo result by capture instead of added date; it was corrected after checking both dates. The fixed run passes 15 tests.
