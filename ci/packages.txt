@@ -21,3 +21,5 @@ libde265
 python
 uv
 noto-fonts
+# CI-only: callgrind instruction counts of hot paths (bin/bench --part static, #58)
+valgrind

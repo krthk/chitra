@@ -50,7 +50,7 @@ Run `./bin/qa --container pr` from any directory: CI's `pr` profile in the same
 pinned container (podman or docker; the first run builds the image from `ci/`). Its
 scorecard has one line per core journey (`tests/journeys.json`). Add
 `./bin/qa --container sanitizer` when the change-risk table calls for it. CI runs
-`pr`, `sanitizer` and `bench` on the PR; watch them (`gh pr checks`) and act on
+`pr`, `sanitizer`, `bench-runtime` and `bench-static` on the PR; watch them (`gh pr checks`) and act on
 failures. The bench and other timing-sensitive checks gate only in CI, because
 several agents share the development machine. `./bin/qa ci` reproduces all of CI
 locally when you need to debug a CI-only failure. Land PRs with `bin/land <pr>`,

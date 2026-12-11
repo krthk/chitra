@@ -19,7 +19,7 @@ coverage is in `tests/chitra_tests.cpp`, `tests/qa_ui_tests.cpp` and `sync/tests
 | Clipboard/export | Clipboard bytes or decoded pixels; exported bytes, duplicate names, cancel, write failure; real second-application paste/drag for desktop integration changes |
 | Portal/D-Bus | App behavior with injected picker, request/response/cancel/error contract against a private bus or mock backend; real portal smoke on supported desktop |
 | Packaging/startup | Staged CLI/GUI, resource and sidecar lookup, installed package in a disposable prefix/VM, upgrade of existing synthetic state |
-| Performance-sensitive | Fixed workload and hardware/backend; before/after idle CPU/RSS, memory growth, startup/scroll latency and queue size. No screenshot capture during timed sections. `./bin/qa bench` (or `bin/bench --compare`) on a quiet machine gives the fixed 300k workload and baseline |
+| Performance-sensitive | Fixed workload and hardware/backend; before/after idle CPU/RSS, memory growth, startup/scroll latency and queue size. No screenshot capture during timed sections. `./bin/qa bench` compares the fixed 300k workload with the PR's base on one machine; a deliberate regression needs a `Perf-Accepted` line |
 
 For failure handling, assert both the failure result and recovery. A mock must
 replace the external boundary while exercising production application logic.

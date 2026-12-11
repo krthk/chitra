@@ -78,7 +78,7 @@ These budgets are **product requirements**, not aspirations. They are measured b
 | Scroll / fling | **No dropped frames** at display refresh (60/120 Hz) | p99 frame time < 1 frame interval during scripted fling |
 | Viewer next/prev (cached display image) | **≤ 50 ms** | Neighbors are prefetched |
 | Idle CPU (window unfocused or hidden) | **0%** (no timers, no polling) | Only event-driven wakeups |
-| RSS, browsing 300k library | **≤ 168 MB** (post-F0.8 baseline 152 MB + 10%) | Steady-state VmRSS after fling, viewer and resize, offscreen software renderer. Gated in CI by `bin/bench --compare`. Was 553 MB before F0.8 |
+| RSS, browsing 300k library | **≤ 168 MB** (post-F0.8 baseline 152 MB + 10%) | Steady-state VmRSS after fling, viewer and resize, offscreen software renderer. CI gates RSS against each PR's base (README "Benchmarking"). Was 553 MB before F0.8 |
 | RSS of optional modules when unused | **0 bytes** | Video player and future intelligence code load lazily and unload when done |
 | Search keystroke → results updated | **≤ 50 ms** (300k) | Indexed SQL or in-RAM filtering only |
 | Row layout recompute on resize | **≤ 10 ms** (300k) | Includes the justified layout |
@@ -96,11 +96,11 @@ These budgets are **product requirements**, not aspirations. They are measured b
 
 ## Feature gate (every PR)
 
-- [ ] CI's `bench` job shows no budget regression. For changes that target performance, also paste `bin/bench --compare` before/after numbers from a quiet machine into the PR.
+- [ ] CI's `bench-runtime` and `bench-static` jobs show no unaccepted regression. For changes that target performance, also paste base/head `bin/bench --base-build-dir <base>` numbers from a quiet machine into the PR.
 - [ ] No new work on the GUI thread (I/O, decoding, SQL writes); verified by the GUI-thread watchdog (F0.2).
 - [ ] Optional subsystems are not loaded at startup (`bin/bench --startup-modules` shows an unchanged module list).
 - [ ] Acceptance-criteria table written per the chitra-qa change-risk checklist, with evidence for each row.
-- [ ] `./bin/qa --container pr` passes locally (core journeys included) and CI's `pr`, `sanitizer` and `bench` jobs pass on the PR. Report the scorecard path, plus any FAIL or NOT_RUN checks. UI changes also run `./bin/qa release` with the PNGs inspected.
+- [ ] `./bin/qa --container pr` passes locally (core journeys included) and CI's `pr`, `sanitizer`, `bench-runtime` and `bench-static` jobs pass on the PR. Report the scorecard path, plus any FAIL or NOT_RUN checks. UI changes also run `./bin/qa release` with the PNGs inspected.
 - [ ] Unit/QML tests added; `bin/test` green; `qmllint` clean. iCloud writes are tested against a mocked CloudKit.
 - [ ] Respects the library model: no Chitra-only user data, and no path that deletes local data except an iCloud deletion or expiry.
 - [ ] Every new shortcut appears in the `?` overlay and the README; all new strings are in `en.json` and `da.json`.
@@ -150,6 +150,8 @@ These are **out of scope**. Agents should push back if asked to build them witho
 ## Owner decisions
 
 These decisions explain why the backlog looks the way it does. Don't reopen them without the owner.
+
+**QA timing authority (#84).** ✅ **Decided (2026-12-10):** Use hosted CI with timing gates supported by calibration evidence. Structural and memory comparisons gate PRs on the same runner; timing metrics gate only where repeated measurements support useful sensitivity. Other timings remain explicit reports. Defer dedicated performance hardware until evidence shows a need. The required local gate stays `bin/qa --container pr`; `bin/qa ci` is optional.
 
 **Q1. Write-back to iCloud?** ✅ **Decided:** Yes, for **favorite, hide, delete (to Recently Deleted, with restore) and upload**. If Apple's API breaks, disable it in a release or fix forward. All writes go behind the `icloud.writes` switch and capability flags. Album editing is a separate question (Q15).
 

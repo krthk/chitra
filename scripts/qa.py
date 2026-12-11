@@ -15,9 +15,12 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import qa_bench_base  # noqa: E402
 import qa_journeys  # noqa: E402
 
-PROFILES = ("pr", "release", "sanitizer", "desktop", "live-probe", "bench", "ci")
+PROFILES = ("pr", "release", "sanitizer", "desktop", "live-probe", "bench", "bench-runtime", "bench-static", "ci")
+# bench = both parts in one run; CI runs each part as its own job (bench/benchlib.py).
+BENCH_PARTS = {"bench": "all", "bench-runtime": "runtime", "bench-static": "static"}
 JOURNEYS = Path(__file__).resolve().parents[1] / "tests/journeys.json"
 
 
@@ -25,7 +28,8 @@ CONTAINER_FLAG = "CHITRA_QA_IN_CONTAINER"
 
 
 def build_dir_for_profile(root: Path, profile: str, build_root: Path | None = None) -> Path:
-    return (build_root or root / "build") / f"qa-{profile}"
+    # The bench parts share one Release build (and its base build).
+    return (build_root or root / "build") / ("qa-bench" if profile in BENCH_PARTS else f"qa-{profile}")
 
 
 def cmake_generator() -> str:
@@ -119,7 +123,7 @@ def container_image_tag(ci_dir: Path) -> str:
 
 
 def container_run_command(runtime: str, image: str, root: Path, git_common_dir: Path,
-                          inner: list, uid: int, gid: int) -> list:
+                          inner: list, uid: int, gid: int, extra_env: dict | None = None) -> list:
     """Run `inner` in the CI image as the calling user, with the checkout mounted at its
     own path (CMake caches and evidence paths stay valid) and the git directory
     read-only (a worktree's .git lives outside the checkout)."""
@@ -129,6 +133,8 @@ def container_run_command(runtime: str, image: str, root: Path, git_common_dir: 
            "-e", f"CCACHE_DIR={container_build / 'ccache'}",
            "-e", f"UV_CACHE_DIR={container_build / 'uv-cache'}",
            "-e", f"UV_PROJECT_ENVIRONMENT={container_build / 'sync-venv'}"]
+    for key, value in sorted((extra_env or {}).items()):
+        cmd += ["-e", f"{key}={value}"]
     if not git_common_dir.is_relative_to(root):
         cmd += ["-v", f"{git_common_dir}:{git_common_dir}:ro"]
     cmd += ["--userns=keep-id"] if Path(runtime).name == "podman" else ["--user", f"{uid}:{gid}"]
@@ -161,8 +167,21 @@ def run_in_container(root: Path, profile: str, args) -> int:
     if args.output:
         qa_args += ["--output", str(args.output.resolve())]
     inner = ["bash", "-c", f"{CONTAINER_SIDECAR_SYNC} && exec python3 scripts/qa.py " + shlex.join(qa_args)]
+    extra_env = {k: v for k, v in os.environ.items()
+                 if k in ("CHITRA_BENCH_BASE", "CHITRA_BENCH_MODE", "CHITRA_BENCH_ROUNDS")}
+    if profile == "ci" or profile in BENCH_PARTS:
+        extra_env.update(bench_context_on_host(root, container_build))
     return subprocess.run(container_run_command(runtime, image, root, git_common_dir, inner,
-                                                os.getuid(), os.getgid())).returncode
+                                                os.getuid(), os.getgid(), extra_env)).returncode
+
+
+def bench_context_on_host(root: Path, build_root: Path) -> dict:
+    """The base and the PR's Perf-Accepted context, read where `gh` and its login are
+    (the host), so a container run sees the same PR body and labels as CI."""
+    base = qa_bench_base.resolve(root, dict(os.environ))
+    path = build_root / "bench-context.json"
+    path.write_text(json.dumps(qa_bench_base.context(root, base["sha"], dict(os.environ)), indent=2) + "\n")
+    return {"CHITRA_BENCH_BASE": base["sha"], "CHITRA_BENCH_MODE": base["mode"], "CHITRA_BENCH_CONTEXT": str(path)}
 
 
 FAILURE_MARKERS = ("FAIL!", "FAIL:", "***Failed", "AssertionError", "Traceback", "runtime error:",
@@ -194,7 +213,7 @@ def check_journeys(report: dict, artifacts: Path, test_reports: Path) -> None:
             shutil.copyfile(xml, kept / xml.name)
         qt = qa_journeys.qt_results(kept)
     compare = artifacts / "bench-compare.json"
-    bench = qa_journeys.bench_results(compare) if compare.is_file() else None
+    bench = qa_journeys.bench_results([compare]) if compare.is_file() else None
     if qt is None and bench is None:
         return
     rows = qa_journeys.evaluate(qa_journeys.load(JOURNEYS), qt, ran, bench)
@@ -236,7 +255,8 @@ def write_report(artifacts, report):
     scope_label = {
         "desktop": "Chitra native desktop QA (Wayland/GPU, isolated synthetic catalog)",
         "live-probe": "Chitra opt-in live iCloud probe (cached session recheck)",
-        "bench": "Chitra performance bench (300k synthetic library, offscreen software rendering)",
+        **{p: f"Chitra performance bench, {part} part (300k synthetic library, this commit vs its base)"
+           for p, part in BENCH_PARTS.items()},
     }.get(profile, "Chitra offline QA")
     lines = [f"# {scope_label}", "", f"Result: **{'PASS' if report['passed'] else 'FAIL'}**",
              f"Profile: {profile}; commit: `{report['commit']}`; dirty: {report['dirty']}",
@@ -256,12 +276,12 @@ def write_report(artifacts, report):
             "real portals, accessibility/screen reader, performance budgets, live iCloud, and packaged upgrade verification.",
             "Use the release checklist for applicability and evidence; this report is not release approval.", "",
         ]
-    elif profile == "bench":
+    elif profile in BENCH_PARTS:
+        base = report.get("bench_base") or {}
         lines += [
-            "", "This result compares offscreen/software-rendered performance (RSS, idle CPU and wakeups,",
-            "startup modules, startup/viewer/layout/fling timings) with `bench/baseline.json`; metrics are in",
-            "[bench.json](bench.json) and the comparison table in the bench log. Timings only gate on the",
-            "baseline's host and are advisory elsewhere; check the recorded load average before trusting them.", "",
+            "", f"Base: `{base.get('sha', '?')}` ({base.get('reason', '?')}), mode {base.get('mode', '?')}. Both builds",
+            "ran on this machine in alternating order; the verdicts are in the bench log and",
+            "[bench-compare.json](bench-compare.json), the samples in [bench.json](bench.json).", "",
             "Additional evidence: **NOT_RUN** — correctness tests (`./bin/qa pr`), real Wayland/GPU frame pacing",
             "(`bin/bench --platform wayland`), performance on a real library, and visual review.", "",
         ]
@@ -358,6 +378,8 @@ def main():
     (artifacts / "source-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
     build_root = args.build_root.resolve() if args.build_root else root / "build"
+    # Read before the step environment drops CHITRA_* variables; GITHUB_* picks the base on CI.
+    bench_env = {k: v for k, v in os.environ.items() if k.startswith(("CHITRA_BENCH_", "GITHUB_"))}
     build = build_dir_for_profile(root, args.profile, build_root)
     generator = cmake_generator()
     drop_tree_of_other_generator(build, generator)
@@ -419,14 +441,31 @@ def main():
                                   "sys.exit(0 if p.is_file() else 'Missing sync/.venv — run: cd sync && uv sync --frozen')"]),
                 ("live-probe", [sys.executable, root / "scripts/qa_live_probe.py", build / "chitra"]),
             ]
-        elif args.profile == "bench":
+        elif args.profile in BENCH_PARTS:
+            base = qa_bench_base.resolve(root, bench_env)
+            report["bench_base"] = base
+            context = Path(bench_env["CHITRA_BENCH_CONTEXT"]) if bench_env.get("CHITRA_BENCH_CONTEXT") \
+                else artifacts / "bench-context.json"
+            base_cmake = [f"-DCMAKE_CXX_COMPILER_LAUNCHER={ccache}"] if ccache else []
             steps = [
                 ("configure", configure),
-                ("build", ["cmake", "--build", build, "--target", "chitra", "chitra_bench_fixture", f"-j{args.jobs}"]),
-                # bin/bench builds its own clean HOME/XDG sandbox and never starts the sidecar.
-                ("bench", [sys.executable, root / "bin/bench", "--no-build", "--build-dir", build,
-                           "--compare", "--out", artifacts / "bench.json"]),
+                ("build", ["cmake", "--build", build, "--target", "chitra", "chitra_bench_fixture",
+                           "chitra_bench_hotpaths", f"-j{args.jobs}"]),
+                ("base-build", [sys.executable, root / "scripts/qa_bench_base.py", "build", "--base", base["sha"],
+                                "--build-root", build_root, "--head-build", build, "--jobs", str(args.jobs),
+                                "--", *base_cmake]),
             ]
+            if not bench_env.get("CHITRA_BENCH_CONTEXT"):
+                steps.append(("bench-context", [sys.executable, root / "scripts/qa_bench_base.py", "context",
+                                                "--base", base["sha"], "--out", context]))
+            # bin/bench builds its own clean HOME/XDG sandboxes and never starts the sidecar.
+            steps.append(("bench", [sys.executable, root / "bin/bench", "--no-build", "--build-dir", build,
+                                    "--base-build-dir", qa_bench_base.binaries_dir(build_root, base["sha"]),
+                                    "--base-label", base["sha"], "--head-label", report["commit"],
+                                    "--part", BENCH_PARTS[args.profile], "--mode", base["mode"],
+                                    "--context", context, "--out", artifacts / "bench.json",
+                                    *(["--rounds", bench_env["CHITRA_BENCH_ROUNDS"]]
+                                      if bench_env.get("CHITRA_BENCH_ROUNDS") else [])]))
         elif args.profile == "desktop":
             steps = [
                 ("configure", configure),
@@ -462,14 +501,15 @@ def main():
         for stale in test_reports.glob("*.xml"):
             stale.unlink()  # a previous run's verdicts must not count for this one
         if args.build_only:
-            steps = [step for step in steps if step[0] in ("configure", "build")]
+            steps = [step for step in steps if step[0] in ("configure", "build", "base-build")]
         failed = False
         try:
             for name, command in steps:
                 if failed:
                     report["steps"].append({"name": name, "status": "NOT_RUN", "log": ""})
                     continue
-                timeout = 600 if name in ("build", "bench") else (240 if name in ("tests", "desktop-ui-tests") else 180)
+                timeout = (1500 if name in ("bench", "base-build") else 600 if name == "build"
+                           else 240 if name in ("tests", "desktop-ui-tests") else 180)
                 result = execute_step(name, command, root, env, artifacts, timeout=timeout)
                 report["steps"].append(result)
                 failed = result["status"] != "PASS"

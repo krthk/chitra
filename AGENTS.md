@@ -109,8 +109,13 @@ wrong, missed a step or cost you time, fix it in the same change.
 
 The owner's top priority: the app must always feel instant, use little memory and
 CPU, and never lag while navigating. If a feature needs a performance trade-off,
-**stop and discuss it** instead of shipping a regression. Budgets are in `docs/product.md`
-and gated by `bin/bench --compare` / `./bin/qa bench`. Invariants:
+**stop and discuss it** instead of shipping a regression. Budgets are in `docs/product.md`.
+CI gates every PR against its base on the same runner (`./bin/qa bench`, README
+"Benchmarking"). A small regression needs `Perf-Accepted: <metric> +N%, <reason>` in the
+PR body; one past the fail threshold also needs the owner's `perf-approved` label. **Never
+add that label yourself**, never write a Perf-Accepted line the owner hasn't agreed to
+for a large regression, and never raise a threshold or edit `bench/noise.json` to make a
+PR pass. Invariants:
 
 - **Nothing blocking on the GUI thread**: no file/network I/O, image decoding or
   SQLite writes. Use the bounded thread pools; debug builds run a GUI-thread watchdog.
@@ -142,10 +147,10 @@ and gated by `bin/bench --compare` / `./bin/qa bench`. Invariants:
 | `share/basemap/world.cbm` | Offline map, built by `tools/basemap/build_basemap.py` |
 | `sync/` | `chitra-sync` sidecar (uv project): `server.py` (protocol + sync), `db.py`, `schema.py`, `probe.py`; tests in `sync/tests` with a fake CloudKit |
 | `tests/` | `chitra_tests.cpp` (backend/model), `qa_ui_tests.cpp` (real window input against `Main.qml`), `migration_tests.cpp`, `test_qa.py` |
-| `bench/` | 300k synthetic fixture generator, bench lib, `baseline.json` |
+| `bench/` | 300k synthetic fixture generator, callgrind hot paths, bench lib (base-vs-head gate), `noise.json` (A/A noise), `calibrate.py` |
 | `bin/` | `build`, `test`, `qa`, `bench`, `sync-scale` entry points |
 | `scripts/` | QA runner implementation (`qa.py`, smoke, lint, migrations, live probe) |
-| `packaging/`, `.github/workflows/` | PKGBUILD template, CI (`pr`, `sanitizer`, `bench` profiles), tag-driven release |
+| `packaging/`, `.github/workflows/` | PKGBUILD template, CI (`pr`, `sanitizer`, `bench-runtime`, `bench-static` profiles; perf drift on master), tag-driven release |
 
 ## Build and test
 
@@ -170,7 +175,7 @@ owner's machine with a warm build; a profile's first run builds from scratch.
 | **1. Compile & lint** | After every meaningful edit | Build only what you touched: `cmake --build build --target chitra_core` (or `chitra_tests`, `chitra_ui_tests`). For QML: `/usr/lib/qt6/bin/qmllint src/<File>.qml`. For Python: `python -m py_compile` on the file | seconds |
 | **2. Focused tests** | After each logical step, and before every WIP commit on your branch | Only the tests for the area you changed, including the new regression test. Qt: `QT_QPA_PLATFORM=offscreen build/chitra_tests <testFunction>` (list them with `-functions`; same for `build/chitra_ui_tests`). Sidecar: `cd sync && PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_server.py' -k <name>`. Migrations: `build/chitra_migration_tests` | < 15 s |
 | **3. Full suite** | When a feature or fix is functionally complete, after a rebase/merge from `master`, and before asking for review | `./bin/test > build/test.log 2>&1; tail -15 build/test.log` | ~35–50 s |
-| **4. Gate** | Once, before pushing, opening or updating a PR, or handing off. Also once more if you change source after running it | `./bin/qa --container pr`: CI's `pr` profile in the same pinned container (podman), with a scorecard and a line per core journey. Add `./bin/qa --container sanitizer` when the [change-risk table](.agents/skills/chitra-qa/checklists/change-risk.md) calls for it (C++ ownership, threads and lifetimes, image decoding, models), and the extras below. CI then runs `pr`, `sanitizer` and `bench` on the PR: watch them (`gh pr checks`) and act on failures. Read only `scorecard.md` | ~1 min warm |
+| **4. Gate** | Once, before pushing, opening or updating a PR, or handing off. Also once more if you change source after running it | `./bin/qa --container pr`: CI's `pr` profile in the same pinned container (podman), with a scorecard and a line per core journey. Add `./bin/qa --container sanitizer` when the [change-risk table](.agents/skills/chitra-qa/checklists/change-risk.md) calls for it (C++ ownership, threads and lifetimes, image decoding, models), and the extras below. CI then runs `pr`, `sanitizer`, `bench-runtime` and `bench-static` on the PR: watch them (`gh pr checks`) and act on failures. Read only `scorecard.md` | ~1 min warm |
 | **5. Release / on request** | Before tagging a release, or when the owner asks | `./bin/qa release` + the [release checklist](.agents/skills/chitra-qa/checklists/release.md); `./bin/qa desktop` (opens real windows on the owner's Wayland session); `./bin/qa live-probe` (real cached iCloud session) | minutes, plus manual checks |
 
 **Extras at tier 4, chosen by what changed:**

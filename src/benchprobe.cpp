@@ -21,11 +21,17 @@
 #include <QWindow>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <functional>
 
+#include <dlfcn.h>
+#include <execinfo.h>
 #include <malloc.h>
+#include <signal.h>
+#include <sqlite3.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
@@ -33,9 +39,71 @@
 #include "backend.h"
 #include "guiwatchdog.h"
 
+// Qt's hook table for tools such as GammaRay (QtCore/private/qhooks_p.h), declared
+// here so the bench needs no private headers. Slot 3 is QHooks::AddQObject.
+QT_BEGIN_NAMESPACE
+extern quintptr Q_CORE_EXPORT qtHookData[];
+QT_END_NAMESPACE
+
 namespace chitra::bench {
 
 namespace {
+
+// Deterministic work counters (installEarly). Atomic: SQLite runs on worker threads too.
+std::atomic<qint64> g_guiObjects{0};
+std::atomic<qint64> g_sqlStatements{0};
+std::atomic<bool> g_countersInstalled{false};
+thread_local bool t_guiThread = false;
+using AddQObjectHook = void (*)(QObject *);
+AddQObjectHook g_previousAddHook = nullptr;
+constexpr int kHookDataVersion = 0;
+constexpr int kHookDataSize = 1;
+constexpr int kHookAddQObject = 3;
+
+void countObject(QObject *object) {
+    if (t_guiThread)
+        g_guiObjects.fetch_add(1, std::memory_order_relaxed);
+    if (g_previousAddHook)
+        g_previousAddHook(object);
+}
+
+int countStatement(unsigned, void *, void *, void *) {
+    g_sqlStatements.fetch_add(1, std::memory_order_relaxed);
+    return 0;
+}
+
+int traceConnection(sqlite3 *db, const char **, const void *) {
+    sqlite3_trace_v2(db, SQLITE_TRACE_STMT, countStatement, nullptr);
+    return SQLITE_OK;
+}
+
+// A crashed bench run otherwise leaves only "exited -11". Print the crashing thread
+// and each frame as module+offset (symbolize with addr2line -f -e <module> <offset>),
+// then die with the same signal. Bench runs only (installEarly).
+void onCrash(int sig) {
+    char thread[17] = {};
+    prctl(PR_GET_NAME, thread, 0, 0, 0);
+    dprintf(STDERR_FILENO, "chitra: bench run crashed with signal %d in thread '%s'\n", sig, thread);
+    void *frames[64];
+    const int n = backtrace(frames, 64);
+    for (int i = 0; i < n; ++i) {
+        Dl_info info{};
+        if (dladdr(frames[i], &info) && info.dli_fname)
+            dprintf(STDERR_FILENO, "  #%d %s+0x%lx %s\n", i, info.dli_fname,
+                    static_cast<unsigned long>(static_cast<char *>(frames[i]) - static_cast<char *>(info.dli_fbase)),
+                    info.dli_sname ? info.dli_sname : "");
+        else
+            dprintf(STDERR_FILENO, "  #%d %p\n", i, frames[i]);
+    }
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+struct Counters {
+    qint64 qobjects = 0;
+    qint64 sql = 0;
+    qint64 atNs = 0;
+};
 
 qint64 nowNs() {
     timespec ts{};
@@ -330,6 +398,14 @@ private:
         int flick = 0; // 1-based flick the list was moving in, 0 when still
     };
 
+    // Work counters at the end of each stage; the report gives per-stage differences.
+    void checkpoint(const char *stage) {
+        if (g_countersInstalled.load())
+            m_checkpoints.push_back({QString::fromLatin1(stage),
+                                     Counters{g_guiObjects.load(std::memory_order_relaxed),
+                                              g_sqlStatements.load(std::memory_order_relaxed), nowNs()}});
+    }
+
     void onBeforeSync() {
         const qint64 now = nowNs();
         bool gridReady = false;
@@ -384,11 +460,13 @@ private:
                 m_firstGridFrameNs = f.swapNs;
                 m_wantGrid.storeRelease(0);
                 m_stage = Stage::Settle;
+                checkpoint("startup");
                 // QML keeps loading some imports asynchronously right after the first
                 // frame, so list modules once startup has settled.
                 QTimer::singleShot(1000, this, [this] {
                     m_startupModules = loadedModules();
                     m_startupThreads = threadCount();
+                    checkpoint("settle");
                     if (m_full)
                         startFling();
                     else
@@ -489,6 +567,7 @@ private:
         const int maxRow = qEnvironmentVariableIsSet("CHITRA_BENCH_SCROLL_MAX_ROW")
             ? qMin(rows, qEnvironmentVariableIntValue("CHITRA_BENCH_SCROLL_MAX_ROW")) : rows;
         if (m_scrollSample >= kSamples || !m_grid || maxRow < 40) {
+            checkpoint("browse");
             m_stage = Stage::Albums;
             GuiWatchdog::setStage(QStringLiteral("albums"));
             QTimer::singleShot(300, this, &Probe::nextAlbumStep);
@@ -594,12 +673,17 @@ private:
         static const char *const orders[] = {"count", "name_asc", "name_desc", "custom", "recent"};
         const int sortStep = step - 2 * opens;
         if (opens > 0 && sortStep < 10) {
+            if (sortStep == 0)
+                checkpoint("album_open");
             const qint64 t0 = nowNs();
             m_backend->setAlbumSortOrder(QString::fromLatin1(orders[sortStep % 5]));
             m_albumSortMs.push_back(ms(nowNs() - t0));
             QTimer::singleShot(100, this, &Probe::nextAlbumStep);
             return;
         }
+        if (opens == 0)
+            checkpoint("album_open");
+        checkpoint("album_sort");
         m_stage = Stage::Viewer;
         GuiWatchdog::setStage(QStringLiteral("viewer"));
         QTimer::singleShot(500, this, &Probe::nextViewerStep);
@@ -615,6 +699,7 @@ private:
         const int step = m_viewerStep++;
         if (step > 2 * kSteps) {
             m_backend->closeViewer();
+            checkpoint("viewer");
             m_stage = Stage::Layout;
             GuiWatchdog::setStage(QStringLiteral("layout"));
             QTimer::singleShot(500, this, &Probe::nextResize);
@@ -656,6 +741,7 @@ private:
             }
         }
         if (m_resizeIndex >= int(sizeof(sizes) / sizeof(sizes[0]))) {
+            checkpoint("layout");
             m_stage = Stage::Steady;
             QTimer::singleShot(2000, this, &Probe::startIdle);
             return;
@@ -693,6 +779,10 @@ private:
                 breakdown.insert(QStringLiteral("malloc_after_trim"), mallocStats());
             }
             m_memory.insert(QStringLiteral("steady_breakdown"), breakdown);
+        }
+        if (m_idleMs <= 0) {
+            finish(); // alternating base/head rounds measure idle separately
+            return;
         }
         m_stage = Stage::Idle;
         GuiWatchdog::setStage(QStringLiteral("idle"));
@@ -781,6 +871,16 @@ private:
                 {QStringLiteral("backtrace"), bt},
             });
         }
+        // QObjects created on the GUI thread and SQL statements run, per stage.
+        QJsonObject counts;
+        Counters previous{0, 0, m_t0Ns > 0 ? m_t0Ns : m_installNs};
+        for (const auto &[stage, at] : m_checkpoints) {
+            counts.insert(stage, QJsonObject{{QStringLiteral("qobjects"), double(at.qobjects - previous.qobjects)},
+                                             {QStringLiteral("sql_statements"), double(at.sql - previous.sql)},
+                                             {QStringLiteral("elapsed_ms"), ms(at.atNs - previous.atNs)}});
+            previous = at;
+        }
+        doc.insert(QStringLiteral("counts"), counts);
         doc.insert(QStringLiteral("watchdog"), QJsonObject{
             {QStringLiteral("enabled"), GuiWatchdog::isActive()},
             {QStringLiteral("threshold_ms"), GuiWatchdog::thresholdMs()},
@@ -941,9 +1041,27 @@ private:
 
     QJsonObject m_memory;
     QJsonObject m_idle;
+    QVector<QPair<QString, Counters>> m_checkpoints;
 };
 
 } // namespace
+
+void installEarly() {
+    t_guiThread = true;
+    void *warm[1];
+    backtrace(warm, 1); // loads libgcc's unwinder now, not inside the signal handler
+    for (int sig : {SIGSEGV, SIGBUS, SIGABRT, SIGFPE, SIGILL})
+        signal(sig, onCrash);
+    // Tools may chain on this hook; keep whatever was there.
+    // Both or neither: a stage that reports zero objects must mean zero, not "not counted".
+    if (qtHookData[kHookDataVersion] < 1 || qtHookData[kHookDataSize] <= quintptr(kHookAddQObject))
+        return;
+    if (sqlite3_auto_extension(reinterpret_cast<void (*)()>(&traceConnection)) != SQLITE_OK)
+        return;
+    g_previousAddHook = reinterpret_cast<AddQObjectHook>(qtHookData[kHookAddQObject]);
+    qtHookData[kHookAddQObject] = reinterpret_cast<quintptr>(&countObject);
+    g_countersInstalled.store(true);
+}
 
 void install(QQmlApplicationEngine &engine, Backend &backend) {
     auto *window = engine.rootObjects().isEmpty() ? nullptr : qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
