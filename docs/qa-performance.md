@@ -48,9 +48,9 @@ Valgrind is a CI development dependency for instruction counts, not an app runti
 dependency. The hot-path executable is not installed; no package dependency or
 startup module is added to the installed application.
 
-## Calibration and sensitivity
+## Original calibration and sensitivity
 
-`bench/noise.json` records the two A/A runs above: 35 completed comparisons
+The original `bench/noise.json` recorded the two A/A runs above: 35 completed comparisons
 (16 runtime, 19 static). Its retained noise input used 34 comparisons (16 runtime,
 18 static); replaying all 35 complete documents under the calibrated policy gives
 **35/35 comparison passes**. Five jobs did not produce complete measurements:
