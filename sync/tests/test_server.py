@@ -2198,6 +2198,130 @@ class SyncServerTests(unittest.TestCase):
                 srv.shutdown()
 
 
+class SyncPauseTests(unittest.TestCase):
+    """`sync_stop` (Pause Sync) ends a crawl at a checkpoint; the next `sync_start` resumes it."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        root = Path(self._tmp.name)
+        base_dt = dt.datetime(2026, 12, 9, 18, 0, tzinfo=dt.timezone.utc)
+        self.assets = [
+            _FakeAsset(f"p-{i:02d}", f"IMG_{i:04d}.HEIC", base_dt - dt.timedelta(minutes=i))
+            for i in range(10)
+        ]
+        self.lib = _FakeLibrary("PrimarySync", self.assets)
+        self.out = io.StringIO()
+        self.srv = SyncServer(
+            db_path=root / "catalog.db",
+            cache_dir=root / "cache",
+            session_dir=root / "sess",
+            out_stream=self.out,
+            err_stream=io.StringIO(),
+            service_factory=lambda *a, **kw: _FakeService({"root": self.lib}),
+            load_apple_id_fn=lambda: "alice@example.com",
+            save_apple_id_fn=lambda _: True,
+        )
+        self.srv._do_auth_resume("alice@example.com")
+        self._patches = [patch.object(server_mod, "CRAWL_PAGE_SIZE", 2),
+                         patch.object(server_mod, "DB_COMMIT_BATCH_SIZE", 2)]
+        for p in self._patches:
+            p.start()
+
+    def tearDown(self) -> None:
+        for p in self._patches:
+            p.stop()
+        self.srv.shutdown()
+        self._tmp.cleanup()
+
+    def _on_page(self, at_offset: int, action) -> None:
+        """Runs `action` (once) on the sync thread when the crawl fetches `at_offset`."""
+        fetch = self.lib.all._get_photos_at
+        fired = []
+
+        def hooked(offset, direction, page_size):
+            if offset >= at_offset and not fired:
+                fired.append(offset)
+                action()
+            yield from fetch(offset, direction, page_size)
+
+        self.lib.all._get_photos_at = hooked
+
+    def _sync(self, mode: str = "incremental") -> None:
+        self.srv.handle_command({"id": 2, "cmd": "sync_start", "mode": mode})
+        self._join()
+
+    def _join(self) -> None:
+        thread = self.srv._sync_thread
+        assert thread is not None
+        thread.join(timeout=10)
+        self.assertFalse(thread.is_alive())
+
+    def _idle_count(self) -> int:
+        return sum(1 for e in _parse_events(self.out)
+                   if e.get("event") == "sync_progress" and e.get("phase") == "idle")
+
+    def test_stop_pauses_the_crawl_at_a_checkpoint_and_start_resumes_it(self) -> None:
+        self._on_page(4, lambda: self.srv.handle_command({"id": 3, "cmd": "sync_stop"}))
+        self._sync()
+
+        state = self.srv.db.get_zone_state("PrimarySync")
+        assert state is not None
+        self.assertFalse(state.initial_crawl_done)
+        paused_at = self.srv.db.count_zone_assets("PrimarySync")
+        self.assertGreater(paused_at, 0)
+        self.assertLess(paused_at, 10)
+        self.assertEqual(self._idle_count(), 1)
+
+        # Pausing leaves downloads alone: the grid keeps loading thumbnails.
+        self.srv._download_one("p-00", "thumb")
+        self.assertTrue(any(e.get("event") == "asset_ready" and e.get("asset_id") == "p-00"
+                            for e in _parse_events(self.out)))
+
+        self.lib.all.get_at_calls.clear()
+        self._sync()
+        state = self.srv.db.get_zone_state("PrimarySync")
+        assert state is not None
+        self.assertTrue(state.initial_crawl_done)
+        self.assertEqual(self.srv.db.count_zone_assets("PrimarySync"), 10)
+        # Resumed from the checkpoint: after page 0 it never walks the paused-over pages again.
+        resumed = [off for off, _ in self.lib.all.get_at_calls]
+        self.assertEqual(resumed[0], 0)
+        self.assertGreaterEqual(min(resumed[1:]), paused_at - 1)
+
+    def test_start_while_a_paused_sync_winds_down_runs_right_after_it(self) -> None:
+        def pause_then_resume() -> None:
+            self.srv.handle_command({"id": 3, "cmd": "sync_stop"})
+            self.srv.handle_command({"id": 4, "cmd": "sync_start", "mode": "incremental"})
+
+        self._on_page(4, pause_then_resume)
+        self._sync()
+
+        state = self.srv.db.get_zone_state("PrimarySync")
+        assert state is not None
+        self.assertTrue(state.initial_crawl_done)
+        self.assertEqual(self.srv.db.count_zone_assets("PrimarySync"), 10)
+        self.assertEqual(self._idle_count(), 2)
+
+    def test_stop_drops_a_start_queued_behind_an_earlier_stop(self) -> None:
+        def pause_resume_pause() -> None:
+            for i, cmd in enumerate(("sync_stop", "sync_start", "sync_stop")):
+                self.srv.handle_command({"id": 3 + i, "cmd": cmd})
+
+        self._on_page(4, pause_resume_pause)
+        self._sync()
+
+        state = self.srv.db.get_zone_state("PrimarySync")
+        assert state is not None
+        self.assertFalse(state.initial_crawl_done)
+        self.assertEqual(self._idle_count(), 1)
+        self.assertFalse(self.srv._sync_running)
+
+    def test_stop_when_idle_does_not_block_the_next_sync(self) -> None:
+        self.srv.handle_command({"id": 3, "cmd": "sync_stop"})
+        self._sync()
+        self.assertEqual(self.srv.db.count_zone_assets("PrimarySync"), 10)
+
+
 class SyncProtocolV2Tests(unittest.TestCase):
     """Sync Protocol v2 contract (docs/sync-protocol.md): hello and the capabilities event."""
 
@@ -2234,10 +2358,10 @@ class SyncProtocolV2Tests(unittest.TestCase):
     def _all(self, value: bool) -> dict:
         return {"event": "capabilities", **{k: value for k in self.KEYS}}
 
-    def test_hello_announces_v2_and_a_baseline_with_everything_off(self) -> None:
+    def test_hello_announces_v3_and_a_baseline_with_everything_off(self) -> None:
         self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
         events = _parse_events(self.out)
-        self.assertEqual(events[0], {"event": "hello", "id": 1, "protocol": 2, "ok": True,
+        self.assertEqual(events[0], {"event": "hello", "id": 1, "protocol": 3, "ok": True,
                                      "video_streaming": True})
         # Not signed in yet: nothing may be offered, whatever the switch says.
         self.assertEqual(events[1], self._all(False))

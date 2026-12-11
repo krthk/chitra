@@ -1,4 +1,4 @@
-# Sync Protocol v2 (`chitra` ↔ `chitra-sync`)
+# Sync Protocol v3 (`chitra` ↔ `chitra-sync`)
 
 The contract between the UI process (`chitra`, `src/syncbridge.cpp`) and the sidecar
 (`chitra-sync serve`, `sync/src/chitra_sync/server.py`). The UI never talks to Apple;
@@ -21,6 +21,7 @@ the sidecar's scale behaviour are in [architecture.md §6](architecture.md#6-sid
 |---|---|
 | 1 | Everything below except the `capabilities` event and `hello.icloud_writes` |
 | 2 (F0.6) | `hello.icloud_writes`; the `capabilities` event |
+| 3 | `sync_stop` (Pause Sync) |
 
 Versions only **add** commands, events and fields. Both ends ignore events, commands'
 extra fields and event fields they don't know, so either side can be older:
@@ -33,8 +34,9 @@ extra fields and event fields they don't know, so either side can be older:
 
 A change that would break an older peer (renaming or removing anything, changing a
 field's meaning) needs a new major design, not a version bump. Any change here must also
-update both ends' contract tests: `SyncProtocolV2Tests` in `sync/tests/test_server.py` and
-`syncProtocolV2CapabilitiesComeFromTheSidecar` in `tests/chitra_tests.cpp`.
+update both ends' contract tests: `SyncProtocolV2Tests` and `SyncPauseTests` in
+`sync/tests/test_server.py`, and `syncProtocolV2CapabilitiesComeFromTheSidecar` and
+`pauseSyncStopsCatalogSyncAndSurvivesRestart` in `tests/chitra_tests.cpp`.
 
 ## Commands (`chitra` → `chitra-sync`)
 
@@ -74,7 +76,8 @@ returns; pending lookups are coalesced rather than spawning unbounded workers.
 | `auth_login` | `apple_id`, `password` | SRP login. The password lives in memory only and is never logged |
 | `auth_2fa` | `code` | Submit the 6-digit code and trust the session |
 | `sign_out` | — | Drop the session cookies and saved Apple ID. Never touches the catalog or cache |
-| `sync_start` | `mode`: `incremental` \| `full` | Start a sync unless one is running; ignored while signed out |
+| `sync_start` | `mode`: `incremental` \| `full` | Start a sync unless one is running; ignored while signed out. One that arrives while a stopped sync winds down runs right after it |
+| `sync_stop` | — | v3. Stop the running sync at its next checkpoint (an interrupted crawl resumes from there on the next `sync_start`), then `sync_progress` `idle`. Drops a `sync_start` queued behind an earlier stop. Downloads are unaffected. A no-op when nothing runs |
 | `fetch_assets` | `tier`: `thumb` \| `display` \| `original` \| `video`, `asset_ids`, `priority`: `high` \| `normal` | Queue downloads (see the download queue in architecture.md §6) |
 | `cancel_fetches` | `tier`, `asset_ids` | Drop queued downloads the UI no longer needs |
 | `shutdown` | — | Reply `shutdown`, finish in-flight work, checkpoint the WAL and exit 0 |

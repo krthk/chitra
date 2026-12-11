@@ -126,6 +126,8 @@ ApplicationWindow {
         const _lang = translator.language
         if (backend.authState === "resuming")
             return qsTr("Connecting to iCloud…")
+        if (backend.syncPaused && backend.syncPhase !== "scanning")
+            return backend.syncBusy ? qsTr("Pausing sync…") : qsTr("Sync paused")
         if (backend.syncPhase === "crawl") {
             if (backend.syncTotal > 0)
                 return qsTr("Syncing %1 / %2").arg(backend.syncSynced.toLocaleString(Qt.locale(), 'f', 0))
@@ -227,6 +229,7 @@ ApplicationWindow {
     // Tap I to show or hide photo info; hold it to peek (InfoPanel sees the release).
     Shortcut { sequence: "I"; autoRepeat: false; enabled: !win.typing && !win.inMap; onActivated: backend.info.keyPressed() }
     Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.refreshNow() }
+    Shortcut { sequence: "Shift+R"; enabled: !win.typing; onActivated: backend.toggleSyncPaused() }
     Shortcut {
         sequence: "P"
         enabled: !win.typing && !backend.viewerOpen
@@ -494,10 +497,45 @@ ApplicationWindow {
                         }
 
                         Label {
+                            objectName: "syncStatusLabel"
                             text: win.syncLabelText()
                             font.pixelSize: 11
-                            color: backend.authState === "authenticated" ? theme.accent : (theme.colors.muted || theme.foreground)
+                            color: backend.authState === "authenticated" && !backend.syncPaused
+                                   ? theme.accent : (theme.colors.muted || theme.foreground)
                             elide: Text.ElideRight
+                        }
+
+                        // Pause/resume the iCloud catalog sync (Shift+R). Thumbnails still load while paused.
+                        Button {
+                            id: syncPauseBtn
+                            objectName: "syncPauseButton"
+                            visible: backend.syncPaused || backend.authState === "authenticated"
+                            implicitWidth: 24
+                            implicitHeight: 22
+                            leftPadding: 0
+                            rightPadding: 0
+                            topPadding: 0
+                            bottomPadding: 0
+                            focusPolicy: Qt.NoFocus
+                            Accessible.role: Accessible.Button
+                            Accessible.name: backend.syncPaused ? qsTr("Resume sync") : qsTr("Pause sync")
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 400
+                            ToolTip.text: (backend.syncPaused ? qsTr("Resume sync") : qsTr("Pause sync")) + " (Shift+R)"
+                            onClicked: backend.toggleSyncPaused()
+                            background: Rectangle {
+                                radius: Math.min(4, theme.radius)
+                                color: syncPauseBtn.down ? theme.colors.selection : "transparent"
+                                border.color: syncPauseBtn.hovered ? (theme.colors.muted || theme.foreground) : "transparent"
+                                border.width: 1
+                            }
+                            contentItem: Label {
+                                text: backend.syncPaused ? "▶" : "❚❚"
+                                font.pixelSize: 9
+                                color: backend.syncPaused ? theme.accent : (theme.colors.muted || theme.foreground)
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
                         }
                     }
 
@@ -3323,6 +3361,7 @@ ApplicationWindow {
                     { keys: "Ctrl+C", action: qsTr("Copy photo or video to clipboard") },
                     { keys: "Ctrl+S", action: qsTr("Export original photo(s)") },
                     { keys: "R", action: qsTr("Refresh library") },
+                    { keys: "Shift+R", action: qsTr("Pause or resume iCloud sync") },
                     { keys: "P", action: qsTr("Open or close Places map") },
                     { keys: "Alt+← / Alt+→", action: qsTr("Go back or forward (or the mouse side buttons)") },
                     { keys: "+ / - / 0 / 1", action: qsTr("Zoom a photo or the map") },

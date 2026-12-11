@@ -70,6 +70,7 @@
 #include <sqlite3.h>
 
 #include <algorithm>
+#include <limits>
 
 // External non-inlined symbol so -rdynamic + dladdr reliably resolve it in Debug backtraces.
 extern "C" __attribute__((noinline)) void chitraTestBlockingGuiOperation(unsigned long ms) {
@@ -2517,11 +2518,11 @@ private slots:
             QCOMPARE(backend.authState(), QString("authenticated"));
             QVERIFY(changed.count() >= 1);
 
-            // The handshake is v2 and carries the switch.
+            // The handshake names the current version (v3) and carries the switch.
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
             QCOMPARE(sent.first().value("cmd").toString(), QString("hello"));
-            QCOMPARE(sent.first().value("protocol").toInt(), 2);
+            QCOMPARE(sent.first().value("protocol").toInt(), 3);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(true));
 
             backend.signOut();
@@ -2543,7 +2544,7 @@ private slots:
             QTRY_COMPARE(backend.authState(), QString("authenticated"));
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
-            QCOMPARE(sent.first().value("protocol").toInt(), 2);
+            QCOMPARE(sent.first().value("protocol").toInt(), 3);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(false));
         }
 
@@ -2568,6 +2569,91 @@ private slots:
             QTRY_COMPARE(backend.authState(), QString("authenticated"));
             QTest::qWait(100);
             QCOMPARE(capsOf(backend), QStringList());
+        }
+    }
+
+    // Pause Sync with a mocked sidecar: a paused library never asks for a catalog sync
+    // (sign-in, focus, R), pausing stops the running one, resuming starts one, and the
+    // pause survives a restart.
+    void pauseSyncStopsCatalogSyncAndSurvivesRestart() {
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(dir.filePath("data")));
+        QVERIFY(QDir().mkpath(dir.filePath("cache")));
+        const QString fakeSync = dir.filePath("fake-sync");
+        const QString logPath = fakeSync + ".commands";
+        QVERIFY(write(fakeSync, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "def emit(obj):\n"
+            "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
+            "    sys.stdout.flush()\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    with open(sys.argv[0] + '.commands', 'a') as f:\n"
+            "        f.write(json.dumps(msg) + '\\n')\n"
+            "    cmd = msg.get('cmd')\n"
+            "    if cmd == 'hello':\n"
+            "        emit({'event': 'hello', 'id': msg.get('id'), 'protocol': 3, 'ok': True})\n"
+            "    elif cmd == 'auth_resume':\n"
+            "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com', 'hint': ''})\n"
+            "    elif cmd == 'shutdown':\n"
+            "        break\n")));
+        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const auto commands = [&logPath](const QString &name) {
+            QList<QJsonObject> out;
+            for (const QByteArray &line : readFile(logPath).split('\n')) {
+                const QJsonObject obj = QJsonDocument::fromJson(line).object();
+                if (obj.value("cmd").toString() == name)
+                    out << obj;
+            }
+            return out;
+        };
+        // Commands reach the sidecar in order: once a second auth_resume is logged, any
+        // sync_start sent for sign-in, focus or R before it is logged too.
+        const auto expectNoSyncAfterFocusAndRefresh = [&](chitra::Backend &backend) {
+            QTRY_COMPARE(backend.authState(), QString("authenticated"));
+            backend.onWindowActivated();
+            backend.refreshNow();
+            backend.retryAuth();
+            QTRY_COMPARE(commands("auth_resume").size(), 2);
+            QCOMPARE(commands("sync_start").size(), 0);
+        };
+        const QString settingsPath = dir.filePath("data/settings.ini");
+
+        chitra::Backend::Options opts = backendOptions(dir, false);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = fakeSync;
+        FakeFilePicker picker;
+
+        // Not paused: signing in starts an incremental sync, as before.
+        {
+            chitra::Backend backend(opts, &picker);
+            QVERIFY(!backend.syncPaused());
+            QTRY_COMPARE(commands("sync_start").size(), 1);
+            QCOMPARE(commands("sync_start").first().value("mode").toString(), QString("incremental"));
+
+            QSignalSpy changed(&backend, &chitra::Backend::syncChanged);
+            backend.toggleSyncPaused();
+            QVERIFY(backend.syncPaused());
+            QCOMPARE(changed.count(), 1);
+            QTRY_COMPARE(commands("sync_stop").size(), 1);
+            QCOMPARE(QSettings(settingsPath, QSettings::IniFormat).value("icloud/sync_paused").toBool(), true);
+        }
+
+        // Paused across a restart: nothing asks the sidecar for a catalog sync.
+        QVERIFY(QFile::remove(logPath));
+        {
+            chitra::Backend backend(opts, &picker);
+            QVERIFY(backend.syncPaused());
+            expectNoSyncAfterFocusAndRefresh(backend);
+            QCOMPARE(commands("sync_stop").size(), 0); // nothing was running to stop
+
+            // Resuming asks for an incremental sync, which continues an interrupted crawl.
+            backend.setSyncPaused(false);
+            QVERIFY(!backend.syncPaused());
+            QTRY_COMPARE(commands("sync_start").size(), 1);
+            QCOMPARE(commands("sync_start").first().value("mode").toString(), QString("incremental"));
+            QCOMPARE(QSettings(settingsPath, QSettings::IniFormat).value("icloud/sync_paused").toBool(), false);
         }
     }
 
@@ -3304,7 +3390,7 @@ private slots:
         QTRY_VERIFY(help->property("opened").toBool());
         auto *shortcutRows = item(qvariant_cast<QQuickItem *>(help->property("contentItem")), "shortcutRows");
         QVERIFY(shortcutRows);
-        QCOMPARE(shortcutRows->property("count").toInt(), 22);
+        QCOMPARE(shortcutRows->property("count").toInt(), 23);
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
 
@@ -3379,7 +3465,7 @@ private slots:
         QTRY_VERIFY(help->property("opened").toBool());
         auto *shortcutRows = item(qvariant_cast<QQuickItem *>(help->property("contentItem")), "shortcutRows");
         QVERIFY(shortcutRows);
-        QCOMPARE(shortcutRows->property("count").toInt(), 21);
+        QCOMPARE(shortcutRows->property("count").toInt(), 22);
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
 
@@ -4402,8 +4488,14 @@ private slots:
             return timer.nsecsElapsed() / 1e6;
         };
         renderWorldMs(256); // warm the decoded source tiles
-        const double smallMs = renderWorldMs(256);
-        const double largeMs = renderWorldMs(384);
+        // Fastest of a few interleaved runs: other load only ever adds time, and a burst
+        // during one sample must not decide the ratio. Every run counts; none is retried.
+        double smallMs = std::numeric_limits<double>::max();
+        double largeMs = std::numeric_limits<double>::max();
+        for (int run = 0; run < 3; ++run) {
+            smallMs = std::min(smallMs, renderWorldMs(256));
+            largeMs = std::min(largeMs, renderWorldMs(384));
+        }
         QVERIFY2(largeMs < smallMs * 3.5,
                  qPrintable(QStringLiteral("world tiles: %1 ms at 256 px, %2 ms at 384 px")
                                 .arg(smallMs).arg(largeMs)));

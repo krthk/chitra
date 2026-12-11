@@ -13,7 +13,7 @@
 namespace chitra {
 
 // Sync Protocol version this UI speaks (docs/sync-protocol.md).
-inline constexpr int kSyncProtocolVersion = 2;
+inline constexpr int kSyncProtocolVersion = 3;
 
 // The iCloud writes the sidecar says the UI may offer right now (`capabilities` event).
 // Everything is off until a v2 sidecar says otherwise, and again whenever it stops.
@@ -61,7 +61,10 @@ public:
     void signOut();
 
     void refresh() override;
-    void refreshFull();
+    // Pause Sync: while paused, refresh() never starts a catalog sync, and pausing stops a
+    // running one at its next checkpoint. Downloads (thumbnails, viewer) keep working.
+    void setSyncPaused(bool paused);
+    bool syncPaused() const { return m_syncPaused; }
     void requestAsset(const QString &assetId, CacheTier tier, bool highPriority) override;
     void requestAssets(const QStringList &assetIds, CacheTier tier, bool highPriority) override;
     void cancelAssetRequests(const QStringList &assetIds, CacheTier tier) override;
@@ -104,6 +107,7 @@ private:
     QString m_authHint;
     QString m_appleId;
     bool m_icloudWrites = false;
+    bool m_syncPaused = false;
     SyncCapabilities m_capabilities;
 };
 
