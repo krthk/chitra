@@ -7,8 +7,7 @@ Phases, chosen so that nothing competes with the bench:
   2. the bench parts one after the other, on an otherwise idle machine. CI runs each
      part as its own job; both compare this commit with its base on one machine.
 
-A passing run on a clean tree is recorded under build/qa/ci-passes/ by tree hash;
-.githooks/pre-push accepts a push to master whose tree has one. Standard library only.
+Standard library only.
 """
 from __future__ import annotations
 
@@ -26,16 +25,8 @@ CI_PROFILES = ("pr", "sanitizer", "bench-runtime", "bench-static")
 BENCH_PROFILES = ("bench-runtime", "bench-static")
 
 
-def pass_record_dir(root: Path) -> Path:
-    return root / "build/qa/ci-passes"
-
-
 def tree_of(root: Path, rev: str = "HEAD") -> str:
     return subprocess.check_output(["git", "rev-parse", f"{rev}^{{tree}}"], cwd=root, text=True).strip()
-
-
-def has_pass_record(root: Path, tree: str) -> bool:
-    return (pass_record_dir(root) / f"{tree}.json").is_file()
 
 
 def split_jobs(cpus: int, ways: int) -> int:
@@ -115,15 +106,8 @@ def run(root: Path, args, passthrough: list[str]) -> int:
         lines.append("| bench build | FAIL | [scorecard](bench-build/scorecard.md) |")
     lines += ["", "## Core journeys", "", qa_journeys.to_markdown(journeys), ""]
     if dirty:
-        lines += ["Dirty tree: this verifies the working tree, not the commit, so no pass is recorded.", ""]
+        lines += ["Dirty tree: this verifies the working tree, not the commit.", ""]
     (top / "scorecard.md").write_text("\n".join(lines))
-
-    if passed and not dirty:
-        records = pass_record_dir(root)
-        records.mkdir(parents=True, exist_ok=True)
-        (records / f"{tree}.json").write_text(json.dumps(
-            {"commit": commit, "tree": tree, "scorecard": str(top / "scorecard.md"), "finished_utc":
-             datetime.now(timezone.utc).isoformat(timespec="seconds")}, indent=2) + "\n")
 
     for name in (*CI_PROFILES, "bench-build"):
         runner_log = top / f"{name}.runner.log"
