@@ -35,6 +35,7 @@ struct MapTileEntry {
     double screenY = 0.0;
     double tileSize = 256.0;
     QString tileKey;
+    bool retained = false;
 };
 
 // Stable tile list model: keeps existing tile delegates alive across pan/zoom frames
@@ -50,6 +51,7 @@ public:
         ScreenYRole,
         TileSizeRole,
         TileKeyRole,
+        RetainedRole,
     };
 
     explicit MapTileModel(QObject *parent = nullptr);
@@ -156,6 +158,7 @@ public:
     double centerLon() const { return m_centerLon; }
     double zoom() const { return m_zoom; }
     double effectiveMaxZoom() const;
+    double minimumZoom() const;
     double viewportWidth() const { return m_viewportWidth; }
     double viewportHeight() const { return m_viewportHeight; }
     double bottomInset() const { return m_bottomInset; }
@@ -194,6 +197,7 @@ public:
 
     Q_INVOKABLE void panByPixels(double dx, double dy);
     Q_INVOKABLE void zoomAt(double deltaZoom, double anchorX, double anchorY);
+    Q_INVOKABLE void finishTileTransition(int tileZoom);
     Q_INVOKABLE void zoomIn();
     Q_INVOKABLE void zoomOut();
     Q_INVOKABLE void setCenterAndZoom(double lat, double lon, double zoom);
@@ -273,6 +277,10 @@ private:
     QVariantList m_clustersList;
     QVariantList m_visibleTiles;
     MapTileModel m_tileModel;
+    QVector<MapTileEntry> m_activeTiles;
+    QVector<MapTileEntry> m_retainedTiles;
+    double m_activeTileCenterX = 0.5;
+    double m_retainedTileCenterX = 0.5;
     MapLabelModel m_labelModel;
     int m_visiblePhotoCount = 0;
 

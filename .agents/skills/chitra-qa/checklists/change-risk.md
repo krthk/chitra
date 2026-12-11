@@ -9,6 +9,7 @@ coverage is in `tests/chitra_tests.cpp`, `tests/qa_ui_tests.cpp` and `sync/tests
 | Rows, filtering, navigation, scrubber | Known asset identity/order; empty, single and multi-month catalogs; resize; selection/focus preservation; model insert/reset contracts via `QAbstractItemModelTester` |
 | QML controls/layout | Actual window mouse/key input, visible/hit-testable targets, narrow/wide layouts, dark/light, translated/RTL layout, keyboard focus; open and inspect screenshots |
 | Content that arrives after the first frame (worker reads, async images) | Check the frames in between, not just the settled state: switch between items that were not read ahead and assert on rendered pixels that nothing collapses or blanks (see `infoDrawerSwitchesPhotosWithoutFlicker`) |
+| Map zoom / tile transitions | Hold replacement image delivery and assert intermediate pixels plus outgoing delegate identity; exercise rapid wheel input/reversal, recovery when tiles arrive, bounded retained levels, viewport resize and horizontal world wrapping |
 | Custom controls | Accessible name/role/action/state, keyboard-only operation and focus order; screen-reader check when semantics change. `objectName` is not accessibility |
 | Sync/auth | Fake network/protocol boundary; expired session, 2FA states, sidecar exit, timeout/reconnect, partial catalog, interrupted crawl/resume, tombstones; no endless busy state |
 | Database/persistence | Old-schema migration, interrupted transaction/restart, repeated/resumed updates; synthetic DB fixtures and no writes to real storage |

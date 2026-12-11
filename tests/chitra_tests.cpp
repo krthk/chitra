@@ -3886,6 +3886,84 @@ private slots:
         QCOMPARE(backend.allCount(), 3);
     }
 
+    void mapZoomOutStopsAtOneWorldAndStillPans() {
+        QTemporaryDir dir;
+        chitra::MapController map(dir.filePath("catalog.db"), dir.path(), nullptr, true);
+        map.setDisplayMetrics(2560, 1200, 1);
+        const auto coversWidth = [&] {
+            return 256.0 * std::pow(2.0, map.zoom()) >= map.viewportWidth() - 0.001;
+        };
+        map.zoomAt(-100, 1280, 600);
+        QVERIFY(coversWidth());
+        const double before = map.centerLon();
+        map.panByPixels(640, 0);
+        QVERIFY(std::abs(map.centerLon() - before) > 1);
+        map.panByPixels(2560, 0);
+        QVERIFY(std::abs(map.centerLon() - chitra::MapController::wrapLon(before - 90)) < 0.001);
+        map.setCenterAndZoom(0, 0, 1.5);
+        QVERIFY(coversWidth());
+        map.fitAllPhotos();
+        QVERIFY(coversWidth());
+        map.setViewportWidth(3200);
+        QVERIFY(coversWidth());
+        map.setDisplayMetrics(3840, 1600, 2);
+        QVERIFY(coversWidth());
+        map.zoomOut();
+        QVERIFY(coversWidth());
+    }
+
+    void mapZoomKeepsOutgoingTilesUntilReplacementIsReady() {
+        QTemporaryDir dir;
+        chitra::MapController map(dir.filePath("catalog.db"), dir.path(), nullptr, true);
+        map.setDisplayMetrics(900, 600, 1);
+        map.setCenterAndZoom(0, 0, 4.2);
+        auto *model = qobject_cast<QAbstractItemModel *>(map.tileModel());
+        QAbstractItemModelTester tester(model, QAbstractItemModelTester::FailureReportingMode::QtTest);
+        const auto countAtZoom = [&](int z) {
+            int count = 0;
+            for (int row = 0; row < model->rowCount(); ++row)
+                count += model->data(model->index(row, 0), chitra::MapTileModel::ZRole).toInt() == z;
+            return count;
+        };
+        // Initial positioning is not a zoom transition to preserve.
+        QMetaObject::invokeMethod(&map, "finishTileTransition", Q_ARG(int, 4));
+        const int previousCount = countAtZoom(4);
+        map.zoomAt(0.4, 450, 300); // nearest tile level changes from 4 to 5
+        QCOMPARE(countAtZoom(4), previousCount);
+        QVERIFY(countAtZoom(5) > 0);
+        map.zoomAt(1, 450, 300); // rapid input retains just the original fallback
+        QCOMPARE(countAtZoom(4), previousCount);
+        QCOMPARE(countAtZoom(5), 0);
+        QVERIFY(countAtZoom(6) > 0);
+        QVERIFY(QMetaObject::invokeMethod(&map, "finishTileTransition", Q_ARG(int, 5)));
+        QCOMPARE(countAtZoom(4), previousCount); // stale completion cannot clear it
+        QVERIFY(QMetaObject::invokeMethod(&map, "finishTileTransition", Q_ARG(int, 6)));
+        QCOMPARE(countAtZoom(4), 0);
+        map.clear();
+        QCOMPARE(model->rowCount(), 0);
+    }
+
+    void mapRetainedTilesKeepDistinctWorldCopies() {
+        QTemporaryDir dir;
+        chitra::MapController map(dir.filePath("catalog.db"), dir.path(), nullptr, true);
+        map.setDisplayMetrics(1024, 600, 1);
+        map.setCenterAndZoom(0, 22, 2.51);
+        map.finishTileTransition(3);
+        map.zoomOut();
+        auto *model = qobject_cast<QAbstractItemModel *>(map.tileModel());
+        bool covered = false;
+        for (int row = 0; row < model->rowCount(); ++row) {
+            const auto i = model->index(row, 0);
+            if (!model->data(i, chitra::MapTileModel::RetainedRole).toBool())
+                continue;
+            const double x = model->data(i, chitra::MapTileModel::ScreenXRole).toDouble();
+            const double y = model->data(i, chitra::MapTileModel::ScreenYRole).toDouble();
+            const double size = model->data(i, chitra::MapTileModel::TileSizeRole).toDouble();
+            covered |= QRectF(x, y, size, size).contains(QPointF(1023, 300));
+        }
+        QVERIFY(covered);
+    }
+
     void mapControllerProjectionClusteringZoomAndTileCache() {
         const double lat = 37.7749;
         const double lon = -122.4194;
