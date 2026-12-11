@@ -97,6 +97,7 @@ class Backend : public QObject {
     Q_PROPERTY(int syncSynced READ syncSynced NOTIFY syncChanged)
     Q_PROPERTY(int syncTotal READ syncTotal NOTIFY syncChanged)
     Q_PROPERTY(bool syncBusy READ syncBusy NOTIFY syncChanged)
+    Q_PROPERTY(bool syncPaused READ syncPaused NOTIFY syncChanged)
     Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY noticeChanged)
     Q_PROPERTY(QString noticeMessage READ noticeMessage NOTIFY noticeChanged)
     Q_PROPERTY(bool debugLogEnabled READ debugLogEnabled WRITE setDebugLogEnabled NOTIFY debugLogChanged)
@@ -222,6 +223,7 @@ public:
             || m_syncPhase == QLatin1String("albums")
             || m_syncPhase == QLatin1String("scanning");
     }
+    bool syncPaused() const { return m_syncPaused; }
     QString errorMessage() const { return m_errorMessage; }
     QString noticeMessage() const { return m_noticeMessage; }
     bool debugLogEnabled() const { return m_debugLogEnabled; }
@@ -334,6 +336,9 @@ public:
     Q_INVOKABLE QString addLocalFolderPath(const QString &folderPath);
     Q_INVOKABLE void removeLocalFolder(const QString &sourceId);
     Q_INVOKABLE void refreshNow();
+    // Pause Sync (Shift+R): saved in settings.ini, so a paused library stays paused.
+    Q_INVOKABLE void setSyncPaused(bool paused);
+    Q_INVOKABLE void toggleSyncPaused() { setSyncPaused(!m_syncPaused); }
     Q_INVOKABLE void onWindowActivated();
     Q_INVOKABLE void signIn(const QString &appleId, const QString &password);
     Q_INVOKABLE void submit2FA(const QString &code);
@@ -541,6 +546,7 @@ private:
     QString m_syncPhase = QStringLiteral("idle");
     int m_syncSynced = 0;
     int m_syncTotal = 0;
+    bool m_syncPaused = false;
 
     QString m_errorMessage;
     QString m_noticeMessage;

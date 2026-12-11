@@ -1470,6 +1470,8 @@ private slots:
             "        if resumes == 1:\n"
             "            emit({'event': 'sync_progress', 'phase': 'crawl', 'synced': 50, 'total': 100})\n"
             "            emit({'event': 'auth_state', 'state': 'adp_blocked', 'hint': 'ADP blocks web access'})\n"
+            "    elif cmd == 'sync_stop':\n"
+            "        emit({'event': 'sync_progress', 'phase': 'idle', 'synced': 0, 'total': 0})\n"
             "    elif cmd == 'sign_out':\n"
             "        emit({'event': 'auth_state', 'state': 'needs_login'})\n"
             "    elif cmd == 'shutdown':\n"
@@ -1679,6 +1681,41 @@ private slots:
         click(ui.window, bannerBtn);
         QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
         QTRY_VERIFY(!banner->isVisible());
+
+        // 5b. Pause Sync: the sidebar button stops the running crawl (the bar goes away and
+        //     the status says so), and Shift+R resumes it with a new incremental sync.
+        const auto sidecarCommands = [&cmdLogPath](const QString &cmd) {
+            QFile f(cmdLogPath);
+            if (!f.open(QIODevice::ReadOnly))
+                return -1;
+            return int(QString::fromUtf8(f.readAll()).count("\"" + cmd + "\""));
+        };
+        auto *pauseBtn = named(ui.root, "syncPauseButton");
+        auto *syncLabel = named(ui.root, "syncStatusLabel");
+        QVERIFY(pauseBtn && syncLabel);
+        QVERIFY(syncBar->isVisible());
+        const int syncStarts = sidecarCommands("sync_start");
+        QVERIFY(syncStarts >= 1);
+        click(ui.window, pauseBtn);
+        QVERIFY(ui.backend->syncPaused());
+        QTRY_COMPARE(sidecarCommands("sync_stop"), 1);
+        QTRY_VERIFY(!syncBar->isVisible());
+        QTRY_COMPARE(syncLabel->property("text").toString(), QCoreApplication::translate("Main", "Sync paused"));
+        QVERIFY(pauseBtn->isVisible());
+        // Neither focus nor R starts a sync while paused.
+        pressChar(ui.window, 'R');
+        {
+            QSignalSpy pausedRendered(ui.window, &QQuickWindow::frameSwapped);
+            ui.window->update();
+            QVERIFY(pausedRendered.wait(2000));
+        }
+        QVERIFY(ui.snapshot("sync-paused"));
+        QCOMPARE(sidecarCommands("sync_start"), syncStarts);
+
+        pressKey(ui.window, Qt::Key_R, Qt::ShiftModifier);
+        QVERIFY(!ui.backend->syncPaused());
+        QTRY_COMPARE(sidecarCommands("sync_start"), syncStarts + 1);
+        QTRY_COMPARE(syncLabel->property("text").toString(), QCoreApplication::translate("Main", "iCloud connected"));
 
         // 6. Open Diagnostics (D) -> click Sign Out -> returns to needs_login and closes dialog!
         pressChar(ui.window, 'D');
@@ -2125,7 +2162,7 @@ private slots:
         auto *helpContent = qvariant_cast<QQuickItem *>(help->property("contentItem"));
         auto *shortcutRows = named(helpContent, "shortcutRows");
         QVERIFY(shortcutRows);
-        QCOMPARE(shortcutRows->property("count").toInt(), localFolders ? 22 : 21);
+        QCOMPARE(shortcutRows->property("count").toInt(), localFolders ? 23 : 22);
         const QString addLocalText = tr("Add local folder");
         auto *addLocalRow = findItem(helpContent, [&](QQuickItem *i) {
             return i->property("text").toString() == addLocalText && i->isVisible();
