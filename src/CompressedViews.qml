@@ -172,7 +172,11 @@ Item {
         property string url: ""
         property string compositeKey: ""
         property int retryRev: 0
-        onCompositeKeyChanged: retryRev = 0
+        property int previewRetryRev: 0
+        onCompositeKeyChanged: {
+            retryRev = 0
+            previewRetryRev = 0
+        }
 
         color: root.selectionColor
         clip: true
@@ -181,8 +185,12 @@ Item {
             target: root.backendRef
             enabled: heroBox.visible && heroBox.compositeKey !== ""
             function onAssetThumbReady(key) {
-                if (heroBox.compositeKey === key && heroImg.status !== Image.Ready)
-                    heroBox.retryRev += 1
+                if (heroBox.compositeKey === key) {
+                    if (heroImg.status === Image.Error || heroImg.status === Image.Null)
+                        heroBox.retryRev += 1
+                    if (!heroPreview.hasPreview)
+                        heroBox.previewRetryRev += 1
+                }
             }
         }
 
@@ -196,7 +204,8 @@ Item {
             readonly property bool hasPreview: status === Image.Ready
                 && (implicitWidth > 1 || implicitHeight > 1)
             source: heroBox.compositeKey !== "" && heroImg.status !== Image.Ready
-                ? "image://chitra/preview/" + encodeURIComponent(heroBox.compositeKey) + "?v=" + heroBox.retryRev
+                ? "image://chitra/preview/" + encodeURIComponent(heroBox.compositeKey)
+                    + "?r=" + encodeURIComponent(heroBox.url) + "&v=" + heroBox.previewRetryRev
                 : ""
         }
 

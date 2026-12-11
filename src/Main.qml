@@ -1608,9 +1608,10 @@ ApplicationWindow {
                                                     enabled: tile.visible && tile.tileData !== null
                                                     function onAssetThumbReady(key) {
                                                         if (tile.compositeKey === key) {
-                                                            if (tileImg.status !== Image.Ready)
+                                                            if (tileImg.status === Image.Error || tileImg.status === Image.Null)
                                                                 tile.thumbRetryRev += 1
-                                                            tile.previewRetryRev += 1
+                                                            if (!tilePreview.hasPreview)
+                                                                tile.previewRetryRev += 1
                                                         }
                                                     }
                                                 }
@@ -1626,7 +1627,8 @@ ApplicationWindow {
                                                         && (implicitWidth > 1 || implicitHeight > 1)
                                                     source: tile.tileData && tileImg.opacity < 1
                                                         ? "image://chitra/preview/" + encodeURIComponent(tile.compositeKey)
-                                                            + "?v=" + tile.previewRetryRev
+                                                            + "?r=" + encodeURIComponent(tile.tileData.thumbUrl)
+                                                            + "&v=" + tile.previewRetryRev
                                                         : ""
                                                 }
 

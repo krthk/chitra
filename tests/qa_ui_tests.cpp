@@ -2309,6 +2309,14 @@ private slots:
         auto *tile = ui.visibleTile("icloud|old-0");
         QVERIFY(tile);
         ui.verifyTileRenderedColor("icloud|old-0", isBluePixel, "recognizable preview while larger thumbnail is held");
+        auto *sharp = named(tile, "tileThumbnail");
+        QVERIFY(sharp);
+        QTRY_COMPARE(sharp->property("status").toInt(), 2);
+        const QUrl pendingSource = sharp->property("source").toUrl();
+        // Preview readiness uses the same keyed notification as cache arrival.
+        // It must not cancel/restart the sharp request already in flight.
+        ui.backend->assetThumbReady("icloud|old-0");
+        QCOMPARE(sharp->property("source").toUrl(), pendingSource);
         QVERIFY(!named(tile, "tilePhotoPlaceholder"));
         QVERIFY(ui.snapshot("waiting"));
         QVERIFY(writeFile(release, "ready"));
