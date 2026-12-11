@@ -15,14 +15,14 @@ No new dependency, schema, startup module, persistent preview tier or transcode.
 
 ## Tasks
 
-- [ ] Test a range proxy against a fake CDN: bytes, suffix seeks, cancellation,
+- [x] Test a range proxy against a fake CDN: bytes, suffix seeks, cancellation,
   incorrect responses, concurrency bounds, and no complete-cache registration.
-- [ ] Implement lazy proxy and sidecar commands/events; resolve signed URLs off
+- [x] Implement lazy proxy and sidecar commands/events; resolve signed URLs off
   the command thread. Expiry terminates a stream and uses the complete-download
   fallback rather than mixing representations.
-- [ ] Connect viewer open/close and fallback; preserve poster until video frames,
+- [x] Connect viewer open/close and fallback; preserve poster until video frames,
   show delayed buffering feedback, and test protocol routing and asset identity.
-- [ ] Add delayed-only thumbnail fade and verify cached and delayed pixels.
+- [x] Add delayed-only thumbnail fade and verify cached and delayed pixels.
 - [ ] Run focused tests, full suite, pinned CI, release matrix and synthetic
   Wayland video evidence. Record any gaps honestly.
 - [ ] Stage an independent local installation slot, smoke-check it, preserve the
@@ -42,3 +42,24 @@ No new dependency, schema, startup module, persistent preview tier or transcode.
 Real library verification is the owner's dogfood step. Automated tests use only
 synthetic storage. Installation is explicitly authorized in this conversation;
 no direct edits to the owner's catalog/cache/session or login prompts are needed.
+
+## Prototype verification and owner ruling
+
+- Full suite after rebasing onto bd6b39c: `./bin/test`, 7/7 suites passed.
+- Focused Python range/protocol checks and Qt viewer/grid checks passed.
+- `videoStreamsBeforeCompleteDownloadAndShowsBuffering` passed offscreen and
+  on Wayland, including real green video pixels before complete transfer,
+  delayed buffering feedback, seek and viewer close.
+- Stalled-read cancellation regression detects an isolated mutation removing
+  socket interruption. Independent review findings were fixed and re-reviewed.
+- Inspected the synthetic waiting grid, loaded grid and streamed first frame.
+- Pinned CI sanitizer passed. The PR profile repeatedly hit the pre-existing
+  subpixel rounding assertion in #66; an earlier invalidated run also failed its
+  cold-start baseline (171 ms versus a 165 ms threshold). No performance pass is
+  claimed. The working tree changed during that first run, invalidating it.
+- The owner explicitly waived further gates on 2026-12-10 because another agent
+  is repairing them, and directed opening the PR and completing the local trial.
+  Release matrix and additional gate runs are NOT_RUN under that instruction.
+- Apple CDN ranges/expiry against a live account remain NOT_RUN. The owner will
+  try the installed prototype; cached files and complete-download fallback remain
+  available. Streamed clips are not persisted for offline reuse.
