@@ -69,6 +69,7 @@
 #include <sqlite3.h>
 
 #include <algorithm>
+#include <limits>
 
 // External non-inlined symbol so -rdynamic + dladdr reliably resolve it in Debug backtraces.
 extern "C" __attribute__((noinline)) void chitraTestBlockingGuiOperation(unsigned long ms) {
@@ -4398,8 +4399,14 @@ private slots:
             return timer.nsecsElapsed() / 1e6;
         };
         renderWorldMs(256); // warm the decoded source tiles
-        const double smallMs = renderWorldMs(256);
-        const double largeMs = renderWorldMs(384);
+        // Fastest of a few interleaved runs: other load only ever adds time, and a burst
+        // during one sample must not decide the ratio. Every run counts; none is retried.
+        double smallMs = std::numeric_limits<double>::max();
+        double largeMs = std::numeric_limits<double>::max();
+        for (int run = 0; run < 3; ++run) {
+            smallMs = std::min(smallMs, renderWorldMs(256));
+            largeMs = std::min(largeMs, renderWorldMs(384));
+        }
         QVERIFY2(largeMs < smallMs * 3.5,
                  qPrintable(QStringLiteral("world tiles: %1 ms at 256 px, %2 ms at 384 px")
                                 .arg(smallMs).arg(largeMs)));
