@@ -13,7 +13,8 @@ with, its binaries, and the pull request's Perf-Accepted context. Standard libra
 Which base:
   CHITRA_BENCH_BASE set     that commit (e.g. HEAD for an A/A calibration run)
   push to master on CI      the newest perf anchor (a `v*` or `perf-anchor/*` tag
-                            in master's history), mode "drift"; without one, bench/anchor.txt
+                            in master's history), mode "drift"; without one, the first
+                            first-parent commit introducing bench/noise.json
   pull request / local      merge-base of HEAD and origin/master (CI checks out the
                             PR merged into master, so that is master's tip)
 
@@ -67,11 +68,13 @@ def resolve(root: Path, env: dict[str, str]) -> dict[str, str]:
         if anchor:
             return {"sha": git(root, "rev-parse", f"{anchor}^{{commit}}"), "mode": "drift",
                     "reason": f"perf anchor {anchor}"}
-        initial = root / "bench/anchor.txt"
-        if initial.is_file():
-            sha = git(root, "rev-parse", f"{initial.read_text().strip()}^{{commit}}")
-            git(root, "merge-base", "--is-ancestor", sha, "HEAD")
-            return {"sha": sha, "mode": "drift", "reason": "initial anchor in bench/anchor.txt"}
+        # Bootstrap with the landed harness, not its pre-feature parent (which has
+        # no structural metrics). First-parent history identifies the actual squash
+        # or merge commit on master, even after the feature branch is deleted.
+        introduced = git(root, "log", "--first-parent", "--diff-filter=A", "--format=%H",
+                         "HEAD", "--", "bench/noise.json").splitlines()
+        if introduced:
+            return {"sha": introduced[-1], "mode": "drift", "reason": "initial calibrated harness on master"}
         return {"sha": git(root, "rev-parse", "HEAD^"), "mode": "drift",
                 "reason": "no perf anchor tag yet: compared with the parent"}
     # A pull request into another branch (a stacked PR) compares with that branch.
