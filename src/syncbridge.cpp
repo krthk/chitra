@@ -159,12 +159,6 @@ void ICloudSource::refresh() {
     sendCommand(QStringLiteral("sync_start"), {{QStringLiteral("mode"), QStringLiteral("incremental")}});
 }
 
-void ICloudSource::refreshFull() {
-    if (!isRunning())
-        start(true);
-    sendCommand(QStringLiteral("sync_start"), {{QStringLiteral("mode"), QStringLiteral("full")}});
-}
-
 void ICloudSource::requestAsset(const QString &assetId, CacheTier tier, bool highPriority) {
     if (!assetId.isEmpty())
         requestAssets({assetId}, tier, highPriority);

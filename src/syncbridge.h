@@ -61,7 +61,6 @@ public:
     void signOut();
 
     void refresh() override;
-    void refreshFull();
     void requestAsset(const QString &assetId, CacheTier tier, bool highPriority) override;
     void requestAssets(const QStringList &assetIds, CacheTier tier, bool highPriority) override;
     void cancelAssetRequests(const QStringList &assetIds, CacheTier tier) override;
