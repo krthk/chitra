@@ -39,6 +39,40 @@ Item {
     signal livePlaybackFinished()
     signal livePlaybackFailed(string message)
     signal muteRequested(bool muted)
+    signal playbackFailed()
+    property bool showBuffering: false
+    readonly property bool buffering: !root.hasError && root.mediaSource.toString() !== ""
+        && (player.mediaStatus === MediaPlayer.LoadingMedia
+            || player.mediaStatus === MediaPlayer.StalledMedia
+            || (player.mediaStatus === MediaPlayer.BufferingMedia && !root.paused))
+    onBufferingChanged: if (!buffering) showBuffering = false
+    onVisibleChanged: if (!visible) showBuffering = false
+
+    Timer {
+        interval: 500
+        running: root.buffering && root.visible
+        onTriggered: root.showBuffering = true
+    }
+
+    Rectangle {
+        objectName: "videoBufferingStatus"
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 76
+        width: bufferingRow.implicitWidth + 24
+        height: 36
+        radius: Math.min(8, root.cornerRadius)
+        color: root.surfaceColor
+        visible: root.showBuffering && !root.livePhotoMode
+        z: 2
+        RowLayout {
+            id: bufferingRow
+            anchors.centerIn: parent
+            spacing: 8
+            BusyIndicator { implicitWidth: 18; implicitHeight: 18; running: parent.parent.visible }
+            Label { text: qsTr("Buffering…"); color: root.foregroundColor; font.pixelSize: 13 }
+        }
+    }
 
     function formatTime(ms) {
         const totalSec = Math.max(0, Math.floor((ms || 0) / 1000))
@@ -132,6 +166,8 @@ Item {
             if (root.livePhotoMode) {
                 root.livePlaybackFailed(errorString)
                 root.livePlaybackFinished()
+            } else {
+                root.playbackFailed()
             }
         }
     }

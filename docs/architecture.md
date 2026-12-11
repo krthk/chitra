@@ -365,6 +365,12 @@ The full contract, **Sync Protocol v2**, with every command, event, field and th
 
 - Commands: `hello`, `auth_resume`, `auth_login`, `auth_2fa`, `sign_out`, `sync_start`, `fetch_assets`, `cancel_fetches`, `shutdown`. No iCloud write commands exist yet.
 - Events: `hello`, `capabilities`, `auth_state`, `sync_progress`, `catalog_batch`, `albums_updated`, `locations_updated`, `asset_ready`, `asset_progress`, `asset_failed`, `shutdown`, `error`.
+- Prototype video playback adds `open_video`/`close_video` and
+  `video_stream_ready`/`video_stream_failed`, gated by `hello.video_streaming`.
+  An ephemeral loopback range endpoint stays inside the sidecar's network/auth
+  boundary; Qt consumes only local HTTP. Medium/rendered video is preferred,
+  unsupported streams fall back to complete downloads, and partial streams are
+  never recorded as cached files. See the protocol for cancellation and limits.
 - Versions only add things; each end ignores what it doesn't know.
 - **Capabilities (F0.6, v2).** After `hello` and after every `auth_state`, the sidecar sends `capabilities` (`canFavorite`, `canHide`, `canDelete`, `canUpload`, `canAlbums`). Each is true only when the UI's `icloud.writes` switch (sent with `hello`) is on, the session is usable, and the sidecar implements that write. The UI enables write actions from these flags (`Backend.canFavorite` …) and treats everything as off until told otherwise and whenever the sidecar stops.
 

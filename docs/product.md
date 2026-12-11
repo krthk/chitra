@@ -197,4 +197,14 @@ These decisions explain why the backlog looks the way it does. Don't reopen them
 *Recommendation:* Default to `~/.local/share/chitra/originals/`, not `~/.cache`, because cache cleaners may wipe `~/.cache` and these files are your safety copy. You can pick another location, such as an external disk. If that location isn't mounted, Chitra keeps working in Optimize Storage behavior and says so, and never treats the missing files as deleted.
 ✅ **Decided (2026-12-09):** Recommendation accepted.
 
+**Q18. Grid loading feedback (#87).** ✅ **Decided (2026-12-10):** Prototype
+quiet themed placeholders with a photo cue and a brief arrival fade for delayed
+thumbnails. Keep cached browsing immediate; defer a new tiny-preview tier.
+
+**Q19. Early-start video playback (#88).** ✅ **Decided (2026-12-10):** Prototype
+sidecar-mediated range playback with medium quality as the default, accepting
+more buffering instead of automatically reducing quality. The owner explicitly
+authorized a reversible patch of the local installation for real-library trials.
+No merge or release was requested.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.
