@@ -119,6 +119,12 @@ def container_run_command(runtime: str, image: str, root: Path, git_common_dir: 
     return cmd + [image, *inner]
 
 
+# The container installs the sidecar as a wheel, and uv keeps an installed wheel whose
+# version didn't change. Rebuild it every run, or the venv keeps stale code and
+# migrations after a rebase (CI starts from a fresh venv, so it never sees this).
+CONTAINER_SIDECAR_SYNC = "uv sync --frozen --no-editable --reinstall-package chitra-sync --quiet --project sync"
+
+
 def run_in_container(root: Path, profile: str, args) -> int:
     runtime = shutil.which("podman") or shutil.which("docker")
     if not runtime:
@@ -138,8 +144,7 @@ def run_in_container(root: Path, profile: str, args) -> int:
                "--jobs", str(args.jobs)]
     if args.output:
         qa_args += ["--output", str(args.output.resolve())]
-    inner = ["bash", "-c", "uv sync --frozen --no-editable --quiet --project sync && exec python3 scripts/qa.py "
-             + shlex.join(qa_args)]
+    inner = ["bash", "-c", f"{CONTAINER_SIDECAR_SYNC} && exec python3 scripts/qa.py " + shlex.join(qa_args)]
     return subprocess.run(container_run_command(runtime, image, root, git_common_dir, inner,
                                                 os.getuid(), os.getgid())).returncode
 
