@@ -3076,6 +3076,69 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // The zoom column stays one clean stack: equal buttons on one axis, each icon's ink
+    // centred on its button (font glyphs for + − ◎ sat off-centre and in mixed weights),
+    // and the buttons zoom by one level and fit.
+    void mapZoomControlsAlignAndWork() {
+        UiHarness ui;
+        QVERIFY(ui.init("map-zoom-controls", "en", false, seedInfoCatalog));
+        click(ui.window, named(ui.root, "navMap"));
+        auto *map = ui.backend->mapController();
+        QTRY_VERIFY(!map->loading());
+        const QStringList names{"mapZoomInButton", "mapZoomOutButton", "mapZoomFitButton"};
+        QList<QQuickItem *> buttons;
+        for (const QString &name : names) {
+            auto *b = named(ui.root, name);
+            QVERIFY2(b && b->isVisible(), qPrintable(name));
+            buttons << b;
+        }
+        settle(ui.window);
+        const QImage frame = ui.window->grabWindow();
+        const qreal dpr = frame.devicePixelRatio();
+        for (int i = 0; i < buttons.size(); ++i) {
+            QQuickItem *b = buttons[i];
+            const QRectF r = b->mapRectToScene(QRectF(0, 0, b->width(), b->height()));
+            QCOMPARE(r.width(), buttons[0]->width());
+            QCOMPARE(r.height(), buttons[0]->height());
+            QCOMPARE(r.left(), buttons[0]->mapRectToScene(QRectF(0, 0, 1, 1)).left());
+            // Centroid of the icon's ink, weighted by how far each pixel is from the background.
+            const QRect px((r.topLeft() * dpr).toPoint(), (r.size() * dpr).toSize());
+            const QColor bg = frame.pixelColor(px.left() + 3, px.top() + px.height() / 2);
+            double sum = 0, sx = 0, sy = 0;
+            for (int y = px.top(); y <= px.bottom(); ++y) {
+                for (int x = px.left(); x <= px.right(); ++x) {
+                    const QColor c = frame.pixelColor(x, y);
+                    const double d = std::abs(c.red() - bg.red()) + std::abs(c.green() - bg.green())
+                                     + std::abs(c.blue() - bg.blue());
+                    if (d < 90)
+                        continue;
+                    sum += d;
+                    sx += d * (x + 0.5);
+                    sy += d * (y + 0.5);
+                }
+            }
+            QVERIFY2(sum > 0, qPrintable(names[i] + " has no visible icon"));
+            const QPointF ink(sx / sum / dpr, sy / sum / dpr);
+            const QPointF off = ink - r.center();
+            QVERIFY2(std::abs(off.x()) <= 0.75 && std::abs(off.y()) <= 0.75,
+                     qPrintable(QStringLiteral("%1 icon is %2,%3 px off centre").arg(names[i]).arg(off.x()).arg(off.y())));
+        }
+
+        map->setCenterAndZoom(0, 0, 4);
+        click(ui.window, buttons[0]);
+        QTRY_VERIFY(std::abs(map->zoom() - 5) < 0.001);
+        click(ui.window, buttons[1]);
+        QTRY_VERIFY(std::abs(map->zoom() - 4) < 0.001);
+        map->fitAllPhotos();
+        const double fitZoom = map->zoom();
+        const double fitLon = map->centerLon();
+        map->setCenterAndZoom(-60, 120, 3);
+        click(ui.window, buttons[2]);
+        QTRY_VERIFY(std::abs(map->zoom() - fitZoom) < 0.001 && std::abs(map->centerLon() - fitLon) < 0.001);
+        QVERIFY(ui.snapshot("zoom-controls"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // A touchpad pinch zooms the map around the fingers, both ways, without the zoom of
     // the scroll libinput reports just before it. The map had no pinch handler, so
     // pinching on a Wayland touchpad did nothing.
