@@ -96,11 +96,11 @@ These budgets are **product requirements**, not aspirations. They are measured b
 
 ## Feature gate (every PR)
 
-- [ ] CI's `bench` job shows no budget regression. For changes that target performance, also paste `bin/bench --compare` before/after numbers from a quiet machine into the PR.
+- [ ] CI's `bench-runtime` and `bench-static` jobs show no unaccepted regression. For changes that target performance, also paste base/head `bin/bench --base-build-dir <base>` numbers from a quiet machine into the PR.
 - [ ] No new work on the GUI thread (I/O, decoding, SQL writes); verified by the GUI-thread watchdog (F0.2).
 - [ ] Optional subsystems are not loaded at startup (`bin/bench --startup-modules` shows an unchanged module list).
 - [ ] Acceptance-criteria table written per the chitra-qa change-risk checklist, with evidence for each row.
-- [ ] `./bin/qa --container pr` passes locally (core journeys included) and CI's `pr`, `sanitizer` and `bench` jobs pass on the PR. Report the scorecard path, plus any FAIL or NOT_RUN checks. UI changes also run `./bin/qa release` with the PNGs inspected.
+- [ ] `./bin/qa --container pr` passes locally (core journeys included) and CI's `pr`, `sanitizer`, `bench-runtime` and `bench-static` jobs pass on the PR. Report the scorecard path, plus any FAIL or NOT_RUN checks. UI changes also run `./bin/qa release` with the PNGs inspected.
 - [ ] Unit/QML tests added; `bin/test` green; `qmllint` clean. iCloud writes are tested against a mocked CloudKit.
 - [ ] Respects the library model: no Chitra-only user data, and no path that deletes local data except an iCloud deletion or expiry.
 - [ ] Every new shortcut appears in the `?` overlay and the README; all new strings are in `en.json` and `da.json`.
@@ -150,6 +150,8 @@ These are **out of scope**. Agents should push back if asked to build them witho
 ## Owner decisions
 
 These decisions explain why the backlog looks the way it does. Don't reopen them without the owner.
+
+**QA timing authority (#84).** ✅ **Decided (2026-12-10):** Use hosted CI with timing gates supported by calibration evidence. Structural and memory comparisons gate PRs on the same runner; timing metrics gate only where repeated measurements support useful sensitivity. Other timings remain explicit reports. Defer dedicated performance hardware until evidence shows a need. The required local gate stays `bin/qa --container pr`; `bin/qa ci` is optional.
 
 **Q1. Write-back to iCloud?** ✅ **Decided:** Yes, for **favorite, hide, delete (to Recently Deleted, with restore) and upload**. If Apple's API breaks, disable it in a release or fix forward. All writes go behind the `icloud.writes` switch and capability flags. Album editing is a separate question (Q15).
 
