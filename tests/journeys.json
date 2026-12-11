@@ -25,7 +25,8 @@
     {
       "id": "viewer",
       "name": "Open a photo and step next/previous",
-      "qt": ["chitra_ui_tests::selectionViewerClipboardAndExport"],
+      "qt": ["chitra_ui_tests::selectionViewerClipboardAndExport",
+             "chitra_ui_tests::viewerRefitsAfterContentSizeProbe"],
       "bench": ["viewer_open_ms", "viewer_next_p50_ms"]
     },
     {
