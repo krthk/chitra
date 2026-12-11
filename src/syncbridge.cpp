@@ -4,6 +4,7 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QUrl>
 
 #include "cachemanager.h"
 #include "catalogdb.h"
@@ -53,6 +54,7 @@ void ICloudSource::start(bool autoResume) {
     }
 
     m_stopping = false;
+    m_videoStreaming = false;
     m_schemaErrorReported = false;
     setCapabilities({});
     m_stdoutBuffer.clear();
@@ -76,6 +78,22 @@ void ICloudSource::start(bool autoResume) {
         sendCommand(QStringLiteral("auth_resume"),
                     m_appleId.isEmpty() ? QJsonObject{} : QJsonObject{{QStringLiteral("apple_id"), m_appleId}});
     }
+}
+
+bool ICloudSource::requestVideoStream(const QString &assetId) {
+    if (!m_videoStreaming || !isRunning())
+        return false;
+    sendCommand(QStringLiteral("open_video"), {
+        {QStringLiteral("asset_id"), assetId},
+        {QStringLiteral("request_id"), ++m_videoStreamRequest},
+    });
+    return true;
+}
+
+void ICloudSource::cancelVideoStream() {
+    ++m_videoStreamRequest;
+    if (m_videoStreaming && isRunning())
+        sendCommand(QStringLiteral("close_video"));
 }
 
 void ICloudSource::stop() {
@@ -272,6 +290,10 @@ void ICloudSource::setCapabilities(const SyncCapabilities &caps) {
 
 void ICloudSource::handleMessage(const QJsonObject &obj) {
     const QString event = obj.value(QStringLiteral("event")).toString();
+    if (event == QLatin1String("hello")) {
+        m_videoStreaming = obj.value(QStringLiteral("video_streaming")).toBool(false);
+        return;
+    }
 
     if (event == QLatin1String("capabilities")) {
         // Only an explicit true enables a write; a missing or malformed flag keeps it off.
@@ -316,6 +338,21 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
 
     if (event == QLatin1String("locations_updated")) {
         emit locationsChanged();
+        return;
+    }
+
+    if (event == QLatin1String("video_stream_ready") || event == QLatin1String("video_stream_failed")) {
+        if (obj.value(QStringLiteral("request_id")).toInt(-1) != m_videoStreamRequest)
+            return;
+        QString url;
+        if (event == QLatin1String("video_stream_ready")) {
+            const QUrl candidate(obj.value(QStringLiteral("url")).toString());
+            if (candidate.scheme() == QLatin1String("http") && candidate.host() == QLatin1String("127.0.0.1")
+                && candidate.port() > 0 && candidate.userInfo().isEmpty() && !candidate.path().isEmpty())
+                url = candidate.toString();
+        }
+        emit videoStreamReady(obj.value(QStringLiteral("source_id")).toString(sourceId()),
+                              obj.value(QStringLiteral("asset_id")).toString(), url);
         return;
     }
 

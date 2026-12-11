@@ -273,6 +273,20 @@ void Backend::initialize(bool autoStartICloud) {
     m_icloudSource = std::make_unique<ICloudSource>(&m_db, &m_cache, m_opts.sessionDir, m_opts.syncExecutable,
                                                     m_opts.icloudWrites);
     attachSource(m_icloudSource.get());
+    connect(m_icloudSource.get(), &ICloudSource::videoStreamReady, this,
+            [this](const QString &sourceId, const QString &assetId, const QString &url) {
+                const QString key = sourceId + QLatin1Char('|') + assetId;
+                if (!m_viewerOpen || m_viewer.key != key || m_waitingVideoKey != key)
+                    return;
+                m_viewerMediaUrl = url;
+                m_viewerMediaLoading = url.isEmpty();
+                m_viewerMediaError.clear();
+                if (url.isEmpty()) {
+                    m_icloudSource->cancelVideoStream();
+                    requestAssetFromSource(sourceId, assetId, CacheTier::Video, true);
+                }
+                emit viewerMediaChanged();
+            });
     connect(m_icloudSource.get(), &ICloudSource::capabilitiesChanged, this, &Backend::capabilitiesChanged);
     connect(m_icloudSource.get(), &ICloudSource::debugLogLine, this, [this](const QString &line) {
         appendDebugLog(line);
@@ -452,6 +466,8 @@ void Backend::attachSource(PhotoSource *source) {
                 }
 
                 if (tier == CacheTier::Video && m_viewerOpen && key == m_viewer.key) {
+                    if (m_icloudSource)
+                        m_icloudSource->cancelVideoStream();
                     m_waitingVideoKey.clear();
                     m_waitingVideoSourceId.clear();
                     m_waitingVideoAssetId.clear();
@@ -1910,6 +1926,8 @@ QString Backend::resolveVideoFile(const LightAsset &asset) const {
 void Backend::cancelViewerVideoRequest() {
     if (m_waitingVideoKey.isEmpty())
         return;
+    if (m_icloudSource)
+        m_icloudSource->cancelVideoStream();
     cancelAssetFromSource(m_waitingVideoSourceId, m_waitingVideoAssetId, CacheTier::Video);
     m_waitingVideoKey.clear();
     m_waitingVideoSourceId.clear();
@@ -1968,7 +1986,8 @@ void Backend::prepareViewerMedia() {
             m_waitingVideoKey = a.compositeKey();
             m_waitingVideoSourceId = a.sourceId;
             m_waitingVideoAssetId = a.assetId;
-            requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Video, true);
+            if (!m_icloudSource->requestVideoStream(a.assetId))
+                requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Video, true);
         } else {
             m_viewerMediaError = tr("Video not cached while offline.");
         }
@@ -1995,6 +2014,18 @@ void Backend::retryViewerMedia() {
         prepareViewerMedia();
     else if (a->isLivePhoto())
         startLivePhotoPlayback();
+}
+
+void Backend::fallbackViewerStream() {
+    if (!m_viewerOpen || !m_viewerMediaUrl.startsWith(QLatin1String("http://127.0.0.1:"))
+        || m_waitingVideoKey != m_viewer.key)
+        return;
+    m_icloudSource->cancelVideoStream();
+    m_viewerMediaUrl.clear();
+    m_viewerMediaLoading = true;
+    m_viewerMediaError.clear();
+    requestAssetFromSource(m_waitingVideoSourceId, m_waitingVideoAssetId, CacheTier::Video, true);
+    emit viewerMediaChanged();
 }
 
 void Backend::startLivePhotoPlayback() {

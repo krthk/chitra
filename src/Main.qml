@@ -1630,11 +1630,14 @@ ApplicationWindow {
                                                     }
                                                 }
 
-                                                Image {
+                                                LoadingThumbnail {
                                                     id: tileImg
+                                                    objectName: "tileThumbnail"
+                                                    contentKey: tile.compositeKey
                                                     anchors.fill: parent
-                                                    asynchronous: true
-                                                    cache: false
+                                                    animationAllowed: win.visible && !backend.viewerOpen && !gridList.moving
+                                                        && rowDelegate.y + rowDelegate.height > gridList.contentY
+                                                        && rowDelegate.y < gridList.contentY + gridList.height
                                                     fillMode: Image.PreserveAspectCrop
                                                     source: tile.tileData
                                                             ? (tile.tileData.thumbUrl + (tile.thumbRetryRev > 0 ? "&v=" + tile.thumbRetryRev : ""))
@@ -1643,6 +1646,20 @@ ApplicationWindow {
                                                         Math.ceil(gridArea.tileSize * Screen.devicePixelRatio),
                                                         Math.ceil(gridArea.tileSize * Screen.devicePixelRatio)
                                                     )
+                                                }
+
+                                                Loader {
+                                                    active: Boolean(tile.tileData && !tile.tileData.isVideo)
+                                                            && tileImg.status !== Image.Ready
+                                                    anchors.centerIn: parent
+                                                    sourceComponent: Text {
+                                                        objectName: "tilePhotoPlaceholder"
+                                                        text: "\ue000"
+                                                        font.family: mediaGlyphFont.name
+                                                        font.pixelSize: 28
+                                                        color: theme.colors.muted || theme.foreground
+                                                        opacity: 0.35
+                                                    }
                                                 }
 
                                                 // Badges below are Loaders: most tiles show none, and a tile row creates a tile per column,
@@ -2566,6 +2583,7 @@ ApplicationWindow {
                                     p.borderColor = Qt.binding(() => theme.colors.selection || theme.foreground)
                                     p.cornerRadius = Qt.binding(() => theme.radius)
                                     p.livePlaybackFinished.connect(() => backend.stopLivePhotoPlayback())
+                                    p.playbackFailed.connect(() => backend.fallbackViewerStream())
                                     p.muteRequested.connect(m => { win.videoMuted = m })
                                 }
                             }
