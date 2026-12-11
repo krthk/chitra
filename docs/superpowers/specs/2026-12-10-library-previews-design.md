@@ -19,10 +19,12 @@ not initial network transfer.
   establish the actual size rather than promising a per-photo budget.
 - Preparation reuses cached thumbnails before requesting anything. Missing ones
   use low-priority sidecar downloads in batches of at most 16; visible
-  photos and viewer requests retain priority. No whole-library decoded image array.
+  photos and viewer requests retain priority; one thumbnail worker is reserved
+  from preparation so stalled background reads cannot occupy every slot. No whole-library decoded image array.
 - A single worker reads the catalog and generates previews off the GUI thread.
   The pass has a bounded cursor and no retry loop: failed/cancelled items are
-  eligible again on a later refresh or launch. Auth loss never deletes previews.
+  eligible again on a later refresh or launch. A write failure ends the pass so
+  working copies cannot accumulate across the library. Auth loss never deletes previews.
 - Pause Sync and hiding the window suspend further preparation; current requests
   may finish. Closing joins the worker. No timer, daemon, new dependency or startup
   module. Preparation is enabled by default, configurable through
@@ -33,7 +35,9 @@ not initial network transfer.
   reused by the next preparation pass. It uses the same thumbnail resource and
   existing thumbnail worker queue, never an original or a video rendition.
 - Thumbnail-cap eviction first preserves a preview of a referenced, decodable
-  thumbnail. Previews are outside both larger-thumbnail and originals budgets.
+  thumbnail. Preview bytes count toward the unified cache limit and are reserved before
+  assigning larger-thumbnail and originals budgets. Reaching the limit suspends
+  further preparation; existing recognizable previews are preserved.
   Corrupt/unreadable thumbnail files may still be evicted; no invented pixels are
   saved as a preview. Unreferenced cache entries need no preview.
 - First-time preparation is necessarily progressive: assets with no downloaded

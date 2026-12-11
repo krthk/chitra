@@ -11,7 +11,8 @@ Chitra opens in under half a second, syncs your iCloud Photos library (`PrimaryS
 - **Recognizable previews:** Chitra prepares small local previews throughout the
   library while open. They remain visible offline and after larger thumbnail
   eviction, then sharpen as thumbnails arrive. Preparation yields to visible
-  photos and pauses while hidden or Sync is paused. Disable future preparation
+  photos and pauses while hidden, Sync is paused, or retained previews fill the
+  cache limit. Disable future preparation
   with `cache/prepare_previews=false` in `settings.ini`; saved previews remain.
   Initial preparation still downloads Apple’s existing thumbnails.
 - **Loading prototype:** photos without any saved pixels show a quiet photo cue;

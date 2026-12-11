@@ -49,9 +49,10 @@ bool diskGuardEnabled();
 
 // diskTotal <= 0 means the disk size is unknown (Auto falls back to kUnknownDiskBytes);
 // diskFree < 0 means free space is unknown, and the low-disk guard is skipped.
-// thumbBytes and tier2Bytes are what the cache holds now.
+// Existing previews/working copies count toward disk use and are reserved before
+// assigning evictable thumbnail and Tier 2 room. Existing previews are never evicted.
 CacheLimit compute(std::optional<qint64> fixedBytes, qint64 diskTotal, qint64 diskFree, qint64 thumbBytes,
-                   qint64 tier2Bytes);
+                   qint64 tier2Bytes, qint64 previewBytes = 0);
 
 } // namespace cachelimit
 } // namespace chitra

@@ -871,6 +871,11 @@ private slots:
         QVERIFY(write(preview, "broken"));
         QCOMPARE(cache.ensurePreview("photo", photo), preview);
         QVERIFY(!QImage(preview).isNull());
+        const QByteArray jpeg = readFile(preview);
+        QVERIFY(write(preview, jpeg.left(16)));
+        QVERIFY(QImageReader(preview).canRead()); // header alone is insufficient
+        QCOMPARE(cache.ensurePreview("photo", photo), preview);
+        QVERIFY(!QImage(preview).isNull());
         const QString panorama = dir.filePath("panorama.png");
         QVERIFY(writeTestImage(panorama, Qt::green, 4000, 40));
         const QImage narrow(cache.ensurePreview("panorama", panorama));
@@ -882,6 +887,55 @@ private slots:
         QVERIFY(cache.discardPreviewSource("transient"));
         QVERIFY(!QFileInfo::exists(source));
         QVERIFY(!cache.lookupPath("transient", chitra::CacheTier::Preview, false).isEmpty());
+    }
+
+    void missingPreviewEntryRecoversOnPreparation_data() {
+        QTest::addColumn<bool>("corrupt");
+        QTest::newRow("missing") << false;
+        QTest::newRow("corrupt") << true;
+    }
+
+    void missingPreviewEntryRecoversOnPreparation() {
+        QFETCH(bool, corrupt);
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db"), root = dir.filePath("cache");
+        chitra::CatalogDb db(dbPath);
+        QVERIFY(db.open());
+        chitra::SourceInfo info;
+        info.sourceId = "icloud";
+        info.kind = "icloud";
+        QVERIFY(db.upsertSource(info));
+        chitra::LightAsset asset;
+        asset.sourceId = "icloud";
+        asset.assetId = "photo";
+        asset.thumbChecksum = "thumb-photo";
+        QVERIFY(db.syncLocalAssets("icloud", {asset}));
+        chitra::CacheManager cache(&db, root);
+        const QString photo = dir.filePath("image.png");
+        QVERIFY(writeTestImage(photo, Qt::red, 640, 480));
+        const QString thumbnail = cache.storeBytes("thumb-photo", chitra::CacheTier::Thumb, "jpg", readFile(photo));
+        const QString preview = cache.ensurePreview("thumb-photo", thumbnail);
+        QVERIFY(!preview.isEmpty());
+        if (corrupt)
+            QVERIFY(write(preview, readFile(preview).left(16)));
+        else
+            QVERIFY(QFile::remove(preview));
+        int networkRequests = 0;
+        chitra::ThumbImageProvider provider(&db, &cache,
+            [&](const QString &, const QString &, chitra::CacheTier, bool) { ++networkRequests; }, {});
+        const auto response = requestImage(&provider, "preview/icloud|photo", QSize(192, 192));
+        QVERIFY(response->errorString().isEmpty());
+        QCOMPARE(networkRequests, 0); // the preview layer never downloads
+        QVERIFY(!db.hasCacheEntry("thumb-photo", chitra::CacheTier::Preview));
+        chitra::PreviewPreparation prep(dbPath, root);
+        QSignalSpy finished(&prep, &chitra::PreviewPreparation::finished);
+        QSignalSpy needed(&prep, &chitra::PreviewPreparation::thumbnailsNeeded);
+        prep.setEnabled(true);
+        QTRY_COMPARE(finished.size(), 1);
+        QCOMPARE(needed.size(), 0);
+        const QImage repaired(preview);
+        QVERIFY(!repaired.isNull());
+        QVERIFY(repaired.pixelColor(80, 60).red() > 240);
     }
 
     void cacheManagerConvertsDisplayP3ToSrgb() {
@@ -2920,7 +2974,8 @@ private slots:
             else if (i == 1)
                 prep.cancelled({first[i]});
             else
-                prep.assetReady("icloud", first[i], chitra::CacheTier::PreviewSource, photo);
+                prep.assetReady("icloud", first[i], chitra::CacheTier::PreviewSource,
+                    cache.storeBytes("t-" + first[i], chitra::CacheTier::PreviewSource, "jpg", readFile(photo)));
         }
         QTRY_VERIFY(!cache.lookupPath("t-" + first.last(), chitra::CacheTier::Preview, false).isEmpty());
         QCOMPARE(requests.size(), 1); // suspended: no subsequent batch
@@ -2931,7 +2986,8 @@ private slots:
         QVERIFY(!second.contains(first[0])); // no automatic retries within a pass
         QVERIFY(!second.contains(first[1]));
         for (const QString &id : second)
-            prep.assetReady("icloud", id, chitra::CacheTier::PreviewSource, photo);
+            prep.assetReady("icloud", id, chitra::CacheTier::PreviewSource,
+                cache.storeBytes("t-" + id, chitra::CacheTier::PreviewSource, "jpg", readFile(photo)));
         QTRY_COMPARE(finished.size(), 1);
         prep.refresh();
         QTRY_COMPARE(requests.size(), 3);
@@ -2984,6 +3040,73 @@ private slots:
         QVERIFY(cache.lookupPath("t-shared-photo", chitra::CacheTier::PreviewSource, false).isEmpty());
         QVERIFY(cache.lookupPath("t-local-photo", chitra::CacheTier::Preview, false).isEmpty());
         QVERIFY(cache.lookupPath("t-a2023-5", chitra::CacheTier::Preview, false).isEmpty());
+    }
+
+    void previewPreparationDoesNotPoisonAnOldSharedFingerprint() {
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db"), root = dir.filePath("cache");
+        chitra::CatalogDb db(dbPath);
+        QVERIFY(db.open());
+        chitra::SourceInfo info;
+        info.sourceId = "icloud";
+        info.kind = "icloud";
+        QVERIFY(db.upsertSource(info));
+        chitra::LightAsset photo, other;
+        photo.sourceId = other.sourceId = "icloud";
+        photo.assetId = "photo";
+        other.assetId = "other";
+        photo.thumbChecksum = other.thumbChecksum = "old-fingerprint";
+        QVERIFY(db.syncLocalAssets("icloud", {photo, other}));
+        chitra::CacheManager cache(&db, root);
+        chitra::PreviewPreparation prep(dbPath, root);
+        QSignalSpy requests(&prep, &chitra::PreviewPreparation::thumbnailsNeeded);
+        QSignalSpy finished(&prep, &chitra::PreviewPreparation::finished);
+        prep.setEnabled(true);
+        QTRY_COMPARE(requests.size(), 1);
+        photo.thumbChecksum = "new-fingerprint"; // edit while the request is pending
+        QVERIFY(db.syncLocalAssets("icloud", {photo, other}));
+        const QString red = dir.filePath("red.png");
+        QVERIFY(writeTestImage(red, Qt::red, 640, 480));
+        const QString source = cache.storeBytes("new-fingerprint", chitra::CacheTier::PreviewSource, "jpg", readFile(red));
+        prep.assetReady("icloud", "photo", chitra::CacheTier::PreviewSource, source);
+        prep.assetFailed("icloud", "other", chitra::CacheTier::PreviewSource);
+        QTRY_COMPARE(finished.size(), 1);
+        QVERIFY(cache.lookupPath("old-fingerprint", chitra::CacheTier::Preview, false).isEmpty());
+        prep.refresh();
+        QTRY_COMPARE(requests.size(), 2);
+        QVERIFY(!requests[1][1].toStringList().contains("photo")); // reuse the correctly keyed working copy
+        prep.assetFailed("icloud", "other", chitra::CacheTier::PreviewSource);
+        QTRY_COMPARE(finished.size(), 2);
+        const QImage preview(cache.lookupPath("new-fingerprint", chitra::CacheTier::Preview, false));
+        QVERIFY(!preview.isNull());
+        QVERIFY(preview.pixelColor(80, 60).red() > 240);
+    }
+
+    void previewPreparationStopsAtWriteFailureInsteadOfFillingTheDisk() {
+        QTemporaryDir dir;
+        const QString data = dir.filePath("data"), root = dir.filePath("cache");
+        seedCapLibrary(data, root);
+        chitra::PreviewPreparation prep(QDir(data).filePath("catalog.db"), root);
+        QSignalSpy requests(&prep, &chitra::PreviewPreparation::thumbnailsNeeded);
+        QSignalSpy errors(&prep, &chitra::PreviewPreparation::error);
+        QSignalSpy finished(&prep, &chitra::PreviewPreparation::finished);
+        prep.setEnabled(true);
+        QTRY_COMPARE(requests.size(), 1);
+        const QStringList first = requests[0][1].toStringList();
+        QCOMPARE(first.size(), 16);
+        const QString image = dir.filePath("download.png");
+        QVERIFY(writeTestImage(image, Qt::red, 640, 480));
+        QVERIFY(write(QDir(root).filePath("previews"), "blocks writes"));
+        chitra::CatalogDb db(QDir(data).filePath("catalog.db"));
+        QVERIFY(db.open());
+        chitra::CacheManager cache(&db, root);
+        prep.assetReady("icloud", first[0], chitra::CacheTier::PreviewSource,
+            cache.storeBytes("t-" + first[0], chitra::CacheTier::PreviewSource, "jpg", readFile(image)));
+        QTRY_COMPARE(errors.size(), 1);
+        for (int i = 1; i < first.size(); ++i)
+            prep.assetFailed("icloud", first[i], chitra::CacheTier::PreviewSource);
+        QTRY_COMPARE(finished.size(), 1);
+        QCOMPARE(requests.size(), 1); // no request for the remaining library
     }
 
     void previewPreparationKeepsWorkingCopyAfterWriteFailureAndRecovers() {
@@ -3053,6 +3176,21 @@ private slots:
     // The limit: Auto is 10% of the disk, a fixed limit replaces that ceiling, and
     // either is lowered (never below 2 GB) when other files leave less than 10% of
     // the disk free. Thumbnails get up to 75%, Tier 2 the rest.
+    void cacheLimitAccountsForRetainedPreviews() {
+        using namespace chitra::cachelimit;
+        const qint64 G = kGiB;
+        const auto limit = compute(10 * G, 500 * G, 400 * G, 6 * G, 2 * G, G);
+        QCOMPARE(limit.limitBytes, 10 * G);
+        QCOMPARE(limit.thumbCapBytes, qint64(6.5 * G));
+        QCOMPARE(limit.tier2BudgetBytes, 3 * G);
+        const auto lowDisk = compute(std::nullopt, 500 * G, 38 * G, 15 * G, 5 * G, 2 * G);
+        QCOMPARE(lowDisk.limitBytes, 10 * G); // every cached byte counts as occupied room
+        QVERIFY(lowDisk.lowDisk);
+        const auto full = compute(10 * G, 500 * G, 400 * G, 6 * G, 2 * G, 12 * G);
+        QCOMPARE(full.thumbCapBytes, 0);
+        QCOMPARE(full.tier2BudgetBytes, 0);
+    }
+
     void cacheLimitFollowsTheDiskAndItsFreeSpace() {
         using namespace chitra::cachelimit;
         const qint64 G = kGiB;
@@ -3144,6 +3282,38 @@ private slots:
 
     // Turning Auto off fixes the limit at the one in force; the setter saves it and Auto
     // removes it again.
+    void cacheLimitRunsDuringContinuousAssetArrivals() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir, false);
+        const auto paths = seedCapLibrary(opts.dataDir, opts.cacheDir);
+        QVERIFY(!paths.isEmpty());
+        const QString mock = dir.filePath("continuous-arrivals");
+        const QString rel = QDir(opts.cacheDir).relativeFilePath(paths.value("a2026-1"));
+        const QByteArray script = QByteArray(
+            "#!/usr/bin/env python3\nimport json, sys, threading\n"
+            "stop=threading.Event()\n"
+            "def send():\n"
+            "    while not stop.wait(0.1):\n"
+            "        print(json.dumps({'event':'asset_ready','source_id':'icloud','asset_id':'a2026-1',"
+            "'tier':'thumb','cache_key':'t-a2026-1','rel_path':") + QJsonDocument(QJsonArray{rel}).toJson(QJsonDocument::Compact).trimmed().mid(1).chopped(1) + QByteArray(
+            "}),flush=True)\n"
+            "for line in sys.stdin:\n"
+            "    msg=json.loads(line)\n"
+            "    if msg.get('cmd')=='auth_resume': threading.Thread(target=send,daemon=True).start()\n"
+            "    elif msg.get('cmd')=='shutdown': stop.set(); break\n");
+        QVERIFY(write(mock, script));
+        QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        opts.syncExecutable = mock;
+        opts.autoStartICloud = true;
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QTRY_COMPARE(backend.cacheThumbMb(), 22000.0 / (1024 * 1024));
+        chitra::CatalogDb db(QDir(opts.dataDir).filePath("catalog.db"));
+        QVERIFY(db.open());
+        chitra::CacheManager cache(&db, opts.cacheDir);
+        QVERIFY(!cache.storeBytes("additional", chitra::CacheTier::Thumb, "jpg", QByteArray(1024 * 1024, 'x')).isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(backend.cacheThumbMb(), (22000.0 + 1024 * 1024) / (1024 * 1024), 15000);
+    }
+
     void backendCacheLimitSetterPersists() {
         QTemporaryDir dir;
         auto opts = backendOptions(dir, false);

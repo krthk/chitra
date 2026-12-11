@@ -89,7 +89,8 @@ arrive in P2 as new commands, each gated by its capability below.
 ## Events (`chitra-sync` → `chitra`)
 
 `preview_source` (v4) fetches the same JPEG thumbnail/poster as `thumb`, through
-the thumbnail worker queue at normal/background priority. It never falls back to
+the thumbnail worker queue at normal/background priority, leaving one thumbnail
+worker available for visible photos. It never falls back to
 an original or a video rendition. Its `asset_ready` path is under
 `preview-sources/`, with a matching temporary cache entry. The UI derives a
 192-pixel JPEG into the persistent `preview` tier and removes only the working

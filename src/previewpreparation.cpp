@@ -68,16 +68,28 @@ void PreviewPreparation::assetReady(const QString &sourceId, const QString &asse
     m_pool.start([this, item, path] {
         CatalogDb db(m_dbPath);
         bool saved = false;
+        bool writeFailed = false;
         if (!m_stopping.load() && db.open()) {
             CacheManager cache(&db, m_cacheRoot);
-            saved = !cache.ensurePreview(item.cacheKey, path).isEmpty();
+            // The asset's checksum may have changed since this batch was read.
+            // Only accept a working file recorded under the captured fingerprint;
+            // otherwise a new rendition could poison another asset sharing it.
+            const bool matches = cache.lookupPath(item.cacheKey, CacheTier::PreviewSource, false) == path;
+            saved = matches && !cache.ensurePreview(item.cacheKey, path).isEmpty();
             // This working copy is never a normal grid thumbnail. Retained
             // previews, originals and user-requested thumbnails are untouched.
-            if (saved || CacheManager::decodeImage(path, QSize(192, 192), Qt::KeepAspectRatio).isNull())
+            writeFailed = matches && !saved && !CacheManager::decodeImage(path, QSize(192, 192), Qt::KeepAspectRatio).isNull();
+            if (matches && !writeFailed)
                 cache.discardPreviewSource(item.cacheKey);
         }
-        QMetaObject::invokeMethod(this, [this, item, saved] {
+        QMetaObject::invokeMethod(this, [this, item, saved, writeFailed] {
             --m_jobs;
+            if (writeFailed) {
+                // Stop before a full/unwritable disk accumulates working copies
+                // for the rest of the library. A later refresh can retry.
+                m_exhausted = true;
+                m_refreshAgain = false;
+            }
             if (saved)
                 emit previewReady(item.sourceId + QLatin1Char('|') + item.assetId);
             else
@@ -145,10 +157,16 @@ void PreviewPreparation::advance() {
                     if (!thumbnail.isEmpty() && !cache.ensurePreview(item.cacheKey, thumbnail).isEmpty()) {
                         cache.discardPreviewSource(item.cacheKey);
                         ready << item.sourceId + QLatin1Char('|') + item.assetId;
+                    } else if (!thumbnail.isEmpty()
+                               && !CacheManager::decodeImage(thumbnail, QSize(192, 192), Qt::KeepAspectRatio).isNull()) {
+                        failure = QStringLiteral("Could not save photo previews; preparation stopped");
+                        exhausted = true;
+                        requests.clear();
+                        break;
                     } else
                         requests << item;
                 }
-                exhausted = rc == SQLITE_DONE && cursor == after;
+                exhausted = exhausted || (rc == SQLITE_DONE && cursor == after);
                 if (rc != SQLITE_DONE && rc != SQLITE_ROW) {
                     failure = QString::fromUtf8(sqlite3_errmsg(reader));
                     exhausted = true;

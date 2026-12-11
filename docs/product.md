@@ -244,5 +244,7 @@ accident. Implementation starts with 192px JPEG previews and measures quality an
 storage; this is a builder choice, not an owner-specified pixel size. Existing
 normal-thumbnail retention/cap policy remains in force. Preparation defaults on;
 `cache/prepare_previews=false` stops future preparation without deleting previews.
+Retained previews count toward Q20’s limit, taking priority over larger cached
+images; reaching that limit suspends additional preparation.
 
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

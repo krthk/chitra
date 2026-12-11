@@ -55,6 +55,9 @@
              "chitra_ui_tests::syncStatusActionsAndDetails", "chitra_ui_tests::syncRecoveryKeyboardWithSidebarHidden",
              "chitra_ui_tests::syncStatusAccessibleNameDoesNotAnnounceProgress", "chitra_ui_tests::syncControlsReturnFocusToPhotos",
              "chitra_ui_tests::syncDetailsTabReturnsToAction", "chitra_ui_tests::syncAttentionTabDoesNotTrapFocus", "chitra_ui_tests::thumbnailCapOfflineKeepsPreviewWithoutRetrying",
+             "chitra_ui_tests::gridPreviewRemainsVisibleDuringDelayedThumbnail",
+             "chitra_ui_tests::gridPreviewSurvivesCorruptThumbnailAndRecovers",
+             "chitra_tests::previewPreparationBackfillsInBoundedBatchesAndRecovers",
              "chitra_tests::syncProtocolV2CapabilitiesComeFromTheSidecar"],
       "bench": ["idle_unfocused_cpu_percent", "idle_hidden_cpu_percent"]
     },

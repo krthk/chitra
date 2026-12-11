@@ -33,10 +33,10 @@ sidecar requests. Qt owns decoding; the sidecar retains all network/auth work.
 **Interfaces:** `CacheTier::Preview`; `CacheManager::ensurePreview(key, path)`
 returns the saved JPEG path or empty on decode/write failure. Preview bytes do not
 participate in either existing budget.
-- [ ] Add failing size/color/orientation/corruption and eviction regression tests.
-- [ ] Implement preview generation with aspect-fit bounded decode and atomic save.
-- [ ] Preserve referenced decodable victim previews before eviction transactions.
-- [ ] Run focused cache/cap tests and commit.
+- [x] Add failing size/color/orientation/corruption and eviction regression tests.
+- [x] Implement preview generation with aspect-fit bounded decode and atomic save.
+- [x] Preserve referenced decodable victim previews before eviction transactions.
+- [x] Run focused cache/cap tests and commit.
 
 ### Task 2: Bounded whole-library preparation
 
@@ -45,22 +45,22 @@ participate in either existing budget.
 **Interfaces:** `PreviewPreparation` emits `thumbnailsNeeded(sourceId, ids)`;
 accepts `setEnabled(bool)`, `refresh()`, `assetReady`, `assetFailed` and cancellation.
 One worker and at most 16 pending requests. Existing fetch_assets normal priority with transient preview_source tier.
-- [ ] Test more than one batch, cached reuse, failure/cancel, source filtering,
+- [x] Test more than one batch, cached reuse, failure/cancel, source filtering,
   suspension and restart; observe failure before implementation.
-- [ ] Implement indexed rowid pagination, own worker DB connection and bounded state.
-- [ ] Connect auth, sync completion, pause, visibility and source cancellation.
-- [ ] Run focused preparation/protocol tests and commit.
+- [x] Implement indexed rowid pagination, own worker DB connection and bounded state.
+- [x] Connect auth, sync completion, pause, visibility and source cancellation.
+- [x] Run focused preparation/protocol tests and commit.
 
 ### Task 3: Preview pixels while normal thumbnails arrive
 
 **Files:** `src/thumbimageprovider.cpp`, `src/Main.qml`, `tests/qa_ui_tests.cpp`.
 **Interfaces:** `image://chitra/preview/<compositeKey>` is local-only and shares
 the existing byte-bounded thumbnail memory cache. Normal thumbnail path is unchanged.
-- [ ] Add UI tests for preview pixels during delayed/offline full image loads,
+- [x] Add UI tests for preview pixels during delayed/offline full image loads,
   correct sharp arrival and recycled identity; establish RED.
-- [ ] Add the local preview request path and conditional underlay; retain cues only
+- [x] Add the local preview request path and conditional underlay; retain cues only
   when neither image exists. No new user-facing string or control.
-- [ ] Run QML lint and focused UI checks; prepare optional owner preview.
+- [x] Run QML lint and focused UI checks; prepare optional owner preview.
 
 ### Task 4: Verification and delivery
 

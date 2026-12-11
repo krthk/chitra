@@ -462,14 +462,23 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
     const auto assetOpt = m_db ? m_db->getAsset(sourceId, assetId) : std::nullopt;
     if (tier == CacheTier::Preview) {
         const QString path = assetOpt ? resolveDiskPath(*assetOpt, tier) : QString();
+        const QString previewKey = assetOpt
+            ? (assetOpt->thumbChecksum.isEmpty() ? assetOpt->compositeKey() : assetOpt->thumbChecksum) : QString();
         // This local-only layer has no remote waiter. A missing/corrupt preview
         // is a transparent 1px sentinel, never a gray successful photo or error
         // warning. QML uses its implicit dimensions to keep the existing cue.
-        m_pool.start([this, state, path, memKey] {
+        m_pool.start([this, state, path, memKey, previewKey] {
             if (state->cancelled.loadAcquire())
                 return;
             QImage pixels = path.isEmpty() ? QImage() : CacheManager::decodeImage(path, state->requestedSize);
             if (pixels.isNull()) {
+                // A stale row must not exclude this photo from later preparation.
+                // Only invalidate metadata here; never remove another worker's file.
+                if (m_db && !previewKey.isEmpty()) {
+                    const QString rel = m_db->lookupCacheRelPath(previewKey, CacheTier::Preview);
+                    if (!rel.isEmpty())
+                        m_db->removeCacheEntry(previewKey, CacheTier::Preview, rel);
+                }
                 pixels = QImage(1, 1, QImage::Format_ARGB32_Premultiplied);
                 pixels.fill(Qt::transparent);
             } else if (!state->cancelled.loadAcquire()) {

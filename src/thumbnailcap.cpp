@@ -144,6 +144,9 @@ ThumbnailDiskUsage ThumbnailCap::measure(const QString &dbPath) {
         if (tier == QLatin1String("thumb")) {
             usage.thumbBytes = sqlite3_column_int64(sum.stmt, 1);
             usage.thumbFiles = sqlite3_column_int(sum.stmt, 2);
+        } else if (tier == QLatin1String("preview") || tier == QLatin1String("preview_source")) {
+            usage.previewBytes += sqlite3_column_int64(sum.stmt, 1);
+            usage.previewFiles += sqlite3_column_int(sum.stmt, 2);
         } else if (tier == QLatin1String("display") || tier == QLatin1String("original")
                    || tier == QLatin1String("video")) {
             usage.originalsBytes += sqlite3_column_int64(sum.stmt, 1);
@@ -163,7 +166,7 @@ ThumbnailCapResult ThumbnailCap::enforce(const QString &dbPath, const QString &c
         result.error = QStringLiteral("Could not read the cache index");
         return result;
     }
-    if (capBytes <= 0 || result.before.thumbBytes <= capBytes)
+    if (capBytes < 0 || result.before.thumbBytes <= capBytes)
         return result;
     result.ran = true;
 

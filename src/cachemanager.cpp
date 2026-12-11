@@ -175,7 +175,7 @@ bool CacheManager::discardPreviewSource(const QString &cacheKey) {
 
 QString CacheManager::ensurePreview(const QString &cacheKey, const QString &thumbnailPath) {
     const QString existing = lookupPath(cacheKey, CacheTier::Preview, false);
-    if (!existing.isEmpty() && QImageReader(existing).canRead())
+    if (!existing.isEmpty() && !decodeImage(existing, QSize(192, 192), Qt::KeepAspectRatio).isNull())
         return existing;
     QImage image = decodeImage(thumbnailPath, QSize(192, 192), Qt::KeepAspectRatio);
     if (image.isNull())

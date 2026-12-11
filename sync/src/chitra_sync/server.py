@@ -2718,6 +2718,15 @@ class SyncServer:
     def _pop_fetch_locked(self, *, viewer_only: bool = False) -> tuple[str, str, int] | None:
         heap = self._viewer_heap if viewer_only else self._dl_heap
         while heap:
+            head = heap[0]
+            head_state = self._fetch_state.get((head[3], head[4]))
+            if (head[4] == "preview_source" and head_state is not None and not head_state.active
+                    and head_state.gen == head[5]
+                    and sum(st.active for (_, tier), st in self._fetch_state.items() if tier == "preview_source")
+                    >= max(1, THUMB_DOWNLOAD_WORKERS - 1)):
+                # One existing thumbnail worker remains available for a newly
+                # visible photo even when preparation CDN reads are stalled.
+                return None
             _prio, _order, _seq, aid, tier, gen = heapq.heappop(heap)
             st = self._fetch_state.get((aid, tier))
             if st is None or st.active or st.gen != gen:
@@ -3194,6 +3203,7 @@ class SyncServer:
                         self._dl_cond.notify_all()
                     else:
                         del self._fetch_state[key]
+                    self._dl_cond.notify_all()
 
     def _open_url_download_service(self, service: Any, url: str) -> Any:
         session = getattr(service, "session", None)

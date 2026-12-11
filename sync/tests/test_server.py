@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import datetime as dt
+import collections
+import heapq
 import inspect
 import io
 import json
@@ -311,6 +313,20 @@ class SyncServerTests(unittest.TestCase):
             self.assertEqual(ext, "jpg")
             self.assertEqual(versions, expected)
         self.assertTrue(sharded_rel_path("preview_source", "asset", "jpg").startswith("preview-sources/"))
+
+    def test_preview_preparation_leaves_a_thumbnail_slot_for_visible_photos(self) -> None:
+        srv = SyncServer.__new__(SyncServer)
+        srv._dl_active = collections.Counter()
+        srv._dl_stale = 0
+        srv._fetch_state = {}
+        for n in range(server_mod.THUMB_DOWNLOAD_WORKERS - 1):
+            srv._fetch_state[(f"active-{n}", "preview_source")] = server_mod._Fetch(gen=n, prio=3, active=True)
+        srv._fetch_state[("next-preview", "preview_source")] = server_mod._Fetch(gen=10, prio=3)
+        srv._dl_heap = [(3, 0, 10, "next-preview", "preview_source", 10)]
+        self.assertIsNone(srv._pop_fetch_locked())
+        srv._fetch_state[("visible", "thumb")] = server_mod._Fetch(gen=11, prio=1)
+        heapq.heappush(srv._dl_heap, (1, 0, 11, "visible", "thumb", 11))
+        self.assertEqual(srv._pop_fetch_locked(), ("visible", "thumb", 11))
 
     def test_preview_source_is_transient_and_never_downloads_an_original(self) -> None:
         stamp = dt.datetime(2026, 12, 9, tzinfo=dt.timezone.utc)

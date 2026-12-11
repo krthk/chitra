@@ -279,7 +279,10 @@ void Backend::initialize(bool autoStartICloud) {
                 [this](const QString &, const QStringList &ids) {
                     m_icloudSource->requestAssets(ids, CacheTier::PreviewSource, false);
                 });
-        connect(m_previews.get(), &PreviewPreparation::previewReady, this, &Backend::assetThumbReady);
+        connect(m_previews.get(), &PreviewPreparation::previewReady, this, [this](const QString &key) {
+            emit assetThumbReady(key);
+            scheduleCacheLimitEnforce();
+        });
         connect(m_previews.get(), &PreviewPreparation::error, this,
                 [this](const QString &message) { appendDebugLog(QStringLiteral("Preview preparation: ") + message); });
         connect(m_icloudSource.get(), &ICloudSource::assetRequestsCancelled, this,
@@ -626,7 +629,7 @@ void Backend::attachSource(PhotoSource *source) {
         m_authState = state;
         if (m_previews) {
             if (state == QLatin1String("authenticated"))
-                m_previews->setEnabled(!m_syncPaused && !m_previewWindowHidden);
+                m_previews->setEnabled(!m_syncPaused && !m_previewWindowHidden && m_previewStorageAvailable);
             else
                 m_previews->offline();
         }
@@ -1343,12 +1346,13 @@ CacheLimit cacheLimitFor(const std::optional<qint64> &fixedBytes, const QString 
     const bool known = disk.isValid() && disk.isReady();
     const qint64 free = known && cachelimit::diskGuardEnabled() ? disk.bytesAvailable() : -1;
     return cachelimit::compute(fixedBytes, known ? disk.bytesTotal() : 0, free, usage.thumbBytes,
-                               usage.originalsBytes);
+                               usage.originalsBytes, usage.previewBytes);
 }
 } // namespace
 
 void Backend::scheduleCacheLimitEnforce() {
-    m_budgetTimer.start();
+    if (!m_budgetTimer.isActive())
+        m_budgetTimer.start();
 }
 
 // Measures the cache, works out the limit from the disk, and evicts Tier 2 (LRU)
@@ -1480,18 +1484,25 @@ void Backend::applyCacheStats(const ThumbnailDiskUsage &usage, const CacheLimit 
             emit cacheChanged();
         return;
     }
+    m_previewStorageAvailable = usage.previewBytes < limit.limitBytes;
+    if (m_previews)
+        m_previews->setEnabled(m_previewStorageAvailable && !m_previewWindowHidden && !m_syncPaused
+                              && m_authState == QLatin1String("authenticated"));
     if (!limitChanged && usage.thumbBytes == m_lastThumbBytes && usage.thumbFiles == m_thumbFiles
+        && usage.previewBytes == m_lastPreviewBytes && usage.previewFiles == m_previewFiles
         && usage.originalsBytes == m_lastOriginalsBytes)
         return;
     m_lastThumbBytes = usage.thumbBytes;
     m_thumbFiles = usage.thumbFiles;
+    m_lastPreviewBytes = usage.previewBytes;
+    m_previewFiles = usage.previewFiles;
     m_lastOriginalsBytes = usage.originalsBytes;
     emit cacheChanged();
 }
 
 // Last values summed off the GUI thread (refreshCacheStats or a cache-limit pass).
 double Backend::cacheThumbMb() const {
-    return static_cast<double>(qMax<qint64>(0, m_lastThumbBytes)) / (1024.0 * 1024.0);
+    return static_cast<double>(qMax<qint64>(0, m_lastThumbBytes) + m_lastPreviewBytes) / (1024.0 * 1024.0);
 }
 
 double Backend::cacheOriginalsMb() const {
@@ -1499,10 +1510,9 @@ double Backend::cacheOriginalsMb() const {
 }
 
 double Backend::thumbnailProjectedMb() const {
-    if (m_thumbFiles <= 0 || m_lastThumbBytes <= 0)
-        return 0;
-    const double perFile = double(m_lastThumbBytes) / m_thumbFiles;
-    return perFile * qMax(m_allCount, m_thumbFiles) / (1024.0 * 1024.0);
+    const double thumbs = m_thumbFiles > 0 ? double(m_lastThumbBytes) / m_thumbFiles * qMax(m_allCount, m_thumbFiles) : 0;
+    const double previews = m_previewFiles > 0 ? double(m_lastPreviewBytes) / m_previewFiles * qMax(m_allCount, m_previewFiles) : 0;
+    return (thumbs + previews) / (1024.0 * 1024.0);
 }
 
 QDate Backend::thumbnailsKeptSince() const {
@@ -3032,14 +3042,15 @@ void Backend::setSyncPaused(bool paused) {
     if (m_icloudSource)
         m_icloudSource->setSyncPaused(paused);
     if (m_previews)
-        m_previews->setEnabled(!paused && !m_previewWindowHidden && m_authState == QLatin1String("authenticated"));
+        m_previews->setEnabled(!paused && !m_previewWindowHidden && m_previewStorageAvailable
+                              && m_authState == QLatin1String("authenticated"));
     emit syncChanged();
 }
 
 void Backend::onWindowActivated() {
     m_previewWindowHidden = false;
     if (m_previews)
-        m_previews->setEnabled(!m_syncPaused && m_authState == QLatin1String("authenticated"));
+        m_previews->setEnabled(!m_syncPaused && m_previewStorageAvailable && m_authState == QLatin1String("authenticated"));
     if (m_lastFocusRefresh.isValid() && m_lastFocusRefresh.elapsed() < 20000)
         return;
     m_lastFocusRefresh.start();
