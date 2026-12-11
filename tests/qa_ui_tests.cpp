@@ -201,8 +201,11 @@ void waylandWheel(QQuickWindow *window, QQuickItem *item, int notches, int gapMs
 }
 
 // A two-finger touchpad scroll as Qt Wayland delivers it: ScrollUpdate events (no
-// ScrollBegin) whose angleDelta is 12 x the unrounded pixel distance, then ScrollEnd.
-void touchpadScroll(QQuickWindow *window, const QPointF &scenePos, int angleDeltaY, int events) {
+// ScrollBegin) whose angleDelta is 12 x the unrounded pixel distance and whose pixelDelta
+// is rounded, then ScrollEnd. libinput sends them about every 8 ms; pass gapMs to space
+// them in real time when the receiver measures finger speed.
+void touchpadScroll(QQuickWindow *window, const QPointF &scenePos, int angleDeltaY, int events,
+                    int gapMs = 0) {
     const QPointF global = window->mapToGlobal(scenePos);
     const auto send = [&](Qt::ScrollPhase phase, int angle) {
         QWheelEvent event(scenePos, global, QPoint(0, qRound(angle / 12.0)), QPoint(0, angle), Qt::NoButton,
@@ -210,8 +213,11 @@ void touchpadScroll(QQuickWindow *window, const QPointF &scenePos, int angleDelt
         event.setTimestamp(QTest::lastMouseTimestamp += 8);
         QCoreApplication::sendEvent(window, &event);
     };
-    for (int i = 0; i < events; ++i)
+    for (int i = 0; i < events; ++i) {
         send(Qt::ScrollUpdate, angleDeltaY);
+        if (gapMs > 0)
+            QTest::qWait(gapMs);
+    }
     send(Qt::ScrollEnd, 0);
 }
 
@@ -3684,6 +3690,81 @@ private slots:
             QVERIFY(y() >= grid->property("originY").toReal() - 0.5);
         }
         QTRY_VERIFY(grid->property("atYBeginning").toBool());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // 13b. Two-finger touchpad scrolling is as quick as the wheel. Recorded on a MacBook
+    //      trackpad under Hyprland (Omarchy's 0.4 scroll_factor), a fast flick is ~10
+    //      events of ~15 px and moved the grid only ~330 px: a couple of rows. Now a slow
+    //      swipe tracks the unrounded finger distance, a flick goes several screens by
+    //      coasting after the fingers lift, landing the fingers stops the coast, and the
+    //      top bound holds.
+    void touchpadScrollIsPreciseAndCoasts() {
+        UiHarness ui;
+        QVERIFY(ui.init("touchpad-scroll", "en", false, seedMultiYearCatalog));
+        auto *grid = named(ui.root, "gridList");
+        QVERIFY(grid);
+        QTRY_VERIFY(grid->property("count").toInt() > 50);
+        settle(ui.window);
+        const QPointF at = grid->mapToScene(QPointF(grid->width() / 2, grid->height() / 2));
+        auto y = [grid] { return grid->property("contentY").toReal(); };
+        auto settled = [&] {
+            qreal last = -1e9;
+            for (int i = 0; i < 200 && qAbs(y() - last) > 0.01; ++i) {
+                last = y();
+                QTest::qWait(30);
+            }
+            return y();
+        };
+
+        // A slow swipe of quarter-pixel steps: pixelDelta rounds those to 0, so only the
+        // unrounded angleDelta moves the view. Too slow to coast even if the events bunch up.
+        const qreal y0 = y();
+        touchpadScroll(ui.window, at, -3, 20, 8);
+        const qreal slowEnd = y();
+        QVERIFY2(qAbs((slowEnd - y0) - 15.0) <= 2.0,
+                 qPrintable(QStringLiteral("20 quarter-pixel steps moved %1 px, expected 15").arg(slowEnd - y0)));
+        QCOMPARE(settled(), slowEnd);
+
+        // A fast flick keeps going after the fingers lift, then comes to rest.
+        const qreal flickStart = y();
+        touchpadScroll(ui.window, at, -180, 10, 8);
+        const qreal atLift = y();
+        QTest::qWait(60);
+        QVERIFY2(y() > atLift + 1.0, "the view stopped dead when the fingers lifted");
+        const qreal flick = settled() - flickStart;
+        QVERIFY2(flick >= 3 * grid->height(),
+                 qPrintable(QStringLiteral("a fast flick moved only %1 px (%2 px viewport)")
+                                .arg(flick).arg(grid->height())));
+
+        // Fingers landing mid-coast stop it where they land. Resting fingers send nothing
+        // (Qt Wayland passes on no hold gesture), so landing shows up as a few tiny moves,
+        // often in the coast's own direction: those must not relaunch it.
+        touchpadScroll(ui.window, at, -180, 10, 8);
+        QTest::qWait(40);
+        touchpadScroll(ui.window, at, -6, 4, 8);
+        const qreal caught = y();
+        QTest::qWait(150);
+        QVERIFY2(qAbs(y() - caught) < 0.5, qPrintable(QStringLiteral("coast went on %1 px").arg(y() - caught)));
+
+        // Flicking again mid-coast in the same direction does build up speed.
+        touchpadScroll(ui.window, at, -180, 10, 8);
+        QTest::qWait(40);
+        const qreal second = y();
+        touchpadScroll(ui.window, at, -180, 10, 8);
+        QVERIFY2(settled() - second > flick,
+                 qPrintable(QStringLiteral("a repeated flick moved %1 px, a single one %2 px").arg(y() - second).arg(flick)));
+
+        // Flicking back up stops exactly at the top, never past it.
+        for (int i = 0; i < 40 && !grid->property("atYBeginning").toBool(); ++i) {
+            touchpadScroll(ui.window, at, 240, 10, 8);
+            for (int f = 0; f < 10; ++f) {
+                QTest::qWait(16);
+                QVERIFY(y() >= grid->property("originY").toReal() - 0.5);
+            }
+        }
+        settled();
+        QCOMPARE(y(), grid->property("originY").toReal());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
