@@ -110,6 +110,9 @@ def app_env(run_dir: Path, platform_name: str, mode: str, out: Path, idle_ms: in
         "CHITRA_BENCH": mode,
         "CHITRA_BENCH_OUT": str(out),
         "CHITRA_BENCH_IDLE_MS": str(idle_ms),
+        # With the pinned cache limit below: the fixture records ~13 GB of thumbnails, so
+        # on a runner with less free disk the low-disk guard would evict them mid-run.
+        "CHITRA_CACHE_DISK_GUARD": "0",
         "QT_QPA_PLATFORM": platform_name,
     }
     # Lets a sanitizer/debug build run with its options or test-injected stalls.
@@ -148,6 +151,10 @@ class Side:
             (self.run_dir / sub).mkdir(parents=True)
         copy_tree(self.fixture / "data", self.run_dir / "xdg-data" / "chitra")
         copy_tree(self.fixture / "cache", self.run_dir / "xdg-cache" / "chitra")
+        # Catalog accounting includes ~13 GB of thumbnails. Pin both builds above
+        # that size so Auto on a small tmpfs cannot evict the browsing workload.
+        with (self.run_dir / "xdg-data/chitra/settings.ini").open("a", encoding="utf-8") as settings:
+            settings.write("\n[cache]\nlimit_gb=1000\n")
 
     def run(self, platform_name: str, mode: str, idle_ms: int, timeout_s: int, keep: bool = True) -> dict:
         out = self.run_dir / f"probe-{mode}-{time.monotonic_ns()}.json"
