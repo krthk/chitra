@@ -2,7 +2,6 @@
 
 #include <QDir>
 #include <QFile>
-#include <QSettings>
 #include <QVector>
 
 #include <climits>
@@ -115,15 +114,6 @@ bool removeBatch(Connection &writer, const QString &cacheRoot, const QVector<Vic
 }
 
 } // namespace
-
-std::optional<qint64> ThumbnailCap::readCapBytes(const QString &dataDir) {
-    QSettings settings(QDir(dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
-    bool ok = false;
-    const double gb = settings.value(QStringLiteral("cache/thumbnail_cap_gb")).toDouble(&ok);
-    if (!ok || !(gb > 0))
-        return std::nullopt;
-    return qint64(gb * 1024.0 * 1024.0 * 1024.0);
-}
 
 ThumbnailDiskUsage ThumbnailCap::measure(const QString &dbPath) {
     ThumbnailDiskUsage usage;

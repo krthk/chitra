@@ -44,6 +44,7 @@
 #include "maptileprovider.h"
 #include "catalogloader.h"
 #include "heropicker.h"
+#include "cachelimit.h"
 #include "cachemanager.h"
 #include "catalogdb.h"
 #include "dragout.h"
@@ -2394,12 +2395,12 @@ private slots:
         QVERIFY(!chitra::Backend::readLocalFoldersFlag(dir.path()));
         {
             QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
-            settings.setValue("originalsBudgetGb", 8);
+            settings.setValue("cache/limit_gb", 8);
         }
         QVERIFY(!chitra::Backend::readLocalFoldersFlag(dir.path()));
 
         // [experimental] local_folders=true in settings.ini turns it on.
-        QVERIFY(write(dir.filePath("settings.ini"), "[General]\noriginalsBudgetGb=8\n\n[experimental]\nlocal_folders=true\n"));
+        QVERIFY(write(dir.filePath("settings.ini"), "[cache]\nlimit_gb=8\n\n[experimental]\nlocal_folders=true\n"));
         QVERIFY(chitra::Backend::readLocalFoldersFlag(dir.path()));
 
         // The environment wins over settings.ini, both ways.
@@ -2748,50 +2749,132 @@ private slots:
                  catalogBefore);
     }
 
-    void thumbnailCapSettingIsOptional() {
+    // cache/limit_gb: unset (or anything that isn't a positive number) is Auto.
+    void cacheLimitSettingIsAutoByDefault() {
         QTemporaryDir dir;
-        QVERIFY(!chitra::ThumbnailCap::readCapBytes(dir.path()).has_value());
-        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
-        for (const char *off : {"0", "-1", "abc", ""}) {
-            settings.setValue("cache/thumbnail_cap_gb", off);
-            settings.sync();
-            QVERIFY2(!chitra::ThumbnailCap::readCapBytes(dir.path()).has_value(), off);
+        QVERIFY(!chitra::cachelimit::readFixedBytes(dir.path()).has_value());
+        {
+            QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+            for (const char *off : {"0", "-1", "abc", ""}) {
+                settings.setValue("cache/limit_gb", off);
+                settings.sync();
+                QVERIFY2(!chitra::cachelimit::readFixedBytes(dir.path()).has_value(), off);
+            }
+            settings.setValue("cache/limit_gb", "2.5");
         }
-        settings.setValue("cache/thumbnail_cap_gb", "2.5");
-        settings.sync();
-        QCOMPARE(chitra::ThumbnailCap::readCapBytes(dir.path()).value_or(0), qint64(2.5 * 1024 * 1024 * 1024));
+        QCOMPARE(chitra::cachelimit::readFixedBytes(dir.path()).value_or(0), qint64(2.5 * 1024 * 1024 * 1024));
+        chitra::cachelimit::writeFixedGb(dir.path(), 5000); // clamped
+        QCOMPARE(chitra::cachelimit::readFixedBytes(dir.path()).value_or(0),
+                 qint64(chitra::cachelimit::kMaxFixedGb) * chitra::cachelimit::kGiB);
+        chitra::cachelimit::writeFixedGb(dir.path(), 0);
+        QVERIFY(!chitra::cachelimit::readFixedBytes(dir.path()).has_value());
+        QVERIFY(!QSettings(dir.filePath("settings.ini"), QSettings::IniFormat).contains("cache/limit_gb"));
     }
 
-    // Unset (the default) keeps every thumbnail; set, the Backend applies it off the GUI
-    // thread at startup and reports what it kept in the Diagnostics properties.
-    void backendAppliesTheThumbnailCapOnlyWhenSet() {
+    // The limit: Auto is 10% of the disk, a fixed limit replaces that ceiling, and
+    // either is lowered (never below 2 GB) when other files leave less than 10% of
+    // the disk free. Thumbnails get up to 75%, Tier 2 the rest.
+    void cacheLimitFollowsTheDiskAndItsFreeSpace() {
+        using namespace chitra::cachelimit;
+        const qint64 G = kGiB;
+        const auto close = [](qint64 a, qint64 b) { return qAbs(a - b) <= 1; };
+
+        // A roomy 500 GB disk: Auto is 50 GB, whatever the cache holds.
+        auto l = compute(std::nullopt, 500 * G, 400 * G, 6 * G, 3 * G);
+        QVERIFY(close(l.limitBytes, 50 * G));
+        QVERIFY(!l.lowDisk);
+        QVERIFY(close(l.thumbCapBytes, qint64(37.5 * G)));
+        QVERIFY(close(l.tier2BudgetBytes, 44 * G)); // the room thumbnails don't use
+        // Growing the cache takes the same bytes from free space: the limit stays put.
+        QCOMPARE(compute(std::nullopt, 500 * G, 380 * G, 26 * G, 3 * G).limitBytes, l.limitBytes);
+
+        // A small 32 GB disk: 10% of it.
+        QVERIFY(close(compute(std::nullopt, 32 * G, 20 * G, 0, 0).limitBytes, qint64(3.2 * G)));
+        // A tiny one: never below the 2 GB floor.
+        QCOMPARE(compute(std::nullopt, 8 * G, 6 * G, 0, 0).limitBytes, kFloorBytes);
+
+        // Other files fill the 500 GB disk: 20 GB cached + 40 GB free - 50 GB reserve.
+        l = compute(std::nullopt, 500 * G, 40 * G, 15 * G, 5 * G);
+        QVERIFY(l.lowDisk);
+        QVERIFY(close(l.limitBytes, 10 * G));
+        // Thumbnails over their share leave Tier 2 a quarter of the limit.
+        QVERIFY(close(l.tier2BudgetBytes, qint64(2.5 * G)));
+        // Completely full: the floor.
+        l = compute(std::nullopt, 500 * G, 0, 1 * G, 0);
+        QVERIFY(l.lowDisk);
+        QCOMPARE(l.limitBytes, kFloorBytes);
+
+        // A fixed limit replaces the ceiling, and the low-disk guard still applies.
+        l = compute(8 * G, 500 * G, 400 * G, 0, 0);
+        QCOMPARE(l.limitBytes, 8 * G);
+        QVERIFY(!l.lowDisk);
+        l = compute(100 * G, 500 * G, 40 * G, 15 * G, 5 * G);
+        QVERIFY(l.lowDisk);
+        QVERIFY(close(l.limitBytes, 10 * G));
+        // A fixed limit below the floor is kept as set.
+        QCOMPARE(compute(G, 500 * G, 0, 0, 0).limitBytes, G);
+
+        // Disk size unknown: Auto falls back to 10 GB; a fixed limit is used as is.
+        QCOMPARE(compute(std::nullopt, 0, -1, 0, 0).limitBytes, kUnknownDiskBytes);
+        QCOMPARE(compute(30 * G, 0, -1, 0, 0).limitBytes, 30 * G);
+    }
+
+    // Auto on a test disk keeps every file of this tiny cache; a fixed limit is applied
+    // off the GUI thread at startup: the oldest thumbnails go first (the newest year
+    // stays), Tier 2 gets what thumbnails leave, and Diagnostics reports what it kept.
+    void backendAppliesTheCacheLimit() {
         QTemporaryDir dir;
         auto opts = backendOptions(dir, false);
         const auto paths = seedCapLibrary(opts.dataDir, opts.cacheDir);
         QCOMPARE(paths.size(), 24);
         {
             chitra::Backend backend(opts, new FakeFilePicker);
-            QCOMPARE(backend.thumbnailCapGb(), 0.0);
+            QCOMPARE(backend.cacheLimitGb(), 0);
             QTRY_COMPARE(backend.thumbnailFiles(), 22);
+            QVERIFY(backend.cacheLimitInForceGb() >= 2.0);
             QCOMPARE(backend.cacheThumbMb(), 22000.0 / (1024 * 1024));
+            QCOMPARE(backend.cacheOriginalsMb(), 10000.0 / (1024 * 1024));
             QCOMPARE(backend.thumbnailProjectedMb(), 22000.0 / (1024 * 1024)); // 20 photos, 22 files
             QVERIFY(!backend.thumbnailsKeptSince().isValid());
         }
         for (const QString &path : paths)
             QVERIFY2(QFileInfo::exists(path), qPrintable(path));
 
+        // 16,000 bytes: thumbnails may keep 12,000, Tier 2 gets the other 4,000.
         QSettings settings(QDir(opts.dataDir).filePath("settings.ini"), QSettings::IniFormat);
-        settings.setValue("cache/thumbnail_cap_gb", QString::number(12000.0 / (1024.0 * 1024 * 1024), 'g', 17));
+        settings.setValue("cache/limit_gb", QString::number(16000.0 / (1024.0 * 1024 * 1024), 'g', 17));
         settings.sync();
         chitra::Backend backend(opts, new FakeFilePicker);
-        QVERIFY(backend.thumbnailCapGb() > 0);
+        QCOMPARE(backend.cacheLimitGb(), 1); // shown as the smallest whole GB
         QTRY_VERIFY(!QFileInfo::exists(paths.value("a2023-5")));
         QTRY_COMPARE(backend.thumbnailFiles(), 11);
         QCOMPARE(backend.thumbnailsKeptSince(), QDate(2025, 3, 1));
         QVERIFY(QFileInfo::exists(paths.value("a2026-1")));
-        QVERIFY(QFileInfo::exists(paths.value("original")));
-        QVERIFY(QFileInfo::exists(paths.value("display")));
+        QTRY_VERIFY(!QFileInfo::exists(paths.value("display")));
+        QVERIFY(!QFileInfo::exists(paths.value("original")));
+        QTRY_COMPARE(backend.cacheOriginalsMb(), 0.0);
         QCOMPARE(backend.totalCount(), 20);
+    }
+
+    // Turning Auto off fixes the limit at the one in force; the setter saves it and Auto
+    // removes it again.
+    void backendCacheLimitSetterPersists() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir, false);
+        seedCapLibrary(opts.dataDir, opts.cacheDir);
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QTRY_VERIFY(backend.cacheLimitInForceGb() > 0);
+        QSignalSpy changed(&backend, &chitra::Backend::cacheChanged);
+        backend.setCacheLimitGb(1);
+        QCOMPARE(backend.cacheLimitGb(), 1);
+        QVERIFY(changed.count() >= 1);
+        // Below the 2 GB floor, so the low-disk guard can't lower it on any test machine.
+        QTRY_COMPARE(backend.cacheLimitInForceGb(), 1.0);
+        const QString ini = QDir(opts.dataDir).filePath("settings.ini");
+        QCOMPARE(QSettings(ini, QSettings::IniFormat).value("cache/limit_gb").toInt(), 1);
+        backend.setCacheLimitGb(0);
+        QCOMPARE(backend.cacheLimitGb(), 0);
+        QVERIFY(!QSettings(ini, QSettings::IniFormat).contains("cache/limit_gb"));
     }
 
     // #64: Qt's image reader thread owns and deletes image responses while decode
@@ -3818,6 +3901,7 @@ private slots:
 
         chitra::Backend backend(opts, new FakeFilePicker);
         QTRY_COMPARE(backend.totalCount(), 1);
+        QTRY_COMPARE(backend.thumbnailFiles(), 1); // the startup cache-limit pass has set its budget
         std::unique_ptr<chitra::ThumbImageProvider> provider(backend.createImageProvider());
         const auto detach = qScopeGuard([&] { backend.detachImageProvider(); });
 
@@ -3859,7 +3943,7 @@ private slots:
                  SQLITE_OK);
         QElapsedTimer t;
         t.start();
-        backend.cacheManager()->setOriginalsBudgetBytes(0); // runs a pass
+        backend.cacheManager()->setOriginalsBudgetBytes(0);
         QCOMPARE(backend.cacheManager()->enforceOriginalsBudget(), 0);
         QVERIFY2(t.elapsed() < 1000, qPrintable(QStringLiteral("eviction waited %1 ms").arg(t.elapsed())));
         QVERIFY(QFile::exists(opts.cacheDir + "/display/d1.jpg"));
