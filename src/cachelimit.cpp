@@ -36,14 +36,15 @@ void writeFixedGb(const QString &dataDir, int gb) {
 }
 
 CacheLimit compute(std::optional<qint64> fixedBytes, qint64 diskTotal, qint64 diskFree, qint64 thumbBytes,
-                   qint64 tier2Bytes) {
+                   qint64 tier2Bytes, qint64 previewBytes) {
+    previewBytes = qMax<qint64>(0, previewBytes);
     const qint64 ceiling = fixedBytes ? *fixedBytes
                            : diskTotal > 0 ? qMax(kFloorBytes, qint64(double(diskTotal) * kAutoDiskShare))
                                            : kUnknownDiskBytes;
     CacheLimit out;
     out.limitBytes = ceiling;
     if (diskTotal > 0 && diskFree >= 0) {
-        const qint64 room = qMax<qint64>(0, thumbBytes) + qMax<qint64>(0, tier2Bytes) + diskFree
+        const qint64 room = qMax<qint64>(0, thumbBytes) + qMax<qint64>(0, tier2Bytes) + previewBytes + diskFree
                             - qint64(double(diskTotal) * kReserveDiskShare);
         const qint64 guarded = qMax(kFloorBytes, room);
         if (guarded < ceiling) {
@@ -51,8 +52,9 @@ CacheLimit compute(std::optional<qint64> fixedBytes, qint64 diskTotal, qint64 di
             out.lowDisk = true;
         }
     }
-    out.thumbCapBytes = qint64(double(out.limitBytes) * kThumbShare);
-    out.tier2BudgetBytes = out.limitBytes - qMin(qMax<qint64>(0, thumbBytes), out.thumbCapBytes);
+    out.thumbCapBytes = qMax<qint64>(0, qint64(double(out.limitBytes) * kThumbShare) - previewBytes);
+    out.tier2BudgetBytes = qMax<qint64>(0, out.limitBytes - previewBytes
+                                      - qMin(qMax<qint64>(0, thumbBytes), out.thumbCapBytes));
     return out;
 }
 

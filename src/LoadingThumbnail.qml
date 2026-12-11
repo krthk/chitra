@@ -15,7 +15,9 @@ Image {
 
     Timer {
         interval: 180
-        running: root.status === Image.Loading && root.animationAllowed
+        // The grace period also gates retained previews, independently of whether
+        // scrolling/visibility currently permits an arrival animation.
+        running: (root.status === Image.Loading || root.status === Image.Error) && !root.delayedLoad
         onTriggered: root.delayedLoad = true
     }
     Behavior on opacity {

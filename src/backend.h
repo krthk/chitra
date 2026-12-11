@@ -34,6 +34,7 @@
 #include "maptileprovider.h"
 #include "navhistory.h"
 #include "photorowmodel.h"
+#include "previewpreparation.h"
 #include "syncbridge.h"
 #include "thumbimageprovider.h"
 #include "thumbnailcap.h"
@@ -240,7 +241,7 @@ public:
     bool cacheLowDisk() const { return m_cacheLimit.lowDisk; }
     double cacheThumbMb() const;
     double cacheOriginalsMb() const;
-    int thumbnailFiles() const { return m_thumbFiles; }
+    int thumbnailFiles() const { return m_thumbFiles + m_previewFiles; }
     double thumbnailProjectedMb() const;
     QDate thumbnailsKeptSince() const;
     QString activeMonthLabel() const { return m_activeMonthLabel; }
@@ -493,6 +494,9 @@ private:
     bool m_infoUpdatePending = false;
 
     std::unique_ptr<ICloudSource> m_icloudSource;
+    std::unique_ptr<PreviewPreparation> m_previews;
+    bool m_previewWindowHidden = false;
+    bool m_previewStorageAvailable = true;
     QHash<QString, LocalFolderSource *> m_localSources;
     bool m_hideLocalAssets = false; // flag off and the catalog holds local sources
 
@@ -615,6 +619,8 @@ private:
     QVariantList m_yearSummaries;
     QVariantList m_monthSummaries;
     qint64 m_lastThumbBytes = -1;
+    qint64 m_lastPreviewBytes = 0;
+    int m_previewFiles = 0;
     int m_thumbFiles = 0;
     int m_thumbKeptSinceDay = 0;
     std::optional<qint64> m_cacheLimitFixedBytes; // unset: Auto

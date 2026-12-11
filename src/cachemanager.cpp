@@ -19,6 +19,8 @@ namespace {
 QString tierDirName(CacheTier tier) {
     switch (tier) {
     case CacheTier::Thumb:    return QStringLiteral("thumbs");
+    case CacheTier::Preview:  return QStringLiteral("previews");
+    case CacheTier::PreviewSource: return QStringLiteral("preview-sources");
     case CacheTier::Display:  return QStringLiteral("display");
     case CacheTier::Original: return QStringLiteral("originals");
     case CacheTier::Video:    return QStringLiteral("videos");
@@ -67,7 +69,7 @@ QString CacheManager::lookupPath(const QString &cacheKey, CacheTier tier, bool t
     const QString abs = QDir(m_cacheRoot).filePath(rel);
     if (!QFileInfo::exists(abs))
         return {};
-    if (touchLru && tier != CacheTier::Thumb)
+    if (touchLru && tier != CacheTier::Thumb && tier != CacheTier::Preview && tier != CacheTier::PreviewSource)
         m_db->touchCacheEntry(cacheKey, tier, QDateTime::currentMSecsSinceEpoch());
     return abs;
 }
@@ -99,8 +101,10 @@ QString CacheManager::storeBytes(const QString &cacheKey, CacheTier tier,
     }
 
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    m_db->recordCacheEntry(cacheKey, tier, rel, data.size(), now);
-    if (tier != CacheTier::Thumb)
+    const bool recorded = m_db->recordCacheEntry(cacheKey, tier, rel, data.size(), now);
+    if (!recorded && tier == CacheTier::Preview)
+        return {};
+    if (tier != CacheTier::Thumb && tier != CacheTier::Preview && tier != CacheTier::PreviewSource)
         enforceOriginalsBudget(cacheKey, tier);
     return abs;
 }
@@ -117,7 +121,7 @@ QString CacheManager::registerExistingFile(const QString &cacheKey, CacheTier ti
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         m_db->recordCacheEntry(cacheKey, tier, relPath, fi.size(), now);
     }
-    if (enforceBudget && tier != CacheTier::Thumb)
+    if (enforceBudget && tier != CacheTier::Thumb && tier != CacheTier::Preview && tier != CacheTier::PreviewSource)
         enforceOriginalsBudget(cacheKey, tier);
     return QFileInfo::exists(abs) ? abs : QString();
 }
@@ -155,7 +159,38 @@ qint64 CacheManager::originalsTierBytes() const {
     return m_db ? m_db->tierTotalBytes({CacheTier::Display, CacheTier::Original, CacheTier::Video}) : 0;
 }
 
-QImage CacheManager::decodeImage(const QString &filePath, const QSize &targetSize) {
+bool CacheManager::discardPreviewSource(const QString &cacheKey) {
+    if (!m_db)
+        return false;
+    const QString rel = shardedRelPath(CacheTier::PreviewSource, cacheKey, QStringLiteral("jpg"));
+    const QString path = QDir(m_cacheRoot).filePath(rel);
+    // Never remove a path injected into cache_entries outside this working tier.
+    const QString canonical = QFileInfo(path).canonicalFilePath();
+    const QString root = QDir(m_cacheRoot).canonicalPath();
+    if ((!canonical.isEmpty() && !canonical.startsWith(root + QLatin1Char('/')))
+        || !m_db->removeCacheEntry(cacheKey, CacheTier::PreviewSource, rel))
+        return false;
+    return !QFileInfo::exists(path) || QFile::remove(path);
+}
+
+QString CacheManager::ensurePreview(const QString &cacheKey, const QString &thumbnailPath) {
+    const QString existing = lookupPath(cacheKey, CacheTier::Preview, false);
+    if (!existing.isEmpty() && !decodeImage(existing, QSize(192, 192), Qt::KeepAspectRatio).isNull())
+        return existing;
+    QImage image = decodeImage(thumbnailPath, QSize(192, 192), Qt::KeepAspectRatio);
+    if (image.isNull())
+        return {};
+    // Some image plugins ignore scaledSize. Bound the final saved dimensions too.
+    if (image.width() > 192 || image.height() > 192)
+        image = image.scaled(192, 192, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+    if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "JPEG", 60))
+        return {};
+    return storeBytes(cacheKey, CacheTier::Preview, QStringLiteral("jpg"), bytes);
+}
+
+QImage CacheManager::decodeImage(const QString &filePath, const QSize &targetSize, Qt::AspectRatioMode scaleMode) {
     QImageReader reader(filePath);
     reader.setAutoTransform(true);
 
@@ -167,7 +202,7 @@ QImage CacheManager::decodeImage(const QString &filePath, const QSize &targetSiz
             if (transform & QImageIOHandler::TransformationRotate90)
                 srcSize.transpose();
             if (srcSize.width() > targetSize.width() || srcSize.height() > targetSize.height()) {
-                QSize scaled = srcSize.scaled(targetSize, Qt::KeepAspectRatioByExpanding);
+                QSize scaled = srcSize.scaled(targetSize, scaleMode);
                 if (transform & QImageIOHandler::TransformationRotate90)
                     scaled.transpose();
                 reader.setScaledSize(scaled);

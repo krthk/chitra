@@ -1,4 +1,4 @@
-# Sync Protocol v3 (`chitra` ↔ `chitra-sync`)
+# Sync Protocol v4 (`chitra` ↔ `chitra-sync`)
 
 The contract between the UI process (`chitra`, `src/syncbridge.cpp`) and the sidecar
 (`chitra-sync serve`, `sync/src/chitra_sync/server.py`). The UI never talks to Apple;
@@ -22,6 +22,7 @@ the sidecar's scale behaviour are in [architecture.md §6](architecture.md#6-sid
 | 1 | Everything below except the `capabilities` event and `hello.icloud_writes` |
 | 2 (F0.6) | `hello.icloud_writes`; the `capabilities` event |
 | 3 | `sync_stop` (Pause Sync) |
+| 4 | `preview_source` download tier for bounded library preview preparation |
 
 Versions only **add** commands, events and fields. Both ends ignore events, commands'
 extra fields and event fields they don't know, so either side can be older:
@@ -78,7 +79,7 @@ returns; pending lookups are coalesced rather than spawning unbounded workers.
 | `sign_out` | — | Drop the session cookies and saved Apple ID. Never touches the catalog or cache |
 | `sync_start` | `mode`: `incremental` \| `full` | Start a sync unless one is running; ignored while signed out. One that arrives while a stopped sync winds down runs right after it |
 | `sync_stop` | — | v3. Stop the running sync at its next checkpoint (an interrupted crawl resumes from there on the next `sync_start`), then `sync_progress` `idle`. Drops a `sync_start` queued behind an earlier stop. Downloads are unaffected. A no-op when nothing runs |
-| `fetch_assets` | `tier`: `thumb` \| `display` \| `original` \| `video`, `asset_ids`, `priority`: `high` \| `normal` | Queue downloads (see the download queue in architecture.md §6) |
+| `fetch_assets` | `tier`: `thumb` \| `preview_source` \| `display` \| `original` \| `video`, `asset_ids`, `priority`: `high` \| `normal` | Queue downloads (see the download queue in architecture.md §6) |
 | `cancel_fetches` | `tier`, `asset_ids` | Drop queued downloads the UI no longer needs |
 | `shutdown` | — | Reply `shutdown`, finish in-flight work, checkpoint the WAL and exit 0 |
 
@@ -86,6 +87,17 @@ There are no write commands yet. iCloud writes (favorite, hide, delete, upload, 
 arrive in P2 as new commands, each gated by its capability below.
 
 ## Events (`chitra-sync` → `chitra`)
+
+`preview_source` (v4) fetches the same JPEG thumbnail/poster as `thumb`, through
+the thumbnail worker queue at normal/background priority, leaving one thumbnail
+worker available for visible photos. It never falls back to
+an original or a video rendition. Its `asset_ready` path is under
+`preview-sources/`, with a matching temporary cache entry. The UI derives a
+192-pixel JPEG into the persistent `preview` tier and removes only the working
+copy after successfully saving the preview. A valid working copy survives a
+preview write failure or interruption and can be reused. `preview` itself is
+local-only, never a network download tier. Preparation has at most 16 outstanding
+requests, and stops requesting further batches while hidden, paused or offline.
 
 | Event | Fields | Meaning |
 |---|---|---|
