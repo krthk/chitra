@@ -3,6 +3,7 @@
 # this list adds build and test tools on top.
 base-devel
 cmake
+ninja
 git
 ccache
 dbus
