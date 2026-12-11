@@ -153,7 +153,8 @@ and gated by `bin/bench --compare` / `./bin/qa bench`. Invariants:
 cd sync && uv sync --frozen && cd ..   # once; the QA runner never installs deps
 ./bin/build                            # Release build into build/
 ./bin/test                             # full ctest suite (C++, QML UI, sidecar, migrations, runner)
-./bin/qa ci                            # the gate before pushing / handoff: what PR CI runs, same container
+./bin/qa --container pr                # the local gate before pushing / handoff, in CI's pinned container
+./bin/qa ci                            # optional: reproduce everything PR CI runs (pr + sanitizer + bench)
 ```
 
 ## Testing pyramid: what to run when
@@ -169,7 +170,7 @@ owner's machine with a warm build; a profile's first run builds from scratch.
 | **1. Compile & lint** | After every meaningful edit | Build only what you touched: `cmake --build build --target chitra_core` (or `chitra_tests`, `chitra_ui_tests`). For QML: `/usr/lib/qt6/bin/qmllint src/<File>.qml`. For Python: `python -m py_compile` on the file | seconds |
 | **2. Focused tests** | After each logical step, and before every WIP commit on your branch | Only the tests for the area you changed, including the new regression test. Qt: `QT_QPA_PLATFORM=offscreen build/chitra_tests <testFunction>` (list them with `-functions`; same for `build/chitra_ui_tests`). Sidecar: `cd sync && PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_server.py' -k <name>`. Migrations: `build/chitra_migration_tests` | < 15 s |
 | **3. Full suite** | When a feature or fix is functionally complete, after a rebase/merge from `master`, and before asking for review | `./bin/test > build/test.log 2>&1; tail -15 build/test.log` | ~35–50 s |
-| **4. Gate** | Once, before pushing, opening or updating a PR, merging to `master`, or handing off. Also once more if you change source after running it | `./bin/qa ci`: the same `pr`, `sanitizer` and `bench` profiles the PR workflow runs, in the same pinned container (podman), with one combined scorecard and a line per core journey. Add the extras below that CI doesn't cover. Read only `scorecard.md` | ~3–4 min warm |
+| **4. Gate** | Once, before pushing, opening or updating a PR, or handing off. Also once more if you change source after running it | `./bin/qa --container pr`: CI's `pr` profile in the same pinned container (podman), with a scorecard and a line per core journey. Add `./bin/qa --container sanitizer` when the [change-risk table](.agents/skills/chitra-qa/checklists/change-risk.md) calls for it (C++ ownership, threads and lifetimes, image decoding, models), and the extras below. CI then runs `pr`, `sanitizer` and `bench` on the PR: watch them (`gh pr checks`) and act on failures. Read only `scorecard.md` | ~1 min warm |
 | **5. Release / on request** | Before tagging a release, or when the owner asks | `./bin/qa release` + the [release checklist](.agents/skills/chitra-qa/checklists/release.md); `./bin/qa desktop` (opens real windows on the owner's Wayland session); `./bin/qa live-probe` (real cached iCloud session) | minutes, plus manual checks |
 
 **Extras at tier 4, chosen by what changed:**
@@ -186,6 +187,11 @@ Rules that keep this cheap and honest:
 - **Local results must match CI.** `bin/qa ci` and `bin/qa --container <profile>` run in
   the image built from `ci/` (a dated Arch snapshot, the same one CI installs). A host
   run is labelled "unpinned" in its scorecard and may not reproduce in CI.
+- **CI is the merge gate; the local gate is what you can trust on a busy machine.**
+  Several agents share this machine, so timing-sensitive checks (the bench, Callgrind)
+  gate only in CI, on a runner that does nothing else. `bin/qa ci` remains as an
+  optional full reproduction of CI, e.g. to debug a CI-only failure; its bench verdict
+  is advisory when other work shares the machine.
 - **Never land red.** Merge PRs only with `bin/land <pr>`: it waits for the QA jobs and
   refuses a red or out-of-date PR. Don't push to `master` directly; the `pre-push` hook
   refuses it unless that exact commit is green in CI or has a recorded `bin/qa ci` pass
@@ -195,6 +201,13 @@ Rules that keep this cheap and honest:
   controlled. Counts that depend on thread scheduling need a bound between the healthy
   and the broken regime, not at the typical value. Never add automatic retries: they
   hide real races.
+- **Report what a failed check observed, not a guess at its cause.** "Terminated by
+  SIGTERM" or "timed out during setup" is an observation; calling it an infrastructure
+  problem needs supporting evidence (e.g. the log of whatever sent the signal). A crash
+  is a failure until explained, and an inconclusive required check is not green. Rerun
+  a failed check once only after a documented transient cause or a corrective action,
+  and keep both attempts' evidence. An unexplained failure gets a focused
+  investigation, not another try.
 - **Fix at the lowest tier that reproduces the failure.** When a gate fails, find
   the failing test in the logs, reproduce it with a tier 2 command, fix it, then run
   the gate once more. Never loop the heavy profile while debugging.
@@ -202,8 +215,8 @@ Rules that keep this cheap and honest:
   file and read the summary (`tail`, `grep -E 'FAIL|Error|error:'`). Use
   `-V`/verbose output only for the one test you are debugging.
 - Don't run two heavy profiles at once on the same machine (they compete for
-  CPU, and bench numbers become meaningless). `bin/qa ci` schedules its own
-  profiles so the bench runs alone; don't run anything else heavy beside it.
+  CPU, and bench numbers become meaningless). If you run `bin/qa ci`, it schedules its
+  own profiles so the bench runs alone; don't run anything else heavy beside it.
   `release` already includes everything in `pr`, so if you need `release`, you
   don't need a separate `pr` run.
 - A passing tier never excuses a skipped higher tier at its trigger point. Report

@@ -13,11 +13,15 @@ A normal feature plan includes:
 | New custom control works without a mouse | Keyboard focus and accessibility semantics | Qt input test and applicable desktop accessibility check | Automated log + manual result |
 
 Implement the relevant regression with the feature. Run focused tests while
-iterating, then the standard gate before handoff:
+iterating, then the local gate before handoff, `./bin/qa --container pr`. CI runs
+`pr`, `sanitizer` and `bench` on every PR, and `bin/land` merges only when all three
+pass. Timing-sensitive checks run only in CI because several agents share the
+development machine; a local bench verdict is advisory unless the machine is quiet.
 
 ```bash
-./bin/qa ci            # what PR CI runs (pr + sanitizer + bench), in the pinned container, one verdict
-./bin/qa pr            # isolated build/qa-pr, core UI workflows & mock sidecar
+./bin/qa --container pr  # the local gate: the pr profile in CI's pinned container
+./bin/qa ci            # optional: everything PR CI runs (pr + sanitizer + bench), one verdict
+./bin/qa pr            # isolated build/qa-pr, core UI workflows & mock sidecar (unpinned host)
 ./bin/qa release       # adds dark/light/da/ar-rtl matrix, 25k scale fixture & release-checklist.md
 ./bin/qa sanitizer     # separate Debug ASan/UBSan build (build/qa-sanitizer)
 ./bin/qa desktop       # native Wayland/GPU UI + staged smoke (isolated synthetic catalog)
@@ -90,8 +94,8 @@ scorecard names the snapshot and a hash of the installed package list
 Locally the image is built with podman (docker works too) from `ci/Containerfile` and
 tagged by the contents of `ci/`. The checkout is mounted at its own path, so
 container builds live in `build/container/` with their own sidecar venv and ccache,
-separate from host builds. `bin/qa ci` runs in three phases so nothing competes with
-the bench: the `pr` and `sanitizer` profiles and the bench build at once, then the
+separate from host builds. `bin/qa ci` (optional, for reproducing CI or debugging a
+CI-only failure) runs in three phases so nothing competes with the bench: the `pr` and `sanitizer` profiles and the bench build at once, then the
 bench alone. ctest runs suites in parallel only when the machine has cores to spare
 (serial on a 2-vCPU CI runner).
 
