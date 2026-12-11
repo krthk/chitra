@@ -187,6 +187,20 @@ Item {
         }
 
         Image {
+            id: heroPreview
+            objectName: "heroPreview"
+            anchors.fill: parent
+            asynchronous: true
+            cache: false
+            fillMode: Image.PreserveAspectCrop
+            readonly property bool hasPreview: status === Image.Ready
+                && (implicitWidth > 1 || implicitHeight > 1)
+            source: heroBox.compositeKey !== "" && heroImg.status !== Image.Ready
+                ? "image://chitra/preview/" + encodeURIComponent(heroBox.compositeKey) + "?v=" + heroBox.retryRev
+                : ""
+        }
+
+        Image {
             id: heroImg
             anchors.fill: parent
             asynchronous: true

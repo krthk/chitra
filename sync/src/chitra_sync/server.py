@@ -79,7 +79,7 @@ SYNC_PROGRESS_MIN_INTERVAL_SEC = 0.8
 ASSET_PROGRESS_MIN_INTERVAL_SEC = 0.25
 # Sync Protocol version this sidecar speaks (docs/sync-protocol.md). Versions only add
 # events, commands and fields, so a peer on an older version keeps working.
-PROTOCOL_VERSION = 3
+PROTOCOL_VERSION = 4
 # The iCloud writes the UI can offer, in the order of the `capabilities` event.
 CAPABILITY_KEYS = ("canFavorite", "canHide", "canDelete", "canUpload", "canAlbums")
 # Which writes this sidecar has a command for. A capability is only ever reported true
@@ -486,7 +486,7 @@ def _cache_plan_for_info(asset_id: str, tier: str, info: dict[str, Any]) -> tupl
     source_id = str(info.get("source_id") or "icloud")
     is_video = _normalize_item_type(info.get("item_type")) == "video"
 
-    if tier == "thumb":
+    if tier in ("thumb", "preview_source"):
         cache_key = str(info.get("thumb_checksum") or f"{source_id}|{asset_id}")
         ext = "jpg"
         # Never fall back to "original" for thumbnails (avoids caching multi-MB originals as thumbs).
@@ -695,7 +695,7 @@ class SyncServer:
                 f"(applied {list(mig.applied)}, skipped {list(mig.skipped)}, backup {mig.backup_path})"
             )
         try:
-            entries = self.db.list_cache_entries_for_tiers(("thumb", "display"))
+            entries = self.db.list_cache_entries_for_tiers(("thumb", "preview_source", "display"))
             bad_keys: list[tuple[str, str]] = []
             for cache_key, tier, rel_path in entries:
                 abs_path = self.cache_dir / rel_path
@@ -2637,7 +2637,7 @@ class SyncServer:
     # Download queue
     # ------------------------------------------------------------------
     def _heap_for_tier(self, tier: str) -> list[tuple[int, int, int, str, str, int]]:
-        return self._dl_heap if tier == "thumb" else self._viewer_heap
+        return self._dl_heap if tier in ("thumb", "preview_source") else self._viewer_heap
 
     def _queue_fetches(
         self,
@@ -2682,7 +2682,7 @@ class SyncServer:
                     self._dl_stale += 1
             self._compact_heap_locked()
             self._dl_cond.notify_all()
-        if tier == "thumb":
+        if tier in ("thumb", "preview_source"):
             self._wake_resolver()
 
     def _cancel_fetches(self, *, tier: str, asset_ids: list[str]) -> None:
@@ -2817,7 +2817,7 @@ class SyncServer:
             if aid not in awaited:
                 # Skip the CloudKit lookup when every tier this asset is queued for is on disk.
                 with self._state_lock:
-                    tiers = [t for t in ("thumb", "display", "original", "video") if (aid, t) in self._fetch_state]
+                    tiers = [t for t in ("thumb", "preview_source", "display", "original", "video") if (aid, t) in self._fetch_state]
                 on_disk = bool(tiers)
                 for tier in tiers:
                     cache_key, ext, _ = _cache_plan_for_info(aid, tier, info)
@@ -3257,7 +3257,7 @@ class SyncServer:
         gen: int,
     ) -> int:
         """Stream response chunks into a temp file and atomically replace target."""
-        guard_video = tier in ("thumb", "display")
+        guard_video = tier in ("thumb", "preview_source", "display")
         emit_progress = tier == "video"
         expected_total = 0
         if emit_progress:

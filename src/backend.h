@@ -34,6 +34,7 @@
 #include "maptileprovider.h"
 #include "navhistory.h"
 #include "photorowmodel.h"
+#include "previewpreparation.h"
 #include "syncbridge.h"
 #include "thumbimageprovider.h"
 #include "thumbnailcap.h"
@@ -493,6 +494,8 @@ private:
     bool m_infoUpdatePending = false;
 
     std::unique_ptr<ICloudSource> m_icloudSource;
+    std::unique_ptr<PreviewPreparation> m_previews;
+    bool m_previewWindowHidden = false;
     QHash<QString, LocalFolderSource *> m_localSources;
     bool m_hideLocalAssets = false; // flag off and the catalog holds local sources
 

@@ -13,7 +13,7 @@
 namespace chitra {
 
 // Sync Protocol version this UI speaks (docs/sync-protocol.md).
-inline constexpr int kSyncProtocolVersion = 3;
+inline constexpr int kSyncProtocolVersion = 4;
 
 // The iCloud writes the sidecar says the UI may offer right now (`capabilities` event).
 // Everything is off until a v2 sidecar says otherwise, and again whenever it stops.
@@ -72,6 +72,7 @@ public:
     void cancelVideoStream();
 
 signals:
+    void assetRequestsCancelled(const QStringList &assetIds, CacheTier tier);
     void debugLogLine(const QString &line);
     void processStopped();
     void albumsChanged();

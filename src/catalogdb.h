@@ -94,6 +94,7 @@ public:
                           const QString &relPath, qint64 sizeBytes, qint64 nowEpochMs);
     QString lookupCacheRelPath(const QString &cacheKey, CacheTier tier) const;
     bool hasCacheEntry(const QString &cacheKey, CacheTier tier) const;
+    bool removeCacheEntry(const QString &cacheKey, CacheTier tier, const QString &expectedRelPath);
     bool touchCacheEntry(const QString &cacheKey, CacheTier tier, qint64 nowEpochMs);
     qint64 tierTotalBytes(CacheTier tier) const;
     qint64 tierTotalBytes(const QVector<CacheTier> &tiers) const;

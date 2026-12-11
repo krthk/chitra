@@ -1589,8 +1589,12 @@ ApplicationWindow {
                                                     return tileData !== null && backend.isSelected(flatIdx)
                                                 }
                                                 property int thumbRetryRev: 0
+                                                property int previewRetryRev: 0
 
-                                                onCompositeKeyChanged: thumbRetryRev = 0
+                                                onCompositeKeyChanged: {
+                                                    thumbRetryRev = 0
+                                                    previewRetryRev = 0
+                                                }
 
                                                 visible: tileData !== null
                                                 width: gridArea.tileSize
@@ -1603,9 +1607,27 @@ ApplicationWindow {
                                                     target: backend
                                                     enabled: tile.visible && tile.tileData !== null
                                                     function onAssetThumbReady(key) {
-                                                        if (tile.compositeKey === key && tileImg.status !== Image.Ready)
-                                                            tile.thumbRetryRev += 1
+                                                        if (tile.compositeKey === key) {
+                                                            if (tileImg.status !== Image.Ready)
+                                                                tile.thumbRetryRev += 1
+                                                            tile.previewRetryRev += 1
+                                                        }
                                                     }
+                                                }
+
+                                                Image {
+                                                    id: tilePreview
+                                                    objectName: "tilePreview"
+                                                    anchors.fill: parent
+                                                    asynchronous: true
+                                                    cache: false
+                                                    fillMode: Image.PreserveAspectCrop
+                                                    readonly property bool hasPreview: status === Image.Ready
+                                                        && (implicitWidth > 1 || implicitHeight > 1)
+                                                    source: tile.tileData && tileImg.opacity < 1
+                                                        ? "image://chitra/preview/" + encodeURIComponent(tile.compositeKey)
+                                                            + "?v=" + tile.previewRetryRev
+                                                        : ""
                                                 }
 
                                                 LoadingThumbnail {
@@ -1628,7 +1650,7 @@ ApplicationWindow {
 
                                                 Loader {
                                                     active: Boolean(tile.tileData && !tile.tileData.isVideo)
-                                                            && tileImg.status !== Image.Ready
+                                                            && tileImg.status !== Image.Ready && !tilePreview.hasPreview
                                                     anchors.centerIn: parent
                                                     sourceComponent: Text {
                                                         objectName: "tilePhotoPlaceholder"
@@ -1645,7 +1667,8 @@ ApplicationWindow {
 
                                                 // Subtle centered play indicator on blank video tiles while loading or on error
                                                 Loader {
-                                                    active: Boolean(tile.tileData && tile.tileData.isVideo) && tileImg.status !== Image.Ready
+                                                    active: Boolean(tile.tileData && tile.tileData.isVideo)
+                                                            && tileImg.status !== Image.Ready && !tilePreview.hasPreview
                                                     anchors.centerIn: parent
                                                     sourceComponent: Rectangle {
                                                         width: 40

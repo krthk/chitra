@@ -18,7 +18,7 @@ from . import schema
 
 def sharded_rel_path(tier: str, cache_key: str, ext: str) -> str:
     """Match C++ CacheManager::shardedRelPath byte-for-byte."""
-    tier_dir = {"thumb": "thumbs", "preview": "previews", "display": "display", "original": "originals", "video": "videos"}.get(tier, "thumbs")
+    tier_dir = {"thumb": "thumbs", "preview": "previews", "preview_source": "preview-sources", "display": "display", "original": "originals", "video": "videos"}.get(tier, "thumbs")
     safe_ext = "".join(ch for ch in ext.strip().lower().lstrip(".") if ch.isalnum()) or "bin"
     digest = hashlib.sha256(cache_key.encode("utf-8")).hexdigest()
     return f"{tier_dir}/{digest[:2]}/{digest[2:4]}/{digest}.{safe_ext}"

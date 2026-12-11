@@ -1094,6 +1094,23 @@ bool CatalogDb::recordCacheEntry(const QString &cacheKey, CacheTier tier,
     return ok;
 }
 
+bool CatalogDb::removeCacheEntry(const QString &cacheKey, CacheTier tier, const QString &expectedRelPath) {
+    QMutexLocker locker(&m_mutex);
+    if (!m_db)
+        return false;
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "DELETE FROM cache_entries WHERE cache_key=?1 AND tier=?2 AND rel_path=?3;",
+                         -1, &stmt, nullptr) != SQLITE_OK)
+        return false;
+    const QByteArray key = cacheKey.toUtf8(), name = cacheTierName(tier).toUtf8(), path = expectedRelPath.toUtf8();
+    sqlite3_bind_text(stmt, 1, key.constData(), key.size(), SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, name.constData(), name.size(), SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 3, path.constData(), path.size(), SQLITE_TRANSIENT);
+    const bool ok = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(m_db) == 1;
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
 QString CatalogDb::lookupCacheRelPath(const QString &cacheKey, CacheTier tier) const {
     QMutexLocker locker(&m_mutex);
     if (!m_db)

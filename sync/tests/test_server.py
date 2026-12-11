@@ -305,6 +305,46 @@ class SyncDbTests(unittest.TestCase):
 
 
 class SyncServerTests(unittest.TestCase):
+    def test_preview_preparation_downloads_still_images_at_thumbnail_priority(self) -> None:
+        for item_type, expected in (("image", ("thumb", "medium")), ("video", ("thumb_image", "medium_image"))):
+            _, ext, versions = server_mod._cache_plan_for_info("asset", "preview_source", {"item_type": item_type})
+            self.assertEqual(ext, "jpg")
+            self.assertEqual(versions, expected)
+        self.assertTrue(sharded_rel_path("preview_source", "asset", "jpg").startswith("preview-sources/"))
+
+    def test_preview_source_is_transient_and_never_downloads_an_original(self) -> None:
+        stamp = dt.datetime(2026, 12, 9, tzinfo=dt.timezone.utc)
+        photo = _FakeAsset("preview-photo", "PHOTO.HEIC", stamp)
+        original = _FakeAsset("original-only", "ORIGINAL.HEIC", stamp,
+                              versions={"original": {"checksum": "original", "size": 9000000}})
+        api = _FakeService({"root": _FakeLibrary("PrimarySync", [photo, original])})
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = io.StringIO()
+            srv = SyncServer(db_path=root / "catalog.db", cache_dir=root / "cache",
+                             session_dir=root / "session", out_stream=out, err_stream=io.StringIO(),
+                             service_factory=lambda *a, **kw: api,
+                             load_apple_id_fn=lambda: "fixture@example.com", save_apple_id_fn=lambda _: True)
+            try:
+                srv._do_auth_resume("fixture@example.com")
+                with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
+                    srv._run_sync("incremental")
+                srv._download_one("preview-photo", "preview_source")
+                ready = [e for e in _parse_events(out) if e.get("event") == "asset_ready"
+                         and e.get("tier") == "preview_source"]
+                self.assertEqual(len(ready), 1)
+                self.assertTrue(ready[0]["rel_path"].startswith("preview-sources/"))
+                self.assertTrue((root / "cache" / ready[0]["rel_path"]).is_file())
+                self.assertEqual(srv.db.list_cache_entries_for_tiers(("thumb", "original")), [])
+                self.assertIs(srv._heap_for_tier("preview_source"), srv._heap_for_tier("thumb"))
+                srv._download_one("original-only", "preview_source")
+                self.assertEqual(original.download_calls, 0)
+                failed = [e for e in _parse_events(out) if e.get("event") == "asset_failed"
+                          and e.get("asset_id") == "original-only"]
+                self.assertEqual(len(failed), 1)
+            finally:
+                srv.shutdown()
+
     def test_crawl_movies_incremental_tombstones_and_batched_lookup_retry(self) -> None:
         a1 = _FakeAsset(
             "asset-new",
@@ -2358,10 +2398,10 @@ class SyncProtocolV2Tests(unittest.TestCase):
     def _all(self, value: bool) -> dict:
         return {"event": "capabilities", **{k: value for k in self.KEYS}}
 
-    def test_hello_announces_v3_and_a_baseline_with_everything_off(self) -> None:
+    def test_hello_announces_v4_and_a_baseline_with_everything_off(self) -> None:
         self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
         events = _parse_events(self.out)
-        self.assertEqual(events[0], {"event": "hello", "id": 1, "protocol": 3, "ok": True,
+        self.assertEqual(events[0], {"event": "hello", "id": 1, "protocol": 4, "ok": True,
                                      "video_streaming": True})
         # Not signed in yet: nothing may be offered, whatever the switch says.
         self.assertEqual(events[1], self._all(False))

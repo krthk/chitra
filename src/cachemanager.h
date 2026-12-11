@@ -62,6 +62,7 @@ public:
     // Derived, persistent preview; callers run decoding/writes off the GUI thread.
     // Maximum edge 192 px, JPEG quality 60. Never participates in larger-image eviction.
     QString ensurePreview(const QString &cacheKey, const QString &thumbnailPath);
+    bool discardPreviewSource(const QString &cacheKey);
 
     // Saves a scaled JPEG thumbnail for a local image file into Tier 1.
     QString ensureLocalThumbnail(const QString &cacheKey, const QString &localFilePath, int maxDim = 480);

@@ -199,9 +199,17 @@ These decisions explain why the backlog looks the way it does. Don't reopen them
 *Recommendation:* Default to `~/.local/share/chitra/originals/`, not `~/.cache`, because cache cleaners may wipe `~/.cache` and these files are your safety copy. You can pick another location, such as an external disk. If that location isn't mounted, Chitra keeps working in Optimize Storage behavior and says so, and never treats the missing files as deleted.
 ✅ **Decided (2026-12-09):** Recommendation accepted.
 
+**Q17. Whole-library preview preparation (#35, #105).** ✅ **Decided (2026-12-10):**
+Prepare recognizable previews across the library while Chitra is open, including
+never-visited years. Visible requests take priority. Suspend further preparation
+while hidden, paused or offline; resume without discarding saved pixels. Initial
+preparation may need Apple's existing thumbnail for each asset; no smaller
+server resource has been verified.
+
 **Q18. Grid loading feedback (#87).** ✅ **Decided (2026-12-10):** Prototype
 quiet themed placeholders with a photo cue and a brief arrival fade for delayed
-thumbnails. Keep cached browsing immediate; defer a new tiny-preview tier.
+thumbnails. Keep cached browsing immediate. The original deferral of a tiny-preview
+tier is superseded by Q22.
 
 **Q19. Early-start video playback (#88).** ✅ **Decided (2026-12-10):** Prototype
 sidecar-mediated range playback with medium quality as the default, accepting
@@ -226,5 +234,15 @@ paused, unreachable and attention; photo/album phases share the syncing shape.
 Connected uses a plain cloud and makes no completed-sync claim. Paused is neutral;
 warning color is reserved for attention. Signing in/reconnecting preserves a saved
 pause, Shift+R always toggles it, and quick resume from PR #103 remains available.
+
+**Q22. Recognizable pictures during thumbnail waits (#105).** ✅ **Decided (2026-12-10):**
+Retain small asset-specific previews independently of larger thumbnail eviction,
+so prepared parts of the library stay recognizable offline and on revisits. Show
+them immediately under arriving sharper thumbnails. Use temporary working copies
+for whole-library preparation rather than retaining every normal thumbnail by
+accident. Implementation starts with 192px JPEG previews and measures quality and
+storage; this is a builder choice, not an owner-specified pixel size. Existing
+normal-thumbnail retention/cap policy remains in force. Preparation defaults on;
+`cache/prepare_previews=false` stops future preparation without deleting previews.
 
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

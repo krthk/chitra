@@ -41,10 +41,10 @@ participate in either existing budget.
 ### Task 2: Bounded whole-library preparation
 
 **Files:** new `src/previewpreparation.{h,cpp}`; `src/backend.{h,cpp}`;
-`src/syncbridge.{h,cpp}`; `tests/chitra_tests.cpp`.
+`src/syncbridge.{h,cpp}`; `sync/src/chitra_sync/server.py`; `tests/chitra_tests.cpp`.
 **Interfaces:** `PreviewPreparation` emits `thumbnailsNeeded(sourceId, ids)`;
 accepts `setEnabled(bool)`, `refresh()`, `assetReady`, `assetFailed` and cancellation.
-One worker and at most 16 pending requests. Existing fetch_assets normal priority.
+One worker and at most 16 pending requests. Existing fetch_assets normal priority with transient preview_source tier.
 - [ ] Test more than one batch, cached reuse, failure/cancel, source filtering,
   suspension and restart; observe failure before implementation.
 - [ ] Implement indexed rowid pagination, own worker DB connection and bounded state.

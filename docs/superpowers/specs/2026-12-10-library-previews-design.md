@@ -18,7 +18,7 @@ not initial network transfer.
   aspect ratio and sRGB color. Quality starts at 60; synthetic image measurements
   establish the actual size rather than promising a per-photo budget.
 - Preparation reuses cached thumbnails before requesting anything. Missing ones
-  use existing low-priority sidecar downloads in batches of at most 16; visible
+  use low-priority sidecar downloads in batches of at most 16; visible
   photos and viewer requests retain priority. No whole-library decoded image array.
 - A single worker reads the catalog and generates previews off the GUI thread.
   The pass has a bounded cursor and no retry loop: failed/cancelled items are
@@ -27,6 +27,11 @@ not initial network transfer.
   may finish. Closing joins the worker. No timer, daemon, new dependency or startup
   module. Preparation is enabled by default, configurable through
   `cache/prepare_previews` in the existing settings file.
+- Preparation downloads use a transient `preview_source` tier so an uncapped
+  normal-thumbnail policy does not retain every working copy. Qt saves the small
+  preview and removes only that transient file/entry. Interrupted copies can be
+  reused by the next preparation pass. It uses the same thumbnail resource and
+  existing thumbnail worker queue, never an original or a video rendition.
 - Thumbnail-cap eviction first preserves a preview of a referenced, decodable
   thumbnail. Previews are outside both larger-thumbnail and originals budgets.
   Corrupt/unreadable thumbnail files may still be evicted; no invented pixels are

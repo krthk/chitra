@@ -1,0 +1,188 @@
+#include "previewpreparation.h"
+
+#include <QFile>
+#include <QMetaObject>
+#include <sqlite3.h>
+
+#include "cachemanager.h"
+#include "catalogdb.h"
+
+namespace chitra {
+
+PreviewPreparation::PreviewPreparation(const QString &dbPath, const QString &cacheRoot, QObject *parent)
+    : QObject(parent), m_dbPath(dbPath), m_cacheRoot(cacheRoot) {
+    m_pool.setMaxThreadCount(1);
+}
+
+PreviewPreparation::~PreviewPreparation() {
+    m_stopping.store(true);
+    m_pool.waitForDone();
+}
+
+void PreviewPreparation::setEnabled(bool enabled) {
+    if (m_enabled == enabled)
+        return;
+    m_enabled = enabled;
+    if (enabled && !m_active)
+        refresh();
+    else
+        advance();
+}
+
+void PreviewPreparation::refresh() {
+    if (m_active) {
+        m_refreshAgain = true;
+        return;
+    }
+    m_active = true;
+    m_afterRowid = 0;
+    m_exhausted = false;
+    advance();
+}
+
+void PreviewPreparation::offline() {
+    setEnabled(false);
+    m_pending.clear();
+    m_refreshAgain = true;
+}
+
+void PreviewPreparation::cancelled(const QStringList &assetIds) {
+    for (const QString &id : assetIds)
+        m_pending.remove(id);
+    advance();
+}
+
+void PreviewPreparation::assetFailed(const QString &sourceId, const QString &assetId, CacheTier tier) {
+    if (tier == CacheTier::PreviewSource && m_pending.value(assetId).sourceId == sourceId) {
+        m_pending.remove(assetId);
+        advance();
+    }
+}
+
+void PreviewPreparation::assetReady(const QString &sourceId, const QString &assetId, CacheTier tier, const QString &path) {
+    if (tier != CacheTier::PreviewSource || !m_pending.contains(assetId)
+        || m_pending.value(assetId).sourceId != sourceId)
+        return;
+    const Item item = m_pending.take(assetId);
+    ++m_jobs;
+    m_pool.start([this, item, path] {
+        CatalogDb db(m_dbPath);
+        bool saved = false;
+        if (!m_stopping.load() && db.open()) {
+            CacheManager cache(&db, m_cacheRoot);
+            saved = !cache.ensurePreview(item.cacheKey, path).isEmpty();
+            // This working copy is never a normal grid thumbnail. Retained
+            // previews, originals and user-requested thumbnails are untouched.
+            if (saved || CacheManager::decodeImage(path, QSize(192, 192), Qt::KeepAspectRatio).isNull())
+                cache.discardPreviewSource(item.cacheKey);
+        }
+        QMetaObject::invokeMethod(this, [this, item, saved] {
+            --m_jobs;
+            if (saved)
+                emit previewReady(item.sourceId + QLatin1Char('|') + item.assetId);
+            else
+                emit error(QStringLiteral("Could not save a photo preview; keeping any valid working copy"));
+            advance();
+        }, Qt::QueuedConnection);
+    });
+}
+
+void PreviewPreparation::advance() {
+    if (!m_enabled || !m_active || m_scanBusy || m_jobs || !m_pending.isEmpty() || m_stopping.load())
+        return;
+    if (m_exhausted) {
+        m_active = false;
+        emit finished();
+        if (m_refreshAgain) {
+            m_refreshAgain = false;
+            refresh();
+        }
+        return;
+    }
+    m_scanBusy = true;
+    const qint64 after = m_afterRowid;
+    m_pool.start([this, after] {
+        qint64 cursor = after;
+        QList<Item> requests;
+        QStringList ready;
+        QString failure;
+        bool exhausted = false;
+        CatalogDb db(m_dbPath);
+        sqlite3 *reader = nullptr;
+        sqlite3_stmt *scan = nullptr;
+        if (!db.open(&failure)) {
+            exhausted = true;
+        } else if (sqlite3_open_v2(QFile::encodeName(m_dbPath).constData(), &reader, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
+            failure = QStringLiteral("Could not read preview preparation catalog");
+            exhausted = true;
+        } else {
+            sqlite3_busy_timeout(reader, 100);
+            const char *sql =
+                "SELECT a.rowid, a.source_id, a.asset_id, "
+                "COALESCE(NULLIF(m.thumb_checksum, ''), a.source_id || '|' || a.asset_id) AS k "
+                "FROM assets a JOIN masters m ON m.source_id=a.source_id AND m.master_id=a.master_id "
+                "WHERE a.rowid > ?1 AND a.is_deleted=0 AND a.source_id IN ('icloud','icloud_shared') "
+                "AND NOT EXISTS (SELECT 1 FROM cache_entries p WHERE p.cache_key=k AND p.tier='preview') "
+                "ORDER BY a.rowid LIMIT 64;";
+            if (sqlite3_prepare_v2(reader, sql, -1, &scan, nullptr) != SQLITE_OK) {
+                failure = QString::fromUtf8(sqlite3_errmsg(reader));
+                exhausted = true;
+            } else {
+                sqlite3_bind_int64(scan, 1, after);
+                CacheManager cache(&db, m_cacheRoot);
+                int rc = SQLITE_ROW;
+                while (!m_stopping.load() && requests.size() < 16 && (rc = sqlite3_step(scan)) == SQLITE_ROW) {
+                    cursor = sqlite3_column_int64(scan, 0);
+                    const auto text = [scan](int col) {
+                        return QString::fromUtf8(reinterpret_cast<const char *>(sqlite3_column_text(scan, col)));
+                    };
+                    const Item item{text(1), text(2), text(3)};
+                    QString thumbnail = cache.lookupPath(item.cacheKey, CacheTier::Thumb, false);
+                    if (thumbnail.isEmpty())
+                        thumbnail = cache.lookupPath(item.sourceId + QLatin1Char('|') + item.assetId, CacheTier::Thumb, false);
+                    if (thumbnail.isEmpty())
+                        thumbnail = cache.lookupPath(item.cacheKey, CacheTier::PreviewSource, false);
+                    if (!thumbnail.isEmpty() && !cache.ensurePreview(item.cacheKey, thumbnail).isEmpty()) {
+                        cache.discardPreviewSource(item.cacheKey);
+                        ready << item.sourceId + QLatin1Char('|') + item.assetId;
+                    } else
+                        requests << item;
+                }
+                exhausted = rc == SQLITE_DONE && cursor == after;
+                if (rc != SQLITE_DONE && rc != SQLITE_ROW) {
+                    failure = QString::fromUtf8(sqlite3_errmsg(reader));
+                    exhausted = true;
+                }
+            }
+        }
+        sqlite3_finalize(scan);
+        if (reader)
+            sqlite3_close(reader);
+        QMetaObject::invokeMethod(this, [this, cursor, requests, ready, exhausted, failure] {
+            m_scanBusy = false;
+            m_afterRowid = cursor;
+            m_exhausted = exhausted;
+            for (const QString &key : ready)
+                emit previewReady(key);
+            if (!failure.isEmpty())
+                emit error(failure);
+            QHash<QString, QStringList> groups;
+            for (const Item &item : requests) {
+                m_pending.insert(item.assetId, item);
+                groups[item.sourceId] << item.assetId;
+            }
+            // A pause/hide can arrive while the worker is reading the batch.
+            // Leave it unrequested for a later pass rather than start downloads.
+            if (!m_enabled) {
+                m_pending.clear();
+                m_afterRowid = 0;
+            } else {
+                for (auto it = groups.cbegin(); it != groups.cend(); ++it)
+                    emit thumbnailsNeeded(it.key(), it.value());
+            }
+            advance();
+        }, Qt::QueuedConnection);
+    });
+}
+
+} // namespace chitra
