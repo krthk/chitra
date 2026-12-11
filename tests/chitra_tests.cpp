@@ -848,6 +848,35 @@ private slots:
         QCOMPARE(cache.originalsTierBytes(), 500);
     }
 
+    void cachePreviewIsBoundedRecognizableAndRetained() {
+        QTemporaryDir dir;
+        chitra::CatalogDb db(dir.filePath("catalog.db"));
+        QVERIFY(db.open());
+        chitra::CacheManager cache(&db, dir.filePath("cache"), 0);
+        const QString photo = dir.filePath("photo.png");
+        QVERIFY(writeTestImage(photo, QColor(220, 40, 20), 1600, 900, QColorSpace::DisplayP3));
+        const QString preview = cache.ensurePreview("photo", photo);
+        QVERIFY(!preview.isEmpty());
+        const QImage pixels(preview);
+        QCOMPARE(pixels.width(), 192);
+        QCOMPARE(pixels.height(), 108);
+        QVERIFY(pixels.pixelColor(96, 54).red() > 180);
+        QCOMPARE(cache.lookupPath("photo", chitra::CacheTier::Preview, false), preview);
+        QCOMPARE(cache.clearOriginalsTier(), 0);
+        QVERIFY(QFileInfo::exists(preview));
+        QCOMPARE(cache.originalsTierBytes(), 0);
+        QCOMPARE(cache.thumbnailsBytes(), 0);
+        QVERIFY(cache.ensurePreview("missing", dir.filePath("missing")).isEmpty());
+        QVERIFY(write(preview, "broken"));
+        QCOMPARE(cache.ensurePreview("photo", photo), preview);
+        QVERIFY(!QImage(preview).isNull());
+        const QString panorama = dir.filePath("panorama.png");
+        QVERIFY(writeTestImage(panorama, Qt::green, 4000, 40));
+        const QImage narrow(cache.ensurePreview("panorama", panorama));
+        QCOMPARE(narrow.width(), 192);
+        QVERIFY(narrow.height() <= 2);
+    }
+
     void cacheManagerConvertsDisplayP3ToSrgb() {
         QTemporaryDir dir;
         const QString p3File = dir.filePath("p3.png");
@@ -2839,7 +2868,25 @@ private slots:
                  catalogBefore);
     }
 
-    // cache/limit_gb: unset (or anything that isn't a positive number) is Auto.
+    void thumbnailCapPreservesRecognizablePreview() {
+        QTemporaryDir dir;
+        const QString data = dir.filePath("data"), root = dir.filePath("cache");
+        const auto paths = seedCapLibrary(data, root);
+        QVERIFY(writeTestImage(paths.value("a2023-1"), Qt::red, 640, 480));
+        const auto result = chitra::ThumbnailCap::enforce(QDir(data).filePath("catalog.db"), root, 12000);
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        QVERIFY(!QFileInfo::exists(paths.value("a2023-1")));
+        chitra::CatalogDb db(QDir(data).filePath("catalog.db"));
+        QVERIFY(db.open());
+        chitra::CacheManager cache(&db, root);
+        const QImage preview(cache.lookupPath("t-a2023-1", chitra::CacheTier::Preview, false));
+        QVERIFY(!preview.isNull());
+        QCOMPARE(preview.size(), QSize(192, 144));
+        QVERIFY(preview.pixelColor(80, 60).red() > 240);
+        QVERIFY(QFileInfo::exists(paths.value("original")));
+    }
+
+    // cache/limit_gb: unset (or anything that is not a positive number) is Auto.
     void cacheLimitSettingIsAutoByDefault() {
         QTemporaryDir dir;
         QVERIFY(!chitra::cachelimit::readFixedBytes(dir.path()).has_value());

@@ -21,6 +21,7 @@ enum AssetFlag : quint8 {
 
 enum class CacheTier {
     Thumb,
+    Preview,
     Display,
     Original,
     Video,
@@ -29,6 +30,7 @@ enum class CacheTier {
 inline QString cacheTierName(CacheTier tier) {
     switch (tier) {
     case CacheTier::Thumb:    return QStringLiteral("thumb");
+    case CacheTier::Preview:  return QStringLiteral("preview");
     case CacheTier::Display:  return QStringLiteral("display");
     case CacheTier::Original: return QStringLiteral("original");
     case CacheTier::Video:    return QStringLiteral("video");

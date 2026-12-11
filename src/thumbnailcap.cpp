@@ -8,6 +8,9 @@
 
 #include <sqlite3.h>
 
+#include "cachemanager.h"
+#include "catalogdb.h"
+
 namespace chitra {
 
 namespace {
@@ -49,6 +52,7 @@ struct Victim {
     QString relPath;
     qint64 size = 0;
     qint64 lastAccess = 0;
+    bool referenced = false;
 };
 
 // Only files inside <cacheRoot>/thumbs/ can be removed, whatever a row says.
@@ -62,8 +66,19 @@ QString thumbnailFile(const QString &cacheRoot, const QString &relPath) {
 
 // Deletes the rows that still match the scan and then their files. Returns
 // false if the database stayed busy, so the pass stops and the next one retries.
-bool removeBatch(Connection &writer, const QString &cacheRoot, const QVector<Victim> &batch,
+bool removeBatch(Connection &writer, CacheManager &previews, const QString &cacheRoot, const QVector<Victim> &batch,
                  ThumbnailCapResult *result) {
+    // Decode/save before taking the eviction write lock. A failed preview write
+    // must not remove the last recognizable copy of a healthy photo.
+    for (const Victim &v : batch) {
+        const QString file = thumbnailFile(cacheRoot, v.relPath);
+        if (v.referenced && !file.isEmpty()
+            && previews.ensurePreview(v.key, file).isEmpty()
+            && !CacheManager::decodeImage(file, QSize(192, 192), Qt::KeepAspectRatio).isNull()) {
+            result->error = QStringLiteral("Could not preserve a thumbnail preview");
+            return false;
+        }
+    }
     if (!writer.exec("BEGIN IMMEDIATE;")) {
         result->error = writer.error();
         return false;
@@ -209,6 +224,10 @@ ThumbnailCapResult ThumbnailCap::enforce(const QString &dbPath, const QString &c
     }
 
     const qint64 target = qint64(double(capBytes) * kLowWatermark);
+    CatalogDb previewDb(dbPath);
+    if (!previewDb.open(&result.error))
+        return result;
+    CacheManager previews(&previewDb, cacheRoot);
     QVector<Victim> batch;
     batch.reserve(kDeleteBatch);
     bool stopped = false;
@@ -225,9 +244,9 @@ ThumbnailCapResult ThumbnailCap::enforce(const QString &dbPath, const QString &c
             break;
         }
         batch.push_back(Victim{columnText(scan.stmt, 0), columnText(scan.stmt, 1),
-                               sqlite3_column_int64(scan.stmt, 2), sqlite3_column_int64(scan.stmt, 3)});
+                               sqlite3_column_int64(scan.stmt, 2), sqlite3_column_int64(scan.stmt, 3), day > 0});
         if (batch.size() >= kDeleteBatch) {
-            if (!removeBatch(writer, cacheRoot, batch, &result)) {
+            if (!removeBatch(writer, previews, cacheRoot, batch, &result)) {
                 stopped = true;
                 break;
             }
@@ -237,7 +256,7 @@ ThumbnailCapResult ThumbnailCap::enforce(const QString &dbPath, const QString &c
     if (rc != SQLITE_ROW && rc != SQLITE_DONE && result.error.isEmpty())
         result.error = reader.error();
     if (!stopped && !batch.isEmpty())
-        removeBatch(writer, cacheRoot, batch, &result);
+        removeBatch(writer, previews, cacheRoot, batch, &result);
     result.bytesAfter = result.before.thumbBytes - result.evictedBytes;
     result.filesAfter = result.before.thumbFiles - result.evicted;
     return result;
