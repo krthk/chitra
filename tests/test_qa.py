@@ -101,6 +101,20 @@ class QaGateTests(unittest.TestCase):
             expected = "-DCMAKE_BUILD_TYPE=Debug" if profile == "sanitizer" else "-DCMAKE_BUILD_TYPE=Release"
             self.assertEqual(build_type_flags[0], expected)
 
+    def test_a_tree_from_another_generator_is_rebuilt_from_scratch(self):
+        build = self.root / "build/qa-pr"
+        build.mkdir(parents=True)
+        cache = build / "CMakeCache.txt"
+        cache.write_text("CMAKE_GENERATOR:INTERNAL=Ninja\n")
+        qa.drop_tree_of_other_generator(build, "Ninja")
+        self.assertTrue(cache.is_file(), "a tree of the same generator is kept for incremental builds")
+        cache.write_text("CMAKE_GENERATOR:INTERNAL=Unix Makefiles\n")
+        qa.drop_tree_of_other_generator(build, "Ninja")
+        self.assertFalse(build.exists(), "cmake refuses to reconfigure a Makefile tree as Ninja")
+        qa.drop_tree_of_other_generator(build, "Ninja")  # no tree yet: nothing to do
+        cmd = qa.cmake_configure_command(self.root, build, "pr", generator="Ninja")
+        self.assertEqual(cmd[cmd.index("-G") + 1], "Ninja")
+
     def test_container_build_trees_and_ccache_are_separate_from_host_builds(self):
         container_root = self.root / "build/container"
         self.assertEqual(qa.build_dir_for_profile(self.root, "pr", container_root), container_root / "qa-pr")
