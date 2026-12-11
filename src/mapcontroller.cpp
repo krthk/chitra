@@ -492,7 +492,7 @@ void MapController::panByPixels(double dx, double dy) {
     if (worldPx <= 0.0)
         return;
     const double cx = lonToWorldX(m_centerLon) - dx / worldPx;
-    const double cy = std::clamp(latToWorldY(m_centerLat) - dy / worldPx, 0.02, 0.98);
+    const double cy = latToWorldY(m_centerLat) - dy / worldPx;
     m_centerLon = worldXToLon(cx);
     m_centerLat = worldYToLat(cy);
     recomputeViewport();
@@ -510,10 +510,10 @@ void MapController::zoomAt(double deltaZoom, double anchorX, double anchorY) {
     const double offsetY = anchorY - m_viewportHeight * 0.5;
 
     const double anchorWorldX = lonToWorldX(m_centerLon) + offsetX / oldWorldPx;
-    const double anchorWorldY = std::clamp(latToWorldY(m_centerLat) + offsetY / oldWorldPx, 0.001, 0.999);
+    const double anchorWorldY = std::clamp(latToWorldY(m_centerLat) + offsetY / oldWorldPx, 0.0, 1.0);
 
     const double newCenterWorldX = anchorWorldX - offsetX / newWorldPx;
-    const double newCenterWorldY = std::clamp(anchorWorldY - offsetY / newWorldPx, 0.02, 0.98);
+    const double newCenterWorldY = anchorWorldY - offsetY / newWorldPx;
 
     m_zoom = nextZoom;
     m_centerLon = worldXToLon(newCenterWorldX);
@@ -530,7 +530,7 @@ void MapController::zoomOut() {
 }
 
 void MapController::setCenterAndZoom(double lat, double lon, double zoom) {
-    m_centerLat = std::clamp(lat, -82.0, 82.0);
+    m_centerLat = clampLat(lat);
     m_centerLon = wrapLon(lon);
     m_zoom = std::clamp(zoom, minimumZoom(), effectiveMaxZoom());
     recomputeViewport();
@@ -577,9 +577,9 @@ void MapController::fitBounds(double minLat, double maxLat, double minLon, doubl
 
     const double worldPx = kTileSizePx * std::pow(2.0, targetZoom);
     // Offset map center downward by bottomInset/2 so the pins sit centered above the drawer!
-    const double midY = std::clamp((y0 + y1) * 0.5 + (m_bottomInset * 0.5) / worldPx, 0.02, 0.98);
+    const double midY = (y0 + y1) * 0.5 + (m_bottomInset * 0.5) / worldPx;
     const double midX = (x0 + x1) * 0.5;
-    m_centerLat = std::clamp(worldYToLat(midY), -82.0, 82.0);
+    m_centerLat = worldYToLat(midY);
     m_centerLon = worldXToLon(midX);
     m_zoom = targetZoom;
     recomputeViewport();
@@ -588,6 +588,10 @@ void MapController::fitBounds(double minLat, double maxLat, double minLon, doubl
 void MapController::recomputeViewport() {
     // At most one world's width is visible, including after a window resize.
     m_zoom = std::clamp(m_zoom, minimumZoom(), effectiveMaxZoom());
+    // Clamp the whole viewport inside the finite north/south Mercator extent.
+    const double worldPx = kTileSizePx * std::pow(2.0, m_zoom);
+    const double halfHeight = std::min(0.5, m_viewportHeight / (2.0 * worldPx));
+    m_centerLat = worldYToLat(std::clamp(latToWorldY(m_centerLat), halfHeight, 1.0 - halfHeight));
     recomputeTiles();
     recomputeLabels();
     recomputeScaleBar();
@@ -715,7 +719,7 @@ void MapController::recomputeTiles() {
 
 double MapController::minimumZoom() const {
     return std::min(effectiveMaxZoom(),
-                    std::max(kMinZoom, std::log2(m_viewportWidth / kTileSizePx)));
+                    std::max(kMinZoom, std::log2(std::max(m_viewportWidth, m_viewportHeight) / kTileSizePx)));
 }
 
 void MapController::finishTileTransition(int tileZoom) {

@@ -3912,6 +3912,43 @@ private slots:
         QVERIFY(coversWidth());
     }
 
+    void mapVerticalBoundsFollowViewportThroughPanZoomAndResize() {
+        QTemporaryDir dir;
+        chitra::MapController map(dir.filePath("catalog.db"), dir.path(), nullptr, true);
+        map.setDisplayMetrics(1024, 600, 1);
+        const auto worldCoversViewport = [&] {
+            const double worldPx = 256.0 * std::pow(2.0, map.zoom());
+            const double centerY = chitra::MapController::latToWorldY(map.centerLat()) * worldPx;
+            return centerY - map.viewportHeight() / 2 >= -0.001
+                && centerY + map.viewportHeight() / 2 <= worldPx + 0.001;
+        };
+        map.setCenterAndZoom(0, 0, 2);
+        for (const double direction : {-1.0, 1.0}) {
+            map.panByPixels(0, direction * 100000);
+            QVERIFY(worldCoversViewport());
+            const double edge = map.centerLat();
+            map.panByPixels(0, direction * 100000);
+            QCOMPARE(map.centerLat(), edge);
+            map.zoomAt(-10, 400, 30);
+            QVERIFY(worldCoversViewport());
+            map.setCenterAndZoom(direction * 85, 0, 3);
+            QVERIFY(worldCoversViewport());
+        }
+        // Portrait windows must fit vertically too, leaving no draggable blank bands.
+        map.setDisplayMetrics(400, 1600, 2);
+        map.zoomAt(-100, 200, 800);
+        QVERIFY(worldCoversViewport());
+        map.panByPixels(200, 100000);
+        QVERIFY(worldCoversViewport());
+        QVERIFY(std::abs(map.centerLat()) < 1e-8);
+        QVERIFY(std::abs(map.centerLon()) > 1);
+        map.setViewportHeight(2400);
+        QVERIFY(worldCoversViewport());
+        map.setDisplayMetrics(2560, 1200, 1);
+        map.fitAllPhotos();
+        QVERIFY(worldCoversViewport());
+    }
+
     void mapZoomKeepsOutgoingTilesUntilReplacementIsReady() {
         QTemporaryDir dir;
         chitra::MapController map(dir.filePath("catalog.db"), dir.path(), nullptr, true);

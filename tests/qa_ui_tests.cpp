@@ -2605,6 +2605,45 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    void mapVerticalDragNeverExposesOutsideWorldPixels() {
+        UiHarness ui;
+        QVERIFY(ui.init("map-vertical-bounds", "en", false, seedInfoCatalog));
+        ui.backend->detachMapTileProvider();
+        ui.engine.removeImageProvider("maptile");
+        ui.engine.addImageProvider("maptile", new HeldMapTiles);
+        click(ui.window, named(ui.root, "navMap"));
+        auto *map = ui.backend->mapController();
+        QTRY_VERIFY(!map->loading());
+        map->setCenterAndZoom(0, 0, 2);
+        auto *surface = named(ui.root, "mapPanArea");
+        auto *layer = named(ui.root, "mapTileLayer");
+        QVERIFY(surface && layer);
+        const auto ready = [&] {
+            int count = 0;
+            for (auto *child : layer->childItems()) {
+                if (child->inherits("QQuickImage")) {
+                    ++count;
+                    if (child->property("status").toInt() != 1)
+                        return false;
+                }
+            }
+            return count > 0;
+        };
+        QTRY_VERIFY(ready());
+        for (const bool north : {true, false}) {
+            const QPoint top = surface->mapToScene(QPointF(surface->width() / 3, 10)).toPoint();
+            const QPoint bottom = surface->mapToScene(QPointF(surface->width() / 3, surface->height() - 10)).toPoint();
+            QTest::mousePress(ui.window, Qt::LeftButton, Qt::NoModifier, north ? top : bottom);
+            QTest::mouseMove(ui.window, north ? bottom : top);
+            QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, north ? bottom : top);
+            QTRY_VERIFY(ready());
+            const QImage frame = ui.window->grabWindow();
+            QCOMPARE(frame.pixelColor((QPointF(top) * frame.devicePixelRatio()).toPoint()), QColor("#208050"));
+            QCOMPARE(frame.pixelColor((QPointF(bottom) * frame.devicePixelRatio()).toPoint()), QColor("#208050"));
+        }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void mapViewClusterZoomDrawerAndViewerRoundTrip() {
         UiHarness ui;
         ui.localFolders = false;
