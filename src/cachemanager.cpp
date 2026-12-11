@@ -49,7 +49,6 @@ CacheManager::CacheManager(CatalogDb *db, const QString &cacheRoot, qint64 origi
 
 void CacheManager::setOriginalsBudgetBytes(qint64 bytes) {
     m_originalsBudgetBytes.store(qMax<qint64>(0, bytes), std::memory_order_relaxed);
-    enforceOriginalsBudget();
 }
 
 QString CacheManager::shardedRelPath(CacheTier tier, const QString &cacheKey, const QString &ext) {

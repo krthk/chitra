@@ -25,6 +25,7 @@ public:
 
     QString cacheRoot() const { return m_cacheRoot; }
     qint64 originalsBudgetBytes() const { return m_originalsBudgetBytes.load(std::memory_order_relaxed); }
+    // Takes effect at the next enforceOriginalsBudget(); Backend's cache-limit pass sets it.
     void setOriginalsBudgetBytes(qint64 bytes);
 
     // Deterministic sharded relative path: <tier>/<h0..1>/<h2..3>/<hash>.<ext>
