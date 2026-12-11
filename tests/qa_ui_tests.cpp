@@ -2264,6 +2264,27 @@ private slots:
         QVERIFY(ui.snapshot("ready"));
     }
 
+    void cachedThumbnailsDoNotInstantiatePreviews() {
+        UiHarness ui;
+        QVERIFY(ui.init("cached-without-preview-work", "en", false, seedCappedICloud));
+        ui.verifyTileRenderedColor("icloud|new-0", isGreenPixel, "sharp cached asset");
+        auto *tile = ui.visibleTile("icloud|new-0");
+        QVERIFY(tile);
+        QVERIFY2(!named(tile, "tilePreview"), "cached tiles must not instantiate a second image");
+        click(ui.window, named(ui.root, "granularity_years"));
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("years"));
+        auto *card = named(ui.root, "yearCard_2026");
+        QTRY_VERIFY(card != nullptr);
+        auto *hero = findItem(card, [](QQuickItem *item) {
+            return item->property("compositeKey").toString().startsWith("icloud|new-");
+        });
+        QVERIFY(hero);
+        QTRY_VERIFY(findItem(hero, [](QQuickItem *item) {
+            return item->property("paintedWidth").isValid() && item->property("status").toInt() == 1;
+        }));
+        QVERIFY2(!named(hero, "heroPreview"), "cached heroes must not instantiate a second image");
+    }
+
     void gridPreviewRemainsVisibleDuringDelayedThumbnail_data() {
         QTest::addColumn<bool>("light");
         QTest::newRow("dark") << false;
@@ -2311,6 +2332,7 @@ private slots:
         ui.verifyTileRenderedColor("icloud|old-0", isBluePixel, "recognizable preview while larger thumbnail is held");
         auto *sharp = named(tile, "tileThumbnail");
         QVERIFY(sharp);
+        QVERIFY(sharp->property("delayedLoad").toBool());
         QTRY_COMPARE(sharp->property("status").toInt(), 2);
         const QUrl pendingSource = sharp->property("source").toUrl();
         // Preview readiness uses the same keyed notification as cache arrival.
@@ -2372,8 +2394,8 @@ private slots:
             return item->property("compositeKey").toString().startsWith("icloud|old-");
         });
         QVERIFY(hero);
+        QTRY_VERIFY(named(hero, "heroPreview"));
         auto *preview = named(hero, "heroPreview");
-        QVERIFY(preview);
         QTRY_VERIFY(preview->property("hasPreview").toBool());
         ui.window->update();
         QTest::qWait(50);

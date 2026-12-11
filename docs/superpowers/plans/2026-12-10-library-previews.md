@@ -75,8 +75,24 @@ the existing byte-bounded thumbnail memory cache. Normal thumbnail path is uncha
 
 ## Evidence
 
-The owner authorized the selected preview design. Implementation is complete,
-but delivery is blocked on the performance findings below; no PR is open.
+### Approved performance correction
+
+The owner approved the 180ms grace period. Reuse the existing loading timer and
+placeholder loaders so cached tiles avoid both preview images and preview SQL.
+The delay also applies when animations are suppressed and after download errors.
+
+| Outcome | Fixture/state | Automated check | Additional evidence |
+|---|---|---|---|
+| Cached grid and compressed heroes avoid preview objects | Known green cached assets | `cachedThumbnailsDoNotInstantiatePreviews`, correct asset pixels | 300k base/head object and SQL counts |
+| Preview appears after a sustained miss without restarting sharp work | Held download, dark/light | Existing delayed preview pixel tests; delayed flag and stable request URL | Synthetic waiting/ready screenshots |
+| Offline/corrupt paths retain pixels and recover | Missing/corrupt sharp file, saved blue preview | Existing offline, corrupt/recovery and Years tests | Pinned release and sanitizer |
+| No added work on cached browsing | Fixed 300k workload | Corrected benchmark, unchanged startup modules and idle budgets | CI timing gate; host timing advisory |
+
+### Earlier verification and diagnosed failures
+
+The original implementation passed functional checks but was held back by the
+performance findings below. The approved grace-period correction is now under
+verification; these earlier failures remain recorded rather than erased.
 
 | Check | Result | Evidence |
 |---|---|---|
@@ -101,8 +117,8 @@ does not excuse the deterministic work-count failures.
 
 Per the performance guardrail, the owner was asked to choose a 180ms grace period
 before instantiating the preview layer, or a redesigned request path preserving
-immediate previews without duplicate work. No such design change is assumed.
-Further code work and a clean verification pass remain pending that choice.
+immediate previews without duplicate work. The owner approved the grace period;
+the correction reuses existing cue loaders and the existing grid loading timer.
 
 At 192×144, synthetic gradient/checker/noise JPEGs were 1,895/10,863/5,273 bytes.
 These establish encoding behavior, not real-photo quality or a library average.

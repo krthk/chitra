@@ -238,7 +238,10 @@ pause, Shift+R always toggles it, and quick resume from PR #103 remains availabl
 **Q22. Recognizable pictures during thumbnail waits (#105).** ✅ **Decided (2026-12-10):**
 Retain small asset-specific previews independently of larger thumbnail eviction,
 so prepared parts of the library stay recognizable offline and on revisits. Show
-them immediately under arriving sharper thumbnails. Use temporary working copies
+them under arriving sharper thumbnails after a 180ms grace period, so fast cached
+loads avoid creating or querying a preview layer (owner-approved 2026-12-11).
+The grace period applies independently of arrival animations and survives a
+sharp-image error. Use temporary working copies
 for whole-library preparation rather than retaining every normal thumbnail by
 accident. Implementation starts with 192px JPEG previews and measures quality and
 storage; this is a builder choice, not an owner-specified pixel size. Existing

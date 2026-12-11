@@ -58,6 +58,40 @@ ApplicationWindow {
         source: "qrc:/glyphs/media.ttf"
     }
 
+    Component {
+        id: gridPhotoCue
+        Text {
+            objectName: "tilePhotoPlaceholder"
+            text: "\ue000"
+            font.family: mediaGlyphFont.name
+            font.pixelSize: 28
+            color: theme.colors.muted || theme.foreground
+            opacity: 0.35
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+        }
+    }
+
+    Component {
+        id: gridPreviewPixels
+        Image {
+            id: previewPixels
+            objectName: "tilePreview"
+            readonly property var host: parent
+            readonly property bool hasPreview: status === Image.Ready
+                && (implicitWidth > 1 || implicitHeight > 1)
+            asynchronous: true
+            cache: false
+            fillMode: Image.PreserveAspectCrop
+            source: host ? host.previewUrl : ""
+            Loader {
+                anchors.fill: parent
+                active: !previewPixels.hasPreview && !previewPixels.host.previewIsVideo
+                sourceComponent: gridPhotoCue
+            }
+        }
+    }
+
     component SecondaryButton: Button {
         id: secBtn
         implicitHeight: 34
@@ -1610,26 +1644,29 @@ ApplicationWindow {
                                                         if (tile.compositeKey === key) {
                                                             if (tileImg.status === Image.Error || tileImg.status === Image.Null)
                                                                 tile.thumbRetryRev += 1
-                                                            if (!tilePreview.hasPreview)
+                                                            if (!tileFallback.hasPreview)
                                                                 tile.previewRetryRev += 1
                                                         }
                                                     }
                                                 }
 
-                                                Image {
-                                                    id: tilePreview
-                                                    objectName: "tilePreview"
+                                                // Reuse the cue loader: cached loads create no preview image
+                                                // and issue no preview SQL while their sharp pixels arrive.
+                                                Loader {
+                                                    id: tileFallback
                                                     anchors.fill: parent
-                                                    asynchronous: true
-                                                    cache: false
-                                                    fillMode: Image.PreserveAspectCrop
-                                                    readonly property bool hasPreview: status === Image.Ready
-                                                        && (implicitWidth > 1 || implicitHeight > 1)
-                                                    source: tile.tileData && tileImg.opacity < 1
+                                                    readonly property Image previewImage: item as Image
+                                                    readonly property bool hasPreview: previewImage !== null && previewImage.status === Image.Ready
+                                                        && (previewImage.implicitWidth > 1 || previewImage.implicitHeight > 1)
+                                                    readonly property bool previewIsVideo: Boolean(tile.tileData && tile.tileData.isVideo)
+                                                    readonly property string previewUrl: tile.tileData
                                                         ? "image://chitra/preview/" + encodeURIComponent(tile.compositeKey)
                                                             + "?r=" + encodeURIComponent(tile.tileData.thumbUrl)
                                                             + "&v=" + tile.previewRetryRev
                                                         : ""
+                                                    active: tile.tileData !== null && tileImg.opacity < 1
+                                                        && (!previewIsVideo || tileImg.delayedLoad)
+                                                    sourceComponent: tileImg.delayedLoad ? gridPreviewPixels : gridPhotoCue
                                                 }
 
                                                 LoadingThumbnail {
@@ -1650,27 +1687,13 @@ ApplicationWindow {
                                                     )
                                                 }
 
-                                                Loader {
-                                                    active: Boolean(tile.tileData && !tile.tileData.isVideo)
-                                                            && tileImg.status !== Image.Ready && !tilePreview.hasPreview
-                                                    anchors.centerIn: parent
-                                                    sourceComponent: Text {
-                                                        objectName: "tilePhotoPlaceholder"
-                                                        text: "\ue000"
-                                                        font.family: mediaGlyphFont.name
-                                                        font.pixelSize: 28
-                                                        color: theme.colors.muted || theme.foreground
-                                                        opacity: 0.35
-                                                    }
-                                                }
-
                                                 // Badges below are Loaders: most tiles show none, and a tile row creates a tile per column,
                                                 // so creating only what is shown keeps resizes and new rows cheap (F0.8).
 
                                                 // Subtle centered play indicator on blank video tiles while loading or on error
                                                 Loader {
                                                     active: Boolean(tile.tileData && tile.tileData.isVideo)
-                                                            && tileImg.status !== Image.Ready && !tilePreview.hasPreview
+                                                            && tileImg.status !== Image.Ready && !tileFallback.hasPreview
                                                     anchors.centerIn: parent
                                                     sourceComponent: Rectangle {
                                                         width: 40

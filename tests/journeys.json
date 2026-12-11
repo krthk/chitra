@@ -4,6 +4,7 @@
     {
       "id": "cold-start",
       "name": "Cold start to a drawn grid",
+      "qt": ["chitra_ui_tests::cachedThumbnailsDoNotInstantiatePreviews"],
       "steps": ["installed-smoke"],
       "bench": ["cold_start_first_grid_ms", "rss_after_startup_mb", "startup_modules.qt", "binary_size_bytes"]
     },

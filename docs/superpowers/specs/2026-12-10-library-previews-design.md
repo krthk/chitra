@@ -13,7 +13,10 @@ not initial network transfer.
 
 - A saved, asset-specific preview appears underneath a delayed normal thumbnail,
   stays visible on failure/offline, and is replaced by the sharper image without
-  changing layout. Cached normal thumbnails retain their immediate display.
+  changing layout. The owner approved a 180ms grace period before creating the
+  preview image: fast cached loads avoid its objects and SQL entirely. This delay
+  also applies to offline/error loads and does not depend on animation being
+  enabled. Cached normal thumbnails retain their immediate display.
 - Previews are JPEGs with a maximum edge of 192 pixels, preserving orientation,
   aspect ratio and sRGB color. Quality starts at 60; synthetic image measurements
   establish the actual size rather than promising a per-photo budget.
@@ -26,7 +29,7 @@ not initial network transfer.
   eligible again on a later refresh or launch. A write failure ends the pass so
   working copies cannot accumulate across the library. Auth loss never deletes previews.
 - Pause Sync and hiding the window suspend further preparation; current requests
-  may finish. Closing joins the worker. No timer, daemon, new dependency or startup
+  may finish. Closing joins the worker. No polling timer, daemon, new dependency or startup
   module. Preparation is enabled by default, configurable through
   `cache/prepare_previews` in the existing settings file.
 - Preparation downloads use a transient `preview_source` tier so an uncapped
