@@ -1664,8 +1664,8 @@ ApplicationWindow {
                                                             + "?r=" + encodeURIComponent(tile.tileData.thumbUrl)
                                                             + "&v=" + tile.previewRetryRev
                                                         : ""
-                                                    active: tile.tileData !== null && tileImg.opacity < 1
-                                                        && (!previewIsVideo || tileImg.delayedLoad)
+                                                    active: Boolean(tile.tileData && (!tile.tileData.isVideo || tileImg.delayedLoad))
+                                                        && tileImg.opacity < 1
                                                     sourceComponent: tileImg.delayedLoad ? gridPreviewPixels : gridPhotoCue
                                                 }
 
