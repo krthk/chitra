@@ -200,6 +200,36 @@ void waylandWheel(QQuickWindow *window, QQuickItem *item, int notches, int gapMs
     QCoreApplication::sendEvent(window, &event);
 }
 
+// A two-finger touchpad scroll as Qt Wayland delivers it: ScrollUpdate events (no
+// ScrollBegin) whose angleDelta is 12 x the unrounded pixel distance, then ScrollEnd.
+void touchpadScroll(QQuickWindow *window, const QPointF &scenePos, int angleDeltaY, int events) {
+    const QPointF global = window->mapToGlobal(scenePos);
+    const auto send = [&](Qt::ScrollPhase phase, int angle) {
+        QWheelEvent event(scenePos, global, QPoint(0, qRound(angle / 12.0)), QPoint(0, angle), Qt::NoButton,
+                          Qt::NoModifier, phase, false, Qt::MouseEventNotSynthesized, waylandSeatDevice());
+        event.setTimestamp(QTest::lastMouseTimestamp += 8);
+        QCoreApplication::sendEvent(window, &event);
+    };
+    for (int i = 0; i < events; ++i)
+        send(Qt::ScrollUpdate, angleDeltaY);
+    send(Qt::ScrollEnd, 0);
+}
+
+// A touchpad pinch as Qt Wayland delivers it (zwp_pointer_gestures): native zoom gestures
+// whose value is the scale change since the previous event.
+void touchpadPinch(QQuickWindow *window, const QPointF &scenePos, const QList<qreal> &steps) {
+    const QPointF global = window->mapToGlobal(scenePos);
+    const auto send = [&](Qt::NativeGestureType type, qreal value) {
+        QNativeGestureEvent event(type, waylandSeatDevice(), 2, scenePos, scenePos, global, value, QPointF());
+        event.setTimestamp(QTest::lastMouseTimestamp += 8);
+        QCoreApplication::sendEvent(window, &event);
+    };
+    send(Qt::BeginNativeGesture, 0);
+    for (qreal step : steps)
+        send(Qt::ZoomNativeGesture, step);
+    send(Qt::EndNativeGesture, 0);
+}
+
 void pressKey(QQuickWindow *window, Qt::Key key, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
     if (!window->isActive()) {
         window->requestActivate();
@@ -3043,6 +3073,62 @@ private slots:
         QTRY_COMPARE(ui.backend->totalCount(), 1);
         QTRY_VERIFY(ui.visibleTile("icloud_shared|hike-1") != nullptr);
 
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // A touchpad pinch zooms the map around the fingers, both ways, without the zoom of
+    // the scroll libinput reports just before it. The map had no pinch handler, so
+    // pinching on a Wayland touchpad did nothing.
+    void mapTouchpadPinchZoomsAroundFingers() {
+        UiHarness ui;
+        QVERIFY(ui.init("map-pinch", "en", false, seedInfoCatalog));
+        click(ui.window, named(ui.root, "navMap"));
+        auto *map = ui.backend->mapController();
+        QTRY_VERIFY(!map->loading());
+        auto *surface = named(ui.root, "mapPanArea");
+        QVERIFY(surface);
+        settle(ui.window);
+        map->setCenterAndZoom(10, 20, 4);
+        const QPointF local(surface->width() * 0.7, surface->height() * 0.35);
+        const auto lonLatAt = [&] {
+            const double worldPx = 256.0 * std::pow(2.0, map->zoom());
+            const double wx = (map->centerLon() + 180.0) / 360.0 + (local.x() - map->viewportWidth() / 2) / worldPx;
+            const double latRad = map->centerLat() * M_PI / 180.0;
+            const double wy = (1.0 - std::log(std::tan(latRad) + 1.0 / std::cos(latRad)) / M_PI) / 2.0
+                              + (local.y() - map->viewportHeight() / 2) / worldPx;
+            return QPointF(wx, wy);
+        };
+        const QPointF before = lonLatAt();
+
+        // Spread the fingers: 10 steps of +5% ~ x1.63, about 0.7 zoom levels in.
+        touchpadPinch(ui.window, surface->mapToScene(local), QList<qreal>(10, 0.05));
+        const double zoomedIn = map->zoom();
+        QVERIFY2(zoomedIn > 4.5 && zoomedIn < 4.9, qPrintable(QString::number(zoomedIn)));
+        const QPointF after = lonLatAt();
+        const double driftPx = QLineF(before, after).length() * 256.0 * std::pow(2.0, zoomedIn);
+        QVERIFY2(driftPx < 1.0, qPrintable(QStringLiteral("point under fingers moved %1 px").arg(driftPx)));
+
+        // Pinch closed zooms back out.
+        touchpadPinch(ui.window, surface->mapToScene(local), QList<qreal>(10, -0.05));
+        QVERIFY2(map->zoom() < zoomedIn - 0.5, qPrintable(QString::number(map->zoom())));
+
+        // libinput often starts a pinch as a short two-finger scroll, which zooms the map
+        // the other way first. The pinch takes that back: only the pinch's zoom remains.
+        map->setCenterAndZoom(10, 20, 4);
+        touchpadScroll(ui.window, surface->mapToScene(local), -40, 10);
+        QVERIFY2(map->zoom() < 3.5, qPrintable(QString::number(map->zoom())));
+        touchpadPinch(ui.window, surface->mapToScene(local), QList<qreal>(10, 0.05));
+        const double expected = 4 + std::log2(std::pow(1.05, 10));
+        QVERIFY2(std::abs(map->zoom() - expected) < 0.02,
+                 qPrintable(QStringLiteral("zoom %1, expected %2").arg(map->zoom()).arg(expected)));
+
+        // A deliberate scroll zoom long before a pinch is kept.
+        map->setCenterAndZoom(10, 20, 4);
+        touchpadScroll(ui.window, surface->mapToScene(local), -40, 10);
+        const double scrolled = map->zoom();
+        QTest::qWait(150);
+        touchpadPinch(ui.window, surface->mapToScene(local), QList<qreal>(10, 0.05));
+        QVERIFY2(std::abs(map->zoom() - (scrolled + expected - 4)) < 0.02, qPrintable(QString::number(map->zoom())));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
