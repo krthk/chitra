@@ -43,13 +43,21 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Restore pinned packages
-        uses: actions/cache@v4
+        id: packages
+        uses: actions/cache/restore@v4
         with:
           path: /var/cache/pacman/pkg
           key: arch-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}
 
       - name: Install pinned Arch snapshot
         run: ci/setup-arch.sh && echo "Arch snapshot $(cat /etc/chitra-ci-snapshot)"
+
+      - name: Save pinned packages from master
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.packages.outputs.cache-hit != 'true' && matrix.profile == 'pr'
+        uses: actions/cache/save@v4
+        with:
+          path: /var/cache/pacman/pkg
+          key: ${{ steps.packages.outputs.cache-primary-key }}
 
       # Full history and tags: the bench needs the PR's merge-base and the perf anchors.
       - name: Check out repository
@@ -63,11 +71,12 @@ jobs:
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Restore compiler cache
-        uses: actions/cache@v4
+        id: compiler
+        uses: actions/cache/restore@v4
         with:
           path: build/ccache
-          key: ccache-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ github.sha }}
-          restore-keys: ccache-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
+          key: ccache-master-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ github.sha }}
+          restore-keys: ccache-master-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
 
       # A PR is compared with master's tip (CI checks out the PR merged into master);
       # a push to master with its perf anchor, to track drift (scripts/qa_bench_base.py).
@@ -116,15 +125,23 @@ jobs:
         run: su tester -c './bin/qa ${{ matrix.profile }}'
 
       - name: Keep this commit's bench binaries for later PRs
-        if: github.event_name == 'push' && matrix.profile == 'bench-runtime' && success()
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && matrix.profile == 'bench-runtime' && success()
         run: su tester -c 'python3 scripts/qa_bench_base.py store --build build/qa-bench --sha "${{ github.sha }}" --build-root build'
 
       - name: Save bench binaries
-        if: github.event_name == 'push' && matrix.profile == 'bench-runtime' && success()
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && matrix.profile == 'bench-runtime' && success()
         uses: actions/cache/save@v4
         with:
           path: build/bench-base/bin/${{ github.sha }}
           key: bench-bin-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ github.sha }}
+
+      # Runtime/static share the Release cache; only one writer publishes it.
+      - name: Save compiler cache from master
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && matrix.profile != 'bench-static' && success()
+        uses: actions/cache/save@v4
+        with:
+          path: build/ccache
+          key: ${{ steps.compiler.outputs.cache-primary-key }}
 
       - name: Preserve QA evidence
         if: always()
@@ -140,7 +157,7 @@ jobs:
   perf-drift:
     name: Perf drift since the anchor
     needs: validate
-    if: github.event_name == 'push' && !cancelled()
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.validate.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: read

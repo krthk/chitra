@@ -391,6 +391,15 @@ class BenchBaseTests(unittest.TestCase):
         self.assertEqual((got["sha"], got["mode"]), (parent, "drift"))
         self.assertIn("no perf anchor", got["reason"])
 
+    def test_initial_anchor_stays_fixed_across_master_pushes(self):
+        anchor = self.commit("initial", "2026-01-01T00:00:00")
+        (self.repo / "bench").mkdir()
+        (self.repo / "bench/anchor.txt").write_text(anchor + "\n")
+        self.commit("first increase", "2026-01-02T00:00:00")
+        self.commit("second increase", "2026-01-03T00:00:00")
+        got = qa_bench_base.resolve(self.repo, {"GITHUB_EVENT_NAME": "push"})
+        self.assertEqual((got["sha"], got["mode"]), (anchor, "drift"))
+
     def test_stored_binaries_are_found_only_for_their_commit(self):
         build = self.repo / "build"
         build.mkdir()

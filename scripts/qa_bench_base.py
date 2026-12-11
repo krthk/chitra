@@ -13,7 +13,7 @@ with, its binaries, and the pull request's Perf-Accepted context. Standard libra
 Which base:
   CHITRA_BENCH_BASE set     that commit (e.g. HEAD for an A/A calibration run)
   push to master on CI      the newest perf anchor (a `v*` or `perf-anchor/*` tag
-                            in master's history), mode "drift"; without one, the parent
+                            in master's history), mode "drift"; without one, bench/anchor.txt
   pull request / local      merge-base of HEAD and origin/master (CI checks out the
                             PR merged into master, so that is master's tip)
 
@@ -67,6 +67,11 @@ def resolve(root: Path, env: dict[str, str]) -> dict[str, str]:
         if anchor:
             return {"sha": git(root, "rev-parse", f"{anchor}^{{commit}}"), "mode": "drift",
                     "reason": f"perf anchor {anchor}"}
+        initial = root / "bench/anchor.txt"
+        if initial.is_file():
+            sha = git(root, "rev-parse", f"{initial.read_text().strip()}^{{commit}}")
+            git(root, "merge-base", "--is-ancestor", sha, "HEAD")
+            return {"sha": sha, "mode": "drift", "reason": "initial anchor in bench/anchor.txt"}
         return {"sha": git(root, "rev-parse", "HEAD^"), "mode": "drift",
                 "reason": "no perf anchor tag yet: compared with the parent"}
     # A pull request into another branch (a stacked PR) compares with that branch.
@@ -128,7 +133,12 @@ def build(root: Path, sha: str, build_root: Path, head_build: Path, jobs: int, c
     head_build = head_build.resolve()
     base_build = src / (head_build.relative_to(root) if head_build.is_relative_to(root) else "build-bench")
     print(f"base {sha[:12]}: building in {base_build}", flush=True)
-    subprocess.run(["cmake", "-S", str(src), "-B", str(base_build), "-DCMAKE_BUILD_TYPE=Release", *cmake_extra],
+    generator = "Ninja" if shutil.which("ninja") else "Unix Makefiles"
+    cache = base_build / "CMakeCache.txt"
+    if cache.is_file() and f"CMAKE_GENERATOR:INTERNAL={generator}\n" not in cache.read_text():
+        shutil.rmtree(base_build)
+    subprocess.run(["cmake", "-S", str(src), "-B", str(base_build), "-G", generator,
+                    "-DCMAKE_BUILD_TYPE=Release", *cmake_extra],
                    check=True)
     targets = ["chitra", "chitra_bench_fixture"]
     if "chitra_bench_hotpaths" in (src / "CMakeLists.txt").read_text():

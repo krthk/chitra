@@ -12,6 +12,9 @@ BENCH_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BENCH_DIR))
 import benchlib  # noqa: E402
 
+TIMING_NOISE = {"metrics": {m: {"runs": 16, "sigma_pct": 1.0}
+                            for m, p in benchlib.POLICY.items() if p["class"] == "time"}}
+
 MODULES = {"qt": ["libQt6Core.so", "libQt6Quick.so"], "system": ["libc.so"]}
 
 
@@ -150,6 +153,17 @@ class PerfAcceptedTests(unittest.TestCase):
 
 
 class GateTests(unittest.TestCase):
+    def test_noisy_timing_is_reported_even_when_every_round_is_slower(self):
+        noise = {"metrics": {"album_open_p95_ms": {"runs": 16, "sigma_pct": 19.715}}}
+        res = benchlib.compare(doc({"album_open_p95_ms": ([100.0] * 3, [200.0] * 3)}), noise)
+        self.assertEqual(status(res, "album_open_p95_ms"), "report")
+        self.assertIn("20%", row(res, "album_open_p95_ms")["detail"])
+        self.assertFalse(res["failed"])
+
+    def test_uncalibrated_timing_cannot_block_a_merge(self):
+        res = benchlib.compare(doc({"viewer_next_p50_ms": ([16.0] * 3, [30.0] * 3)}))
+        self.assertEqual(status(res, "viewer_next_p50_ms"), "report")
+
     def test_identical_builds_pass(self):
         res = benchlib.compare(doc({"rss_steady_mb": ([150.0] * 3, [150.0] * 3),
                                     "startup_qobjects": ([4592] * 3, [4592] * 3),
@@ -247,26 +261,26 @@ class GateTests(unittest.TestCase):
 
     # -- wall-clock: fails only when past +20% and slower in every round
     def test_consistent_large_slowdown_fails(self):
-        res = benchlib.compare(doc({"viewer_next_p50_ms": ([16.0, 16.5, 15.8], [21.0, 22.0, 20.5])}))
+        res = benchlib.compare(doc({"viewer_next_p50_ms": ([16.0, 16.5, 15.8], [21.0, 22.0, 20.5])}), TIMING_NOISE)
         self.assertEqual(status(res, "viewer_next_p50_ms"), "fail")
         self.assertIn("slower in 3/3 rounds", row(res, "viewer_next_p50_ms")["detail"])
 
     def test_inconsistent_slowdown_is_reported_only(self):
-        res = benchlib.compare(doc({"viewer_next_p50_ms": ([16.0, 25.0, 15.8], [21.0, 22.0, 20.5])}))
-        self.assertEqual(status(res, "viewer_next_p50_ms"), "ok")
+        res = benchlib.compare(doc({"viewer_next_p50_ms": ([16.0, 25.0, 15.8], [21.0, 22.0, 20.5])}), TIMING_NOISE)
+        self.assertEqual(status(res, "viewer_next_p50_ms"), "report")
         self.assertIn("not consistent", row(res, "viewer_next_p50_ms")["detail"])
 
     def test_small_consistent_slowdown_is_reported_only(self):
-        res = benchlib.compare(doc({"viewer_next_p50_ms": ([16.0] * 3, [18.0] * 3)}))  # +12.5%
+        res = benchlib.compare(doc({"viewer_next_p50_ms": ([16.0] * 3, [18.0] * 3)}), TIMING_NOISE)  # +12.5%
         self.assertEqual(status(res, "viewer_next_p50_ms"), "ok")
 
     def test_one_round_is_never_consistent(self):
-        res = benchlib.compare(doc({"viewer_next_p50_ms": ([16.0], [30.0])}))
-        self.assertEqual(status(res, "viewer_next_p50_ms"), "ok")
+        res = benchlib.compare(doc({"viewer_next_p50_ms": ([16.0], [30.0])}), TIMING_NOISE)
+        self.assertEqual(status(res, "viewer_next_p50_ms"), "report")
 
     def test_timing_regression_can_be_accepted_with_label(self):
         ctx = accepted("Perf-Accepted: viewer_next_p50_ms +40%, decodes full-size for zoom", labels=["perf-approved"])
-        res = benchlib.compare(doc({"viewer_next_p50_ms": ([16.0] * 3, [21.0] * 3)}), context=ctx)
+        res = benchlib.compare(doc({"viewer_next_p50_ms": ([16.0] * 3, [21.0] * 3)}), TIMING_NOISE, context=ctx)
         self.assertEqual(status(res, "viewer_next_p50_ms"), "accepted")
 
     # -- limits, sanity and modules
@@ -280,7 +294,7 @@ class GateTests(unittest.TestCase):
         self.assertIn("above limit 250", row(res, "album_sort_call_p50_ms")["detail"])
 
     def test_one_preempted_album_call_does_not_fail(self):
-        res = benchlib.compare(doc({"album_sort_call_p50_ms": ([20.0, 22.0, 21.0], [24.0, 230.0, 21.0])}))
+        res = benchlib.compare(doc({"album_sort_call_p50_ms": ([20.0, 22.0, 21.0], [24.0, 230.0, 21.0])}), TIMING_NOISE)
         self.assertEqual(status(res, "album_sort_call_p50_ms"), "ok")
 
     def test_idle_is_gated_on_the_head_alone(self):
@@ -333,9 +347,9 @@ class GateTests(unittest.TestCase):
         self.assertEqual(status(res, "viewer_qobjects"), "new")
         self.assertFalse(res["failed"])
 
-    def test_unmeasured_head_metric_is_skipped(self):
+    def test_missing_required_head_measurement_fails(self):
         res = benchlib.compare(doc({"rss_steady_mb": ([150.0], [])}))
-        self.assertEqual(status(res, "rss_steady_mb"), "skip")
+        self.assertEqual(status(res, "rss_steady_mb"), "fail")
 
     def test_improvements_pass(self):
         res = benchlib.compare(doc({"rss_steady_mb": ([150.0], [120.0]), "startup_qobjects": ([4592], [4000]),
@@ -364,6 +378,11 @@ class GateTests(unittest.TestCase):
 
 
 class DriftTests(unittest.TestCase):
+    def test_drift_below_the_pr_timing_fail_band_is_still_tracked(self):
+        noise = {"metrics": {"viewer_next_p50_ms": {"runs": 16, "sigma_pct": 1.583}}}
+        res = benchlib.compare(doc({"viewer_next_p50_ms": ([100.0] * 3, [115.0] * 3)}), noise, mode="drift")
+        self.assertEqual(status(res, "viewer_next_p50_ms"), "drift")
+
     def test_drift_mode_lists_large_drift_without_failing(self):
         d = doc({"rss_steady_mb": ([150.0], [170.0]),          # +13%: drift
                  "startup_qobjects": ([4592], [4800]),         # +4.5%: below the drift line

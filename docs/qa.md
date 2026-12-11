@@ -14,13 +14,13 @@ A normal feature plan includes:
 
 Implement the relevant regression with the feature. Run focused tests while
 iterating, then the local gate before handoff, `./bin/qa --container pr`. CI runs
-`pr`, `sanitizer` and `bench` on every PR, and `bin/land` merges only when all three
+`pr`, `sanitizer`, `bench-runtime` and `bench-static` on every PR, and `bin/land` merges only when all four
 pass. Timing-sensitive checks run only in CI because several agents share the
 development machine; a local bench verdict is advisory unless the machine is quiet.
 
 ```bash
 ./bin/qa --container pr  # the local gate: the pr profile in CI's pinned container
-./bin/qa ci            # optional: everything PR CI runs (pr + sanitizer + bench), one verdict
+./bin/qa ci            # optional: everything PR CI runs (pr + sanitizer + bench-runtime + bench-static), one verdict
 ./bin/qa pr            # isolated build/qa-pr, core UI workflows & mock sidecar (unpinned host)
 ./bin/qa release       # adds dark/light/da/ar-rtl matrix, 25k scale fixture & release-checklist.md
 ./bin/qa sanitizer     # separate Debug ASan/UBSan build (build/qa-sanitizer)
@@ -95,8 +95,8 @@ Locally the image is built with podman (docker works too) from `ci/Containerfile
 tagged by the contents of `ci/`. The checkout is mounted at its own path, so
 container builds live in `build/container/` with their own sidecar venv and ccache,
 separate from host builds. `bin/qa ci` (optional, for reproducing CI or debugging a
-CI-only failure) runs in three phases so nothing competes with the bench: the `pr` and `sanitizer` profiles and the bench build at once, then the
-bench alone. ctest runs suites in parallel only when the machine has cores to spare
+CI-only failure) runs in three phases so nothing competes with the bench: the `pr` and `sanitizer` profiles and the bench builds (base and head) at once, then the
+two bench parts alone, one after the other. ctest runs suites in parallel only when the machine has cores to spare
 (serial on a 2-vCPU CI runner).
 
 A failed step prints the lines that name the failure and the end of its log, both
@@ -145,6 +145,7 @@ or scenario change, push a branch carrying a temporary A/A workflow (one commit
 compared with itself 10× per part) and run `bench/calibrate.py` on its artifacts; show
 the owner the table before committing new noise. Run the bench on a quiet machine,
 not alongside other builds or the sanitizer profile; `bench.json` records the load average.
+Timing sensitivity, cost and acceptance evidence are in [qa-performance.md](qa-performance.md).
 Its 300k fixture (`build/chitra_bench_fixture`) is a performance workload: an iCloud
 source with realistic mix (video, Live Photos, shared zone, clustered dates) and
 pooled JPEG thumbnails. The release profile's 25k scale fixture in

@@ -269,7 +269,10 @@ def run_static(sides: dict[str, Side], args, samples: dict, notes: list[str]) ->
         add_sample(samples, "binary_size_bytes", side.name, benchlib.elf_loaded_size(side.app.read_bytes()))
     valgrind = shutil.which("valgrind")
     for side in sides.values():
-        for path, ir in run_callgrind(side, valgrind, notes).items():
+        counts = run_callgrind(side, valgrind, notes)
+        if side.name == "head" and args.base_build_dir and not counts:
+            raise RuntimeError("head: required callgrind measurements unavailable: " + "; ".join(notes))
+        for path, ir in counts.items():
             add_sample(samples, f"{path}_instructions", side.name, ir)
     if args.idle_seconds > 0:
         head = sides["head"]

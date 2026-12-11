@@ -8,15 +8,16 @@ in the same job: bin/bench runs the base and head builds in alternating order
 recorded baseline from any particular machine.
 
 Each metric has a class, gated by how noisy it is (see CLASSES and POLICY). The
-thresholds are max(policy floor, 3 x the noise measured by running a commit
+thresholds are max(policy floor, 4 x the noise measured by running a commit
 against itself on CI, bench/noise.json):
 
 * ``count``         QObjects created and SQL statements run per stage. Any increase
                     above the noise is a regression.
 * ``instructions``  callgrind instruction counts of hot paths; ``size``: binary size.
 * ``memory``        RSS.
-* ``time``          wall-clock. Fails only when slower by more than the fail threshold
-                    *and* slower in every alternating round; otherwise only reported.
+* ``time``          wall-clock. Gates only when calibration can distinguish the
+                    target slowdown at the calibrated repetition count. Otherwise
+                    explicitly reported; consistency alone cannot establish sensitivity.
 * ``absolute``      a fixed limit on the head alone (idle CPU and wakeups, watchdog).
 * ``info``          reported, never gated.
 
@@ -51,6 +52,8 @@ CLASSES: dict[str, dict[str, float]] = {
     "time": {"fail": 20.0},
 }
 NOISE_FACTOR = 4.0
+TIMING_TARGET_PCT = 20.0
+CALIBRATED_ROUNDS = 3
 DRIFT_THRESHOLD_PCT = 10.0
 APPROVAL_LABEL = "perf-approved"
 
@@ -378,7 +381,7 @@ def parse_perf_accepted(*texts: str) -> dict[str, Any]:
 # ---- Comparison ------------------------------------------------------------------
 
 def thresholds(metric: str, noise: dict[str, Any]) -> dict[str, float]:
-    """warn/fail thresholds in percent: max(policy floor, 3 x measured noise)."""
+    """warn/fail thresholds in percent: max(policy floor, 4 x measured noise)."""
     cls = POLICY[metric]["class"]
     floors = CLASSES.get(cls, {})
     sigma = float(_get(noise, "metrics", metric, "sigma_pct") or 0.0)
@@ -388,6 +391,17 @@ def thresholds(metric: str, noise: dict[str, Any]) -> dict[str, float]:
     if "warn" in out and "fail" in out:
         out["warn"] = min(out["warn"], out["fail"])
     return out
+
+
+def timing_gate(metric: str, noise: dict[str, Any], rounds: int) -> bool:
+    """Do repeated CI A/A measurements support detecting the target slowdown?
+
+    Fewer pairs than calibrated or a noise envelope above the desired regression
+    size supplies a report, not a weaker gate with an arbitrarily larger threshold.
+    """
+    measured = _get(noise, "metrics", metric) or {}
+    return (measured.get("runs", 0) >= 10 and rounds >= CALIBRATED_ROUNDS
+            and NOISE_FACTOR * measured.get("sigma_pct", math.inf) <= TIMING_TARGET_PCT)
 
 
 def pct_change(base: float, head: float) -> float:
@@ -469,8 +483,8 @@ def compare(doc: dict[str, Any], noise: dict[str, Any] | None = None,
                                "budget": pol.get("budget"), "status": "ok", "band": None, "detail": ""}
         rows.append(row)
         if head is None:
-            row["status"] = "skip"
-            row["detail"] = "not measured"
+            row["status"] = "fail" if name in samples and cls not in ("info",) and name != "gui_watchdog_stalls" else "skip"
+            row["detail"] = "not measured on head"
             continue
         over_limit = "limit" in pol and head > pol["limit"]
         if over_limit:
@@ -489,10 +503,14 @@ def compare(doc: dict[str, Any], noise: dict[str, Any] | None = None,
         if cls == "time":
             slower, compared = _consistency(base_vals, head_vals)
             row["detail"] += f" (slower in {slower}/{compared} rounds)"
-            if change > limits["fail"] and compared >= 2 and slower == compared:
+            if not timing_gate(name, noise, compared):
+                row["status"] = "report"
+                row["detail"] += f"; calibration does not support detecting +{TIMING_TARGET_PCT:g}% here"
+            elif change > limits["fail"] and slower == compared:
                 row["band"] = "fail"
                 accept(row, "fail")
             elif change > limits["fail"]:
+                row["status"] = "report"
                 row["detail"] += "; not consistent, reported only"
         elif change > limits["fail"]:
             row["band"] = "fail"
@@ -502,6 +520,11 @@ def compare(doc: dict[str, Any], noise: dict[str, Any] | None = None,
             accept(row, "warn")
         if row["band"]:
             row["detail"] += f" [warn > {limits.get('warn', limits['fail']):.2g}%, fail > {limits['fail']:.2g}%]"
+        # Drift is independent of the PR acceptance bands: several individually
+        # acceptable steps can cross +10% before a single step crosses +20%.
+        if mode == "drift" and change > DRIFT_THRESHOLD_PCT and (
+                cls != "time" or timing_gate(name, noise, compared)):
+            row["status"] = "drift"
         if over_limit:
             row["status"] = "fail"  # a limit guards a known bug: no Perf-Accepted overrides it
         _flag_budget(row)

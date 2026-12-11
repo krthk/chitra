@@ -118,7 +118,7 @@ It records cold start to the first grid frame with thumbnails, fling frame inter
 | Counts | QObjects and SQL statements while browsing, in the viewer and on layout changes; Qt modules at startup | any increase | > +10%; any new Qt module or QML plugin |
 | Instructions, size | callgrind hot paths, binary size | > +0.5% | > +2% |
 | Memory | RSS after startup, steady RSS | > +1% | > +5% |
-| Wall-clock | cold start, fling p99, viewer next, layout, scroll, album open | reported only | > +20% *and* slower in every round |
+| Wall-clock | fling interval p99, viewer next, album switch/sort call medians (calibrated at 3 rounds) | reported only | > +20% *and* slower in every round |
 | Limits (head) | idle CPU ≤ 0.5%, idle wakeups ≤ 10 per window, album switch/sort median ≤ 250 ms | — | over the limit |
 
 A regression in the warn band fails unless the PR body (or a commit message) says why:
@@ -127,9 +127,9 @@ A regression in the warn band fails unless the PR body (or a commit message) say
 Perf-Accepted: rss_steady_mb +3%, keeps the decoded album covers for instant switching
 ```
 
-with N at least the measured change. Past the fail threshold it also needs the `perf-approved` label, which only the owner applies. Limits and sanity failures (a crashed run, a child process, images that fail to load, a library without albums) can't be accepted. CI reads the PR body and labels when the job runs, so after adding a line, re-run the failed bench job. The startup, album-open and album-sort counters are reported but not gated: their counts follow when background loads land. Constitution budgets from `docs/product.md` are flagged as `OVER BUDGET` but don't fail a run by themselves.
+with N at least the measured change. Past the fail threshold it also needs the `perf-approved` label, which only the owner applies. Limits and sanity failures (a crashed run, a child process, images that fail to load, a library without albums) can't be accepted. CI reads the PR body and labels when the job runs, so after adding a line, re-run the failed bench job. The startup, album-open and album-sort counters are reported but not gated: their counts follow when background loads land. Cold start, frame cost, layout, resize, scroll and album-render latency are `REPORT` rows: their measured 4σ noise envelopes exceed the 20% regression target. Uncalibrated timings and runs with fewer than three pairs also report instead of gating. Calibration evidence and sensitivity are in [docs/qa-performance.md](docs/qa-performance.md). Constitution budgets from `docs/product.md` are flagged as `OVER BUDGET` but don't fail a run by themselves.
 
-**Drift on master.** A push to `master` compares it with the perf anchor, the newest `v*` or `perf-anchor/*` tag (or its parent before the first anchor). Past +10% total drift on any metric, CI opens or updates a `perf-debt` issue that lists the drifted metrics and the Perf-Accepted reasons recorded since the anchor. After a cleanup, record a new anchor with `git tag perf-anchor/<yyyy-mm-dd> && git push origin perf-anchor/<yyyy-mm-dd>`.
+**Drift on master.** A push to `master` compares it with the perf anchor, the newest `v*` or `perf-anchor/*` tag (or the fixed initial commit in `bench/anchor.txt` before the first tag). Past +10% total drift on a gated metric, CI opens or updates a `perf-debt` issue that lists the drifted metrics and the Perf-Accepted reasons recorded since the anchor. After a cleanup, record a new anchor with `git tag perf-anchor/<yyyy-mm-dd> && git push origin perf-anchor/<yyyy-mm-dd>`.
 
 ## Shipping a Release
 
