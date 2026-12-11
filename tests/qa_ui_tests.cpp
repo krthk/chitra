@@ -3572,6 +3572,88 @@ private slots:
         QVERIFY(ui.snapshot("switched"));
     }
 
+    void viewerRefitsAfterContentSizeProbe_data() {
+        QTest::addColumn<int>("catalogWidth");
+        QTest::addColumn<int>("catalogHeight");
+        QTest::newRow("larger-portrait") << 3000 << 4000;
+        QTest::newRow("larger-landscape") << 5712 << 4284;
+        QTest::newRow("smaller-landscape") << 96 << 72;
+    }
+
+    void viewerRefitsAfterContentSizeProbe() {
+        QFETCH(int, catalogWidth);
+        QFETCH(int, catalogHeight);
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("viewer-refit-" + QString::fromLatin1(QTest::currentDataTag()), "en", false,
+                        [&](const QString &dataDir, const QString &rootDir) {
+            if (!seedZoomCatalog(dataDir, rootDir))
+                return false;
+            // An edited portrait derivative can differ in both size and orientation
+            // from the catalog's original dimensions, discovered on the I/O worker.
+            QImage portrait(600, 800, QImage::Format_RGB32);
+            portrait.fill(QColor("#208050"));
+            if (!portrait.save(QDir(rootDir).filePath("other.png")))
+                return false;
+            sqlite3 *raw = nullptr;
+            if (sqlite3_open(QDir(dataDir).filePath("catalog.db").toUtf8().constData(), &raw) != SQLITE_OK)
+                return false;
+            const QByteArray sql = QString("UPDATE masters SET width = %1, height = %2 WHERE master_id = 'other-0'")
+                                       .arg(catalogWidth).arg(catalogHeight).toUtf8();
+            const int rc = sqlite3_exec(raw, sql.constData(), nullptr, nullptr, nullptr);
+            sqlite3_close(raw);
+            return rc == SQLITE_OK;
+        }));
+        QTRY_VERIFY(ui.visibleTile("local:qa|zoom-0"));
+        doubleClick(ui.window, ui.visibleTile("local:qa|zoom-0"));
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        auto *zoom = named(ui.root, "viewerZoom");
+        auto *img = named(ui.root, "viewerImage");
+        QVERIFY(zoom && img);
+        QTRY_COMPARE(img->property("status").toInt(), 1);
+        QTest::keyClick(ui.window, Qt::Key_Right);
+        QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("other-0"));
+        QTRY_COMPARE(ui.backend->viewerContentWidth(), 600);
+        QTRY_COMPARE(ui.backend->viewerContentHeight(), 800);
+        QTRY_COMPARE(img->property("status").toInt(), 1);
+        QTRY_VERIFY2(std::abs(zoom->property("zoomScale").toReal()
+                             - zoom->property("fitScale").toReal()) < 0.001,
+                     qPrintable(QString("scale %1, fit %2").arg(zoom->property("zoomScale").toReal())
+                                    .arg(zoom->property("fitScale").toReal())));
+        // Assert actual fixture pixels near both ends of the fitted portrait.
+        const auto verifyPixels = [&] {
+            settle(ui.window);
+            for (const qreal y : {12.0, 788.0}) {
+                QTRY_VERIFY(([&] {
+                    const qreal fit = std::min(zoom->width() / 600, zoom->height() / 800);
+                    const qreal left = (zoom->width() - 600 * fit) / 2;
+                    const qreal top = (zoom->height() - 800 * fit) / 2;
+                    const QPointF p = zoom->mapToScene(QPointF(left + 300 * fit, top + y * fit));
+                    const QImage frame = ui.window->grabWindow();
+                    // Offscreen grabs contain physical pixels but can carry a DPR tag of 1.
+                    const QPoint pixel = (p * ui.window->devicePixelRatio()).toPoint();
+                    return frame.rect().contains(pixel) && isGreenPixel(frame.pixelColor(pixel));
+                })());
+            }
+        };
+        verifyPixels();
+        QVERIFY(ui.snapshot("portrait"));
+        if (isOffscreenPlatform()) {
+            ui.window->resize(760, 540);
+            waitForPlaced(ui.window, zoom);
+            verifyPixels();
+        }
+        QTest::keyClick(ui.window, Qt::Key_Left);
+        QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("zoom-0"));
+        QTRY_COMPARE(img->property("status").toInt(), 1);
+        QTRY_VERIFY(std::abs(zoom->property("zoomScale").toReal()
+                            - zoom->property("fitScale").toReal()) < 0.001);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void viewerZoomsAtCursorAndPans() {
         UiHarness ui;
         const auto failureShot = qScopeGuard([&] {

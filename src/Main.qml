@@ -2156,6 +2156,9 @@ ApplicationWindow {
                                 onHeightChanged: if (!userZoomed) resetToFit()
                                 onContentWChanged: if (!userZoomed) resetToFit()
                                 onContentHChanged: if (!userZoomed) resetToFit()
+                                // Dimension handlers can run before this derived binding updates.
+                                // Refit again with the final scale after an async size/orientation probe.
+                                onFitScaleChanged: if (!userZoomed) resetToFit()
                                 Component.onCompleted: resetToFit()
 
                                 function clampPan() {
