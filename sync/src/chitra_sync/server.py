@@ -36,6 +36,7 @@ from pyicloud.exceptions import (
     PyiCloudTrustedDeviceVerificationException,
 )
 from pyicloud.services.photos.constants import AlbumTypeEnum, DirectionEnum
+from pyicloud.services.photos.exceptions import PhotosAuthError
 
 from .db import (
     AlbumMemberRow,
@@ -54,6 +55,7 @@ from .probe import (
     save_apple_id,
 )
 from .redact import redact_email, redact_text
+from .writes import set_favorite
 
 # Immediately prefetch thumbnails for the newest items as the first crawl page arrives
 # so the initial viewport fills right away while older years backfill in the background.
@@ -79,13 +81,13 @@ SYNC_PROGRESS_MIN_INTERVAL_SEC = 0.8
 ASSET_PROGRESS_MIN_INTERVAL_SEC = 0.25
 # Sync Protocol version this sidecar speaks (docs/sync-protocol.md). Versions only add
 # events, commands and fields, so a peer on an older version keeps working.
-PROTOCOL_VERSION = 4
+PROTOCOL_VERSION = 5
 # The iCloud writes the UI can offer, in the order of the `capabilities` event.
 CAPABILITY_KEYS = ("canFavorite", "canHide", "canDelete", "canUpload", "canAlbums")
 # Which writes this sidecar has a command for. A capability is only ever reported true
-# for a write it can actually perform, so these stay False until the P2 write commands
-# land (favorite/hide #23, delete #24, upload #3, albums #33).
-WRITE_SUPPORT: dict[str, bool] = {key: False for key in CAPABILITY_KEYS}
+# for a write it can actually perform (favorite #23; hide, delete, upload and albums
+# remain unavailable).
+WRITE_SUPPORT: dict[str, bool] = {key: key == "canFavorite" for key in CAPABILITY_KEYS}
 
 # F0.8b scale limits (measured with sync/tests/scale_harness.py at 300k assets).
 # Each crawl page after the first starts this many ranks before the last one stored,
@@ -549,7 +551,7 @@ class _RecentIds:
 def _is_auth_error(exc: Exception) -> bool:
     if isinstance(exc, _ExpiredAssetUrlError):
         return False
-    if isinstance(exc, PyiCloudAuthRequiredException):
+    if isinstance(exc, (PyiCloudAuthRequiredException, PhotosAuthError)):
         return True
     msg = str(exc).lower()
     return "401" in msg or "authentication" in msg or "unauthorized" in msg
@@ -598,6 +600,13 @@ class SyncServer:
         self._video_resolver: threading.Thread | None = None
         # The UI's `icloud.writes` switch, sent with `hello`. Off until the UI turns it on.
         self._icloud_writes = False
+        self._favorite_lock = threading.Lock()
+        self._favorite_thread: threading.Thread | None = None
+        self._favorite_busy = False
+        # Confirmed writes during this sync override records fetched before the write.
+        # Cleared before the next sync, whose fresh server reads are authoritative.
+        self._favorite_overrides: dict[tuple[str, str], bool] = {}
+        self._favorite_sync_active = False
         self._sync_thread: threading.Thread | None = None
         # `sync_stop` (the UI's Pause Sync) ends the running sync at its next checkpoint
         # without touching downloads. A `sync_start` that arrives while it winds down runs
@@ -855,7 +864,10 @@ class SyncServer:
             self._resolve_thread.join(timeout=1.0)
         for t in self._workers:
             t.join(timeout=0.5)
-        self.db.close()
+        if self._favorite_thread:
+            self._favorite_thread.join(timeout=2.0)
+        with self._favorite_lock:
+            self.db.close()
 
     def handle_command(self, msg: dict[str, Any]) -> None:
         cmd = str(msg.get("cmd", ""))
@@ -901,6 +913,9 @@ class SyncServer:
         if cmd == "auth_2fa":
             code = str(msg.get("code") or "").strip()
             threading.Thread(target=self._do_auth_2fa, args=(code,), daemon=True).start()
+            return
+        if cmd == "set_favorite":
+            self._start_favorite(msg)
             return
         if cmd == "sync_start":
             mode = str(msg.get("mode") or "incremental")
@@ -1381,7 +1396,74 @@ class SyncServer:
 
         return found
 
+    def _upsert_asset_batch(self, rows: list[AssetRow], **kwargs: Any) -> tuple[int, int]:
+        # Serialize only the short catalog transaction, never a network request.
+        with self._favorite_lock:
+            for row in rows:
+                if row.source_id == "icloud":
+                    value = self._favorite_overrides.get((row.zone_name, row.asset_id))
+                    if value is not None:
+                        row.is_favorite = value
+            return self.db.upsert_asset_batch(rows, **kwargs)
+
+    def _start_favorite(self, msg: dict[str, Any]) -> None:
+        reply = {"event": "favorite_result", "id": msg.get("id"),
+                 "asset_id": msg.get("asset_id"), "source_id": msg.get("source_id"),
+                 "favorite": msg.get("favorite")}
+        if (msg.get("source_id") != "icloud" or not isinstance(msg.get("asset_id"), str)
+                or not msg["asset_id"] or type(msg.get("favorite")) is not bool):
+            self._emit({**reply, "ok": False, "code": "invalid_request"})
+            return
+        if not self.capabilities()["canFavorite"]:
+            self._emit({**reply, "ok": False, "code": "writes_unavailable"})
+            return
+        with self._favorite_lock:
+            if self._favorite_busy or self._stop_event.is_set():
+                self._emit({**reply, "ok": False, "code": "write_busy"})
+                return
+            self._favorite_busy = True
+            self._favorite_thread = threading.Thread(
+                target=self._write_favorite, args=(reply,), daemon=True, name="chitra-favorite")
+            self._favorite_thread.start()
+
+    def _write_favorite(self, reply: dict[str, Any]) -> None:
+        result = {**reply, "ok": False, "code": "favorite_failed"}
+        try:
+            info = self.db.lookup_asset_zone(reply["asset_id"], "icloud")
+            if not info:
+                raise ValueError("Unknown iCloud asset")
+            zone_name = info["zone_name"]
+            lib = next((lib for lib in self._ensure_libraries().values()
+                        if lib.zone_id.get("zoneName") == zone_name), None)
+            if lib is None:
+                raise ValueError("iCloud library unavailable")
+            if not self.capabilities()["canFavorite"] or self._stop_event.is_set():
+                raise ValueError("iCloud writes unavailable")
+            api = self._api
+            set_favorite(lib, reply["asset_id"], reply["favorite"], authorize=lambda:
+                         self._api is api and self.capabilities()["canFavorite"] and not self._stop_event.is_set())
+            with self._favorite_lock:
+                if self._stop_event.is_set():
+                    return
+                self.db.set_asset_favorite(reply["asset_id"], reply["favorite"])
+                if self._favorite_sync_active:
+                    self._favorite_overrides[(zone_name, reply["asset_id"])] = reply["favorite"]
+            result = {**reply, "ok": True}
+            self._note_catalog_change(0, 1, 0)
+            self._flush_catalog_batch()
+        except Exception as exc:
+            if _is_auth_error(exc):
+                self._emit_session_expired()
+            self._log(f"Favorite write failed: {exc}")
+        finally:
+            with self._favorite_lock:
+                self._favorite_busy = False
+            self._emit(result)
+
     def _run_sync(self, mode: str) -> None:
+        with self._favorite_lock:
+            self._favorite_sync_active = True
+            self._favorite_overrides.clear()
         try:
             try:
                 libs = self._ensure_libraries(force_refresh=True)
@@ -1485,6 +1567,9 @@ class SyncServer:
                     return
                 self._backfill_zone_durations(zname, zlib, zstate)
         finally:
+            with self._favorite_lock:
+                self._favorite_sync_active = False
+                self._favorite_overrides.clear()
             # The UI reloads on the idle transition; never leave coalesced changes behind it.
             self._flush_catalog_batch()
             self.db.checkpoint()
@@ -1569,7 +1654,7 @@ class SyncServer:
                         self._log(f"Skipping malformed changed record {rid}: {exc}")
                 resolved.clear()
                 for start in range(0, len(rows), DB_COMMIT_BATCH_SIZE):
-                    u, d = self.db.upsert_asset_batch(rows[start : start + DB_COMMIT_BATCH_SIZE])
+                    u, d = self._upsert_asset_batch(rows[start : start + DB_COMMIT_BATCH_SIZE])
                     self.db.pace_bulk_write()
                     stats["upserted"] += u
                     stats["deleted"] += d
@@ -1756,7 +1841,7 @@ class SyncServer:
         def _flush_pending(commit_offset: int | None) -> None:
             if not pending_rows and commit_offset is None:
                 return
-            upserted, dels = self.db.upsert_asset_batch(
+            upserted, dels = self._upsert_asset_batch(
                 pending_rows,
                 zone_name=zone_name,
                 crawl_offset=commit_offset,
@@ -2084,7 +2169,7 @@ class SyncServer:
                 members, extra_rows = self._crawl_album_members(album_obj, zone_name, source_id="icloud")
                 if extra_rows:
                     for start in range(0, len(extra_rows), DB_COMMIT_BATCH_SIZE):
-                        u, d = self.db.upsert_asset_batch(extra_rows[start : start + DB_COMMIT_BATCH_SIZE])
+                        u, d = self._upsert_asset_batch(extra_rows[start : start + DB_COMMIT_BATCH_SIZE])
                         self._note_catalog_change(u, 0, d)
                 n_chg, cover_id = self.db.replace_album_members(
                     "icloud",
@@ -2459,7 +2544,7 @@ class SyncServer:
                     expected_total=remote_len,
                 )
                 for start in range(0, len(asset_rows), DB_COMMIT_BATCH_SIZE):
-                    self.db.upsert_asset_batch(asset_rows[start : start + DB_COMMIT_BATCH_SIZE])
+                    self._upsert_asset_batch(asset_rows[start : start + DB_COMMIT_BATCH_SIZE])
                 n_chg, cover_id = self.db.replace_album_members(
                     "icloud_shared", aid, members, sync_tag=ctag
                 )

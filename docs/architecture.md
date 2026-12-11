@@ -16,7 +16,7 @@ Chitra is a lightweight, native Apple Photos viewer for Linux. Its primary daily
 2. **Optimize Storage model:** Sync metadata + small JPEG thumbnails newest-first into a local cache (~1–2 GB for 50k items). Fetch full-resolution originals on demand inside a bounded LRU cache.
 3. **Never block the GUI thread:** All network I/O, disk hashing, thumbnail decoding, and SQLite writes happen off the GUI thread (in `chitra-sync` or a bounded `QThreadPool`).
 4. **Offline & fallback first:** The UI renders directly from local SQLite + disk cache, and ships a day-1 `LocalFolderSource` so Chitra remains useful with no network or if Apple temporarily breaks web auth.
-5. **Strictly read-only in v0.1:** No destructive or mutating calls against iCloud Photos (`CPLAsset` / `CPLAlbum` writes deferred to v0.2). Writes, when they come, sit behind the `icloud.writes` switch and the sidecar's capability flags ([sync-protocol.md](sync-protocol.md#capabilities-v2)).
+5. **Guarded iCloud writes:** Favorite/unfavorite updates `CPLAsset.isFavorite`; hide, delete, upload and album edits remain unavailable. Every write sits behind the `icloud.writes` switch and the sidecar's capability flags ([sync-protocol.md](sync-protocol.md#capabilities-v2)).
 6. **Event-driven, Omarchy-native:** Refresh on window focus and manual `R` (no background timer polling), live Omarchy theme/rounding/language following, `xdg-desktop-portal` file pickers, keyboard-first navigation.
 
 ### Verified Live Probe Findings (M0)
@@ -367,9 +367,10 @@ When launched in daemon mode (`chitra-sync serve --db <path> --cache-dir <path>`
 
 The full contract, **Sync Protocol v4**, with every command, event, field and the compatibility rules, is in [sync-protocol.md](sync-protocol.md). In short:
 
-- Commands: `hello`, `auth_resume`, `auth_login`, `auth_2fa`, `sign_out`, `sync_start`, `sync_stop`, `fetch_assets`, `cancel_fetches`, `shutdown`. No iCloud write commands exist yet.
+- Commands: `hello`, `auth_resume`, `auth_login`, `auth_2fa`, `sign_out`, `sync_start`, `sync_stop`, `fetch_assets`, `cancel_fetches`, `set_favorite`, `shutdown`. Favorite writes use a fresh CloudKit change tag, retry one record conflict, and persist only acknowledged changes.
+- **Favorite (v5).** The UI overlays one pending heart without mutating the shared snapshot or writing SQLite; failure, auth loss, sidecar exit or timeout rolls it back. Confirmation triggers a catalog verify read off the GUI thread. The sidecar preserves confirmed hearts against stale reads within an active sync; the next sync reads server state anew. Shared Libraries support hearts; Shared Albums remain read-only.
 - **Pause Sync (v3).** The UI keeps the pause (`icloud/sync_paused` in `settings.ini`): while paused it sends no `sync_start` (sign-in, focus, `R`), and pausing sends `sync_stop`, which ends the running sync at its next checkpoint. On-demand downloads keep working, so the grid still fills in.
-- Events: `hello`, `capabilities`, `auth_state`, `sync_progress`, `catalog_batch`, `albums_updated`, `locations_updated`, `asset_ready`, `asset_progress`, `asset_failed`, `shutdown`, `error`.
+- Events: `hello`, `capabilities`, `auth_state`, `sync_progress`, `catalog_batch`, `albums_updated`, `locations_updated`, `favorite_result`, `asset_ready`, `asset_progress`, `asset_failed`, `shutdown`, `error`.
 - Prototype video playback adds `open_video`/`close_video` and
   `video_stream_ready`/`video_stream_failed`, gated by `hello.video_streaming`.
   An ephemeral loopback range endpoint stays inside the sidecar's network/auth
@@ -581,6 +582,7 @@ Following `omarchy-make-app` conventions:
   - `Shift+Click` / `X`: multi-select photos for batch export
   - `Ctrl+C`: copy current photo (edited JPEG) to clipboard; a video is copied as a file URL, staged under `<cache>/clipboard/` (latest copy only)
   - `Ctrl+S`: export original(s) via `xdg-desktop-portal`
+  - `F`: toggle the current photo/video’s iCloud favorite (write switch and capability required)
   - `R`: manual refresh (`changes/zone` sync)
   - `S`: toggle sidebar
   - `?`: shortcut help overlay
@@ -604,6 +606,6 @@ Following `omarchy-make-app` conventions:
 - **Square vs. Aspect-ratio grid toggle** — `PhotoRowModel` already holds `width`/`height` in `LightAsset`, so justified-row layout is purely a second layout mode inside `PhotoRowModel`.
 - **Zoom/pan & EXIF/info drawer** — reads extra metadata from `MASTERS`/`ASSETS`.
 - **Video & Live Photo playback** — lazy-loaded Qt Multimedia `Loader` (preserving sub-0.5s startup).
-- **Write actions (Favorite, Hide, Delete/Trash, Album edits)** — adds mutating commands to the `chitra-sync` JSONL contract without changing UI architecture.
+- **Further write actions (Hide, Delete/Trash, Album edits)** — adds mutating commands to the `chitra-sync` JSONL contract without changing UI architecture.
 - **Search & filtering** (date range, camera, filename, location) — SQLite FTS5 index alongside `ASSETS`.
 - **Optional Rust `chitra-sync` rewrite** — drop-in replacement implementing Section 6's JSONL contract & Section 5's SQLite schema.

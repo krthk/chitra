@@ -154,6 +154,11 @@ void Backend::initialize(bool autoStartICloud) {
     // Internal state: what the last thumbnail pass kept, for Diagnostics across restarts.
     m_thumbKeptSinceDay = settings.value(QStringLiteral("cache/thumbnails_kept_since_day"), 0).toInt();
 
+    connect(this, &Backend::focusChanged, this, &Backend::favoriteChanged);
+    connect(this, &Backend::viewerChanged, this, &Backend::favoriteChanged);
+    connect(this, &Backend::capabilitiesChanged, this, &Backend::favoriteChanged);
+    connect(this, &Backend::catalogUpdated, this, &Backend::favoriteChanged);
+
     // Keep backend.dateBuckets in sync whenever PhotoRowModel recomputes rows for a new column count.
     connect(&m_rowModel, &PhotoRowModel::columnsChanged, this, &Backend::catalogUpdated);
 
@@ -306,6 +311,25 @@ void Backend::initialize(bool autoStartICloud) {
                 }
                 emit viewerMediaChanged();
             });
+    connect(m_icloudSource.get(), &ICloudSource::favoriteFinished, this, [this](bool ok) {
+        if (!m_favoriteAsset.isValid())
+            return;
+        if (ok) {
+            // A map/detached viewer keeps its own small asset list.
+            for (LightAsset &asset : m_mapViewerAssets) {
+                if (asset.compositeKey() == m_favoriteAsset.key) {
+                    if (m_favoriteValue) asset.flags |= FlagFavorite;
+                    else asset.flags &= ~FlagFavorite;
+                }
+            }
+            m_favoriteAcknowledged = true;
+        } else {
+            clearFavoriteWrite();
+            setError(tr("Could not update favorite in iCloud. Try again."));
+        }
+        // Favorite updates keep their SQLite rowid: a delta read cannot see them.
+        reloadCatalog(ReloadKind::Verify);
+    });
     connect(m_icloudSource.get(), &ICloudSource::capabilitiesChanged, this, &Backend::capabilitiesChanged);
     connect(m_icloudSource.get(), &ICloudSource::debugLogLine, this, [this](const QString &line) {
         appendDebugLog(line);
@@ -782,6 +806,7 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
         m_snapshotComplete = msg.snapshot && msg.snapshot->fullyLoaded();
         m_rowModel.resetSnapshot(std::move(msg.snapshot));
         applyCounts(msg.counts, true);
+        reconcileFavoriteWrite();
         rebuildSummariesIfActive();
         if (m_navPending.active)
             resolveNavPending(m_snapshotComplete);
@@ -804,6 +829,7 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
         resolveNavPending(true);
         if (!msg.consistent)
             m_pendingReload = ReloadKind::Verify;
+        reconcileFavoriteWrite();
         startNextReload();
         break;
     case CatalogLoader::Message::Kind::Update: {
@@ -813,6 +839,7 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
         else
             m_rowModel.adoptEquivalentSnapshot(std::move(msg.snapshot));
         applyCounts(msg.counts, msg.changed);
+        reconcileFavoriteWrite();
         if (msg.changed)
             rebuildSummariesIfActive();
         startNextReload();
@@ -823,6 +850,8 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
     case CatalogLoader::Message::Kind::Failed:
         m_loadInFlight = false;
         appendDebugLog(QStringLiteral("Catalog read failed: %1").arg(msg.error));
+        if (m_favoriteAcknowledged)
+            clearFavoriteWrite();
         break;
     }
 }
@@ -1304,11 +1333,60 @@ QVariantMap Backend::viewerAsset() const {
     if (!m_mapViewerAssets.isEmpty()) {
         if (m_viewerIndex >= m_mapViewerAssets.size())
             return {};
-        return lightAssetToViewerMap(m_mapViewerAssets.at(m_viewerIndex));
+        QVariantMap result = lightAssetToViewerMap(m_mapViewerAssets.at(m_viewerIndex));
+        result.insert(QStringLiteral("isFavorite"), m_rowModel.favoriteValue(
+            result.value(QStringLiteral("compositeKey")).toString(), result.value(QStringLiteral("isFavorite")).toBool()));
+        return result;
     }
     if (m_viewerIndex >= m_rowModel.totalAssets())
         return {};
     return m_rowModel.assetAt(m_viewerIndex);
+}
+
+QVariantMap Backend::favoriteTarget() const {
+    QVariantMap asset = m_viewerOpen ? viewerAsset() : m_rowModel.assetAt(m_focusedIndex);
+    const bool available = m_opts.icloudWrites && canFavorite() && asset.value(QStringLiteral("sourceId")).toString() == QLatin1String("icloud")
+        && (m_viewerOpen || m_activeView != QLatin1String("map"));
+    asset.insert(QStringLiteral("available"), available);
+    asset.insert(QStringLiteral("enabled"), available && !m_favoriteAsset.isValid());
+    asset.insert(QStringLiteral("pending"), m_favoriteAsset.isValid()
+        && asset.value(QStringLiteral("compositeKey")).toString() == m_favoriteAsset.key);
+    return asset;
+}
+
+void Backend::toggleFavorite() {
+    const QVariantMap asset = favoriteTarget();
+    if (!asset.value(QStringLiteral("enabled")).toBool() || !m_icloudSource)
+        return;
+    // Use the existing locator to keep lookup logarithmic in a 300k-item library.
+    if (m_viewerOpen) m_favoriteAsset = m_viewer;
+    else m_favoriteAsset = m_focused;
+    m_favoriteValue = !asset.value(QStringLiteral("isFavorite")).toBool();
+    m_favoriteAcknowledged = false;
+    if (!m_icloudSource->setFavorite(asset.value(QStringLiteral("assetId")).toString(), m_favoriteValue)) {
+        m_favoriteAsset = {};
+        return;
+    }
+    m_rowModel.setFavoriteOverride(m_favoriteAsset, m_favoriteValue);
+    emit viewerChanged();
+    emit favoriteChanged();
+}
+
+void Backend::clearFavoriteWrite() {
+    m_rowModel.setFavoriteOverride(m_favoriteAsset, std::nullopt);
+    m_favoriteAsset = {};
+    m_favoriteAcknowledged = false;
+    emit viewerChanged();
+    emit favoriteChanged();
+}
+
+void Backend::reconcileFavoriteWrite() {
+    if (!m_favoriteAsset.isValid() || !m_favoriteAcknowledged)
+        return;
+    const int i = m_rowModel.findAsset(m_favoriteAsset);
+    if ((i >= 0 && m_rowModel.assetRef(i).isFavorite() == m_favoriteValue)
+        || (i < 0 && m_snapshotComplete))
+        clearFavoriteWrite();
 }
 
 void Backend::setDebugLogEnabled(bool enabled) {

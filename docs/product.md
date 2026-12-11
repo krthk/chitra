@@ -41,7 +41,7 @@ An Omarchy or Hyprland user whose photos all come from an iPhone and live in iCl
 | J1 | **See it:** fast browsing and viewing | Grid + basic viewer | Zoom, in-app video and Live Photos, info panel, justified grid |
 | J2 | **Find it:** get to any photo in seconds | Scroll + scrubber | Search, media types, albums, library switcher; later a dedicated intelligent-search release |
 | J3 | **Grab it:** get photos into other apps | Copy, drag, export | Export presets, right-click Open with…, wallpaper, CLI |
-| J4 | **Tidy it:** changes that sync with iCloud | Read-only | Favorite, hide, delete (with Recently Deleted), albums |
+| J4 | **Tidy it:** changes that sync with iCloud | Favorite/unfavorite behind the write switch | Favorite, hide, delete (with Recently Deleted), albums |
 | J5 | **Keep it:** your library survives on disk | Optimize Storage cache | Download Originals mode, sync-safety guards, export the whole library |
 | J6 | **Add to it:** get files into iCloud | None | Upload from Chitra or the file manager (low priority) |
 

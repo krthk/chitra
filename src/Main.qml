@@ -105,7 +105,7 @@ ApplicationWindow {
             implicitHeight: 34
             radius: Math.min(6, theme.radius)
             color: secBtn.down || secBtn.checked ? theme.colors.selection : theme.background
-            border.color: secBtn.hovered ? (theme.colors.muted || theme.foreground) : theme.colors.selection
+            border.color: secBtn.activeFocus ? theme.accent : secBtn.hovered ? (theme.colors.muted || theme.foreground) : theme.colors.selection
             border.width: 1
         }
         contentItem: Label {
@@ -254,6 +254,12 @@ ApplicationWindow {
     Shortcut { sequence: "S"; enabled: !win.typing; onActivated: win.sidebarOpen = !win.sidebarOpen }
     // Tap I to show or hide photo info; hold it to peek (InfoPanel sees the release).
     Shortcut { sequence: "I"; autoRepeat: false; enabled: !win.typing && !win.inMap; onActivated: backend.info.keyPressed() }
+    Shortcut {
+        sequence: "F"
+        autoRepeat: false
+        enabled: !win.typing && backend.favoriteTarget.enabled
+        onActivated: backend.toggleFavorite()
+    }
     Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.refreshNow() }
     Shortcut { sequence: "Shift+R"; enabled: !win.typing; onActivated: backend.toggleSyncPaused() }
     Shortcut {
@@ -328,7 +334,7 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Space"
-        enabled: !win.typing && !win.syncControlFocused && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
+        enabled: !win.typing && !win.syncControlFocused && !viewerFavoriteButton.activeFocus && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
         onActivated: {
             if (!backend.viewerOpen) {
                 backend.openFocused()
@@ -2085,7 +2091,11 @@ ApplicationWindow {
                                 SecondaryButton {
                                     objectName: "viewerBackButton"
                                     text: win.backText(backend.backTarget)
-                                    Layout.maximumWidth: 240
+                                    // Elides once the title has no room left to give, so a narrow
+                                    // window never pushes the buttons on the far side out.
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 80
+                                    Layout.maximumWidth: Math.min(240, Math.ceil(implicitWidth))
                                     Accessible.name: text
                                     onClicked: win.leaveViewer()
                                 }
@@ -2096,6 +2106,7 @@ ApplicationWindow {
                                     readonly property var info: backend.info.details.key === backend.viewerAsset.compositeKey
                                         ? backend.info.details : ({})
                                     Layout.fillWidth: true
+                                    Layout.preferredWidth: 0
                                     spacing: 0
 
                                     Label {
@@ -2116,6 +2127,28 @@ ApplicationWindow {
                                         elide: Text.ElideRight
                                         Layout.fillWidth: true
                                     }
+                                }
+
+                                SecondaryButton {
+                                    id: viewerFavoriteButton
+                                    objectName: "viewerFavoriteButton"
+                                    visible: backend.favoriteTarget.available
+                                    enabled: backend.favoriteTarget.enabled
+                                    implicitWidth: 42
+                                    contentItem: Item {
+                                        HeartIcon {
+                                            anchors.centerIn: parent
+                                            filled: viewerFavoriteButton.checked
+                                        }
+                                    }
+                                    checked: !!backend.viewerAsset.isFavorite
+                                    focusPolicy: Qt.StrongFocus
+                                    Accessible.name: checked ? qsTr("Remove from favorites") : qsTr("Add to favorites")
+                                    Accessible.checkable: true
+                                    Accessible.checked: checked
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: Accessible.name + " (F)"
+                                    onClicked: backend.toggleFavorite()
                                 }
 
                                 SecondaryButton {
@@ -3436,6 +3469,7 @@ ApplicationWindow {
                     { keys: "+ / - / 0 / 1", action: qsTr("Zoom a photo or the map") },
                     { keys: "1 / 2 / 3 / 4", action: qsTr("Switch Years / Months / Days / All Photos") },
                     { keys: "T", action: qsTr("Switch timeline style") },
+                    { keys: "F", action: qsTr("Toggle favorite photo or video") },
                     { keys: "I", action: qsTr("Show or hide photo info; hold to peek") },
                     { keys: "S", action: qsTr("Toggle sidebar") },
                     { keys: "O", action: qsTr("Add local folder"), localFolders: true },

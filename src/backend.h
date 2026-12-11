@@ -61,6 +61,7 @@ class Backend : public QObject {
     // Bind write actions to these instead of hard-coding them; all false until the sidecar
     // says otherwise, and whenever it is signed out, offline or stopped.
     Q_PROPERTY(bool canFavorite READ canFavorite NOTIFY capabilitiesChanged)
+    Q_PROPERTY(QVariantMap favoriteTarget READ favoriteTarget NOTIFY favoriteChanged)
     Q_PROPERTY(bool canHide READ canHide NOTIFY capabilitiesChanged)
     Q_PROPERTY(bool canDelete READ canDelete NOTIFY capabilitiesChanged)
     Q_PROPERTY(bool canUpload READ canUpload NOTIFY capabilitiesChanged)
@@ -187,6 +188,8 @@ public:
     Q_INVOKABLE void setAlbumSortOrder(const QString &order);
     bool localFoldersEnabled() const { return m_opts.localFolders; }
     bool canFavorite() const { return syncCapabilities().favorite; }
+    QVariantMap favoriteTarget() const;
+    Q_INVOKABLE void toggleFavorite();
     bool canHide() const { return syncCapabilities().hide; }
     bool canDelete() const { return syncCapabilities().remove; }
     bool canUpload() const { return syncCapabilities().upload; }
@@ -371,6 +374,7 @@ signals:
     void selectionChanged();
     void authChanged();
     void capabilitiesChanged();
+    void favoriteChanged();
     void syncChanged();
     void noticeChanged();
     void debugLogChanged();
@@ -474,6 +478,8 @@ private:
     void updateActiveMonthForRow(int rowIndex);
     void rebuildSummariesIfActive();
     void setNotice(const QString &msg);
+    void clearFavoriteWrite();
+    void reconcileFavoriteWrite();
     void setError(const QString &msg);
     void onDragAssetReady(const QString &key, CacheTier tier, const QString &localPath);
     void onDragAssetFailed(const QString &key, CacheTier tier, const QString &reason);
@@ -522,6 +528,9 @@ private:
     AssetLocator m_viewer;
     QVector<LightAsset> m_mapViewerAssets; // non-empty when opened from Map, or detached (below)
     bool m_viewerDetached = false;         // a grid photo shown before its grid has loaded
+    AssetLocator m_favoriteAsset;
+    bool m_favoriteValue = false;
+    bool m_favoriteAcknowledged = false;
     QString m_viewerMediaUrl;
     bool m_viewerMediaLoading = false;
     QString m_viewerMediaError;

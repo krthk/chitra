@@ -1,4 +1,8 @@
 {
+  "Add to favorites": "Føj til favoritter",
+  "Remove from favorites": "Fjern fra favoritter",
+  "Toggle favorite photo or video": "Skift favoritstatus for foto eller video",
+  "Could not update favorite in iCloud. Try again.": "Kunne ikke opdatere favorit i iCloud. Prøv igen.",
   "Buffering…": "Indlæser buffer…",
   "%1 thumbnails on disk; all %2 photos would take about %3 GB": "%1 miniaturer på disken; alle %2 fotos ville fylde omkring %3 GB",
   "%1%": "%1 %",
