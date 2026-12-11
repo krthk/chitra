@@ -18,6 +18,7 @@
 #include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QQmlProperty>
 #include <QQueue>
 #include <QtQuickTest/quicktest.h>
 #include <QQuickItem>
@@ -26,6 +27,7 @@
 #include <QSGRendererInterface>
 #include <QScopeGuard>
 #include <QSettings>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTimeZone>
@@ -819,11 +821,355 @@ bool seedInfoCatalog(const QString &dataDir, const QString &rootDir) {
 
 } // namespace
 
+// Drive the real backend at its external sidecar boundary; state and media stay synthetic.
+static QString syncStatusSidecar(const QString &directory) {
+    const QString file = QDir(directory).filePath("sync-status.py");
+    const QByteArray paths = QJsonDocument(QJsonArray{QDir(directory).filePath("state.json"),
+                                                     QDir(directory).filePath("commands.jsonl")}).toJson(QJsonDocument::Compact);
+    const QByteArray script = "#!/usr/bin/env python3\nimport json, sys\nstate_path, log_path = " + paths + R"PY(
+def emit(obj):
+    print(json.dumps(obj), flush=True)
+for line in sys.stdin:
+    msg = json.loads(line)
+    with open(log_path, 'a') as log:
+        log.write(json.dumps(msg) + '\n')
+    with open(state_path) as source:
+        state = json.load(source)
+    cmd = msg.get('cmd')
+    def progress(phase=None):
+        emit({'event': 'sync_progress', 'phase': phase or state['phase'], 'synced': state.get('synced', 125480), 'total': 300000})
+    if cmd == 'hello':
+        emit({'event': 'hello', 'id': msg.get('id'), 'ok': True, 'protocol': 3})
+    elif cmd == 'auth_resume':
+        emit({'event': 'auth_state', 'state': state['auth'], 'apple_id': 'qa@example.com'})
+        progress()
+    elif cmd == 'sync_start':
+        progress()
+    elif cmd == 'sync_stop' and not state.get('hold_stop', False):
+        progress('idle')
+    elif cmd == 'shutdown':
+        break
+)PY";
+    if (!writeFile(file, script) || !QFile::setPermissions(file, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner))
+        return {};
+    return file;
+}
+
+static bool syncStatusState(const QString &directory, const QString &auth, const QString &phase, bool holdStop = false, int synced = 125480) {
+    // The child may read between any two UI events. Never expose a half-written fixture.
+    QSaveFile file(QDir(directory).filePath("state.json"));
+    const QByteArray state = QJsonDocument(QJsonObject{{"auth", auth}, {"phase", phase}, {"hold_stop", holdStop}, {"synced", synced}}).toJson();
+    return file.open(QIODevice::WriteOnly) && file.write(state) == state.size() && file.commit();
+}
+
 class QaUiTests : public QObject {
     Q_OBJECT
 
 private slots:
     void initTestCase() { QQuickStyle::setStyle("Material"); }
+
+    void syncRecoveryKeyboardWithSidebarHidden_data() { scrubberViewportAndReflow_data(); }
+
+    void syncRecoveryKeyboardWithSidebarHidden() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        QTemporaryDir script;
+        QVERIFY(syncStatusState(script.path(), "session_expired", "idle"));
+        UiHarness ui;
+        QVERIFY(ui.init("sync-hidden-" + QString::fromLatin1(QTest::currentDataTag()), language, light,
+                        seedMultiYearCatalog, syncStatusSidecar(script.path()), true));
+        QTRY_COMPARE(ui.backend->authState(), QString("session_expired"));
+        pressChar(ui.window, 'S');
+        QTRY_VERIFY(!named(ui.root, "sidebar")->isVisible());
+        auto *fallback = named(ui.root, "bannerActionButton");
+        QVERIFY(fallback && inViewport(fallback, ui.root));
+        auto *signIn = ui.window->findChild<QObject *>("signInDialog");
+        QVERIFY(signIn);
+        click(ui.window, fallback);
+        QTRY_VERIFY(signIn->property("opened").toBool());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!signIn->property("visible").toBool());
+        QTRY_VERIFY(fallback->hasActiveFocus());
+        for (const auto key : {Qt::Key_Space, Qt::Key_Return}) {
+            pressKey(ui.window, key);
+            QTRY_VERIFY(signIn->property("opened").toBool());
+            QVERIFY(!ui.backend->viewerOpen());
+            pressKey(ui.window, Qt::Key_Escape);
+            QTRY_VERIFY(!signIn->property("visible").toBool());
+        }
+        auto *background = fallback->property("background").value<QObject *>();
+        QVERIFY(background);
+        QVERIFY2(QQmlProperty(background, "border.width").read().toInt() > 0, "keyboard recovery action has no visible focus ring");
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void syncStatusAccessibleNameDoesNotAnnounceProgress() {
+        QTemporaryDir script;
+        QVERIFY(syncStatusState(script.path(), "authenticated", "crawl"));
+        UiHarness ui;
+        QVERIFY(ui.init("sync-progress-name", "en", false, seedMultiYearCatalog, syncStatusSidecar(script.path()), true));
+        QTRY_COMPARE(ui.backend->syncSynced(), 125480);
+        auto *button = named(ui.root, "syncStatusButton");
+        QVERIFY(button);
+        auto *accessible = QAccessible::queryAccessibleInterface(button);
+        QVERIFY(accessible);
+        const QString name = accessible->text(QAccessible::Name);
+        QVERIFY(!name.isEmpty());
+        QVERIFY(syncStatusState(script.path(), "authenticated", "crawl", false, 125481));
+        ui.backend->retryAuth();
+        QTRY_COMPARE(ui.backend->syncSynced(), 125481);
+        QCOMPARE(accessible->text(QAccessible::Name), name);
+    }
+
+    void syncControlsReturnFocusToPhotos() {
+        QTemporaryDir script;
+        QVERIFY(syncStatusState(script.path(), "authenticated", "idle"));
+        UiHarness ui;
+        QVERIFY(ui.init("sync-grid-focus", "en", false, seedMultiYearCatalog, syncStatusSidecar(script.path()), true));
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        click(ui.window, named(ui.root, "syncPauseButton"));
+        QVERIFY(ui.backend->syncPaused());
+        QTRY_VERIFY(ui.visibleTile("local:qa|2026-12-0"));
+        click(ui.window, ui.visibleTile("local:qa|2026-12-0"));
+        pressKey(ui.window, Qt::Key_Return);
+        QVERIFY2(ui.backend->syncPaused(), "Return toggled the previously clicked sync control instead of opening the selected photo");
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("2026-12-0"));
+    }
+
+    void syncDetailsTabReturnsToAction() {
+        QTemporaryDir script;
+        QVERIFY(syncStatusState(script.path(), "authenticated", "idle"));
+        UiHarness ui;
+        QVERIFY(ui.init("sync-tab-details", "en", false, seedMultiYearCatalog, syncStatusSidecar(script.path()), true));
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        click(ui.window, named(ui.root, "syncStatusButton"));
+        auto *popup = ui.window->findChild<QObject *>("syncDetailsPopup");
+        QVERIFY(popup);
+        QTRY_VERIFY(popup->property("opened").toBool());
+        pressKey(ui.window, Qt::Key_Tab);
+        QTRY_VERIFY(!popup->property("opened").toBool());
+        QTRY_VERIFY(named(ui.root, "syncPauseButton")->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Space);
+        QVERIFY(ui.backend->syncPaused());
+    }
+
+    void syncAttentionTabDoesNotTrapFocus() {
+        QTemporaryDir script;
+        QVERIFY(syncStatusState(script.path(), "session_expired", "idle"));
+        UiHarness ui;
+        QVERIFY(ui.init("sync-tab-attention", "en", false, seedMultiYearCatalog, syncStatusSidecar(script.path()), true));
+        QTRY_COMPARE(ui.backend->authState(), QString("session_expired"));
+        // A test-only third focus target detects a cycle confined to the two sync controls.
+        QQuickItem sentinel(ui.root);
+        sentinel.setWidth(32);
+        sentinel.setHeight(32);
+        sentinel.setActiveFocusOnTab(true);
+        click(ui.window, named(ui.root, "syncAttentionAction"));
+        auto *signIn = ui.window->findChild<QObject *>("signInDialog");
+        QTRY_VERIFY(signIn->property("opened").toBool());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!signIn->property("visible").toBool());
+        bool escaped = false;
+        for (int i = 0; i < 12 && !escaped; ++i) {
+            pressKey(ui.window, Qt::Key_Tab);
+            escaped = sentinel.hasActiveFocus();
+        }
+        QVERIFY2(escaped, "Tab is trapped between the attention action and status icon");
+    }
+
+    void syncHeaderNeverOverlapsBrand_data() { scrubberViewportAndReflow_data(); }
+
+    // Reproduces the original paint overflow: long sync text shrank the brand below its glyph width.
+    void syncHeaderNeverOverlapsBrand() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        QTemporaryDir script;
+        QVERIFY(syncStatusState(script.path(), "authenticated", "crawl"));
+        const QString executable = syncStatusSidecar(script.path());
+        QVERIFY(!executable.isEmpty());
+        UiHarness ui;
+        QVERIFY(ui.init("sync-header-" + QString::fromLatin1(QTest::currentDataTag()), language, light,
+                        seedMultiYearCatalog, executable, true));
+        QTRY_COMPARE(ui.backend->syncPhase(), QString("crawl"));
+        auto *sidebar = named(ui.root, "sidebar");
+        auto *brand = findItem(sidebar, [](QQuickItem *item) { return item->property("text").toString() == "Chitra"; });
+        QVERIFY(brand);
+        const QList<QSize> sizes = isOffscreenPlatform() ? QList<QSize>{QSize(720, 540), QSize(1120, 740)}
+                                                        : QList<QSize>{ui.window->size()};
+        for (const auto size : sizes) {
+            if (isOffscreenPlatform())
+                ui.window->resize(size);
+            QTRY_COMPARE(ui.root->width(), qreal(size.width()));
+            settle(ui.window);
+            QVERIFY2(brand->width() >= brand->property("contentWidth").toReal(), "sync controls squeeze the app name below its painted text width");
+            const QRectF brandRect = brand->mapRectToItem(sidebar, brand->boundingRect());
+            for (const QString &name : {QString("syncStatusButton"), QString("syncPauseButton")}) {
+                auto *control = named(ui.root, name);
+                QVERIFY(control && inViewport(control, sidebar));
+                QVERIFY(!brandRect.intersects(control->mapRectToItem(sidebar, control->boundingRect())));
+                QVERIFY(control->height() >= 32);
+            }
+            const QRectF statusRect = named(ui.root, "syncStatusButton")->mapRectToItem(sidebar, named(ui.root, "syncStatusButton")->boundingRect());
+            QCOMPARE(qRound(language == "ar" ? statusRect.left() : sidebar->width() - statusRect.right()), 12);
+        }
+        auto *status = named(ui.root, "syncStatusButton");
+        const QPointF position = status->mapToScene(QPointF());
+        click(ui.window, named(ui.root, "syncPauseButton"));
+        QTRY_VERIFY(ui.backend->syncPaused());
+        QTRY_VERIFY(!ui.backend->syncBusy());
+        settle(ui.window);
+        QCOMPARE(status->mapToScene(QPointF()), position);
+        QVERIFY(ui.snapshot("paused"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void syncStatusActionsAndDetails_data() { scrubberViewportAndReflow_data(); }
+
+    void syncStatusActionsAndDetails() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        QTemporaryDir script;
+        QVERIFY(syncStatusState(script.path(), "session_expired", "idle"));
+        const QString executable = syncStatusSidecar(script.path());
+        QVERIFY(!executable.isEmpty());
+        UiHarness ui;
+        QVERIFY(ui.init("sync-actions-" + QString::fromLatin1(QTest::currentDataTag()), language, light,
+                        seedMultiYearCatalog, executable, true));
+        QTRY_COMPARE(ui.backend->authState(), QString("session_expired"));
+        auto *header = named(ui.root, "syncHeader");
+        QVERIFY(header);
+        auto *status = named(ui.root, "syncStatusButton");
+        auto *attention = named(ui.root, "syncAttention");
+        auto *attentionAction = named(ui.root, "syncAttentionAction");
+        QVERIFY(status && attention && attentionAction);
+        QMap<QString, QByteArray> iconMasks;
+        const auto rememberIcon = [&] {
+            auto *glyph = named(ui.root, "syncStateIcon");
+            QVERIFY(glyph);
+            glyph->setProperty("animate", false); // Deterministic pixels, including the reduced-motion appearance.
+            QSignalSpy rendered(ui.window, &QQuickWindow::frameSwapped);
+            ui.window->update();
+            QVERIFY(rendered.wait(2000));
+            const QImage frame = ui.window->grabWindow();
+            const QRect bounds = (glyph->mapRectToScene(glyph->boundingRect()).toAlignedRect());
+            // Derive the backing-buffer scale: grabWindow's DPR metadata can be rounded
+            // differently from its actual dimensions under fractional software rendering.
+            const qreal scaleX = qreal(frame.width()) / ui.window->width();
+            const qreal scaleY = qreal(frame.height()) / ui.window->height();
+            const QImage image = frame.copy(QRect(qRound(bounds.x() * scaleX), qRound(bounds.y() * scaleY),
+                                                  qRound(bounds.width() * scaleX), qRound(bounds.height() * scaleY)));
+            QVERIFY(!image.isNull());
+            const QColor background = image.pixelColor(0, 0);
+            QByteArray mask;
+            int ink = 0;
+            for (int y = 0; y < image.height(); ++y) {
+                for (int x = 0; x < image.width(); ++x) {
+                    const QColor pixel = image.pixelColor(x, y);
+                    const bool painted = std::abs(pixel.red() - background.red()) + std::abs(pixel.green() - background.green())
+                                       + std::abs(pixel.blue() - background.blue()) > 40;
+                    mask.append(painted ? '1' : '0');
+                    ink += painted;
+                }
+            }
+            QVERIFY2(ink > 10, "status glyph did not render");
+            iconMasks.insert(header->property("coreState").toString(), mask);
+            const QString artifacts = qEnvironmentVariable("CHITRA_QA_ARTIFACTS");
+            if (!artifacts.isEmpty())
+                QVERIFY(image.save(QDir(artifacts).filePath(ui.artifactPrefix + "-icon-" + header->property("coreState").toString() + ".png")));
+        };
+        QCOMPARE(header->property("coreState").toString(), QString("attention"));
+        QVERIFY(inViewport(attentionAction, named(ui.root, "sidebar")));
+        rememberIcon();
+        QVERIFY(ui.snapshot("attention"));
+        click(ui.window, attentionAction);
+        auto *signIn = ui.window->findChild<QObject *>("signInDialog");
+        QVERIFY(signIn);
+        QTRY_VERIFY(signIn->property("opened").toBool());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!signIn->property("visible").toBool());
+
+        // The shortcut changes the saved preference, never the recovery action or auth state.
+        pressKey(ui.window, Qt::Key_R, Qt::ShiftModifier);
+        QVERIFY(ui.backend->syncPaused());
+        QCOMPARE(ui.backend->authState(), QString("session_expired"));
+        QCOMPARE(header->property("coreState").toString(), QString("attention"));
+        QVERIFY(syncStatusState(script.path(), "authenticated", "idle"));
+        ui.backend->retryAuth();
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        QVERIFY(ui.backend->syncPaused());
+        QTRY_COMPARE(header->property("coreState").toString(), QString("paused"));
+        rememberIcon();
+        auto *action = named(ui.root, "syncPauseButton");
+        QVERIFY(action && inViewport(action, named(ui.root, "sidebar")));
+        auto *accessible = QAccessible::queryAccessibleInterface(action);
+        QVERIFY(accessible);
+        QCOMPARE(accessible->role(), QAccessible::Button);
+        QVERIFY(!accessible->text(QAccessible::Name).isEmpty());
+        QCOMPARE(action->property("activeFocusOnTab").toBool(), true);
+        const auto statusPosition = status->mapToScene(QPointF());
+
+        // Details are optional, close on Escape, and leave the direct action outside the popup.
+        click(ui.window, status);
+        auto *popup = ui.window->findChild<QObject *>("syncDetailsPopup");
+        QVERIFY(popup);
+        QTRY_VERIFY(popup->property("opened").toBool());
+        QVERIFY(ui.backend->syncPaused());
+        QVERIFY(ui.snapshot("details"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!popup->property("opened").toBool());
+        QTRY_VERIFY(status->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Backtab);
+        QVERIFY(action->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Space);
+        QTRY_VERIFY(!ui.backend->syncPaused());
+        QTRY_COMPARE(header->property("coreState").toString(), QString("connected"));
+        QVERIFY(!ui.backend->viewerOpen()); // Space belongs to the focused button, not the grid shortcut.
+        rememberIcon();
+        pressKey(ui.window, Qt::Key_Return);
+        QVERIFY(ui.backend->syncPaused());
+        pressKey(ui.window, Qt::Key_Return);
+        QVERIFY(!ui.backend->syncPaused());
+        QCOMPARE(status->mapToScene(QPointF()), statusPosition);
+
+        // Changing only the external protocol state exercises icon precedence and recovery.
+        for (const auto &auth : {QString("offline"), QString("needs_login"), QString("adp_blocked")}) {
+            QVERIFY(syncStatusState(script.path(), auth, "idle"));
+            ui.backend->retryAuth();
+            QTRY_COMPARE(ui.backend->authState(), auth);
+            QTRY_COMPARE(header->property("coreState").toString(), auth == "offline" ? QString("unreachable") : QString("attention"));
+            if (auth == "offline") {
+                rememberIcon();
+                QVERIFY(syncStatusState(script.path(), "authenticated", "idle"));
+                click(ui.window, action); // Retry is available with details closed.
+                QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+                QVERIFY(syncStatusState(script.path(), "offline", "idle"));
+                ui.backend->retryAuth();
+                QTRY_COMPARE(ui.backend->authState(), QString("offline"));
+            }
+            pressKey(ui.window, Qt::Key_R, Qt::ShiftModifier);
+            QVERIFY(ui.backend->syncPaused());
+            QCOMPARE(ui.backend->authState(), auth);
+            pressKey(ui.window, Qt::Key_R, Qt::ShiftModifier);
+            QVERIFY(!ui.backend->syncPaused());
+        }
+        QVERIFY(syncStatusState(script.path(), "authenticated", "crawl", true));
+        ui.backend->retryAuth();
+        QTRY_COMPARE(ui.backend->syncPhase(), QString("crawl"));
+        QTRY_COMPARE(header->property("coreState").toString(), QString("syncing"));
+        rememberIcon();
+        QCOMPARE(iconMasks.size(), 5);
+        QSet<QByteArray> distinctMasks;
+        for (const auto &mask : iconMasks)
+            distinctMasks.insert(mask);
+        QCOMPARE(distinctMasks.size(), 5); // Shapes differ independently of the theme colors.
+        click(ui.window, action);
+        QVERIFY(ui.backend->syncPaused());
+        QVERIFY(action->isEnabled());
+        click(ui.window, action); // PR #103 permits a quick resume while stopping.
+        QVERIFY(!ui.backend->syncPaused());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
 
     // 1. Scrubber jump + reflow across window sizes (offscreen) or sidebar reflow (tiling Wayland),
     //    plus dark/light/Danish/Arabic-RTL matrix in full release mode.
@@ -1647,8 +1993,8 @@ private slots:
 
         // 1. Mock starts in needs_login -> banner & Sign In button visible.
         QTRY_COMPARE(ui.backend->authState(), QString("needs_login"));
-        auto *banner = named(ui.root, "banner");
-        auto *bannerBtn = named(ui.root, "bannerActionButton");
+        auto *banner = named(ui.root, "syncAttention");
+        auto *bannerBtn = named(ui.root, "syncAttentionAction");
         QVERIFY(banner && banner->isVisible());
         QVERIFY(bannerBtn && bannerBtn->isVisible());
 
@@ -1703,7 +2049,7 @@ private slots:
             return int(QString::fromUtf8(f.readAll()).count("\"" + cmd + "\""));
         };
         auto *pauseBtn = named(ui.root, "syncPauseButton");
-        auto *syncLabel = named(ui.root, "syncStatusLabel");
+        auto *syncLabel = named(ui.root, "syncHeader");
         QVERIFY(pauseBtn && syncLabel);
         QVERIFY(syncBar->isVisible());
         const int syncStarts = sidecarCommands("sync_start");
@@ -1712,7 +2058,7 @@ private slots:
         QVERIFY(ui.backend->syncPaused());
         QTRY_COMPARE(sidecarCommands("sync_stop"), 1);
         QTRY_VERIFY(!syncBar->isVisible());
-        QTRY_COMPARE(syncLabel->property("text").toString(), QCoreApplication::translate("Main", "Sync paused"));
+        QTRY_COMPARE(syncLabel->property("statusText").toString(), QCoreApplication::translate("SyncStatus", "Library updates paused"));
         QVERIFY(pauseBtn->isVisible());
         // Neither focus nor R starts a sync while paused.
         pressChar(ui.window, 'R');
@@ -1727,7 +2073,7 @@ private slots:
         pressKey(ui.window, Qt::Key_R, Qt::ShiftModifier);
         QVERIFY(!ui.backend->syncPaused());
         QTRY_COMPARE(sidecarCommands("sync_start"), syncStarts + 1);
-        QTRY_COMPARE(syncLabel->property("text").toString(), QCoreApplication::translate("Main", "iCloud connected"));
+        QTRY_COMPARE(syncLabel->property("statusText").toString(), QCoreApplication::translate("Main", "iCloud connected"));
 
         // 6. Open Diagnostics (D) -> click Sign Out -> returns to needs_login and closes dialog!
         pressChar(ui.window, 'D');
