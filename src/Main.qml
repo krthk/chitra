@@ -1549,6 +1549,7 @@ ApplicationWindow {
                                 // Web-page-like wheel scrolling: eased, faster the faster the wheel spins.
                                 WheelScroller {
                                     id: gridWheelHandler
+                                    objectName: "gridWheelScroller"
                                     flickable: gridList
                                 }
 
