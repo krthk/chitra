@@ -217,4 +217,14 @@ room, so the limit doesn't move as the cache grows). Thumbnails may take up to 7
 (newest kept, as in Q14 (b)); opened photos, videos and originals get the rest. On
 typical disks this still keeps every thumbnail, so Q14 (a) holds in practice.
 
+**Q21. Sync status and recovery controls.** ✅ **Decided (2026-12-11):** Option C,
+refined after a web prototype and independent Claude icon/UX review: a compact
+status icon at the trailing edge of the sidebar header opens information only.
+Actions are one click away: Pause/Resume/Retry in the header, and a prominent
+auth recovery callout above Library. Five shapes distinguish syncing, connected,
+paused, unreachable and attention; photo/album phases share the syncing shape.
+Connected uses a plain cloud and makes no completed-sync claim. Paused is neutral;
+warning color is reserved for attention. Signing in/reconnecting preserves a saved
+pause, Shift+R always toggles it, and quick resume from PR #103 remains available.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

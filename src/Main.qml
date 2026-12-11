@@ -29,6 +29,7 @@ ApplicationWindow {
     readonly property var activeMapView: mapViewLoader.item
     readonly property var activeCompressedView: compressedViewsLoader.item
     readonly property bool dialogTyping: signInDialog.opened || twoFactorDialog.opened || debugDialog.opened
+    readonly property bool syncControlFocused: syncHeaderControl.controlFocused || bannerActionBtn.activeFocus
     readonly property bool typing: dialogTyping || help.opened || (albumSortCombo.popup && albumSortCombo.popup.visible)
 
     // Closing the viewer is a step back in history, so Forward reopens the photo.
@@ -97,6 +98,8 @@ ApplicationWindow {
             implicitHeight: 34
             radius: Math.min(6, theme.radius)
             color: theme.accent
+            border.width: priBtn.activeFocus ? 2 : 0
+            border.color: theme.accentForeground
             opacity: priBtn.down ? 0.85 : (priBtn.hovered ? 0.92 : 1.0)
         }
         contentItem: Label {
@@ -111,38 +114,25 @@ ApplicationWindow {
 
     function authBannerText() {
         const _lang = translator.language
+        let message = ""
         if (backend.authState === "needs_login")
-            return qsTr("Sign in to iCloud to sync your Apple Photos library.")
-        if (backend.authState === "session_expired")
-            return qsTr("Your iCloud session expired. Sign in again to resume syncing.")
-        if (backend.authState === "needs_2fa")
-            return qsTr("Two-factor verification required. Enter the 6-digit code from your Apple device.")
-        if (backend.authState === "adp_blocked")
-            return backend.authHint !== "" ? backend.authHint : qsTr("Advanced Data Protection is blocking web access.")
-        return ""
+            message = qsTr("Sign in to iCloud to sync your Apple Photos library.")
+        else if (backend.authState === "session_expired")
+            message = qsTr("Your iCloud session expired. Sign in again to reconnect.")
+        else if (backend.authState === "needs_2fa")
+            message = qsTr("Two-factor verification required. Enter the 6-digit code from your Apple device.")
+        else if (backend.authState === "adp_blocked")
+            message = backend.authHint !== "" ? backend.authHint : qsTr("Advanced Data Protection is blocking web access.")
+        return message !== "" && backend.syncPaused ? message + "\n" + qsTr("Library updates will stay paused.") : message
     }
 
-    function syncLabelText() {
-        const _lang = translator.language
-        if (backend.authState === "resuming")
-            return qsTr("Connecting to iCloud…")
-        if (backend.syncPaused && backend.syncPhase !== "scanning")
-            return backend.syncBusy ? qsTr("Pausing sync…") : qsTr("Sync paused")
-        if (backend.syncPhase === "crawl") {
-            if (backend.syncTotal > 0)
-                return qsTr("Syncing %1 / %2").arg(backend.syncSynced.toLocaleString(Qt.locale(), 'f', 0))
-                                              .arg(backend.syncTotal.toLocaleString(Qt.locale(), 'f', 0))
-            return qsTr("Syncing library…")
-        }
-        if (backend.syncPhase === "changes")
-            return qsTr("Checking for new photos…")
-        if (backend.syncPhase === "albums")
-            return qsTr("Syncing albums…")
-        if (backend.syncPhase === "scanning")
-            return qsTr("Scanning local folder…")
-        if (backend.authState === "authenticated")
-            return qsTr("iCloud connected")
-        return qsTr("Offline")
+    function openAuthentication() {
+        if (backend.authState === "adp_blocked")
+            backend.retryAuth()
+        else if (backend.authState === "needs_2fa")
+            twoFactorDialog.open()
+        else
+            signInDialog.open()
     }
 
     Connections {
@@ -279,7 +269,7 @@ ApplicationWindow {
     Shortcut { sequence: "T"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.rowModel.monthBucketCount > 1; onActivated: backend.toggleTimelineStyle() }
     Shortcut {
         sequence: "Escape"
-        enabled: !win.dialogTyping
+        enabled: !win.dialogTyping && !syncHeaderControl.detailsOpen
         onActivated: {
             if (help.opened)
                 help.close()
@@ -297,12 +287,12 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Return"
-        enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0
+        enabled: !win.typing && !win.syncControlFocused && !backend.viewerOpen && !win.inMap && backend.totalCount > 0
         onActivated: backend.openFocused()
     }
     Shortcut {
         sequence: "Space"
-        enabled: !win.typing && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
+        enabled: !win.typing && !win.syncControlFocused && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
         onActivated: {
             if (!backend.viewerOpen) {
                 backend.openFocused()
@@ -485,58 +475,11 @@ ApplicationWindow {
                     anchors.margins: 12
                     spacing: 8
 
-                    RowLayout {
+                    SyncStatus {
+                        id: syncHeaderControl
                         Layout.fillWidth: true
-                        spacing: 8
-
-                        Label {
-                            text: "Chitra"
-                            font.pixelSize: 18
-                            font.bold: true
-                            Layout.fillWidth: true
-                        }
-
-                        Label {
-                            objectName: "syncStatusLabel"
-                            text: win.syncLabelText()
-                            font.pixelSize: 11
-                            color: backend.authState === "authenticated" && !backend.syncPaused
-                                   ? theme.accent : (theme.colors.muted || theme.foreground)
-                            elide: Text.ElideRight
-                        }
-
-                        // Pause/resume the iCloud catalog sync (Shift+R). Thumbnails still load while paused.
-                        Button {
-                            id: syncPauseBtn
-                            objectName: "syncPauseButton"
-                            visible: backend.syncPaused || backend.authState === "authenticated"
-                            implicitWidth: 24
-                            implicitHeight: 22
-                            leftPadding: 0
-                            rightPadding: 0
-                            topPadding: 0
-                            bottomPadding: 0
-                            focusPolicy: Qt.NoFocus
-                            Accessible.role: Accessible.Button
-                            Accessible.name: backend.syncPaused ? qsTr("Resume sync") : qsTr("Pause sync")
-                            ToolTip.visible: hovered
-                            ToolTip.delay: 400
-                            ToolTip.text: (backend.syncPaused ? qsTr("Resume sync") : qsTr("Pause sync")) + " (Shift+R)"
-                            onClicked: backend.toggleSyncPaused()
-                            background: Rectangle {
-                                radius: Math.min(4, theme.radius)
-                                color: syncPauseBtn.down ? theme.colors.selection : "transparent"
-                                border.color: syncPauseBtn.hovered ? (theme.colors.muted || theme.foreground) : "transparent"
-                                border.width: 1
-                            }
-                            contentItem: Label {
-                                text: backend.syncPaused ? "▶" : "❚❚"
-                                font.pixelSize: 9
-                                color: backend.syncPaused ? theme.accent : (theme.colors.muted || theme.foreground)
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                            }
-                        }
+                        authMessage: win.authBannerText()
+                        onAuthenticationRequested: win.openAuthentication()
                     }
 
                     // Scrollable sidebar navigation: Library, Places, My Albums, Shared Albums, Sources
@@ -1372,7 +1315,7 @@ ApplicationWindow {
                         // Auth status banner (stays cleanly at the top of Grid)
                         Rectangle {
                             objectName: "banner"
-                            visible: win.authBannerText() !== ""
+                            visible: !win.sidebarOpen && win.authBannerText() !== ""
                             Layout.fillWidth: true
                             Layout.preferredHeight: bannerRow.implicitHeight + 16
                             color: theme.colors.lighter_background || theme.colors.selection
@@ -1403,14 +1346,10 @@ ApplicationWindow {
                                     text: backend.authState === "adp_blocked"
                                           ? qsTr("Retry")
                                           : (backend.authState === "needs_2fa" ? qsTr("Enter Code") : qsTr("Sign In"))
-                                    onClicked: {
-                                        if (backend.authState === "adp_blocked")
-                                            backend.retryAuth()
-                                        else if (backend.authState === "needs_2fa")
-                                            twoFactorDialog.open()
-                                        else
-                                            signInDialog.open()
-                                    }
+                                    focusPolicy: Qt.StrongFocus
+                                    Keys.onReturnPressed: clicked()
+                                    Keys.onEnterPressed: clicked()
+                                    onClicked: win.openAuthentication()
                                 }
                             }
                         }
@@ -1870,6 +1809,7 @@ ApplicationWindow {
 
                                                 MouseArea {
                                                     anchors.fill: parent
+                                                    onPressed: gridArea.forceActiveFocus(Qt.MouseFocusReason)
                                                     onClicked: function(mouse) {
                                                         if (tile.flatIdx < 0)
                                                             return
