@@ -362,9 +362,10 @@ The schema is defined only by the numbered SQL files in `share/migrations/NNN_na
 
 When launched in daemon mode (`chitra-sync serve --db <path> --cache-dir <path>`), `chitra-sync` reads one JSON object per line from `stdin` and writes one JSON event/response object per line to `stdout`. All stderr logs pass through `redact_text()`.
 
-The full contract, **Sync Protocol v2**, with every command, event, field and the compatibility rules, is in [sync-protocol.md](sync-protocol.md). In short:
+The full contract, **Sync Protocol v3**, with every command, event, field and the compatibility rules, is in [sync-protocol.md](sync-protocol.md). In short:
 
-- Commands: `hello`, `auth_resume`, `auth_login`, `auth_2fa`, `sign_out`, `sync_start`, `fetch_assets`, `cancel_fetches`, `shutdown`. No iCloud write commands exist yet.
+- Commands: `hello`, `auth_resume`, `auth_login`, `auth_2fa`, `sign_out`, `sync_start`, `sync_stop`, `fetch_assets`, `cancel_fetches`, `shutdown`. No iCloud write commands exist yet.
+- **Pause Sync (v3).** The UI keeps the pause (`icloud/sync_paused` in `settings.ini`): while paused it sends no `sync_start` (sign-in, focus, `R`), and pausing sends `sync_stop`, which ends the running sync at its next checkpoint. On-demand downloads keep working, so the grid still fills in.
 - Events: `hello`, `capabilities`, `auth_state`, `sync_progress`, `catalog_batch`, `albums_updated`, `locations_updated`, `asset_ready`, `asset_progress`, `asset_failed`, `shutdown`, `error`.
 - Prototype video playback adds `open_video`/`close_video` and
   `video_stream_ready`/`video_stream_failed`, gated by `hello.video_streaming`.

@@ -151,18 +151,26 @@ void ICloudSource::signOut() {
     emit authRequired(m_authState, m_authHint);
 }
 
+void ICloudSource::setSyncPaused(bool paused) {
+    if (m_syncPaused == paused)
+        return;
+    m_syncPaused = paused;
+    if (!isRunning())
+        return;
+    if (paused)
+        sendCommand(QStringLiteral("sync_stop"));
+    else if (m_authState == QLatin1String("authenticated"))
+        refresh();
+}
+
 void ICloudSource::refresh() {
     if (!isRunning()) {
         start(true);
         return;
     }
+    if (m_syncPaused)
+        return;
     sendCommand(QStringLiteral("sync_start"), {{QStringLiteral("mode"), QStringLiteral("incremental")}});
-}
-
-void ICloudSource::refreshFull() {
-    if (!isRunning())
-        start(true);
-    sendCommand(QStringLiteral("sync_start"), {{QStringLiteral("mode"), QStringLiteral("full")}});
 }
 
 void ICloudSource::requestAsset(const QString &assetId, CacheTier tier, bool highPriority) {

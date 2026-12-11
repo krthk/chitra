@@ -79,7 +79,7 @@ SYNC_PROGRESS_MIN_INTERVAL_SEC = 0.8
 ASSET_PROGRESS_MIN_INTERVAL_SEC = 0.25
 # Sync Protocol version this sidecar speaks (docs/sync-protocol.md). Versions only add
 # events, commands and fields, so a peer on an older version keeps working.
-PROTOCOL_VERSION = 2
+PROTOCOL_VERSION = 3
 # The iCloud writes the UI can offer, in the order of the `capabilities` event.
 CAPABILITY_KEYS = ("canFavorite", "canHide", "canDelete", "canUpload", "canAlbums")
 # Which writes this sidecar has a command for. A capability is only ever reported true
@@ -599,6 +599,12 @@ class SyncServer:
         # The UI's `icloud.writes` switch, sent with `hello`. Off until the UI turns it on.
         self._icloud_writes = False
         self._sync_thread: threading.Thread | None = None
+        # `sync_stop` (the UI's Pause Sync) ends the running sync at its next checkpoint
+        # without touching downloads. A `sync_start` that arrives while it winds down runs
+        # once it has stopped (_sync_next_mode), so pause-then-resume is never dropped.
+        self._sync_cancel = threading.Event()
+        self._sync_running = False
+        self._sync_next_mode: str | None = None
 
         self._api: Any = None
         self._apple_id: str = ""
@@ -900,6 +906,9 @@ class SyncServer:
             mode = str(msg.get("mode") or "incremental")
             self._start_sync(mode=mode)
             return
+        if cmd == "sync_stop":
+            self._stop_sync()
+            return
         if cmd == "fetch_assets":
             tier = str(msg.get("tier") or "thumb")
             asset_ids = [str(x) for x in (msg.get("asset_ids") or []) if x]
@@ -1175,10 +1184,43 @@ class SyncServer:
         with self._state_lock:
             if self._api is None:
                 return
-            if self._sync_thread and self._sync_thread.is_alive():
+            if self._sync_running:
+                if self._sync_cancel.is_set():
+                    full = "full" in (mode, self._sync_next_mode)
+                    self._sync_next_mode = "full" if full else mode
                 return
-            self._sync_thread = threading.Thread(target=self._run_sync, args=(mode,), daemon=True)
+            self._sync_running = True
+            self._sync_cancel.clear()
+            self._sync_thread = threading.Thread(target=self._sync_loop, args=(mode,), daemon=True)
             self._sync_thread.start()
+
+    def _stop_sync(self) -> None:
+        with self._state_lock:
+            self._sync_next_mode = None
+            if self._sync_running:
+                self._sync_cancel.set()
+
+    def _sync_stopping(self) -> bool:
+        """True when the running sync should stop at its next checkpoint (pause or shutdown)."""
+        return self._stop_event.is_set() or self._sync_cancel.is_set()
+
+    def _sync_loop(self, mode: str) -> None:
+        try:
+            while True:
+                self._run_sync(mode)
+                with self._state_lock:
+                    # Decide and clear _sync_running under one lock, or a sync_start in
+                    # between would queue a run nobody picks up.
+                    next_mode, self._sync_next_mode = self._sync_next_mode, None
+                    if next_mode is None or self._stop_event.is_set():
+                        self._sync_running = False
+                        return
+                    self._sync_cancel.clear()
+                mode = next_mode
+        except BaseException:
+            with self._state_lock:
+                self._sync_running = False
+            raise
 
     def _ensure_libraries(self, *, force_refresh: bool = False) -> dict[str, Any]:
         with self._lib_lock:
@@ -1369,7 +1411,7 @@ class SyncServer:
             zones_for_duration_backfill: list[tuple[str, Any, ZoneState]] = []
 
             for lib_key, lib in libs.items():
-                if self._stop_event.is_set():
+                if self._sync_stopping():
                     return
                 zone_id = getattr(lib, "zone_id", None)
                 zone_name = str(zone_id["zoneName"]) if isinstance(zone_id, dict) and "zoneName" in zone_id else str(lib_key)
@@ -1407,7 +1449,7 @@ class SyncServer:
             # Sync user iCloud Albums & folders (PrimarySync) when initial crawl ran,
             # album/container records changed, full sync was requested, no albums exist yet,
             # or a Shared Library account hasn't finished its cross-zone relation backfill.
-            if not self._stop_event.is_set() and primary_zone_lib is not None:
+            if not self._sync_stopping() and primary_zone_lib is not None:
                 p_zone, p_lib = primary_zone_lib
                 rel_state = self.db.get_zone_state(ALBUM_RELATIONS_ZONE_KEY) if has_shared_library else None
                 relations_pending = has_shared_library and (
@@ -1421,25 +1463,25 @@ class SyncServer:
                     )
 
             # Sync iCloud Shared Albums (PhotoStreamLibrary, cheap via album_ctag skip).
-            if not self._stop_event.is_set():
+            if not self._sync_stopping():
                 shared_lib = self._get_shared_stream_library()
                 if shared_lib is not None:
                     self._sync_shared_albums(shared_lib, mode=mode)
 
             # Recover any missing album cover thumbnails (user + shared) not yet on disk.
-            if not self._stop_event.is_set():
+            if not self._sync_stopping():
                 self._queue_missing_album_covers()
 
             # Resumable location backfill for pre-v4 zones that finished initial crawl before
             # GPS coordinates were stored. Fresh crawls mark locations_backfilled=1 directly.
             for zname, zlib, zstate in zones_for_loc_backfill:
-                if self._stop_event.is_set():
+                if self._sync_stopping():
                     return
                 self._backfill_zone_locations(zname, zlib, zstate)
 
             # Video runtimes for zones crawled before they were stored (migration 005).
             for zname, zlib, zstate in zones_for_duration_backfill:
-                if self._stop_event.is_set():
+                if self._sync_stopping():
                     return
                 self._backfill_zone_durations(zname, zlib, zstate)
         finally:
@@ -1561,7 +1603,7 @@ class SyncServer:
             # query, so only a token seen during this iteration can become safe.
             page_token: str | None = None
             for change in iter_changes(since=sync_token):
-                if self._stop_event.is_set():
+                if self._sync_stopping():
                     return (True, albums_dirty)
                 tok = getattr(lib, "current_sync_token", None)
                 if tok != page_token:
@@ -1820,7 +1862,7 @@ class SyncServer:
                 # Page 0 already fetched [0, len(page0)); never re-fetch page 0 twice.
                 offset = max(len(page0), resume_base_offset)
 
-        while not skip_backfill and not self._stop_event.is_set():
+        while not skip_backfill and not self._sync_stopping():
             synced = max(offset, existing_zone_count)
             self._emit_sync_progress(zone_name, min(synced, total) if total > 0 else synced, total, "crawl")
 
@@ -1866,7 +1908,7 @@ class SyncServer:
             _flush_pending(commit_offset=pending_commit_offset)
         self._flush_catalog_batch()
 
-        if not self._stop_event.is_set():
+        if not self._sync_stopping():
             # Save initial_token (captured pre-crawl) so anything arriving during crawl is replayed.
             saved_token = initial_token or getattr(lib, "current_sync_token", None)
             final_synced = max(offset, existing_zone_count)
@@ -1904,7 +1946,7 @@ class SyncServer:
         mode: str = "incremental",
     ) -> None:
         """Sync user-created iCloud albums and folder hierarchy from PrimarySync."""
-        if self._stop_event.is_set():
+        if self._sync_stopping():
             return
         # The library token can advance before album membership finishes. Keep a
         # separate durable checkpoint so cancellation/errors retry on next refresh,
@@ -1924,7 +1966,7 @@ class SyncServer:
                 raw_records = list(fetch_records() or [])
                 seen_ids: set[str] = set()
                 for idx, rec in enumerate(raw_records):
-                    if self._stop_event.is_set():
+                    if self._sync_stopping():
                         return
                     rec_id = str(
                         getattr(rec, "recordName", None)
@@ -1991,7 +2033,7 @@ class SyncServer:
                     return
                 iter_vals = raw_albums.values() if isinstance(raw_albums, dict) else raw_albums
                 for idx, alb in enumerate(iter_vals):
-                    if self._stop_event.is_set():
+                    if self._sync_stopping():
                         return
                     cls_name = type(alb).__name__
                     if cls_name == "SmartPhotoAlbum":
@@ -2035,7 +2077,7 @@ class SyncServer:
 
         all_members_ok = True
         for idx, (album_id, album_obj) in enumerate(albums_to_populate):
-            if self._stop_event.is_set():
+            if self._sync_stopping():
                 all_members_ok = False
                 break
             try:
@@ -2070,12 +2112,12 @@ class SyncServer:
         # index omits relations whose CPLAsset lives in SharedSync-*. Scan PrimarySync's
         # changes/zone with minimal desiredKeys (resumable & token-checkpointed) so all
         # Shared Library album memberships sync completely and update incrementally thereafter.
-        if has_shared_library and active_album_ids and not self._stop_event.is_set():
+        if has_shared_library and active_album_ids and not self._sync_stopping():
             self._sync_primary_album_relations(
                 zone_name, lib, active_album_ids=active_album_ids, mode=mode
             )
 
-        if all_members_ok and not self._stop_event.is_set():
+        if all_members_ok and not self._sync_stopping():
             self.db.upsert_zone_state(
                 USER_ALBUMS_SYNC_SENTINEL, sync_token=None, total_remote_count=0,
                 initial_crawl_done=True,
@@ -2134,7 +2176,7 @@ class SyncServer:
 
         self._emit_sync_progress(zone_name, 0, 0, "albums", force=True)
         try:
-            while not self._stop_event.is_set():
+            while not self._sync_stopping():
                 zone_req: dict[str, Any] = {
                     "zoneID": zone_id,
                     "resultsLimit": 500,
@@ -2269,7 +2311,7 @@ class SyncServer:
         offset = 0
         pos = 0
 
-        while not self._stop_event.is_set():
+        while not self._sync_stopping():
             if callable(get_at):
                 page = list(get_at(offset, direction, page_size))
             elif offset == 0:
@@ -2324,7 +2366,7 @@ class SyncServer:
 
         # Callers replace membership atomically and may checkpoint the current ctag.
         # Never let cancellation turn a partial crawl into a completed album.
-        if self._stop_event.is_set():
+        if self._sync_stopping():
             raise InterruptedError("Album crawl interrupted")
         return members, extra_rows
 
@@ -2332,7 +2374,7 @@ class SyncServer:
     # iCloud Shared Albums (PhotoStreamLibrary)
     # ------------------------------------------------------------------
     def _sync_shared_albums(self, shared_lib: Any, *, mode: str = "incremental") -> None:
-        if self._stop_event.is_set():
+        if self._sync_stopping():
             return
         try:
             refresh_fn = getattr(shared_lib, "refresh_albums", None)
@@ -2384,7 +2426,7 @@ class SyncServer:
 
         all_ok = True
         for aid, alb in album_map.items():
-            if self._stop_event.is_set():
+            if self._sync_stopping():
                 all_ok = False
                 break
             ctag = str(getattr(alb, "_album_ctag", "") or "")
@@ -2434,7 +2476,7 @@ class SyncServer:
                     return
                 self._log(f"Shared Album sync failed for {aid}: {exc}")
 
-        if all_ok and not self._stop_event.is_set() and need_count_verify:
+        if all_ok and not self._sync_stopping() and need_count_verify:
             self.db.upsert_zone_state(
                 SHARED_STREAM_SYNC_SENTINEL,
                 sync_token=None,
@@ -2480,7 +2522,7 @@ class SyncServer:
         cursor_rowid = state.location_backfill_rowid
         total_updated = 0
 
-        while not self._stop_event.is_set():
+        while not self._sync_stopping():
             batch = self.db.list_assets_needing_location(zone_name, cursor_rowid, LOOKUP_BATCH_ASSETS)
             if not batch:
                 self.db.update_asset_locations([], zone_name=zone_name, last_rowid=cursor_rowid, done=True)
@@ -2547,7 +2589,7 @@ class SyncServer:
         cursor_rowid = state.duration_backfill_rowid
         total_updated = 0
 
-        while not self._stop_event.is_set():
+        while not self._sync_stopping():
             batch = self.db.list_videos_needing_duration(zone_name, cursor_rowid, LOOKUP_BATCH_ASSETS)
             if not batch:
                 self.db.update_asset_durations([], zone_name=zone_name, last_rowid=cursor_rowid, done=True)
