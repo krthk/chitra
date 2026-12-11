@@ -6,7 +6,8 @@
 
 pre-push refuses to update master/main unless the pushed commit has green QA checks
 on GitHub, or a passing `bin/qa ci` was recorded for its exact tree, or the push
-changes documentation only. Pushes to other branches only get a reminder.
+changes documentation only. Pushes to other branches are never checked: CI runs on
+their PRs.
 
 land waits for a PR's checks, then merges only if every QA job passed on the
 current head and the head contains the latest base, so what CI tested is what
@@ -97,9 +98,6 @@ def pre_push(lines: list[str]) -> int:
         if ZERO.match(local_sha):
             continue  # deleting a ref
         if remote_ref not in PROTECTED:
-            if not qa_ci.has_pass_record(ROOT, qa_ci.tree_of(ROOT, local_sha)):
-                print(f"pre-push: no local `bin/qa ci` pass for {local_sha[:10]}; CI will run it on the PR.",
-                      file=sys.stderr)
             continue
         if os.environ.get(OVERRIDE) == "1":
             print(f"pre-push: {OVERRIDE}=1, pushing {local_sha[:10]} to {remote_ref} unverified", file=sys.stderr)
@@ -113,7 +111,7 @@ def pre_push(lines: list[str]) -> int:
         else:
             refused = True
             print(f"pre-push: refusing to push {local_sha[:10]} to {remote_ref}: {why}.\n"
-                  "  Land through a PR with `bin/land <pr>`, or run `./bin/qa ci` on a clean tree first.\n"
+                  "  Land through a PR with `bin/land <pr>`.\n"
                   f"  Owner override: {OVERRIDE}=1 git push ...", file=sys.stderr)
     return 1 if refused else 0
 

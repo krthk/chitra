@@ -96,11 +96,11 @@ These budgets are **product requirements**, not aspirations. They are measured b
 
 ## Feature gate (every PR)
 
-- [ ] `bin/bench` shows no budget regression (paste before/after numbers into the PR).
+- [ ] CI's `bench` job shows no budget regression. For changes that target performance, also paste `bin/bench --compare` before/after numbers from a quiet machine into the PR.
 - [ ] No new work on the GUI thread (I/O, decoding, SQL writes); verified by the GUI-thread watchdog (F0.2).
 - [ ] Optional subsystems are not loaded at startup (`bin/bench --startup-modules` shows an unchanged module list).
 - [ ] Acceptance-criteria table written per the chitra-qa change-risk checklist, with evidence for each row.
-- [ ] `./bin/qa ci` passes (the PR workflow's profiles in its pinned container, core journeys included). Report the scorecard path, plus any FAIL or NOT_RUN checks. UI changes also run `./bin/qa release` with the PNGs inspected.
+- [ ] `./bin/qa --container pr` passes locally (core journeys included) and CI's `pr`, `sanitizer` and `bench` jobs pass on the PR. Report the scorecard path, plus any FAIL or NOT_RUN checks. UI changes also run `./bin/qa release` with the PNGs inspected.
 - [ ] Unit/QML tests added; `bin/test` green; `qmllint` clean. iCloud writes are tested against a mocked CloudKit.
 - [ ] Respects the library model: no Chitra-only user data, and no path that deletes local data except an iCloud deletion or expiry.
 - [ ] Every new shortcut appears in the `?` overlay and the README; all new strings are in `en.json` and `da.json`.

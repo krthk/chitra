@@ -46,11 +46,15 @@ personal app. See [the workflow](../../../docs/qa.md#optional-interactive-previe
 
 ## Before handoff
 
-Run `./bin/qa ci` from any directory: the same profiles PR CI runs (`pr`,
-`sanitizer`, `bench`) in the same pinned container (podman or docker; the first run
-builds the image from `ci/`). Its scorecard has one line per core journey
-(`tests/journeys.json`). `./bin/qa pr` alone is a faster check while iterating, not
-the handoff gate. Land PRs with `bin/land <pr>`, never by pushing to `master`.
+Run `./bin/qa --container pr` from any directory: CI's `pr` profile in the same
+pinned container (podman or docker; the first run builds the image from `ci/`). Its
+scorecard has one line per core journey (`tests/journeys.json`). Add
+`./bin/qa --container sanitizer` when the change-risk table calls for it. CI runs
+`pr`, `sanitizer` and `bench` on the PR; watch them (`gh pr checks`) and act on
+failures. The bench and other timing-sensitive checks gate only in CI, because
+several agents share the development machine. `./bin/qa ci` reproduces all of CI
+locally when you need to debug a CI-only failure. Land PRs with `bin/land <pr>`,
+never by pushing to `master`.
 
 Read `build/qa/<run>/scorecard.md` first. If everything passes, stop there; open
 `results.json`, logs or `ctest.xml` only for a failure, and search or tail them
@@ -66,7 +70,10 @@ Report which ones you opened; the rest are not visually reviewed.
 Report the acceptance criteria covered, command/result, commit and dirty state,
 artifact location, and remaining failures or NOT_RUN checks. Fix, verify the
 focused regression, then rerun the gate after source changes. Never erase a
-failure by retrying without investigation. Small documentation-only work needs
+failure by retrying without investigation: report what the check observed
+("terminated by SIGTERM", "timed out during setup"), claim an infrastructure cause
+only with supporting evidence, and rerun once only after a documented transient
+cause or a corrective action, keeping both attempts. Small documentation-only work needs
 content/link review instead of application tests.
 
 ## Release and deeper checks
@@ -76,7 +83,7 @@ scale fixture, and generated `release-checklist.md` completion record, then foll
 [release checks](checklists/release.md). Run `./bin/qa desktop` on a live Wayland
 session to verify hardware GPU rendering and native Wayland UI/smoke behavior on
 an isolated synthetic catalog. Run `./bin/qa sanitizer` for C++ ownership,
-thread/lifetime, image-decoding or model changes (`bin/qa ci` already includes it); this separate build checks ASan
+thread/lifetime, image-decoding or model changes (CI runs it on every PR); this separate build checks ASan
 and UBSan, with leak detection explicitly disabled for framework allocations.
 For opt-in cached iCloud verification (never run automatically, never prompts for
 a password), run `./bin/qa live-probe`.
