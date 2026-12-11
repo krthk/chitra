@@ -11,7 +11,7 @@ both bench parts. No dedicated hardware or desktop resource coordinator is added
 | PR compares with its own base on one runner | Synthetic 300k iCloud catalog; alternating base/head order | Base resolution tests; CI runtime/static artifacts | N/A |
 | Noise cannot turn an insensitive timing into a gate | Repeated same-commit A/A samples; three pairs per comparison | Noise envelope vs 20% target; explicit REPORT rows; replay and fresh A/A jobs | N/A; software rendering does not certify Wayland/GPU latency |
 | Known memory regression blocks a PR | #47-style +13 MiB allocation | Injected RSS test branch; unit test | N/A |
-| Small regression needs its recorded reason | +4 MiB allocation in warn band | Same test SHA without and with Perf-Accepted; both results retained | N/A |
+| Small regression needs its recorded reason | Controlled ~1.1% loaded binary growth in warn band | Same test SHA without and with Perf-Accepted; both results retained | N/A |
 | Missing measurements/crashes cannot become green | Missing head RSS or Callgrind; failed probe | Regression tests; bench and journey failures; preserve logs, no retries | N/A |
 | Several small changes cannot hide cumulative drift | Landed-harness anchor; synthetic +14% memory and +15% timing | Drift tests and perf-debt dry run; master reporter | N/A |
 | PRs do not publish new compiler/binary caches | Restore-only PR steps; capped master caches | Workflow and cache-step logs | N/A |
@@ -108,11 +108,11 @@ which is training evidence, not the independent validation.
 
 This cold-cache batch's median runtime job/gate took 603/461 s and static took
 522/385 s (18.75 combined median runner minutes). Full job wall time exceeded the
-eight-minute target; the gate portions were below eight minutes. PRs have no new
-master compiler/binary cache to restore until this change lands, so a warm-cache
-comparison remains NOT_RUN. No new caches were saved by the calibration branch
+eight-minute target; the gate portions were below eight minutes. At that point PRs had no new
+master compiler/binary cache to restore; subsequent warm-cache observations are
+recorded below. No new caches were saved by the calibration branch
 or #106/#107/#108; their cache-save steps were skipped and the cache API listed no
-entries for those refs. Master-hit verification and total usage after a week stay
+entries for those refs. Master cache restoration is verified below; total usage after a week remains
 open in #104.
 
 Fresh-sample +25% timing injection replay:
@@ -124,3 +124,80 @@ Fresh-sample +25% timing injection replay:
 | layout_recompute_p50_ms | 6/10 |
 | viewer_next_p50_ms | 10/10 |
 | viewer_next_p95_ms | 10/10 |
+
+## Independent validation
+
+The owner-approved calibration passed an independent batch:
+[48725907859](https://github.com/krthk/chitra/actions/runs/48725907859), on
+`6261049`, with current cache/viewer changes from master. All ten runtime and all
+ten static jobs passed on their first testing attempt, with no retries or threshold
+changes. These samples were not used to derive `bench/noise.json`.
+
+Median runtime job/gate time was 629.5/455.5 s; static was 574.5/407.5 s. These
+were still cold-cache runs before #106 supplied master caches. The full-job
+eight-minute target was not met in this batch; both gate portions were below it.
+The earlier account-blocked independent attempt
+[48724162191](https://github.com/krthk/chitra/actions/runs/48724162191) ran no tests
+and supplies no performance evidence. The run-usage API's zero billable values
+must not be used to infer that Actions budget is available.
+
+#106 landed as `bf1fbe3`. The first master workflow
+[48731707955](https://github.com/krthk/chitra/actions/runs/48731707955) passed all
+four profiles and initialized the cumulative anchor from the landed harness.
+An earlier integration run still contains two unexplained correctness failures:
+a Qt image-reader SIGSEGV during `infoDrawerSwitchesPhotosWithoutFlicker`
+([#115](https://github.com/krthk/chitra/issues/115)) and an extra `sync_start` in
+the auth-banner test ([#116](https://github.com/krthk/chitra/issues/116)). A later
+green run does not explain them. They remain open follow-ups; the A/A result
+establishes benchmark repeatability, not that the entire application suite is
+free of intermittent failures.
+
+## Hosted sensitivity and acceptance
+
+The disposable RSS fixture [#107](https://github.com/krthk/chitra/pull/107)
+injects 13 MiB of touched memory. Its current-policy
+[hosted comparison](https://github.com/krthk/chitra/actions/runs/48753676900/job/149875522186)
+failed both memory metrics in the fail band: startup 161.969 → 172.883 MiB
+(+6.74%), steady 173.906 → 185.699 MiB (+6.78%). Other profiles passed. The older
+timeline-only mutation added about 4.2 MiB and was replaced because it no longer
+represented the intended regression size. The local 13 MiB comparison also failed
+as expected; no fault fixture is merged into the application.
+
+The warning fixture [#108](https://github.com/krthk/chitra/pull/108) adds a
+128 KiB loaded data section. Its
+[first static attempt](https://github.com/krthk/chitra/actions/runs/48753212113/attempts/1)
+failed solely on binary size: 11,737,538 → 11,868,410 bytes (+1.11%), in the
+warning band. Adding a covering `Perf-Accepted` reason to the PR body made the
+[second static attempt](https://github.com/krthk/chitra/actions/runs/48753212113/attempts/2)
+pass on the same source head `25e4f21` and merge-test commit `a9859df`.
+Both artifacts remain retained. No code, threshold or fail-band owner label changed.
+The first sanitizer job never reached tests: package DB transfer hit pacman's
+10-second low-speed timeout. Its documented one-time rerun passed.
+
+That warning run also exposed an overlapping work-count case: base viewer counts
+were 1912, 1912, 1926, and head counts were 1926, 1926, 1926. A median-only
+comparison failed it even though every head value was already observed on the
+base. The runtime job was also rerun before this row was inspected; its later
+pass is not an explanation. [#117](https://github.com/krthk/chitra/issues/117)
+adds a regression from the original artifact: overlapping count increases stay
+REPORT, while stable growth beyond the base range (including one extra SQL
+statement) still fails. The same bound applies to count drift. No thresholds were
+raised; memory, size, instruction, timing and module-set rules are unchanged.
+
+## Warm-cache observations
+
+The fault PRs restored the compiler cache saved on master `bf1fbe3`; cache-step
+logs show `ccache-master-bench-…-bf1fbe3`. Their stacked base `5d15e08` had no binary
+cache, so it was built. PR cache-save steps were skipped.
+
+| Case | Runtime job / gate (s) | Static job / gate (s) |
+|---|---|---|
+| Warning, first attempt | 427 / 372 | 286 / 218 |
+| Warning, accepted attempt | 439 / 374 | 440 / 374 |
+| RSS fault | 402 / 347 | 501 / 439 |
+
+These include the intentional fault results; they measure CI cost, not a claim of
+unchanged application performance. Five of these six warm bench jobs were below
+the eight-minute target, with one static job at 501 s. All gate portions were below
+eight minutes. Hosted-runner time still varies; these observations establish no
+hard upper bound. The week-later cache-usage acceptance remains NOT_RUN in #104.
