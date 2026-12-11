@@ -153,6 +153,21 @@ class PerfAcceptedTests(unittest.TestCase):
 
 
 class GateTests(unittest.TestCase):
+    def test_counts_within_observed_baseline_range_are_reported(self):
+        noise = {"metrics": {"viewer_qobjects": {"sigma_pct": 0.149}}}
+        res = benchlib.compare(doc({"viewer_qobjects": ([1912, 1912, 1926], [1926] * 3)}), noise)
+        self.assertEqual(status(res, "viewer_qobjects"), "report")
+        self.assertIn("overlap", row(res, "viewer_qobjects")["detail"])
+        self.assertFalse(res["failed"])
+
+    def test_stable_count_growth_above_baseline_still_fails(self):
+        noise = {"metrics": {"viewer_qobjects": {"sigma_pct": 0.149}}}
+        res = benchlib.compare(doc({"viewer_qobjects": ([1912] * 3, [1926] * 3)}), noise)
+        self.assertEqual(status(res, "viewer_qobjects"), "fail")
+        self.assertEqual(row(res, "viewer_qobjects")["band"], "warn")
+        one = benchlib.compare(doc({"viewer_sql_statements": ([100] * 3, [101] * 3)}))
+        self.assertEqual(status(one, "viewer_sql_statements"), "fail")
+
     def test_noisy_timing_is_reported_even_when_every_round_is_slower(self):
         noise = {"metrics": {"album_open_p95_ms": {"runs": 16, "sigma_pct": 19.715}}}
         res = benchlib.compare(doc({"album_open_p95_ms": ([100.0] * 3, [200.0] * 3)}), noise)
@@ -378,6 +393,11 @@ class GateTests(unittest.TestCase):
 
 
 class DriftTests(unittest.TestCase):
+    def test_overlapping_counts_do_not_create_drift(self):
+        res = benchlib.compare(doc({"viewer_qobjects": ([100, 100, 200], [120] * 3)}), mode="drift")
+        self.assertEqual(status(res, "viewer_qobjects"), "report")
+        self.assertEqual(benchlib.drift_rows(res), [])
+
     def test_drift_below_the_pr_timing_fail_band_is_still_tracked(self):
         noise = {"metrics": {"viewer_next_p50_ms": {"runs": 16, "sigma_pct": 1.583}}}
         res = benchlib.compare(doc({"viewer_next_p50_ms": ([100.0] * 3, [115.0] * 3)}), noise, mode="drift")
