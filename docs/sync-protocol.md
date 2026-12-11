@@ -38,6 +38,35 @@ update both ends' contract tests: `SyncProtocolV2Tests` in `sync/tests/test_serv
 
 ## Commands (`chitra` → `chitra-sync`)
 
+### Prototype: medium-quality video streaming
+
+The sidecar advertises `video_streaming: true` in its `hello` reply. The UI
+uses the existing complete-download path when this flag is absent.
+
+- `open_video`: `asset_id` and integer `request_id`. Replaces the active stream;
+  resolution runs off the command thread, with only the latest pending request
+  retained. Regular videos prefer rendered medium, then rendered full; otherwise
+  medium, then original. Small quality is not selected automatically.
+- `close_video`: revokes the active endpoint and cancels pending resolution.
+- `video_stream_ready`: `source_id`, `asset_id`, `request_id`, `url`. The URL is
+  ephemeral token-protected HTTP on `127.0.0.1`; no Apple URL reaches the UI.
+- `video_stream_failed`: the same identity/request fields. The UI revokes the
+  stream and requests the existing complete `video` download. A player error
+  also takes this fallback. Replies from old requests are ignored.
+
+The sidecar forwards validated single HTTP byte ranges with bounded buffers and
+at most four handlers across active/retiring streams. Partial streams never
+register a complete cache entry. URL expiry ends streaming and falls back to a
+fresh download; resources from separate signed URLs are never spliced together.
+Closing playback revokes the token and interrupts tracked upstream/downstream
+sockets. A request still waiting for upstream headers remains timeout-bounded.
+Live Photo clips, already cached playback, clipboard and original export retain
+their file-based paths. Streamed videos are not automatically available offline.
+
+This prototype does not provide adaptive quality or a persistent range cache.
+A previous CloudKit lookup can delay a newly selected video until that lookup
+returns; pending lookups are coalesced rather than spawning unbounded workers.
+
 | Command | Fields | Effect |
 |---|---|---|
 | `hello` | `protocol` (int, the UI's version), `icloud_writes` (bool, v2) | Handshake; always the first command. Replies with `hello`, then `capabilities` |

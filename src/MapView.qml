@@ -430,40 +430,68 @@ Item {
                     color: root.oceanColor
                 }
 
-                // Stable Slippy Map tile layer (QAbstractListModel: zero delegate destroy/reload on pan!)
+                // Keep outgoing tile delegates underneath until visible replacements are ready.
                 Item {
                     id: tileLayer
                     objectName: "mapTileLayer"
                     anchors.fill: parent
                     visible: root.controller !== null
 
-                    Repeater {
-                        model: root.controller ? root.controller.tileModel : null
-                        delegate: Image {
-                            required property int tileZ
-                            required property int tileX
-                            required property int tileY
-                            required property double screenX
-                            required property double screenY
-                            required property double tileSize
-                            readonly property int pxX: Math.round(screenX)
-                            readonly property int pxY: Math.round(screenY)
-                            x: pxX
-                            y: pxY
-                            width: Math.max(1, Math.round(screenX + tileSize) - pxX)
-                            height: Math.max(1, Math.round(screenY + tileSize) - pxY)
-                            asynchronous: true
-                            cache: false
-                            retainWhileLoading: true
-                            mipmap: true
-                            smooth: true
-                            fillMode: Image.Stretch
-                            sourceSize: Qt.size(root.tileRequestPx, root.tileRequestPx)
-                            source: "image://maptile/" + root.tileStyle + "/"
-                                    + tileZ + "/" + tileX + "/" + tileY
-                                    + (root.controller && root.controller.tileRevision > 0
-                                       ? "?v=" + root.controller.tileRevision : "")
+                    function retireReadyFallback() {
+                        let targetZoom = -1
+                        for (let i = 0; i < tileRepeater.count; ++i) {
+                            const tile = tileRepeater.itemAt(i) as MapTileImage
+                            if (!tile)
+                                return
+                            if (tile.tileRetained)
+                                continue
+                            targetZoom = tile.tileZ
+                            if (tile.x < width && tile.x + tile.width > 0
+                                    && tile.y < height && tile.y + tile.height > 0
+                                    && tile.status !== Image.Ready)
+                                return
                         }
+                        if (targetZoom >= 0 && root.controller)
+                            root.controller.finishTileTransition(targetZoom)
+                    }
+
+                    Repeater {
+                        id: tileRepeater
+                        model: root.controller ? root.controller.tileModel : null
+                        onCountChanged: Qt.callLater(tileLayer.retireReadyFallback)
+                        delegate: MapTileImage {}
+                    }
+
+                    component MapTileImage: Image {
+                        required property int tileZ
+                        required property int tileX
+                        required property int tileY
+                        required property double screenX
+                        required property double screenY
+                        required property double tileSize
+                        required property string tileKey
+                        required property bool tileRetained
+                        objectName: "mapTile_" + tileKey
+                        z: tileRetained ? 0 : 1
+                        readonly property int pxX: Math.round(screenX)
+                        readonly property int pxY: Math.round(screenY)
+                        x: pxX
+                        y: pxY
+                        width: Math.max(1, Math.round(screenX + tileSize) - pxX)
+                        height: Math.max(1, Math.round(screenY + tileSize) - pxY)
+                        asynchronous: true
+                        cache: false
+                        retainWhileLoading: true
+                        mipmap: true
+                        smooth: true
+                        fillMode: Image.Stretch
+                        sourceSize: Qt.size(root.tileRequestPx, root.tileRequestPx)
+                        source: "image://maptile/" + root.tileStyle + "/"
+                                + tileZ + "/" + tileX + "/" + tileY
+                                + (root.controller && root.controller.tileRevision > 0
+                                   ? "?v=" + root.controller.tileRevision : "")
+                        onStatusChanged: Qt.callLater(tileLayer.retireReadyFallback)
+                        Component.onCompleted: Qt.callLater(tileLayer.retireReadyFallback)
                     }
                 }
 
@@ -594,7 +622,7 @@ Item {
                         if (!root.controller)
                             return
                         const delta = wheel.angleDelta.y !== 0
-                            ? (wheel.angleDelta.y / 120.0) * 0.65
+                            ? (wheel.angleDelta.y / 120.0) * 0.3
                             : (wheel.pixelDelta.y / 120.0) * 0.5
                         if (Math.abs(delta) > 0.001) {
                             root.controller.zoomAt(delta, wheel.x, wheel.y)

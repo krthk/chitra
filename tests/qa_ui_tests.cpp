@@ -36,12 +36,14 @@
 #include <functional>
 #include <memory>
 #include <tuple>
+#include <utility>
 #include <sqlite3.h>
 
 #include "backend.h"
 #include "cachemanager.h"
 #include "catalogdb.h"
 #include "infopanel.h"
+#include "maptileprovider.h"
 #include "filepicker.h"
 #include "theme.h"
 #include "thumbnailcap.h"
@@ -262,6 +264,41 @@ public:
 private:
     QQueue<QString> m_dirs;
     QQueue<QString> m_files;
+};
+
+// Hold tile delivery at the async image boundary, so intermediate frames can be
+// checked deterministically without slowing a real renderer or sleeping in tests.
+class HeldMapTiles : public QQuickAsyncImageProvider {
+public:
+    bool hold = false;
+    QObject delivery;
+    QVector<QPair<QPointer<chitra::MapTileResponse>, QImage>> pending;
+
+    QQuickImageResponse *requestImageResponse(const QString &id, const QSize &) override {
+        auto *response = new chitra::MapTileResponse(nullptr, id);
+        const QPointer<chitra::MapTileResponse> guarded(response);
+        const int z = id.section('/', 1, 1).toInt();
+        QMetaObject::invokeMethod(&delivery, [this, guarded, z] {
+            if (!guarded)
+                return;
+            QImage image(16, 16, QImage::Format_RGB32);
+            image.fill(QColor(z <= 4 ? "#208050" : "#2050d0"));
+            if (hold)
+                pending.append({guarded, image});
+            else
+                guarded->finishWithImage(image);
+        }, Qt::QueuedConnection);
+        return response;
+    }
+
+    void release() {
+        hold = false;
+        const auto ready = std::exchange(pending, {});
+        for (const auto &entry : ready) {
+            if (entry.first)
+                entry.first->finishWithImage(entry.second);
+        }
+    }
 };
 
 struct UiHarness {
@@ -1754,12 +1791,70 @@ private slots:
         QTRY_COMPARE(ui.backend->thumbnailFiles(), 8);
         auto *label = named(ui.root, "thumbnailDiskLabel");
         QVERIFY(label);
-        QTRY_VERIFY(label->property("text").toString().contains("2026"));
+        // The UI formats dates in the active locale, including Arabic digits.
+        // Asset identity, thumbnail pixels and the kept date are asserted above.
+        const QString keptMonth = QLocale().toString(QDate(2026, 11, 15), QStringLiteral("MMMM yyyy"));
+        QTRY_VERIFY2(label->property("text").toString().contains(keptMonth),
+                     qPrintable(label->property("text").toString()));
         QVERIFY(label->isVisible() && label->height() > 0);
         QVERIFY(ui.snapshot("diagnostics"));
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(!diagnostics->property("visible").toBool());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void delayedGridThumbnailKeepsPlaceholderThenShowsCorrectPixels() {
+        UiHarness ui;
+        const QString red = ui.dir.filePath("red.png");
+        const QString release = ui.dir.filePath("release-thumbnails");
+        const QString mock = ui.dir.filePath("delayed-sync");
+        QVERIFY(saveSolidPng(red, QColor("#d02040")));
+        const QByteArray script = QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, os, shutil, sys, time\n"
+            "from pathlib import Path\n"
+            "args = sys.argv[1:]\n"
+            "cache = Path(args[args.index('--cache-dir') + 1])\n"
+            "red, release = ") + QStringLiteral("'%1', '%2'\n").arg(red, release).toUtf8() + QByteArray(
+            "def emit(obj):\n"
+            "    print(json.dumps(obj), flush=True)\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    if msg.get('cmd') == 'auth_resume':\n"
+            "        emit({'event': 'auth_state', 'state': 'authenticated'})\n"
+            "    elif msg.get('cmd') == 'fetch_assets' and msg.get('tier') == 'thumb':\n"
+            "        while not os.path.exists(release): time.sleep(0.01)\n"
+            "        for aid in msg.get('asset_ids', []):\n"
+            "            rel = 'thumbs/test/' + aid + '.png'\n"
+            "            target = cache / rel\n"
+            "            target.parent.mkdir(parents=True, exist_ok=True)\n"
+            "            shutil.copy(red, target)\n"
+            "            emit({'event': 'asset_ready', 'asset_id': aid, 'tier': 'thumb', 'rel_path': rel, 'cache_key': 't-' + aid})\n"
+            "    elif msg.get('cmd') == 'shutdown': break\n");
+        QVERIFY(writeFile(mock, script));
+        QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(ui.init("delayed-grid", "en", false, seedCappedICloud, mock, true));
+        ui.verifyTileRenderedColor("icloud|new-0", isGreenPixel, "warm thumbnail stays immediate");
+        auto *warm = ui.visibleTile("icloud|new-0");
+        QVERIFY(warm);
+        auto *warmImage = named(warm, "tileThumbnail");
+        QVERIFY(warmImage);
+        QVERIFY(!warmImage->property("delayedLoad").toBool());
+        auto *tile = ui.visibleTile("icloud|old-0");
+        QVERIFY(tile);
+        auto *image = named(tile, "tileThumbnail");
+        QVERIFY(image);
+        QTRY_VERIFY(image->property("delayedLoad").toBool());
+        QCOMPARE(image->opacity(), 0.0);
+        QVERIFY(named(tile, "tilePhotoPlaceholder"));
+        const QSizeF size = tile->size();
+        QVERIFY(ui.snapshot("waiting"));
+        QVERIFY(writeFile(release, "ready"));
+        ui.verifyTileRenderedColor("icloud|old-0", isRedPixel, "delayed thumbnail has correct asset pixels");
+        QTRY_COMPARE(image->opacity(), 1.0);
+        QCOMPARE(tile->size(), size);
+        QVERIFY(image->property("delayedLoad").toBool());
+        QVERIFY(ui.snapshot("ready"));
     }
 
     // 9. F0.8c offline: with no sidecar, an evicted thumbnail's tile shows its placeholder
@@ -1794,7 +1889,7 @@ private slots:
             ui.window->update();
             rendered.wait(1500);
             const QImage frame = ui.window->grabWindow();
-            const QPointF pos = tile->mapToScene(QPointF(tile->width() / 2, tile->height() / 2));
+            const QPointF pos = tile->mapToScene(QPointF(tile->width() / 4, tile->height() / 4));
             const QColor pixel = frame.pixelColor((pos * frame.devicePixelRatio()).toPoint());
             const QColor placeholder = tile->property("color").value<QColor>();
             QVERIFY2(qAbs(pixel.red() - placeholder.red()) < 8 && qAbs(pixel.green() - placeholder.green()) < 8
@@ -2161,6 +2256,83 @@ private slots:
 
     // 7. In-app video & Live Photo playback: lazy Loader, play/pause/mute/frame-step, offline fallback,
     //    Live Photo button + Shift+Space + auto-return on end-of-clip + press-and-hold.
+    void videoStreamsBeforeCompleteDownloadAndShowsBuffering() {
+        UiHarness ui;
+        const QString clip = ui.dir.filePath("medium.mp4");
+        QProcess encode;
+        encode.start(QStandardPaths::findExecutable("ffmpeg"), {"-y", "-loglevel", "error", "-f", "lavfi",
+                     "-i", "color=c=0x20d040:s=160x120:r=15:d=10", "-c:v", "mpeg4", "-movflags", "+faststart", clip});
+        QVERIFY(encode.waitForFinished(15000));
+        QCOMPARE(encode.exitCode(), 0);
+        {
+            QFile file(clip);
+            QVERIFY(file.open(QIODevice::Append));
+            // A valid free box makes the resource large while keeping known pixels cheap.
+            QVERIFY(file.write(QByteArray::fromHex("0100000866726565")) == 8);
+            QCOMPARE(file.write(QByteArray(16 * 1024 * 1024, '\0')), 16 * 1024 * 1024);
+        }
+        const QString start = ui.dir.filePath("start");
+        const QString finish = ui.dir.filePath("finish");
+        const QString counter = ui.dir.filePath("bytes");
+        const QString mock = ui.dir.filePath("stream-sync");
+        const QString helper = QFINDTESTDATA("stream_sidecar.py");
+        QVERIFY(!helper.isEmpty());
+        const QByteArray script = QStringLiteral(
+            "#!/usr/bin/env python3\nimport runpy, sys\n"
+            "sys.argv += ['--clip', '%1', '--counter', '%2', '--start', '%3', '--finish', '%4']\n"
+            "runpy.run_path('%5', run_name='__main__')\n").arg(clip, counter, start, finish, helper).toUtf8();
+        QVERIFY(writeFile(mock, script));
+        QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(ui.init("streamed-video", "en", false, [&](const QString &data, const QString &root) {
+            chitra::CatalogDb db(QDir(data).filePath("catalog.db"));
+            if (!db.open() || !db.upsertSource({"icloud", "icloud", "iCloud", "{}", 0, 0}))
+                return false;
+            chitra::LightAsset asset;
+            asset.sourceId = "icloud"; asset.assetId = "stream"; asset.filename = "SYNTHETIC.MOV";
+            asset.captureEpochMs = 1796800004000LL; asset.localDay = 20261209;
+            asset.width = 160; asset.height = 120; asset.flags = chitra::FlagVideo; asset.thumbChecksum = "poster";
+            chitra::CacheManager cache(&db, QDir(root).filePath("cache"));
+            QImage poster(160, 120, QImage::Format_RGB32); poster.fill(QColor("#2060c8"));
+            QByteArray bytes; QBuffer buffer(&bytes); buffer.open(QIODevice::WriteOnly); poster.save(&buffer, "PNG");
+            return db.syncLocalAssets("icloud", {asset})
+                && !cache.storeBytes("poster", chitra::CacheTier::Thumb, "png", bytes).isEmpty()
+                && !cache.storeBytes("icloud|stream", chitra::CacheTier::Display, "png", bytes).isEmpty();
+        }, mock, true));
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        QTRY_VERIFY(ui.visibleTile("icloud|stream"));
+        doubleClick(ui.window, ui.visibleTile("icloud|stream"));
+        QTRY_VERIFY(ui.backend->viewerMediaUrl().startsWith("http://127.0.0.1:"));
+        QQuickItem *player = nullptr;
+        QTRY_VERIFY((player = named(ui.root, "videoPlayerView")));
+        auto *busy = named(player, "videoBufferingStatus");
+        QVERIFY(busy);
+        QTRY_VERIFY(busy->isVisible());
+        QVERIFY(!player->property("showingFrame").toBool());
+        QVERIFY(writeFile(start, "ready"));
+        QTRY_VERIFY_WITH_TIMEOUT(player->property("positionMs").toInt() > 0, 10000);
+        QTRY_VERIFY(player->property("showingFrame").toBool());
+        QFile bytesFile(counter); QVERIFY(bytesFile.open(QIODevice::ReadOnly));
+        qint64 transferred = 0;
+        for (const auto &line : bytesFile.readAll().split('\n')) transferred += line.toLongLong();
+        QVERIFY(transferred > 0 && transferred < QFileInfo(clip).size());
+        if (!isOffscreenPlatform()) {
+            auto *output = named(player, "videoOutput");
+            QVERIFY(output);
+            const QPointF center = output->mapToScene(QPointF(output->width() / 2, output->height() / 2));
+            QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                const QImage frame = ui.window->grabWindow();
+                return isGreenPixel(frame.pixelColor((center * frame.devicePixelRatio()).toPoint()));
+            })(), 5000);
+            QVERIFY(ui.snapshot("first-frame"));
+        }
+        QVERIFY(writeFile(finish, "ready"));
+        QVERIFY(QMetaObject::invokeMethod(player, "seekBy", Q_ARG(QVariant, QVariant(3000))));
+        QTRY_VERIFY(player->property("positionMs").toInt() >= 3000);
+        QTest::keyClick(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+        QVERIFY(!QFileInfo::exists(ui.dir.filePath("cache/videos")));
+    }
+
     void videoAndLivePhotoViewerPlayback() {
         const QString ffmpegBin = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
         QVERIFY2(!ffmpegBin.isEmpty(), "ffmpeg is required (dependency of qt6-multimedia-ffmpeg)");
@@ -2476,6 +2648,130 @@ private slots:
         QTRY_COMPARE(ui.backend->totalCount(), 1);
         QTRY_VERIFY(ui.visibleTile("icloud_shared|hike-1") != nullptr);
 
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void mapWheelZoomKeepsPixelsWhileReplacementTilesWait() {
+        UiHarness ui;
+        QVERIFY(ui.init("map-zoom", "en", false, seedInfoCatalog));
+        // Replace only the tile image boundary; exercise the production controller,
+        // delegate lifecycle and real window input unchanged.
+        ui.backend->detachMapTileProvider();
+        ui.engine.removeImageProvider("maptile");
+        auto *tiles = new HeldMapTiles;
+        ui.engine.addImageProvider("maptile", tiles);
+        click(ui.window, named(ui.root, "navMap"));
+        auto *map = ui.backend->mapController();
+        QTRY_VERIFY(!map->loading());
+        map->setCenterAndZoom(0, 0, 4.4);
+        auto *layer = named(ui.root, "mapTileLayer");
+        auto *surface = named(ui.root, "mapPanArea");
+        QVERIFY(layer && surface);
+        const auto settled = [&] {
+            int count = 0;
+            for (auto *child : layer->childItems()) {
+                if (!child->inherits("QQuickImage"))
+                    continue;
+                ++count;
+                if (child->property("tileRetained").toBool() || child->property("status").toInt() != 1)
+                    return false;
+            }
+            return count > 0;
+        };
+        QTRY_VERIFY(settled());
+        const QPointF sampleLocal(surface->width() / 2, surface->height() / 3);
+        const QPointF sampleScene = surface->mapToScene(sampleLocal);
+        const auto pixel = [&] {
+            const QImage frame = ui.window->grabWindow();
+            return frame.pixelColor((sampleScene * frame.devicePixelRatio()).toPoint());
+        };
+        QCOMPARE(pixel(), QColor("#208050"));
+        QPointer<QQuickItem> outgoing;
+        for (auto *child : layer->childItems()) {
+            if (child->inherits("QQuickImage") && child->x() >= 0 && child->x() < layer->width()
+                    && child->y() >= 0 && child->y() < layer->height()) {
+                outgoing = child;
+                break;
+            }
+        }
+        QVERIFY(outgoing);
+        tiles->hold = true;
+        wheel(ui.window, surface, 120);
+        QVERIFY(std::abs(map->zoom() - 4.7) < 0.001);
+        QVERIFY(outgoing && outgoing->property("tileRetained").toBool());
+        QCOMPARE(outgoing->property("status").toInt(), 1);
+        QTRY_VERIFY(!tiles->pending.isEmpty());
+        QCOMPARE(pixel(), QColor("#208050")); // no background while the next level waits
+        wheel(ui.window, surface, 480);
+        wheel(ui.window, surface, -120);
+        QSet<int> levels;
+        for (auto *child : layer->childItems()) {
+            if (child->inherits("QQuickImage"))
+                levels.insert(child->property("tileZ").toInt());
+        }
+        QVERIFY(levels.size() <= 2); // repeated input cannot accumulate outgoing layers
+        QCOMPARE(pixel(), QColor("#208050"));
+        QTRY_VERIFY(!tiles->pending.isEmpty());
+        tiles->release();
+        QTRY_VERIFY(settled());
+        QCOMPARE(pixel(), QColor("#2050d0"));
+        QVERIFY(!outgoing); // old texture is released after replacement
+        QVERIFY(ui.snapshot("replacement-ready"));
+
+        // One-world zoom-out must keep both partial copies of an edge tile;
+        // independently wrapping each retained tile collapses them onto one side.
+        ui.window->resize(ui.window->width() + 1024 - qRound(surface->width()), ui.window->height());
+        QTRY_COMPARE(qRound(surface->width()), 1024);
+        map->setCenterAndZoom(0, 22, 2.51);
+        QTRY_VERIFY(settled());
+        tiles->hold = true;
+        wheel(ui.window, surface, -480);
+        QCOMPARE(map->zoom(), 2.0);
+        QTRY_VERIFY(!tiles->pending.isEmpty());
+        const QPointF rightEdge = surface->mapToScene(QPointF(1023, surface->height() / 2));
+        const QImage transition = ui.window->grabWindow();
+        QCOMPARE(transition.pixelColor((rightEdge * transition.devicePixelRatio()).toPoint()), QColor("#208050"));
+        tiles->release();
+        QTRY_VERIFY(settled());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void mapVerticalDragNeverExposesOutsideWorldPixels() {
+        UiHarness ui;
+        QVERIFY(ui.init("map-vertical-bounds", "en", false, seedInfoCatalog));
+        ui.backend->detachMapTileProvider();
+        ui.engine.removeImageProvider("maptile");
+        ui.engine.addImageProvider("maptile", new HeldMapTiles);
+        click(ui.window, named(ui.root, "navMap"));
+        auto *map = ui.backend->mapController();
+        QTRY_VERIFY(!map->loading());
+        map->setCenterAndZoom(0, 0, 2);
+        auto *surface = named(ui.root, "mapPanArea");
+        auto *layer = named(ui.root, "mapTileLayer");
+        QVERIFY(surface && layer);
+        const auto ready = [&] {
+            int count = 0;
+            for (auto *child : layer->childItems()) {
+                if (child->inherits("QQuickImage")) {
+                    ++count;
+                    if (child->property("status").toInt() != 1)
+                        return false;
+                }
+            }
+            return count > 0;
+        };
+        QTRY_VERIFY(ready());
+        for (const bool north : {true, false}) {
+            const QPoint top = surface->mapToScene(QPointF(surface->width() / 3, 10)).toPoint();
+            const QPoint bottom = surface->mapToScene(QPointF(surface->width() / 3, surface->height() - 10)).toPoint();
+            QTest::mousePress(ui.window, Qt::LeftButton, Qt::NoModifier, north ? top : bottom);
+            QTest::mouseMove(ui.window, north ? bottom : top);
+            QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, north ? bottom : top);
+            QTRY_VERIFY(ready());
+            const QImage frame = ui.window->grabWindow();
+            QCOMPARE(frame.pixelColor((QPointF(top) * frame.devicePixelRatio()).toPoint()), QColor("#208050"));
+            QCOMPARE(frame.pixelColor((QPointF(bottom) * frame.devicePixelRatio()).toPoint()), QColor("#208050"));
+        }
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
