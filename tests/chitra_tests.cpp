@@ -3431,6 +3431,11 @@ private slots:
         QVERIFY(!QFileInfo::exists(vid1));
         QVERIFY(QFileInfo::exists(thumb));
         QCOMPARE(cache.originalsTierBytes(), 200);
+        // Diagnostics and the cache limit count videos with the tier they are evicted from.
+        const auto usage = chitra::ThumbnailCap::measure(dir.filePath("catalog.db"));
+        QVERIFY(usage.ok);
+        QCOMPARE(usage.originalsBytes, 200);
+        QCOMPARE(usage.thumbBytes, 500);
 
         // clearOriginalsTier removes Video tier entries too, while keeping Thumb pinned.
         QCOMPARE(cache.clearOriginalsTier(), 1);

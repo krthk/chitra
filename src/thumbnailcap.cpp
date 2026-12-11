@@ -139,7 +139,8 @@ ThumbnailDiskUsage ThumbnailCap::measure(const QString &dbPath) {
         if (tier == QLatin1String("thumb")) {
             usage.thumbBytes = sqlite3_column_int64(sum.stmt, 1);
             usage.thumbFiles = sqlite3_column_int(sum.stmt, 2);
-        } else if (tier == QLatin1String("display") || tier == QLatin1String("original")) {
+        } else if (tier == QLatin1String("display") || tier == QLatin1String("original")
+                   || tier == QLatin1String("video")) {
             usage.originalsBytes += sqlite3_column_int64(sum.stmt, 1);
         }
     }
