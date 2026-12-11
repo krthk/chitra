@@ -43,6 +43,20 @@ class InstrumentationTests(unittest.TestCase):
                 runner.run_static({"head": self.side("head")},
                                   SimpleNamespace(base_build_dir=Path("base"), idle_seconds=0), {}, [])
 
+    def test_callgrind_uses_fair_thread_scheduling(self):
+        # The hot-path setup pumps GUI events while a worker reads the catalog.
+        # Valgrind's default unfair scheduler can starve that worker indefinitely.
+        with tempfile.TemporaryDirectory() as tmp:
+            side = runner.Side("head", Path(tmp), "head")
+            side.hotpaths.touch()
+            side.run_dir = Path(tmp)
+            counts = {name: 100 for name in runner.benchlib.HOT_PATHS}
+            with patch.object(runner.subprocess, "run", side_effect=[
+                    SimpleNamespace(stdout="1"), SimpleNamespace(returncode=0)]
+                    ) as run, patch.object(runner.benchlib, "callgrind_totals", return_value=counts):
+                self.assertEqual(runner.run_callgrind(side, "/usr/bin/valgrind", []), counts)
+            self.assertIn("--fair-sched=yes", run.call_args.args[0])
+
     def test_older_base_without_instrumentation_still_allows_head_measurements(self):
         head_counts = {name: 100 for name in runner.benchlib.HOT_PATHS}
         with patch.object(runner, "run_callgrind", side_effect=[{}, head_counts]):

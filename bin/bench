@@ -253,7 +253,9 @@ def run_callgrind(side: Side, valgrind: str | None, notes: list[str]) -> dict[st
     for var in ("CHITRA_BENCH", "CHITRA_BENCH_OUT", "CHITRA_BENCH_IDLE_MS"):
         env.pop(var)
     started = time.monotonic()
-    proc = subprocess.run([valgrind, "--tool=callgrind", "--instr-atstart=no",
+    # Setup pumps GUI events while CatalogLoader reads on a worker. Valgrind's
+    # default unfair scheduler can starve it before instrumentation even starts.
+    proc = subprocess.run([valgrind, "--fair-sched=yes", "--tool=callgrind", "--instr-atstart=no",
                            f"--callgrind-out-file={out_dir / 'callgrind.out'}", str(side.hotpaths),
                            "--data-dir", str(side.run_dir / "xdg-data" / "chitra"),
                            "--cache-dir", str(side.run_dir / "xdg-cache" / "chitra")],
