@@ -1,4 +1,5 @@
 """The push guard and bin/land must not let red or untested commits reach master."""
+import io
 import importlib.util
 from pathlib import Path
 import sys
@@ -50,9 +51,12 @@ class PushGuardTests(unittest.TestCase):
 
     def test_other_branches_are_never_blocked(self):
         line = f"refs/heads/feat/x {NEW} refs/heads/feat/x {OLD}"
-        with mock.patch.object(guard.qa_ci, "has_pass_record", return_value=False), \
-                mock.patch.object(guard.qa_ci, "tree_of", return_value="t"):
+        with mock.patch.object(guard.qa_ci, "has_pass_record") as record, \
+                mock.patch.object(guard.qa_ci, "tree_of", return_value="t"), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err:
             self.assertEqual(guard.pre_push([line]), 0)
+        record.assert_not_called()
+        self.assertEqual(err.getvalue(), "", "a branch push needs no local `bin/qa ci` pass")
         self.assertEqual(guard.pre_push([f"refs/heads/master {'0' * 40} refs/heads/master {OLD}"]), 0)
 
     def test_master_push_without_evidence_is_refused(self):
