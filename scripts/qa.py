@@ -281,7 +281,8 @@ def source_manifest(root):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     epilog="For an optional native synthetic preview, use bin/qa try --help.")
     parser.add_argument("profile", nargs="?", choices=PROFILES, default="pr")
     parser.add_argument("--output", type=Path, help="New artifact directory (must not exist)")
     parser.add_argument("--jobs", type=int, default=min(os.cpu_count() or 2, 8))
