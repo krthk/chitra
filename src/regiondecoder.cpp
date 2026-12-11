@@ -410,7 +410,12 @@ QImage decodeHeifRegion(const std::shared_ptr<HeifFile> &file, const QRect &req,
     painter.setRenderHint(QPainter::SmoothPixmapTransform);
 
     const int tw = int(t.tile_width), th = int(t.tile_height);
-    const int left = int(t.left_offset), top = int(t.top_offset);
+    // A rotated or mirrored grid moves the right/bottom padding of its last tiles to the
+    // left/top, so the first tile starts that far before the image. libheif (1.23) flags
+    // this with left/top_offset, but reports the tile's visible remainder there, not the
+    // shift its own tile decodes use; the padding is the shift that lines them up.
+    const int left = t.left_offset ? int(t.num_columns) * tw - int(t.image_width) : 0;
+    const int top = t.top_offset ? int(t.num_rows) * th - int(t.image_height) : 0;
     const int c0 = qMax(0, (rect.left() + left) / tw);
     const int c1 = qMin(int(t.num_columns) - 1, (rect.right() + left) / tw);
     const int r0 = qMax(0, (rect.top() + top) / th);
