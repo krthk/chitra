@@ -31,8 +31,9 @@ sidecar requests. Qt owns decoding; the sidecar retains all network/auth work.
 **Files:** `src/types.h`, `src/cachemanager.{h,cpp}`, `src/thumbnailcap.cpp`,
 `sync/src/chitra_sync/db.py`, `tests/chitra_tests.cpp`.
 **Interfaces:** `CacheTier::Preview`; `CacheManager::ensurePreview(key, path)`
-returns the saved JPEG path or empty on decode/write failure. Preview bytes do not
-participate in either existing budget.
+returns the saved JPEG path or empty on decode/write failure. Preview and working
+copy bytes count toward the unified cache limit and reserve space before larger
+thumbnail/original budgets are assigned.
 - [x] Add failing size/color/orientation/corruption and eviction regression tests.
 - [x] Implement preview generation with aspect-fit bounded decode and atomic save.
 - [x] Preserve referenced decodable victim previews before eviction transactions.
@@ -65,15 +66,56 @@ the existing byte-bounded thumbnail memory cache. Normal thumbnail path is uncha
 ### Task 4: Verification and delivery
 
 **Files:** README, architecture, product decisions, QA evidence in this plan.
-- [ ] Measure JPEG sizes on synthetic patterns; document nonrepresentative limits.
+- [x] Measure JPEG sizes on synthetic patterns; document nonrepresentative limits.
 - [ ] Full suite, release matrix (includes pr), pinned sanitizer, sync-scale,
   startup modules/bench evidence. Investigate failures at the lowest tier.
-- [ ] Fresh whole-branch review; fix important findings and repeat affected checks.
+- [x] Fresh whole-branch review; fix important findings and repeat affected checks.
 - [ ] Record commands, scorecards, screenshots and remaining gaps; commit, push,
   open PR for #105 and watch CI. Do not merge or install.
 
 ## Evidence
 
-Pending implementation. The owner explicitly authorized implementation of the
-recommendation; the documents record that authorization, without another approval
-round. Execute inline and obtain a fresh whole-branch review before delivery.
+The owner authorized the selected preview design. Implementation is complete,
+but delivery is blocked on the performance findings below; no PR is open.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Full host suite after review | PASS, 7/7 suites | `build/test-after-review.log` |
+| Final app-source pinned release matrix, including PR checks | PASS at clean `4fe851d` | `build/qa/20261211T095522.201527Z-release/scorecard.md` |
+| Final app-source pinned ASan/UBSan | PASS at clean `4fe851d` | `build/qa/20261211T095744.463576Z-sanitizer/scorecard.md` |
+| 300k sidecar scale workload | PASS, crawl/resume/delta/mass-delete/backfill | `build/preview-sync-scale.json` |
+| Fresh branch review | Three Important findings fixed with RED/GREEN regressions | `/tmp/chitra-preview-review-red.log`, `/tmp/chitra-preview-review-green.log` |
+| Synthetic visual review | PASS: exactly three crops reviewed, dark/light waiting and dark sharp arrival | Final release directory: `review-dark-waiting.png`, `review-light-waiting.png`, `review-dark-ready.png` |
+| First pinned benchmark | FAIL: base stopped at 2,000/297,513 rows before instrumentation | `build/qa/20261211T100230.813379Z-bench/scorecard.md` |
+| Focused benchmark scheduler correction | PASS: same base and 300k fixture completed in 10s with fair scheduling; runner regression RED then GREEN, 55 tests | `build/preview-callgrind-fair.log`, `build/preview-bench-scheduler-{red,green}.log` |
+| Corrected pinned benchmark | FAIL: extra object/SQL work and binary growth; source-stability also failed when diagnostic font-cache files were removed during the run | `build/qa/20261211T132114.130553Z-bench/scorecard.md` |
+
+The corrected comparison measured browsing objects 21,949 → 25,725 (+17.2%) and
+browsing SQL 7,100 → 18,066 (+154.5%). Layout SQL increased 538 → 1,483 (+175.7%).
+The extra preview Image is instantiated and queried while cached sharp images
+are still loading. Startup modules stayed 29 Qt / 68 system; idle CPU was
+0.003% unfocused and 0.001% hidden. Median first grid was 178 → 170ms; steady RSS
+168 → 170MiB (+1.1%). The loaded ELF grew 67,756 bytes (+0.6%); on-disk executable
+growth was 78,688 bytes, with no new dependencies. Host timing is advisory and
+does not excuse the deterministic work-count failures.
+
+Per the performance guardrail, the owner was asked to choose a 180ms grace period
+before instantiating the preview layer, or a redesigned request path preserving
+immediate previews without duplicate work. No such design change is assumed.
+Further code work and a clean verification pass remain pending that choice.
+
+At 192×144, synthetic gradient/checker/noise JPEGs were 1,895/10,863/5,273 bytes.
+These establish encoding behavior, not real-photo quality or a library average.
+The independent review fixed timer starvation, a shared-fingerprint race, and
+acceptance of truncated JPEG headers. Missing/corrupt preview-row recovery and
+notification churn also gained regressions.
+
+Optional native preview offered: `build/qa/try-wou4sg15/launch`, copied clean build
+`f48f331`, 25k primary synthetic assets plus shared items (27,700 saved previews),
+with old full thumbnails removed. Trial pending; this snapshot precedes the final
+request-stability and independent-writer fixes. No personal app was installed.
+
+NOT_RUN: native Wayland/GPU, screen-reader use, live Apple/CDN timing, real-library
+preview quality/storage mean. All automated network boundaries were mocked and
+all catalogs synthetic. No real-account access, root operation, installation,
+publication or merge occurred.
