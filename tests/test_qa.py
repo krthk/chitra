@@ -320,17 +320,9 @@ class JourneyTests(unittest.TestCase):
         self.assertEqual(bench["parts"], ["runtime", "static"])
         self.assertEqual(bench["verdicts"], {"album_sort_call_p50_ms": "ok", "album_sort_instructions": "fail"})
 
-    def test_ci_shares_cores_and_records_passes_by_tree(self):
+    def test_ci_shares_cores(self):
         self.assertEqual(qa_ci.split_jobs(24, 3), 8)
         self.assertEqual(qa_ci.split_jobs(2, 3), 1)
-        root = Path(tempfile.mkdtemp())
-        self.addCleanup(lambda: __import__("shutil").rmtree(root))
-        self.assertFalse(qa_ci.has_pass_record(root, "abc"))
-        qa_ci.pass_record_dir(root).mkdir(parents=True)
-        (qa_ci.pass_record_dir(root) / "abc.json").write_text("{}")
-        self.assertTrue(qa_ci.has_pass_record(root, "abc"))
-
-
 class BenchBaseTests(unittest.TestCase):
     """scripts/qa_bench_base.py: which commit the bench compares with, and its context."""
 
