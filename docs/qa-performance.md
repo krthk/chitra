@@ -88,3 +88,39 @@ its structural instrumentation. This survives squash merges and deletion of the
 feature branch. A pre-feature parent lacks those metrics; comparing successive
 parents loses cumulative drift. Release or owner-created `perf-anchor/*` tags
 supersede the bootstrap anchor.
+
+## Recalibration after rebasing onto current master
+
+The first fresh batch, [48721736620](https://github.com/krthk/chitra/actions/runs/48721736620),
+completed all 20 jobs without crashes or setup timeouts: static passed 10/10 and
+runtime passed 9/10. Its failure was viewer SQL count 376 vs 375 (+0.27%); the old
+calibration assumed this counter had zero noise. It remains a FAIL, not an
+infrastructure verdict. The owner reviewed and approved using the full fresh
+calibration and validating it with an independent batch (2026-12-10).
+
+Fresh viewer SQL noise is σ=0.081%, giving a 0.324% warning threshold. Steady-RSS
+noise is σ=0.774%, raising its warning threshold from 1.832% to 3.096%; its fail
+threshold stays 5%. Startup RSS warns above 2.632% and still fails above 5%.
+Album-switch call timing now reports because its 4σ envelope is 20.576%, above the
+20% target. The current noise file names this fresh batch; the older results above
+remain historical evidence. Replaying the recalibration batch gives 20/20 passes,
+which is training evidence, not the independent validation.
+
+This cold-cache batch's median runtime job/gate took 603/461 s and static took
+522/385 s (18.75 combined median runner minutes). Full job wall time exceeded the
+eight-minute target; the gate portions were below eight minutes. PRs have no new
+master compiler/binary cache to restore until this change lands, so a warm-cache
+comparison remains NOT_RUN. No new caches were saved by the calibration branch
+or #106/#107/#108; their cache-save steps were skipped and the cache API listed no
+entries for those refs. Master-hit verification and total usage after a week stay
+open in #104.
+
+Fresh-sample +25% timing injection replay:
+
+| Metric | Detected / 10 |
+|---|---|
+| album_sort_call_p50_ms | 8/10 |
+| fling_frame_interval_p99_ms | 9/10 |
+| layout_recompute_p50_ms | 6/10 |
+| viewer_next_p50_ms | 10/10 |
+| viewer_next_p95_ms | 10/10 |
