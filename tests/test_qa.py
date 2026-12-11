@@ -156,6 +156,14 @@ class QaGateTests(unittest.TestCase):
         self.assertIn("1000:1001", docker)
         self.assertFalse(any(a.endswith(":ro") for a in docker), "a plain checkout's .git is already mounted")
 
+    def test_container_venv_reinstalls_the_sidecar_every_run(self):
+        # uv keeps an installed wheel whose version didn't change, so after a rebase that
+        # adds a migration the reused container venv kept stale sidecar code (#74). A real
+        # uv run isn't used here: tests run with a throwaway HOME, so CI's uv cache is out
+        # of reach offline.
+        self.assertIn("--reinstall-package chitra-sync", qa.CONTAINER_SIDECAR_SYNC)
+        self.assertIn("--no-editable", qa.CONTAINER_SIDECAR_SYNC)
+
     def test_failure_digest_names_the_failing_assertion_and_keeps_the_tail(self):
         log = "\n".join([f"noise {i}" for i in range(500)] + [
             "FAIL!  : ChitraTests::photoRowModel() 'timings.last() < 50' returned FALSE.",
