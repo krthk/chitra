@@ -476,8 +476,13 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
                 // Only invalidate metadata here; never remove another worker's file.
                 if (m_db && !previewKey.isEmpty()) {
                     const QString rel = m_db->lookupCacheRelPath(previewKey, CacheTier::Preview);
-                    if (!rel.isEmpty())
-                        m_db->removeCacheEntry(previewKey, CacheTier::Preview, rel);
+                    if (!rel.isEmpty()) {
+                        // A busy sidecar writer must not hold the shared reader's
+                        // mutex while invalidation waits for the WAL write lock.
+                        CatalogDb writer(m_db->dbPath());
+                        if (writer.open())
+                            writer.removeCacheEntry(previewKey, CacheTier::Preview, rel);
+                    }
                 }
                 pixels = QImage(1, 1, QImage::Format_ARGB32_Premultiplied);
                 pixels.fill(Qt::transparent);
