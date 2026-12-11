@@ -2900,6 +2900,13 @@ private slots:
         // A fixed limit below the floor is kept as set.
         QCOMPARE(compute(G, 500 * G, 0, 0, 0).limitBytes, G);
 
+        // Free space unknown (or CHITRA_CACHE_DISK_GUARD=0): Auto still follows the disk
+        // size, and nothing lowers either limit.
+        l = compute(std::nullopt, 500 * G, -1, 15 * G, 5 * G);
+        QVERIFY(close(l.limitBytes, 50 * G));
+        QVERIFY(!l.lowDisk);
+        QCOMPARE(compute(100 * G, 500 * G, -1, 15 * G, 5 * G).limitBytes, 100 * G);
+
         // Disk size unknown: Auto falls back to 10 GB; a fixed limit is used as is.
         QCOMPARE(compute(std::nullopt, 0, -1, 0, 0).limitBytes, kUnknownDiskBytes);
         QCOMPARE(compute(30 * G, 0, -1, 0, 0).limitBytes, 30 * G);

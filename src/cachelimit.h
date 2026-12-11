@@ -42,8 +42,14 @@ std::optional<qint64> readFixedBytes(const QString &dataDir);
 // Saves gb (clamped to 1..kMaxFixedGb), or removes the key for Auto when gb <= 0.
 void writeFixedGb(const QString &dataDir, int gb);
 
-// diskTotal/diskFree <= 0 mean unknown. thumbBytes and tier2Bytes are what the
-// cache holds now.
+// Off only with CHITRA_CACHE_DISK_GUARD=0, which bin/bench sets: its fixture's catalog
+// records ~13 GB of thumbnails, more than a CI runner's disk has room for, and the
+// bench measures browsing, not eviction.
+bool diskGuardEnabled();
+
+// diskTotal <= 0 means the disk size is unknown (Auto falls back to kUnknownDiskBytes);
+// diskFree < 0 means free space is unknown, and the low-disk guard is skipped.
+// thumbBytes and tier2Bytes are what the cache holds now.
 CacheLimit compute(std::optional<qint64> fixedBytes, qint64 diskTotal, qint64 diskFree, qint64 thumbBytes,
                    qint64 tier2Bytes);
 

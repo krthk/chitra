@@ -13,6 +13,11 @@ QString settingsPath(const QString &dataDir) {
 }
 } // namespace
 
+bool diskGuardEnabled() {
+    static const bool enabled = qEnvironmentVariable("CHITRA_CACHE_DISK_GUARD") != QLatin1String("0");
+    return enabled;
+}
+
 std::optional<qint64> readFixedBytes(const QString &dataDir) {
     QSettings settings(settingsPath(dataDir), QSettings::IniFormat);
     bool ok = false;
@@ -32,13 +37,12 @@ void writeFixedGb(const QString &dataDir, int gb) {
 
 CacheLimit compute(std::optional<qint64> fixedBytes, qint64 diskTotal, qint64 diskFree, qint64 thumbBytes,
                    qint64 tier2Bytes) {
-    const bool diskKnown = diskTotal > 0 && diskFree >= 0;
     const qint64 ceiling = fixedBytes ? *fixedBytes
-                           : diskKnown ? qMax(kFloorBytes, qint64(double(diskTotal) * kAutoDiskShare))
-                                       : kUnknownDiskBytes;
+                           : diskTotal > 0 ? qMax(kFloorBytes, qint64(double(diskTotal) * kAutoDiskShare))
+                                           : kUnknownDiskBytes;
     CacheLimit out;
     out.limitBytes = ceiling;
-    if (diskKnown) {
+    if (diskTotal > 0 && diskFree >= 0) {
         const qint64 room = qMax<qint64>(0, thumbBytes) + qMax<qint64>(0, tier2Bytes) + diskFree
                             - qint64(double(diskTotal) * kReserveDiskShare);
         const qint64 guarded = qMax(kFloorBytes, room);

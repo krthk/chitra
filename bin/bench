@@ -91,6 +91,9 @@ def app_env(run_dir: Path, platform_name: str, mode: str, out: Path, idle_ms: in
         "CHITRA_BENCH": mode,
         "CHITRA_BENCH_OUT": str(out),
         "CHITRA_BENCH_IDLE_MS": str(idle_ms),
+        # With the pinned cache limit below: the fixture records ~13 GB of thumbnails, so
+        # on a runner with less free disk the low-disk guard would evict them mid-run.
+        "CHITRA_CACHE_DISK_GUARD": "0",
         "QT_QPA_PLATFORM": platform_name,
     }
     # Lets a sanitizer/debug build run with its options or test-injected stalls.

@@ -1308,8 +1308,9 @@ CacheLimit cacheLimitFor(const std::optional<qint64> &fixedBytes, const QString 
                          const ThumbnailDiskUsage &usage) {
     const QStorageInfo disk(cacheRoot);
     const bool known = disk.isValid() && disk.isReady();
-    return cachelimit::compute(fixedBytes, known ? disk.bytesTotal() : 0, known ? disk.bytesAvailable() : -1,
-                               usage.thumbBytes, usage.originalsBytes);
+    const qint64 free = known && cachelimit::diskGuardEnabled() ? disk.bytesAvailable() : -1;
+    return cachelimit::compute(fixedBytes, known ? disk.bytesTotal() : 0, free, usage.thumbBytes,
+                               usage.originalsBytes);
 }
 } // namespace
 
