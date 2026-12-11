@@ -16,6 +16,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QPointer>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQmlProperty>
@@ -483,27 +484,30 @@ struct UiHarness {
                                  const QString &desc) {
         QTRY_VERIFY2(visibleTile(compositeKey) != nullptr,
                      qPrintable(QStringLiteral("Tile not visible in viewport: %1").arg(compositeKey)));
-        auto *tile = visibleTile(compositeKey);
-        QTRY_VERIFY(findItem(tile, [](QQuickItem *i) {
-            // Loader also has source/status properties: it must never satisfy
-            // image readiness just because the placeholder component loaded.
-            return i->property("paintedWidth").isValid() && i->property("status").toInt() == 1
-                && qFuzzyCompare(i->opacity(), 1.0)
-                && (i->objectName() != "tilePreview" || i->property("hasPreview").toBool());
-        }) != nullptr); // either the retained preview or the sharp image
-        QSignalSpy rendered(window, &QQuickWindow::frameSwapped);
-        window->update();
-        rendered.wait(1500);
-        const QImage frame = window->grabWindow();
-        QVERIFY(!frame.isNull());
-        const QPointF pos = tile->mapToScene(QPointF(tile->width() / 2, tile->height() / 2));
-        const QPoint px = (pos * frame.devicePixelRatio()).toPoint();
-        QVERIFY2(frame.rect().contains(px),
-                 qPrintable(QStringLiteral("Sample point (%1,%2) outside frame %3x%4")
-                                .arg(px.x()).arg(px.y()).arg(frame.width()).arg(frame.height())));
-        const QColor pixel = frame.pixelColor(px);
-        QVERIFY2(colorMatch(pixel),
-                 qPrintable(QStringLiteral("Unexpected pixel %1 for %2 (%3)").arg(pixel.name(), compositeKey, desc)));
+        QString observed = QStringLiteral("image not ready");
+        QTRY_VERIFY2(([&] {
+            // Layout can replace a delegate while we wait. Resolve the asset on
+            // each attempt and keep no raw item pointer across frame delivery.
+            QPointer<QQuickItem> tile = visibleTile(compositeKey);
+            if (!tile || !findItem(tile, [](QQuickItem *i) {
+                    // A loaded Loader or transparent sentinel is not a photo.
+                    return i->property("paintedWidth").isValid() && i->property("status").toInt() == 1
+                        && qFuzzyCompare(i->opacity(), 1.0)
+                        && (i->objectName() != "tilePreview" || i->property("hasPreview").toBool());
+                }))
+                return false;
+            window->update();
+            const QImage frame = window->grabWindow();
+            if (frame.isNull() || !tile || tile->property("compositeKey").toString() != compositeKey)
+                return false;
+            const QPointF pos = tile->mapToScene(QPointF(tile->width() / 2, tile->height() / 2));
+            const QPoint px = (pos * frame.devicePixelRatio()).toPoint();
+            if (!frame.rect().contains(px))
+                return false;
+            const QColor pixel = frame.pixelColor(px);
+            observed = pixel.name();
+            return colorMatch(pixel);
+        })(), qPrintable(QStringLiteral("Expected %1 for %2; observed %3").arg(desc, compositeKey, observed)));
     }
 };
 
@@ -2283,6 +2287,44 @@ private slots:
             return item->property("paintedWidth").isValid() && item->property("status").toInt() == 1;
         }));
         QVERIFY2(!named(hero, "heroPreview"), "cached heroes must not instantiate a second image");
+    }
+
+    void mixedMediaKeepsCachedPixelsDuringReflow() {
+        UiHarness ui;
+        const auto seed = [](const QString &data, const QString &root) {
+            chitra::CatalogDb db(QDir(data).filePath("catalog.db"));
+            if (!db.open() || !db.upsertSource({"icloud", "icloud", "Synthetic", "{}", 0, 0}))
+                return false;
+            chitra::CacheManager cache(&db, QDir(root).filePath("cache"));
+            QVector<chitra::LightAsset> assets;
+            for (int i = 0; i < 72; ++i) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = QString(i % 2 == 0 ? "video-%1" : "photo-%1").arg(i);
+                a.filename = a.assetId + (i % 2 == 0 ? ".MP4" : ".HEIC");
+                a.flags = i % 2 == 0 ? chitra::FlagVideo : 0;
+                a.thumbChecksum = "t-" + a.assetId;
+                const QDate day = QDate(2026, 11, 15).addDays(-i / 6);
+                a.localDay = day.year() * 10000 + day.month() * 100 + day.day();
+                a.captureEpochMs = QDateTime(day, QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch() - i * 1000;
+                a.width = 96; a.height = 72;
+                QImage image(96, 72, QImage::Format_RGB32);
+                image.fill(i % 2 == 0 ? QColor("#208050") : QColor("#d02040"));
+                QByteArray png; QBuffer buffer(&png);
+                if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "PNG")
+                    || cache.storeBytes(a.thumbChecksum, chitra::CacheTier::Thumb, "png", png).isEmpty())
+                    return false;
+                assets.push_back(a);
+            }
+            return db.syncLocalAssets("icloud", assets);
+        };
+        QVERIFY(ui.init("video-cue-reflow", "en", false, seed));
+        ui.verifyTileRenderedColor("icloud|video-0", isGreenPixel, "known cached video poster");
+        for (const int width : {760, 1120, 800, 1000, 760, 1120}) {
+            ui.window->resize(width, 740);
+            ui.verifyTileRenderedColor("icloud|video-0", isGreenPixel, "same video after window reflow");
+        }
+
     }
 
     void gridPreviewRemainsVisibleDuringDelayedThumbnail_data() {

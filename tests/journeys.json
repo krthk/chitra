@@ -20,7 +20,8 @@
       "id": "scrub-to-month",
       "name": "Jump to a month with the scrubber",
       "qt": ["chitra_ui_tests::scrubberViewportAndReflow", "chitra_ui_tests::resizeKeepsAnchorFocusAndSelection",
-             "chitra_ui_tests::compressedViewsYearsMonthsAllPhotosDrilldown"],
+             "chitra_ui_tests::compressedViewsYearsMonthsAllPhotosDrilldown",
+             "chitra_ui_tests::mixedMediaKeepsCachedPixelsDuringReflow"],
       "bench": ["layout_recompute_p50_ms", "layout_recompute_instructions"]
     },
     {
