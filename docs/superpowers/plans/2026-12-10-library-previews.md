@@ -67,13 +67,71 @@ the existing byte-bounded thumbnail memory cache. Normal thumbnail path is uncha
 
 **Files:** README, architecture, product decisions, QA evidence in this plan.
 - [x] Measure JPEG sizes on synthetic patterns; document nonrepresentative limits.
-- [ ] Full suite, release matrix (includes pr), pinned sanitizer, sync-scale,
+- [x] Full suite, release matrix (includes pr), pinned sanitizer, sync-scale,
   startup modules/bench evidence. Investigate failures at the lowest tier.
 - [x] Fresh whole-branch review; fix important findings and repeat affected checks.
-- [ ] Record commands, scorecards, screenshots and remaining gaps; commit, push,
-  open PR for #105 and watch CI. Do not merge or install.
+- [x] Record commands, scorecards, screenshots and remaining gaps below.
+
+Deliver through an open PR for #105 and monitor CI. Do not merge or install.
 
 ## Evidence
+
+### Final verification
+
+Application source: clean `95bdd50`, integrated with `origin/master` at `70e5594`.
+The owner-approved grace period is implemented. The earlier object/SQL regressions
+are resolved; final local gates pass. CI remains the merge gate.
+
+| Command/check | Result | Evidence |
+|---|---|---|
+| `./bin/test` | PASS, 7/7 suites, 86.48s | `build/test-preview-final.log` |
+| `./bin/qa --container release` | PASS, all 9 journeys, theme/language/RTL matrix | `build/qa/20261211T174307.384936Z-release/scorecard.md` |
+| `./bin/qa --container sanitizer` | PASS, ASan/UBSan and all 9 journeys | `build/qa/20261211T174536.907649Z-sanitizer/scorecard.md` |
+| `./bin/qa --container bench` in a standalone session | PASS, full 300k comparison and all 9 journeys | `build/qa/20261211T175244.734528Z-bench/scorecard.md` |
+| `bin/sync-scale` | PASS, 300k crawl/resume/delta/mass-delete/backfill; sidecar unchanged by the grace-period correction | `build/preview-sync-scale.json` |
+| Final screenshot comparison | Three final grid crops are pixel-identical to the corresponding regions of the three reviewed images; no additional images opened | `build/preview-final-pixel-compare.txt` |
+
+| Final benchmark metric | Base | Head |
+|---|---:|---:|
+| Browsing Qt objects | 21,945 | 21,892 |
+| Browsing SQL statements | 7,100 | 7,100 |
+| Viewer SQL statements | 375 | 375 |
+| Layout Qt objects | 12,539 | 12,308 |
+| Layout SQL statements | 532 | 528 |
+| First grid, median (host timing advisory) | 175ms | 170ms |
+| Steady RSS | 168.473MiB | 168.625MiB |
+| Startup modules, Qt/system | 29/68 | 29/68 |
+| Idle CPU, unfocused/hidden | — | 0.003%/0.001% |
+
+Loaded ELF growth is 68,332 bytes (+0.58%); on-disk executable growth is 78,688
+bytes. The PR records a bounded `Perf-Accepted: binary_size_bytes +1%` justification
+for the retained-preview worker/image handling, with no dependencies. This accepts
+only the small size increase, not extra browsing objects or SQL.
+
+The first integrated correction still failed browsing-object counts (+3.42%,
+`build/qa/20261211T171744.936282Z-bench/scorecard.md`). Focused controlled scenarios
+ruled out component context and null-image guards. Reading current tile data
+directly, rather than an intermediate derived video flag, removed transient
+still-photo cue creation on video slots. The final full comparison confirms it.
+
+A mixed-media resize fixture also reproduced a stale raw delegate pointer in the
+pixel-test helper (RGB failure then SIGSEGV, `build/preview-reflow-red.log`). The
+helper now resolves asset identity on every attempt, protects the item through
+capture, and waits for the expected pixels. Its regression and the focused preview
+checks pass (`build/preview-final-focused.log`). This test-only cleanup is a
+separate commit.
+
+One final benchmark attempt was inconclusive: its unchanged base received SIGTERM
+during the third browsing round (`build/qa/20261211T174703.834998Z-bench/scorecard.md`).
+The signal sender was not established. That benchmark was launched after the other
+profiles in one long command; the controlled standalone run above completed all
+rounds and measurements successfully. Both attempts remain available.
+
+Final screenshot attachments come from the final release directory:
+`review-dark-waiting.png`, `review-light-waiting.png`, `review-dark-ready.png`
+(840×555 grid crops). Native Wayland/GPU, screen-reader use, real Apple/CDN timing,
+and real-photo preview quality/storage averages remain NOT_RUN. The optional
+synthetic owner trial below remains pending and does not block the PR.
 
 ### Approved performance correction
 
@@ -126,10 +184,11 @@ The independent review fixed timer starvation, a shared-fingerprint race, and
 acceptance of truncated JPEG headers. Missing/corrupt preview-row recovery and
 notification churn also gained regressions.
 
-Optional native preview offered: `build/qa/try-wou4sg15/launch`, copied clean build
-`f48f331`, 25k primary synthetic assets plus shared items (27,700 saved previews),
-with old full thumbnails removed. Trial pending; this snapshot precedes the final
-request-stability and independent-writer fixes. No personal app was installed.
+Latest optional native preview offered: `build/qa/try-1ifv5616/launch`, copied clean
+build `dfb5688`, 25k primary synthetic assets plus shared items (27,700 saved
+previews), with old full thumbnails removed. Trial pending; this immutable
+snapshot includes the approved grace period but precedes master integration and
+the final transient-video-cue correction. No personal app was installed.
 
 NOT_RUN: native Wayland/GPU, screen-reader use, live Apple/CDN timing, real-library
 preview quality/storage mean. All automated network boundaries were mocked and
