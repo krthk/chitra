@@ -18,6 +18,7 @@
 #include <QPair>
 #include <QSaveFile>
 #include <QSettings>
+#include <QStorageInfo>
 #include <QStandardPaths>
 #include <QUrl>
 
@@ -106,7 +107,7 @@ Backend::Backend(const Options &opts, FilePicker *filePicker, QObject *parent)
     : QObject(parent),
       m_opts(opts),
       m_db(QDir(opts.dataDir).filePath(QStringLiteral("catalog.db"))),
-      m_cache(&m_db, opts.cacheDir, static_cast<qint64>(m_originalsBudgetGb) * 1024LL * 1024LL * 1024LL),
+      m_cache(&m_db, opts.cacheDir),
       m_filePicker(filePicker ? filePicker : new PortalFilePicker(this)) {
     initialize(opts.autoStartICloud);
 }
@@ -142,18 +143,15 @@ void Backend::initialize(bool autoStartICloud) {
 
     // Load persisted preferences from settings in opts.dataDir.
     QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
-    m_originalsBudgetGb = qBound(1, settings.value(QStringLiteral("originalsBudgetGb"), 4).toInt(), 100);
-    m_cache.setOriginalsBudgetBytes(static_cast<qint64>(m_originalsBudgetGb) * 1024LL * 1024LL * 1024LL);
+    m_cacheLimitFixedBytes = cachelimit::readFixedBytes(m_opts.dataDir);
     const QString savedStyle = settings.value(QStringLiteral("ui/timeline_style"), QStringLiteral("fisheye")).toString();
     m_timelineStyle = (savedStyle == QLatin1String("heatmap")) ? QStringLiteral("heatmap") : QStringLiteral("fisheye");
     m_heatmapPinned = settings.value(QStringLiteral("ui/heatmap_pinned"), true).toBool();
     m_syncPaused = settings.value(QStringLiteral("icloud/sync_paused"), false).toBool();
     m_albumSortOrder = normalizeAlbumSortOrder(
         settings.value(QStringLiteral("albums/sort_order"), QStringLiteral("recent")).toString());
-    m_thumbCapBytes = ThumbnailCap::readCapBytes(m_opts.dataDir);
-    // Internal state: what the last cap pass kept, for Diagnostics across restarts.
-    if (m_thumbCapBytes)
-        m_thumbKeptSinceDay = settings.value(QStringLiteral("cache/thumbnails_kept_since_day"), 0).toInt();
+    // Internal state: what the last thumbnail pass kept, for Diagnostics across restarts.
+    m_thumbKeptSinceDay = settings.value(QStringLiteral("cache/thumbnails_kept_since_day"), 0).toInt();
 
     // Keep backend.dateBuckets in sync whenever PhotoRowModel recomputes rows for a new column count.
     connect(&m_rowModel, &PhotoRowModel::columnsChanged, this, &Backend::catalogUpdated);
@@ -164,10 +162,10 @@ void Backend::initialize(bool autoStartICloud) {
     m_reloadCoalesceTimer.setInterval(1200);
     connect(&m_reloadCoalesceTimer, &QTimer::timeout, this, [this] { reloadCatalog(ReloadKind::Delta); });
 
-    // Coalesce Tier-2 cache budget enforcement onto a 3-second single-shot timer off the GUI thread.
+    // Coalesce cache-limit passes onto a 3-second single-shot timer; they run off the GUI thread.
     m_budgetTimer.setSingleShot(true);
     m_budgetTimer.setInterval(3000);
-    connect(&m_budgetTimer, &QTimer::timeout, this, &Backend::runOriginalsBudgetEnforce);
+    connect(&m_budgetTimer, &QTimer::timeout, this, &Backend::runCacheLimitEnforce);
 
     // Auto-dismiss transient notices after 4 seconds (errors persist until dismissed).
     m_noticeTimer.setSingleShot(true);
@@ -210,8 +208,8 @@ void Backend::initialize(bool autoStartICloud) {
     connect(this, &Backend::catalogUpdated, this, &Backend::scheduleInfoUpdate);
     connect(this, &Backend::assetThumbReady, m_info.get(), &InfoPanel::thumbnailArrived);
 
-    // Trigger one background budget enforcement pass now that the database is open.
-    runOriginalsBudgetEnforce();
+    // One cache-limit pass now that the database is open.
+    runCacheLimitEnforce();
 
     SourceInfo icloudInfo;
     icloudInfo.sourceId = QStringLiteral("icloud");
@@ -492,8 +490,7 @@ void Backend::attachSource(PhotoSource *source) {
 
                 // Disk-use totals are summed off the GUI thread by that pass: summing
                 // cache_entries here took ~20 ms per download at 300k thumbnails.
-                if (tier != CacheTier::Thumb || m_thumbCapBytes)
-                    scheduleOriginalsBudgetEnforce();
+                scheduleCacheLimitEnforce();
             });
 
     connect(source, &PhotoSource::assetProgress, this,
@@ -1285,23 +1282,46 @@ void Backend::setDebugLogEnabled(bool enabled) {
     emit debugLogChanged();
 }
 
-void Backend::setOriginalsBudgetGb(int gb) {
-    const int clamped = qBound(1, gb, 100);
-    if (m_originalsBudgetGb == clamped)
-        return;
-    m_originalsBudgetGb = clamped;
-    m_cache.setOriginalsBudgetBytes(static_cast<qint64>(clamped) * 1024LL * 1024LL * 1024LL);
-    QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
-    settings.setValue(QStringLiteral("originalsBudgetGb"), clamped);
-    scheduleOriginalsBudgetEnforce();
-    emit cacheChanged();
+int Backend::cacheLimitGb() const {
+    if (!m_cacheLimitFixedBytes)
+        return 0;
+    return qMax(1, qRound(double(*m_cacheLimitFixedBytes) / double(cachelimit::kGiB)));
 }
 
-void Backend::scheduleOriginalsBudgetEnforce() {
+void Backend::setCacheLimitGb(int gb) {
+    const int wanted = gb <= 0 ? 0 : qMin(gb, cachelimit::kMaxFixedGb);
+    if (wanted == cacheLimitGb())
+        return;
+    cachelimit::writeFixedGb(m_opts.dataDir, wanted);
+    m_cacheLimitFixedBytes = cachelimit::readFixedBytes(m_opts.dataDir);
+    emit cacheChanged();
+    runCacheLimitEnforce();
+}
+
+double Backend::cacheLimitInForceGb() const {
+    return double(m_cacheLimit.limitBytes) / double(cachelimit::kGiB);
+}
+
+namespace {
+// The limit for what the cache holds now, from the disk the cache lives on.
+CacheLimit cacheLimitFor(const std::optional<qint64> &fixedBytes, const QString &cacheRoot,
+                         const ThumbnailDiskUsage &usage) {
+    const QStorageInfo disk(cacheRoot);
+    const bool known = disk.isValid() && disk.isReady();
+    const qint64 free = known && cachelimit::diskGuardEnabled() ? disk.bytesAvailable() : -1;
+    return cachelimit::compute(fixedBytes, known ? disk.bytesTotal() : 0, free, usage.thumbBytes,
+                               usage.originalsBytes);
+}
+} // namespace
+
+void Backend::scheduleCacheLimitEnforce() {
     m_budgetTimer.start();
 }
 
-void Backend::runOriginalsBudgetEnforce() {
+// Measures the cache, works out the limit from the disk, and evicts Tier 2 (LRU)
+// and the oldest thumbnails only when they are over their share. Under the limit,
+// a pass is one read of cache_entries on its own connection and one statvfs.
+void Backend::runCacheLimitEnforce() {
     if (!m_db.isOpen())
         return;
     if (m_budgetEnforceRunning) {
@@ -1314,24 +1334,31 @@ void Backend::runOriginalsBudgetEnforce() {
     QPointer<Backend> self(this);
     const QString dbPath = m_db.dbPath();
     const QString cacheRoot = m_cache.cacheRoot();
-    const std::optional<qint64> thumbCap = m_thumbCapBytes;
+    const std::optional<qint64> fixedLimit = m_cacheLimitFixedBytes;
     const QString settingsPath = QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini"));
     const std::atomic<bool> *stopping = &m_stopping; // ~Backend waits for m_ioPool
-    m_ioPool.start([self, locker, dbPath, cacheRoot, settingsPath, thumbCap, stopping] {
+    m_ioPool.start([self, locker, dbPath, cacheRoot, settingsPath, fixedLimit, stopping] {
         if (!self)
             return;
-        const int evicted = self->m_cache.enforceOriginalsBudget();
+        ThumbnailDiskUsage usage = ThumbnailCap::measure(dbPath);
+        const CacheLimit limit = cacheLimitFor(fixedLimit, cacheRoot, usage);
+        self->m_cache.setOriginalsBudgetBytes(limit.tier2BudgetBytes);
+        // The shared catalog connection (and its mutex) is only taken when Tier 2 is over.
+        int evicted = 0;
+        if (!usage.ok || usage.originalsBytes > limit.tier2BudgetBytes)
+            evicted = self->m_cache.enforceOriginalsBudget();
         ThumbnailCapResult cap;
-        if (thumbCap)
-            cap = ThumbnailCap::enforce(dbPath, cacheRoot, *thumbCap, stopping);
+        if (usage.ok && usage.thumbBytes > limit.thumbCapBytes)
+            cap = ThumbnailCap::enforce(dbPath, cacheRoot, limit.thumbCapBytes, stopping);
         // Internal state for Diagnostics after a restart, written here rather than on the GUI thread.
         if (cap.ran && cap.keptSinceDay > 0)
             QSettings(settingsPath, QSettings::IniFormat)
                 .setValue(QStringLiteral("cache/thumbnails_kept_since_day"), cap.keptSinceDay);
-        const ThumbnailDiskUsage usage = ThumbnailCap::measure(dbPath);
+        if (!usage.ok || evicted > 0 || cap.evicted > 0)
+            usage = ThumbnailCap::measure(dbPath);
         QMetaObject::invokeMethod(
             self.data(),
-            [self, evicted, cap, usage, locker] {
+            [self, evicted, cap, usage, limit, locker] {
                 if (!self)
                     return;
                 self->m_budgetEnforceRunning = false;
@@ -1339,25 +1366,25 @@ void Backend::runOriginalsBudgetEnforce() {
                     self->m_thumbKeptSinceDay = cap.keptSinceDay;
                     emit self->cacheChanged();
                 }
-                if (usage.ok)
-                    self->applyCacheStats(usage.thumbBytes, usage.thumbFiles, usage.originalsBytes);
+                self->applyCacheStats(usage, limit);
                 if (evicted > 0) {
                     self->appendDebugLog(
-                        QStringLiteral("Evicted %1 cached original/display files to stay within budget.")
-                            .arg(evicted));
+                        QStringLiteral("Cache limit: evicted %1 cached original/display/video files (Tier 2 budget %2 MB).")
+                            .arg(evicted)
+                            .arg(double(limit.tier2BudgetBytes) / (1024.0 * 1024.0), 0, 'f', 1));
                 }
                 if (cap.evicted > 0) {
                     self->appendDebugLog(
-                        QStringLiteral("Thumbnail cap: removed %1 of the oldest thumbnails (%2 MB); kept from %3.")
+                        QStringLiteral("Cache limit: removed %1 of the oldest thumbnails (%2 MB); kept from %3.")
                             .arg(cap.evicted)
                             .arg(double(cap.evictedBytes) / (1024.0 * 1024.0), 0, 'f', 1)
                             .arg(cap.keptSinceDay));
                 }
                 if (!cap.error.isEmpty())
-                    self->appendDebugLog(QStringLiteral("Thumbnail cap: %1").arg(cap.error));
+                    self->appendDebugLog(QStringLiteral("Cache limit: %1").arg(cap.error));
                 if (self->m_budgetEnforcePending) {
                     self->m_budgetEnforcePending = false;
-                    self->scheduleOriginalsBudgetEnforce();
+                    self->scheduleCacheLimitEnforce();
                 }
             },
             Qt::QueuedConnection);
@@ -1370,18 +1397,20 @@ void Backend::clearOriginalsCache() {
     auto locker = std::make_shared<QEventLoopLocker>();
     QPointer<Backend> self(this);
     const QString dbPath = m_db.dbPath();
-    m_ioPool.start([self, locker, dbPath] {
+    const QString cacheRoot = m_cache.cacheRoot();
+    const std::optional<qint64> fixedLimit = m_cacheLimitFixedBytes;
+    m_ioPool.start([self, locker, dbPath, cacheRoot, fixedLimit] {
         if (!self)
             return;
         const int removed = self->m_cache.clearOriginalsTier();
         const ThumbnailDiskUsage usage = ThumbnailCap::measure(dbPath);
+        const CacheLimit limit = cacheLimitFor(fixedLimit, cacheRoot, usage);
         QMetaObject::invokeMethod(
             self.data(),
-            [self, removed, usage, locker] {
+            [self, removed, usage, limit, locker] {
                 if (!self)
                     return;
-                if (usage.ok)
-                    self->applyCacheStats(usage.thumbBytes, usage.thumbFiles, usage.originalsBytes);
+                self->applyCacheStats(usage, limit);
                 self->appendDebugLog(QStringLiteral("Cleared originals cache (%1 files removed).").arg(removed));
                 self->setNotice(tr("Cleared cached originals"));
             },
@@ -1395,28 +1424,39 @@ void Backend::refreshCacheStats() {
     auto locker = std::make_shared<QEventLoopLocker>();
     QPointer<Backend> self(this);
     const QString dbPath = m_db.dbPath();
-    m_ioPool.start([self, locker, dbPath] {
+    const QString cacheRoot = m_cache.cacheRoot();
+    const std::optional<qint64> fixedLimit = m_cacheLimitFixedBytes;
+    m_ioPool.start([self, locker, dbPath, cacheRoot, fixedLimit] {
         const ThumbnailDiskUsage usage = ThumbnailCap::measure(dbPath);
+        const CacheLimit limit = cacheLimitFor(fixedLimit, cacheRoot, usage);
         QMetaObject::invokeMethod(
             self.data(),
-            [self, usage, locker] {
-                if (self && usage.ok)
-                    self->applyCacheStats(usage.thumbBytes, usage.thumbFiles, usage.originalsBytes);
+            [self, usage, limit, locker] {
+                if (self)
+                    self->applyCacheStats(usage, limit);
             },
             Qt::QueuedConnection);
     });
 }
 
-void Backend::applyCacheStats(qint64 thumbBytes, int thumbFiles, qint64 originalsBytes) {
-    if (thumbBytes == m_lastThumbBytes && thumbFiles == m_thumbFiles && originalsBytes == m_lastOriginalsBytes)
+void Backend::applyCacheStats(const ThumbnailDiskUsage &usage, const CacheLimit &limit) {
+    const bool limitChanged = limit.limitBytes != m_cacheLimit.limitBytes || limit.lowDisk != m_cacheLimit.lowDisk;
+    m_cacheLimit = limit;
+    if (!usage.ok) {
+        if (limitChanged)
+            emit cacheChanged();
         return;
-    m_lastThumbBytes = thumbBytes;
-    m_thumbFiles = thumbFiles;
-    m_lastOriginalsBytes = originalsBytes;
+    }
+    if (!limitChanged && usage.thumbBytes == m_lastThumbBytes && usage.thumbFiles == m_thumbFiles
+        && usage.originalsBytes == m_lastOriginalsBytes)
+        return;
+    m_lastThumbBytes = usage.thumbBytes;
+    m_thumbFiles = usage.thumbFiles;
+    m_lastOriginalsBytes = usage.originalsBytes;
     emit cacheChanged();
 }
 
-// Last values summed off the GUI thread (refreshCacheStats or a budget pass).
+// Last values summed off the GUI thread (refreshCacheStats or a cache-limit pass).
 double Backend::cacheThumbMb() const {
     return static_cast<double>(qMax<qint64>(0, m_lastThumbBytes)) / (1024.0 * 1024.0);
 }
@@ -1430,10 +1470,6 @@ double Backend::thumbnailProjectedMb() const {
         return 0;
     const double perFile = double(m_lastThumbBytes) / m_thumbFiles;
     return perFile * qMax(m_allCount, m_thumbFiles) / (1024.0 * 1024.0);
-}
-
-double Backend::thumbnailCapGb() const {
-    return m_thumbCapBytes ? double(*m_thumbCapBytes) / (1024.0 * 1024.0 * 1024.0) : 0.0;
 }
 
 QDate Backend::thumbnailsKeptSince() const {
