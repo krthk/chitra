@@ -4008,6 +4008,96 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // Zooming in fast at a corner and straight back out: the photo glides between notches,
+    // never shows a gap past an edge it overflows, never leaves the viewport, and drifts back
+    // to centre in step with the scale instead of snapping there at fit.
+    void viewerFastZoomStaysInBoundsAndGlidesHome() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("viewer-zoom-glide", "en", false, seedZoomCatalog));
+        doubleClick(ui.window, ui.visibleTile("local:qa|zoom-0"));
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        auto *zoom = named(ui.root, "viewerZoom");
+        QVERIFY(zoom);
+        QTRY_COMPARE(named(ui.root, "viewerImage")->property("status").toInt(), 1);
+        QTRY_COMPARE(ui.backend->viewerContentWidth(), 2400);
+        QTRY_VERIFY(!zoom->property("userZoomed").toBool());
+
+        const auto num = [&](const char *p) { return zoom->property(p).toReal(); };
+        const qreal fit = num("fitScale");
+        const qreal W = zoom->width();
+        const qreal H = zoom->height();
+        // Photo centre's distance from the viewport centre, per axis.
+        const auto offset = [&] {
+            const qreal s = num("zoomScale");
+            return QPointF(num("originX") + 2400 * s / 2 - W / 2, num("originY") + 1600 * s / 2 - H / 2);
+        };
+        QStringList violations;
+        bool zoomingOut = false;
+        QPointF startOffset;
+        qreal startScale = 0;
+        const auto check = [&] {
+            const qreal s = num("zoomScale");
+            const qreal ox = num("originX");
+            const qreal oy = num("originY");
+            const qreal sw = 2400 * s;
+            const qreal sh = 1600 * s;
+            const qreal eps = 0.5;
+            const bool xOk = sw > W ? (ox <= eps && ox >= W - sw - eps) : (ox >= -eps && ox <= W - sw + eps);
+            const bool yOk = sh > H ? (oy <= eps && oy >= H - sh - eps) : (oy >= -eps && oy <= H - sh + eps);
+            if (!xOk || !yOk)
+                violations << QStringLiteral("out of bounds: scale %1 origin %2,%3").arg(s).arg(ox).arg(oy);
+            if (zoomingOut && startScale > fit) {
+                const qreal t = std::max(0.0, (s - fit) / (startScale - fit));
+                const QPointF o = offset();
+                if (std::abs(o.x()) > std::abs(startOffset.x()) * t + 1
+                    || std::abs(o.y()) > std::abs(startOffset.y()) * t + 1)
+                    violations << QStringLiteral("off centre: scale %1 offset %2,%3 allowed %4,%5")
+                                      .arg(s).arg(o.x()).arg(o.y())
+                                      .arg(std::abs(startOffset.x()) * t).arg(std::abs(startOffset.y()) * t);
+            }
+        };
+        const auto frames = QObject::connect(ui.window, &QQuickWindow::afterAnimating, ui.window, check);
+        const auto disconnect = qScopeGuard([&] { QObject::disconnect(frames); });
+
+        // Near the photo's top-left corner, where an anchored zoom-out used to open gaps.
+        const auto sceneFor = [&](qreal cx, qreal cy) {
+            const qreal s = num("zoomScale");
+            return zoom->mapToScene(QPointF(num("originX") + cx * s, num("originY") + cy * s)).toPoint();
+        };
+        const QPoint corner = sceneFor(120, 120);
+        for (int i = 0; i < 4; ++i) {
+            wheelAt(ui.window, corner, 120);
+            check();
+        }
+        // Notches glide instead of jumping, and add up while in flight.
+        QVERIFY(zoom->property("zoomAnimating").toBool());
+        QVERIFY(num("zoomScale") < fit * std::pow(1.25, 4) * 0.999);
+        QTRY_VERIFY(!zoom->property("zoomAnimating").toBool());
+        QVERIFY2(std::abs(num("zoomScale") - fit * std::pow(1.25, 4)) < 1e-3 * fit,
+                 qPrintable(QStringLiteral("scale %1, fit %2").arg(num("zoomScale")).arg(fit)));
+        check();
+
+        // Flick straight back out.
+        startScale = num("zoomScale");
+        startOffset = offset();
+        QVERIFY2(std::abs(startOffset.x()) > 5 || std::abs(startOffset.y()) > 5, "zoom stayed centred");
+        zoomingOut = true;
+        for (int i = 0; i < 6; ++i) {
+            wheelAt(ui.window, corner, -120);
+            check();
+        }
+        QTRY_VERIFY(!zoom->property("zoomAnimating").toBool());
+        check();
+        QVERIFY(!zoom->property("userZoomed").toBool());
+        QVERIFY(std::abs(num("zoomScale") - fit) < 1e-6);
+        QVERIFY2(violations.isEmpty(), qPrintable(violations.mid(0, 5).join('\n')));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void viewerZoomsAtCursorAndPans() {
         UiHarness ui;
         const auto failureShot = qScopeGuard([&] {
@@ -4052,7 +4142,8 @@ private slots:
             return frame.rect().contains(px) ? frame.pixelColor(px) : QColor();
         };
 
-        const QPoint anchor = sceneFor(200, 200);
+        // Vertically centred, so keeping the photo's edges clamped never moves this point.
+        const QPoint anchor = sceneFor(600, 800);
         const QPointF contentBefore = contentAt(anchor);
         const qreal scaleBefore = zoom->property("zoomScale").toReal();
         const QColor before = pixelAt(anchor);
@@ -4073,6 +4164,7 @@ private slots:
         const qreal fit = zoom->property("fitScale").toReal();
         for (int i = 0; i < 8; ++i)
             wheelAt(ui.window, anchor, -240);
+        QTRY_VERIFY(!zoom->property("zoomAnimating").toBool());
         QVERIFY(zoom->property("zoomScale").toReal() >= fit * 0.99);
         QVERIFY(!zoom->property("userZoomed").toBool());
 
@@ -4145,6 +4237,7 @@ private slots:
         QPoint checker = sceneFor(1000.5, 800.5);
         for (int i = 0; i < 14 && zoom->property("zoomScale").toReal() < oneToOne * 3.0; ++i) {
             wheelAt(ui.window, checker, 240);
+            QTRY_VERIFY(!zoom->property("zoomAnimating").toBool());
             checker = sceneFor(1000.5, 800.5);
         }
         QVERIFY2(zoom->property("zoomScale").toReal() >= oneToOne * 2.5, "zoom did not reach the checker");
@@ -4154,10 +4247,23 @@ private slots:
             ui.window->update();
             QVERIFY(rendered.wait(2000));
         }
+        // The detail is filtered smoothly (nearest-neighbour turned a zoom into blocks), so a
+        // one-pixel checker blends a little at a screen pixel off the texel centre. A detail
+        // misplaced by a source pixel would swap dark and light outright.
         const QColor dark = pixelAt(sceneFor(1000.5, 800.5));
         const QColor light = pixelAt(sceneFor(1001.5, 800.5));
-        QVERIFY2(dark.red() < 40 && light.red() > 200,
+        QVERIFY2(dark.red() < 70 && light.red() > 170,
                  qPrintable(QStringLiteral("detail pixels %1 / %2").arg(dark.name(), light.name())));
+        {
+            // The decoded region sits on whole pixels of the file, which is what the provider
+            // decodes; a fractional rect would be stretched over it and shift the detail.
+            auto *detail = named(ui.root, zoom->property("detailSlot").toInt() == 0 ? "viewerDetailA" : "viewerDetailB");
+            QVERIFY(detail);
+            for (const char *p : {"cx", "cy", "cw", "ch"}) {
+                const qreal v = detail->property(p).toReal();
+                QVERIFY2(std::abs(v - std::round(v)) < 1e-6, qPrintable(QStringLiteral("%1 = %2").arg(p).arg(v)));
+            }
+        }
         QVERIFY(ui.snapshot("zoomed"));
 
         // A pan loads the new region in the hidden slot and then frees the one it replaces,
