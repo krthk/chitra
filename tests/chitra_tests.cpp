@@ -3439,6 +3439,65 @@ private slots:
         QCOMPARE(cache.originalsTierBytes(), 0);
     }
 
+    void backendStreamsMediumVideoAndFallsBackWithoutStaleEvents() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("data"));
+        {
+            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud", "{}", 0, 0}));
+            chitra::LightAsset asset;
+            asset.sourceId = "icloud";
+            asset.assetId = "stream-video";
+            asset.filename = "SYNTHETIC.MOV";
+            asset.flags = chitra::FlagVideo;
+            asset.captureEpochMs = 1796800004000LL;
+            asset.localDay = 20261209;
+            asset.width = 640;
+            asset.height = 480;
+            QVERIFY(db.syncLocalAssets("icloud", {asset}));
+        }
+        const QString fake = dir.filePath("stream-sidecar");
+        QVERIFY(write(fake, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "args = sys.argv[1:]\n"
+            "cache = Path(args[args.index('--cache-dir') + 1])\n"
+            "def emit(obj): print(json.dumps(obj), flush=True)\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    cmd = msg.get('cmd')\n"
+            "    if cmd == 'hello': emit({'event': 'hello', 'video_streaming': True})\n"
+            "    elif cmd == 'auth_resume': emit({'event': 'auth_state', 'state': 'authenticated'})\n"
+            "    elif cmd == 'open_video':\n"
+            "        rid = msg['request_id']\n"
+            "        emit({'event': 'video_stream_ready', 'asset_id': msg['asset_id'], 'request_id': rid - 1, 'url': 'http://127.0.0.1:9/stale'})\n"
+            "        emit({'event': 'video_stream_ready', 'asset_id': msg['asset_id'], 'request_id': rid, 'url': 'http://127.0.0.1:9/medium'})\n"
+            "    elif cmd == 'fetch_assets' and msg.get('tier') == 'video':\n"
+            "        target = cache / 'videos/test.mp4'\n"
+            "        target.parent.mkdir(parents=True, exist_ok=True)\n"
+            "        target.write_bytes(b'synthetic-video')\n"
+            "        emit({'event': 'asset_ready', 'asset_id': 'stream-video', 'tier': 'video', 'rel_path': 'videos/test.mp4'})\n"
+            "    elif cmd == 'shutdown': break\n")));
+        QVERIFY(QFile::setPermissions(fake, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        auto opts = backendOptions(dir, false);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = fake;
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        backend.openViewer(0);
+        QTRY_COMPARE(backend.viewerMediaUrl(), QString("http://127.0.0.1:9/medium"));
+        QVERIFY(!backend.viewerMediaLoading());
+        QVERIFY(!QFileInfo::exists(dir.filePath("cache/videos/test.mp4")));
+        backend.fallbackViewerStream();
+        QTRY_VERIFY(backend.viewerMediaUrl().startsWith("file:"));
+        QVERIFY(QFileInfo::exists(dir.filePath("cache/videos/test.mp4")));
+        backend.closeViewer();
+        QVERIFY(backend.viewerMediaUrl().isEmpty());
+    }
+
     void backendVideoAndLivePhotoViewerLifecycle() {
         QTemporaryDir dir;
         QVERIFY(QDir(dir.path()).mkpath("data"));

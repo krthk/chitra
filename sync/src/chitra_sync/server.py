@@ -591,6 +591,11 @@ class SyncServer:
         self._lib_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._auth_ready = threading.Event()
+        self._video_lock = threading.Lock()
+        self._video_generation = 0
+        self._video_stream: Any = None
+        self._video_pending: tuple[str, Any, int] | None = None
+        self._video_resolver: threading.Thread | None = None
         # The UI's `icloud.writes` switch, sent with `hello`. Off until the UI turns it on.
         self._icloud_writes = False
         self._sync_thread: threading.Thread | None = None
@@ -833,6 +838,7 @@ class SyncServer:
 
     def shutdown(self) -> None:
         self._stop_event.set()
+        self._close_video()
         with self._resolve_cond:
             self._resolve_cond.notify_all()
         with self._dl_cond:
@@ -852,7 +858,8 @@ class SyncServer:
         if cmd == "hello":
             # A v1 UI sends no icloud_writes, so writes stay off for it.
             self._icloud_writes = msg.get("icloud_writes") is True
-            self._emit({"event": "hello", "id": req_id, "protocol": PROTOCOL_VERSION, "ok": True})
+            self._emit({"event": "hello", "id": req_id, "protocol": PROTOCOL_VERSION, "ok": True,
+                        "video_streaming": True})
             self._emit_capabilities()
             return
         if cmd == "shutdown":
@@ -860,7 +867,21 @@ class SyncServer:
             self._emit({"event": "shutdown", "id": req_id, "ok": True})
             return
         if cmd == "sign_out":
+            self._close_video()
             self._do_sign_out()
+            return
+        if cmd == "open_video":
+            self._close_video()
+            with self._video_lock:
+                self._video_pending = (str(msg.get("asset_id") or ""), msg.get("request_id"),
+                                       self._video_generation)
+                if self._video_resolver is None:
+                    self._video_resolver = threading.Thread(target=self._resolve_video_loop,
+                                                           daemon=True, name="chitra-video-resolve")
+                    self._video_resolver.start()
+            return
+        if cmd == "close_video":
+            self._close_video()
             return
         if cmd == "auth_resume":
             apple_id = str(msg.get("apple_id") or "").strip().lower()
@@ -898,6 +919,74 @@ class SyncServer:
             return
 
         self._emit({"event": "error", "id": req_id, "code": "unknown_cmd", "message": f"Unknown command: {cmd}"})
+
+    def _close_video(self) -> None:
+        with self._video_lock:
+            self._video_generation += 1
+            self._video_pending = None
+            stream, self._video_stream = self._video_stream, None
+        if stream is not None:
+            stream.close()
+
+    def _resolve_video_loop(self) -> None:
+        while True:
+            with self._video_lock:
+                pending, self._video_pending = self._video_pending, None
+                if pending is None or self._stop_event.is_set():
+                    self._video_resolver = None
+                    return
+            self._prepare_video_stream(*pending)
+
+    def _prepare_video_stream(self, asset_id: str, request_id: Any, generation: int) -> None:
+        from .videostream import VideoStream  # Optional: no listener or imports at startup.
+
+        info = self.db.lookup_asset_zone(asset_id) or {}
+        source_id = str(info.get("source_id") or "icloud")
+
+        def report(event: str, **extra: Any) -> None:
+            with self._video_lock:
+                if generation == self._video_generation and not self._stop_event.is_set():
+                    self._emit({"event": event, "source_id": source_id, "asset_id": asset_id,
+                                "request_id": request_id, **extra})
+
+        try:
+            found = self._lookup_live_asset(asset_id, wait_for_batch=False, tier="video")
+            with self._video_lock:
+                if generation != self._video_generation or self._stop_event.is_set():
+                    return
+            if found is None:
+                raise RuntimeError("Video rendition unavailable")
+            _, asset = found
+            # Rendered clips preserve trims/slo-mo. Never silently select small quality.
+            rendered = [(field, url) for field, url in self._adjusted_video_urls(asset)
+                        if field in ("resVidMedRes", "resVidFullRes")]
+            versions = getattr(asset, "versions", {}) or {}
+            urls = [url for _, url in rendered]
+            if not urls:
+                urls = [str(versions[v]["url"]) for v in ("medium", "original")
+                        if versions.get(v, {}).get("url")]
+            session = getattr(getattr(asset, "_service", None), "session", None)
+            if not urls or session is None:
+                raise RuntimeError("Video streaming unavailable")
+            url = urls[0]
+
+            def open_range(byte_range: str) -> Any:
+                # A failed/expired URL falls back to a fresh complete download. Do not
+                # splice bytes from newly resolved representations into active playback.
+                return session.get(url, headers={"Range": byte_range, "Accept-Encoding": "identity"},
+                                   stream=True, timeout=(15, 30))
+
+            stream = VideoStream(open_range, lambda _reason: report("video_stream_failed"))
+            with self._video_lock:
+                accepted = generation == self._video_generation and not self._stop_event.is_set()
+                if accepted:
+                    self._video_stream = stream
+                    self._emit({"event": "video_stream_ready", "source_id": source_id,
+                                "asset_id": asset_id, "request_id": request_id, "url": stream.url})
+            if not accepted:
+                stream.close()
+        except Exception:
+            report("video_stream_failed")
 
     def _do_sign_out(self) -> None:
         self._auth_ready.clear()

@@ -278,6 +278,7 @@ public:
     // derivative. Edited photos, local files and a failed fetch are no-ops (no error dialog).
     Q_INVOKABLE void requestViewerOriginal();
     Q_INVOKABLE void retryViewerMedia();
+    Q_INVOKABLE void fallbackViewerStream();
     Q_INVOKABLE void startLivePhotoPlayback();
     Q_INVOKABLE void stopLivePhotoPlayback();
     Q_INVOKABLE void toggleLivePhotoPlayback();

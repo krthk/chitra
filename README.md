@@ -8,6 +8,12 @@ Chitra opens in under half a second, syncs your iCloud Photos library (`PrimaryS
 
 ## Features (v0.1 MVP)
 
+- **Loading prototype:** uncached grid photos show a quiet photo placeholder;
+  delayed thumbnails fade in while cached ones remain immediate. Uncached videos
+  try medium-quality playback before the full file arrives, with buffering
+  feedback and complete-download fallback. Streamed clips are not automatically
+  cached for offline playback; Live Photos and original export keep their existing paths.
+
 - **Native C++ / Qt Quick UI:** GPU-accelerated Scene Graph, virtualized date-grouped flattened row model built for 50k+ items, right-edge year/month scrubber, and live Omarchy theme, window rounding, and language integration.
 - **Direct iCloud Photos Sync (`chitra-sync`):** Isolated Python sidecar over stdio JSON-lines + SQLite WAL. Supports Apple SRP-6a login, 2FA + trusted sessions, `PrimarySync` + `SharedSync-*` Shared Libraries, newest-first initial crawl, and `changes/zone` incremental updates with tombstones.
 - **iCloud Albums & Shared Albums:** Syncs your personal iCloud albums (including nested folders via `CPLAlbum` / `CPLContainerRelation`) and iCloud Shared Albums (`sharedstreams`), shown in the sidebar with cover thumbnails, counts, and collapsible folders without mixing Shared Album items into `All Photos`. Albums default to Last Updated order; the Sort menu also offers photo count, alphabetical order, and Apple order, and remembers your choice.

@@ -1803,6 +1803,60 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    void delayedGridThumbnailKeepsPlaceholderThenShowsCorrectPixels() {
+        UiHarness ui;
+        const QString red = ui.dir.filePath("red.png");
+        const QString release = ui.dir.filePath("release-thumbnails");
+        const QString mock = ui.dir.filePath("delayed-sync");
+        QVERIFY(saveSolidPng(red, QColor("#d02040")));
+        const QByteArray script = QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, os, shutil, sys, time\n"
+            "from pathlib import Path\n"
+            "args = sys.argv[1:]\n"
+            "cache = Path(args[args.index('--cache-dir') + 1])\n"
+            "red, release = ") + QStringLiteral("'%1', '%2'\n").arg(red, release).toUtf8() + QByteArray(
+            "def emit(obj):\n"
+            "    print(json.dumps(obj), flush=True)\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    if msg.get('cmd') == 'auth_resume':\n"
+            "        emit({'event': 'auth_state', 'state': 'authenticated'})\n"
+            "    elif msg.get('cmd') == 'fetch_assets' and msg.get('tier') == 'thumb':\n"
+            "        while not os.path.exists(release): time.sleep(0.01)\n"
+            "        for aid in msg.get('asset_ids', []):\n"
+            "            rel = 'thumbs/test/' + aid + '.png'\n"
+            "            target = cache / rel\n"
+            "            target.parent.mkdir(parents=True, exist_ok=True)\n"
+            "            shutil.copy(red, target)\n"
+            "            emit({'event': 'asset_ready', 'asset_id': aid, 'tier': 'thumb', 'rel_path': rel, 'cache_key': 't-' + aid})\n"
+            "    elif msg.get('cmd') == 'shutdown': break\n");
+        QVERIFY(writeFile(mock, script));
+        QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(ui.init("delayed-grid", "en", false, seedCappedICloud, mock, true));
+        ui.verifyTileRenderedColor("icloud|new-0", isGreenPixel, "warm thumbnail stays immediate");
+        auto *warm = ui.visibleTile("icloud|new-0");
+        QVERIFY(warm);
+        auto *warmImage = named(warm, "tileThumbnail");
+        QVERIFY(warmImage);
+        QVERIFY(!warmImage->property("delayedLoad").toBool());
+        auto *tile = ui.visibleTile("icloud|old-0");
+        QVERIFY(tile);
+        auto *image = named(tile, "tileThumbnail");
+        QVERIFY(image);
+        QTRY_VERIFY(image->property("delayedLoad").toBool());
+        QCOMPARE(image->opacity(), 0.0);
+        QVERIFY(named(tile, "tilePhotoPlaceholder"));
+        const QSizeF size = tile->size();
+        QVERIFY(ui.snapshot("waiting"));
+        QVERIFY(writeFile(release, "ready"));
+        ui.verifyTileRenderedColor("icloud|old-0", isRedPixel, "delayed thumbnail has correct asset pixels");
+        QTRY_COMPARE(image->opacity(), 1.0);
+        QCOMPARE(tile->size(), size);
+        QVERIFY(image->property("delayedLoad").toBool());
+        QVERIFY(ui.snapshot("ready"));
+    }
+
     // 9. F0.8c offline: with no sidecar, an evicted thumbnail's tile shows its placeholder
     //    background (no stale or broken image), is asked for once, and is not retried in a loop.
     void thumbnailCapOfflineShowsPlaceholderWithoutRetrying() {
@@ -1835,7 +1889,7 @@ private slots:
             ui.window->update();
             rendered.wait(1500);
             const QImage frame = ui.window->grabWindow();
-            const QPointF pos = tile->mapToScene(QPointF(tile->width() / 2, tile->height() / 2));
+            const QPointF pos = tile->mapToScene(QPointF(tile->width() / 4, tile->height() / 4));
             const QColor pixel = frame.pixelColor((pos * frame.devicePixelRatio()).toPoint());
             const QColor placeholder = tile->property("color").value<QColor>();
             QVERIFY2(qAbs(pixel.red() - placeholder.red()) < 8 && qAbs(pixel.green() - placeholder.green()) < 8
@@ -2202,6 +2256,83 @@ private slots:
 
     // 7. In-app video & Live Photo playback: lazy Loader, play/pause/mute/frame-step, offline fallback,
     //    Live Photo button + Shift+Space + auto-return on end-of-clip + press-and-hold.
+    void videoStreamsBeforeCompleteDownloadAndShowsBuffering() {
+        UiHarness ui;
+        const QString clip = ui.dir.filePath("medium.mp4");
+        QProcess encode;
+        encode.start(QStandardPaths::findExecutable("ffmpeg"), {"-y", "-loglevel", "error", "-f", "lavfi",
+                     "-i", "color=c=0x20d040:s=160x120:r=15:d=10", "-c:v", "mpeg4", "-movflags", "+faststart", clip});
+        QVERIFY(encode.waitForFinished(15000));
+        QCOMPARE(encode.exitCode(), 0);
+        {
+            QFile file(clip);
+            QVERIFY(file.open(QIODevice::Append));
+            // A valid free box makes the resource large while keeping known pixels cheap.
+            QVERIFY(file.write(QByteArray::fromHex("0100000866726565")) == 8);
+            QCOMPARE(file.write(QByteArray(16 * 1024 * 1024, '\0')), 16 * 1024 * 1024);
+        }
+        const QString start = ui.dir.filePath("start");
+        const QString finish = ui.dir.filePath("finish");
+        const QString counter = ui.dir.filePath("bytes");
+        const QString mock = ui.dir.filePath("stream-sync");
+        const QString helper = QFINDTESTDATA("stream_sidecar.py");
+        QVERIFY(!helper.isEmpty());
+        const QByteArray script = QStringLiteral(
+            "#!/usr/bin/env python3\nimport runpy, sys\n"
+            "sys.argv += ['--clip', '%1', '--counter', '%2', '--start', '%3', '--finish', '%4']\n"
+            "runpy.run_path('%5', run_name='__main__')\n").arg(clip, counter, start, finish, helper).toUtf8();
+        QVERIFY(writeFile(mock, script));
+        QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(ui.init("streamed-video", "en", false, [&](const QString &data, const QString &root) {
+            chitra::CatalogDb db(QDir(data).filePath("catalog.db"));
+            if (!db.open() || !db.upsertSource({"icloud", "icloud", "iCloud", "{}", 0, 0}))
+                return false;
+            chitra::LightAsset asset;
+            asset.sourceId = "icloud"; asset.assetId = "stream"; asset.filename = "SYNTHETIC.MOV";
+            asset.captureEpochMs = 1796800004000LL; asset.localDay = 20261209;
+            asset.width = 160; asset.height = 120; asset.flags = chitra::FlagVideo; asset.thumbChecksum = "poster";
+            chitra::CacheManager cache(&db, QDir(root).filePath("cache"));
+            QImage poster(160, 120, QImage::Format_RGB32); poster.fill(QColor("#2060c8"));
+            QByteArray bytes; QBuffer buffer(&bytes); buffer.open(QIODevice::WriteOnly); poster.save(&buffer, "PNG");
+            return db.syncLocalAssets("icloud", {asset})
+                && !cache.storeBytes("poster", chitra::CacheTier::Thumb, "png", bytes).isEmpty()
+                && !cache.storeBytes("icloud|stream", chitra::CacheTier::Display, "png", bytes).isEmpty();
+        }, mock, true));
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        QTRY_VERIFY(ui.visibleTile("icloud|stream"));
+        doubleClick(ui.window, ui.visibleTile("icloud|stream"));
+        QTRY_VERIFY(ui.backend->viewerMediaUrl().startsWith("http://127.0.0.1:"));
+        QQuickItem *player = nullptr;
+        QTRY_VERIFY((player = named(ui.root, "videoPlayerView")));
+        auto *busy = named(player, "videoBufferingStatus");
+        QVERIFY(busy);
+        QTRY_VERIFY(busy->isVisible());
+        QVERIFY(!player->property("showingFrame").toBool());
+        QVERIFY(writeFile(start, "ready"));
+        QTRY_VERIFY_WITH_TIMEOUT(player->property("positionMs").toInt() > 0, 10000);
+        QTRY_VERIFY(player->property("showingFrame").toBool());
+        QFile bytesFile(counter); QVERIFY(bytesFile.open(QIODevice::ReadOnly));
+        qint64 transferred = 0;
+        for (const auto &line : bytesFile.readAll().split('\n')) transferred += line.toLongLong();
+        QVERIFY(transferred > 0 && transferred < QFileInfo(clip).size());
+        if (!isOffscreenPlatform()) {
+            auto *output = named(player, "videoOutput");
+            QVERIFY(output);
+            const QPointF center = output->mapToScene(QPointF(output->width() / 2, output->height() / 2));
+            QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                const QImage frame = ui.window->grabWindow();
+                return isGreenPixel(frame.pixelColor((center * frame.devicePixelRatio()).toPoint()));
+            })(), 5000);
+            QVERIFY(ui.snapshot("first-frame"));
+        }
+        QVERIFY(writeFile(finish, "ready"));
+        QVERIFY(QMetaObject::invokeMethod(player, "seekBy", Q_ARG(QVariant, QVariant(3000))));
+        QTRY_VERIFY(player->property("positionMs").toInt() >= 3000);
+        QTest::keyClick(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+        QVERIFY(!QFileInfo::exists(ui.dir.filePath("cache/videos")));
+    }
+
     void videoAndLivePhotoViewerPlayback() {
         const QString ffmpegBin = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
         QVERIFY2(!ffmpegBin.isEmpty(), "ffmpeg is required (dependency of qt6-multimedia-ffmpeg)");
