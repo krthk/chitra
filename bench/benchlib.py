@@ -12,7 +12,8 @@ thresholds are max(policy floor, 4 x the noise measured by running a commit
 against itself on CI, bench/noise.json):
 
 * ``count``         QObjects created and SQL statements run per stage. Any increase
-                    above the noise is a regression.
+                    above the noise gates only when the head samples all exceed
+                    the observed base range; overlapping increases are reported.
 * ``instructions``  callgrind instruction counts of hot paths; ``size``: binary size.
 * ``memory``        RSS.
 * ``time``          wall-clock. Gates only when calibration can distinguish the
@@ -500,7 +501,15 @@ def compare(doc: dict[str, Any], noise: dict[str, Any] | None = None,
         row["change_pct"] = round(change, 2) if math.isfinite(change) else change
         row["detail"] = (row["detail"] + "; " if row["detail"] else "") + _fmt_pct(change)
         limits = thresholds(name, noise)
-        if cls == "time":
+        # Async stage boundaries can count different amounts of healthy work. A
+        # head value already observed on the base does not establish growth, even
+        # if three medians happen to land on opposite sides of that variation.
+        count_supported = cls != "count" or min(v for v in head_vals if v is not None) > max(
+            v for v in base_vals if v is not None)
+        if cls == "count" and not count_supported and change > limits["warn"]:
+            row["status"] = "report"
+            row["detail"] += "; overlapping work-count ranges, reported only"
+        elif cls == "time":
             slower, compared = _consistency(base_vals, head_vals)
             row["detail"] += f" (slower in {slower}/{compared} rounds)"
             if not timing_gate(name, noise, compared):
@@ -523,7 +532,7 @@ def compare(doc: dict[str, Any], noise: dict[str, Any] | None = None,
         # Drift is independent of the PR acceptance bands: several individually
         # acceptable steps can cross +10% before a single step crosses +20%.
         if mode == "drift" and change > DRIFT_THRESHOLD_PCT and (
-                cls != "time" or timing_gate(name, noise, compared)):
+                cls != "time" or timing_gate(name, noise, compared)) and count_supported:
             row["status"] = "drift"
         if over_limit:
             row["status"] = "fail"  # a limit guards a known bug: no Perf-Accepted overrides it
