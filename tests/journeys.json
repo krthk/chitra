@@ -5,7 +5,7 @@
       "id": "cold-start",
       "name": "Cold start to a drawn grid",
       "steps": ["installed-smoke"],
-      "bench": ["cold_start_first_grid_ms", "rss_after_startup_mb", "startup_modules.qt"]
+      "bench": ["cold_start_first_grid_ms", "rss_after_startup_mb", "startup_modules.qt", "binary_size_bytes"]
     },
     {
       "id": "timeline-scroll",
@@ -20,14 +20,14 @@
       "name": "Jump to a month with the scrubber",
       "qt": ["chitra_ui_tests::scrubberViewportAndReflow", "chitra_ui_tests::resizeKeepsAnchorFocusAndSelection",
              "chitra_ui_tests::compressedViewsYearsMonthsAllPhotosDrilldown"],
-      "bench": ["layout_recompute_p50_ms"]
+      "bench": ["layout_recompute_p50_ms", "layout_recompute_instructions"]
     },
     {
       "id": "viewer",
       "name": "Open a photo and step next/previous",
       "qt": ["chitra_ui_tests::selectionViewerClipboardAndExport",
              "chitra_ui_tests::viewerRefitsAfterContentSizeProbe"],
-      "bench": ["viewer_open_ms", "viewer_next_p50_ms"]
+      "bench": ["viewer_open_ms", "viewer_next_p50_ms", "viewer_decode_instructions"]
     },
     {
       "id": "video",
@@ -39,7 +39,7 @@
       "name": "Navigate and sort albums",
       "qt": ["chitra_ui_tests::albumsSidebarFolderToggleAndAlbumFiltering", "chitra_ui_tests::albumsSortDropdownAndCoverThumbRefresh",
              "chitra_tests::albumQueriesScaleWithAlbumSizeNotLibrarySize"],
-      "bench": ["album_open_p95_ms", "album_switch_call_p50_ms", "album_sort_call_p50_ms"]
+      "bench": ["album_open_p95_ms", "album_switch_call_p50_ms", "album_sort_call_p50_ms", "album_sort_instructions"]
     },
     {
       "id": "drag-out",

@@ -1,0 +1,139 @@
+{
+  "runs": 20,
+  "failed_runs": 10,
+  "metrics": {
+    "album_back_to_library_p95_ms": {
+      "runs": 10,
+      "sigma_pct": 63.877,
+      "max_abs_pct": 200.24,
+      "consistently_slower_runs": 3
+    },
+    "album_open_p95_ms": {
+      "runs": 10,
+      "sigma_pct": 15.131,
+      "max_abs_pct": 33.76,
+      "consistently_slower_runs": 0
+    },
+    "album_sort_call_p50_ms": {
+      "runs": 10,
+      "sigma_pct": 3.191,
+      "max_abs_pct": 6.33,
+      "consistently_slower_runs": 2
+    },
+    "album_sort_instructions": {
+      "runs": 10,
+      "sigma_pct": 0.436,
+      "max_abs_pct": 1.14
+    },
+    "album_switch_call_p50_ms": {
+      "runs": 10,
+      "sigma_pct": 5.144,
+      "max_abs_pct": 13.79,
+      "consistently_slower_runs": 2
+    },
+    "binary_size_bytes": {
+      "runs": 10,
+      "sigma_pct": 0.0,
+      "max_abs_pct": 0.0
+    },
+    "browse_qobjects": {
+      "runs": 10,
+      "sigma_pct": 0.257,
+      "max_abs_pct": 0.57
+    },
+    "browse_sql_statements": {
+      "runs": 10,
+      "sigma_pct": 0.073,
+      "max_abs_pct": 0.14
+    },
+    "cold_start_first_grid_ms": {
+      "runs": 10,
+      "sigma_pct": 6.02,
+      "max_abs_pct": 15.29,
+      "consistently_slower_runs": 2
+    },
+    "fling_frame_cost_p99_ms": {
+      "runs": 10,
+      "sigma_pct": 8.969,
+      "max_abs_pct": 15.48,
+      "consistently_slower_runs": 3
+    },
+    "fling_frame_interval_p99_ms": {
+      "runs": 10,
+      "sigma_pct": 3.762,
+      "max_abs_pct": 9.27,
+      "consistently_slower_runs": 2
+    },
+    "layout_qobjects": {
+      "runs": 10,
+      "sigma_pct": 0.0,
+      "max_abs_pct": 0.0
+    },
+    "layout_recompute_instructions": {
+      "runs": 10,
+      "sigma_pct": 0.013,
+      "max_abs_pct": 0.02
+    },
+    "layout_recompute_p50_ms": {
+      "runs": 10,
+      "sigma_pct": 4.611,
+      "max_abs_pct": 9.74,
+      "consistently_slower_runs": 0
+    },
+    "layout_sql_statements": {
+      "runs": 10,
+      "sigma_pct": 2.942,
+      "max_abs_pct": 6.4
+    },
+    "resize_to_frame_p50_ms": {
+      "runs": 10,
+      "sigma_pct": 9.334,
+      "max_abs_pct": 18.28,
+      "consistently_slower_runs": 0
+    },
+    "rss_after_startup_mb": {
+      "runs": 10,
+      "sigma_pct": 0.658,
+      "max_abs_pct": 1.18
+    },
+    "rss_steady_mb": {
+      "runs": 10,
+      "sigma_pct": 0.774,
+      "max_abs_pct": 1.41
+    },
+    "scroll_thumbs_ready_p95_ms": {
+      "runs": 10,
+      "sigma_pct": 16.684,
+      "max_abs_pct": 29.93,
+      "consistently_slower_runs": 0
+    },
+    "viewer_decode_instructions": {
+      "runs": 10,
+      "sigma_pct": 0.0,
+      "max_abs_pct": 0.0
+    },
+    "viewer_next_p50_ms": {
+      "runs": 10,
+      "sigma_pct": 2.395,
+      "max_abs_pct": 5.73,
+      "consistently_slower_runs": 1
+    },
+    "viewer_next_p95_ms": {
+      "runs": 10,
+      "sigma_pct": 2.45,
+      "max_abs_pct": 4.79,
+      "consistently_slower_runs": 1
+    },
+    "viewer_qobjects": {
+      "runs": 10,
+      "sigma_pct": 0.149,
+      "max_abs_pct": 0.32
+    },
+    "viewer_sql_statements": {
+      "runs": 10,
+      "sigma_pct": 0.081,
+      "max_abs_pct": 0.27
+    }
+  },
+  "source": "Owner-approved recalibration: CI A/A run 48721736620, commit fb62718, pinned Arch 2026/12/08, 10 comparisons per part, 3 rounds; independent validation follows. Previous noise produced one viewer SQL false failure (376 vs 375)."
+}

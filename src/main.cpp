@@ -26,6 +26,10 @@ int main(int argc, char *argv[]) {
     // Before any thread exists, so every arena uses the same threshold (F0.8c).
     chitra::memory::tuneAllocator();
 
+    // bin/bench counts objects and SQL statements from the very first one.
+    if (qEnvironmentVariableIsSet("CHITRA_BENCH"))
+        chitra::bench::installEarly();
+
     // Handle headless commands before QGuiApplication connects to a display.
     if (cli::isCliInvocation(argc, argv))
         return cli::run(argc, argv);
