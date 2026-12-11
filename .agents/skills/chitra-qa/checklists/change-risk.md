@@ -29,3 +29,9 @@ query today's personal library for expected values.
 The initial automatic UI suite covers scrubber resize/jumps, selection, viewer,
 clipboard pixels, navigation and overlays. Other rows above are planning
 requirements when touched, not claims that comprehensive automation exists.
+
+Layered preview/image tests must distinguish the retained preview from the sharp
+image and wait for the specific replacement before asserting its pixels. A QML
+Loader also has source/status properties; those alone never establish image
+readiness. Include the no-preview state so a transparent fallback or loaded
+placeholder cannot accidentally satisfy the image oracle.
