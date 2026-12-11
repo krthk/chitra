@@ -2,7 +2,6 @@
 import importlib.util
 import os
 from pathlib import Path
-import shutil
 import struct
 import subprocess
 import sys
@@ -143,28 +142,13 @@ class QaGateTests(unittest.TestCase):
         self.assertIn("1000:1001", docker)
         self.assertFalse(any(a.endswith(":ro") for a in docker), "a plain checkout's .git is already mounted")
 
-    def test_container_venv_picks_up_sidecar_changes_without_a_version_bump(self):
-        # A rebase that adds a migration changes the sidecar's files but not its version;
-        # the reused container venv must still install the new code (#74). Offline: the
-        # sidecar's dependencies are already in the uv cache from the initial sync.
-        project = self.root / "sync"
-        shutil.copytree(ROOT / "sync", project,
-                        ignore=shutil.ignore_patterns(".venv", "tests", "__pycache__", "*.egg-info"))
-        env = dict(os.environ, UV_PROJECT_ENVIRONMENT=str(self.root / "venv"), UV_OFFLINE="1")
-
-        def sync():
-            done = subprocess.run(["bash", "-c", qa.CONTAINER_SIDECAR_SYNC], cwd=self.root, env=env,
-                                  capture_output=True, text=True)
-            self.assertEqual(done.returncode, 0, done.stderr)
-
-        sync()
-        with (project / "src/chitra_sync/server.py").open("a") as source:
-            source.write("# changed after install\n")
-        sync()
-        installed = list((self.root / "venv/lib").glob("python*/site-packages/chitra_sync/server.py"))
-        self.assertEqual(len(installed), 1, installed)
-        self.assertTrue("# changed after install" in installed[0].read_text(),
-                        "the venv kept the previously installed sidecar code")
+    def test_container_venv_reinstalls_the_sidecar_every_run(self):
+        # uv keeps an installed wheel whose version didn't change, so after a rebase that
+        # adds a migration the reused container venv kept stale sidecar code (#74). A real
+        # uv run isn't used here: tests run with a throwaway HOME, so CI's uv cache is out
+        # of reach offline.
+        self.assertIn("--reinstall-package chitra-sync", qa.CONTAINER_SIDECAR_SYNC)
+        self.assertIn("--no-editable", qa.CONTAINER_SIDECAR_SYNC)
 
     def test_failure_digest_names_the_failing_assertion_and_keeps_the_tail(self):
         log = "\n".join([f"noise {i}" for i in range(500)] + [
