@@ -112,19 +112,11 @@ listed test function exists. When a feature lands, add its tests to its journey.
 
 ### Landing changes
 
-Until the repository can require checks (it is private on a free plan), two scripts
-keep red commits off `master`:
-
-- `bin/land <pr>` waits for the PR's checks and merges (squash by default) only when
-  all three QA jobs passed on the current head and the head contains the latest
-  `master`, so what CI tested is what lands.
-- `.githooks/pre-push` (install once: `git config core.hooksPath .githooks`) refuses a
-  push to `master` unless that commit's QA jobs are green on GitHub, a passing
-  `bin/qa ci` was recorded for its exact tree (`build/qa/ci-passes/`), or the push
-  changes documentation only. `CHITRA_PUSH_UNVERIFIED=1` overrides it; it is for the
-  owner. Agents can bypass a hook with `--no-verify`, so the rule is also in AGENTS.md.
-
-Replace both with branch protection once the repository is public.
+A GitHub ruleset on `master` rejects direct pushes and force-pushes, so every change
+lands through a PR (squash or rebase). It doesn't require status checks, so
+`bin/land <pr>` does: it waits for the PR's checks and merges (squash by default) only
+when all three QA jobs passed on the current head and the head contains the latest
+`master`, so what CI tested is what lands.
 
 For sidecar (`sync/`) changes that affect crawl, `changes/zone`, the download queue or
 catalog writes, also run `bin/sync-scale` (F0.8b). It drives the real `chitra-sync` code

@@ -192,10 +192,9 @@ Rules that keep this cheap and honest:
   gate only in CI, on a runner that does nothing else. `bin/qa ci` remains as an
   optional full reproduction of CI, e.g. to debug a CI-only failure; its bench verdict
   is advisory when other work shares the machine.
-- **Never land red.** Merge PRs only with `bin/land <pr>`: it waits for the QA jobs and
-  refuses a red or out-of-date PR. Don't push to `master` directly; the `pre-push` hook
-  refuses it unless that exact commit is green in CI or has a recorded `bin/qa ci` pass
-  (documentation-only pushes excepted). The override is for the owner, never for agents.
+- **Never land red.** A GitHub ruleset rejects direct pushes to `master`, so every change
+  lands through a PR. Merge PRs only with `bin/land <pr>`: it waits for the QA jobs and
+  refuses a red or out-of-date PR, which the ruleset doesn't check.
 - **No wall-clock assertions in correctness tests**, beyond generous guards against
   algorithmic blowups in Release builds. Performance is the bench's job, where load is
   controlled. Counts that depend on thread scheduling need a bound between the healthy
@@ -357,7 +356,6 @@ the same time, and hands unfinished work from one to another.
   `fix(sync): keep shared album pages from refetching expired URLs`,
   `perf(grid): lay out rows per day off the GUI thread`,
   `docs(agents): adopt conventional commit titles`.
-  Merge commits use the same form: `feat(viewer): merge zoom and pan`.
 - **Body explains why**: the problem, the user-visible effect, and the reasoning
   behind non-obvious choices or trade-offs. Don't narrate what the diff already
   shows (files touched, functions renamed). Leave out details that go stale,
@@ -378,8 +376,7 @@ the same time, and hands unfinished work from one to another.
   still follows the why-not-what rule.
 - **Finished work ends as an open PR.** Commit, push and open the PR yourself
   once the gate passes; don't wait to be asked. Merging is different: land a PR
-  (`bin/land <pr>`) or merge straight to `master` only when the owner asks, which
-  they often do. Never force-push `master`, rewrite published history, or tag a
+  (`bin/land <pr>`) only when the owner asks, which they often do. Never force-push `master`, rewrite published history, or tag a
   release without being asked. Releases are cut by pushing a `v*` tag after
   `./bin/qa release` and the [release checklist](.agents/skills/chitra-qa/checklists/release.md).
 - Deferred phases, follow-ups and feature requests become GitHub issues

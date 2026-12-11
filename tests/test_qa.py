@@ -289,12 +289,6 @@ class JourneyTests(unittest.TestCase):
         [row] = qa_journeys.evaluate(self.JOURNEYS, None, {}, {"album_sort_call_p50_ms": "ok"})
         self.assertEqual(row["status"], "PASS")
 
-    def test_ci_shares_cores_and_records_passes_by_tree(self):
+    def test_ci_shares_cores(self):
         self.assertEqual(qa_ci.split_jobs(24, 3), 8)
         self.assertEqual(qa_ci.split_jobs(2, 3), 1)
-        root = Path(tempfile.mkdtemp())
-        self.addCleanup(lambda: __import__("shutil").rmtree(root))
-        self.assertFalse(qa_ci.has_pass_record(root, "abc"))
-        qa_ci.pass_record_dir(root).mkdir(parents=True)
-        (qa_ci.pass_record_dir(root) / "abc.json").write_text("{}")
-        self.assertTrue(qa_ci.has_pass_record(root, "abc"))
