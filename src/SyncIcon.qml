@@ -31,6 +31,10 @@ Canvas {
             ctx.arc(12, 12, 9, 0, 2 * Math.PI)
             ctx.moveTo(9, 8); ctx.lineTo(9, 16)
             ctx.moveTo(15, 8); ctx.lineTo(15, 16)
+        } else if (kind === "pause") {
+            // The action, without the circle that marks the paused state.
+            ctx.moveTo(8, 5); ctx.lineTo(8, 19)
+            ctx.moveTo(16, 5); ctx.lineTo(16, 19)
         } else if (kind === "attention") {
             ctx.moveTo(10.3, 4); ctx.quadraticCurveTo(12, 1, 13.7, 4)
             ctx.lineTo(21.7, 18); ctx.quadraticCurveTo(23.4, 21, 20, 21)

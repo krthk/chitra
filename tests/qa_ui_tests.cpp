@@ -1144,12 +1144,22 @@ private slots:
 
     void syncControlsReturnFocusToPhotos() {
         QTemporaryDir script;
-        QVERIFY(syncStatusState(script.path(), "authenticated", "idle"));
+        QVERIFY(syncStatusState(script.path(), "authenticated", "crawl"));
         UiHarness ui;
         QVERIFY(ui.init("sync-grid-focus", "en", false, seedMultiYearCatalog, syncStatusSidecar(script.path()), true));
-        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
-        click(ui.window, named(ui.root, "syncPauseButton"));
+        QTRY_COMPARE(ui.backend->syncPhase(), QString("crawl"));
+        auto *action = named(ui.root, "syncPauseButton");
+        click(ui.window, action);
         QVERIFY(ui.backend->syncPaused());
+        // A clicked control must not keep a focus ring, or the keyboard.
+        QVERIFY(!action->hasActiveFocus());
+        auto *status = named(ui.root, "syncStatusButton");
+        auto *popup = ui.window->findChild<QObject *>("syncDetailsPopup");
+        click(ui.window, status);
+        QTRY_VERIFY(popup->property("opened").toBool());
+        click(ui.window, status); // The icon closes what it opened.
+        QTRY_VERIFY(!popup->property("visible").toBool());
+        QVERIFY(!status->hasActiveFocus());
         QTRY_VERIFY(ui.visibleTile("local:qa|2026-12-0"));
         click(ui.window, ui.visibleTile("local:qa|2026-12-0"));
         pressKey(ui.window, Qt::Key_Return);
@@ -1158,21 +1168,66 @@ private slots:
         QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("2026-12-0"));
     }
 
-    void syncDetailsTabReturnsToAction() {
+    // Pausing must stay possible without a mouse now that an idle header shows no pause button.
+    void syncDetailsKeyboardPausesAndReturnsFocus() {
         QTemporaryDir script;
         QVERIFY(syncStatusState(script.path(), "authenticated", "idle"));
         UiHarness ui;
-        QVERIFY(ui.init("sync-tab-details", "en", false, seedMultiYearCatalog, syncStatusSidecar(script.path()), true));
+        QVERIFY(ui.init("sync-details-keyboard", "en", false, seedMultiYearCatalog, syncStatusSidecar(script.path()), true));
         QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
-        click(ui.window, named(ui.root, "syncStatusButton"));
+        auto *status = named(ui.root, "syncStatusButton");
         auto *popup = ui.window->findChild<QObject *>("syncDetailsPopup");
-        QVERIFY(popup);
-        QTRY_VERIFY(popup->property("opened").toBool());
-        pressKey(ui.window, Qt::Key_Tab);
-        QTRY_VERIFY(!popup->property("opened").toBool());
-        QTRY_VERIFY(named(ui.root, "syncPauseButton")->hasActiveFocus());
-        pressKey(ui.window, Qt::Key_Space);
-        QVERIFY(ui.backend->syncPaused());
+        QVERIFY(status && popup);
+        for (const auto closeKey : {Qt::Key_Tab, Qt::Key_Escape}) {
+            status->forceActiveFocus(Qt::TabFocusReason);
+            pressKey(ui.window, Qt::Key_Return);
+            QTRY_VERIFY(popup->property("opened").toBool());
+            auto *updates = popup->findChild<QQuickItem *>("syncUpdatesSwitch");
+            QVERIFY(updates);
+            QTRY_VERIFY(updates->hasActiveFocus());
+            auto *accessible = QAccessible::queryAccessibleInterface(updates);
+            QVERIFY(accessible);
+            QCOMPARE(accessible->role(), QAccessible::CheckBox);
+            const bool paused = ui.backend->syncPaused();
+            QCOMPARE(bool(accessible->state().checked), !paused);
+            pressKey(ui.window, Qt::Key_Space);
+            QCOMPARE(ui.backend->syncPaused(), !paused);
+            QCOMPARE(bool(accessible->state().checked), paused);
+            QVERIFY(popup->property("opened").toBool());
+            QVERIFY(!ui.backend->viewerOpen());
+            pressKey(ui.window, closeKey);
+            QTRY_VERIFY(!popup->property("visible").toBool());
+            QTRY_VERIFY(status->hasActiveFocus());
+        }
+    }
+
+    // The header offers an action only when it helps: quick checks run on every focus and must not flash one.
+    void syncHeaderOffersActionOnlyWhenUseful() {
+        QTemporaryDir script;
+        QVERIFY(syncStatusState(script.path(), "authenticated", "idle"));
+        UiHarness ui;
+        QVERIFY(ui.init("sync-header-action", "en", false, seedMultiYearCatalog, syncStatusSidecar(script.path()), true));
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        auto *action = named(ui.root, "syncPauseButton");
+        auto *status = named(ui.root, "syncStatusButton");
+        QVERIFY(action && status);
+        settle(ui.window);
+        const QPointF position = status->mapToScene(QPointF());
+        for (const QString &phase : {QString("changes"), QString("albums"), QString("crawl"), QString("idle")}) {
+            QVERIFY(syncStatusState(script.path(), "authenticated", phase));
+            ui.backend->retryAuth();
+            QTRY_COMPARE(ui.backend->syncPhase(), phase);
+            QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+            settle(ui.window);
+            QVERIFY2(action->isVisible() == (phase == "crawl"), qPrintable(phase));
+            QCOMPARE(status->mapToScene(QPointF()), position);
+        }
+        QVERIFY(syncStatusState(script.path(), "offline", "idle"));
+        ui.backend->retryAuth();
+        QTRY_COMPARE(ui.backend->authState(), QString("offline"));
+        QTRY_VERIFY(action->isVisible());
+        QCOMPARE(action->property("text").toString(), QString("Retry"));
+        QCOMPARE(status->mapToScene(QPointF()), position);
     }
 
     void syncAttentionTabDoesNotTrapFocus() {
@@ -1241,6 +1296,10 @@ private slots:
         QTRY_VERIFY(!ui.backend->syncBusy());
         settle(ui.window);
         QCOMPARE(status->mapToScene(QPointF()), position);
+        auto *resume = named(ui.root, "syncPauseButton");
+        QVERIFY(resume->isVisible() && !resume->property("text").toString().isEmpty());
+        QVERIFY(!brand->mapRectToItem(sidebar, brand->boundingRect()).intersects(resume->mapRectToItem(sidebar, resume->boundingRect())));
+        QVERIFY(brand->width() >= brand->property("contentWidth").toReal());
         QVERIFY(ui.snapshot("paused"));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
@@ -1330,12 +1389,22 @@ private slots:
         QCOMPARE(action->property("activeFocusOnTab").toBool(), true);
         const auto statusPosition = status->mapToScene(QPointF());
 
-        // Details are optional, close on Escape, and leave the direct action outside the popup.
-        click(ui.window, status);
+        // Details are optional, close on Escape, and drop over the sidebar, never over photos.
+        status->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Return);
         auto *popup = ui.window->findChild<QObject *>("syncDetailsPopup");
         QVERIFY(popup);
         QTRY_VERIFY(popup->property("opened").toBool());
         QVERIFY(ui.backend->syncPaused());
+        auto *sidebar = named(ui.root, "sidebar");
+        auto *details = popup->property("contentItem").value<QQuickItem *>();
+        QVERIFY(details);
+        QVERIFY(sidebar->mapRectToScene(sidebar->boundingRect()).contains(details->mapRectToScene(details->boundingRect())));
+        auto *updatesLabel = named(details, "syncUpdatesLabel");
+        auto *updatesTrack = named(details, "syncUpdatesTrack");
+        QVERIFY(updatesLabel && updatesTrack);
+        QVERIFY2(!updatesLabel->property("truncated").toBool(), "the switch label is cut off");
+        QCOMPARE(updatesTrack->mapToScene(QPointF()).x() < updatesLabel->mapToScene(QPointF()).x(), language == "ar");
         QVERIFY(ui.snapshot("details"));
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(!popup->property("opened").toBool());
@@ -1346,11 +1415,9 @@ private slots:
         QTRY_VERIFY(!ui.backend->syncPaused());
         QTRY_COMPARE(header->property("coreState").toString(), QString("connected"));
         QVERIFY(!ui.backend->viewerOpen()); // Space belongs to the focused button, not the grid shortcut.
+        QVERIFY(!action->isVisible());
+        QVERIFY2(status->hasActiveFocus(), "the keyboard stayed on the Resume button after it went away");
         rememberIcon();
-        pressKey(ui.window, Qt::Key_Return);
-        QVERIFY(ui.backend->syncPaused());
-        pressKey(ui.window, Qt::Key_Return);
-        QVERIFY(!ui.backend->syncPaused());
         QCOMPARE(status->mapToScene(QPointF()), statusPosition);
 
         // Changing only the external protocol state exercises icon precedence and recovery.
@@ -1384,6 +1451,8 @@ private slots:
         for (const auto &mask : iconMasks)
             distinctMasks.insert(mask);
         QCOMPARE(distinctMasks.size(), 5); // Shapes differ independently of the theme colors.
+        QTRY_VERIFY(action->isVisible());
+        QVERIFY(ui.snapshot("importing"));
         click(ui.window, action);
         QVERIFY(ui.backend->syncPaused());
         QVERIFY(action->isEnabled());

@@ -2712,7 +2712,9 @@ private slots:
         const auto expectNoSyncAfterFocusAndRefresh = [&](chitra::Backend &backend) {
             QTRY_COMPARE(backend.authState(), QString("authenticated"));
             backend.onWindowActivated();
+            QVERIFY(backend.noticeMessage().isEmpty()); // Only an explicit refresh explains itself.
             backend.refreshNow();
+            QVERIFY(backend.noticeMessage().contains("Shift+R"));
             backend.retryAuth();
             QTRY_COMPARE(commands("auth_resume").size(), 2);
             QCOMPARE(commands("sync_start").size(), 0);

@@ -3035,6 +3035,8 @@ void Backend::refreshNow() {
     if (m_icloudSource && (m_activeSourceId.isEmpty() || m_activeSourceId == QLatin1String("icloud"))) {
         if (m_icloudSource->isRunning() || m_opts.autoStartICloud)
             m_icloudSource->refresh();
+        if (m_syncPaused && m_authState == QLatin1String("authenticated"))
+            setNotice(tr("Library updates are paused. Press Shift+R to resume."));
     }
     for (auto *local : m_localSources) {
         if (m_activeSourceId.isEmpty() || m_activeSourceId == local->sourceId())

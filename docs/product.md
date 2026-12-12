@@ -248,4 +248,13 @@ normal-thumbnail retention/cap policy remains in force. Preparation defaults on;
 Retained previews count toward Q20’s limit, taking priority over larger cached
 images; reaching that limit suspends additional preparation.
 
+**Q23. How prominent should Pause be?** ✅ **Decided (2026-12-11):** Quieter than
+Q21 made it, after a web prototype of four options. Pausing is rare, so the header
+normally shows only the borderless status icon. An action joins it only when it
+helps: a pause icon during a full import (not the quick checks on focus, which
+would make it flash), Resume while paused, and Retry when iCloud is unreachable.
+The details popup gains a switch for library updates, which replaces Q21's
+"information only", and stays within the sidebar so it never covers photos.
+Refreshing while paused says that updates are paused. The rest of Q21 stands.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

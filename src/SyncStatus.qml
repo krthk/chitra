@@ -38,9 +38,13 @@ Item {
         if (backend.syncPhase === "albums") return qsTr("Syncing albums…")
         return qsTr("iCloud connected")
     }
-    readonly property string pauseExplanation: backend.syncPaused
-        ? qsTr("Library updates stay paused until you resume, including after restarting Chitra.")
-        : qsTr("Chitra checks for changes when you return to the app or press R.")
+    readonly property string detailText: needsAttention ? authMessage
+        : coreState === "unreachable" ? qsTr("Photos already on this computer remain available.")
+        : backend.syncPaused ? qsTr("Library updates stay paused until you resume, including after restarting Chitra.")
+        : working ? "" : qsTr("Chitra checks for changes when you return to the app or press R.")
+    // Only a full crawl lasts long enough to be worth pausing from the header. Quick checks on
+    // every focus would make the button flash, so they leave pausing to the details popup.
+    readonly property bool offersPause: coreState === "syncing" && backend.syncPhase === "crawl" && !backend.syncPaused
     readonly property string attentionActionText: backend.authState === "adp_blocked" ? qsTr("Retry")
         : backend.authState === "needs_2fa" ? qsTr("Enter Code") : qsTr("Sign in to iCloud")
     readonly property bool controlFocused: quickAction.activeFocus || statusButton.activeFocus || attentionAction.activeFocus
@@ -70,15 +74,15 @@ Item {
         rightPadding: 8
         topPadding: 0
         bottomPadding: 0
-        focusPolicy: Qt.StrongFocus
+        focusPolicy: Qt.TabFocus // A mouse click leaves the keyboard with the photos.
         font.pixelSize: 12
         Keys.onReturnPressed: control.clicked()
         Keys.onEnterPressed: control.clicked()
         background: Rectangle {
             radius: Math.min(5, theme.radius)
-            color: control.down ? theme.colors.selection : "transparent"
-            border.width: 1
-            border.color: control.activeFocus ? theme.accent : control.hovered ? theme.foreground : theme.colors.selection
+            color: control.down || control.hovered ? theme.colors.selection : "transparent"
+            border.width: control.activeFocus ? 1 : 0
+            border.color: theme.accent
         }
         contentItem: Label {
             textFormat: Text.PlainText
@@ -98,7 +102,7 @@ Item {
         RowLayout {
             id: headerRow
             Layout.fillWidth: true
-            spacing: 6
+            spacing: 2
             Label {
                 text: "Chitra"
                 font.pixelSize: 18
@@ -109,14 +113,24 @@ Item {
             ActionButton {
                 id: quickAction
                 objectName: "syncPauseButton"
-                visible: !status.needsAttention && (backend.authState !== "resuming" || backend.syncPaused)
-                text: status.coreState === "unreachable" ? qsTr("Retry") : backend.syncPaused ? qsTr("Resume") : qsTr("Pause")
+                visible: !status.needsAttention && (status.coreState === "unreachable" || backend.syncPaused || status.offersPause)
+                // Hidden items keep the keyboard focus, so hand it to the neighbour that stays.
+                onVisibleChanged: if (!visible && activeFocus && statusButton.visible) statusButton.forceActiveFocus(Qt.TabFocusReason)
+                Layout.preferredWidth: status.offersPause ? 32 : implicitWidth
+                text: status.coreState === "unreachable" ? qsTr("Retry") : backend.syncPaused ? qsTr("Resume") : ""
                 Accessible.name: status.coreState === "unreachable" ? qsTr("Retry iCloud connection") : backend.syncPaused ? qsTr("Resume sync") : qsTr("Pause sync")
                 Accessible.description: qsTr("Photos and videos still download while library updates are paused.")
                 ToolTip.visible: hovered
                 ToolTip.delay: 400
                 ToolTip.text: Accessible.name + (status.coreState === "unreachable" ? "" : " (Shift+R)") + "\n" + Accessible.description
                 onClicked: status.coreState === "unreachable" ? backend.retryAuth() : backend.toggleSyncPaused()
+                SyncIcon {
+                    anchors.centerIn: parent
+                    visible: status.offersPause
+                    width: 16
+                    height: 16
+                    kind: "pause"
+                }
             }
             ActionButton {
                 id: statusButton
@@ -126,6 +140,7 @@ Item {
                 Layout.maximumWidth: 32
                 leftPadding: 0
                 rightPadding: 0
+                down: pressed || details.opened
                 Accessible.name: qsTr("iCloud status: %1").arg(status.coreLabel(status.coreState))
                 Accessible.description: qsTr("Show sync details")
                 ToolTip.visible: hovered
@@ -205,41 +220,41 @@ Item {
 
     Popup {
         id: details
-        parent: status
-        x: status.LayoutMirroring.enabled ? status.width - width : 0
+        parent: statusButton
         objectName: "syncDetailsPopup"
-        y: headerRow.height + 6
-        width: Math.min(300, Overlay.overlay ? Overlay.overlay.width - 24 : 300)
-        padding: 16
+        // As wide as the header, so it drops over the sidebar and never over photos.
+        x: status.LayoutMirroring.enabled ? 0 : statusButton.width - width
+        y: statusButton.height + 6
+        width: status.width
+        padding: 12
         focus: true
         modal: false
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-        property Item focusAfterClose: statusButton
-        function closeToAction() {
-            focusAfterClose = quickAction.visible ? quickAction : attentionAction
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+        property bool fromKeyboard: false
+        function closeToStatus() {
+            fromKeyboard = true
             close()
         }
+        onAboutToShow: fromKeyboard = statusButton.activeFocus
         onOpened: {
-            focusAfterClose = statusButton
-            contentItem.forceActiveFocus(Qt.PopupFocusReason)
+            if (fromKeyboard)
+                updatesSwitch.forceActiveFocus(Qt.TabFocusReason)
+            else
+                contentItem.forceActiveFocus(Qt.PopupFocusReason)
         }
-        onClosed: if (status.visible && focusAfterClose.visible) focusAfterClose.forceActiveFocus(Qt.PopupFocusReason)
+        onClosed: if (fromKeyboard && statusButton.visible) statusButton.forceActiveFocus(Qt.PopupFocusReason)
         background: Rectangle {
-            color: theme.colors.lighter_background || theme.background
-            border.color: theme.foreground
+            color: theme.background
+            border.color: theme.colors.muted || theme.foreground
             radius: Math.min(8, theme.radius)
         }
         contentItem: ColumnLayout {
             focus: true
-            Keys.onTabPressed: details.closeToAction()
-            Keys.onBacktabPressed: details.closeToAction()
-            spacing: 12
-            Label {
-                text: qsTr("iCloud sync")
-                color: theme.foreground
-                font.pixelSize: 13
-                font.bold: true
-            }
+            // Popups live in the window overlay, outside the mirrored sidebar.
+            LayoutMirroring.enabled: status.LayoutMirroring.enabled
+            LayoutMirroring.childrenInherit: true
+            Keys.onTabPressed: updatesSwitch.forceActiveFocus(Qt.TabFocusReason)
+            spacing: 8
             Label {
                 objectName: "syncStatusLabel"
                 textFormat: Text.PlainText
@@ -247,31 +262,69 @@ Item {
                 Layout.fillWidth: true
                 color: theme.foreground
                 font.pixelSize: 13
+                font.bold: true
                 wrapMode: Text.Wrap
             }
             Label {
                 textFormat: Text.PlainText
-                text: status.needsAttention ? status.authMessage : status.pauseExplanation
+                visible: text !== ""
+                text: status.detailText
                 Layout.fillWidth: true
                 color: theme.foreground
                 font.pixelSize: 12
                 wrapMode: Text.Wrap
             }
-            Label {
-                text: qsTr("Photos already on this computer remain available. Photos and videos still download while library updates are paused.")
+            ActionButton {
+                id: updatesSwitch
+                objectName: "syncUpdatesSwitch"
                 Layout.fillWidth: true
-                color: theme.foreground
-                font.pixelSize: 12
-                wrapMode: Text.Wrap
+                text: qsTr("Library updates")
+                leftPadding: 6
+                rightPadding: 6
+                font.pixelSize: 13
+                Accessible.role: Accessible.CheckBox
+                Accessible.name: text
+                Accessible.checkable: true
+                Accessible.checked: !backend.syncPaused
+                Keys.onTabPressed: details.closeToStatus()
+                Keys.onBacktabPressed: details.closeToStatus()
+                onClicked: backend.toggleSyncPaused()
+                contentItem: RowLayout {
+                    spacing: 8
+                    Label {
+                        objectName: "syncUpdatesLabel"
+                        text: updatesSwitch.text
+                        font: updatesSwitch.font
+                        color: theme.foreground
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
+                    }
+                    Rectangle {
+                        objectName: "syncUpdatesTrack"
+                        implicitWidth: 30
+                        implicitHeight: 18
+                        radius: height / 2
+                        color: backend.syncPaused ? "transparent" : theme.accent
+                        border.width: backend.syncPaused ? 1 : 0
+                        border.color: theme.foreground
+                        Rectangle {
+                            readonly property bool atRight: backend.syncPaused === status.LayoutMirroring.enabled
+                            x: atRight ? parent.width - width - 3 : 3
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 12
+                            height: 12
+                            radius: 6
+                            color: backend.syncPaused ? theme.foreground : theme.accentForeground
+                        }
+                    }
+                }
             }
             Label {
-                text: status.needsAttention ? qsTr("Use the action above Library to reconnect.")
-                    : status.coreState === "unreachable" ? qsTr("Use Retry in the header to reconnect.")
-                    : backend.syncPaused ? qsTr("Use Resume in the header to continue library updates.")
-                    : qsTr("Shift+R pauses or resumes library updates.")
+                text: qsTr("Photos and videos still download while library updates are paused.") + " " + qsTr("Shift+R pauses or resumes library updates.")
                 Layout.fillWidth: true
                 color: theme.foreground
-                font.pixelSize: 12
+                opacity: 0.75
+                font.pixelSize: 11
                 wrapMode: Text.Wrap
             }
         }
