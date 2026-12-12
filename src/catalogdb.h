@@ -40,7 +40,8 @@ public:
     // Source registry
     bool upsertSource(const SourceInfo &source);
     bool removeSource(const QString &sourceId);
-    bool markSourceOpened(const QString &sourceId, qint64 epochMs);
+    // Photos added to iCloud after this are marked new. Stored as sources.last_opened_epoch_ms.
+    bool setNewPhotosCutoff(const QString &sourceId, qint64 epochMs);
     // withCounts=false leaves itemCount at 0 and skips counting every photo per source.
     QVector<SourceInfo> listSources(bool withCounts = true) const;
 
@@ -52,7 +53,9 @@ public:
     int countAssets(const QString &sourceFilter = QString(), bool favoritesOnly = false,
                     bool includeLocal = true) const;
     int countAssetsForFilter(const CatalogFilter &filter) const;
-    int countNewSince(const QString &sourceFilter, qint64 sinceEpochMs, bool includeLocal = true) const;
+    // newestAddedMs: the latest added time among the counted photos, 0 when there are none.
+    int countNewSince(const QString &sourceFilter, qint64 sinceEpochMs, bool includeLocal = true,
+                      qint64 *newestAddedMs = nullptr) const;
 
     // Albums & Shared Albums (F2.1 / F4.7)
     QVector<AlbumInfo> listAlbums(const QString &sourceFilter = QString()) const;

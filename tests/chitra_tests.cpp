@@ -789,6 +789,11 @@ private slots:
         QCOMPARE(favs.size(), 1);
         QCOMPARE(favs[0].assetId, QString("a1"));
         QCOMPARE(db.countNewSince("local:test", 1700000000500LL), 2);
+        qint64 newestAdded = 0;
+        QCOMPARE(db.countNewSince("local:test", 1700000000500LL, true, &newestAdded), 2);
+        QCOMPARE(newestAdded, 1700000002000LL);
+        QCOMPARE(db.countNewSince("local:test", newestAdded, true, &newestAdded), 0);
+        QCOMPARE(newestAdded, 0);
     }
 
     void cacheManagerTwoTierLruPinsThumbnails() {
@@ -2810,7 +2815,7 @@ private slots:
             QVERIFY(!backend.localFoldersEnabled());
             QCOMPARE(backend.totalCount(), 1);
             QCOMPARE(backend.allCount(), 1);
-            QCOMPARE(backend.newSinceLastOpenCount(), 0);
+            QCOMPARE(backend.newPhotoCount(), 0);
             QCOMPARE(backend.rowModel()->loadedCount(), 1);
             QCOMPARE(backend.rowModel()->assetDetail(0).sourceId, QString("icloud"));
             QVERIFY(!hasLocalSource(backend.sources()));

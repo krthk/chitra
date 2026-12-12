@@ -103,6 +103,7 @@ struct CatalogCounts {
     int all = 0;
     int favorites = 0;
     int newSince = 0;
+    qint64 newestAddedMs = 0; // latest added time among the newSince photos
     int geo = 0;
     QVector<SourceInfo> sources; // sidebar sources with live item counts
 };
