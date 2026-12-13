@@ -579,7 +579,7 @@ stateDiagram-v2
 ## 8. UI Layout, Shortcuts & Visual Rules
 
 Following `omarchy-make-app` conventions:
-- **Window layout:** Two-pane split (`Sidebar` 200px collapsible + `Content Area` with header bar, virtualized chronological grid, and right-edge year/month scrubber rail). Viewer overlays the content pane cleanly on `Enter`/click and returns to the exact scroll position on `Esc`.
+- **Window layout:** Two-pane split (`Sidebar` 220px collapsible + `Content Area` with header bar, virtualized chronological grid, and right-edge year/month scrubber rail). Viewer overlays the content pane cleanly on `Enter`/click and returns to the exact scroll position on `Esc`.
 - **Visual details:**
   - Opens scrolled to **newest** with an "N new" badge and a dot on photos added since the newest ones were last seen. Two seconds at the top of All Photos in the focused window counts as seen (saved in `sources.last_opened_epoch_ms`); the marks clear on the next view change or window focus. Clicking the badge jumps to the newest photos.
   - Shows a photo/video glyph on every grid tile, with an additional `LIVE` label on Live Photos and a runtime (`1:23`, `1:02:05`) beside video glyphs when known. CPLAsset `duration` is already milliseconds and is stored directly in `assets.duration_ms` (migration 005). Migration 006 repairs the earlier 1,000× conversion error offline and restarts the one-off, resumable, video-only `records/lookup` backfill for unknown runtimes (including longer clips the old parser rejected). Existing tokens, crawl progress, local video metadata and media cache files are preserved. Backfill progress uses `sync_zones.durations_backfilled` / `duration_backfill_rowid`.
@@ -599,22 +599,10 @@ Following `omarchy-make-app` conventions:
 
 ---
 
-## 9. Implementation Plan & Scope Boundary
+## 9. Scope Boundary & Future Extensions
 
-### v0.1 (MVP) Milestones
-| Milestone | Deliverables | Verification |
-|---|---|---|
-| **M0: Probe (Done)** | `~/Work/chitra` scaffold, `chitra-sync probe`, `chitra probe` CLI, log redaction, unit tests | `./bin/test` (23 tests passing) + live `chitra probe` & `--recheck` |
-| **M1: Core Data & Local Source** | `CatalogDb` (SQLite WAL schema), `CacheManager` (two-tier + originals LRU), `LocalFolderSource` (day-1 fallback + `kimageformats`/`libheif` HEIC decode + Display P3 → sRGB) | C++ unit tests on synthetic 50k SQLite DB + temp folder fixture |
-| **M2: High-Perf Grid & Viewer UI** | `PhotoRowModel` (flattened date headers + N-tile rows), `ThumbImageProvider` (async + cancel + `QCache`), QML `Main.qml` (sidebar, grid, year/month scrubber, viewer, multi-select, drag-and-drop, copy/export via `PortalFilePicker`) | Offscreen QML UI tests + `omarchy agent look app` (dark, light, Danish, Arabic) |
-| **M3: iCloud Sync Sidecar** | `chitra-sync serve` JSONL daemon, `SyncBridge` + `ICloudSource`, initial newest-first crawl (`PrimarySync` + `SharedSync-*`), `changes/zone` incremental sync + tombstones, on-demand thumb/display/original fetch, in-GUI sign-in/2FA/ADP dialogs, refresh-on-focus | Mocked sidecar protocol tests + end-to-end live sync & `--recheck` |
-| **M4: Polish & Install** | Offline mode verification, redacted debug log toggle, `README.md` with neutral screenshot + shortcut table, `cmake --install build --prefix ~/.local` | `bin/test` green, all `omarchy agent look app` checks green, launcher verified |
-
-### Explicitly Deferred to v0.2+ (Enabled by v0.1 Boundaries)
-- **User iCloud Albums** (`CPLContainerRelation` + nested folders) — adds `ALBUMS` & `ALBUM_ASSETS` tables in `catalog.db` + sidebar list model.
-- **Square vs. Aspect-ratio grid toggle** — `PhotoRowModel` already holds `width`/`height` in `LightAsset`, so justified-row layout is purely a second layout mode inside `PhotoRowModel`.
-- **Zoom/pan & EXIF/info drawer** — reads extra metadata from `MASTERS`/`ASSETS`.
-- **Video & Live Photo playback** — lazy-loaded Qt Multimedia `Loader` (preserving sub-0.5s startup).
-- **Further write actions (Hide, Delete/Trash, Album edits)** — adds mutating commands to the `chitra-sync` JSONL contract without changing UI architecture.
+The v0.1 boundaries (`CatalogDb` migrations, `PhotoRowModel`, lazy `Loader` subsystems, and the `chitra-sync` JSONL protocol) support future extensions without changing the core process architecture:
+- **Square vs. Aspect-ratio grid toggle** — `PhotoRowModel` already holds `width`/`height` per asset, so justified-row layout is a second layout mode inside `PhotoRowModel`.
+- **Further write actions (Hide, Delete/Trash, Album edits)** — adds mutating commands to the `chitra-sync` JSONL contract behind capability flags.
 - **Search & filtering** (date range, camera, filename, location) — SQLite FTS5 index alongside `ASSETS`.
 - **Optional Rust `chitra-sync` rewrite** — drop-in replacement implementing Section 6's JSONL contract & Section 5's SQLite schema.
