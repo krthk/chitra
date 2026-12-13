@@ -25,7 +25,7 @@ optdepends=(
   'gnome-keyring: store Apple ID in the system keyring'
 )
 makedepends=('cmake' 'gcc' 'uv')
-checkdepends=('dbus' 'noto-fonts')
+checkdepends=('dbus' 'git' 'noto-fonts')
 source=("${pkgname}-${pkgver}.tar.gz::https://github.com/@REPO@/releases/download/v${pkgver}/${pkgname}-${pkgver}-src.tar.gz")
 sha256sums=('@SHA256@')
 
@@ -44,6 +44,11 @@ check() {
 package() {
   cd "${pkgname}-${pkgver}"
   DESTDIR="$pkgdir" cmake --install build
+
+  # The bundled environment only works with the Python minor version that built it.
+  local minor
+  minor=$(sync/.venv/bin/python -c 'import sys; print(sys.version_info.minor)')
+  depends+=("python>=3.$minor" "python<3.$((minor + 1))")
 
   # Install the self-contained chitra-sync virtual environment and a relocatable /usr/bin wrapper.
   install -dm755 "$pkgdir/usr/lib/chitra/sync"
