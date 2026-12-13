@@ -166,7 +166,7 @@ classDiagram
         +Q_PROPERTY selectedAssetIds
         +Q_PROPERTY viewerAssetId
         +Q_PROPERTY totalCount
-        +Q_PROPERTY newSinceLastOpenCount
+        +Q_PROPERTY newPhotoCount
         +openAsset(assetId) void
         +closeViewer() void
         +nextAsset() void
@@ -271,7 +271,7 @@ erDiagram
         text kind "icloud | local"
         text label "Display name"
         text config_json "Root path or redacted account"
-        int last_opened_epoch_ms "Drives 'new since last open' marker"
+        int last_opened_epoch_ms "Added time of the newest photo seen in All Photos; later ones are marked new"
     }
 
     SYNC_ZONES {
@@ -305,7 +305,7 @@ erDiagram
         int capture_epoch_ms "UTC capture timestamp"
         int tz_offset_sec "Capture timezone offset"
         int local_day "YYYYMMDD in capture-local time"
-        int added_epoch_ms "Used for 'new since last open'"
+        int added_epoch_ms "Compared with last_opened_epoch_ms to mark new photos"
         int is_favorite "0 or 1"
         int is_hidden "0 or 1"
         int is_deleted "0 or 1 (tombstone)"
@@ -572,7 +572,7 @@ stateDiagram-v2
 Following `omarchy-make-app` conventions:
 - **Window layout:** Two-pane split (`Sidebar` 200px collapsible + `Content Area` with header bar, virtualized chronological grid, and right-edge year/month scrubber rail). Viewer overlays the content pane cleanly on `Enter`/click and returns to the exact scroll position on `Esc`.
 - **Visual details:**
-  - Opens scrolled to **newest** with a subtle "New since last open" marker.
+  - Opens scrolled to **newest** with an "N new" badge and a dot on photos added since the newest ones were last seen. Two seconds at the top of All Photos in the focused window counts as seen (saved in `sources.last_opened_epoch_ms`); the marks clear on the next view change or window focus. Clicking the badge jumps to the newest photos.
   - Shows a photo/video glyph on every grid tile, with an additional `LIVE` label on Live Photos and a runtime (`1:23`, `1:02:05`) beside video glyphs when known. CPLAsset `duration` is already milliseconds and is stored directly in `assets.duration_ms` (migration 005). Migration 006 repairs the earlier 1,000× conversion error offline and restarts the one-off, resumable, video-only `records/lookup` backfill for unknown runtimes (including longer clips the old parser rejected). Existing tokens, crawl progress, local video metadata and media cache files are preserved. Backfill progress uses `sync_zones.durations_backfilled` / `duration_backfill_rowid`.
   - Follows Omarchy live palette (`theme.background`, `theme.foreground`, `theme.accent`, `theme.accentForeground`, `theme.light`), `theme.radius` rounding, desktop font size, and Omarchy translations (`src/i18n/en.json` + `da.json`, RTL-ready).
 - **Keyboard shortcuts (all disabled while a text field has focus):**

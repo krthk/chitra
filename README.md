@@ -12,6 +12,7 @@
 
 - **Opens fast and stays fast.** Built in C++ and Qt Quick for libraries of 300,000 photos: instant grid, smooth scrolling, a year/month timeline, and no CPU use while idle.
 - **Syncs your iCloud library newest first**, including iCloud Shared Library, albums, folders and Shared Albums. It syncs when you focus the window or press `R`, never in the background. `Shift+R` pauses it.
+- **Shows what's new.** Photos added to iCloud since you last looked get a dot and an "N new" badge; click it to jump to the newest. The marks clear the next time you switch views or return to the window after seeing them.
 - **Plays everything in the app:** HEIC, Live Photos and videos, with zoom down to the original's pixels.
 - **Places map** (`P`) with photo clusters and place search, drawn from a bundled offline map.
 - **Photo info** (`I`): place, camera, lens, exposure and file details.
