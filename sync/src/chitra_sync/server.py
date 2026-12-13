@@ -554,7 +554,9 @@ class _RecentIds:
 
 
 def _is_auth_error(exc: Exception) -> bool:
-    if isinstance(exc, _ExpiredAssetUrlError):
+    # pyicloud wraps every request error, so a bare one comes from reading a download's
+    # body. Its text holds byte counts ("IncompleteRead(4014 bytes read...") that look like a 401.
+    if isinstance(exc, (_ExpiredAssetUrlError, requests.RequestException)):
         return False
     if isinstance(exc, (PyiCloudAuthRequiredException, PhotosAuthError)):
         return True
@@ -1045,8 +1047,8 @@ class SyncServer:
             def open_range(byte_range: str) -> Any:
                 # A failed/expired URL falls back to a fresh complete download. Do not
                 # splice bytes from newly resolved representations into active playback.
-                return session.get(url, headers={"Range": byte_range, "Accept-Encoding": "identity"},
-                                   stream=True, timeout=(15, 30))
+                return session.request_raw("GET", url, headers={"Range": byte_range, "Accept-Encoding": "identity"},
+                                           stream=True, timeout=(15, 30))
 
             stream = VideoStream(open_range, lambda _reason: report("video_stream_failed"))
             with self._video_lock:
@@ -3465,8 +3467,9 @@ class SyncServer:
 
     def _open_url_download_service(self, service: Any, url: str) -> Any:
         session = getattr(service, "session", None)
-        if session is not None and callable(getattr(session, "get", None)):
-            resp = session.get(url, stream=True, timeout=(15, 120))
+        if session is not None and callable(getattr(session, "request_raw", None)):
+            # Not get(): it raises on 401/403/410 as if iCloud had rejected the session.
+            resp = session.request_raw("GET", url, stream=True, timeout=(15, 120))
             status = getattr(resp, "status_code", 200)
             if isinstance(status, int) and status in (401, 403, 410):
                 close_fn = getattr(resp, "close", None)

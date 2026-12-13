@@ -20,6 +20,7 @@ from unittest.mock import patch
 import requests
 from fake_cloudkit import FakeTransport, real_session
 from pyicloud.common.cloudkit.models import CKZoneChangesZoneReq, CKZoneID, CKZoneIDReq
+from pyicloud.exceptions import PyiCloudConnectionException
 from pyicloud.services.photos.client import PhotosCloudKitClient
 from pyicloud.services.photos.models import PhotoChangeEvent
 from pyicloud.services.photos.service import BasePhotoAlbum, BasePhotoLibrary, PhotoAsset, PhotoLibrary
@@ -1184,7 +1185,7 @@ class SyncServerTests(unittest.TestCase):
         }
 
         class _FakeSession:
-            def get(self, url: str, **_kwargs):
+            def request_raw(self, _method: str, url: str, **_kwargs):
                 assert url == "https://cdn.example.invalid/slomo-rendered.mp4"
                 return _StreamingResponse([slomo_payload])
 
@@ -1386,20 +1387,15 @@ class SyncServerTests(unittest.TestCase):
             finally:
                 srv.shutdown()
 
-    def test_cdn_403_expired_url_retries_via_lookup_without_expiring_session(self) -> None:
+    def test_expired_download_url_retries_via_lookup_without_expiring_session(self) -> None:
+        for status in (401, 403, 410):
+            with self.subTest(status=status):
+                self._check_expired_download_url(status)
+
+    def _check_expired_download_url(self, status: int) -> None:
         now = dt.datetime(2026, 12, 9, 16, 0, tzinfo=dt.timezone.utc)
         mp4_payload = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom" + b"\x00" * 64
-        attempts = {"count": 0}
-
-        class _ExpiringSession:
-            def get(self, url: str, **_kwargs):
-                attempts["count"] += 1
-                if attempts["count"] == 1:
-                    return SimpleNamespace(status_code=403, close=lambda: None)
-                return _StreamingResponse([mp4_payload])
-
         vid = _FakeAsset("asset-cdn-403", "EXPIRING.MOV", now, item_type="movie")
-        vid._service = SimpleNamespace(session=_ExpiringSession())
         vid.download_url = lambda _v: "https://cvws.icloud-content.com/signed-url"
 
         lib = _FakeLibrary("PrimarySync", [vid])
@@ -1424,7 +1420,8 @@ class SyncServerTests(unittest.TestCase):
                 # Wait briefly for any eager thumb fetch triggered by sync, then reset counters.
                 time.sleep(0.1)
                 lib.all._client.lookup_calls.clear()
-                attempts["count"] = 0
+                transport = FakeTransport((status, b"denied"), (200, mp4_payload))
+                vid._service = SimpleNamespace(session=real_session(tmp, transport))
 
                 srv._download_one("asset-cdn-403", "video")
                 events = _parse_events(out)
@@ -1435,7 +1432,8 @@ class SyncServerTests(unittest.TestCase):
                     any(e.get("event") == "auth_state" and e.get("state") == "session_expired" for e in events)
                 )
                 # Must have refreshed URL via CloudKit records/lookup and succeeded on attempt 2.
-                self.assertEqual(attempts["count"], 2)
+                self.assertEqual([r.status_code for r in transport.responses], [status, 200])
+                self.assertTrue(transport.responses[0].raw.closed)
                 self.assertTrue(
                     any("asset-cdn-403" in names for names, _ in lib.all._client.lookup_calls)
                 )
@@ -1449,6 +1447,19 @@ class SyncServerTests(unittest.TestCase):
                 self.assertEqual((cache_dir / ready[0]["rel_path"]).read_bytes(), mp4_payload)
             finally:
                 srv.shutdown()
+
+    def test_download_network_errors_keep_the_session(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            session = real_session(tmp, FakeTransport(requests.ConnectionError("offline"), (503, b"")))
+            srv = SyncServer.__new__(SyncServer)
+            service = SimpleNamespace(session=session)
+            with self.assertRaises(PyiCloudConnectionException) as offline:
+                srv._open_url_download_service(service, "https://cdn.example.invalid/a")
+            self.assertFalse(server_mod._is_auth_error(offline.exception))
+            with self.assertRaisesRegex(RuntimeError, "HTTP 503"):
+                srv._open_url_download_service(service, "https://cdn.example.invalid/a")
+        cut_short = requests.exceptions.ChunkedEncodingError("IncompleteRead(4014 bytes read, 10 more expected)")
+        self.assertFalse(server_mod._is_auth_error(cut_short))
 
     def test_location_extraction_from_fields_bplist_and_invalid_values(self) -> None:
         import base64
@@ -1978,30 +1989,12 @@ class SyncServerTests(unittest.TestCase):
             )
             assets.append(a)
 
-        # Fake HTTP session: stale URL returns 403 once, fresh URL returns valid JPEG bytes.
-        fetched_urls: list[str] = []
-
-        class _FakeHttpResp:
-            def __init__(self, status: int, body: bytes = b"") -> None:
-                self.status_code = status
-                self._body = body
-                self.headers = {"Content-Type": "image/jpeg", "Content-Length": str(len(body))}
-
-            def iter_content(self, chunk_size: int = 65536):
-                if self._body:
-                    yield self._body
-
-            def close(self) -> None:
-                pass
-
-        class _FakeHttpSession:
-            def get(self, url: str, stream: bool = True, timeout: Any = None):
-                fetched_urls.append(url)
-                if "/stale/" in url:
-                    return _FakeHttpResp(403)
-                return _FakeHttpResp(200, b"\xff\xd8\xff\xe0FRESH_SHARED_JPEG")
-
-        fake_http_svc = SimpleNamespace(session=_FakeHttpSession())
+        # Stale URLs are rejected like a lost session would be; fresh ones return a JPEG.
+        transport = FakeTransport(
+            lambda request: (401, b"") if "/stale/" in request.url else (200, b"\xff\xd8\xff\xe0FRESH_SHARED_JPEG"))
+        cookies = tempfile.TemporaryDirectory()
+        self.addCleanup(cookies.cleanup)
+        fake_http_svc = SimpleNamespace(session=real_session(cookies.name, transport))
         for a in assets:
             a._service = fake_http_svc
             a.download_url = lambda v, _a=a: _a.versions.get(v, {}).get("url")
@@ -2074,11 +2067,13 @@ class SyncServerTests(unittest.TestCase):
                 self.assertEqual(srv.db.get_album_counts("icloud_shared")["guid-big"], 5)
                 self.assertEqual(srv.db.lookup_shared_album_positions("guid-big", ["sa-4"]), {"sa-4": 4})
 
-                # Cached stale URL for sa-4 hits 403 -> evicts -> refreshes via targeted lookup -> downloads fresh JPEG!
+                # Cached stale URL for sa-4 hits 401 -> evicts -> refreshes via targeted lookup -> downloads fresh JPEG!
                 shared_alb.refreshed_urls = True
                 requested_offsets.clear()
                 srv._download_one("sa-4", "thumb")
 
+                fetched_urls = [str(r.url) for r in transport.requests]
+                self.assertTrue(srv._auth_ready.is_set())
                 self.assertTrue(any("/stale/sa-4.jpg" in u for u in fetched_urls))
                 self.assertTrue(any("/fresh/sa-4.jpg" in u for u in fetched_urls))
                 events = _parse_events(out)
@@ -2227,7 +2222,7 @@ class SyncServerTests(unittest.TestCase):
                 pass
 
         class _FakeSession:
-            def get(self, url: str, stream: bool = True, timeout: Any = None):
+            def request_raw(self, _method: str, url: str, stream: bool = True, timeout: Any = None):
                 fetched_urls.append(url)
                 return _FakeResp()
 

@@ -12,6 +12,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import requests
+from fake_cloudkit import FakeTransport, real_session
 
 from chitra_sync.videostream import VideoStream
 
@@ -165,7 +166,7 @@ class StreamProtocolTests(unittest.TestCase):
                              load_apple_id_fn=lambda: None)
             urls = []
 
-            def get(url, **_kwargs):
+            def get(_method, url, **_kwargs):
                 urls.append(url)
                 return SimpleNamespace(status_code=206,
                     headers={"Content-Range": "bytes 0-1/1000", "Content-Length": "2"},
@@ -174,7 +175,7 @@ class StreamProtocolTests(unittest.TestCase):
             asset = SimpleNamespace(versions={"medium": {"url": "https://cdn.invalid/medium"},
                                               "original": {"url": "https://cdn.invalid/original"},
                                               "thumb": {"url": "https://cdn.invalid/small"}},
-                                    _service=SimpleNamespace(session=SimpleNamespace(get=get)))
+                                    _service=SimpleNamespace(session=SimpleNamespace(request_raw=get)))
             try:
                 with patch.object(srv, "_lookup_live_asset", return_value=("icloud", asset)) as lookup:
                     srv._prepare_video_stream("clip", 7, 0)
@@ -192,6 +193,37 @@ class StreamProtocolTests(unittest.TestCase):
                 srv.shutdown()
                 if stream:
                     stream.close()
+
+    def test_expired_link_falls_back_without_touching_the_session(self):
+        from chitra_sync.server import SyncServer
+        # 416 is an answer for the player (a seek past the end), not a failed stream.
+        for status, answered, failed in ((401, 502, True), (410, 502, True), (416, 416, False)):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                output = io.StringIO()
+                srv = SyncServer(db_path=root / "catalog.db", cache_dir=root / "cache",
+                                 session_dir=root / "session", out_stream=output, err_stream=io.StringIO(),
+                                 load_apple_id_fn=lambda: None)
+                transport = FakeTransport((status, b""))
+                asset = SimpleNamespace(versions={"medium": {"url": "https://cdn.invalid/medium"}},
+                                        _service=SimpleNamespace(session=real_session(tmp, transport)))
+                try:
+                    srv._auth_ready.set()
+                    with patch.object(srv, "_lookup_live_asset", return_value=("icloud", asset)):
+                        srv._prepare_video_stream("clip", 7, 0)
+                    url = json.loads(output.getvalue().splitlines()[-1])["url"]
+                    with self.assertRaises(HTTPError) as caught:
+                        urlopen(Request(url, headers={"Range": "bytes=0-1"}), timeout=3)
+                    self.assertEqual(caught.exception.code, answered)
+                    caught.exception.close()
+                    self.assertEqual("video_stream_failed" in output.getvalue(), failed)
+                    self.assertTrue(srv._auth_ready.is_set())
+                finally:
+                    stream = srv._video_stream
+                    srv.shutdown()
+                    if stream:
+                        stream.close()
+                self.assertTrue(transport.responses[0].raw.closed)
 
     def test_cancelled_resolution_cannot_publish_a_stale_url(self):
         from chitra_sync.server import SyncServer
