@@ -26,6 +26,8 @@ optdepends=(
 )
 makedepends=('cmake' 'gcc' 'uv')
 checkdepends=('dbus' 'git' 'noto-fonts')
+# makepkg -i would also install the debug package, and removing chitra would leave it behind.
+options=('!debug')
 source=("${pkgname}-${pkgver}.tar.gz::https://github.com/@REPO@/releases/download/v${pkgver}/${pkgname}-${pkgver}-src.tar.gz")
 sha256sums=('@SHA256@')
 

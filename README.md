@@ -4,7 +4,7 @@
 view photos and videos, and copy or export originals from a keyboard-first Qt app.
 Cached photos remain available offline.
 
-[Getting started](#getting-started) · [Contributing](CONTRIBUTING.md) ·
+[Install](#install-a-release) · [Contributing](CONTRIBUTING.md) ·
 [Report a bug](https://github.com/krthk/chitra/issues/new/choose) ·
 [Security](SECURITY.md)
 
@@ -12,7 +12,7 @@ Cached photos remain available offline.
 
 > **Alpha software.** Developed and tested on Arch Linux with
 > [Omarchy](https://omarchy.org), Hyprland and Wayland. Other desktop environments
-> and distributions are untested. There are no packaged releases yet; build from source.
+> and distributions are untested.
 
 ## Features
 
@@ -48,6 +48,61 @@ Chitra uses Apple's private web services through
 [pyicloud](https://github.com/timlaing/pyicloud). Apple can change or block them
 without notice. Keep an independent backup of your photos.
 
+### Install a release
+
+Downloads are on the [Releases page](https://github.com/krthk/chitra/releases). If none
+is listed yet, [build from source](#build-from-source). They are for an up-to-date
+Arch Linux or Omarchy on x86_64. Pick one of the two, and download into an empty directory.
+
+**Arch package.** Download `PKGBUILD`, then build and install the package. This also
+runs Chitra's tests, which takes a few minutes; add `--nocheck` to skip them.
+
+```bash
+sudo pacman -S --needed base-devel
+makepkg -si
+```
+
+**Prebuilt archive, for your user only.** Download the `linux-x86_64` archive and
+`SHA256SUMS.txt`. The installer puts Chitra in `~/.local` and downloads the Python
+packages for iCloud sync.
+
+```bash
+sudo pacman -S --needed sqlite python uv \
+  qt6-base qt6-declarative qt6-svg qt6-wayland qt6-imageformats \
+  qt6-multimedia qt6-multimedia-ffmpeg kimageformats libheif libde265
+
+sha256sum --ignore-missing -c SHA256SUMS.txt
+tar -xf chitra-*-linux-x86_64.tar.gz
+./chitra-*-linux-x86_64/install.sh
+```
+
+Open Chitra from the app launcher or run `chitra` (the archive needs `~/.local/bin` on
+your `PATH`), then choose **Sign in to iCloud**.
+
+### Update or remove
+
+To update, install the new release the same way. Your settings, sign-in and cached
+photos stay.
+
+Chitra's sync only works with the Python minor version it was installed with, such as
+3.14. When Arch moves to the next one:
+
+- **Arch package:** `pacman` stops the system update because `chitra` needs the older
+  Python. Run `sudo pacman -R chitra`, update the system, then run `makepkg -sifC` next
+  to the `PKGBUILD`.
+- **Archive:** run `install.sh` again after the update.
+
+To remove the Arch package, run `sudo pacman -Rs chitra`. To remove an archive install:
+
+```bash
+rm -rf ~/.local/bin/chitra ~/.local/bin/chitra-sync ~/.local/lib/chitra \
+  ~/.local/share/licenses/chitra ~/.local/share/applications/chitra.desktop \
+  ~/.local/share/icons/hicolor/scalable/apps/chitra.svg
+```
+
+Both keep your data. To delete that too, sign out in Chitra before removing it, then run
+`rm -rf ~/.local/share/chitra ~/.cache/chitra`. Photos in iCloud are not affected.
+
 ### Build from source
 
 On Arch Linux or Omarchy, install the build and runtime dependencies
@@ -71,7 +126,7 @@ To run directly from the checkout:
 PATH="$PWD/sync/.venv/bin:$PATH" ./build/chitra
 ```
 
-### Install for your user
+To install that build for your user:
 
 ```bash
 cmake --install build --prefix ~/.local
@@ -80,9 +135,8 @@ ln -sf "$PWD/sync/.venv/bin/chitra-sync" ~/.local/bin/chitra-sync
 ```
 
 Keep the checkout in place: the sync launcher links to its Python environment.
-Ensure `~/.local/bin` is on your `PATH`, then launch Chitra and choose
-**Sign in to iCloud**. For development and verification, see [Contributing](CONTRIBUTING.md)
-and the [QA guide](docs/qa.md).
+Ensure `~/.local/bin` is on your `PATH`, then run `chitra`. For development and
+verification, see [Contributing](CONTRIBUTING.md) and the [QA guide](docs/qa.md).
 
 ## Privacy and account security
 
