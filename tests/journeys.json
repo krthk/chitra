@@ -48,7 +48,7 @@
       "name": "Drag photos out to other apps",
       "qt": ["chitra_ui_tests::plainDragOnTileDragsPhotosOut", "chitra_ui_tests::dragOutPlaceholderWhileDownloading",
              "chitra_tests::dragOutPicksFormatsAndNames", "chitra_tests::backendDragOutDownloadsStagesAndRecovers",
-             "chitra_tests::backendDragOutOfflineSaysWhy"]
+             "chitra_tests::backendDragOutOfflineSaysWhy", "chitra_tests::placedFileNeverSharesBytesWithCache"]
     },
     {
       "id": "favorite",

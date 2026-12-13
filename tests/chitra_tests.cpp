@@ -34,8 +34,11 @@
 
 #include <malloc.h>
 #include <sqlite3.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
+#include <csignal>
 #include <cstring>
 #include <thread>
 
@@ -2253,6 +2256,46 @@ private slots:
         QVERIFY(!composePreview(QString(), 2, accent, Qt::white, 1.0).isNull());
     }
 
+    // #155: an app that edits a dropped file in place must not change the cached original. A btrfs
+    // reflink hides a shared inode, so this runs on tmpfs, which can hard-link but not reflink.
+    void placedFileNeverSharesBytesWithCache() {
+        using namespace chitra::dragout;
+        QTemporaryDir dir(QStringLiteral("/dev/shm/chitra-test-XXXXXX"));
+        if (!dir.isValid())
+            QSKIP("needs a writable /dev/shm");
+        const QString cached = dir.filePath("cached.bin");
+        const QByteArray original(1024 * 1024, 'x');
+        QVERIFY(write(cached, original));
+        QVERIFY(QDir().mkpath(dir.filePath("stage")));
+        const QString staged = dir.filePath("stage/IMG_1.jpg");
+        QString err;
+
+        QVERIFY2(placeFile(cached, staged, &err), qPrintable(err));
+        struct stat st{};
+        QCOMPARE(::stat(QFile::encodeName(staged).constData(), &st), 0);
+        QCOMPARE(st.st_nlink, nlink_t(1));
+        QCOMPARE(readFile(staged), original);
+        QFile edit(staged);
+        QVERIFY(edit.open(QIODevice::ReadWrite));
+        QCOMPARE(edit.write("edited"), qint64(6));
+        edit.close();
+        QVERIFY(readFile(staged).startsWith("edited"));
+        QCOMPARE(readFile(cached), original);
+
+        // A copy that runs out of room (here: past the file size limit) leaves nothing behind.
+        rlimit before{};
+        QCOMPARE(getrlimit(RLIMIT_FSIZE, &before), 0);
+        const auto oldHandler = std::signal(SIGXFSZ, SIG_IGN);
+        const rlimit small{64 * 1024, before.rlim_max};
+        QCOMPARE(setrlimit(RLIMIT_FSIZE, &small), 0);
+        const bool placedTruncated = placeFile(cached, dir.filePath("stage/IMG_2.jpg"), &err);
+        setrlimit(RLIMIT_FSIZE, &before);
+        std::signal(SIGXFSZ, oldHandler);
+        QVERIFY(!placedTruncated);
+        QVERIFY(!err.isEmpty());
+        QCOMPARE(QDir(dir.filePath("stage")).entryList(QDir::Files | QDir::Hidden), QStringList{"IMG_1.jpg"});
+    }
+
     // #2: with iCloud sync offline, dragging an uncached photo says so instead of doing nothing.
     void backendDragOutOfflineSaysWhy() {
         QTemporaryDir dir;
@@ -2472,6 +2515,18 @@ private slots:
         backend.beginDragOut(1);
         QTRY_COMPARE(launched.size(), 2);
         QCOMPARE(stagedFiles(1), QStringList({"IMG_0002.jpg=display-b"}));
+
+        // Released while the files are being staged: no drag, and the copies are not kept.
+        const auto batches = [&] {
+            return QDir(backend.dragStagingRoot()).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+        };
+        const QStringList kept = batches();
+        QCOMPARE(kept.size(), 2);
+        backend.beginDragOut(1);
+        backend.endDragGesture();
+        QTest::qWait(300);
+        QCOMPARE(launched.size(), 2);
+        QTRY_COMPARE(batches(), kept);
 
         // Released before the download lands: a notice, and no drag when it does land.
         backend.clearNotice();
