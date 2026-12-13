@@ -143,6 +143,7 @@ Item {
                             font.pixelSize: 14
                         }
                         Label {
+                            textFormat: Text.PlainText
                             text: mapBackChip.text
                             color: root.foregroundColor
                             font.pixelSize: 13
@@ -1321,6 +1322,7 @@ Item {
                                     anchors.leftMargin: 6
                                     anchors.rightMargin: 6
                                     verticalAlignment: Text.AlignVCenter
+                                    textFormat: Text.PlainText
                                     text: drawerTile.modelData.dateText || drawerTile.modelData.filename || ""
                                     font.pixelSize: 10
                                     color: "#FFFFFF"

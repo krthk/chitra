@@ -102,7 +102,7 @@ jobs:
           install -Dm755 "$SCRIPT_DIR/bin/chitra" "$PREFIX/bin/chitra"
           install -Dm644 "$SCRIPT_DIR/share/applications/chitra.desktop" "$PREFIX/share/applications/chitra.desktop"
           install -Dm644 "$SCRIPT_DIR/share/icons/hicolor/scalable/apps/chitra.svg" "$PREFIX/share/icons/hicolor/scalable/apps/chitra.svg"
-          install -Dm644 "$SCRIPT_DIR/share/licenses/chitra/LICENSE" "$PREFIX/share/licenses/chitra/LICENSE"
+          install -Dm644 -t "$PREFIX/share/licenses/chitra" "$SCRIPT_DIR"/share/licenses/chitra/*
 
           SYNC_DEST="$PREFIX/lib/chitra/sync"
           rm -rf "$SYNC_DEST"

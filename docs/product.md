@@ -78,7 +78,7 @@ These budgets are **product requirements**, not aspirations. They are measured b
 | Scroll / fling | **No dropped frames** at display refresh (60/120 Hz) | p99 frame time < 1 frame interval during scripted fling |
 | Viewer next/prev (cached display image) | **≤ 50 ms** | Neighbors are prefetched |
 | Idle CPU (window unfocused or hidden) | **0%** (no timers, no polling) | Only event-driven wakeups |
-| RSS, browsing 300k library | **≤ 168 MB** (post-F0.8 baseline 152 MB + 10%) | Steady-state VmRSS after fling, viewer and resize, offscreen software renderer. CI gates RSS against each PR's base (README "Benchmarking"). Was 553 MB before F0.8 |
+| RSS, browsing 300k library | **≤ 168 MB** (post-F0.8 baseline 152 MB + 10%) | Steady-state VmRSS after fling, viewer and resize, offscreen software renderer. CI gates RSS against each PR's base ([benchmarking.md](benchmarking.md)). Was 553 MB before F0.8 |
 | RSS of optional modules when unused | **0 bytes** | Video player and future intelligence code load lazily and unload when done |
 | Search keystroke → results updated | **≤ 50 ms** (300k) | Indexed SQL or in-RAM filtering only |
 | Row layout recompute on resize | **≤ 10 ms** (300k) | Includes the justified layout |

@@ -2,7 +2,7 @@
 pkgname=chitra
 pkgver=@VERSION@
 pkgrel=1
-pkgdesc="Lightweight Apple Photos viewer for Linux"
+pkgdesc="Unofficial iCloud Photos client for Linux"
 arch=('x86_64')
 url="https://github.com/@REPO@"
 license=('MIT')

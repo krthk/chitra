@@ -5,7 +5,7 @@ Generates (or reuses) a deterministic synthetic iCloud library, runs the real
 `chitra` binary against a throwaway copy of it with CHITRA_BENCH set, and writes
 one JSON document of samples. With --base-build-dir it measures a second build
 (the pull request's base) on the same machine in alternating order and gates the
-difference. See README "Benchmarking".
+difference. See docs/benchmarking.md.
 
   bin/bench --base-build-dir B --out bench.json   compare head (--build-dir) with B
   bin/bench --part static ...                     callgrind, binary size, idle (head)

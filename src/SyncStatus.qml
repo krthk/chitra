@@ -81,6 +81,7 @@ Item {
             border.color: control.activeFocus ? theme.accent : control.hovered ? theme.foreground : theme.colors.selection
         }
         contentItem: Label {
+            textFormat: Text.PlainText
             text: control.text
             font: control.font
             color: theme.foreground
@@ -160,6 +161,7 @@ Item {
                 anchors.margins: 12
                 spacing: 8
                 Label {
+                    textFormat: Text.PlainText
                     text: status.statusText
                     Layout.fillWidth: true
                     font.pixelSize: 12
@@ -168,6 +170,7 @@ Item {
                     wrapMode: Text.Wrap
                 }
                 Label {
+                    textFormat: Text.PlainText
                     text: status.authMessage
                     Layout.fillWidth: true
                     font.pixelSize: 12
@@ -239,6 +242,7 @@ Item {
             }
             Label {
                 objectName: "syncStatusLabel"
+                textFormat: Text.PlainText
                 text: status.statusText
                 Layout.fillWidth: true
                 color: theme.foreground
@@ -246,6 +250,7 @@ Item {
                 wrapMode: Text.Wrap
             }
             Label {
+                textFormat: Text.PlainText
                 text: status.needsAttention ? status.authMessage : status.pauseExplanation
                 Layout.fillWidth: true
                 color: theme.foreground

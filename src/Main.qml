@@ -109,6 +109,7 @@ ApplicationWindow {
             border.width: 1
         }
         contentItem: Label {
+            textFormat: Text.PlainText
             text: secBtn.text
             font: secBtn.font
             color: theme.foreground
@@ -137,6 +138,7 @@ ApplicationWindow {
             opacity: priBtn.down ? 0.85 : (priBtn.hovered ? 0.92 : 1.0)
         }
         contentItem: Label {
+            textFormat: Text.PlainText
             text: priBtn.text
             font: priBtn.font
             color: theme.accentForeground
@@ -868,6 +870,7 @@ ApplicationWindow {
                                         }
 
                                         Label {
+                                            textFormat: Text.PlainText
                                             text: userAlbumDelegate.modelData.title
                                             Layout.fillWidth: true
                                             font.bold: userAlbumDelegate.isFolder
@@ -977,6 +980,7 @@ ApplicationWindow {
                                         }
 
                                         Label {
+                                            textFormat: Text.PlainText
                                             text: sharedAlbumDelegate.modelData.title
                                             Layout.fillWidth: true
                                             elide: Text.ElideRight
@@ -1035,6 +1039,7 @@ ApplicationWindow {
                                         spacing: 6
 
                                         Label {
+                                            textFormat: Text.PlainText
                                             text: sourceDelegate.modelData.label
                                             Layout.fillWidth: true
                                             elide: Text.ElideRight
@@ -1224,6 +1229,7 @@ ApplicationWindow {
 
                                 Label {
                                     objectName: "viewHeading"
+                                    textFormat: Text.PlainText
                                     text: backend.activeView === "album"
                                           ? backend.activeAlbumTitle
                                           : (backend.activeView === "favorites" ? qsTr("Favorites") : qsTr("All Photos"))
@@ -3001,6 +3007,7 @@ ApplicationWindow {
                     wrapMode: Text.Wrap
                     font.pixelSize: 13
                     color: backend.errorMessage !== "" ? (theme.colors.red || theme.foreground) : theme.foreground
+                    textFormat: Text.PlainText
                     text: backend.errorMessage !== "" ? backend.errorMessage : backend.noticeMessage
                 }
 
