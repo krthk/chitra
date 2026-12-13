@@ -21,7 +21,9 @@
 
 #include <cxxabi.h>
 #include <dlfcn.h>
+#if defined(__GLIBC__)
 #include <execinfo.h>
+#endif
 #include <pthread.h>
 #include <signal.h>
 #include <time.h>
@@ -52,7 +54,11 @@ void watchdogSignalHandler(int) {
     // Strictly async-signal-safe: no allocations, no locks, no stdio.
     if (g_capture.state.load(std::memory_order_acquire) != 1)
         return;
+#if defined(__GLIBC__)
     g_capture.count = ::backtrace(g_capture.frames, kMaxFrames);
+#else
+    g_capture.count = 0;
+#endif
     g_capture.state.store(2, std::memory_order_release);
 }
 
@@ -61,7 +67,11 @@ QStringList symbolizeFrames(void *const *frames, int count) {
     if (count <= 0)
         return out;
 
+#if defined(__GLIBC__)
     char **rawSyms = ::backtrace_symbols(frames, count);
+#else
+    char **rawSyms = nullptr;
+#endif
     out.reserve(count);
 
     for (int i = 0; i < count; ++i) {
@@ -117,10 +127,12 @@ public:
                 threshold = envVal;
         }
 
+#if defined(__GLIBC__)
         // Warm up glibc's unwinder (libgcc_s) on the GUI thread before installing
         // the signal handler so ::backtrace() inside SIGUSR2 never triggers dlopen.
         void *warmup[4]{};
         (void)::backtrace(warmup, 4);
+#endif
 
         m_thresholdMs = threshold;
         m_thresholdNs = int64_t(threshold) * 1000000LL;
@@ -254,7 +266,11 @@ private:
                 m_stalls.last().elapsedMs = elapsedMs;
         } else if (m_reportedSeq.exchange(seq, std::memory_order_acq_rel) != seq) {
             void *frames[kMaxFrames]{};
+#if defined(__GLIBC__)
             const int count = ::backtrace(frames, kMaxFrames);
+#else
+            const int count = 0;
+#endif
             recordAndLogStall(elapsedMs, elapsedMs, symbolizeFrames(frames, count));
         }
     }

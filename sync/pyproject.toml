@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "iCloud Photos sync sidecar for Chitra"
 license = "MIT"
 license-files = ["LICENSE"]
-requires-python = ">=3.14"
+requires-python = ">=3.12"
 dependencies = [
     "keyring>=25.7.0",
     "pyicloud==2026.11.2",
