@@ -5,6 +5,7 @@
   "%Ln active months": { "one": "%Ln aktiv måned", "other": "%Ln aktive måneder" },
   "%Ln geotagged photos": { "one": "%Ln foto med placering", "other": "%Ln fotos med placering" },
   "%Ln items": { "one": "%Ln element", "other": "%Ln elementer" },
+  "Show newest photos": "Vis nyeste billeder",
   "%Ln new": { "one": "%Ln ny", "other": "%Ln nye" },
   "%Ln photos": { "one": "%Ln foto", "other": "%Ln fotos" },
   "%Ln photos at this location": { "one": "%Ln foto på denne placering", "other": "%Ln fotos på denne placering" },
