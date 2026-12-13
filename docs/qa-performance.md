@@ -1,7 +1,6 @@
 # CI performance evidence (#58)
 
-The owner confirmed hosted CI with evidence-based timing gates (#84). The local
-requirement remains `bin/qa --container pr`; CI runs correctness, sanitizers and
+The owner confirmed hosted CI with evidence-based timing gates (#84). CI runs correctness, sanitizers and
 both bench parts. No dedicated hardware or desktop resource coordinator is added.
 
 ## Acceptance and failure paths
