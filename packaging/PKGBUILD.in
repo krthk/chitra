@@ -5,7 +5,7 @@ pkgrel=1
 pkgdesc="Unofficial iCloud Photos client for Linux"
 arch=('x86_64')
 url="https://github.com/@REPO@"
-license=('MIT')
+license=('MIT' 'CC-BY-4.0')
 depends=(
   'qt6-base'
   'qt6-declarative'
@@ -48,7 +48,7 @@ package() {
   # Install the self-contained chitra-sync virtual environment and a relocatable /usr/bin wrapper.
   install -dm755 "$pkgdir/usr/lib/chitra/sync"
   cp -a sync/.venv "$pkgdir/usr/lib/chitra/sync/.venv"
-  cp -r sync/pyproject.toml sync/uv.lock sync/.python-version "$pkgdir/usr/lib/chitra/sync/"
+  cp -r sync/pyproject.toml sync/uv.lock sync/.python-version sync/LICENSE "$pkgdir/usr/lib/chitra/sync/"
 
   # Remove uv lockfile (world-writable 0666) and shell activation scripts with build-dir paths.
   rm -f "$pkgdir/usr/lib/chitra/sync/.venv/.lock" \

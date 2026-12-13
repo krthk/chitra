@@ -131,3 +131,5 @@ install(TARGETS chitra RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES share/chitra.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES share/chitra.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
 install(FILES LICENSE THIRD_PARTY_NOTICES.md DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/chitra)
+install(FILES LICENSES/LGPL-3.0-only.txt LICENSES/GPL-3.0-only.txt
+  DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/chitra)
