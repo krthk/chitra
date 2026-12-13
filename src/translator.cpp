@@ -10,6 +10,28 @@
 #include <QLocale>
 #include <QRegularExpression>
 
+namespace {
+
+bool isSharedUserRoot(const QString &path) {
+    const QString clean = QDir::cleanPath(path);
+    const QString home = QDir::cleanPath(QDir::homePath());
+    return clean == "/" || clean == home || clean == home + "/.config"
+        || clean == home + "/.local" || clean == home + "/.local/state";
+}
+
+QString detectSystemLanguage(const QString &catalogDirectory) {
+    const QLocale sys = QLocale::system();
+    const QString bcp47 = sys.bcp47Name().replace('_', '-');
+    const QString base = bcp47.section('-', 0, 0).toLower();
+    if (!bcp47.isEmpty() && QFileInfo::exists(catalogDirectory + "/" + bcp47 + ".json"))
+        return bcp47;
+    if (!base.isEmpty() && QFileInfo::exists(catalogDirectory + "/" + base + ".json"))
+        return base;
+    return QStringLiteral("en");
+}
+
+} // namespace
+
 Translator::Translator(const QString &languageFile, const QString &catalogDirectory, QObject *parent)
     : QTranslator(parent),
       m_languageFile(languageFile.isEmpty() ? QDir::homePath() + "/.config/omarchy/language" : languageFile),
@@ -120,16 +142,19 @@ void Translator::reload() {
 
     // omarchy-language replaces the file, which drops it from the watch, and a
     // first pick creates it, and maybe its directory; watch the nearest
-    // existing directory too and re-arm every time.
+    // existing directory too unless it is a shared user root (~/.config, $HOME).
     QString directory = QFileInfo(m_languageFile).absolutePath();
     while (!QFileInfo::exists(directory) && directory != "/")
         directory = QFileInfo(directory).absolutePath();
-    m_watcher.addPath(directory);
+    if (QFileInfo::exists(directory) && !isSharedUserRoot(directory))
+        m_watcher.addPath(directory);
     if (QFileInfo::exists(m_languageFile))
         m_watcher.addPath(m_languageFile);
 
     // Catalogs are compiled in, so only a different language needs a reload.
-    const QString language = readLanguage(m_languageFile);
+    const bool hasLanguageFile = QFileInfo::exists(m_languageFile);
+    const QString language = hasLanguageFile ? readLanguage(m_languageFile)
+                                             : detectSystemLanguage(m_catalogDirectory);
     if (language == this->language())
         return;
 
@@ -154,10 +179,11 @@ void Translator::reload() {
         m_language = language;
         m_strings = strings;
     }
-    // Dates, numbers, and Qt's own day and month names follow the language
-    // too, and right-to-left languages mirror the window.
-    const QLocale locale = formatLocale(language);
-    QLocale::setDefault(locale);
+    // Dates, numbers, and Qt's own day and month names follow the Omarchy language
+    // when configured; on non-Omarchy desktops preserve the user's system locale.
+    const QLocale locale = hasLanguageFile ? formatLocale(language) : QLocale::system();
+    if (hasLanguageFile)
+        QLocale::setDefault(locale);
     QGuiApplication::setLayoutDirection(locale.textDirection());
     emit changed();
 }

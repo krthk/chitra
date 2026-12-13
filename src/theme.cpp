@@ -4,23 +4,62 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <QStyleHints>
 #include <cmath>
 
 namespace {
 
-// Without Omarchy: a dark surface and Omarchy's fallback yellow.
-const QHash<QString, QColor> &fallbackColors() {
-    static const QHash<QString, QColor> colors{
-        {"accent", QColor("#FFD60A")},  {"background", QColor("#0e0e10")}, {"foreground", QColor("#e6e6e9")},
-        {"selection", QColor("#3a3a40")}, {"muted", QColor("#9a9aa0")},    {"red", QColor("#f7768e")},
-        {"green", QColor("#9ece6a")},   {"yellow", QColor("#e0af68")},     {"orange", QColor("#ff9e64")},
-        {"blue", QColor("#7aa2f7")},    {"magenta", QColor("#bb9af7")},    {"cyan", QColor("#7dcfff")},
+// Without Omarchy: dark and light fallback surfaces with clear surface hierarchy.
+const QHash<QString, QColor> &fallbackColors(bool light) {
+    static const QHash<QString, QColor> darkColors{
+        {"accent", QColor("#FFD60A")},
+        {"background", QColor("#0e0e10")},
+        {"lighter_background", QColor("#18181d")},
+        {"foreground", QColor("#e6e6e9")},
+        {"selection", QColor("#3a3a40")},
+        {"muted", QColor("#9a9aa0")},
+        {"red", QColor("#f7768e")},
+        {"green", QColor("#9ece6a")},
+        {"yellow", QColor("#e0af68")},
+        {"orange", QColor("#ff9e64")},
+        {"blue", QColor("#7aa2f7")},
+        {"magenta", QColor("#bb9af7")},
+        {"cyan", QColor("#7dcfff")},
     };
-    return colors;
+    static const QHash<QString, QColor> lightColors{
+        {"accent", QColor("#1d63dc")},
+        {"background", QColor("#f6f6f8")},
+        {"lighter_background", QColor("#ffffff")},
+        {"foreground", QColor("#18181b")},
+        {"selection", QColor("#dcdce2")},
+        {"muted", QColor("#585862")},
+        {"red", QColor("#c62828")},
+        {"green", QColor("#2e7d32")},
+        {"yellow", QColor("#b26a00")},
+        {"orange", QColor("#d84315")},
+        {"blue", QColor("#1565c0")},
+        {"magenta", QColor("#7b1fa2")},
+        {"cyan", QColor("#00838f")},
+    };
+    return light ? lightColors : darkColors;
+}
+
+bool isSystemPrefersLight() {
+    if (auto *hints = QGuiApplication::styleHints())
+        return hints->colorScheme() == Qt::ColorScheme::Light;
+    return false;
+}
+
+bool isSharedUserRoot(const QString &path) {
+    const QString clean = QDir::cleanPath(path);
+    const QString home = QDir::cleanPath(QDir::homePath());
+    return clean == "/" || clean == home || clean == home + "/.config"
+        || clean == home + "/.local" || clean == home + "/.local/state";
 }
 
 // Older and hand-made themes name some colors differently. Each key takes the
@@ -118,6 +157,8 @@ Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, 
     });
     if (!events.isEmpty())
         m_events.connectToServer(events, QIODevice::ReadOnly);
+    if (auto *hints = QGuiApplication::styleHints())
+        connect(hints, &QStyleHints::colorSchemeChanged, this, &Theme::reload);
     refreshRounding();
     reload();
 }
@@ -196,12 +237,14 @@ Theme::Palette Theme::readThemeColors(const QString &path) {
 QColor Theme::color(const QString &key) const {
     if (const auto it = m_colors.constFind(key); it != m_colors.constEnd())
         return *it;
-    return fallbackColors().value(key, fallbackColors().value("foreground"));
+    const auto &fb = fallbackColors(m_light);
+    return fb.value(key, fb.value("foreground"));
 }
 
 void Theme::rebuildColorMap() {
     QVariantMap colors;
-    for (auto it = fallbackColors().begin(); it != fallbackColors().end(); ++it)
+    const auto &fb = fallbackColors(m_light);
+    for (auto it = fb.begin(); it != fb.end(); ++it)
         colors.insert(it.key(), it.value());
     for (auto it = m_colors.begin(); it != m_colors.end(); ++it)
         colors.insert(it.key(), it.value());
@@ -219,8 +262,8 @@ void Theme::reload() {
         m_watcher.removePaths(paths);
 
     // A theme switch replaces symlinks and files, so watch the parents too and
-    // re-arm after every change. Watching the nearest existing ancestor means
-    // installing Omarchy later works without restarting the app.
+    // re-arm after every change. Avoid watching shared roots (~/.local/state, ~/.config,
+    // $HOME) on non-Omarchy desktops so unrelated app writes never wake the app.
     QString ancestor = m_directory;
     while (!QFileInfo::exists(ancestor) && ancestor != "/")
         ancestor = QFileInfo(ancestor).absolutePath();
@@ -228,11 +271,11 @@ void Theme::reload() {
                            m_directory + "/theme", m_directory + "/theme/colors.toml"};
     candidates.removeDuplicates();
     for (const auto &path : candidates)
-        if (QFileInfo::exists(path))
+        if (QFileInfo::exists(path) && !isSharedUserRoot(path))
             m_watcher.addPath(path);
 
     const Palette palette = readThemeColors(m_directory + "/theme/colors.toml");
-    const bool light = palette.colors.isEmpty() ? false : palette.light;
+    const bool light = palette.colors.isEmpty() ? isSystemPrefersLight() : palette.light;
     if (palette.colors != m_colors || light != m_light || m_colorMap.isEmpty()) {
         const bool paletteChanged = palette.colors != m_colors || light != m_light;
         m_colors = palette.colors;

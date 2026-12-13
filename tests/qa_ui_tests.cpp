@@ -6034,6 +6034,88 @@ private slots:
         QTRY_VERIFY(!ui.backend->viewerOpen());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
+
+    void placesSearchDoesNotTriggerGlobalShortcutsAndFooterOpensDialogs() {
+        UiHarness ui;
+        ui.localFolders = false;
+        QVERIFY(ui.init("places-search", "en", false, [&](const QString &dataDir, const QString &rootDir) {
+            const QString cacheDir = QDir(rootDir).filePath("cache");
+            const QString thumbPath = QDir(cacheDir).filePath("thumbs/g1/01/geo1.png");
+            QDir().mkpath(QFileInfo(thumbPath).absolutePath());
+            if (!saveSolidPng(thumbPath, QColor("#1971c2"), 160, 120))
+                return false;
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0});
+            chitra::LightAsset a;
+            a.sourceId = "icloud";
+            a.assetId = "geo-1";
+            a.filename = "paris.jpg";
+            a.thumbChecksum = "cs-geo1";
+            a.editedChecksum = "cs-geo1";
+            a.localDay = 20250601;
+            a.captureEpochMs = 1748779200000LL;
+            a.width = 400;
+            a.height = 300;
+            db.syncLocalAssets("icloud", {a});
+            db.setAssetLocation("icloud", "geo-1", 48.8566, 2.3522);
+            db.recordCacheEntry("cs-geo1", chitra::CacheTier::Thumb, "thumbs/g1/01/geo1.png", 1024, 1000);
+            db.recordCacheEntry("icloud|geo-1", chitra::CacheTier::Display, "thumbs/g1/01/geo1.png", 1024, 1000);
+            return true;
+        }));
+
+        // 1. Open Places map, focus mapSearchInput, type letters matching bare shortcuts (q, p, s, d).
+        pressChar(ui.window, 'P');
+        QTRY_COMPARE(ui.backend->activeView(), QString("map"));
+        QQuickItem *searchInput = nullptr;
+        QTRY_VERIFY((searchInput = named(ui.root, "mapSearchInput")) != nullptr && searchInput->isVisible());
+        click(ui.window, searchInput);
+        QTRY_VERIFY(searchInput->hasActiveFocus());
+
+        QSignalSpy quitSpy(QCoreApplication::instance(), &QCoreApplication::aboutToQuit);
+        for (const char *p = "quebec paris"; *p; ++p)
+            pressChar(ui.window, *p);
+        QTRY_COMPARE(searchInput->property("text").toString(), QString("quebec paris"));
+        QCOMPARE(quitSpy.count(), 0);
+        QCOMPARE(ui.backend->activeView(), QString("map"));
+        auto *diagnostics = ui.window->findChild<QObject *>("debugDialog");
+        QVERIFY(diagnostics);
+        QVERIFY(!diagnostics->property("opened").toBool());
+        pressKey(ui.window, Qt::Key_Escape);
+        pressChar(ui.window, 'P');
+        QTRY_COMPARE(ui.backend->activeView(), QString("all"));
+
+        // 2. Discoverable sidebar footer opens Shortcuts (?) and Diagnostics (D) with version + Copy Diagnostics.
+        auto *shortcutsBtn = named(ui.root, "sidebarShortcutsButton");
+        auto *diagBtn = named(ui.root, "sidebarDiagnosticsButton");
+        QVERIFY(shortcutsBtn && diagBtn);
+        QVERIFY(inViewport(shortcutsBtn, ui.root));
+        QVERIFY(inViewport(diagBtn, ui.root));
+
+        click(ui.window, shortcutsBtn);
+        auto *help = ui.window->findChild<QObject *>("help");
+        QVERIFY(help);
+        QTRY_VERIFY(help->property("opened").toBool());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!help->property("visible").toBool());
+
+        click(ui.window, diagBtn);
+        QTRY_VERIFY(diagnostics->property("opened").toBool());
+        auto *diagContent = qvariant_cast<QQuickItem *>(diagnostics->property("contentItem"));
+        QVERIFY(diagContent);
+        auto *versionLabel = named(diagContent, "appVersionLabel");
+        QVERIFY(versionLabel);
+        QVERIFY(versionLabel->property("text").toString().contains(QStringLiteral(CHITRA_VERSION)));
+        auto *copyDiagBtn = named(diagContent, "copyDiagnosticsButton");
+        QVERIFY(copyDiagBtn);
+        click(ui.window, copyDiagBtn);
+        QTRY_VERIFY(QGuiApplication::clipboard()->text().contains(QStringLiteral("Chitra: " CHITRA_VERSION)));
+        QVERIFY(QGuiApplication::clipboard()->text().contains(QStringLiteral("Qt: ")));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!diagnostics->property("visible").toBool());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
 };
 
 QTEST_MAIN(QaUiTests)

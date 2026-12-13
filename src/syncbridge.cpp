@@ -53,7 +53,7 @@ void ICloudSource::start(bool autoResume) {
     if (m_process.state() != QProcess::NotRunning)
         return;
     if (m_syncExecutable.isEmpty() || !m_db || !m_cache) {
-        m_authState = QStringLiteral("offline");
+        m_authState = m_syncExecutable.isEmpty() ? QStringLiteral("sidecar_missing") : QStringLiteral("offline");
         emit authRequired(m_authState, QString());
         return;
     }
@@ -156,6 +156,10 @@ void ICloudSource::signIn(const QString &appleId, const QString &password) {
     // can race with auth_login and clobber needs_2fa.
     if (!isRunning())
         start(false);
+    if (!isRunning())
+        return;
+    m_authState = QStringLiteral("signing_in");
+    emit authRequired(m_authState, QString());
     sendCommand(QStringLiteral("auth_login"), {
         {QStringLiteral("apple_id"), m_appleId},
         {QStringLiteral("password"), password},
@@ -165,6 +169,8 @@ void ICloudSource::signIn(const QString &appleId, const QString &password) {
 void ICloudSource::submit2FA(const QString &code) {
     if (!isRunning())
         return;
+    m_authState = QStringLiteral("verifying_2fa");
+    emit authRequired(m_authState, QString());
     sendCommand(QStringLiteral("auth_2fa"), {
         {QStringLiteral("code"), code.trimmed()},
     });
@@ -318,7 +324,7 @@ void ICloudSource::onProcessFinished(int exitCode, QProcess::ExitStatus exitStat
     emit workStopped();
     // A schema error event already explains why the sidecar quit; keep that message on screen.
     if ((exitStatus != QProcess::NormalExit || exitCode != 0) && !m_schemaErrorReported)
-        emit errorOccurred(QStringLiteral("chitra-sync exited (%1)").arg(exitCode));
+        emit errorOccurred(tr("iCloud sync stopped unexpectedly (code %1). Open Diagnostics (D) for details.").arg(exitCode));
 }
 
 void ICloudSource::onProcessError(QProcess::ProcessError error) {
@@ -326,11 +332,14 @@ void ICloudSource::onProcessError(QProcess::ProcessError error) {
     setCapabilities({});
     if (m_stopping)
         return;
-    m_authState = QStringLiteral("offline");
+    m_authState = (error == QProcess::FailedToStart) ? QStringLiteral("sidecar_missing") : QStringLiteral("offline");
     emit authRequired(m_authState, QString());
     emit syncProgress(sourceId(), 0, 0, QStringLiteral("idle"));
     emit workStopped();
-    emit errorOccurred(QStringLiteral("chitra-sync process error (%1)").arg(static_cast<int>(error)));
+    if (error == QProcess::FailedToStart)
+        emit errorOccurred(tr("Could not start chitra-sync. Reinstall Chitra or check CHITRA_SYNC_BIN."));
+    else
+        emit errorOccurred(tr("iCloud sync process error. Open Diagnostics (D) for details."));
 }
 
 void ICloudSource::setCapabilities(const SyncCapabilities &caps) {
