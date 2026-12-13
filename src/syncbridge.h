@@ -76,7 +76,8 @@ public:
 signals:
     void assetRequestsCancelled(const QStringList &assetIds, CacheTier tier);
     void debugLogLine(const QString &line);
-    void processStopped();
+    // Nothing requested so far will arrive: the sidecar stopped or the user signed out.
+    void workStopped();
     void albumsChanged();
     void locationsChanged();
     void capabilitiesChanged();
