@@ -110,8 +110,8 @@ wrong, missed a step or cost you time, fix it in the same change.
 The owner's top priority: the app must always feel instant, use little memory and
 CPU, and never lag while navigating. If a feature needs a performance trade-off,
 **stop and discuss it** instead of shipping a regression. Budgets are in `docs/product.md`.
-CI gates every PR against its base on the same runner (`./bin/qa bench`, README
-"Benchmarking"). A small regression needs `Perf-Accepted: <metric> +N%, <reason>` in the
+CI gates every PR against its base on the same runner (`./bin/qa bench`,
+[docs/benchmarking.md](docs/benchmarking.md)). A small regression needs `Perf-Accepted: <metric> +N%, <reason>` in the
 PR body; one past the fail threshold also needs the owner's `perf-approved` label. **Never
 add that label yourself**, never write a Perf-Accepted line the owner hasn't agreed to
 for a large regression, and never raise a threshold or edit `bench/noise.json` to make a

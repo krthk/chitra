@@ -2,8 +2,8 @@
 Type=Application
 Name=Chitra
 Name[da]=Chitra
-Comment=Lightweight Apple Photos viewer for Linux
-Comment[da]=Letvægts Apple Fotos-fremviser til Linux
+Comment=Unofficial iCloud Photos client for Linux
+Comment[da]=Uofficiel iCloud Fotos-klient til Linux
 Exec=chitra
 Icon=chitra
 Terminal=false

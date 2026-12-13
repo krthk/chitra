@@ -1,0 +1,19 @@
+name: Idea
+description: Suggest a feature or improvement
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Chitra keeps a small scope. Please check the [non-goals and parked items](https://github.com/krthk/chitra/blob/master/docs/product.md#parked--dropped) first.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The problem matters more than the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help?

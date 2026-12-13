@@ -1,4 +1,4 @@
-// chitra — Lightweight Apple Photos viewer for Linux.
+// chitra — Unofficial iCloud Photos client for Linux.
 
 #include <QDir>
 #include <QFileInfo>
