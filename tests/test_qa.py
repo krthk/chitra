@@ -187,6 +187,10 @@ class QaGateTests(unittest.TestCase):
         self.assertEqual(qa.ctest_parallelism(24), 6)
         self.assertEqual(qa.ctest_parallelism(128), 8)
 
+    def test_no_test_overrides_the_profile_time_limit(self):
+        # A TIMEOUT property beats ctest --timeout: it capped the release matrix at 180 s, not 600 (#95).
+        self.assertNotRegex((ROOT / "CMakeLists.txt").read_text(), r"TIMEOUT \d")
+
     def test_source_manifest_detects_edits_to_untracked_files(self):
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         source = self.root / "new_source.cpp"
