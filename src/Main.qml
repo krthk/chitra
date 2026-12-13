@@ -3605,7 +3605,7 @@ ApplicationWindow {
                     { keys: "Ctrl+C", action: qsTr("Copy photo or video to clipboard") },
                     { keys: "Ctrl+S", action: qsTr("Export original photo(s)") },
                     { keys: "R", action: qsTr("Refresh library") },
-                    { keys: "Shift+R", action: qsTr("Pause or resume iCloud sync") },
+                    { keys: "Shift+R", action: qsTr("Pause or resume library updates") },
                     { keys: "P", action: qsTr("Open or close Places map") },
                     { keys: "Alt+← / Alt+→", action: qsTr("Go back or forward (or the mouse side buttons)") },
                     { keys: "+ / - / 0 / 1", action: qsTr("Zoom a photo or the map") },

@@ -31,8 +31,10 @@ Cached photos remain available offline.
 
 Chitra is built in C++17 and Qt 6 Quick, with a Python sidecar for iCloud access.
 It is designed for large libraries and refreshes on window focus or an explicit
-request, without background polling. `Shift+R` or the switch behind the sidebar's
-sync icon pauses sync, including across restarts.
+request, without background polling. The sidebar's iCloud menu offers Check now
+and Pause/Resume library updates. `Shift+R` also pauses library updates, including
+across restarts; photos you open can still download. Connection and sign-in
+problems show a prominent recovery action in the same menu.
 
 **Chitra is read-only by default.** Enable iCloud writes in [Configuration](#configuration)
 to favorite or unfavorite photos and videos with `F` or the viewer's heart,
@@ -181,7 +183,7 @@ and double-click to switch between fit and full detail.
 | `Ctrl+S` | Export original photo(s) |
 | `F` | Favorite/unfavorite the current photo or video (iCloud writes enabled) |
 | `R` | Refresh library (incremental sync) |
-| `Shift+R` | Pause or resume iCloud sync (also in the popup of the sidebar's sync icon) |
+| `Shift+R` | Pause or resume library updates (also in the sidebar's iCloud menu) |
 | `P` | Open or close Places map |
 | `Alt+←` / `Alt+→`, mouse back/forward buttons | Go back or forward, as in a browser: to the photo you opened Places from, the grid position you jumped away from, the album you left |
 | `I` | Show or hide photo info (hold to peek) |

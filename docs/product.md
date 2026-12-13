@@ -261,4 +261,18 @@ The details popup gains a switch for library updates, which replaces Q21's
 "information only", and stays within the sidebar so it never covers photos.
 Refreshing while paused says that updates are paused. The rest of Q21 stands.
 
+**Q24. A compact iCloud menu with clear pause scope (#174).** ✅ **Decided (2026-12-13):**
+Combine the compact text menu with a prominent recovery action. Replace Q23's
+switch with Check now and explicit Pause/Resume library updates rows, with their
+existing shortcuts alongside. Show pause consequences and on-demand download
+guidance only while paused. Pause still stops incoming library updates and
+background preview preparation, persists across restarts, and permits requested
+media downloads; it is not an offline mode. Move Q21's persistent auth callout
+into the popup, using a filled recovery button for sign-in, verification, blocked
+access, account review or connection retry. Keep the compact status icon and
+quick Pause/Resume/Retry behavior. Actions dismiss the popup; outside click and
+Escape dismiss it, and keyboard dismissal restores focus to the status icon.
+The layout, palette and corners follow the live theme. Existing general error
+notices remain separate from connection and authentication state.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.
