@@ -29,6 +29,7 @@ ApplicationWindow {
     readonly property var activeMapView: mapViewLoader.item
     readonly property var activeCompressedView: compressedViewsLoader.item
     readonly property bool dialogTyping: signInDialog.opened || twoFactorDialog.opened || debugDialog.opened
+                                         || accountDialog.opened
     // Return and Space press the focused header control instead of opening a photo.
     readonly property bool headerControlFocused: syncHeaderControl.controlFocused || bannerActionBtn.activeFocus || newPhotosBadge.activeFocus
     readonly property bool typing: dialogTyping || help.opened || (albumSortCombo.popup && albumSortCombo.popup.visible)
@@ -172,6 +173,8 @@ ApplicationWindow {
             message = qsTr("Two-factor verification required. Enter the 6-digit code from your Apple device.")
         else if (backend.authState === "adp_blocked")
             message = backend.authHint !== "" ? backend.authHint : qsTr("Advanced Data Protection is blocking web access.")
+        else if (backend.authState === "account_mismatch")
+            message = qsTr("The photos on this computer belong to another Apple Account.")
         return message !== "" && backend.syncPaused ? message + "\n" + qsTr("Library updates will stay paused.") : message
     }
 
@@ -180,6 +183,8 @@ ApplicationWindow {
             backend.retryAuth()
         else if (backend.authState === "needs_2fa")
             twoFactorDialog.open()
+        else if (backend.authState === "account_mismatch")
+            accountDialog.open()
         else
             signInDialog.open()
     }
@@ -218,7 +223,13 @@ ApplicationWindow {
                 signInDialog.close()
                 twoFactorDialog.close()
                 viewportPrioTimer.restart()
+            } else if (backend.authState === "account_mismatch") {
+                signInDialog.close()
+                twoFactorDialog.close()
+                accountDialog.open()
             }
+            if (backend.authState !== "account_mismatch")
+                accountDialog.close()
         }
         function onCatalogUpdated() {
             gridArea.updateActiveMonth()
@@ -1129,7 +1140,7 @@ ApplicationWindow {
                         id: icloudSignInBtn
                         objectName: "sidebarSignInButton"
                         Layout.fillWidth: true
-                        visible: backend.authState !== "authenticated"
+                        visible: backend.authState !== "authenticated" && backend.authState !== "clearing_library"
                         text: backend.authState === "needs_2fa" ? qsTr("Enter 2FA Code") : qsTr("Sign in to iCloud")
                         onClicked: backend.authState === "needs_2fa" ? twoFactorDialog.open() : signInDialog.open()
                     }
@@ -2094,7 +2105,7 @@ ApplicationWindow {
                                     PrimaryButton {
                                         id: emptySignInBtn
                                         objectName: "emptySignInButton"
-                                        visible: backend.authState !== "authenticated"
+                                        visible: backend.authState !== "authenticated" && backend.authState !== "clearing_library"
                                         text: qsTr("Sign in to iCloud")
                                         onClicked: signInDialog.open()
                                     }
@@ -3306,6 +3317,93 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 placeholderText: qsTr("6-digit code")
                 onAccepted: twoFactorDialog.accept()
+            }
+        }
+    }
+
+    // Signed in to another Apple Account than the one this library came from. Escape is Cancel.
+    Dialog {
+        id: accountDialog
+        objectName: "accountDialog"
+        anchors.centerIn: Overlay.overlay
+        contentWidth: 440
+        modal: true
+        closePolicy: Popup.CloseOnEscape
+        title: qsTr("Different Apple Account")
+        Material.roundedScale: theme.radius
+        Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        // Signing out clears the address while the dialog is still fading.
+        property string appleId: ""
+        onAboutToShow: appleId = backend.appleId
+        onOpened: {
+            keepLibraryButton.forceActiveFocus(Qt.TabFocusReason)
+            keepLibraryButton.Accessible.announce(accountDialogText.text, Accessible.Assertive)
+        }
+        onAccepted: backend.clearLibrary()
+        onRejected: backend.signOut()
+
+        contentItem: ColumnLayout {
+            spacing: 12
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+
+            Label {
+                id: accountDialogText
+                objectName: "accountDialogText"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                font.pixelSize: 13
+                textFormat: Text.PlainText
+                text: qsTr("You signed in as %1, but the photos on this computer belong to another Apple Account. Chitra keeps one account per library.").arg(accountDialog.appleId)
+            }
+
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                font.pixelSize: 13
+                text: qsTr("Clear and Continue removes the old library, with its downloaded photos and videos, from this computer. Nothing is deleted from iCloud.")
+            }
+
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                font.pixelSize: 13
+                text: qsTr("Cancel signs you out and keeps the old library, so you can still browse it offline.")
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 4
+                spacing: 10
+
+                Item { Layout.fillWidth: true }
+
+                SecondaryButton {
+                    id: clearLibraryButton
+                    objectName: "clearLibraryButton"
+                    text: qsTr("Clear and Continue")
+                    Accessible.description: qsTr("Removes the old library from this computer")
+                    focusPolicy: Qt.StrongFocus
+                    Keys.onReturnPressed: clicked()
+                    Keys.onEnterPressed: clicked()
+                    onClicked: accountDialog.accept()
+                }
+
+                PrimaryButton {
+                    id: keepLibraryButton
+                    objectName: "keepLibraryButton"
+                    text: qsTr("Cancel")
+                    Accessible.description: qsTr("Signs out and keeps the old library")
+                    focusPolicy: Qt.StrongFocus
+                    Keys.onReturnPressed: clicked()
+                    Keys.onEnterPressed: clicked()
+                    onClicked: accountDialog.reject()
+                }
             }
         }
     }

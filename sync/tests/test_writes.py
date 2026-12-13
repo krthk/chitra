@@ -62,7 +62,7 @@ class FavoriteWritesTests(unittest.TestCase):
         self.out = io.StringIO()
         self.server = SyncServer(db_path=root / "catalog.db", cache_dir=root / "cache",
                                  session_dir=root / "session", out_stream=self.out, err_stream=io.StringIO())
-        self.server.db.ensure_icloud_source("synthetic")
+        self.server.db.claim_library("", "synthetic")
         self.asset = _FakeAsset("photo", "synthetic.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc))
         self.row = _asset_to_row(self.asset, "PrimarySync")
         self.server.db.upsert_asset_batch([self.row])

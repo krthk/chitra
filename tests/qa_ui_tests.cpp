@@ -971,11 +971,157 @@ for line in sys.stdin:
     return file;
 }
 
+// seedMultiYearCatalog as the iCloud library of the account that signed in first.
+static bool seedICloudLibrary(const QString &dataDir, const QString &rootDir) {
+    return seedMultiYearCatalog(dataDir, rootDir)
+        && execCatalog(dataDir, "UPDATE assets SET source_id = 'icloud'; UPDATE masters SET source_id = 'icloud';"
+                                "UPDATE sources SET source_id = 'icloud', kind = 'icloud', label = 'iCloud Photos', "
+                                "  last_opened_epoch_ms = 1000, account_id = 'first';");
+}
+
+// A sidecar whose cached session belongs to another account than the library. The first
+// clear_library fails, the next one works and the new account's only photo is synced.
+static QString otherAccountSidecar(const QString &directory) {
+    const QString file = QDir(directory).filePath("other-account.py");
+    const QByteArray script = R"PY(#!/usr/bin/env python3
+import json, sqlite3, sys
+from pathlib import Path
+db = sys.argv[sys.argv.index('--db') + 1]
+log = Path(sys.argv[0]).with_suffix('.commands')
+clears = 0
+def emit(event, **fields):
+    print(json.dumps({'event': event, **fields}), flush=True)
+def auth(state, apple_id='new@example.com'):
+    emit('auth_state', state=state, apple_id=apple_id)
+for line in sys.stdin:
+    msg = json.loads(line)
+    cmd = msg.get('cmd')
+    with log.open('a') as out:
+        out.write(cmd + '\n')
+    if cmd == 'hello':
+        emit('hello', id=msg.get('id'), ok=True, protocol=6)
+    elif cmd == 'auth_resume':
+        auth('account_mismatch')
+    elif cmd == 'sign_out':
+        auth('needs_login', '')
+    elif cmd == 'clear_library':
+        clears += 1
+        auth('clearing_library')
+        if clears == 1:
+            emit('error', code='clear_library', message='Could not clear the library: disk full')
+            auth('account_mismatch')
+            continue
+        with sqlite3.connect(db) as catalog:
+            catalog.execute("DELETE FROM assets WHERE source_id = 'icloud'")
+        emit('library_cleared')
+        auth('authenticated')
+    elif cmd == 'sync_start':
+        with sqlite3.connect(db) as catalog:
+            catalog.execute("INSERT OR IGNORE INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, "
+                            "local_day, added_epoch_ms) VALUES ('icloud', 'theirs', '', '', 1797336000000, 20261215, 2000)")
+        emit('catalog_batch')
+        emit('sync_progress', phase='idle', synced=1, total=1)
+    elif cmd == 'shutdown':
+        break
+)PY";
+    if (!writeFile(file, script) || !QFile::setPermissions(file, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner))
+        return {};
+    return file;
+}
+
 class QaUiTests : public QObject {
     Q_OBJECT
 
 private slots:
     void initTestCase() { QQuickStyle::setStyle("Material"); }
+
+    void otherAccountKeepsOrClearsTheLibrary_data() { scrubberViewportAndReflow_data(); }
+
+    // Signed in to another account: nothing happens to the old library until the user
+    // chooses, by keyboard or mouse, and Cancel is what an absent-minded Return gets.
+    void otherAccountKeepsOrClearsTheLibrary() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        const auto sent = [](const QTemporaryDir &dir, const QByteArray &command) {
+            QFile log(dir.filePath("other-account.commands"));
+            return log.open(QIODevice::ReadOnly) ? log.readAll().split('\n').count(command) : 0;
+        };
+        for (const auto key : {Qt::Key_Return, Qt::Key_Escape}) {
+            QTemporaryDir script;
+            UiHarness ui;
+            QVERIFY(ui.init("account-keep-" + QString::fromLatin1(QTest::currentDataTag()), language, light,
+                            seedICloudLibrary, otherAccountSidecar(script.path()), true));
+            auto *dialog = ui.window->findChild<QObject *>("accountDialog");
+            QVERIFY(dialog);
+            QTRY_VERIFY(dialog->property("opened").toBool());
+            QTRY_VERIFY(ui.window->activeFocusItem());
+            QCOMPARE(ui.window->activeFocusItem()->objectName(), QString("keepLibraryButton"));
+            pressKey(ui.window, key);
+            QTRY_COMPARE(ui.backend->authState(), QString("needs_login"));
+            QTRY_VERIFY(!dialog->property("visible").toBool());
+            QCOMPARE(ui.backend->totalCount(), 648);
+            QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0"));
+            QCOMPARE(sent(script, "clear_library"), 0);
+            QCOMPARE(sent(script, "sign_out"), 1);
+            QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+        }
+
+        QTemporaryDir script;
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("account-clear-" + QString::fromLatin1(QTest::currentDataTag()), language, light,
+                        seedICloudLibrary, otherAccountSidecar(script.path()), true));
+        auto *dialog = ui.window->findChild<QObject *>("accountDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        auto *keep = named(ui.root, "keepLibraryButton");
+        auto *clear = named(ui.root, "clearLibraryButton");
+        auto *text = named(ui.root, "accountDialogText");
+        QVERIFY(keep && clear && text);
+        QVERIFY(text->property("text").toString().contains("new@example.com"));
+        // Everything is readable and inside the window, in every language and direction.
+        for (auto *item : {keep, clear, text}) {
+            QVERIFY(ui.root->boundingRect().contains(item->mapRectToItem(ui.root, item->boundingRect())));
+            QVERIFY(item->width() >= item->implicitWidth() || item == text);
+        }
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0"));
+        QTest::qWait(250); // the dialog's fade, for the picture
+        QVERIFY(ui.snapshot("dialog"));
+
+        // App shortcuts and focus changes can't get past the question.
+        pressChar(ui.window, 'R');
+        QCOMPARE(ui.backend->totalCount(), 648);
+        QCOMPARE(sent(script, "sync_start"), 0);
+
+        pressKey(ui.window, Qt::Key_Backtab);
+        QTRY_VERIFY(clear->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE(sent(script, "clear_library"), 1);
+        // It failed: the library is still there, and the question with it, on the safe button.
+        QTRY_VERIFY(ui.backend->errorMessage().contains("disk full"));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QTRY_VERIFY(keep->hasActiveFocus());
+        QCOMPARE(ui.backend->totalCount(), 648);
+
+        ui.backend->setView("favorites");
+        QVERIFY(ui.backend->canGoBack());
+        click(ui.window, clear);
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        // The new library only: no tile, view, history or "new" badge left from the old one.
+        QTRY_COMPARE(ui.backend->totalCount(), 1);
+        QTRY_VERIFY(ui.visibleTile("icloud|theirs"));
+        QVERIFY(!ui.visibleTile("icloud|2026-12-0"));
+        QCOMPARE(ui.backend->activeView(), QString("all"));
+        QVERIFY(!ui.backend->canGoBack());
+        QVERIFY(!ui.backend->hasUnseenNewPhotos());
+        QTRY_VERIFY(storedNewCutoff(ui.dir.filePath("data")) > 2000);
+        QCOMPARE(sent(script, "sign_out"), 0);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
 
     void syncRecoveryKeyboardWithSidebarHidden_data() { scrubberViewportAndReflow_data(); }
 

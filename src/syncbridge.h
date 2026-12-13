@@ -14,7 +14,7 @@
 namespace chitra {
 
 // Sync Protocol version this UI speaks (docs/sync-protocol.md).
-inline constexpr int kSyncProtocolVersion = 5;
+inline constexpr int kSyncProtocolVersion = 6;
 
 // The iCloud writes the sidecar says the UI may offer right now (`capabilities` event).
 // Everything is off until a v2 sidecar says otherwise, and again whenever it stops.
@@ -60,6 +60,8 @@ public:
     void signIn(const QString &appleId, const QString &password);
     void submit2FA(const QString &code);
     void signOut();
+    // Answers `account_mismatch`: replace the other account's library with the new one's.
+    void clearLibrary();
 
     void refresh() override;
     // Pause Sync: while paused, refresh() never starts a catalog sync, and pausing stops a
@@ -78,6 +80,7 @@ signals:
     void debugLogLine(const QString &line);
     // Nothing requested so far will arrive: the sidecar stopped or the user signed out.
     void workStopped();
+    void libraryCleared();
     void albumsChanged();
     void locationsChanged();
     void capabilitiesChanged();

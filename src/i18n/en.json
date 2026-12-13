@@ -239,5 +239,16 @@
   "Library updates will stay paused.": "Library updates will stay paused.",
   "iCloud is offline or signed out.": "iCloud is offline or signed out.",
   "iCloud needs attention": "iCloud needs attention",
-  "iCloud activity": "iCloud activity"
+  "iCloud activity": "iCloud activity",
+  "Different Apple Account": "Different Apple Account",
+  "The photos on this computer belong to another Apple Account.": "The photos on this computer belong to another Apple Account.",
+  "You signed in as %1, but the photos on this computer belong to another Apple Account. Chitra keeps one account per library.": "You signed in as %1, but the photos on this computer belong to another Apple Account. Chitra keeps one account per library.",
+  "Clear and Continue removes the old library, with its downloaded photos and videos, from this computer. Nothing is deleted from iCloud.": "Clear and Continue removes the old library, with its downloaded photos and videos, from this computer. Nothing is deleted from iCloud.",
+  "Cancel signs you out and keeps the old library, so you can still browse it offline.": "Cancel signs you out and keeps the old library, so you can still browse it offline.",
+  "Clear and Continue": "Clear and Continue",
+  "Removes the old library from this computer": "Removes the old library from this computer",
+  "Cancel": "Cancel",
+  "Signs out and keeps the old library": "Signs out and keeps the old library",
+  "Removing the old library…": "Removing the old library…",
+  "Choose…": "Choose…"
 }

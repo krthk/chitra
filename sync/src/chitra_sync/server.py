@@ -7,6 +7,7 @@ import collections
 import dataclasses
 import datetime as dt
 import gc
+import hashlib
 import heapq
 import itertools
 import json
@@ -40,6 +41,7 @@ from pyicloud.services.photos.constants import AlbumTypeEnum, DirectionEnum
 from pyicloud.services.photos.exceptions import PhotosAuthError, PhotosRateLimited
 
 from .db import (
+    CACHE_TIER_DIRS,
     AlbumMemberRow,
     AlbumRow,
     AssetRow,
@@ -84,7 +86,7 @@ SYNC_PROGRESS_MIN_INTERVAL_SEC = 0.8
 ASSET_PROGRESS_MIN_INTERVAL_SEC = 0.25
 # Sync Protocol version this sidecar speaks (docs/sync-protocol.md). Versions only add
 # events, commands and fields, so a peer on an older version keeps working.
-PROTOCOL_VERSION = 5
+PROTOCOL_VERSION = 6
 # The iCloud writes the UI can offer, in the order of the `capabilities` event.
 CAPABILITY_KEYS = ("canFavorite", "canHide", "canDelete", "canUpload", "canAlbums")
 # Which writes this sidecar has a command for. A capability is only ever reported true
@@ -560,6 +562,16 @@ def _is_auth_error(exc: Exception) -> bool:
     return "401" in msg or "authentication" in msg or "unauthorized" in msg
 
 
+def _account_id(api: Any) -> str:
+    """Who is signed in: a digest of Apple's account number (dsid), or "" if it isn't known.
+
+    The dsid never changes, unlike the Apple ID. The digest keeps it out of a catalog that
+    someone copies into a bug report; it is an identifier, not a secret.
+    """
+    dsid = ((getattr(api, "data", None) or {}).get("dsInfo") or {}).get("dsid")
+    return hashlib.sha256(f"chitra:{dsid}".encode()).hexdigest() if dsid else ""
+
+
 def _is_transient_error(exc: Exception) -> bool:
     """iCloud was unreachable, overloaded or throttling: says nothing about our sync token."""
     status = getattr(exc, "status", None)
@@ -638,7 +650,10 @@ class SyncServer:
         self._sync_running = False
         self._sync_next_mode: str | None = None
 
-        self._api: Any = None
+        self._api: Any = None  # the open session; set only by _open_session
+        self._unverified_api: Any = None  # signed in, waiting for the 2FA code
+        self._mismatched_api: Any = None  # signed in, but the library belongs to another account
+        self._clearing = False
         self._apple_id: str = ""
         self._libraries: dict[str, Any] = {}
         self._shared_stream_lib: Any = None
@@ -900,7 +915,7 @@ class SyncServer:
             self.db.close()
 
     def handle_command(self, msg: dict[str, Any]) -> SyncServer | None:
-        """Run one command. Returns the server that takes over, after ``sign_out`` only."""
+        """Run one command. Returns the server that takes over, after sign_out and clear_library."""
         cmd = str(msg.get("cmd", ""))
         req_id = msg.get("id")
 
@@ -917,6 +932,10 @@ class SyncServer:
             return
         if cmd == "sign_out":
             return self._do_sign_out()
+        if cmd == "clear_library":
+            return self._do_clear_library()
+        if self._clearing and cmd.startswith("auth_"):
+            return  # the session that asked for it is waiting for the library
         if cmd == "open_video":
             self._close_video()
             with self._video_lock:
@@ -1046,6 +1065,7 @@ class SyncServer:
         guard = SessionGuard(api)
         with self._state_lock:
             previous, self._session_guard = self._session_guard, guard
+            self._unverified_api = self._mismatched_api = None
         if previous is not None:
             previous.supersede()
         if self._retired:
@@ -1073,6 +1093,89 @@ class SyncServer:
         with self._dl_cond:
             self._dl_cond.notify_all()
 
+    def _successor(self) -> SyncServer:
+        successor = SyncServer(
+            db_path=self.db.db_path,
+            cache_dir=self.cache_dir,
+            session_dir=self.session_dir,
+            in_stream=self._in,
+            out_stream=self._out,
+            err_stream=self._err,
+            service_factory=self._factory,
+            load_apple_id_fn=self._load_apple_id,
+            save_apple_id_fn=self._save_apple_id,
+            clear_apple_id_fn=self._clear_apple_id,
+            previous=self,
+        )
+        # The retired sync can't report its own end any more.
+        successor._emit_sync_progress("", 0, 0, "idle", force=True)
+        return successor
+
+    def _open_session(self, api: Any, *, replace_library: bool = False) -> None:
+        """Last step of every sign-in: go online, unless this library is someone else's."""
+        mine = self.db.claim_library(_account_id(api), redact_email(self._apple_id), replace=replace_library)
+        with self._state_lock:
+            self._api = api if mine else None
+            self._mismatched_api = None if mine else api
+            self._unverified_api = None
+            self._libraries.clear()
+            self._shared_stream_lib = None
+            self._shared_stream_albums.clear()
+            self._shared_stream_service = None
+            self._shared_stream_urls.clear()
+        if mine:
+            self._auth_ready.set()
+        else:
+            self._auth_ready.clear()
+        self._emit_auth_state({"event": "auth_state", "state": "authenticated" if mine else "account_mismatch",
+                               "apple_id": self._apple_id, "hint": ""})
+
+    def _do_clear_library(self) -> SyncServer | None:
+        """The user chose to replace the other account's library with the new one's."""
+        with self._state_lock:
+            api, self._mismatched_api = self._mismatched_api, None
+            if api is None:
+                return None
+            # Keep the new session; everything else this instance runs may be the old account's.
+            guard, self._session_guard = self._session_guard, None
+        self._retire()
+        successor = self._successor()
+        successor._apple_id = self._apple_id
+        successor._session_guard = guard
+        successor._clearing = True
+        threading.Thread(target=successor._clear_library, args=(api,), daemon=True, name="chitra-clear").start()
+        return successor
+
+    def _clear_library(self, api: Any) -> None:
+        self._emit_auth_state({"event": "auth_state", "state": "clearing_library", "apple_id": self._apple_id, "hint": ""})
+        try:
+            self.db.clear_icloud_library()
+            self._delete_cached_files()
+            self._emit({"event": "library_cleared"})
+            self._open_session(api, replace_library=True)
+            self._clearing = False
+        except Exception as exc:
+            if self._stop_event.is_set():
+                return  # signed out or quitting: the library keeps its owner, so this is asked again
+            with self._state_lock:
+                self._mismatched_api = api
+                self._clearing = False
+            self._emit({"event": "error", "code": "clear_library", "message": redact_text(f"Could not clear the library: {exc}")})
+            self._emit_auth_state({"event": "auth_state", "state": "account_mismatch", "apple_id": self._apple_id, "hint": ""})
+
+    def _delete_cached_files(self) -> None:
+        """Delete every cached photo and video that the catalog no longer lists."""
+        keep = self.db.cached_rel_paths()
+        # clipboard and drag hold copies the UI staged for other apps.
+        for name in (*CACHE_TIER_DIRS.values(), "clipboard", "drag"):
+            for folder, _dirs, files in os.walk(self.cache_dir / name):
+                for file in files:
+                    if self._stop_event.is_set():
+                        raise RuntimeError("interrupted")
+                    path = Path(folder, file)
+                    if path.relative_to(self.cache_dir).as_posix() not in keep:
+                        path.unlink(missing_ok=True)
+
     def _do_sign_out(self) -> SyncServer:
         self._retire()
         log: list[str] = []
@@ -1096,23 +1199,9 @@ class SyncServer:
         except Exception as exc:
             log.append(f"Could not clear saved Apple ID from keyring: {exc}")
 
-        successor = SyncServer(
-            db_path=self.db.db_path,
-            cache_dir=self.cache_dir,
-            session_dir=self.session_dir,
-            in_stream=self._in,
-            out_stream=self._out,
-            err_stream=self._err,
-            service_factory=self._factory,
-            load_apple_id_fn=self._load_apple_id,
-            save_apple_id_fn=self._save_apple_id,
-            clear_apple_id_fn=self._clear_apple_id,
-            previous=self,
-        )
+        successor = self._successor()
         for line in log:
             successor._log(line)
-        # The retired sync can't report its own end any more.
-        successor._emit_sync_progress("", 0, 0, "idle", force=True)
         successor._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": "", "hint": ""})
         return successor
 
@@ -1140,17 +1229,8 @@ class SyncServer:
                 if callable(update_fn):
                     update_fn()
                 _configure_session_pool(candidate)
-                with self._state_lock:
-                    self._api = candidate
-                    self._libraries.clear()
-                    self._shared_stream_lib = None
-                    self._shared_stream_albums.clear()
-                    self._shared_stream_service = None
-                    self._shared_stream_urls.clear()
-                self._auth_ready.set()
-                self.db.ensure_icloud_source(redact_email(resolved))
                 self._log(f"Resumed cached iCloud session for {resolved}")
-                self._emit_auth_state({"event": "auth_state", "state": "authenticated", "apple_id": resolved, "hint": ""})
+                self._open_session(candidate)
                 return
         except PyiCloudPCSTimeoutException as exc:
             self._auth_ready.clear()
@@ -1207,19 +1287,15 @@ class SyncServer:
             return
 
         _configure_session_pool(api)
-        with self._state_lock:
-            self._api = api
-            self._libraries.clear()
-            self._shared_stream_lib = None
-            self._shared_stream_albums.clear()
-            self._shared_stream_service = None
-            self._shared_stream_urls.clear()
         try:
             guard.persist(lambda: self._save_apple_id(apple_id))
         except Exception as exc:
             self._log(f"Could not save Apple ID in keyring: {exc}")
 
         if getattr(api, "requires_2fa", False):
+            with self._state_lock:
+                self._api = None
+                self._unverified_api = api
             self._emit_auth_state({
                 "event": "auth_state",
                 "state": "needs_2fa",
@@ -1228,13 +1304,11 @@ class SyncServer:
             })
             return
 
-        self._auth_ready.set()
-        self.db.ensure_icloud_source(redact_email(apple_id))
-        self._emit_auth_state({"event": "auth_state", "state": "authenticated", "apple_id": apple_id, "hint": ""})
+        self._open_session(api)
 
     def _do_auth_2fa(self, code: str) -> None:
         with self._state_lock:
-            api = self._api
+            api = self._unverified_api
         if api is None:
             self._auth_ready.clear()
             self._emit_auth_state({"event": "auth_state", "state": "needs_login", "hint": "Sign in first."})
@@ -1263,9 +1337,7 @@ class SyncServer:
             self._emit_auth_state({"event": "auth_state", "state": "needs_2fa", "apple_id": self._apple_id, "hint": ""})
             return
 
-        self._auth_ready.set()
-        self.db.ensure_icloud_source(redact_email(self._apple_id))
-        self._emit_auth_state({"event": "auth_state", "state": "authenticated", "apple_id": self._apple_id, "hint": ""})
+        self._open_session(api)
 
     def _start_sync(self, *, mode: str) -> None:
         with self._state_lock:

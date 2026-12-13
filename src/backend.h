@@ -361,6 +361,8 @@ public:
     Q_INVOKABLE void submit2FA(const QString &code);
     Q_INVOKABLE void retryAuth();
     Q_INVOKABLE void signOut();
+    // authState "account_mismatch": the user gives up the old account's library.
+    Q_INVOKABLE void clearLibrary();
     Q_INVOKABLE void clearOriginalsCache();
     // Re-reads cache disk use off the GUI thread; cacheChanged follows.
     Q_INVOKABLE void refreshCacheStats();
@@ -426,6 +428,7 @@ private:
     static Options defaultOptions();
     void initialize(bool autoStartICloud);
     void scheduleCatalogReload();
+    void onLibraryCleared();
     void reloadCatalog(ReloadKind kind = ReloadKind::Verify);
     void startNextReload();
     void onLoaderMessage(CatalogLoader::Message &&msg);
