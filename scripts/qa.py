@@ -430,7 +430,7 @@ def main():
             env.update(ASAN_OPTIONS="detect_leaks=0:halt_on_error=1",
                        UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1")
         # Seconds for one test suite. The release matrix runs the UI tests in every theme and
-        # language plus the 25k fixture, which takes ~170 s on a hosted runner.
+        # language plus the 25k fixture, which takes ~105 s on a hosted runner.
         suite_timeout = 600 if args.profile == "release" else 180
         stage = sandbox / "stage"
         env["PYTHONPATH"] = str(root / "sync/src")
