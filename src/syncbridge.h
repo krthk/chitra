@@ -7,13 +7,14 @@
 #include <QProcess>
 #include <QString>
 #include <QStringList>
+#include <QTimer>
 
 #include "photosource.h"
 
 namespace chitra {
 
 // Sync Protocol version this UI speaks (docs/sync-protocol.md).
-inline constexpr int kSyncProtocolVersion = 4;
+inline constexpr int kSyncProtocolVersion = 5;
 
 // The iCloud writes the sidecar says the UI may offer right now (`capabilities` event).
 // Everything is off until a v2 sidecar says otherwise, and again whenever it stops.
@@ -70,6 +71,7 @@ public:
     void cancelAssetRequests(const QStringList &assetIds, CacheTier tier) override;
     bool requestVideoStream(const QString &assetId);
     void cancelVideoStream();
+    bool setFavorite(const QString &assetId, bool favorite);
 
 signals:
     void assetRequestsCancelled(const QStringList &assetIds, CacheTier tier);
@@ -78,6 +80,7 @@ signals:
     void albumsChanged();
     void locationsChanged();
     void capabilitiesChanged();
+    void favoriteFinished(bool ok);
     // Empty URL requests the existing complete-download fallback.
     void videoStreamReady(const QString &sourceId, const QString &assetId, const QString &url);
 
@@ -91,6 +94,7 @@ private:
     void sendCommand(const QString &cmd, const QJsonObject &extra = {});
     void handleMessage(const QJsonObject &obj);
     void setCapabilities(const SyncCapabilities &caps);
+    void finishFavorite(bool ok);
 
     CatalogDb *m_db = nullptr;
     CacheManager *m_cache = nullptr;
@@ -100,6 +104,10 @@ private:
     QByteArray m_stdoutBuffer;
     QByteArray m_stderrBuffer;
     int m_nextId = 1;
+    int m_favoriteRequest = 0;
+    QString m_favoriteAsset;
+    bool m_favoriteValue = false;
+    QTimer m_favoriteTimer;
     int m_videoStreamRequest = 0;
     bool m_videoStreaming = false;
     bool m_stopping = false;

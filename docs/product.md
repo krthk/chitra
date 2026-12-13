@@ -41,7 +41,7 @@ An Omarchy or Hyprland user whose photos all come from an iPhone and live in iCl
 | J1 | **See it:** fast browsing and viewing | Grid + basic viewer | Zoom, in-app video and Live Photos, info panel, justified grid |
 | J2 | **Find it:** get to any photo in seconds | Scroll + scrubber | Search, media types, albums, library switcher; later a dedicated intelligent-search release |
 | J3 | **Grab it:** get photos into other apps | Copy, drag, export | Export presets, right-click Open with…, wallpaper, CLI |
-| J4 | **Tidy it:** changes that sync with iCloud | Read-only | Favorite, hide, delete (with Recently Deleted), albums |
+| J4 | **Tidy it:** changes that sync with iCloud | Favorite/unfavorite behind the write switch | Favorite, hide, delete (with Recently Deleted), albums |
 | J5 | **Keep it:** your library survives on disk | Optimize Storage cache | Download Originals mode, sync-safety guards, export the whole library |
 | J6 | **Add to it:** get files into iCloud | None | Upload from Chitra or the file manager (low priority) |
 
@@ -100,7 +100,7 @@ These budgets are **product requirements**, not aspirations. They are measured b
 - [ ] No new work on the GUI thread (I/O, decoding, SQL writes); verified by the GUI-thread watchdog (F0.2).
 - [ ] Optional subsystems are not loaded at startup (`bin/bench --startup-modules` shows an unchanged module list).
 - [ ] Acceptance-criteria table written per the chitra-qa change-risk checklist, with evidence for each row.
-- [ ] `./bin/qa --container pr` passes locally (core journeys included) and CI's `pr`, `sanitizer`, `bench-runtime` and `bench-static` jobs pass on the PR. Report the scorecard path, plus any FAIL or NOT_RUN checks. UI changes also run `./bin/qa release` with the PNGs inspected.
+- [ ] CI's `pr` (core journeys included), `sanitizer`, `bench-runtime` and `bench-static` jobs pass on the PR. Report any FAIL or NOT_RUN checks. UI changes also run `./bin/qa release` with the PNGs inspected.
 - [ ] Unit/QML tests added; `bin/test` green; `qmllint` clean. iCloud writes are tested against a mocked CloudKit.
 - [ ] Respects the library model: no Chitra-only user data, and no path that deletes local data except an iCloud deletion or expiry.
 - [ ] Every new shortcut appears in the `?` overlay and the README; all new strings are in `en.json` and `da.json`.
@@ -151,7 +151,9 @@ These are **out of scope**. Agents should push back if asked to build them witho
 
 These decisions explain why the backlog looks the way it does. Don't reopen them without the owner.
 
-**QA timing authority (#84).** ✅ **Decided (2026-12-10):** Use hosted CI with timing gates supported by calibration evidence. Structural and memory comparisons gate PRs on the same runner; timing metrics gate only where repeated measurements support useful sensitivity. Other timings remain explicit reports. Defer dedicated performance hardware until evidence shows a need. The required local gate stays `bin/qa --container pr`; `bin/qa ci` is optional.
+**QA timing authority (#84).** ✅ **Decided (2026-12-10):** Use hosted CI with timing gates supported by calibration evidence. Structural and memory comparisons gate PRs on the same runner; timing metrics gate only where repeated measurements support useful sensitivity. Other timings remain explicit reports. Defer dedicated performance hardware until evidence shows a need. `bin/qa ci` is optional.
+
+**CI on a public repository.** ✅ **Decided (2026-12-13):** Hosted runners are free now, so all four jobs run on every PR push and every `master` push, and a ruleset requires them before a merge. `release` and `sync-scale` run nightly. The local container gate is no longer required; `bin/test` is, before pushing. No self-hosted runners.
 
 **Q1. Write-back to iCloud?** ✅ **Decided:** Yes, for **favorite, hide, delete (to Recently Deleted, with restore) and upload**. If Apple's API breaks, disable it in a release or fix forward. All writes go behind the `icloud.writes` switch and capability flags. Album editing is a separate question (Q15).
 
@@ -247,5 +249,14 @@ normal-thumbnail retention/cap policy remains in force. Preparation defaults on;
 `cache/prepare_previews=false` stops future preparation without deleting previews.
 Retained previews count toward Q20’s limit, taking priority over larger cached
 images; reaching that limit suspends additional preparation.
+
+**Q23. How prominent should Pause be?** ✅ **Decided (2026-12-11):** Quieter than
+Q21 made it, after a web prototype of four options. Pausing is rare, so the header
+normally shows only the borderless status icon. An action joins it only when it
+helps: a pause icon during a full import (not the quick checks on focus, which
+would make it flash), Resume while paused, and Retry when iCloud is unreachable.
+The details popup gains a switch for library updates, which replaces Q21's
+"information only", and stays within the sidebar so it never covers photos.
+Refreshing while paused says that updates are paused. The rest of Q21 stands.
 
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

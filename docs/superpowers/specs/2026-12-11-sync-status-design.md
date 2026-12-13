@@ -1,5 +1,8 @@
 # Sync status and direct actions
 
+> Partly superseded the same day by Q23 in [product.md](../../product.md): the
+> header action shows only when useful, and the popup has a pause switch.
+
 Approved through the owner's option-C prototype review and instruction to implement.
 
 The 220px sidebar header must keep Chitra readable regardless of sync messages.

@@ -156,7 +156,7 @@ PR pass. Invariants:
 | `bench/` | 300k synthetic fixture generator, callgrind hot paths, bench lib (base-vs-head gate), `noise.json` (A/A noise), `calibrate.py` |
 | `bin/` | `build`, `test`, `qa`, `bench`, `sync-scale` entry points |
 | `scripts/` | QA runner implementation (`qa.py`, smoke, lint, migrations, live probe) |
-| `packaging/`, `.github/workflows/` | PKGBUILD template, CI (`pr`, `sanitizer`, `bench-runtime`, `bench-static` profiles; perf drift on master), tag-driven release |
+| `packaging/`, `.github/workflows/` | PKGBUILD template, CI (`pr`, `sanitizer`, `bench-runtime`, `bench-static` profiles; perf drift on master), nightly `release` + `sync-scale`, tag-driven release |
 
 ## Build and test
 
@@ -164,7 +164,7 @@ PR pass. Invariants:
 cd sync && uv sync --frozen && cd ..   # once; the QA runner never installs deps
 ./bin/build                            # Release build into build/
 ./bin/test                             # full ctest suite (C++, QML UI, sidecar, migrations, runner)
-./bin/qa --container pr                # the local gate before pushing / handoff, in CI's pinned container
+./bin/qa --container pr                # optional: CI's `pr` job in its pinned container, to debug a CI failure
 ./bin/qa ci                            # optional: reproduce everything PR CI runs (pr + sanitizer + bench)
 ```
 
@@ -181,10 +181,12 @@ owner's machine with a warm build; a profile's first run builds from scratch.
 | **1. Compile & lint** | After every meaningful edit | Build only what you touched: `cmake --build build --target chitra_core` (or `chitra_tests`, `chitra_ui_tests`). For QML: `/usr/lib/qt6/bin/qmllint src/<File>.qml`. For Python: `python -m py_compile` on the file | seconds |
 | **2. Focused tests** | After each logical step, and before every WIP commit on your branch | Only the tests for the area you changed, including the new regression test. Qt: `QT_QPA_PLATFORM=offscreen build/chitra_tests <testFunction>` (list them with `-functions`; same for `build/chitra_ui_tests`). Sidecar: `cd sync && PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_server.py' -k <name>`. Migrations: `build/chitra_migration_tests` | < 15 s |
 | **3. Full suite** | When a feature or fix is functionally complete, after a rebase/merge from `master`, and before asking for review | `./bin/test > build/test.log 2>&1; tail -15 build/test.log` | ~35–50 s |
-| **4. Gate** | Once, before pushing, opening or updating a PR, or handing off. Also once more if you change source after running it | `./bin/qa --container pr`: CI's `pr` profile in the same pinned container (podman), with a scorecard and a line per core journey. Add `./bin/qa --container sanitizer` when the [change-risk table](.agents/skills/chitra-qa/checklists/change-risk.md) calls for it (C++ ownership, threads and lifetimes, image decoding, models), and the extras below. CI then runs `pr`, `sanitizer`, `bench-runtime` and `bench-static` on the PR: watch them (`gh pr checks`) and act on failures. Read only `scorecard.md` | ~1 min warm |
+| **4. Gate** | Every push to a PR | CI runs `pr`, `sanitizer`, `bench-runtime` and `bench-static`; all four must pass before a merge. Push once tier 3 and the extras below pass, then watch them (`gh pr checks --watch`) and act on failures. Don't repeat them locally first: CI is free, and several agents share the owner's machine | ~7 min, on CI |
+| **Nightly** | Automatic, when `master` changed | CI runs `release` and `bin/sync-scale` (`.github/workflows/nightly.yml`). A failure is a bug on `master`: open an issue or fix it | on CI |
 | **5. Release / on request** | Before tagging a release, or when the owner asks | `./bin/qa release` + the [release checklist](.agents/skills/chitra-qa/checklists/release.md); `./bin/qa desktop` (opens real windows on the owner's Wayland session); `./bin/qa live-probe` (real cached iCloud session) | minutes, plus manual checks |
 
-**Extras at tier 4, chosen by what changed:**
+**Extras before pushing, chosen by what changed** (nightly also runs the first two, but
+only after the change has landed):
 
 | Change | Also run | Time |
 |---|---|---|
@@ -198,14 +200,16 @@ Rules that keep this cheap and honest:
 - **Local results must match CI.** `bin/qa ci` and `bin/qa --container <profile>` run in
   the image built from `ci/` (a dated Arch snapshot, the same one CI installs). A host
   run is labelled "unpinned" in its scorecard and may not reproduce in CI.
-- **CI is the merge gate; the local gate is what you can trust on a busy machine.**
-  Several agents share this machine, so timing-sensitive checks (the bench, Callgrind)
-  gate only in CI, on a runner that does nothing else. `bin/qa ci` remains as an
-  optional full reproduction of CI, e.g. to debug a CI-only failure; its bench verdict
-  is advisory when other work shares the machine.
-- **Never land red.** A GitHub ruleset rejects direct pushes to `master`, so every change
-  lands through a PR. Merge PRs only with `bin/land <pr>`: it waits for the QA jobs and
-  refuses a red or out-of-date PR, which the ruleset doesn't check.
+- **CI is the only merge gate.** Several agents share the owner's machine, so the broad
+  and timing-sensitive checks run on CI, on runners that do nothing else. Use
+  `bin/qa --container <profile>` or `bin/qa ci` to reproduce a CI-only failure; a local
+  bench verdict is advisory when other work shares the machine.
+- **CI workflows stay safe for a public repository.** No self-hosted runners, and no
+  `pull_request_target` workflow that runs a PR's code: both would run strangers' code
+  with access it must not have.
+- **Never land red.** A GitHub ruleset rejects direct pushes to `master`, and PRs that are
+  out of date or whose four QA jobs aren't green. Merge with `bin/land <pr>`, which
+  waits for the jobs and says what is missing.
 - **No wall-clock assertions in correctness tests**, beyond generous guards against
   algorithmic blowups in Release builds. Performance is the bench's job, where load is
   controlled. Counts that depend on thread scheduling need a bound between the healthy
@@ -277,14 +281,15 @@ handed to you by another agent):
    ([kaizen](#leave-it-better-than-you-found-it-kaizen)). Never use UI labels as
    the only oracle: assert asset identity and rendered pixels from known fixtures.
 3. **Verify** following the [testing pyramid](#testing-pyramid-what-to-run-when):
-   tiers 1–2 continuously while implementing, tier 3 when the change is complete,
-   and the tier 4 gate (plus matching extras) once before it lands. Investigate
+   tiers 1–2 continuously while implementing, tier 3 (plus matching extras) when the
+   change is complete, and the tier 4 CI gate on the PR. Investigate
    every failure. Don't retry until green, skip checks
    or weaken assertions. "It builds" is not verification: if a feature draws
    something (map, video, thumbnails), confirm it actually renders.
-4. **Ship.** When the work is complete and the gate passes, commit, push your
-   branch and open a PR (following the template) without waiting to be asked.
-   Finished work isn't done while it sits uncommitted in a worktree. If the gate
+4. **Ship.** When the work is complete and the full suite passes, check the diff for
+   private details, commit, push your branch and open a PR (following the template)
+   without waiting to be asked, then see its CI through to green.
+   Finished work isn't done while it sits uncommitted in a worktree. If the suite
    fails or you are blocked on an owner decision, don't open the PR; hand off
    with what's failing or open instead. Merging is still the owner's call (see
    [Commits, branches, PRs and issues](#commits-branches-prs-and-issues)).
@@ -386,7 +391,7 @@ the same time, and hands unfinished work from one to another.
   The template's sections hold verification evidence; the description above them
   still follows the why-not-what rule.
 - **Finished work ends as an open PR.** Commit, push and open the PR yourself
-  once the gate passes; don't wait to be asked. Merging is different: land a PR
+  once the full suite passes; don't wait to be asked. Merging is different: land a PR
   (`bin/land <pr>`) only when the owner asks, which they often do. Never force-push `master`, rewrite published history, or tag a
   release without being asked. Releases are cut by pushing a `v*` tag after
   `./bin/qa release` and the [release checklist](.agents/skills/chitra-qa/checklists/release.md).

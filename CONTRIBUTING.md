@@ -22,8 +22,8 @@ typos need no issue.
 1. Build Chitra as described in the [README](README.md#build-from-source).
 2. Make one focused change, with a test that fails without it. Use only made-up
    photos and data, never a real library.
-3. Run `./bin/test`, then `./bin/qa --container pr` (needs podman). It runs the same
-   checks as CI; [docs/qa.md](docs/qa.md) has the details.
+3. Run `./bin/test`. CI runs broader checks once the maintainer approves the run;
+   [docs/qa.md](docs/qa.md) explains how to reproduce them.
 4. Open a pull request with a [Conventional Commits](https://www.conventionalcommits.org/)
    title, such as `fix(viewer): keep zoom when the window resizes`.
 

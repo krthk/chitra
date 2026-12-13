@@ -13,13 +13,14 @@ A normal feature plan includes:
 | New custom control works without a mouse | Keyboard focus and accessibility semantics | Qt input test and applicable desktop accessibility check | Automated log + manual result |
 
 Implement the relevant regression with the feature. Run focused tests while
-iterating, then the local gate before handoff, `./bin/qa --container pr`. CI runs
-`pr`, `sanitizer`, `bench-runtime` and `bench-static` on every PR, and `bin/land` merges only when all four
-pass. Timing-sensitive checks run only in CI because several agents share the
+iterating, then `./bin/test` before pushing. CI runs `pr`, `sanitizer`, `bench-runtime`
+and `bench-static` on every PR, and nothing merges until all four pass. Every night
+that `master` changed, CI also runs `release` and `bin/sync-scale`
+([nightly.yml](../.github/workflows/nightly.yml)). Timing-sensitive checks run only in CI because several agents share the
 development machine; a local bench verdict is advisory unless the machine is quiet.
 
 ```bash
-./bin/qa --container pr  # the local gate: the pr profile in CI's pinned container
+./bin/qa --container pr  # optional: CI's pr job in its pinned container, to debug a CI failure
 ./bin/qa ci            # optional: everything PR CI runs (pr + sanitizer + bench-runtime + bench-static), one verdict
 ./bin/qa pr            # isolated build/qa-pr, core UI workflows & mock sidecar (unpinned host)
 ./bin/qa release       # adds dark/light/da/ar-rtl matrix, 25k scale fixture & release-checklist.md
@@ -113,10 +114,11 @@ listed test function exists. When a feature lands, add its tests to its journey.
 ### Landing changes
 
 A GitHub ruleset on `master` rejects direct pushes and force-pushes, so every change
-lands through a PR (squash or rebase). It doesn't require status checks, so
-`bin/land <pr>` does: it waits for the PR's checks and merges (squash by default) only
-when all four QA jobs passed on the current head and the head contains the latest
-`master`, so what CI tested is what lands.
+lands through a PR (squash or rebase). It also requires all four QA jobs to pass on a
+head that contains the latest `master`, so what CI tested is what lands. `bin/land <pr>`
+waits for the jobs, says what is missing, and merges (squash by default). Renaming a QA
+job means updating the ruleset and `QA_JOBS` in `scripts/qa_guard.py` too, or every PR
+waits for a check that never reports.
 
 For sidecar (`sync/`) changes that affect crawl, `changes/zone`, the download queue or
 catalog writes, also run `bin/sync-scale` (F0.8b). It drives the real `chitra-sync` code

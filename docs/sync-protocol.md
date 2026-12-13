@@ -1,4 +1,4 @@
-# Sync Protocol v4 (`chitra` ↔ `chitra-sync`)
+# Sync Protocol v5 (`chitra` ↔ `chitra-sync`)
 
 The contract between the UI process (`chitra`, `src/syncbridge.cpp`) and the sidecar
 (`chitra-sync serve`, `sync/src/chitra_sync/server.py`). The UI never talks to Apple;
@@ -23,6 +23,7 @@ the sidecar's scale behaviour are in [architecture.md §6](architecture.md#6-sid
 | 2 (F0.6) | `hello.icloud_writes`; the `capabilities` event |
 | 3 | `sync_stop` (Pause Sync) |
 | 4 | `preview_source` download tier for bounded library preview preparation |
+| 5 | `set_favorite`; correlated `favorite_result` |
 
 Versions only **add** commands, events and fields. Both ends ignore events, commands'
 extra fields and event fields they don't know, so either side can be older:
@@ -35,9 +36,10 @@ extra fields and event fields they don't know, so either side can be older:
 
 A change that would break an older peer (renaming or removing anything, changing a
 field's meaning) needs a new major design, not a version bump. Any change here must also
-update both ends' contract tests: `SyncProtocolV2Tests` and `SyncPauseTests` in
+update both ends' contract tests: `FavoriteWritesTests` in `sync/tests/test_writes.py`, `SyncProtocolV2Tests` and `SyncPauseTests` in
 `sync/tests/test_server.py`, and `syncProtocolV2CapabilitiesComeFromTheSidecar` and
-`pauseSyncStopsCatalogSyncAndSurvivesRestart` in `tests/chitra_tests.cpp`.
+`pauseSyncStopsCatalogSyncAndSurvivesRestart` in `tests/chitra_tests.cpp`, and
+`favoritePhotoAndVideoWriteAndRollback` in `tests/qa_ui_tests.cpp`.
 
 ## Commands (`chitra` → `chitra-sync`)
 
@@ -81,9 +83,20 @@ returns; pending lookups are coalesced rather than spawning unbounded workers.
 | `sync_stop` | — | v3. Stop the running sync at its next checkpoint (an interrupted crawl resumes from there on the next `sync_start`), then `sync_progress` `idle`. Drops a `sync_start` queued behind an earlier stop. Downloads are unaffected. A no-op when nothing runs |
 | `fetch_assets` | `tier`: `thumb` \| `preview_source` \| `display` \| `original` \| `video`, `asset_ids`, `priority`: `high` \| `normal` | Queue downloads (see the download queue in architecture.md §6) |
 | `cancel_fetches` | `tier`, `asset_ids` | Drop queued downloads the UI no longer needs |
+| `set_favorite` | `source_id`: `icloud`, `asset_id`, `favorite` (bool) | v5. Favorite/unfavorite one photo or video; see write rules below |
 | `shutdown` | — | Reply `shutdown`, finish in-flight work, checkpoint the WAL and exit 0 |
 
-There are no write commands yet. iCloud writes (favorite, hide, delete, upload, albums)
+The `set_favorite` write (v5) takes `source_id: "icloud"`, one `asset_id`, and a strict
+boolean `favorite`. It changes only `CPLAsset.isFavorite`, using a fresh lookup and its
+change tag in the asset’s actual PrimarySync or SharedSync library zone. Shared Albums
+(`icloud_shared`), local sources, deleted records and malformed requests are refused.
+Only one favorite request may be in flight; a second is rejected with `write_busy`.
+A record conflict is refetched and retried once; transport errors are never retried.
+The catalog is updated only after iCloud acknowledges the requested flag. Confirmed
+writes override stale records already fetched by an in-flight sync; the next sync
+reads authoritative server state again. No cached media or visibility flags change.
+
+Other iCloud writes (hide, delete, upload, albums)
 arrive in P2 as new commands, each gated by its capability below.
 
 ## Events (`chitra-sync` → `chitra`)
@@ -102,6 +115,7 @@ requests, and stops requesting further batches while hidden, paused or offline.
 | Event | Fields | Meaning |
 |---|---|---|
 | `hello` | `id`, `protocol` (the sidecar's version), `ok` | Handshake reply |
+| `favorite_result` | `id`, `source_id`, `asset_id`, `favorite`, `ok` (bool), `code` on failure | v5. One terminal result for `set_favorite`; replies echo the request identity and desired state |
 | `capabilities` | `canFavorite`, `canHide`, `canDelete`, `canUpload`, `canAlbums` (bools) | v2. The writes the UI may offer right now. See below |
 | `auth_state` | `state`: `authenticated` \| `needs_login` \| `needs_2fa` \| `adp_blocked` \| `session_expired` \| `offline`, `apple_id`, `hint` | Session state for the sign-in, 2FA and status UI. `authenticated` makes the UI start an incremental sync |
 | `sync_progress` | `zone`, `synced`, `total`, `phase`: `crawl` \| `changes` \| `albums` \| `idle` | Status-bar progress, throttled. `idle` ends a sync, including one that failed |
@@ -126,9 +140,9 @@ A capability is true only when all of these hold:
    else `writes` under `[icloud]` in `settings.ini`; off by default) and sends it with `hello`.
 2. **The session is usable**: signed in, not expired, not offline, not blocked by
    Advanced Data Protection.
-3. **The sidecar implements that write.** Today none is implemented, so every capability is
-   false whatever the switch says. Each P2 write command flips its entry in
-   `WRITE_SUPPORT` in `server.py` when it lands.
+3. **The sidecar implements that write.** Only `canFavorite` is implemented today.
+   Hide, delete, upload and albums remain false. `WRITE_SUPPORT` in `server.py`
+   declares the implemented commands.
 
 When it is sent: after every `hello`, and right after every `auth_state` event. So the UI
 always holds the capabilities that match the current session, and losing the session
@@ -143,3 +157,15 @@ How the UI uses it (`ICloudSource::capabilities()`, `Backend.canFavorite` … `c
 - Write actions (buttons, shortcuts, menu items) bind their enabled state to these
   properties instead of hard-coding it. The sidecar still re-checks each write command
   itself; capabilities decide what the UI offers, not what is safe to execute.
+
+## Favorite feedback and recovery (v5)
+
+The UI applies a small in-memory favorite override, leaving its shared catalog snapshot
+and SQLite untouched while the request runs. The viewer and grid heart agree even if
+navigation changes the subject. An `ok: true` result triggers a worker-thread verify
+read (a delta cannot see in-place flag updates); the override remains until that read
+agrees. Unhearting in Favorites removes the asset after confirmation. The UI matches
+results by command id, source, asset and desired flag. Failure, expired auth, sidecar
+exit or a 45-second response timeout removes the override and shows a translated error.
+No offline write queue is kept; retry is explicit. A timed-out write may still finish
+remotely; the next refresh reconciles the catalog.

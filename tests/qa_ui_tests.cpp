@@ -360,6 +360,7 @@ struct UiHarness {
     // experimental.local_folders (F0.7). On by default here because the workflow fixtures
     // seed synthetic kind='local' sources; the F0.7 tests set it per row.
     bool localFolders = true;
+    bool icloudWrites = false;
 
     ~UiHarness() {
         if (backend) {
@@ -404,6 +405,7 @@ struct UiHarness {
         options.syncExecutable = syncExecutable;
         options.autoStartICloud = autoStartICloud;
         options.localFolders = localFolders;
+        options.icloudWrites = icloudWrites;
         backend = std::make_unique<chitra::Backend>(options, &picker);
         modelTester = std::make_unique<QAbstractItemModelTester>(
             backend->rowModel(), QAbstractItemModelTester::FailureReportingMode::QtTest);
@@ -1124,6 +1126,21 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    void newPhotosBadgeSpaceDoesNotOpenViewer() {
+        UiHarness ui;
+        QVERIFY(ui.init("new-photos-space", "en", false, seedOneNewPhoto));
+        auto *badge = named(ui.root, "newPhotosBadge");
+        QVERIFY(badge);
+        ui.backend->setView("favorites");
+        QTRY_VERIFY(badge->isVisible());
+        badge->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Space);
+        QCOMPARE(ui.backend->activeView(), QString("all"));
+        QVERIFY(!ui.backend->viewerOpen());
+        QTRY_VERIFY(ui.visibleTile("local:qa|2026-12-0"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void syncStatusAccessibleNameDoesNotAnnounceProgress() {
         QTemporaryDir script;
         QVERIFY(syncStatusState(script.path(), "authenticated", "crawl"));
@@ -1144,12 +1161,22 @@ private slots:
 
     void syncControlsReturnFocusToPhotos() {
         QTemporaryDir script;
-        QVERIFY(syncStatusState(script.path(), "authenticated", "idle"));
+        QVERIFY(syncStatusState(script.path(), "authenticated", "crawl"));
         UiHarness ui;
         QVERIFY(ui.init("sync-grid-focus", "en", false, seedMultiYearCatalog, syncStatusSidecar(script.path()), true));
-        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
-        click(ui.window, named(ui.root, "syncPauseButton"));
+        QTRY_COMPARE(ui.backend->syncPhase(), QString("crawl"));
+        auto *action = named(ui.root, "syncPauseButton");
+        click(ui.window, action);
         QVERIFY(ui.backend->syncPaused());
+        // A clicked control must not keep a focus ring, or the keyboard.
+        QVERIFY(!action->hasActiveFocus());
+        auto *status = named(ui.root, "syncStatusButton");
+        auto *popup = ui.window->findChild<QObject *>("syncDetailsPopup");
+        click(ui.window, status);
+        QTRY_VERIFY(popup->property("opened").toBool());
+        click(ui.window, status); // The icon closes what it opened.
+        QTRY_VERIFY(!popup->property("visible").toBool());
+        QVERIFY(!status->hasActiveFocus());
         QTRY_VERIFY(ui.visibleTile("local:qa|2026-12-0"));
         click(ui.window, ui.visibleTile("local:qa|2026-12-0"));
         pressKey(ui.window, Qt::Key_Return);
@@ -1158,21 +1185,66 @@ private slots:
         QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("2026-12-0"));
     }
 
-    void syncDetailsTabReturnsToAction() {
+    // Pausing must stay possible without a mouse now that an idle header shows no pause button.
+    void syncDetailsKeyboardPausesAndReturnsFocus() {
         QTemporaryDir script;
         QVERIFY(syncStatusState(script.path(), "authenticated", "idle"));
         UiHarness ui;
-        QVERIFY(ui.init("sync-tab-details", "en", false, seedMultiYearCatalog, syncStatusSidecar(script.path()), true));
+        QVERIFY(ui.init("sync-details-keyboard", "en", false, seedMultiYearCatalog, syncStatusSidecar(script.path()), true));
         QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
-        click(ui.window, named(ui.root, "syncStatusButton"));
+        auto *status = named(ui.root, "syncStatusButton");
         auto *popup = ui.window->findChild<QObject *>("syncDetailsPopup");
-        QVERIFY(popup);
-        QTRY_VERIFY(popup->property("opened").toBool());
-        pressKey(ui.window, Qt::Key_Tab);
-        QTRY_VERIFY(!popup->property("opened").toBool());
-        QTRY_VERIFY(named(ui.root, "syncPauseButton")->hasActiveFocus());
-        pressKey(ui.window, Qt::Key_Space);
-        QVERIFY(ui.backend->syncPaused());
+        QVERIFY(status && popup);
+        for (const auto closeKey : {Qt::Key_Tab, Qt::Key_Escape}) {
+            status->forceActiveFocus(Qt::TabFocusReason);
+            pressKey(ui.window, Qt::Key_Return);
+            QTRY_VERIFY(popup->property("opened").toBool());
+            auto *updates = popup->findChild<QQuickItem *>("syncUpdatesSwitch");
+            QVERIFY(updates);
+            QTRY_VERIFY(updates->hasActiveFocus());
+            auto *accessible = QAccessible::queryAccessibleInterface(updates);
+            QVERIFY(accessible);
+            QCOMPARE(accessible->role(), QAccessible::CheckBox);
+            const bool paused = ui.backend->syncPaused();
+            QCOMPARE(bool(accessible->state().checked), !paused);
+            pressKey(ui.window, Qt::Key_Space);
+            QCOMPARE(ui.backend->syncPaused(), !paused);
+            QCOMPARE(bool(accessible->state().checked), paused);
+            QVERIFY(popup->property("opened").toBool());
+            QVERIFY(!ui.backend->viewerOpen());
+            pressKey(ui.window, closeKey);
+            QTRY_VERIFY(!popup->property("visible").toBool());
+            QTRY_VERIFY(status->hasActiveFocus());
+        }
+    }
+
+    // The header offers an action only when it helps: quick checks run on every focus and must not flash one.
+    void syncHeaderOffersActionOnlyWhenUseful() {
+        QTemporaryDir script;
+        QVERIFY(syncStatusState(script.path(), "authenticated", "idle"));
+        UiHarness ui;
+        QVERIFY(ui.init("sync-header-action", "en", false, seedMultiYearCatalog, syncStatusSidecar(script.path()), true));
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        auto *action = named(ui.root, "syncPauseButton");
+        auto *status = named(ui.root, "syncStatusButton");
+        QVERIFY(action && status);
+        settle(ui.window);
+        const QPointF position = status->mapToScene(QPointF());
+        for (const QString &phase : {QString("changes"), QString("albums"), QString("crawl"), QString("idle")}) {
+            QVERIFY(syncStatusState(script.path(), "authenticated", phase));
+            ui.backend->retryAuth();
+            QTRY_COMPARE(ui.backend->syncPhase(), phase);
+            QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+            settle(ui.window);
+            QVERIFY2(action->isVisible() == (phase == "crawl"), qPrintable(phase));
+            QCOMPARE(status->mapToScene(QPointF()), position);
+        }
+        QVERIFY(syncStatusState(script.path(), "offline", "idle"));
+        ui.backend->retryAuth();
+        QTRY_COMPARE(ui.backend->authState(), QString("offline"));
+        QTRY_VERIFY(action->isVisible());
+        QCOMPARE(action->property("text").toString(), QString("Retry"));
+        QCOMPARE(status->mapToScene(QPointF()), position);
     }
 
     void syncAttentionTabDoesNotTrapFocus() {
@@ -1241,6 +1313,10 @@ private slots:
         QTRY_VERIFY(!ui.backend->syncBusy());
         settle(ui.window);
         QCOMPARE(status->mapToScene(QPointF()), position);
+        auto *resume = named(ui.root, "syncPauseButton");
+        QVERIFY(resume->isVisible() && !resume->property("text").toString().isEmpty());
+        QVERIFY(!brand->mapRectToItem(sidebar, brand->boundingRect()).intersects(resume->mapRectToItem(sidebar, resume->boundingRect())));
+        QVERIFY(brand->width() >= brand->property("contentWidth").toReal());
         QVERIFY(ui.snapshot("paused"));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
@@ -1330,12 +1406,22 @@ private slots:
         QCOMPARE(action->property("activeFocusOnTab").toBool(), true);
         const auto statusPosition = status->mapToScene(QPointF());
 
-        // Details are optional, close on Escape, and leave the direct action outside the popup.
-        click(ui.window, status);
+        // Details are optional, close on Escape, and drop over the sidebar, never over photos.
+        status->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Return);
         auto *popup = ui.window->findChild<QObject *>("syncDetailsPopup");
         QVERIFY(popup);
         QTRY_VERIFY(popup->property("opened").toBool());
         QVERIFY(ui.backend->syncPaused());
+        auto *sidebar = named(ui.root, "sidebar");
+        auto *details = popup->property("contentItem").value<QQuickItem *>();
+        QVERIFY(details);
+        QVERIFY(sidebar->mapRectToScene(sidebar->boundingRect()).contains(details->mapRectToScene(details->boundingRect())));
+        auto *updatesLabel = named(details, "syncUpdatesLabel");
+        auto *updatesTrack = named(details, "syncUpdatesTrack");
+        QVERIFY(updatesLabel && updatesTrack);
+        QVERIFY2(!updatesLabel->property("truncated").toBool(), "the switch label is cut off");
+        QCOMPARE(updatesTrack->mapToScene(QPointF()).x() < updatesLabel->mapToScene(QPointF()).x(), language == "ar");
         QVERIFY(ui.snapshot("details"));
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(!popup->property("opened").toBool());
@@ -1346,11 +1432,9 @@ private slots:
         QTRY_VERIFY(!ui.backend->syncPaused());
         QTRY_COMPARE(header->property("coreState").toString(), QString("connected"));
         QVERIFY(!ui.backend->viewerOpen()); // Space belongs to the focused button, not the grid shortcut.
+        QVERIFY(!action->isVisible());
+        QVERIFY2(status->hasActiveFocus(), "the keyboard stayed on the Resume button after it went away");
         rememberIcon();
-        pressKey(ui.window, Qt::Key_Return);
-        QVERIFY(ui.backend->syncPaused());
-        pressKey(ui.window, Qt::Key_Return);
-        QVERIFY(!ui.backend->syncPaused());
         QCOMPARE(status->mapToScene(QPointF()), statusPosition);
 
         // Changing only the external protocol state exercises icon precedence and recovery.
@@ -1384,6 +1468,8 @@ private slots:
         for (const auto &mask : iconMasks)
             distinctMasks.insert(mask);
         QCOMPARE(distinctMasks.size(), 5); // Shapes differ independently of the theme colors.
+        QTRY_VERIFY(action->isVisible());
+        QVERIFY(ui.snapshot("importing"));
         click(ui.window, action);
         QVERIFY(ui.backend->syncPaused());
         QVERIFY(action->isEnabled());
@@ -2007,6 +2093,189 @@ private slots:
     // 6. End-to-end iCloud UI states via mock JSONL sidecar:
     //    needs_login -> Sign In dialog -> needs_2fa auto-open -> 2FA submit -> authenticated + sync progress
     //    -> adp_blocked Retry -> Sign Out in Diagnostics, plus media glyphs and LIVE badges.
+    void favoriteSwitchOffHidesActionAndIgnoresShortcut() {
+        UiHarness ui;
+        const QString script = ui.dir.filePath("favorite.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("favorite_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(ui.init("favorite-disabled", "en", false, seedInfoCatalog, script, true));
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        QVERIFY(!ui.backend->canFavorite());
+        pressKey(ui.window, Qt::Key_Home);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        auto *heart = named(ui.root, "viewerFavoriteButton");
+        QVERIFY(heart);
+        QVERIFY(!heart->isVisible());
+        pressChar(ui.window, 'f');
+        QVERIFY(!ui.backend->viewerAsset().value("isFavorite").toBool());
+        QVERIFY(!QFile::exists(ui.dir.filePath("favorite.commands")));
+    }
+
+    void favoritePhotoAndVideoWriteAndRollback_data() {
+        scrubberViewportAndReflow_data();
+    }
+
+    void favoritePhotoAndVideoWriteAndRollback() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        UiHarness ui;
+        ui.icloudWrites = true;
+        const QString script = ui.dir.filePath("favorite.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("favorite_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const auto mode = [&](const char *value) { return writeFile(ui.dir.filePath("favorite.mode"), value); };
+        auto seed = [](const QString &data, const QString &root) {
+            if (!seedInfoCatalog(data, root)) return false;
+            sqlite3 *db = nullptr;
+            if (sqlite3_open(QDir(data).filePath("catalog.db").toUtf8().constData(), &db) != SQLITE_OK) return false;
+            const int result = sqlite3_exec(db,
+                "UPDATE masters SET item_type='video' WHERE master_id=(SELECT master_id FROM assets WHERE asset_id='info-1');",
+                nullptr, nullptr, nullptr);
+            sqlite3_close(db);
+            return result == SQLITE_OK;
+        };
+        QVERIFY(mode("hold"));
+        QVERIFY(ui.init(QStringLiteral("workflow-favorite-%1-%2").arg(language, light ? "light" : "dark"),
+                        language, light, seed, script, true));
+        const auto failureShot = qScopeGuard([&] { if (QTest::currentTestFailed()) ui.snapshot("failure"); });
+        QTRY_VERIFY(ui.backend->canFavorite());
+        QTRY_COMPARE(ui.backend->totalCount(), 3);
+        ui.verifyTileRenderedColor("icloud|info-0", [](QColor c) { return c.red() > 150 && c.green() < 100; }, "favorite photo identity");
+        pressKey(ui.window, Qt::Key_Home);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("info-0"));
+        auto *heart = named(ui.root, "viewerFavoriteButton");
+        QTRY_VERIFY(inViewport(heart, ui.root));
+        auto *accessible = QAccessible::queryAccessibleInterface(heart);
+        QVERIFY(accessible);
+        QVERIFY(!accessible->text(QAccessible::Name).isEmpty());
+        QVERIFY(accessible->state().checkable);
+        QVERIFY(!accessible->state().checked);
+        QVERIFY(ui.snapshot("unhearted"));
+        click(ui.window, heart);
+        // Optimistic frame while the mocked network request is explicitly held.
+        QTRY_VERIFY(ui.backend->favoriteTarget().value("pending").toBool());
+        QVERIFY(ui.backend->viewerAsset().value("isFavorite").toBool());
+        QVERIFY(heart->property("checked").toBool());
+        QVERIFY(!heart->isEnabled());
+        QVERIFY(!ui.backend->database()->getAsset("icloud", "info-0")->isFavorite());
+        QVERIFY(writeFile(ui.dir.filePath("favorite.release"), "release"));
+        QTRY_VERIFY(ui.backend->favoriteTarget().value("enabled").toBool());
+        QTRY_COMPARE(ui.backend->favoritesCount(), 1);
+        QVERIFY(ui.backend->database()->getAsset("icloud", "info-0")->isFavorite());
+        QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("info-0"));
+        // The heart must actually render, centred in the button. A font glyph sat several
+        // pixels high, and a larger one touched the top border.
+        settle(ui.window);
+        QSignalSpy heartFrame(ui.window, &QQuickWindow::frameSwapped);
+        ui.window->update();
+        QVERIFY(heartFrame.wait(1500));
+        auto *heartBackground = qobject_cast<QQuickItem *>(heart->property("background").value<QObject *>());
+        QVERIFY(heartBackground);
+        const QImage heartPixels = ui.window->grabWindow();
+        const qreal dpr = heartPixels.devicePixelRatio();
+        const QRectF scene = heartBackground->mapRectToScene(heartBackground->boundingRect());
+        const QRect border = QRectF(scene.topLeft() * dpr, scene.size() * dpr).toAlignedRect();
+        const QColor foreground = ui.theme->foreground();
+        QRect ink;
+        for (int y = border.top() + 1; y < border.bottom(); ++y) {
+            for (int x = border.left() + 5; x < border.right() - 5; ++x) {
+                const QColor pixel = heartPixels.pixelColor(x, y);
+                if (qAbs(pixel.red() - foreground.red()) + qAbs(pixel.green() - foreground.green())
+                    + qAbs(pixel.blue() - foreground.blue()) < 40) {
+                    ink |= QRect(x, y, 1, 1);
+                }
+            }
+        }
+        QVERIFY2(ink.width() >= 10 * dpr && ink.height() >= 10 * dpr, "filled heart is missing or clipped");
+        const QPointF off = (QRectF(ink).center() - QRectF(border).center()) / dpr;
+        QVERIFY2(qAbs(off.x()) <= 1 && qAbs(off.y()) <= 1,
+                 qPrintable(QStringLiteral("heart is %1,%2 px off centre").arg(off.x()).arg(off.y())));
+        QVERIFY(ui.snapshot("hearted"));
+        auto *backLabel = named(ui.root, "viewerBackButton")->property("contentItem").value<QQuickItem *>();
+        QVERIFY(backLabel);
+        QVERIFY2(!backLabel->property("truncated").toBool(), "back button is cut short with room to spare");
+        const int index = ui.backend->rowModel()->indexForKey("icloud|info-0");
+        QVERIFY(ui.backend->rowModel()->assetAt(index).value("isFavorite").toBool());
+
+        // The native button accepts keyboard activation; Space must not close the viewer.
+        QTRY_VERIFY(heart->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Space);
+        QTRY_VERIFY(!ui.backend->viewerAsset().value("isFavorite").toBool());
+        QTRY_COMPARE(ui.backend->favoritesCount(), 0);
+        QVERIFY(ui.backend->viewerOpen());
+        QTRY_VERIFY(ui.backend->favoriteTarget().value("enabled").toBool());
+
+        // Failure rolls back this photo, even if the viewer moves to a different one.
+        QVERIFY(QFile::remove(ui.dir.filePath("favorite.release")));
+        QVERIFY(mode("hold-fail"));
+        pressChar(ui.window, 'f');
+        QTRY_VERIFY(ui.backend->favoriteTarget().value("pending").toBool());
+        pressKey(ui.window, Qt::Key_Right);
+        QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("info-1"));
+        QVERIFY(!ui.backend->viewerAsset().value("isFavorite").toBool());
+        QVERIFY(writeFile(ui.dir.filePath("favorite.release"), "release"));
+        QTRY_VERIFY(!ui.backend->errorMessage().isEmpty());
+        QVERIFY(!ui.backend->viewerAsset().value("isFavorite").toBool());
+        QVERIFY(!ui.backend->rowModel()->assetAt(index).value("isFavorite").toBool());
+        pressKey(ui.window, Qt::Key_Left);
+        QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("info-0"));
+        QVERIFY(!ui.backend->database()->getAsset("icloud", "info-0")->isFavorite());
+        ui.backend->clearNotice();
+        QVERIFY(mode("success"));
+        pressChar(ui.window, 'f');
+        QTRY_COMPARE(ui.backend->favoritesCount(), 1);
+        QTRY_VERIFY(ui.backend->favoriteTarget().value("enabled").toBool());
+
+        // A video uses the same write path. No playback is needed to change its heart.
+        pressKey(ui.window, Qt::Key_Right);
+        QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("info-1"));
+        QVERIFY(ui.backend->viewerAsset().value("isVideo").toBool());
+        pressChar(ui.window, 'f');
+        QTRY_COMPARE(ui.backend->favoritesCount(), 2);
+        QVERIFY(ui.backend->database()->getAsset("icloud", "info-1")->isFavorite());
+        QTRY_VERIFY(ui.backend->favoriteTarget().value("enabled").toBool());
+        // Every toolbar button stays inside the window at its minimum width, beside the sidebar.
+        ui.window->resize(ui.window->minimumWidth(), 620);
+        QTRY_COMPARE(ui.root->width(), qreal(ui.window->minimumWidth()));
+        QVERIFY(ui.window->property("sidebarOpen").toBool());
+        settle(ui.window);
+        QRectF previous;
+        for (const char *name : {"viewerBackButton", "viewerFavoriteButton", "viewerCopyButton",
+                                 "viewerExportButton", "viewerInfoButton"}) {
+            auto *button = named(ui.root, name);
+            QVERIFY2(button && button->isVisible(), name);
+            const QRectF rect = button->mapRectToScene(button->boundingRect());
+            QVERIFY2(rect.left() >= 0 && rect.right() <= ui.root->width(),
+                     qPrintable(QStringLiteral("%1 spans %2..%3 of %4").arg(QLatin1String(name))
+                                    .arg(rect.left()).arg(rect.right()).arg(ui.root->width())));
+            QVERIFY2(!rect.intersects(previous), name);
+            previous = rect;
+        }
+        QVERIFY(ui.snapshot("video-narrow"));
+
+        // Unhearting in Favorites removes exactly that asset after confirmation.
+        ui.backend->closeViewer();
+        ui.backend->setView("favorites");
+        QTRY_COMPARE(ui.backend->totalCount(), 2);
+        ui.backend->setFocusedIndex(0);
+        pressChar(ui.window, 'f');
+        QTRY_COMPARE(ui.backend->totalCount(), 1);
+        QCOMPARE(ui.backend->rowModel()->compositeKeyAt(0), QString("icloud|info-1"));
+        QVERIFY(!ui.backend->database()->getAsset("icloud", "info-0")->isFavorite());
+        QTRY_VERIFY(ui.backend->favoriteTarget().value("enabled").toBool());
+
+        // Losing the sidecar rolls back an in-flight video write and hides write actions.
+        QVERIFY(mode("crash"));
+        pressChar(ui.window, 'f');
+        QTRY_VERIFY(!ui.backend->canFavorite());
+        QVERIFY(ui.backend->rowModel()->assetAt(0).value("isFavorite").toBool());
+        QVERIFY(ui.backend->database()->getAsset("icloud", "info-1")->isFavorite());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void icloudAuthSyncBannerAndMediaBadges_data() {
         scrubberViewportAndReflow_data();
     }
@@ -2980,7 +3249,14 @@ private slots:
         auto *helpContent = qvariant_cast<QQuickItem *>(help->property("contentItem"));
         auto *shortcutRows = named(helpContent, "shortcutRows");
         QVERIFY(shortcutRows);
-        QCOMPARE(shortcutRows->property("count").toInt(), localFolders ? 23 : 22);
+        const QVariant shortcutModel = shortcutRows->property("model");
+        const QVariantList shortcuts = shortcutModel.canConvert<QJSValue>()
+            ? shortcutModel.value<QJSValue>().toVariant().toList() : shortcutModel.toList();
+        QStringList keys;
+        for (const QVariant &shortcut : shortcuts)
+            keys << shortcut.toMap().value("keys").toString();
+        QCOMPARE(keys.contains("O"), localFolders);
+        QVERIFY(keys.contains("F"));
         const QString addLocalText = tr("Add local folder");
         auto *addLocalRow = findItem(helpContent, [&](QQuickItem *i) {
             return i->property("text").toString() == addLocalText && i->isVisible();

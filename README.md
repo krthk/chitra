@@ -31,11 +31,13 @@ Cached photos remain available offline.
 
 Chitra is built in C++17 and Qt 6 Quick, with a Python sidecar for iCloud access.
 It is designed for large libraries and refreshes on window focus or an explicit
-request, without background polling.
+request, without background polling. `Shift+R` or the switch behind the sidebar's
+sync icon pauses sync, including across restarts.
 
-**iCloud access is currently read-only.** Chitra cannot favorite, hide, upload or
-delete photos in iCloud. See the [roadmap and scope](docs/product.md) for planned
-work and non-goals.
+**Chitra is read-only by default.** Enable iCloud writes in [Configuration](#configuration)
+to favorite or unfavorite photos and videos with `F` or the viewer's heart,
+including in Shared Libraries. Hiding, deleting and uploading are planned behind
+the same switch. See the [roadmap and scope](docs/product.md) for non-goals.
 
 ## Getting started
 
@@ -122,8 +124,9 @@ and double-click to switch between fit and full detail.
 | `X` / `Shift+Click` / `Ctrl+Click` | Multi-select photos for batch export |
 | `Ctrl+C` | Copy photo to clipboard (a video is copied as a file) |
 | `Ctrl+S` | Export original photo(s) |
+| `F` | Favorite/unfavorite the current photo or video (iCloud writes enabled) |
 | `R` | Refresh library (incremental sync) |
-| `Shift+R` | Pause or resume iCloud sync (also Pause / Resume in the sidebar header) |
+| `Shift+R` | Pause or resume iCloud sync (also in the popup of the sidebar's sync icon) |
 | `P` | Open or close Places map |
 | `Alt+←` / `Alt+→`, mouse back/forward buttons | Go back or forward, as in a browser: to the photo you opened Places from, the grid position you jumped away from, the album you left |
 | `I` | Show or hide photo info (hold to peek) |
@@ -144,7 +147,7 @@ Settings live in `~/.local/share/chitra/settings.ini`. They will move to `~/.con
 |---|---|---|
 | `[cache]` `limit_gb=20` | | A fixed cache limit instead of Auto. If the disk runs low, Chitra still uses less |
 | `[map]` `tile_url=…` | `CHITRA_MAP_TILE_URL` | Use your own map tile server instead of the bundled map |
-| `[icloud]` `writes=true` | `CHITRA_ICLOUD_WRITES=1` | Allow changes to iCloud. No change is available yet, so this does nothing today |
+| `[icloud]` `writes=true` | `CHITRA_ICLOUD_WRITES=1` | Allow changes to iCloud: favoriting for now. Off by default |
 | `[experimental]` `local_folders=true` | `CHITRA_EXPERIMENTAL_LOCAL_FOLDERS=1` | Browse local folders too (`O`, or `chitra /path/to/folder`). Unfinished and on hold |
 
 ## Troubleshooting
