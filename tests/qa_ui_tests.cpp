@@ -2809,8 +2809,11 @@ private slots:
         auto *syncLabel = named(ui.root, "syncHeader");
         QVERIFY(pauseBtn && syncLabel);
         QVERIFY(syncBar->isVisible());
-        const int syncStarts = sidecarCommands("sync_start");
-        QVERIFY(syncStarts >= 1);
+        // The retry's auth_state reaches QML before the subprocess necessarily
+        // reads/logs the resulting sync_start. A hidden banner isn't its ack.
+        // Await both intended starts (2FA and retry) before testing pause.
+        constexpr int syncStarts = 2;
+        QTRY_COMPARE(sidecarCommands("sync_start"), syncStarts);
         click(ui.window, pauseBtn);
         QVERIFY(ui.backend->syncPaused());
         QTRY_COMPARE(sidecarCommands("sync_stop"), 1);
