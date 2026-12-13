@@ -1,139 +1,139 @@
 {
-  "runs": 20,
-  "failed_runs": 10,
+  "runs": 60,
+  "failed_runs": 12,
   "metrics": {
     "album_back_to_library_p95_ms": {
-      "runs": 10,
-      "sigma_pct": 63.877,
-      "max_abs_pct": 200.24,
-      "consistently_slower_runs": 3
+      "runs": 30,
+      "sigma_pct": 14.812,
+      "max_abs_pct": 53.34,
+      "consistently_slower_runs": 4
     },
     "album_open_p95_ms": {
-      "runs": 10,
-      "sigma_pct": 15.131,
-      "max_abs_pct": 33.76,
-      "consistently_slower_runs": 0
+      "runs": 30,
+      "sigma_pct": 5.115,
+      "max_abs_pct": 10.77,
+      "consistently_slower_runs": 7
     },
     "album_sort_call_p50_ms": {
-      "runs": 10,
-      "sigma_pct": 3.191,
-      "max_abs_pct": 6.33,
-      "consistently_slower_runs": 2
+      "runs": 30,
+      "sigma_pct": 8.291,
+      "max_abs_pct": 19.09,
+      "consistently_slower_runs": 3
     },
     "album_sort_instructions": {
-      "runs": 10,
-      "sigma_pct": 0.436,
-      "max_abs_pct": 1.14
+      "runs": 30,
+      "sigma_pct": 0.679,
+      "max_abs_pct": 2.33
     },
     "album_switch_call_p50_ms": {
-      "runs": 10,
-      "sigma_pct": 5.144,
-      "max_abs_pct": 13.79,
-      "consistently_slower_runs": 2
+      "runs": 30,
+      "sigma_pct": 7.282,
+      "max_abs_pct": 21.29,
+      "consistently_slower_runs": 3
     },
     "binary_size_bytes": {
-      "runs": 10,
+      "runs": 30,
       "sigma_pct": 0.0,
       "max_abs_pct": 0.0
     },
     "browse_qobjects": {
-      "runs": 10,
-      "sigma_pct": 0.257,
-      "max_abs_pct": 0.57
+      "runs": 30,
+      "sigma_pct": 0.72,
+      "max_abs_pct": 1.85
     },
     "browse_sql_statements": {
-      "runs": 10,
-      "sigma_pct": 0.073,
-      "max_abs_pct": 0.14
+      "runs": 30,
+      "sigma_pct": 0.077,
+      "max_abs_pct": 0.23
     },
     "cold_start_first_grid_ms": {
-      "runs": 10,
-      "sigma_pct": 6.02,
-      "max_abs_pct": 15.29,
-      "consistently_slower_runs": 2
+      "runs": 30,
+      "sigma_pct": 4.406,
+      "max_abs_pct": 15.05,
+      "consistently_slower_runs": 3
     },
     "fling_frame_cost_p99_ms": {
-      "runs": 10,
-      "sigma_pct": 8.969,
-      "max_abs_pct": 15.48,
+      "runs": 30,
+      "sigma_pct": 12.486,
+      "max_abs_pct": 41.64,
       "consistently_slower_runs": 3
     },
     "fling_frame_interval_p99_ms": {
-      "runs": 10,
-      "sigma_pct": 3.762,
-      "max_abs_pct": 9.27,
-      "consistently_slower_runs": 2
+      "runs": 30,
+      "sigma_pct": 0.44,
+      "max_abs_pct": 1.38,
+      "consistently_slower_runs": 3
     },
     "layout_qobjects": {
-      "runs": 10,
+      "runs": 30,
       "sigma_pct": 0.0,
       "max_abs_pct": 0.0
     },
     "layout_recompute_instructions": {
-      "runs": 10,
+      "runs": 30,
       "sigma_pct": 0.013,
-      "max_abs_pct": 0.02
+      "max_abs_pct": 0.03
     },
     "layout_recompute_p50_ms": {
-      "runs": 10,
-      "sigma_pct": 4.611,
-      "max_abs_pct": 9.74,
-      "consistently_slower_runs": 0
+      "runs": 30,
+      "sigma_pct": 7.211,
+      "max_abs_pct": 15.97,
+      "consistently_slower_runs": 2
     },
     "layout_sql_statements": {
-      "runs": 10,
-      "sigma_pct": 2.942,
-      "max_abs_pct": 6.4
+      "runs": 30,
+      "sigma_pct": 1.379,
+      "max_abs_pct": 3.77
     },
     "resize_to_frame_p50_ms": {
-      "runs": 10,
-      "sigma_pct": 9.334,
-      "max_abs_pct": 18.28,
-      "consistently_slower_runs": 0
+      "runs": 30,
+      "sigma_pct": 7.782,
+      "max_abs_pct": 36.63,
+      "consistently_slower_runs": 3
     },
     "rss_after_startup_mb": {
-      "runs": 10,
-      "sigma_pct": 0.658,
-      "max_abs_pct": 1.18
+      "runs": 30,
+      "sigma_pct": 0.694,
+      "max_abs_pct": 1.53
     },
     "rss_steady_mb": {
-      "runs": 10,
-      "sigma_pct": 0.774,
-      "max_abs_pct": 1.41
+      "runs": 30,
+      "sigma_pct": 0.714,
+      "max_abs_pct": 1.68
     },
     "scroll_thumbs_ready_p95_ms": {
-      "runs": 10,
-      "sigma_pct": 16.684,
-      "max_abs_pct": 29.93,
-      "consistently_slower_runs": 0
+      "runs": 30,
+      "sigma_pct": 13.29,
+      "max_abs_pct": 29.37,
+      "consistently_slower_runs": 3
     },
     "viewer_decode_instructions": {
-      "runs": 10,
+      "runs": 30,
       "sigma_pct": 0.0,
       "max_abs_pct": 0.0
     },
     "viewer_next_p50_ms": {
-      "runs": 10,
-      "sigma_pct": 2.395,
-      "max_abs_pct": 5.73,
-      "consistently_slower_runs": 1
+      "runs": 30,
+      "sigma_pct": 4.418,
+      "max_abs_pct": 15.59,
+      "consistently_slower_runs": 5
     },
     "viewer_next_p95_ms": {
-      "runs": 10,
-      "sigma_pct": 2.45,
-      "max_abs_pct": 4.79,
-      "consistently_slower_runs": 1
+      "runs": 30,
+      "sigma_pct": 5.889,
+      "max_abs_pct": 27.48,
+      "consistently_slower_runs": 2
     },
     "viewer_qobjects": {
-      "runs": 10,
-      "sigma_pct": 0.149,
-      "max_abs_pct": 0.32
+      "runs": 30,
+      "sigma_pct": 0.187,
+      "max_abs_pct": 0.59
     },
     "viewer_sql_statements": {
-      "runs": 10,
-      "sigma_pct": 0.081,
-      "max_abs_pct": 0.27
+      "runs": 30,
+      "sigma_pct": 0.0,
+      "max_abs_pct": 0.0
     }
   },
-  "source": "Owner-approved recalibration: CI A/A run 48721736620, commit fb62718, pinned Arch 2026/12/08, 10 comparisons per part, 3 rounds; independent validation follows. Previous noise produced one viewer SQL false failure (376 vs 375)."
+  "source": "CI A/A runs 49103045946, 49103825244 and 49104539995 (code of fb93db6), 4-vCPU public runners, pinned Arch 2026/12/08, 30 comparisons per part, 3 rounds. Replaces the 2-vCPU calibration."
 }

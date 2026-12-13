@@ -12,7 +12,7 @@ difference. See docs/benchmarking.md.
   bin/bench                                       head only: samples, no verdict
   bin/bench --startup-modules                     list the libraries loaded at startup
 
-Parts (one CI job each, so each fits a 2-vCPU runner's time budget):
+Parts (one CI job each, so each fits a hosted runner's time budget):
   runtime  warm-up starts, alternating cold-start pairs and alternating full
            scenario rounds without idle windows: timings, RSS, work counters,
            startup modules

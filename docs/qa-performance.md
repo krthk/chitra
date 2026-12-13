@@ -200,3 +200,34 @@ unchanged application performance. Five of these six warm bench jobs were below
 the eight-minute target, with one static job at 501 s. All gate portions were below
 eight minutes. Hosted-runner time still varies; these observations establish no
 hard upper bound. The week-later cache-usage acceptance remains NOT_RUN in #104.
+
+## Recalibration on 4-vCPU public runners
+
+Hosted runners for public repositories have 4 vCPUs; the previous noise file came from
+2-vCPU private ones. On 2026-12-13, four A/A batches (10 jobs per part each) compared
+the code of `fb93db6` with itself:
+
+| Batch | Use | Result |
+|---|---|---|
+| [49103045946](https://github.com/krthk/chitra/actions/runs/49103045946) | Calibration | 19/20 under the old limits: `album_sort_instructions` +2.33% on identical code |
+| [49103825244](https://github.com/krthk/chitra/actions/runs/49103825244) | Calibration | 20/20 under the old limits |
+| [49104539995](https://github.com/krthk/chitra/actions/runs/49104539995) | Validated limits from batches 1-2 | 19/20: `resize_to_frame_p50_ms` +36.6%. Those limits were dropped, and this batch joined the calibration |
+| [49105229874](https://github.com/krthk/chitra/actions/runs/49105229874) | Validated limits from batches 1-3 (the committed file) | 19/20: `rss_steady_mb` +21.7% |
+
+The last failure is not threshold noise. Steady RSS has two levels, ~172 MB and (in 7 of
+240 scenarios) ~211 MB, because freed memory sometimes stays in the heap
+([#138](https://github.com/krthk/chitra/issues/138)). The old limits fail it too, and the
+memory limits were not raised for it.
+
+The policy is unchanged (max of the floor and 4 sigma; timings gate only when 4 sigma is
+within 20%). Timings that gate, and how many of the 30 calibration comparisons catch an
+injected +25% slowdown:
+
+| Timing | Before | Now |
+|---|---|---|
+| `cold_start_first_grid_ms` | report | gate, 28/30 |
+| `fling_frame_interval_p99_ms` | gate | gate, 30/30 |
+| `viewer_next_p50_ms` | gate | gate, 29/30 |
+| `viewer_next_p95_ms` | gate | report |
+| `layout_recompute_p50_ms` | gate | report; `layout_recompute_instructions` still gates |
+| `album_sort_call_p50_ms` | gate | report; `album_sort_instructions` still gates |
