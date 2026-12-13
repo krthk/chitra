@@ -55,7 +55,7 @@ const char *localFoldersDisabledMessage() {
 
 static void printUsage() {
     std::printf(
-        "chitra " CHITRA_VERSION " — Lightweight Apple Photos viewer for Linux\n"
+        "chitra " CHITRA_VERSION " — Unofficial iCloud Photos client for Linux\n"
         "\n"
         "Usage:\n"
         "  chitra                     Open the Chitra window\n"

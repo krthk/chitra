@@ -105,7 +105,7 @@ def main() -> int:
     stage, artifacts = map(Path, sys.argv[1:3])
     for name in ("bin/chitra", "share/applications/chitra.desktop",
                  "share/icons/hicolor/scalable/apps/chitra.svg",
-                 "share/licenses/chitra/LICENSE"):
+                 "share/licenses/chitra/LICENSE", "share/licenses/chitra/THIRD_PARTY_NOTICES.md"):
         if not (stage / name).is_file():
             raise SystemExit(f"Missing staged file: {name}")
 
