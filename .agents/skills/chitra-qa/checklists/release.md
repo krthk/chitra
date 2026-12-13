@@ -52,4 +52,5 @@ release. Record lower-severity exceptions and an explicit owner decision.
   license files; inventory any newly bundled libraries/plugins/codecs and meet
   their source/notice requirements. Shared system libraries must remain replaceable.
   Confirm staged Python trees contain no local-origin `direct_url.json` metadata
-  or generated `__pycache__` directories carrying build-machine paths.
+  or bytecode carrying build-machine paths. The Arch package recompiles caches
+  with installed filenames so imports retain their startup benefit.

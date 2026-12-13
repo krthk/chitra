@@ -1,6 +1,7 @@
 """Publication checks use disposable repositories and made-up account data."""
 import importlib.util
 import json
+import marshal
 from pathlib import Path
 import subprocess
 import sys
@@ -35,6 +36,10 @@ class LicensePackagingTests(unittest.TestCase):
                 self.assertEqual((root / name).read_bytes(), files[name])
             # Repeated staging cleanup must be harmless.
             subprocess.run([sys.executable, ROOT / "packaging/clean_python.py", root], check=True)
+            subprocess.run([sys.executable, "-m", "compileall", "-q", "-s", root, "-p", "/", root], check=True)
+            bytecode = next((root / "pkg/__pycache__").glob("*.pyc"))
+            code = marshal.loads(bytecode.read_bytes()[16:])
+            self.assertEqual(code.co_filename, "/pkg/module.py")
 
     def test_sidecar_declares_and_ships_the_project_license(self):
         project = tomllib.loads((ROOT / "sync/pyproject.toml").read_text())["project"]
