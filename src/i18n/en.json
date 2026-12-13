@@ -1,4 +1,8 @@
 {
+  "Add to favorites": "Add to favorites",
+  "Remove from favorites": "Remove from favorites",
+  "Toggle favorite photo or video": "Toggle favorite photo or video",
+  "Could not update favorite in iCloud. Try again.": "Could not update favorite in iCloud. Try again.",
   "%1 thumbnails on disk; all %2 photos would take about %3 GB": "%1 thumbnails on disk; all %2 photos would take about %3 GB",
   "%1%": "%1%",
   "%Ln active months": { "one": "%Ln active month", "other": "%Ln active months" },

@@ -1,0 +1,235 @@
+"""Favorite writes exercise production code against a mocked CloudKit boundary."""
+
+import dataclasses
+import datetime as dt
+import io
+from pathlib import Path
+import tempfile
+import threading
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from pyicloud.common.cloudkit.models import CKRecord
+from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError
+
+from chitra_sync.server import SyncServer, _asset_to_row
+from chitra_sync.writes import set_favorite
+from test_server import _FakeAsset, _parse_events
+
+
+class CloudKit:
+    def __init__(self):
+        self.favorite = False
+        self.tag = 1
+        self.deleted = False
+        self.calls = []
+        self.conflicts = 0
+        self.failure = None
+        self.empty_reply = False
+        self.before_modify = lambda: None
+
+    def record(self):
+        return CKRecord(recordName="photo", recordType="CPLAsset", recordChangeTag=str(self.tag), fields={
+            "isFavorite": {"type": "INT64", "value": int(self.favorite)}, "isDeleted": {"type": "INT64", "value": int(self.deleted)},
+        })
+
+    def lookup(self, *, record_names, zone_id):
+        self.calls.append(("lookup", record_names, zone_id))
+        return SimpleNamespace(records=[self.record()])
+
+    def modify(self, *, operations, zone_id, atomic):
+        self.calls.append(("modify", operations, zone_id, atomic))
+        self.before_modify()
+        if self.failure:
+            raise self.failure
+        if self.conflicts:
+            self.conflicts -= 1
+            self.tag += 1
+            raise PhotosApiError("conflict", payload={"records": [{"serverErrorCode": "CONFLICT"}]})
+        operation, = operations
+        assert operation.record.recordChangeTag == str(self.tag)
+        assert operation.operationType == "update"
+        self.favorite = bool(operation.record.fields.get_value("isFavorite"))
+        self.tag += 1
+        return SimpleNamespace(records=[] if self.empty_reply else [self.record()])
+
+
+class FavoriteWritesTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.out = io.StringIO()
+        self.server = SyncServer(db_path=root / "catalog.db", cache_dir=root / "cache",
+                                 session_dir=root / "session", out_stream=self.out, err_stream=io.StringIO())
+        self.server.db.ensure_icloud_source("synthetic")
+        self.asset = _FakeAsset("photo", "synthetic.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc))
+        self.row = _asset_to_row(self.asset, "PrimarySync")
+        self.server.db.upsert_asset_batch([self.row])
+        self.cloud = CloudKit()
+        self.library = SimpleNamespace(zone_id={"zoneName": "PrimarySync", "ownerRecordName": "owner"},
+                                       all=SimpleNamespace(_client=self.cloud))
+        self.server._libraries = {"primary": self.library}
+        self.server._auth_ready.set()
+        self.server.handle_command({"cmd": "hello", "id": 1, "icloud_writes": True})
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.tmp.cleanup()
+
+    def send(self, **fields):
+        self.server.handle_command({"cmd": "set_favorite", "id": 2, "source_id": "icloud",
+                                    "asset_id": "photo", "favorite": True, **fields})
+        if self.server._favorite_thread:
+            self.server._favorite_thread.join(timeout=3)
+            self.assertFalse(self.server._favorite_thread.is_alive())
+        return [e for e in _parse_events(self.out) if e.get("event") == "favorite_result"][-1]
+
+    def local_favorite(self):
+        with self.server.db._lock:
+            return bool(self.server.db._conn.execute(
+                "SELECT is_favorite FROM assets WHERE source_id='icloud' AND asset_id='photo'").fetchone()[0])
+
+    def test_photo_and_video_primary_and_shared_library_round_trip(self):
+        for zone, video in (("PrimarySync", False), ("SharedSync-synthetic", True)):
+            with self.subTest(zone=zone):
+                self.library.zone_id["zoneName"] = zone
+                self.server.db.upsert_asset_batch([dataclasses.replace(self.row, zone_name=zone,
+                                                                      item_type="video" if video else "image")])
+                self.assertTrue(self.send()["ok"])
+                self.assertTrue(self.local_favorite())
+                self.assertTrue(self.send(favorite=False)["ok"])
+                self.assertFalse(self.local_favorite())
+                _, operations, zid, atomic = [c for c in self.cloud.calls if c[0] == "modify"][-1]
+                op, = operations
+                self.assertEqual(zid.zoneName, zone)
+                self.assertEqual(zid.ownerRecordName, "owner")
+                self.assertTrue(atomic)
+                record = op.record.model_dump(exclude_none=True)
+                self.assertEqual(record["recordName"], "photo")
+                self.assertEqual(record["recordType"], "CPLAsset")
+                self.assertEqual(set(record["fields"]), {"isFavorite"})
+                self.assertEqual(record["fields"]["isFavorite"]["value"], 0)
+        self.assertTrue(any(e.get("event") == "catalog_batch" for e in _parse_events(self.out)))
+
+    def test_cloudkit_fields_without_type_wrappers_are_supported(self):
+        self.cloud.record = lambda: CKRecord(
+            recordName="photo", recordType="CPLAsset", recordChangeTag=str(self.cloud.tag),
+            fields={"isFavorite": {"value": int(self.cloud.favorite)}, "isDeleted": {"value": 0}})
+        self.assertTrue(self.send()["ok"])
+        self.assertTrue(self.local_favorite())
+        self.assertTrue(self.send(favorite=False)["ok"])
+        self.assertFalse(self.local_favorite())
+
+    def test_record_conflict_refetches_and_retries_once(self):
+        self.cloud.conflicts = 1
+        self.assertTrue(self.send()["ok"])
+        self.assertEqual([c[0] for c in self.cloud.calls], ["lookup", "modify", "lookup", "modify"])
+        self.assertTrue(self.local_favorite())
+
+    def test_second_conflict_and_network_failure_leave_catalog_unchanged_then_recover(self):
+        for conflict in (True, False):
+            with self.subTest(conflict=conflict):
+                self.cloud.calls.clear()
+                self.cloud.conflicts = 2 if conflict else 0
+                self.cloud.failure = None if conflict else ConnectionError("offline")
+                self.assertFalse(self.send()["ok"])
+                self.assertFalse(self.local_favorite())
+                self.assertEqual(len([c for c in self.cloud.calls if c[0] == "modify"]), 2 if conflict else 1)
+        self.cloud.failure = None
+        self.assertTrue(self.send()["ok"])
+        self.assertTrue(self.local_favorite())
+
+    def test_unavailable_malformed_shared_album_and_unknown_targets_never_write(self):
+        cases = [{"source_id": "icloud_shared"}, {"source_id": "local:test"}, {"asset_id": "missing"},
+                 {"favorite": 1}, {"favorite": "true"}, {"asset_id": ["photo"]}]
+        for fields in cases:
+            self.assertFalse(self.send(**fields)["ok"])
+        self.server._icloud_writes = False
+        self.assertFalse(self.send()["ok"])
+        self.server._icloud_writes = True
+        self.server._auth_ready.clear()
+        self.assertFalse(self.send()["ok"])
+        self.assertFalse(self.cloud.calls)
+        self.assertFalse(self.local_favorite())
+
+    def test_deleted_record_and_empty_acknowledgement_are_failures(self):
+        self.cloud.deleted = True
+        self.assertFalse(self.send()["ok"])
+        self.assertFalse(any(c[0] == "modify" for c in self.cloud.calls))
+        self.cloud.deleted = False
+        self.cloud.empty_reply = True
+        self.assertFalse(self.send()["ok"])
+        self.assertFalse(self.local_favorite())
+
+    def test_inflight_sync_cannot_overwrite_a_confirmed_heart(self):
+        self.server._favorite_sync_active = True
+        self.assertTrue(self.send()["ok"])
+        self.server._upsert_asset_batch([dataclasses.replace(self.row, is_favorite=False)])
+        self.assertTrue(self.local_favorite())
+        # The next sync uses fresh CloudKit state; changes from another device still win.
+        with patch.object(self.server, "_ensure_libraries", return_value={}):
+            self.server._run_sync("incremental")
+        self.server._upsert_asset_batch([dataclasses.replace(self.row, is_favorite=False)])
+        self.assertFalse(self.local_favorite())
+
+    def test_next_write_is_accepted_as_soon_as_previous_result_arrives(self):
+        finished = threading.Event()
+        emit = self.server._emit
+        def reply_then_write(message):
+            emit(message)
+            if message.get("event") == "favorite_result":
+                if message["id"] == 2:
+                    self.server.handle_command({"cmd": "set_favorite", "id": 3, "source_id": "icloud",
+                                                "asset_id": "photo", "favorite": False})
+                elif message["id"] == 3:
+                    finished.set()
+        with patch.object(self.server, "_emit", side_effect=reply_then_write):
+            self.server.handle_command({"cmd": "set_favorite", "id": 2, "source_id": "icloud",
+                                        "asset_id": "photo", "favorite": True})
+            self.assertTrue(finished.wait(timeout=3))
+            self.server._favorite_thread.join(timeout=3)
+        replies = [e for e in _parse_events(self.out) if e.get("event") == "favorite_result"]
+        self.assertEqual([(e["id"], e["ok"]) for e in replies], [(2, True), (3, True)])
+        self.assertFalse(self.local_favorite())
+
+    def test_expired_auth_revokes_capability_and_retains_local_data(self):
+        self.cloud.failure = PhotosAuthError("forbidden")
+        self.assertFalse(self.send()["ok"])
+        self.assertFalse(self.server.capabilities()["canFavorite"])
+        self.assertFalse(self.local_favorite())
+        self.assertIsNotNone(self.server.db.lookup_asset_zone("photo", "icloud"))
+
+    def test_sign_out_during_lookup_prevents_the_modify_call(self):
+        original = self.cloud.lookup
+        def expire(**kwargs):
+            result = original(**kwargs)
+            self.server._auth_ready.clear()
+            return result
+        self.cloud.lookup = expire
+        self.assertFalse(self.send()["ok"])
+        self.assertFalse(any(c[0] == "modify" for c in self.cloud.calls))
+        self.assertFalse(self.local_favorite())
+
+    def test_while_writing_second_request_is_rejected_without_spawning_work(self):
+        entered, release = threading.Event(), threading.Event()
+        def hold():
+            entered.set()
+            release.wait(timeout=3)
+        self.cloud.before_modify = hold
+        try:
+            self.server.handle_command({"cmd": "set_favorite", "id": 7, "source_id": "icloud",
+                                        "asset_id": "photo", "favorite": True})
+            self.assertTrue(entered.wait(timeout=3))
+            self.server.handle_command({"cmd": "set_favorite", "id": 8, "source_id": "icloud",
+                                        "asset_id": "photo", "favorite": False})
+            result = [e for e in _parse_events(self.out) if e.get("id") == 8][-1]
+            self.assertEqual(result["code"], "write_busy")
+        finally:
+            release.set()
+        self.server._favorite_thread.join(timeout=3)
+        self.assertTrue(self.local_favorite())
+
+
+if __name__ == "__main__":
+    unittest.main()

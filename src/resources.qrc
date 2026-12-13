@@ -2,6 +2,7 @@
     <qresource prefix="/">
         <file alias="Main.qml">Main.qml</file>
         <file alias="SyncStatus.qml">SyncStatus.qml</file>
+        <file alias="HeartIcon.qml">HeartIcon.qml</file>
         <file alias="SyncIcon.qml">SyncIcon.qml</file>
         <file alias="MapView.qml">MapView.qml</file>
         <file alias="VideoPlayerView.qml">VideoPlayerView.qml</file>

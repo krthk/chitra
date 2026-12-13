@@ -9,6 +9,7 @@
 #include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJSValue>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QProcess>
@@ -515,6 +516,15 @@ void sortGridOrder(QVector<chitra::LightAsset> &assets) {
 // bench (layout_recompute_*), where load and machine are controlled. Debug and sanitizer
 // builds are too slow and too variable to time: they only log.
 constexpr double kLayoutBlowupGuardMs = 50.0;
+
+QStringList shortcutKeys(QQuickItem *rows) {
+    QStringList keys;
+    const QVariant model = rows->property("model");
+    const QVariantList entries = model.canConvert<QJSValue>() ? model.value<QJSValue>().toVariant().toList() : model.toList();
+    for (const QVariant &entry : entries)
+        keys << entry.toMap().value("keys").toString();
+    return keys;
+}
 
 } // namespace
 
@@ -2617,11 +2627,11 @@ private slots:
             QCOMPARE(backend.authState(), QString("authenticated"));
             QVERIFY(changed.count() >= 1);
 
-            // The handshake names the current version (v4) and carries the switch.
+            // The handshake names the current version (v5) and carries the switch.
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
             QCOMPARE(sent.first().value("cmd").toString(), QString("hello"));
-            QCOMPARE(sent.first().value("protocol").toInt(), 4);
+            QCOMPARE(sent.first().value("protocol").toInt(), 5);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(true));
 
             backend.signOut();
@@ -2643,7 +2653,7 @@ private slots:
             QTRY_COMPARE(backend.authState(), QString("authenticated"));
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
-            QCOMPARE(sent.first().value("protocol").toInt(), 4);
+            QCOMPARE(sent.first().value("protocol").toInt(), 5);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(false));
         }
 
@@ -3767,7 +3777,8 @@ private slots:
         QTRY_VERIFY(help->property("opened").toBool());
         auto *shortcutRows = item(qvariant_cast<QQuickItem *>(help->property("contentItem")), "shortcutRows");
         QVERIFY(shortcutRows);
-        QCOMPARE(shortcutRows->property("count").toInt(), 23);
+        QVERIFY(shortcutKeys(shortcutRows).contains("O"));
+        QVERIFY(shortcutKeys(shortcutRows).contains("F"));
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
 
@@ -3842,7 +3853,8 @@ private slots:
         QTRY_VERIFY(help->property("opened").toBool());
         auto *shortcutRows = item(qvariant_cast<QQuickItem *>(help->property("contentItem")), "shortcutRows");
         QVERIFY(shortcutRows);
-        QCOMPARE(shortcutRows->property("count").toInt(), 22);
+        QVERIFY(!shortcutKeys(shortcutRows).contains("O"));
+        QVERIFY(shortcutKeys(shortcutRows).contains("F"));
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
 

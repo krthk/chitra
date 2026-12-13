@@ -15,6 +15,8 @@
 #include <QVariantMap>
 #include <QVector>
 
+#include <optional>
+
 #include "catalogsnapshot.h"
 #include "types.h"
 
@@ -107,6 +109,10 @@ public:
 
     const GridAsset &assetRef(int flatIndex) const { return m_snap->items.at(flatIndex); }
     LightAsset assetDetail(int flatIndex) const;
+    void setFavoriteOverride(const AssetLocator &asset, std::optional<bool> value);
+    bool favoriteValue(const QString &key, bool stored) const {
+        return !m_favoriteOverrideKey.isEmpty() && m_favoriteOverrideKey == key ? m_favoriteOverrideValue : stored;
+    }
     QString compositeKeyAt(int flatIndex) const;
     AssetLocator locatorAt(int flatIndex) const;
     // Binary search by the locator's grid position, then a linear scan if the photo moved.
@@ -189,6 +195,9 @@ private:
     int m_columns = 5;
     bool m_denseMode = false;
     qint64 m_newCutoffEpochMs = 0;
+    // Only one write can be in flight. Keep its override outside the immutable snapshot.
+    QString m_favoriteOverrideKey;
+    bool m_favoriteOverrideValue = false;
 };
 
 } // namespace chitra

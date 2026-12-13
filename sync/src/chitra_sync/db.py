@@ -541,6 +541,12 @@ class SyncDatabase:
             self.pace_bulk_write()
         return changed
 
+    def set_asset_favorite(self, asset_id: str, favorite: bool) -> None:
+        """Persist a confirmed CloudKit write without changing visibility or cached media."""
+        with self._write() as cur:
+            cur.execute("UPDATE assets SET is_favorite = ? WHERE source_id = 'icloud' AND asset_id = ?",
+                        (int(favorite), asset_id))
+
     def mark_asset_deleted(self, asset_id: str, source_id: str = "icloud") -> int:
         return self.apply_tombstones([asset_id], source_id=source_id)
 
