@@ -1,0 +1,48 @@
+name: Bug report
+description: Something doesn't work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This page is public.** Don't include your Apple ID, personal photos, names or places, or any file from `~/.local/share/chitra/icloud-session`.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected and what you saw instead.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `chitra --version`, plus the commit if you built it yourself (`git rev-parse --short HEAD`).
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: Distribution, desktop or compositor, and graphics card.
+      placeholder: Omarchy, Hyprland, AMD Radeon 780M
+    validations:
+      required: true
+  - type: input
+    id: library
+    attributes:
+      label: Library
+      description: Only if it matters. Rough size, and whether you use iCloud Shared Library or Advanced Data Protection.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Messages
+      description: From Diagnostics (press `D`) or the terminal. Chitra removes known secrets, but filenames and album names can remain, so read it through first.
+      render: text
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy
+      options:
+        - label: I checked that this report contains no Apple ID, session files or personal photos.
+          required: true

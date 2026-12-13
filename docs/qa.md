@@ -127,8 +127,8 @@ ordering, latency and cancellation. It is opt-in and takes a few minutes. Its
 small-scale counterpart, `sync/tests/test_sync_scale.py`, runs in every `bin/qa pr`.
 Record the load average it prints next to any numbers you quote.
 
-The `bench*` profiles compare this commit with its base on the same machine (see README
-"Benchmarking"); nothing is compared with numbers recorded on another machine. The base
+The `bench*` profiles compare this commit with its base on the same machine (see
+[benchmarking.md](benchmarking.md)); nothing is compared with numbers recorded on another machine. The base
 is the merge-base with `origin/master` (CI: master's tip, `CHITRA_BENCH_BASE` overrides
 it); `bin/qa --container` and `bin/qa ci` read the PR body and labels with `gh` on the host,
 so a `Perf-Accepted` line counts locally as it does on CI. Each threshold is the larger of
@@ -189,3 +189,14 @@ images, alongside Python sidecar tests. Keep external services behind controlled
 boundaries. `QAbstractItemModelTester` checks the row model during UI operations.
 If future exploration needs remote control, evaluate Qt automation tools such as
 Spix or Squish before maintaining a custom socket protocol.
+
+## Shipping a Release
+
+Pull requests and pushes to main/master run the standard QA, sanitizer and bench profiles on Arch Linux ([.github/workflows/test.yml](../.github/workflows/test.yml)). CI saves logs, JUnit results and screenshots even on failure. Tagged releases run the automated release profile before packaging; complete the additional [release checks](../.agents/skills/chitra-qa/checklists/release.md) before tagging.
+
+To publish a release tarball, stamped Arch `PKGBUILD`, and `SHA256SUMS.txt` via [.github/workflows/release.yml](../.github/workflows/release.yml):
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
