@@ -3200,7 +3200,9 @@ private slots:
 
         // Switch to Favorites (~2,500 items) and verify March 2019 scrubber jump still hits red tile.
         click(ui.window, named(ui.root, "navFavorites"));
-        QTRY_VERIFY(ui.backend->totalCount() >= 2400);
+        // The grid keeps the old view until the new one has loaded, which drops a jump made before then.
+        QVERIFY(ui.backend->favoritesCount() >= 2400);
+        QTRY_COMPARE(ui.backend->totalCount(), ui.backend->favoritesCount());
         auto *favMarch = ui.scrollScrubberToMonth(2019, 3);
         QVERIFY(favMarch);
         click(ui.window, favMarch);

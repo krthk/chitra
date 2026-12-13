@@ -925,6 +925,28 @@ private slots:
         QCOMPARE(newestAdded, 0);
     }
 
+    // Pruning removed photos once scanned the whole source per photo: 25k photos took 30 s (#95).
+    void syncLocalAssetsPrunesLargeSourceQuickly() {
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db");
+        chitra::CatalogDb db(dbPath);
+        QVERIFY(db.open());
+        QVector<chitra::LightAsset> items(25000);
+        for (int i = 0; i < items.size(); ++i) {
+            items[i].assetId = QStringLiteral("a%1").arg(i);
+            items[i].localDay = 20261201;
+        }
+        QVERIFY(db.syncLocalAssets("local:other", {items.last()}));
+        QElapsedTimer timer;
+        timer.start();
+        QVERIFY(db.syncLocalAssets("local:test", items));
+        items.resize(24000);
+        QVERIFY(db.syncLocalAssets("local:test", items));
+        QVERIFY2(timer.elapsed() < 10000, qPrintable(QStringLiteral("two syncs took %1 ms").arg(timer.elapsed())));
+        QCOMPARE(catalogRows(dbPath, "assets"), 24001);
+        QCOMPARE(catalogRows(dbPath, "masters"), 24001); // the other source keeps its row
+    }
+
     void cacheManagerTwoTierLruPinsThumbnails() {
         QTemporaryDir dir;
         chitra::CatalogDb db(dir.filePath("catalog.db"));
