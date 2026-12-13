@@ -207,17 +207,20 @@ void waylandWheel(QQuickWindow *window, QQuickItem *item, int notches, int gapMs
 // ScrollBegin) whose angleDelta is 12 x the unrounded pixel distance and whose pixelDelta
 // is rounded, then ScrollEnd. libinput sends them about every 8 ms; pass gapMs to space
 // them in real time when the receiver measures finger speed.
-void touchpadScroll(QQuickWindow *window, const QPointF &scenePos, int angleDeltaY, int events,
-                    int gapMs = 0) {
+void touchpadScroll(QQuickWindow *window, const QPointF &scenePos, int angleDelta, int events,
+                    int gapMs = 0, Qt::Orientation orientation = Qt::Vertical) {
     const QPointF global = window->mapToGlobal(scenePos);
     const auto send = [&](Qt::ScrollPhase phase, int angle) {
-        QWheelEvent event(scenePos, global, QPoint(0, qRound(angle / 12.0)), QPoint(0, angle), Qt::NoButton,
+        const QPoint pixels = orientation == Qt::Horizontal ? QPoint(qRound(angle / 12.0), 0)
+                                                            : QPoint(0, qRound(angle / 12.0));
+        const QPoint angles = orientation == Qt::Horizontal ? QPoint(angle, 0) : QPoint(0, angle);
+        QWheelEvent event(scenePos, global, pixels, angles, Qt::NoButton,
                           Qt::NoModifier, phase, false, Qt::MouseEventNotSynthesized, waylandSeatDevice());
         event.setTimestamp(QTest::lastMouseTimestamp += 8);
         QCoreApplication::sendEvent(window, &event);
     };
     for (int i = 0; i < events; ++i) {
-        send(Qt::ScrollUpdate, angleDeltaY);
+        send(Qt::ScrollUpdate, angleDelta);
         if (gapMs > 0)
             QTest::qWait(gapMs);
     }
@@ -4371,6 +4374,127 @@ private slots:
             QCOMPARE(frame.pixelColor((QPointF(top) * frame.devicePixelRatio()).toPoint()), QColor("#208050"));
             QCOMPARE(frame.pixelColor((QPointF(bottom) * frame.devicePixelRatio()).toPoint()), QColor("#208050"));
         }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void mapFilmstripTouchpadScroll_data() { scrubberViewportAndReflow_data(); }
+
+    // The previous Places fixture had only two photos: the filmstrip never needed
+    // to scroll, so the default Flickable's tiny rounded Wayland deltas escaped.
+    void mapFilmstripTouchpadScroll() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        UiHarness ui;
+        ui.localFolders = false;
+        QVERIFY(ui.init("map-filmstrip-" + QString::fromLatin1(QTest::currentDataTag()), language, light,
+                        [](const QString &dataDir, const QString &rootDir) {
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open() || !db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}))
+                return false;
+            chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
+            QImage image(160, 120, QImage::Format_RGB32);
+            image.fill(QColor("#208050"));
+            QByteArray bytes;
+            QBuffer buffer(&bytes);
+            buffer.open(QIODevice::WriteOnly);
+            if (!image.save(&buffer, "PNG"))
+                return false;
+            const QString path = cache.storeBytes("filmstrip-green", chitra::CacheTier::Thumb, "png", bytes);
+            if (path.isEmpty())
+                return false;
+            QVector<chitra::LightAsset> assets;
+            for (int i = 0; i < 96; ++i) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = QString("strip-%1").arg(i);
+                a.filename = a.assetId + ".JPG";
+                a.thumbChecksum = "filmstrip-green";
+                a.width = 160;
+                a.height = 120;
+                a.localDay = 20260710;
+                a.captureEpochMs = 1783641600000LL - i * 1000;
+                assets.push_back(a);
+                if (!db.recordCacheEntry(a.compositeKey(), chitra::CacheTier::Display,
+                                         QDir(cache.cacheRoot()).relativeFilePath(path), bytes.size(), 1000))
+                    return false;
+            }
+            if (!db.syncLocalAssets("icloud", assets))
+                return false;
+            for (const auto &a : assets) {
+                if (!db.setAssetLocation("icloud", a.assetId, 38.7139, -9.1334))
+                    return false;
+            }
+            return true;
+        }));
+        click(ui.window, named(ui.root, "navMap"));
+        auto *map = ui.backend->mapController();
+        QTRY_VERIFY(!map->loading());
+        QTRY_VERIFY(named(ui.root, "mapPin_0"));
+        click(ui.window, named(ui.root, "mapPin_0"));
+        QTRY_VERIFY(map->drawerOpen());
+        QTRY_COMPARE(map->drawerPhotos().size(), 96);
+        auto *strip = named(ui.root, "mapDrawerList");
+        QVERIFY(strip);
+        settle(ui.window);
+        strip->setProperty("contentX", strip->property("originX"));
+        const qreal zoom = map->zoom();
+        const auto x = [&] { return strip->property("contentX").toReal(); };
+        const auto at = [&] { return strip->mapToScene(QPointF(strip->width() / 2, strip->height() / 2)); };
+        const qreal start = x();
+        // A slow 0.25-pixel/event gesture must move smoothly, even though pixelDelta
+        // rounds every event to zero. This is a distance assertion, not a timing one.
+        touchpadScroll(ui.window, at(), -3, 20, 8, Qt::Horizontal);
+        const qreal precise = x() - start;
+        QVERIFY2(precise > 10 && precise < 30, qPrintable(QString("small swipe moved %1 px").arg(precise)));
+
+        const qreal beforeFlick = x();
+        touchpadScroll(ui.window, at(), -180, 10, 8, Qt::Horizontal);
+        QVERIFY(x() - beforeFlick > 400);
+        const qreal released = x();
+        QTRY_VERIFY(x() > released + 20); // coast after the fingers lift
+        // Touching slowly in the other direction interrupts the coast immediately.
+        const qreal beforeReverse = x();
+        touchpadScroll(ui.window, at(), 3, 20, 8, Qt::Horizontal);
+        QVERIFY(x() < beforeReverse);
+
+        auto *scroller = strip->findChild<QObject *>("mapDrawerWheelScroller");
+        QVERIFY(scroller);
+        QTRY_VERIFY(!scroller->property("coasting").toBool());
+        const qreal beforeWheel = x();
+        waylandWheel(ui.window, strip, -1);
+        QTRY_VERIFY(x() > beforeWheel + 50); // a vertical mouse notch also traverses the strip
+        QTRY_VERIFY(!scroller->property("easing").toBool());
+        const qreal minimum = strip->property("originX").toReal();
+        const qreal maximum = minimum + strip->property("contentWidth").toReal() - strip->width();
+        for (int i = 0; i < 8; ++i)
+            touchpadScroll(ui.window, at(), -12000, 1, 0, Qt::Horizontal);
+        QTRY_VERIFY(!scroller->property("coasting").toBool());
+        QVERIFY(x() >= minimum && x() <= maximum + 0.5);
+        touchpadScroll(ui.window, at(), 3, 20, 8, Qt::Horizontal);
+        QTRY_VERIFY(x() < maximum - 10); // recover from the end of the strip
+        QTRY_VERIFY(!scroller->property("coasting").toBool());
+        QCOMPARE(map->zoom(), zoom);
+
+        // A visible thumbnail still opens that exact asset and its actual pixels.
+        QQuickItem *tile = findItem(strip, [&](QQuickItem *i) {
+            return i->objectName().startsWith("mapDrawerTile_") && inViewport(i, strip);
+        });
+        QVERIFY(tile);
+        const QString key = mapProperty(tile, "modelData").value("compositeKey").toString();
+        QVERIFY(!key.isEmpty());
+        click(ui.window, tile);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->viewerAsset().value("compositeKey").toString(), key);
+        auto *viewer = named(ui.root, "viewerImage");
+        QVERIFY(viewer);
+        QTRY_COMPARE(viewer->property("status").toInt(), 1);
+        const auto green = [&] {
+            const QImage frame = ui.window->grabWindow();
+            const QPoint point = (viewer->mapToScene(QPointF(viewer->width() / 2, viewer->height() / 2))
+                                  * frame.devicePixelRatio()).toPoint();
+            return frame.rect().contains(point) && isGreenPixel(frame.pixelColor(point));
+        };
+        QTRY_VERIFY(green());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

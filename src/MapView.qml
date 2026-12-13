@@ -1265,6 +1265,25 @@ Item {
                         spacing: 8
                         model: root.controller ? root.controller.drawerPhotos : []
 
+                        WheelScroller {
+                            id: drawerWheelScroller
+                            objectName: "mapDrawerWheelScroller"
+                            flickable: drawerList
+                            scrollOrientation: Qt.Horizontal
+                        }
+
+                        WheelHandler {
+                            orientation: Qt.Horizontal
+                            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                            enabled: drawerWheelScroller.enabled
+                            onWheel: function(event) { drawerWheelScroller.scroll(event) }
+                        }
+
+                        Connections {
+                            target: root.controller
+                            function onDrawerChanged() { drawerWheelScroller.stop() }
+                        }
+
                         delegate: Rectangle {
                             id: drawerTile
                             required property var modelData
