@@ -410,7 +410,28 @@ void PhotoRowModel::reformatLabels() {
 LightAsset PhotoRowModel::assetDetail(int flatIndex) const {
     if (!m_snap || flatIndex < 0 || flatIndex >= m_snap->items.size())
         return {};
-    return m_snap->items.at(flatIndex).toLightAsset();
+    LightAsset asset = m_snap->items.at(flatIndex).toLightAsset();
+    if (!m_favoriteOverrideKey.isEmpty()) {
+        if (favoriteValue(asset.compositeKey(), asset.isFavorite()))
+            asset.flags |= FlagFavorite;
+        else
+            asset.flags &= ~FlagFavorite;
+    }
+    return asset;
+}
+
+void PhotoRowModel::setFavoriteOverride(const AssetLocator &asset, std::optional<bool> value) {
+    if (value) {
+        m_favoriteOverrideKey = asset.key;
+        m_favoriteOverrideValue = *value;
+    } else {
+        m_favoriteOverrideKey.clear();
+    }
+    const int i = findAsset(asset);
+    if (i >= 0) {
+        const QModelIndex row = index(rowForAssetIndex(i));
+        emit dataChanged(row, row, {RowTilesRole});
+    }
 }
 
 QString PhotoRowModel::compositeKeyAt(int flatIndex) const {
@@ -913,7 +934,7 @@ QVariantMap PhotoRowModel::lightAssetToMap(const CatalogSnapshot &snap, int flat
         {QStringLiteral("localDay"), a.localDay},
         {QStringLiteral("width"), a.width},
         {QStringLiteral("height"), a.height},
-        {QStringLiteral("isFavorite"), a.isFavorite()},
+        {QStringLiteral("isFavorite"), favoriteValue(key, a.isFavorite())},
         {QStringLiteral("isVideo"), a.isVideo()},
         {QStringLiteral("isLivePhoto"), a.isLivePhoto()},
         {QStringLiteral("durationText"), a.isVideo() ? videoDurationText(a.durationSec) : QString()},

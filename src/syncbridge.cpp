@@ -36,6 +36,9 @@ ICloudSource::ICloudSource(CatalogDb *db, CacheManager *cache,
       m_sessionDir(sessionDir),
       m_syncExecutable(syncExecutable),
       m_icloudWrites(icloudWrites) {
+    m_favoriteTimer.setSingleShot(true);
+    m_favoriteTimer.setInterval(45000);
+    connect(&m_favoriteTimer, &QTimer::timeout, this, [this] { finishFavorite(false); });
     connect(&m_process, &QProcess::readyReadStandardOutput, this, &ICloudSource::onReadyReadStdout);
     connect(&m_process, &QProcess::readyReadStandardError, this, &ICloudSource::onReadyReadStderr);
     connect(&m_process, &QProcess::finished, this, &ICloudSource::onProcessFinished);
@@ -80,6 +83,29 @@ void ICloudSource::start(bool autoResume) {
         sendCommand(QStringLiteral("auth_resume"),
                     m_appleId.isEmpty() ? QJsonObject{} : QJsonObject{{QStringLiteral("apple_id"), m_appleId}});
     }
+}
+
+bool ICloudSource::setFavorite(const QString &assetId, bool favorite) {
+    if (!m_icloudWrites || !m_capabilities.favorite || !isRunning() || m_favoriteRequest)
+        return false;
+    m_favoriteRequest = m_nextId;
+    m_favoriteAsset = assetId;
+    m_favoriteValue = favorite;
+    sendCommand(QStringLiteral("set_favorite"), {
+        {QStringLiteral("source_id"), QStringLiteral("icloud")},
+        {QStringLiteral("asset_id"), assetId},
+        {QStringLiteral("favorite"), favorite},
+    });
+    m_favoriteTimer.start();
+    return true;
+}
+
+void ICloudSource::finishFavorite(bool ok) {
+    if (!m_favoriteRequest)
+        return;
+    m_favoriteRequest = 0;
+    m_favoriteTimer.stop();
+    emit favoriteFinished(ok);
 }
 
 bool ICloudSource::requestVideoStream(const QString &assetId) {
@@ -267,6 +293,7 @@ void ICloudSource::onProcessFinished(int exitCode, QProcess::ExitStatus exitStat
     m_stderrBuffer.clear();
     if (!trailing.isEmpty())
         emit debugLogLine(QString::fromUtf8(trailing));
+    finishFavorite(false);
     // A sidecar that isn't there can't perform any write.
     setCapabilities({});
 
@@ -282,6 +309,7 @@ void ICloudSource::onProcessFinished(int exitCode, QProcess::ExitStatus exitStat
 }
 
 void ICloudSource::onProcessError(QProcess::ProcessError error) {
+    finishFavorite(false);
     setCapabilities({});
     if (m_stopping)
         return;
@@ -316,6 +344,17 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
         return;
     }
 
+    if (event == QLatin1String("favorite_result")) {
+        if (!m_favoriteRequest || obj.value(QStringLiteral("id")).toInt(-1) != m_favoriteRequest)
+            return;
+        const bool matches = obj.value(QStringLiteral("source_id")).toString() == QLatin1String("icloud")
+            && obj.value(QStringLiteral("asset_id")).toString() == m_favoriteAsset
+            && obj.value(QStringLiteral("favorite")).isBool()
+            && obj.value(QStringLiteral("favorite")).toBool() == m_favoriteValue;
+        finishFavorite(matches && obj.value(QStringLiteral("ok")).toBool(false));
+        return;
+    }
+
     if (event == QLatin1String("auth_state")) {
         m_authState = obj.value(QStringLiteral("state")).toString(QStringLiteral("offline"));
         m_authHint = obj.value(QStringLiteral("hint")).toString();
@@ -323,6 +362,8 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
             m_appleId = aid;
         else if (m_authState == QLatin1String("needs_login"))
             m_appleId.clear();
+        if (m_authState != QLatin1String("authenticated"))
+            finishFavorite(false);
         emit authRequired(m_authState, m_authHint);
         if (m_authState == QLatin1String("authenticated"))
             refresh();

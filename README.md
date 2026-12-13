@@ -20,7 +20,7 @@
 - **Optimize Storage cache.** Thumbnails stay on disk; full-size photos and videos download when you open them. The cache takes 10% of your disk by default and shrinks when space runs low. Change it in Diagnostics (`D`).
 - **Follows your Omarchy theme and language**, light or dark. English and Danish so far.
 
-**Chitra is read-only today:** it can't change or delete anything in iCloud. Favoriting, hiding, deleting and uploading are planned, behind a switch that is off by default. Photo editing and syncing with other services are [not planned](docs/product.md#non-goals-to-prevent-bloat).
+**Chitra is read-only by default:** it can't change or delete anything in iCloud. If you turn on iCloud writes ([Settings](#settings)), you can favorite or unfavorite photos and videos with `F` or the viewer's heart, including in Shared Libraries. Hiding, deleting and uploading are planned behind the same switch. Photo editing and syncing with other services are [not planned](docs/product.md#non-goals-to-prevent-bloat).
 
 ## Privacy and your Apple account
 
@@ -69,6 +69,7 @@ If signing in fails, `chitra probe` checks your login, two-factor code and photo
 | `X` / `Shift+Click` / `Ctrl+Click` | Multi-select photos for batch export |
 | `Ctrl+C` | Copy photo to clipboard (a video is copied as a file) |
 | `Ctrl+S` | Export original photo(s) |
+| `F` | Favorite/unfavorite the current photo or video (iCloud writes enabled) |
 | `R` | Refresh library (incremental sync) |
 | `Shift+R` | Pause or resume iCloud sync (also in the popup of the sidebar's sync icon) |
 | `P` | Open or close Places map |
@@ -89,7 +90,7 @@ Settings live in `~/.local/share/chitra/settings.ini`. They will move to `~/.con
 |---|---|---|
 | `[cache]` `limit_gb=20` | | A fixed cache limit instead of Auto. If the disk runs low, Chitra still uses less |
 | `[map]` `tile_url=…` | `CHITRA_MAP_TILE_URL` | Use your own map tile server instead of the bundled map |
-| `[icloud]` `writes=true` | `CHITRA_ICLOUD_WRITES=1` | Allow changes to iCloud. No change is available yet, so this does nothing today |
+| `[icloud]` `writes=true` | `CHITRA_ICLOUD_WRITES=1` | Allow changes to iCloud: favoriting for now. Off by default |
 | `[experimental]` `local_folders=true` | `CHITRA_EXPERIMENTAL_LOCAL_FOLDERS=1` | Browse local folders too (`O`, or `chitra /path/to/folder`). Unfinished and on hold |
 
 ## Contributing
