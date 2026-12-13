@@ -49,8 +49,9 @@ QString nameMatchingContent(const QString &fileName, const QString &path);
 // Returns name, or name_1, name_2, ... so no two staged files collide; records the result.
 QString uniqueName(const QString &name, QSet<QString> &claimed);
 
-// Puts src at dest without using extra space where possible: a reflink (btrfs/xfs), else a
-// hard link, else a copy. dest must not exist.
+// Puts src at dest as a file of its own, so editing one never changes the other: a reflink
+// (btrfs/xfs, no extra space), else a full copy, which can be slow. dest must not exist; a
+// failed copy leaves nothing there.
 bool placeFile(const QString &src, const QString &dest, QString *error = nullptr);
 
 // Removes staged drag batches under root that are older than maxAgeSecs (all of them for 0).

@@ -2900,6 +2900,7 @@ void Backend::beginDragOut(int flatIndex, const QColor &accent, const QColor &ac
 
     m_dragOut.active = true;
     m_dragOut.id = ++m_dragOutSeq;
+    m_dragOut.released = std::make_shared<std::atomic<bool>>(false);
     m_dragOut.sources = std::move(sources);
     m_dragOut.pending = std::move(pending);
     m_dragOut.thumbPath = thumbPath;
@@ -2961,6 +2962,8 @@ void Backend::onDragAssetFailed(const QString &key, CacheTier tier, const QStrin
 void Backend::resetDragOut() {
     const bool wasActive = m_dragOut.active;
     m_dragOut.active = false;
+    if (m_dragOut.released)
+        m_dragOut.released->store(true);
     m_dragOut.sources.clear();
     m_dragOut.pending.clear();
     m_dragOut.thumbPath.clear();
@@ -2994,7 +2997,8 @@ void Backend::stageDragOut() {
 
     auto locker = std::make_shared<QEventLoopLocker>();
     QPointer<Backend> self(this);
-    m_ioPool.start([self, id, root, batchDir, sources, thumbPath, accent, accentText, dpr, locker] {
+    m_ioPool.start([self, id, root, batchDir, sources, thumbPath, accent, accentText, dpr, locker,
+                    released = m_dragOut.released] {
         dragout::pruneStaging(root, kDragStagingMaxAgeSecs);
 
         QList<QUrl> urls;
@@ -3002,6 +3006,8 @@ void Backend::stageDragOut() {
         QSet<QString> claimed;
         bool madeDir = false;
         for (const dragout::Source &src : sources) {
+            if (released->load())
+                break; // the copies would only be thrown away
             if (src.path.isEmpty() || !QFileInfo::exists(src.path)) {
                 if (firstErr.isEmpty())
                     firstErr = QStringLiteral("%1 is missing").arg(src.fileName);
@@ -3026,9 +3032,14 @@ void Backend::stageDragOut() {
             return;
         QMetaObject::invokeMethod(
             self.data(),
-            [self, id, urls, preview, firstErr, locker] {
-                if (!self || !self->m_dragOut.active || self->m_dragOut.id != id)
-                    return; // released, or a newer drag began
+            [self, id, batchDir, urls, preview, firstErr, locker] {
+                if (!self)
+                    return;
+                if (!self->m_dragOut.active || self->m_dragOut.id != id) {
+                    // Released, or a newer drag began: nobody will read these copies.
+                    self->m_ioPool.start([batchDir] { QDir(batchDir).removeRecursively(); });
+                    return;
+                }
                 self->resetDragOut();
                 if (!firstErr.isEmpty())
                     self->appendDebugLog(QStringLiteral("Drag staging: %1").arg(firstErr));

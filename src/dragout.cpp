@@ -194,9 +194,8 @@ bool placeFile(const QString &src, const QString &dest, QString *error) {
         if (cloned)
             return true;
     }
-    if (::link(s.constData(), d.constData()) == 0)
-        return true;
 #endif
+    // Never a hard link: it would share the cached file's bytes (#155).
     QFile in(src);
     if (in.copy(dest))
         return true;
