@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import io
 import json
+import stat
+import sys
 import tempfile
 import threading
 import time
@@ -15,7 +17,7 @@ from fake_apple import FakeApple
 from fake_cloudkit import FakeZone
 
 from chitra_sync.db import SyncDatabase
-from chitra_sync.probe import run_probe
+from chitra_sync.probe import load_saved_apple_id, run_probe
 from chitra_sync.server import SyncServer
 
 ALICE, BOB = "alice@example.com", "bob@example.com"
@@ -46,7 +48,7 @@ class AccountTestCase(unittest.TestCase):
         srv = SyncServer(
             db_path=self.root / "catalog.db", cache_dir=self.root / "cache", session_dir=self.sessions,
             out_stream=self.out, err_stream=io.StringIO(), service_factory=self.apple.service,
-            load_apple_id_fn=lambda: self.saved_id, save_apple_id_fn=save, clear_apple_id_fn=clear, **kwargs,
+            **{"load_apple_id_fn": lambda: self.saved_id, "save_apple_id_fn": save, "clear_apple_id_fn": clear, **kwargs},
         )
         self.addCleanup(lambda: self.srv.shutdown())
         return srv
@@ -529,6 +531,102 @@ class ResumeTests(AccountTestCase):
                            password_fn=lambda _: self.fail("asked for a password"))
         self.assertFalse(result.ok)
         self.assertIn("reach iCloud", result.error)
+
+
+class FakeKeyring:
+    """Replaces the keyring module: "working", "broken" (no service) or "null" (stores nothing)."""
+
+    def __init__(self, kind: str) -> None:
+        self.kind = kind
+        self.stored: str | None = None
+
+    def get_password(self, _service: str, _user: str) -> str | None:
+        if self.kind == "broken":
+            raise RuntimeError("No recommended backend was available")
+        return self.stored
+
+    def set_password(self, _service: str, _user: str, value: str) -> None:
+        if self.kind == "broken":
+            raise RuntimeError("No recommended backend was available")
+        if self.kind == "working":
+            self.stored = value
+
+    def delete_password(self, _service: str, _user: str) -> None:
+        if self.kind == "broken":
+            raise RuntimeError("No recommended backend was available")
+        self.stored = None
+
+
+class SavedAppleIdTests(AccountTestCase):
+    def make_server(self) -> SyncServer:
+        # The real storage functions, over a keyring module that isn't the real one.
+        return super().make_server(load_apple_id_fn=None, save_apple_id_fn=None, clear_apple_id_fn=None)
+
+    def use_keyring(self, kind: str) -> FakeKeyring:
+        keyring = FakeKeyring(kind)
+        patcher = patch.dict(sys.modules, {"keyring": keyring})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return keyring
+
+    def restart(self) -> None:
+        self.srv.shutdown()
+        self.srv = self.make_server()
+
+    def test_without_a_working_keyring_the_next_start_still_resumes(self) -> None:
+        for kind in ("broken", "null"):
+            with self.subTest(kind):
+                self.use_keyring(kind)
+                self.srv._do_auth_login(ALICE, "hunter2-secret")
+                saved = self.sessions / "apple-id"
+                self.assertEqual(saved.read_text(), ALICE)
+                self.assertEqual(stat.S_IMODE(saved.stat().st_mode), 0o600)
+                self.assertEqual(stat.S_IMODE(self.sessions.stat().st_mode), 0o700)
+                for path in self.sessions.iterdir():
+                    self.assertNotIn("hunter2-secret", path.read_text())
+
+                self.restart()
+                self.srv._do_auth_resume("")
+                self.assertEqual(self.auth_states()[-1], "authenticated")
+
+                self.send("sign_out")
+                self.assertEqual(self.session_files(), [])
+                self.restart()
+                self.srv._do_auth_resume("")
+                self.assertEqual(self.auth_states()[-1], "needs_login")
+
+    def test_a_working_keyring_is_enough_and_replaces_the_file(self) -> None:
+        self.use_keyring("broken")
+        self.srv._do_auth_login(ALICE, "pw")
+        self.assertIn("apple-id", self.session_files())
+        keyring = self.use_keyring("working")
+        self.srv._do_auth_login(ALICE, "pw")
+        self.assertEqual(keyring.stored, ALICE)
+        self.assertNotIn("apple-id", self.session_files())
+        self.restart()
+        self.srv._do_auth_resume("")
+        self.assertEqual(self.auth_states()[-1], "authenticated")
+        self.send("sign_out")
+        self.assertIsNone(keyring.stored)
+
+    def test_a_stale_keyring_entry_does_not_win_over_the_last_sign_in(self) -> None:
+        keyring = self.use_keyring("broken")
+        keyring.stored = BOB
+        self.srv._do_auth_login(ALICE, "pw")
+        keyring.kind = "working"
+        self.assertEqual(load_saved_apple_id(self.sessions), ALICE)
+
+    def test_a_sign_in_that_finishes_after_sign_out_saves_nothing(self) -> None:
+        self.use_keyring("broken")
+        self.apple.hold_path = "/accountLogin"
+        login = threading.Thread(target=self.srv._do_auth_login, args=(ALICE, "pw"))
+        login.start()
+        self.assertTrue(self.apple.held.wait(timeout=5))
+        self.send("sign_out")
+        self.apple.release.set()
+        login.join(timeout=5)
+        self.assertFalse(login.is_alive())
+        self.assertEqual(self.session_files(), [])
 
 
 if __name__ == "__main__":

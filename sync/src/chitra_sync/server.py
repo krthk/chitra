@@ -602,9 +602,9 @@ class SyncServer:
         out_stream: TextIO = sys.stdout,
         err_stream: TextIO = sys.stderr,
         service_factory: Callable[..., Any] | None = None,
-        load_apple_id_fn: Callable[[], str | None] = load_saved_apple_id,
-        save_apple_id_fn: Callable[[str], bool] = save_apple_id,
-        clear_apple_id_fn: Callable[[], bool] = clear_saved_apple_id,
+        load_apple_id_fn: Callable[[], str | None] | None = None,
+        save_apple_id_fn: Callable[[str], Any] | None = None,
+        clear_apple_id_fn: Callable[[], bool] | None = None,
         previous: SyncServer | None = None,
     ) -> None:
         self.db = SyncDatabase(db_path)
@@ -617,9 +617,9 @@ class SyncServer:
         self._out = out_stream
         self._err = err_stream
         self._factory = service_factory or PyiCloudService
-        self._load_apple_id = load_apple_id_fn
-        self._save_apple_id = save_apple_id_fn
-        self._clear_apple_id = clear_apple_id_fn
+        self._load_apple_id = load_apple_id_fn or (lambda: load_saved_apple_id(session_dir))
+        self._save_apple_id = save_apple_id_fn or (lambda apple_id: save_apple_id(apple_id, session_dir))
+        self._clear_apple_id = clear_apple_id_fn or clear_saved_apple_id
 
         # Shared with the instance this one replaces: they write to the same streams.
         self._out_lock = previous._out_lock if previous else threading.Lock()
@@ -1181,7 +1181,7 @@ class SyncServer:
         self._retire()
         log: list[str] = []
 
-        # Remove session cookies inside session_dir.
+        # Remove the session cookies and, without a keyring, the Apple ID.
         try:
             if self.session_dir.exists():
                 for child in self.session_dir.iterdir():
@@ -1285,7 +1285,7 @@ class SyncServer:
         try:
             guard.persist(lambda: self._save_apple_id(apple_id))
         except Exception as exc:
-            self._log(f"Could not save Apple ID in keyring: {exc}")
+            self._log(f"Could not save Apple ID: {exc}")
 
         if getattr(api, "requires_2fa", False):
             with self._state_lock:

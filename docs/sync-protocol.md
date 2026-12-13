@@ -76,7 +76,7 @@ returns; pending lookups are coalesced rather than spawning unbounded workers.
 | Command | Fields | Effect |
 |---|---|---|
 | `hello` | `protocol` (int, the UI's version), `icloud_writes` (bool, v2) | Handshake; always the first command. Replies with `hello`, then `capabilities` |
-| `auth_resume` | `apple_id` (optional; else the one saved in the keyring) | Reuse the cached trusted session. Never prompts or sends a password. `offline` when iCloud can't be reached, `session_expired` when it refuses the session. While `offline`, window focus and `R` send it again; nothing retries on its own |
+| `auth_resume` | `apple_id` (optional; else the one saved by the last sign-in) | Reuse the cached trusted session. Never prompts or sends a password. `offline` when iCloud can't be reached, `session_expired` when it refuses the session. While `offline`, window focus and `R` send it again; nothing retries on its own |
 | `auth_login` | `apple_id`, `password` | SRP login. The password lives in memory only and is never logged |
 | `auth_2fa` | `code` | Submit the 6-digit code and trust the session |
 | `sign_out` | — | Stop all work, drop the session cookies and saved Apple ID, then `sync_progress` `idle` and `auth_state` `needs_login`. Queued downloads are dropped without an `asset_failed` each. A request that is still running is not waited for; its result is discarded. Never touches the catalog or cache |
