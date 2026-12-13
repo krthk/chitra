@@ -29,7 +29,8 @@ ApplicationWindow {
     readonly property var activeMapView: mapViewLoader.item
     readonly property var activeCompressedView: compressedViewsLoader.item
     readonly property bool dialogTyping: signInDialog.opened || twoFactorDialog.opened || debugDialog.opened
-    readonly property bool syncControlFocused: syncHeaderControl.controlFocused || bannerActionBtn.activeFocus
+    // Return and Space press the focused header control instead of opening a photo.
+    readonly property bool headerControlFocused: syncHeaderControl.controlFocused || bannerActionBtn.activeFocus || newPhotosBadge.activeFocus
     readonly property bool typing: dialogTyping || help.opened || (albumSortCombo.popup && albumSortCombo.popup.visible)
 
     // Closing the viewer is a step back in history, so Forward reopens the photo.
@@ -38,6 +39,18 @@ ApplicationWindow {
             backend.goBack()
         else
             backend.closeViewer()
+    }
+
+    function showNewestPhotos() {
+        if (gridArea.isCompressedView)
+            backend.gridGranularity = "all"
+        gridWheelHandler.stop()
+        gridList.cancelFlick()
+        if (backend.activeView === "all" && backend.activeSourceId === "")
+            backend.moveFocusHome()
+        else
+            backend.showSource("") // a new view opens at its newest photos
+        gridList.positionViewAtBeginning()
     }
 
     function backText(target) {
@@ -248,6 +261,17 @@ ApplicationWindow {
         }
     }
 
+    // New photos count as seen once the top of All Photos has been in front of the user for a
+    // moment. Runs only while there are some, so it costs nothing at idle.
+    Timer {
+        objectName: "newestSeenTimer"
+        interval: 2000
+        running: backend.hasUnseenNewPhotos && win.active && !backend.viewerOpen
+                 && backend.activeView === "all" && backend.activeSourceId === ""
+                 && !gridArea.isCompressedView && gridList.atYBeginning
+        onTriggered: backend.markNewestSeen()
+    }
+
     // Keyboard-first shortcuts (all bare keys disabled while typing in dialogs or viewing help).
     Shortcut { sequence: "?"; enabled: !win.dialogTyping; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequence: "Q"; enabled: !win.typing; onActivated: Qt.quit() }
@@ -323,12 +347,12 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Return"
-        enabled: !win.typing && !win.syncControlFocused && !backend.viewerOpen && !win.inMap && backend.totalCount > 0
+        enabled: !win.typing && !win.headerControlFocused && !backend.viewerOpen && !win.inMap && backend.totalCount > 0
         onActivated: backend.openFocused()
     }
     Shortcut {
         sequence: "Space"
-        enabled: !win.typing && !win.syncControlFocused && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
+        enabled: !win.typing && !win.headerControlFocused && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
         onActivated: {
             if (!backend.viewerOpen) {
                 backend.openFocused()
@@ -1248,23 +1272,43 @@ ApplicationWindow {
                                     color: theme.colors.muted || theme.foreground
                                 }
 
-                                Rectangle {
-                                    visible: backend.newSinceLastOpenCount > 0
-                                    radius: Math.min(4, theme.radius)
-                                    color: theme.accent
+                                Button {
+                                    id: newPhotosBadge
+                                    objectName: "newPhotosBadge"
+                                    visible: backend.newPhotoCount > 0
+                                    focusPolicy: Qt.TabFocus
                                     Layout.preferredHeight: 22
                                     Layout.preferredWidth: newBadgeLabel.implicitWidth + 14
-
-                                    Label {
+                                    topPadding: 0
+                                    bottomPadding: 0
+                                    leftPadding: 0
+                                    rightPadding: 0
+                                    topInset: 0
+                                    bottomInset: 0
+                                    text: {
+                                        const _lang = translator.language
+                                        return qsTr("%Ln new", "", backend.newPhotoCount)
+                                    }
+                                    Accessible.name: text
+                                    Accessible.description: qsTr("Show newest photos")
+                                    Keys.onReturnPressed: clicked()
+                                    Keys.onEnterPressed: clicked()
+                                    onClicked: win.showNewestPhotos()
+                                    background: Rectangle {
+                                        radius: Math.min(4, theme.radius)
+                                        color: theme.accent
+                                        opacity: newPhotosBadge.down ? 0.85 : (newPhotosBadge.hovered ? 0.92 : 1.0)
+                                        border.width: newPhotosBadge.activeFocus ? 2 : 0
+                                        border.color: theme.foreground
+                                    }
+                                    contentItem: Label {
                                         id: newBadgeLabel
-                                        anchors.centerIn: parent
-                                        text: {
-                                            const _lang = translator.language
-                                            return qsTr("%Ln new", "", backend.newSinceLastOpenCount)
-                                        }
+                                        text: newPhotosBadge.text
                                         font.pixelSize: 11
                                         font.bold: true
                                         color: theme.accentForeground
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
                                     }
                                 }
 
@@ -1737,7 +1781,7 @@ ApplicationWindow {
                                                     border.color: theme.accent
                                                 }
 
-                                                // New-since-last-open accent dot
+                                                // Accent dot on photos counted by the "new" badge
                                                 Rectangle {
                                                     visible: Boolean(tile.tileData && tile.tileData.isNew)
                                                     anchors.top: parent.top

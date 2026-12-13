@@ -240,7 +240,10 @@ void Backend::initialize(bool autoStartICloud) {
         }
     }
     m_rowModel.setNewCutoffEpochMs(cutoffMs);
-    m_db.markSourceOpened(QStringLiteral("icloud"), QDateTime::currentMSecsSinceEpoch());
+    // First launch: the library being synced for the first time isn't news. From then on
+    // markNewestSeen() moves the cutoff.
+    if (cutoffMs <= 0)
+        m_db.setNewPhotosCutoff(QStringLiteral("icloud"), QDateTime::currentMSecsSinceEpoch());
 
     connect(m_filePicker, &FilePicker::directoryPicked, this, [this](const QString &path) {
         const PickerPurpose purpose = m_pickerPurpose;
@@ -830,12 +833,17 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
 void Backend::applyCounts(const CatalogCounts &counts, bool assetsChanged) {
     const bool countsChanged = (counts.all != m_allCount)
         || (counts.favorites != m_favoritesCount)
-        || (counts.geo != m_geoCount)
-        || (counts.newSince != m_newSinceLastOpenCount);
+        || (counts.geo != m_geoCount);
     m_allCount = counts.all;
     m_favoritesCount = counts.favorites;
     m_geoCount = counts.geo;
-    m_newSinceLastOpenCount = counts.newSince;
+    // A read started before the cutoff moved still counts photos that were seen since.
+    const int newPhotos = counts.newestAddedMs > m_rowModel.newCutoffEpochMs() ? counts.newSince : 0;
+    if (newPhotos != m_newPhotoCount || counts.newestAddedMs != m_newestAddedMs) {
+        m_newPhotoCount = newPhotos;
+        m_newestAddedMs = counts.newestAddedMs;
+        emit newPhotosChanged();
+    }
 
     rebuildSourcesList(counts.sources);
     const QString prevViewerKey = m_viewer.key;
@@ -1579,6 +1587,7 @@ void Backend::openAlbum(const QString &sourceId, const QString &albumId) {
 
 void Backend::applyGridView(const QString &view, const QString &sourceId, const QString &albumSourceId,
                             const QString &albumId, const QString &albumTitle) {
+    retireSeenPhotos();
     const bool leavingMap = (m_activeView == QLatin1String("map"));
     m_activeView = view;
     m_activeSourceId = sourceId;
@@ -1633,6 +1642,7 @@ void Backend::copyInfoCoordinates() {
 }
 
 void Backend::openMapView(bool autoFit) {
+    retireSeenPhotos();
     m_navPending = {};
     m_activeView = QStringLiteral("map");
     m_activeSourceId.clear();
@@ -3047,7 +3057,31 @@ void Backend::setSyncPaused(bool paused) {
     emit syncChanged();
 }
 
+void Backend::markNewestSeen() {
+    if (!hasUnseenNewPhotos())
+        return;
+    m_seenAddedMs = m_newestAddedMs;
+    emit newPhotosChanged();
+    // Its own connection: a sync holding the write lock must not stall the GUI's.
+    m_ioPool.start([dbPath = m_db.dbPath(), seen = m_seenAddedMs] {
+        CatalogDb db(dbPath);
+        if (db.open())
+            db.setNewPhotosCutoff(QStringLiteral("icloud"), seen);
+    });
+}
+
+void Backend::retireSeenPhotos() {
+    if (m_seenAddedMs <= m_rowModel.newCutoffEpochMs())
+        return;
+    m_rowModel.setNewCutoffEpochMs(m_seenAddedMs);
+    if (m_newestAddedMs <= m_seenAddedMs)
+        m_newPhotoCount = 0;
+    emit newPhotosChanged();
+    reloadCatalog(ReloadKind::Delta); // recounts what arrived after the seen ones
+}
+
 void Backend::onWindowActivated() {
+    retireSeenPhotos();
     m_previewWindowHidden = false;
     if (m_previews)
         m_previews->setEnabled(!m_syncPaused && m_previewStorageAvailable && m_authState == QLatin1String("authenticated"));

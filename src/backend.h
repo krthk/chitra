@@ -70,7 +70,10 @@ class Backend : public QObject {
     Q_PROPERTY(int allCount READ allCount NOTIFY catalogUpdated)
     Q_PROPERTY(int favoritesCount READ favoritesCount NOTIFY catalogUpdated)
     Q_PROPERTY(int geoCount READ geoCount NOTIFY catalogUpdated)
-    Q_PROPERTY(int newSinceLastOpenCount READ newSinceLastOpenCount NOTIFY catalogUpdated)
+    // Photos added to iCloud since the newest ones were last looked at in All Photos.
+    Q_PROPERTY(int newPhotoCount READ newPhotoCount NOTIFY newPhotosChanged)
+    // Some of them have not been on screen yet (see markNewestSeen).
+    Q_PROPERTY(bool hasUnseenNewPhotos READ hasUnseenNewPhotos NOTIFY newPhotosChanged)
     Q_PROPERTY(bool viewerOpen READ viewerOpen NOTIFY viewerChanged)
     Q_PROPERTY(bool dragOutPreparing READ dragOutPreparing NOTIFY dragOutChanged)
     Q_PROPERTY(int dragOutCount READ dragOutCount NOTIFY dragOutChanged)
@@ -196,7 +199,8 @@ public:
     int allCount() const { return m_allCount; }
     int favoritesCount() const { return m_favoritesCount; }
     int geoCount() const { return m_geoCount; }
-    int newSinceLastOpenCount() const { return m_newSinceLastOpenCount; }
+    int newPhotoCount() const { return m_newPhotoCount; }
+    bool hasUnseenNewPhotos() const { return m_newPhotoCount > 0 && m_newestAddedMs > m_seenAddedMs; }
     bool viewerOpen() const { return m_viewerOpen; }
     int viewerIndex() const { return m_viewerIndex; }
     int viewerTotalCount() const { return m_mapViewerAssets.isEmpty() ? m_rowModel.totalAssets() : int(m_mapViewerAssets.size()); }
@@ -347,6 +351,9 @@ public:
     Q_INVOKABLE void setSyncPaused(bool paused);
     Q_INVOKABLE void toggleSyncPaused() { setSyncPaused(!m_syncPaused); }
     Q_INVOKABLE void onWindowActivated();
+    // The newest photos have been on screen long enough to count as seen. Saved at once, but the
+    // badge and dots stay until the view changes or the window is focused again.
+    Q_INVOKABLE void markNewestSeen();
     Q_INVOKABLE void signIn(const QString &appleId, const QString &password);
     Q_INVOKABLE void submit2FA(const QString &code);
     Q_INVOKABLE void retryAuth();
@@ -363,6 +370,7 @@ signals:
     void albumsChanged();
     void albumSortOrderChanged();
     void catalogUpdated();
+    void newPhotosChanged();
     void viewerChanged();
     void viewerMediaChanged();
     void viewerContentChanged();
@@ -418,6 +426,7 @@ private:
     void startNextReload();
     void onLoaderMessage(CatalogLoader::Message &&msg);
     void applyCounts(const CatalogCounts &counts, bool assetsChanged);
+    void retireSeenPhotos();
     CatalogFilter currentFilter() const;
     RemapResult remapKeysAfterReload(bool assetsChanged);
     void rebuildSourcesList(const QVector<SourceInfo> &sources);
@@ -515,7 +524,9 @@ private:
     int m_allCount = 0;
     int m_favoritesCount = 0;
     int m_geoCount = 0;
-    int m_newSinceLastOpenCount = 0;
+    int m_newPhotoCount = 0;
+    qint64 m_newestAddedMs = 0; // latest added time among the new photos
+    qint64 m_seenAddedMs = 0;   // new photos up to here were seen; their marks go on leaving the view
 
     bool m_viewerOpen = false;
     int m_viewerIndex = -1;

@@ -906,6 +906,69 @@ static bool syncStatusState(const QString &directory, const QString &auth, const
     return file.open(QIODevice::WriteOnly) && file.write(state) == state.size() && file.commit();
 }
 
+// Runs SQL on the catalog through its own connection, as the sidecar would.
+static bool execCatalog(const QString &dataDir, const QByteArray &sql) {
+    sqlite3 *raw = nullptr;
+    if (sqlite3_open(QDir(dataDir).filePath("catalog.db").toUtf8().constData(), &raw) != SQLITE_OK)
+        return false;
+    sqlite3_busy_timeout(raw, 5000);
+    const int rc = sqlite3_exec(raw, sql.constData(), nullptr, nullptr, nullptr);
+    sqlite3_close(raw);
+    return rc == SQLITE_OK;
+}
+
+// seedMultiYearCatalog, last looked at when added times were 1000, with one photo added since.
+static bool seedOneNewPhoto(const QString &dataDir, const QString &rootDir) {
+    return seedMultiYearCatalog(dataDir, rootDir)
+        && execCatalog(dataDir, "INSERT INTO sources (source_id, kind, label, config_json, last_opened_epoch_ms) "
+                                "  VALUES ('icloud', 'icloud', 'iCloud Photos', '{}', 1000);"
+                                "UPDATE assets SET added_epoch_ms = 500;"
+                                "UPDATE assets SET added_epoch_ms = 2000 WHERE asset_id = '2026-12-0';");
+}
+
+// A photo newer than everything in seedMultiYearCatalog.
+static bool addNewestPhoto(const QString &dataDir, const QByteArray &id, int day, int addedMs) {
+    return execCatalog(dataDir, "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, "
+                                "  local_day, added_epoch_ms) VALUES ('local:qa', '" + id + "', '', '', "
+                                + QByteArray::number(1797336000000LL + (day - 15) * 86400000LL) + ", "
+                                + QByteArray::number(20261200 + day) + ", " + QByteArray::number(addedMs) + ");");
+}
+
+static qint64 storedNewCutoff(const QString &dataDir) {
+    chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+    if (!db.open())
+        return -1;
+    for (const auto &source : db.listSources(false))
+        if (source.sourceId == QLatin1String("icloud"))
+            return source.lastOpenedEpochMs;
+    return -1;
+}
+
+// A signed-in sidecar that reports a catalog change for every sync it is asked for.
+static QString catalogBatchSidecar(const QString &directory) {
+    const QString file = QDir(directory).filePath("catalog-batch.py");
+    const QByteArray script = R"PY(#!/usr/bin/env python3
+import json, sys
+def emit(obj):
+    print(json.dumps(obj), flush=True)
+for line in sys.stdin:
+    msg = json.loads(line)
+    cmd = msg.get('cmd')
+    if cmd == 'hello':
+        emit({'event': 'hello', 'id': msg.get('id'), 'ok': True, 'protocol': 3})
+    elif cmd == 'auth_resume':
+        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'qa@example.com'})
+    elif cmd == 'sync_start':
+        emit({'event': 'catalog_batch'})
+        emit({'event': 'sync_progress', 'phase': 'idle', 'synced': 1, 'total': 1})
+    elif cmd == 'shutdown':
+        break
+)PY";
+    if (!writeFile(file, script) || !QFile::setPermissions(file, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner))
+        return {};
+    return file;
+}
+
 class QaUiTests : public QObject {
     Q_OBJECT
 
@@ -944,6 +1007,120 @@ private slots:
         auto *background = fallback->property("background").value<QObject *>();
         QVERIFY(background);
         QVERIFY2(QQmlProperty(background, "border.width").read().toInt() > 0, "keyboard recovery action has no visible focus ring");
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // The "N new" badge and dots mean "not looked at yet": they outlive the look itself, go on the
+    // next view change or window focus, and come back only for photos that arrive later.
+    void newPhotosClearOnceSeen() {
+        QTemporaryDir script;
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("new-photos", "en", false, seedOneNewPhoto, catalogBatchSidecar(script.path()), true));
+        const QString dataDir = ui.dir.filePath("data");
+        const auto isNew = [&](const QString &key) {
+            auto *tile = ui.visibleTile(key);
+            return tile && mapProperty(tile, "tileData").value("isNew").toBool();
+        };
+        const QString first = QStringLiteral("local:qa|2026-12-0");
+        auto *badge = named(ui.root, "newPhotosBadge");
+        auto *grid = named(ui.root, "gridList");
+        auto *timer = ui.window->findChild<QObject *>("newestSeenTimer");
+        QVERIFY(badge && grid && timer);
+        QTRY_VERIFY(badge->isVisible());
+        QCOMPARE(badge->property("text").toString(), QString("1 new"));
+        QTRY_VERIFY(isNew(first));
+        QVERIFY(!isNew("local:qa|2026-12-1"));
+        QCOMPARE(storedNewCutoff(dataDir), 1000); // launching alone doesn't count as looking
+        QVERIFY(ui.snapshot("badge"));
+
+        // Seen after a moment at the top: saved at once, still marked during this visit.
+        QTRY_VERIFY(!ui.backend->hasUnseenNewPhotos());
+        QTRY_COMPARE(storedNewCutoff(dataDir), 2000);
+        QVERIFY(badge->isVisible() && isNew(first));
+        QVERIFY2(!timer->property("running").toBool(), "the timer must not run with nothing left to see");
+
+        timer->setProperty("interval", 500); // the rest needs the order of events, not the real wait
+
+        // Leaving the view takes the marks away, and they stay away.
+        ui.backend->setView("favorites");
+        QVERIFY(!badge->isVisible());
+        QTRY_COMPARE(ui.backend->totalCount(), 108);
+        ui.backend->setView("all");
+        QTRY_VERIFY(ui.visibleTile(first));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(!badge->isVisible() && !isNew(first));
+
+        // One that arrives while scrolled back in time stays new until its place is on screen.
+        pressKey(ui.window, Qt::Key_End);
+        QTRY_VERIFY(ui.visibleTile("local:qa|2018-01-5"));
+        QVERIFY(addNewestPhoto(dataDir, "later", 16, 3000));
+        ui.backend->refreshNow();
+        QTRY_VERIFY(badge->isVisible());
+        QCOMPARE(badge->property("text").toString(), QString("1 new"));
+        QTest::qWait(timer->property("interval").toInt() + 300);
+        QVERIFY(ui.backend->hasUnseenNewPhotos());
+        QCOMPARE(storedNewCutoff(dataDir), 2000);
+
+        click(ui.window, badge);
+        QTRY_VERIFY(isNew("local:qa|later"));
+        QVERIFY(!isNew(first));
+        QTRY_COMPARE(storedNewCutoff(dataDir), 3000);
+        QVERIFY(badge->isVisible());
+
+        // Another arrives after the look, then the window is focused again: only it is new.
+        pressKey(ui.window, Qt::Key_End);
+        QTRY_VERIFY(!ui.visibleTile("local:qa|later"));
+        QVERIFY(addNewestPhoto(dataDir, "latest", 17, 4000));
+        ui.backend->refreshNow();
+        QTRY_COMPARE(badge->property("text").toString(), QString("2 new"));
+        ui.backend->onWindowActivated();
+        QTRY_COMPARE(badge->property("text").toString(), QString("1 new"));
+        pressKey(ui.window, Qt::Key_Home);
+        QTRY_VERIFY(isNew("local:qa|latest"));
+        QVERIFY(!isNew("local:qa|later"));
+        QTRY_COMPARE(storedNewCutoff(dataDir), 4000);
+        ui.backend->onWindowActivated();
+        QVERIFY(!badge->isVisible() && !isNew("local:qa|latest"));
+
+        // One that arrives with the top on screen is shown there, and seen.
+        QVERIFY(grid->property("atYBeginning").toBool());
+        QVERIFY(addNewestPhoto(dataDir, "live", 18, 5000));
+        ui.backend->refreshNow();
+        QTRY_VERIFY(isNew("local:qa|live"));
+        QTRY_COMPARE(storedNewCutoff(dataDir), 5000);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void newPhotosBadgeJumpsFromAnyView() {
+        UiHarness ui;
+        QVERIFY(ui.init("new-photos-jump", "en", false, seedOneNewPhoto));
+        const QString first = QStringLiteral("local:qa|2026-12-0");
+        auto *badge = named(ui.root, "newPhotosBadge");
+        QVERIFY(badge);
+
+        // Months shows no photo of its own at the top, so nothing counts as seen there.
+        ui.backend->setGridGranularity("months");
+        QTRY_VERIFY(!ui.visibleTile(first));
+        auto *timer = ui.window->findChild<QObject *>("newestSeenTimer");
+        QVERIFY(timer && !timer->property("running").toBool());
+        click(ui.window, badge);
+        QCOMPARE(ui.backend->gridGranularity(), QString("all"));
+        QTRY_VERIFY(ui.visibleTile(first));
+
+        // From another view, by keyboard: Return presses the badge, it doesn't open a photo.
+        ui.backend->setView("favorites");
+        QTRY_VERIFY(badge->isVisible());
+        QVERIFY(!timer->property("running").toBool());
+        badge->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Return);
+        QCOMPARE(ui.backend->activeView(), QString("all"));
+        QVERIFY(!ui.backend->viewerOpen());
+        QTRY_VERIFY(ui.visibleTile(first));
+        QTRY_COMPARE(storedNewCutoff(ui.dir.filePath("data")), 2000);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
