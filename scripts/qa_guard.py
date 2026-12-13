@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Land a PR. A GitHub ruleset on master already requires green QA jobs and an
-up-to-date head; this waits for the jobs and says exactly what is missing.
+"""Land a PR. A GitHub ruleset on master already requires green QA jobs;
+this waits for them and says exactly what is missing.
 
   qa_guard.py land PR [gh merge args] (bin/land)
 
 land waits for a PR's checks, then merges only if every QA job passed on the
-current head and the head contains the latest base, so what CI tested is what
-lands. Standard library only; GitHub access goes through `gh`.
+current head. The head may be behind master: see "Landing changes" in docs/qa.md.
+Standard library only; GitHub access goes through `gh`.
 """
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ def qa_jobs_green(check_runs: list[dict]) -> tuple[bool, str]:
     return (not bad), "; ".join(bad)
 
 
-def land_problems(pr: dict, runs: list[dict], behind_by: int) -> list[str]:
+def land_problems(pr: dict, runs: list[dict]) -> list[str]:
     problems = []
     if pr.get("state") != "OPEN":
         problems.append(f"PR is {pr.get('state', 'not open').lower()}")
@@ -48,9 +48,6 @@ def land_problems(pr: dict, runs: list[dict], behind_by: int) -> list[str]:
     green, why = qa_jobs_green(runs)
     if not green:
         problems.append(f"QA checks are not all green: {why}")
-    if behind_by:
-        problems.append(f"head is {behind_by} commit(s) behind {pr.get('baseRefName')}: update the branch so CI "
-                        "tests what will land")
     return problems
 
 
@@ -69,8 +66,7 @@ def land(argv: list[str]) -> int:
         print("land: the PR head moved while waiting; run bin/land again", file=sys.stderr)
         return 1
     runs = gh_json("api", f"repos/{{owner}}/{{repo}}/commits/{head}/check-runs?per_page=100")["check_runs"]
-    compare = gh_json("api", f"repos/{{owner}}/{{repo}}/compare/{pr['baseRefName']}...{head}")
-    problems = land_problems(pr, runs, int(compare.get("behind_by", 0)))
+    problems = land_problems(pr, runs)
     if problems:
         print("land: refusing to merge #" + str(pr["number"]) + ":\n  " + "\n  ".join(problems), file=sys.stderr)
         return 1

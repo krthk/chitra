@@ -207,9 +207,11 @@ Rules that keep this cheap and honest:
 - **CI workflows stay safe for a public repository.** No self-hosted runners, and no
   `pull_request_target` workflow that runs a PR's code: both would run strangers' code
   with access it must not have.
-- **Never land red.** A GitHub ruleset rejects direct pushes to `master`, and PRs that are
-  out of date or whose four QA jobs aren't green. Merge with `bin/land <pr>`, which
-  waits for the jobs and says what is missing.
+- **Never land red.** A GitHub ruleset rejects direct pushes to `master`, and PRs
+  whose four QA jobs aren't green. Merge with `bin/land <pr>`, which waits for the jobs
+  and says what is missing. A green PR may land without updating its branch first, so
+  `master` can break when two PRs clash: if it goes red, fix or revert it before
+  landing anything else.
 - **No wall-clock assertions in correctness tests**, beyond generous guards against
   algorithmic blowups in Release builds. Performance is the bench's job, where load is
   controlled. Counts that depend on thread scheduling need a bound between the healthy
