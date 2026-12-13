@@ -175,6 +175,51 @@ class RedactTests(unittest.TestCase):
         self.assertIn("Authorization: Bearer <redacted>", scrubbed)
         self.assertIn('{"session_token": "<redacted>"', scrubbed)
 
+    def test_redact_text_scrubs_values_containing_opposite_quote(self) -> None:
+        raw = (
+            '{"password": "abc\'def", "session_token": "tok\'123"}\n'
+            "{'password': 'ghi\"jkl', 'x_apple_auth': 'hdr\"456'}\n"
+            'password="m\'n" session_token=\'p"q\'\n'
+        )
+        scrubbed = redact_text(raw)
+        for secret in ("abc'def", "tok'123", 'ghi"jkl', 'hdr"456', "m'n", 'p"q'):
+            self.assertNotIn(secret, scrubbed)
+
+    def test_probe_result_to_dict_redacts_home_in_session_dir(self) -> None:
+        from chitra_sync.probe import ProbeResult
+
+        home = Path.home()
+        res = ProbeResult(
+            ok=True,
+            apple_id="alice@example.com",
+            session_dir=str(home / ".local/share/chitra/icloud-session"),
+        )
+        data = res.to_dict()
+        self.assertEqual(data["apple_id"], "a***@example.com")
+        self.assertEqual(data["session_dir"], "~/.local/share/chitra/icloud-session")
+
+    def test_save_apple_id_skips_plaintext_keyrings_alt_backend(self) -> None:
+        import types
+        from unittest.mock import patch
+        from chitra_sync.probe import APPLE_ID_FILE, save_apple_id
+
+        class _PlaintextBackend:
+            __module__ = "keyrings.alt.file"
+
+        fake_keyring = types.SimpleNamespace(
+            get_keyring=lambda: _PlaintextBackend(),
+            set_password=lambda *a, **k: self.fail("should not store in keyrings.alt"),
+            get_password=lambda *a, **k: None,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            session_dir = Path(tmp)
+            with patch.dict("sys.modules", {"keyring": fake_keyring}):
+                save_apple_id("Alice@Example.com", session_dir)
+            saved = session_dir / APPLE_ID_FILE
+            self.assertTrue(saved.is_file())
+            self.assertEqual(saved.read_text(encoding="utf-8"), "alice@example.com")
+            self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+
     def test_redacting_text_io_buffers_lines_and_scrubs_split_writes(self) -> None:
         sink = io.StringIO()
         wrapped = RedactingTextIO(sink)

@@ -21,19 +21,23 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, TextIO
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urljoin, urlparse
 
 import requests
 from pyicloud import PyiCloudService
 from pyicloud.common.cloudkit.models import CKZoneIDReq
 from pyicloud.exceptions import (
     PyiCloud2FARequiredException,
+    PyiCloudAccountLockedException,
     PyiCloudAPIResponseException,
     PyiCloudAuthRequiredException,
     PyiCloudConnectionException,
     PyiCloudException,
     PyiCloudFailedLoginException,
     PyiCloudPCSTimeoutException,
+    PyiCloudSecurityKeyException,
+    PyiCloudSecurityKeyTimeoutException,
+    PyiCloudServiceNotActivatedException,
     PyiCloudTrustedDevicePromptException,
     PyiCloudTrustedDeviceVerificationException,
 )
@@ -140,6 +144,65 @@ class _ExpiredAssetUrlError(RuntimeError):
     """Raised when an asset CDN URL returns 401/403/410 (signed URL expired, retry via lookup)."""
 
 
+_ALLOWED_ASSET_HOST_SUFFIXES = (
+    "icloud-content.com",
+    "icloud-content.com.cn",
+    "icloud.com",
+    "icloud.com.cn",
+    "apple-cloudkit.com",
+    "apple.com",
+    "cdn-apple.com",
+    "mzstatic.com",
+)
+
+
+def _is_safe_asset_url(url: Any) -> bool:
+    """Allow only HTTPS URLs pointing at Apple/iCloud CDN hosts with no embedded credentials."""
+    if not isinstance(url, str) or not url:
+        return False
+    parsed = urlparse(url)
+    if parsed.scheme.lower() != "https":
+        return False
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if not host:
+        return False
+    return any(host == suffix or host.endswith("." + suffix) for suffix in _ALLOWED_ASSET_HOST_SUFFIXES)
+
+
+def _request_validated_asset(
+    session: Any,
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    timeout: tuple[int, int] = (15, 120),
+    max_redirects: int = 5,
+) -> Any:
+    """GET an Apple CDN asset URL while validating scheme, host, and every redirect hop."""
+    current = url
+    for _ in range(max_redirects + 1):
+        if not _is_safe_asset_url(current):
+            raise ValueError("Rejected untrusted asset download URL")
+        kwargs: dict[str, Any] = {"stream": True, "timeout": timeout, "allow_redirects": False}
+        if headers is not None:
+            kwargs["headers"] = headers
+        resp = session.request_raw("GET", current, **kwargs)
+        status = getattr(resp, "status_code", 200)
+        if isinstance(status, int) and status in (301, 302, 303, 307, 308):
+            resp_headers = getattr(resp, "headers", None) or {}
+            location = resp_headers.get("Location") or resp_headers.get("location")
+            close_fn = getattr(resp, "close", None)
+            if callable(close_fn):
+                close_fn()
+            if not location:
+                raise ValueError(f"HTTP {status} redirect without Location header")
+            current = urljoin(current, str(location))
+            continue
+        return resp
+    raise ValueError("Too many redirects on asset download")
+
+
 def _configure_session_pool(api: Any) -> None:
     """Enlarge requests.Session connection pools so resolver + download workers don't contend."""
     session = getattr(api, "session", None)
@@ -150,13 +213,12 @@ def _configure_session_pool(api: Any) -> None:
         from requests.adapters import HTTPAdapter
     except Exception:
         return
-    for prefix in ("https://", "http://"):
-        existing = adapters.get(prefix)
-        if existing is None or type(existing) is HTTPAdapter:
-            try:
-                session.mount(prefix, HTTPAdapter(pool_connections=16, pool_maxsize=24))
-            except Exception:
-                pass
+    existing = adapters.get("https://")
+    if existing is None or type(existing) is HTTPAdapter:
+        try:
+            session.mount("https://", HTTPAdapter(pool_connections=16, pool_maxsize=24))
+        except Exception:
+            pass
 
 
 def _is_video_ftyp_header(hdr: bytes) -> bool:
@@ -215,9 +277,12 @@ def _extract_record_download_url(record: Any, field_name: str) -> str | None:
         return None
     if isinstance(token, dict):
         url = token.get("downloadURL")
-        return str(url) if url else None
-    url = getattr(token, "downloadURL", None)
-    return str(url) if url else None
+    else:
+        url = getattr(token, "downloadURL", None)
+    if not url:
+        return None
+    url_str = str(url)
+    return url_str if _is_safe_asset_url(url_str) else None
 
 
 def _valid_lat_lon(lat: Any, lon: Any) -> tuple[float, float] | None:
@@ -378,8 +443,8 @@ def _extract_shared_asset_urls(asset: Any) -> dict[str, str]:
     if isinstance(versions, dict):
         for vname, vobj in versions.items():
             url = vobj.get("url") if isinstance(vobj, dict) else getattr(vobj, "url", None)
-            if isinstance(url, str) and url.startswith(("http://", "https://")):
-                urls[str(vname)] = url
+            if _is_safe_asset_url(url):
+                urls[str(vname)] = str(url)
     return urls
 
 
@@ -611,7 +676,7 @@ class SyncServer:
     ) -> None:
         self.db = SyncDatabase(db_path)
         self.cache_dir = cache_dir
-        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self.cache_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.session_dir = session_dir
         _ensure_private_dir(self.session_dir)
 
@@ -746,10 +811,15 @@ class SyncServer:
                 f"(applied {list(mig.applied)}, skipped {list(mig.skipped)}, backup {mig.backup_path})"
             )
         try:
+            cache_root_resolved = self.cache_dir.resolve()
             entries = self.db.list_cache_entries_for_tiers(("thumb", "preview_source", "display"))
             bad_keys: list[tuple[str, str]] = []
             for cache_key, tier, rel_path in entries:
-                abs_path = self.cache_dir / rel_path
+                if not rel_path or Path(rel_path).is_absolute():
+                    continue
+                abs_path = (self.cache_dir / rel_path).resolve()
+                if not abs_path.is_relative_to(cache_root_resolved) or abs_path == cache_root_resolved:
+                    continue
                 try:
                     with open(abs_path, "rb") as handle:
                         hdr = handle.read(12)
@@ -1036,10 +1106,10 @@ class SyncServer:
             rendered = [(field, url) for field, url in self._adjusted_video_urls(asset)
                         if field in ("resVidMedRes", "resVidFullRes")]
             versions = getattr(asset, "versions", {}) or {}
-            urls = [url for _, url in rendered]
+            urls = [url for _, url in rendered if _is_safe_asset_url(url)]
             if not urls:
                 urls = [str(versions[v]["url"]) for v in ("medium", "original")
-                        if versions.get(v, {}).get("url")]
+                        if _is_safe_asset_url(versions.get(v, {}).get("url"))]
             session = getattr(getattr(asset, "_service", None), "session", None)
             if not urls or session is None:
                 raise RuntimeError("Video streaming unavailable")
@@ -1048,8 +1118,12 @@ class SyncServer:
             def open_range(byte_range: str) -> Any:
                 # A failed/expired URL falls back to a fresh complete download. Do not
                 # splice bytes from newly resolved representations into active playback.
-                return session.request_raw("GET", url, headers={"Range": byte_range, "Accept-Encoding": "identity"},
-                                           stream=True, timeout=(15, 30))
+                return _request_validated_asset(
+                    session,
+                    url,
+                    headers={"Range": byte_range, "Accept-Encoding": "identity"},
+                    timeout=(15, 30),
+                )
 
             stream = VideoStream(open_range, lambda _reason: report("video_stream_failed"))
             with self._video_lock:
@@ -1188,7 +1262,7 @@ class SyncServer:
             if self.session_dir.exists():
                 for child in self.session_dir.iterdir():
                     try:
-                        if child.is_dir():
+                        if child.is_dir() and not child.is_symlink():
                             shutil.rmtree(child)
                         else:
                             child.unlink(missing_ok=True)
@@ -1271,15 +1345,31 @@ class SyncServer:
                 "event": "auth_state",
                 "state": "adp_blocked",
                 "apple_id": apple_id,
-                "hint": "Enable 'Access iCloud Data on the Web' on a trusted Apple device and retry.",
+                "hint": "Enable Settings → [Your Name] → iCloud → Access iCloud Data on the Web, then retry.",
             })
             return
-        except PyiCloudFailedLoginException as exc:
-            self._emit({"event": "error", "code": "auth", "message": redact_text(f"Sign-in failed: {exc}")})
+        except PyiCloudAccountLockedException:
+            self._emit({"event": "error", "code": "auth", "message": "This Apple Account is locked. Unlock it at iforgot.apple.com, then try again."})
+            self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
+            return
+        except (PyiCloudSecurityKeyException, PyiCloudSecurityKeyTimeoutException):
+            self._emit({"event": "error", "code": "auth", "message": "Hardware security keys are not yet supported for iCloud sign-in."})
+            self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
+            return
+        except PyiCloudServiceNotActivatedException:
+            self._emit({"event": "error", "code": "auth", "message": "iCloud Photos is not enabled on this Apple Account."})
+            self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
+            return
+        except PyiCloudConnectionException:
+            self._emit({"event": "error", "code": "auth", "message": "Could not reach Apple's iCloud servers. Check your internet connection and retry."})
+            self._emit_auth_state({"event": "auth_state", "state": "offline", "apple_id": apple_id, "hint": ""})
+            return
+        except PyiCloudFailedLoginException:
+            self._emit({"event": "error", "code": "auth", "message": "Incorrect Apple Account email or password."})
             self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
             return
         except Exception as exc:
-            self._emit({"event": "error", "code": "auth", "message": redact_text(f"iCloud sign-in error: {exc}")})
+            self._emit({"event": "error", "code": "auth", "message": redact_text(f"iCloud sign-in failed: {exc}")})
             self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
             return
 
@@ -1288,6 +1378,11 @@ class SyncServer:
             guard.persist(lambda: self._save_apple_id(apple_id))
         except Exception as exc:
             self._log(f"Could not save Apple ID: {exc}")
+
+        if getattr(api, "requires_2sa", False) and not getattr(api, "requires_2fa", False):
+            self._emit({"event": "error", "code": "auth", "message": "Legacy two-step verification (2SA) is not supported. Upgrade your Apple Account to two-factor authentication (2FA)."})
+            self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
+            return
 
         if getattr(api, "requires_2fa", False):
             with self._state_lock:
@@ -2448,6 +2543,7 @@ class SyncServer:
                     url,
                     json={"zones": [zone_req]},
                     headers={"Content-Type": "text/plain"},
+                    timeout=(15, 60),
                 )
                 payload = resp.json() if hasattr(resp, "json") else resp
                 zones = payload.get("zones") if isinstance(payload, dict) else None
@@ -3464,7 +3560,7 @@ class SyncServer:
         session = getattr(service, "session", None)
         if session is not None and callable(getattr(session, "request_raw", None)):
             # Not get(): it raises on 401/403/410 as if iCloud had rejected the session.
-            resp = session.request_raw("GET", url, stream=True, timeout=(15, 120))
+            resp = _request_validated_asset(session, url, timeout=(15, 120))
             status = getattr(resp, "status_code", 200)
             if isinstance(status, int) and status in (401, 403, 410):
                 close_fn = getattr(resp, "close", None)

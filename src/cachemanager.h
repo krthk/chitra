@@ -68,6 +68,9 @@ public:
     QString ensureLocalThumbnail(const QString &cacheKey, const QString &localFilePath, int maxDim = 480);
 
 private:
+    // Resolves a relative path strictly inside m_cacheRoot (rejects absolute paths and escapes).
+    QString resolveContainedPath(const QString &relPath) const;
+
     CatalogDb *m_db = nullptr;
     QString m_cacheRoot;
     std::atomic<qint64> m_originalsBudgetBytes{kDefaultOriginalsBudgetBytes};

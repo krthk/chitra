@@ -228,7 +228,7 @@ def migrate(
     steps = migrations if migrations is not None else load_migrations()
     latest = latest_version(steps)
     db_path = Path(db_path)
-    db_path.parent.mkdir(parents=True, exist_ok=True)
+    db_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
 
     conn = sqlite3.connect(str(db_path), timeout=lock_timeout_sec, autocommit=True)
     try:
