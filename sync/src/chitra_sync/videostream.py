@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hmac
 import re
 import secrets
 import socket
@@ -68,6 +69,8 @@ class VideoStream:
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
+            timeout = 10
+
             def setup(self):
                 super().setup()
                 with owner._lock:
@@ -90,8 +93,18 @@ class VideoStream:
                 self._serve(head=False)
 
             def _serve(self, *, head):
-                if self.path != token or owner._stop.is_set():
+                if owner._stop.is_set() or not hmac.compare_digest(self.path, token):
                     self.send_error(404)
+                    return
+                host = self.headers.get("Host")
+                if host is not None and host.strip().lower() != f"127.0.0.1:{owner._server.server_port}":
+                    self.send_error(403)
+                    return
+                if any(
+                    self.headers.get(hdr) is not None
+                    for hdr in ("Origin", "Sec-Fetch-Mode", "Sec-Fetch-Site", "Sec-Fetch-Dest")
+                ):
+                    self.send_error(403)
                     return
                 requested = self.headers.get("Range", "bytes=0-")
                 match = re.fullmatch(r"bytes=(\d*)-(\d*)", requested)
@@ -135,7 +148,10 @@ class VideoStream:
                         owner._size = total
                     ranged = "Range" in self.headers and not head
                     self.send_response(206 if ranged else 200)
-                    self.send_header("Content-Type", response.headers.get("Content-Type", "video/mp4"))
+                    raw_ct = (response.headers.get("Content-Type", "") or "").split(";", 1)[0].strip().lower()
+                    content_type = raw_ct if raw_ct.startswith("video/") else "video/mp4"
+                    self.send_header("Content-Type", content_type)
+                    self.send_header("X-Content-Type-Options", "nosniff")
                     self.send_header("Accept-Ranges", "bytes")
                     self.send_header("Content-Length", str(total if head else length))
                     if ranged and not head:

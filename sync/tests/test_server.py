@@ -1180,12 +1180,12 @@ class SyncServerTests(unittest.TestCase):
         )
         slomo.asset_record["fields"]["adjustmentType"] = {"value": "com.apple.video.slomo"}
         slomo.asset_record["fields"]["resVidMedRes"] = {
-            "value": {"downloadURL": "https://cdn.example.invalid/slomo-rendered.mp4"}
+            "value": {"downloadURL": "https://cvws.icloud-content.com/slomo-rendered.mp4"}
         }
 
         class _FakeSession:
             def request_raw(self, _method: str, url: str, **_kwargs):
-                assert url == "https://cdn.example.invalid/slomo-rendered.mp4"
+                assert url == "https://cvws.icloud-content.com/slomo-rendered.mp4"
                 return _StreamingResponse([slomo_payload])
 
         slomo._service = SimpleNamespace(session=_FakeSession())
@@ -1209,7 +1209,7 @@ class SyncServerTests(unittest.TestCase):
         live.is_live_photo = False
         live.master_record = {
             "fields": {
-                "resOriginalVidComplRes": {"value": {"downloadURL": "https://cdn.example.invalid/live.mov"}}
+                "resOriginalVidComplRes": {"value": {"downloadURL": "https://cvws.icloud-content.com/live.mov"}}
             }
         }
 
@@ -1453,12 +1453,74 @@ class SyncServerTests(unittest.TestCase):
             srv = SyncServer.__new__(SyncServer)
             service = SimpleNamespace(session=session)
             with self.assertRaises(PyiCloudConnectionException) as offline:
-                srv._open_url_download_service(service, "https://cdn.example.invalid/a")
+                srv._open_url_download_service(service, "https://cvws.icloud-content.com/a")
             self.assertFalse(server_mod._is_auth_error(offline.exception))
             with self.assertRaisesRegex(RuntimeError, "HTTP 503"):
-                srv._open_url_download_service(service, "https://cdn.example.invalid/a")
+                srv._open_url_download_service(service, "https://cvws.icloud-content.com/a")
         cut_short = requests.exceptions.ChunkedEncodingError("IncompleteRead(4014 bytes read, 10 more expected)")
         self.assertFalse(server_mod._is_auth_error(cut_short))
+
+    def test_asset_download_rejects_http_untrusted_hosts_and_unsafe_redirects(self) -> None:
+        srv = SyncServer.__new__(SyncServer)
+        called: list[str] = []
+
+        class _StubSession:
+            def __init__(self, responses):
+                self._responses = list(responses)
+
+            def request_raw(self, _method: str, url: str, **kwargs):
+                called.append(url)
+                self.last_kwargs = kwargs
+                return self._responses.pop(0)
+
+        for bad in (
+            "http://cvws.icloud-content.com/plain.jpg",
+            "https://evil.example.com/steal.jpg",
+            "https://127.0.0.1/local.jpg",
+            "https://user:pass@cvws.icloud-content.com/a.jpg",
+            "file:///etc/passwd",
+        ):
+            self.assertFalse(server_mod._is_safe_asset_url(bad), bad)
+            session = _StubSession([])
+            with self.assertRaises(ValueError):
+                srv._open_url_download_service(SimpleNamespace(session=session), bad)
+            self.assertEqual(called, [])
+
+        # Downgrade or cross-host redirect must be rejected without following.
+        for target in (
+            "http://cvws.icloud-content.com/downgrade.jpg",
+            "https://attacker.example/exfil.jpg",
+        ):
+            called.clear()
+            redir = SimpleNamespace(status_code=302, headers={"Location": target}, close=lambda: None)
+            session = _StubSession([redir])
+            with self.assertRaises(ValueError):
+                srv._open_url_download_service(
+                    SimpleNamespace(session=session), "https://cvws.icloud-content.com/start.jpg"
+                )
+            self.assertEqual(called, ["https://cvws.icloud-content.com/start.jpg"])
+            self.assertFalse(session.last_kwargs.get("allow_redirects"))
+
+        # Valid HTTPS redirect to another Apple CDN host succeeds.
+        called.clear()
+        redir = SimpleNamespace(
+            status_code=302,
+            headers={"Location": "https://p12-sharedstreams.icloud.com/final.jpg"},
+            close=lambda: None,
+        )
+        ok = SimpleNamespace(status_code=200, headers={}, close=lambda: None)
+        session = _StubSession([redir, ok])
+        got = srv._open_url_download_service(
+            SimpleNamespace(session=session), "https://cvws.icloud-content.com/start.jpg"
+        )
+        self.assertIs(got, ok)
+        self.assertEqual(
+            called,
+            [
+                "https://cvws.icloud-content.com/start.jpg",
+                "https://p12-sharedstreams.icloud.com/final.jpg",
+            ],
+        )
 
     def test_location_extraction_from_fields_bplist_and_invalid_values(self) -> None:
         import base64
@@ -1885,7 +1947,7 @@ class SyncServerTests(unittest.TestCase):
                 return self._data
 
         class _FakeSession:
-            def post(self, url: str, *, json: dict[str, Any], headers: dict[str, str]):
+            def post(self, url: str, *, json: dict[str, Any], headers: dict[str, str], **_kwargs: Any):
                 post_calls.append(json["zones"][0])
                 return _FakeResp(responses.pop(0))
 
@@ -1982,7 +2044,7 @@ class SyncServerTests(unittest.TestCase):
                     "thumb": {
                         "checksum": f"cs_sa_{i}",
                         "size": 100,
-                        "url": f"https://cdn.example.invalid/stale/sa-{i}.jpg",
+                        "url": f"https://cvws.icloud-content.com/stale/sa-{i}.jpg",
                     }
                 },
             )
@@ -2020,7 +2082,7 @@ class SyncServerTests(unittest.TestCase):
                     return []
                 if self.refreshed_urls:
                     for item in chunk:
-                        item.versions["thumb"]["url"] = f"https://cdn.example.invalid/fresh/{item.id}.jpg"
+                        item.versions["thumb"]["url"] = f"https://cvws.icloud-content.com/fresh/{item.id}.jpg"
                 return [chunk[0], *chunk]
 
         class PhotoStreamLibrary:
@@ -2221,7 +2283,7 @@ class SyncServerTests(unittest.TestCase):
                 pass
 
         class _FakeSession:
-            def request_raw(self, _method: str, url: str, stream: bool = True, timeout: Any = None):
+            def request_raw(self, _method: str, url: str, **_kwargs):
                 fetched_urls.append(url)
                 return _FakeResp()
 
@@ -2232,7 +2294,7 @@ class SyncServerTests(unittest.TestCase):
                 f"sh-{i:03d}",
                 f"SH{i:03d}.JPG",
                 base + dt.timedelta(hours=i),
-                versions={"thumb": {"checksum": f"cs_{i:03d}", "size": 20, "url": f"https://cdn.example.invalid/sh-{i:03d}.jpg"}},
+                versions={"thumb": {"checksum": f"cs_{i:03d}", "size": 20, "url": f"https://cvws.icloud-content.com/sh-{i:03d}.jpg"}},
             )
             a._service = svc
             a.download_url = lambda v, _a=a: _a.versions.get(v, {}).get("url")

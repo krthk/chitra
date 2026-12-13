@@ -350,10 +350,18 @@ void MapTileProvider::startNetworkFetch(const QString &key, const TileCoord &coo
                 deliverTile(key, QImage(), QString());
                 return;
             }
+            const QUrl tileUrlObj(urlStr);
+            const QString scheme = tileUrlObj.scheme().toLower();
+            if (!tileUrlObj.isValid() || (scheme != QLatin1String("https") && scheme != QLatin1String("http"))) {
+                m_diskPool.start([this, key, coord, pixelSize] {
+                    renderOfflineAndDeliver(key, coord, pixelSize);
+                });
+                return;
+            }
             if (!m_nam)
                 m_nam = new QNetworkAccessManager(m_netWorker);
 
-            QNetworkRequest req{QUrl(urlStr)};
+            QNetworkRequest req{tileUrlObj};
             req.setTransferTimeout(12000);
             req.setHeader(QNetworkRequest::UserAgentHeader,
                           QStringLiteral("Chitra/%1 (+https://github.com/krthk/chitra)").arg(QStringLiteral(CHITRA_VERSION)));
@@ -361,10 +369,18 @@ void MapTileProvider::startNetworkFetch(const QString &key, const TileCoord &coo
                              QNetworkRequest::NoLessSafeRedirectPolicy);
 
             QNetworkReply *reply = m_nam->get(req);
+            static constexpr qint64 kMaxTileBytes = 8LL * 1024 * 1024;
+            QObject::connect(reply, &QNetworkReply::downloadProgress, m_netWorker,
+                             [reply](qint64 received, qint64 total) {
+                if (received > kMaxTileBytes || total > kMaxTileBytes)
+                    reply->abort();
+            });
             QObject::connect(reply, &QNetworkReply::finished, m_netWorker,
                              [this, reply, key, coord, pixelSize, diskPath] {
                 reply->deleteLater();
-                const QByteArray body = (reply->error() == QNetworkReply::NoError) ? reply->readAll() : QByteArray();
+                const QByteArray body = (reply->error() == QNetworkReply::NoError && reply->bytesAvailable() <= kMaxTileBytes)
+                                            ? reply->readAll()
+                                            : QByteArray();
                 const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 
                 if (m_stopping.load()) {
@@ -372,7 +388,7 @@ void MapTileProvider::startNetworkFetch(const QString &key, const TileCoord &coo
                     return;
                 }
 
-                if (body.isEmpty() || status >= 400) {
+                if (body.isEmpty() || body.size() > kMaxTileBytes || status >= 400) {
                     m_diskPool.start([this, key, coord, pixelSize] {
                         renderOfflineAndDeliver(key, coord, pixelSize);
                     });
@@ -389,6 +405,7 @@ void MapTileProvider::startNetworkFetch(const QString &key, const TileCoord &coo
                         const QFileInfo fi(diskPath);
                         QDir().mkpath(fi.absolutePath());
                         QSaveFile out(diskPath);
+                        out.setDirectWriteFallback(false);
                         if (out.open(QIODevice::WriteOnly)) {
                             out.write(body);
                             out.commit();

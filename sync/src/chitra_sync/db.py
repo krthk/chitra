@@ -6,6 +6,7 @@ import contextlib
 import datetime as dt
 import hashlib
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -129,9 +130,14 @@ class SyncDatabase:
 
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.db_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         # Raises schema.SchemaError if the catalog is too new or can't be upgraded.
         self.migration = schema.migrate(self.db_path)
+        try:
+            if self.db_path.is_file() and not self.db_path.is_symlink():
+                os.chmod(self.db_path, 0o600)
+        except OSError:
+            pass
         self._lock = threading.Lock()
         self._txn_count = 0
         self._txn_total_ms = 0.0

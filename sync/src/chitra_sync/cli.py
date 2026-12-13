@@ -103,17 +103,22 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "probe":
-        res = run_probe(
-            apple_id=args.apple_id,
-            session_dir=args.session_dir,
-            recheck_only=args.recheck,
-            sample_limit=max(0, args.samples),
-        )
-        if args.json:
-            print(json.dumps(res.to_dict(), indent=2))
-        else:
-            _print_human_report(res)
-        return 0 if res.ok else 1
+        redacted_err = RedactingTextIO(sys.stderr)
+        sys.stderr = redacted_err
+        try:
+            res = run_probe(
+                apple_id=args.apple_id,
+                session_dir=args.session_dir,
+                recheck_only=args.recheck,
+                sample_limit=max(0, args.samples),
+            )
+            if args.json:
+                print(json.dumps(res.to_dict(), indent=2))
+            else:
+                _print_human_report(res)
+            return 0 if res.ok else 1
+        finally:
+            redacted_err.flush()
 
     if args.command == "serve":
         # Protect the JSON-lines protocol channel and redact all third-party stderr/stdout output.

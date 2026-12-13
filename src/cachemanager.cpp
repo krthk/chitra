@@ -60,14 +60,34 @@ QString CacheManager::shardedRelPath(CacheTier tier, const QString &cacheKey, co
         .arg(tierDirName(tier), hex.mid(0, 2), hex.mid(2, 2), hex, sanitizeExt(ext));
 }
 
+QString CacheManager::resolveContainedPath(const QString &relPath) const {
+    if (relPath.isEmpty() || QDir::isAbsolutePath(relPath))
+        return {};
+    const QString root = QDir(m_cacheRoot).canonicalPath();
+    if (root.isEmpty())
+        return {};
+    const QString candidate = QDir::cleanPath(QDir(root).filePath(relPath));
+    const QString prefix = root + QLatin1Char('/');
+    if (!candidate.startsWith(prefix))
+        return {};
+    const QFileInfo fi(candidate);
+    if (fi.exists() || fi.isSymLink()) {
+        const QString canonical = fi.canonicalFilePath();
+        if (canonical.isEmpty() || !canonical.startsWith(prefix))
+            return {};
+        return canonical;
+    }
+    return candidate;
+}
+
 QString CacheManager::lookupPath(const QString &cacheKey, CacheTier tier, bool touchLru) const {
     if (!m_db || cacheKey.isEmpty())
         return {};
     const QString rel = m_db->lookupCacheRelPath(cacheKey, tier);
     if (rel.isEmpty())
         return {};
-    const QString abs = QDir(m_cacheRoot).filePath(rel);
-    if (!QFileInfo::exists(abs))
+    const QString abs = resolveContainedPath(rel);
+    if (abs.isEmpty() || !QFileInfo::exists(abs))
         return {};
     if (touchLru && tier != CacheTier::Thumb && tier != CacheTier::Preview && tier != CacheTier::PreviewSource)
         m_db->touchCacheEntry(cacheKey, tier, QDateTime::currentMSecsSinceEpoch());
@@ -113,7 +133,9 @@ QString CacheManager::registerExistingFile(const QString &cacheKey, CacheTier ti
                                            const QString &relPath, bool enforceBudget) {
     if (!m_db || cacheKey.isEmpty() || relPath.isEmpty())
         return {};
-    const QString abs = QDir(m_cacheRoot).filePath(relPath);
+    const QString abs = resolveContainedPath(relPath);
+    if (abs.isEmpty())
+        return {};
     const QFileInfo fi(abs);
     if (!fi.isFile())
         return {};
@@ -134,8 +156,9 @@ int CacheManager::enforceOriginalsBudget(const QString &excludeKey,
     const QStringList victims = m_db->evictTiersOverBudget(
         {CacheTier::Display, CacheTier::Original, CacheTier::Video}, budget, excludeKey, excludeTier);
     for (const QString &rel : victims) {
-        if (!rel.isEmpty())
-            QFile::remove(QDir(m_cacheRoot).filePath(rel));
+        const QString abs = resolveContainedPath(rel);
+        if (!abs.isEmpty())
+            QFile::remove(abs);
     }
     return victims.size();
 }
@@ -145,8 +168,9 @@ int CacheManager::clearOriginalsTier() {
         return 0;
     const QStringList removed = m_db->clearTiers({CacheTier::Display, CacheTier::Original, CacheTier::Video});
     for (const QString &rel : removed) {
-        if (!rel.isEmpty())
-            QFile::remove(QDir(m_cacheRoot).filePath(rel));
+        const QString abs = resolveContainedPath(rel);
+        if (!abs.isEmpty())
+            QFile::remove(abs);
     }
     return removed.size();
 }

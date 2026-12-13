@@ -19,6 +19,10 @@ ApplicationWindow {
     Material.foreground: theme.foreground
 
     readonly property bool rightToLeft: Application.layoutDirection === Qt.RightToLeft
+    // Wait for the saved session check before offering credentials again.
+    readonly property bool signInAvailable: backend.authState !== "resuming"
+                                           && backend.authState !== "authenticated"
+                                           && backend.authState !== "clearing_library"
     property bool sidebarOpen: true
     property bool videoMuted: false
 
@@ -1140,7 +1144,7 @@ ApplicationWindow {
                         id: icloudSignInBtn
                         objectName: "sidebarSignInButton"
                         Layout.fillWidth: true
-                        visible: backend.authState !== "authenticated" && backend.authState !== "clearing_library"
+                        visible: win.signInAvailable
                         text: backend.authState === "needs_2fa" ? qsTr("Enter 2FA Code") : qsTr("Sign in to iCloud")
                         onClicked: backend.authState === "needs_2fa" ? twoFactorDialog.open() : signInDialog.open()
                     }
@@ -2089,6 +2093,7 @@ ApplicationWindow {
 
                                 Label {
                                     objectName: "emptyHint"
+                                    visible: win.signInAvailable || backend.localFoldersEnabled
                                     Layout.fillWidth: true
                                     horizontalAlignment: Text.AlignHCenter
                                     wrapMode: Text.Wrap
@@ -2105,7 +2110,7 @@ ApplicationWindow {
                                     PrimaryButton {
                                         id: emptySignInBtn
                                         objectName: "emptySignInButton"
-                                        visible: backend.authState !== "authenticated" && backend.authState !== "clearing_library"
+                                        visible: win.signInAvailable
                                         text: qsTr("Sign in to iCloud")
                                         onClicked: signInDialog.open()
                                     }

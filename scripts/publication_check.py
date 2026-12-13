@@ -35,9 +35,9 @@ def check_files(root):
         path = Path(name)
         base = path.name
         if ("icloud-session" in path.parts or ".worktrees" in path.parts
-                or base in {"catalog.db", "catalog.db-wal", "catalog.db-shm"}
+                or base in {"catalog.db", "catalog.db-wal", "catalog.db-shm", "apple-id"}
                 or base == ".env" or (base.startswith(".env.") and base != ".env.example")
-                or path.suffix in {".session", ".cookies", ".p12", ".pfx", ".pem", ".key"}):
+                or path.suffix in {".session", ".cookies", ".cookiejar", ".p12", ".pfx", ".pem", ".key"}):
             failures.append(f"{name}: account data or private configuration path")
             continue
         source = root / path
@@ -47,7 +47,7 @@ def check_files(root):
         if not source.is_file():
             continue  # a staged deletion
         data = source.read_bytes()
-        if data.startswith((b"SQLite format 3\0", b"# Netscape HTTP Cookie File")):
+        if data.startswith((b"SQLite format 3\0", b"# Netscape HTTP Cookie File", b"#LWP-Cookies-")):
             failures.append(f"{name}: database or cookie-jar contents")
         if b"\0" in data:
             continue

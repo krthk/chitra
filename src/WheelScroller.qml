@@ -1,5 +1,6 @@
 import QtQuick
 
+// Vertical grids and horizontal strips share the same input response.
 // Mouse-wheel scrolling that behaves like a web page: each notch eases the view
 // towards a target a fixed distance away, and the faster the wheel spins the further
 // each notch goes, so a slow spin steps precisely and a fast one covers the library.
@@ -19,6 +20,9 @@ WheelHandler {
     id: scroller
 
     property Flickable flickable: null
+    // Input normally arrives from the vertical wheel handler; horizontal views
+    // forward horizontal events to scroll() as well, sharing one ease/coast state.
+    property int scrollOrientation: Qt.Vertical
     // Distance of one notch at a slow, deliberate spin.
     property real pixelsPerNotch: 140
     // Fast spins multiply the notch distance up to this factor.
@@ -55,8 +59,8 @@ WheelHandler {
     property real coastVelocity: 0
     // Coast left over when the fingers land again, so repeated flicks build up speed.
     property real carryVelocity: 0
-    property real targetY: 0
-    property real lastWrittenY: 0
+    property real targetPosition: 0
+    property real lastWrittenPosition: 0
     property real notchRate: 0
     property double lastNotchMs: 0
     property int lastDirection: 0
@@ -69,14 +73,29 @@ WheelHandler {
             stop()
     }
 
-    function minY() {
-        return flickable.originY
+    function position() {
+        return scrollOrientation === Qt.Horizontal ? flickable.contentX : flickable.contentY
     }
-    function maxY() {
-        return Math.max(minY(), flickable.originY + flickable.contentHeight - flickable.height)
+    function setPosition(value) {
+        if (scrollOrientation === Qt.Horizontal)
+            flickable.contentX = value
+        else
+            flickable.contentY = value
     }
-    function clampY(y) {
-        return Math.max(minY(), Math.min(maxY(), y))
+    function minimum() {
+        return scrollOrientation === Qt.Horizontal ? flickable.originX : flickable.originY
+    }
+    function maximum() {
+        const extent = scrollOrientation === Qt.Horizontal
+            ? flickable.contentWidth - flickable.width : flickable.contentHeight - flickable.height
+        return Math.max(minimum(), minimum() + extent)
+    }
+    function axisDelta(delta) {
+        // A vertical mouse wheel also traverses a horizontal strip.
+        return scrollOrientation === Qt.Horizontal && delta.x !== 0 ? delta.x : delta.y
+    }
+    function bounded(value) {
+        return Math.max(minimum(), Math.min(maximum(), value))
     }
     function stop() {
         easeAnim.stop()
@@ -87,7 +106,8 @@ WheelHandler {
     // value, unrounded, while pixelDelta is rounded to whole pixels: 0-3 px per event for
     // a slow swipe, which judders. Prefer the finer one.
     function touchpadPixels(event) {
-        return event.angleDelta.y !== 0 ? event.angleDelta.y / 12.0 : event.pixelDelta.y
+        const angle = axisDelta(event.angleDelta)
+        return angle !== 0 ? angle / 12.0 : axisDelta(event.pixelDelta)
     }
 
     function touchpadScroll(event) {
@@ -106,7 +126,7 @@ WheelHandler {
             if (carry * v > 0)
                 v += carry
             coastVelocity = Math.max(-maxCoastSpeed, Math.min(maxCoastSpeed, v))
-            lastWrittenY = f.contentY
+            lastWrittenPosition = scroller.position()
             coastAnim.start()
             return
         }
@@ -131,10 +151,12 @@ WheelHandler {
         easeAnim.stop()
         coastAnim.stop()
         f.cancelFlick()
-        f.contentY = clampY(f.contentY + finger * gain)
+        setPosition(bounded(position() + finger * gain))
     }
 
-    onWheel: function(event) {
+    onWheel: function(event) { scroll(event) }
+
+    function scroll(event) {
         event.accepted = true
         const f = flickable
         if (!f)
@@ -147,7 +169,7 @@ WheelHandler {
         coastAnim.stop()
 
         // Fractional for high-resolution wheels (angleDelta 15, 30, ...).
-        const notches = -event.angleDelta.y / 120.0
+        const notches = -axisDelta(event.angleDelta) / 120.0
         if (notches === 0)
             return
         const direction = notches > 0 ? 1 : -1
@@ -170,56 +192,56 @@ WheelHandler {
         const boost = 1 + Math.max(0, Math.min(maxBoost - 1, (notchRate - boostFromRate) / boostPerRate))
 
         // A key or rail jump may have moved the view since the last frame. Check
-        // before overwriting lastWrittenY, so this notch cannot revive a stale target.
-        if (!easeAnim.running || Math.abs(f.contentY - lastWrittenY) > 0.5)
-            targetY = f.contentY
-        targetY = clampY(targetY + notches * pixelsPerNotch * boost)
-        if (Math.abs(targetY - f.contentY) < 0.5)
+        // before overwriting lastWrittenPosition, so this notch cannot revive a stale target.
+        if (!easeAnim.running || Math.abs(scroller.position() - lastWrittenPosition) > 0.5)
+            targetPosition = scroller.position()
+        targetPosition = bounded(targetPosition + notches * pixelsPerNotch * boost)
+        if (Math.abs(targetPosition - scroller.position()) < 0.5)
             return
         f.cancelFlick()
-        lastWrittenY = f.contentY
+        lastWrittenPosition = scroller.position()
         easeAnim.start()
     }
 
     property FrameAnimation easeAnim: FrameAnimation {
         onTriggered: {
             const f = scroller.flickable
-            if (!f || !f.visible || Math.abs(f.contentY - scroller.lastWrittenY) > 0.5) {
+            if (!f || !f.visible || Math.abs(scroller.position() - scroller.lastWrittenPosition) > 0.5) {
                 // Hidden views stay put; otherwise let external movement win.
                 stop()
                 return
             }
             // Bounds can change under us (delegate heights are estimated until built).
-            const target = scroller.clampY(scroller.targetY)
-            scroller.targetY = target
+            const target = scroller.bounded(scroller.targetPosition)
+            scroller.targetPosition = target
             const dtMs = Math.max(1, Math.min(50, frameTime * 1000))
             const k = 1 - Math.exp(-dtMs / scroller.settleMs)
-            let y = f.contentY + (target - f.contentY) * k
-            if (Math.abs(target - y) < 0.5) {
-                y = target
+            let next = scroller.position() + (target - scroller.position()) * k
+            if (Math.abs(target - next) < 0.5) {
+                next = target
                 stop()
             }
-            f.contentY = y
-            scroller.lastWrittenY = f.contentY
+            scroller.setPosition(next)
+            scroller.lastWrittenPosition = scroller.position()
         }
     }
 
     property FrameAnimation coastAnim: FrameAnimation {
         onTriggered: {
             const f = scroller.flickable
-            if (!f || !f.visible || Math.abs(f.contentY - scroller.lastWrittenY) > 0.5) {
+            if (!f || !f.visible || Math.abs(scroller.position() - scroller.lastWrittenPosition) > 0.5) {
                 stop()
                 return
             }
             const dtMs = Math.max(1, Math.min(50, frameTime * 1000))
             const decay = Math.exp(-dtMs / scroller.coastTauMs)
             // The exact distance an exponential decay covers over this frame.
-            const y = scroller.clampY(f.contentY
+            const next = scroller.bounded(scroller.position()
                                       + scroller.coastVelocity * scroller.coastTauMs / 1000 * (1 - decay))
             scroller.coastVelocity *= decay
-            f.contentY = y
-            scroller.lastWrittenY = f.contentY
-            if (y <= scroller.minY() || y >= scroller.maxY() || Math.abs(scroller.coastVelocity) < 20)
+            scroller.setPosition(next)
+            scroller.lastWrittenPosition = scroller.position()
+            if (next <= scroller.minimum() || next >= scroller.maximum() || Math.abs(scroller.coastVelocity) < 20)
                 stop()
         }
     }
