@@ -13,7 +13,7 @@ never a real photo library. Write "N/A (no visual change)" otherwise.
 ## Verification
 
 - Relevant fixture/state, regression test, and failure/recovery case:
-- Local gate (`./bin/qa --container pr`) result and scorecard path, plus extra profiles run for this change type (or documentation-only rationale). CI's `pr`, `sanitizer`, `bench-runtime` and `bench-static` jobs gate the merge:
+- `./bin/test` result, plus extra profiles run for this change type (or documentation-only rationale). CI's `pr`, `sanitizer`, `bench-runtime` and `bench-static` jobs gate the merge:
 - Optional owner preview: launcher/source/fixture, what to try, and tried/pending/N/A (pending is not a merge gate):
 - Commit tested and whether the tree was dirty:
 - UI screenshots opened/reviewed, if applicable:

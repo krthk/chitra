@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Keep red code off master. A GitHub ruleset already forces every change through a
-PR; this checks what the ruleset doesn't (green QA jobs, an up-to-date head).
+"""Land a PR. A GitHub ruleset on master already requires green QA jobs and an
+up-to-date head; this waits for the jobs and says exactly what is missing.
 
   qa_guard.py land PR [gh merge args] (bin/land)
 
