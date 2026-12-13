@@ -293,6 +293,21 @@ def _ensure_private_dir(path: Path) -> None:
         pass
 
 
+def reuse_cached_session(api: Any) -> bool:
+    """Whether the session saved on disk still signs ``api`` in.
+
+    Raises PyiCloudConnectionException when iCloud can't be reached. pyicloud's own
+    ``_try_reuse_cached_session`` does the same checks but calls that an invalid session.
+    """
+    if not api.session.data.get("session_token"):
+        return False
+    api.data = api._validate_token()
+    if not api.is_trusted_session:
+        return False
+    api._update_state()
+    return True
+
+
 def run_probe(
     *,
     apple_id: str | None = None,
@@ -354,16 +369,14 @@ def run_probe(
             cookie_directory=str(resolved_dir),
             authenticate=False,
         )
-        session_data = getattr(getattr(candidate, "session", None), "data", {}) or {}
-        if session_data.get("session_token"):
-            reuse_fn = getattr(candidate, "_try_reuse_cached_session", None)
-            if callable(reuse_fn) and reuse_fn(False, False):
-                update_fn = getattr(candidate, "_update_state", None)
-                if callable(update_fn):
-                    update_fn()
-                api = candidate
-                result.reused_session = True
-                result.trusted_session = bool(getattr(api, "is_trusted_session", True))
+        if reuse_cached_session(candidate):
+            api = candidate
+            result.reused_session = True
+            result.trusted_session = True
+    except PyiCloudConnectionException:
+        result.error = "Could not reach iCloud."
+        result.hint = "Check your network connection and try again."
+        return result
     except Exception as exc:
         print(f"Cached session reuse skipped: {redact_text(str(exc))}", file=err_stream)
 

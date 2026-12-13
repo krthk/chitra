@@ -55,6 +55,7 @@ from .probe import (
     _ensure_private_dir,
     clear_saved_apple_id,
     load_saved_apple_id,
+    reuse_cached_session,
     save_apple_id,
 )
 from .redact import redact_email, redact_text
@@ -1206,6 +1207,8 @@ class SyncServer:
         return successor
 
     def _do_auth_resume(self, apple_id: str) -> None:
+        state, hint = "session_expired", ""
+        guard: SessionGuard | None = None
         try:
             resolved = apple_id or (self._load_apple_id() or "")
             if not resolved:
@@ -1220,36 +1223,28 @@ class SyncServer:
                 cookie_directory=str(self.session_dir),
                 authenticate=False,
             )
-            if self._claim_session(candidate) is None:
+            guard = self._claim_session(candidate)
+            if guard is None:
                 return
-            sess_data = getattr(getattr(candidate, "session", None), "data", {}) or {}
-            reuse_fn = getattr(candidate, "_try_reuse_cached_session", None)
-            if sess_data.get("session_token") and callable(reuse_fn) and reuse_fn(False, False):
-                update_fn = getattr(candidate, "_update_state", None)
-                if callable(update_fn):
-                    update_fn()
+            if reuse_cached_session(candidate):
+                if self._session_guard is not guard:
+                    return
                 _configure_session_pool(candidate)
                 self._log(f"Resumed cached iCloud session for {resolved}")
                 self._open_session(candidate)
                 return
         except PyiCloudPCSTimeoutException as exc:
-            self._auth_ready.clear()
-            self._emit_auth_state({
-                "event": "auth_state",
-                "state": "adp_blocked",
-                "apple_id": self._apple_id,
-                "hint": redact_text(f"Advanced Data Protection web access timed out: {exc}"),
-            })
-            return
+            state, hint = "adp_blocked", redact_text(f"Advanced Data Protection web access timed out: {exc}")
         except PyiCloudConnectionException as exc:
-            self._auth_ready.clear()
+            state = "offline"
             self._log(f"Offline during auth_resume: {exc}")
-            self._emit_auth_state({"event": "auth_state", "state": "offline", "apple_id": self._apple_id, "hint": ""})
-            return
         except Exception as exc:
             self._log(f"Cached session check failed: {exc}")
 
-        self._emit_session_expired()
+        if guard is not None and self._session_guard is not guard:
+            return  # a newer sign-in took over while this one waited for the network
+        self._auth_ready.clear()
+        self._emit_auth_state({"event": "auth_state", "state": state, "apple_id": self._apple_id, "hint": hint})
 
     def _do_auth_login(self, apple_id: str, password: str) -> None:
         if not apple_id or not password:

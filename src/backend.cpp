@@ -3205,8 +3205,8 @@ void Backend::onWindowActivated() {
     if (m_authState == QLatin1String("authenticated")) {
         m_icloudSource->refresh();
     } else if (m_authState == QLatin1String("offline") && m_opts.autoStartICloud && !m_opts.syncExecutable.isEmpty()) {
-        // Auto-restart a stopped sidecar when the user returns to Chitra.
-        m_icloudSource->start(true);
+        // Reconnect when the user returns to Chitra, restarting the sidecar if it stopped.
+        m_icloudSource->refresh();
     }
 }
 
