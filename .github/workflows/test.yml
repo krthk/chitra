@@ -54,7 +54,7 @@ jobs:
 
       - name: Save pinned packages from master
         if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.packages.outputs.cache-hit != 'true' && matrix.profile == 'pr'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /var/cache/pacman/pkg
           key: ${{ steps.packages.outputs.cache-primary-key }}
@@ -130,7 +130,7 @@ jobs:
 
       - name: Save bench binaries
         if: github.event_name == 'push' && github.ref == 'refs/heads/master' && matrix.profile == 'bench-runtime' && success()
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/bench-base/bin/${{ github.sha }}
           key: bench-bin-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ github.sha }}
@@ -138,7 +138,7 @@ jobs:
       # Runtime/static share the Release cache; only one writer publishes it.
       - name: Save compiler cache from master
         if: github.event_name == 'push' && github.ref == 'refs/heads/master' && matrix.profile != 'bench-static' && success()
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/ccache
           key: ${{ steps.compiler.outputs.cache-primary-key }}
