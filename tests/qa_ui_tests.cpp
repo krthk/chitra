@@ -6039,7 +6039,11 @@ private slots:
         UiHarness ui;
         ui.localFolders = false;
         QVERIFY(ui.init("places-search", "en", false, [&](const QString &dataDir, const QString &rootDir) {
-            Q_UNUSED(rootDir);
+            const QString cacheDir = QDir(rootDir).filePath("cache");
+            const QString thumbPath = QDir(cacheDir).filePath("thumbs/g1/01/geo1.png");
+            QDir().mkpath(QFileInfo(thumbPath).absolutePath());
+            if (!saveSolidPng(thumbPath, QColor("#1971c2"), 160, 120))
+                return false;
             chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
             if (!db.open())
                 return false;
@@ -6048,12 +6052,16 @@ private slots:
             a.sourceId = "icloud";
             a.assetId = "geo-1";
             a.filename = "paris.jpg";
+            a.thumbChecksum = "cs-geo1";
+            a.editedChecksum = "cs-geo1";
             a.localDay = 20250601;
             a.captureEpochMs = 1748779200000LL;
             a.width = 400;
             a.height = 300;
             db.syncLocalAssets("icloud", {a});
             db.setAssetLocation("icloud", "geo-1", 48.8566, 2.3522);
+            db.recordCacheEntry("cs-geo1", chitra::CacheTier::Thumb, "thumbs/g1/01/geo1.png", 1024, 1000);
+            db.recordCacheEntry("icloud|geo-1", chitra::CacheTier::Display, "thumbs/g1/01/geo1.png", 1024, 1000);
             return true;
         }));
 
