@@ -18,6 +18,8 @@ Cached photos remain available offline.
 
 - Browse a date-grouped grid with year and month navigation, albums, folders,
   Shared Albums and iCloud Shared Library support.
+- Jump to newly added photos with the new-photos badge. Seen markers clear when
+  you leave the view or return to the window.
 - View HEIC images, zoom to image detail, and play videos and Live Photos.
 - Explore photo locations and search places using a bundled offline map.
 - Inspect camera, exposure, location and file information.

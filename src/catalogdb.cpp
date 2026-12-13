@@ -252,7 +252,7 @@ bool CatalogDb::removeSource(const QString &sourceId) {
     return ok;
 }
 
-bool CatalogDb::markSourceOpened(const QString &sourceId, qint64 epochMs) {
+bool CatalogDb::setNewPhotosCutoff(const QString &sourceId, qint64 epochMs) {
     QMutexLocker locker(&m_mutex);
     if (!m_db)
         return false;
@@ -608,7 +608,10 @@ int CatalogDb::countAssetsForFilter(const CatalogFilter &filter) const {
     return count;
 }
 
-int CatalogDb::countNewSince(const QString &sourceFilter, qint64 sinceEpochMs, bool includeLocal) const {
+int CatalogDb::countNewSince(const QString &sourceFilter, qint64 sinceEpochMs, bool includeLocal,
+                             qint64 *newestAddedMs) const {
+    if (newestAddedMs)
+        *newestAddedMs = 0;
     if (sinceEpochMs <= 0)
         return 0;
     QMutexLocker locker(&m_mutex);
@@ -617,7 +620,7 @@ int CatalogDb::countNewSince(const QString &sourceFilter, qint64 sinceEpochMs, b
 
     const bool hasShared = hasSharedAlbumsSourceLocked();
     QString sql = QStringLiteral(
-        "SELECT COUNT(*) FROM assets WHERE is_deleted = 0 AND is_hidden = 0 AND added_epoch_ms > ?1");
+        "SELECT COUNT(*), MAX(added_epoch_ms) FROM assets WHERE is_deleted = 0 AND is_hidden = 0 AND added_epoch_ms > ?1");
     if (!sourceFilter.isEmpty())
         sql += QStringLiteral(" AND source_id = ?2");
     else
@@ -637,8 +640,11 @@ int CatalogDb::countNewSince(const QString &sourceFilter, qint64 sinceEpochMs, b
         sqlite3_bind_text(stmt, 2, srcUtf8.constData(), srcUtf8.size(), SQLITE_TRANSIENT);
 
     int count = 0;
-    if (sqlite3_step(stmt) == SQLITE_ROW)
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
         count = sqlite3_column_int(stmt, 0);
+        if (newestAddedMs)
+            *newestAddedMs = sqlite3_column_int64(stmt, 1);
+    }
     sqlite3_finalize(stmt);
     return count;
 }

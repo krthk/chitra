@@ -4,6 +4,7 @@
   "%Ln active months": { "one": "%Ln active month", "other": "%Ln active months" },
   "%Ln geotagged photos": { "one": "%Ln geotagged photo", "other": "%Ln geotagged photos" },
   "%Ln items": { "one": "%Ln item", "other": "%Ln items" },
+  "Show newest photos": "Show newest photos",
   "%Ln new": { "one": "%Ln new", "other": "%Ln new" },
   "%Ln photos": { "one": "%Ln photo", "other": "%Ln photos" },
   "%Ln photos at this location": { "one": "%Ln photo at this location", "other": "%Ln photos at this location" },
