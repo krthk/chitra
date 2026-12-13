@@ -6090,7 +6090,7 @@ private slots:
         QVERIFY(help);
         QTRY_VERIFY(help->property("opened").toBool());
         pressKey(ui.window, Qt::Key_Escape);
-        QTRY_VERIFY(!help->property("opened").toBool());
+        QTRY_VERIFY(!help->property("visible").toBool());
 
         click(ui.window, diagBtn);
         QTRY_VERIFY(diagnostics->property("opened").toBool());
@@ -6105,7 +6105,7 @@ private slots:
         QTRY_VERIFY(QGuiApplication::clipboard()->text().contains(QStringLiteral("Chitra: " CHITRA_VERSION)));
         QVERIFY(QGuiApplication::clipboard()->text().contains(QStringLiteral("Qt: ")));
         pressKey(ui.window, Qt::Key_Escape);
-        QTRY_VERIFY(!diagnostics->property("opened").toBool());
+        QTRY_VERIFY(!diagnostics->property("visible").toBool());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 };
