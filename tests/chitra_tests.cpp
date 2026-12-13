@@ -6132,6 +6132,39 @@ private slots:
         QCOMPARE(offline.errorMessage(), QString());
     }
 
+    void cachePathContainmentAndExportDotfileSanitization() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = dir.filePath("catalog.db");
+        const QString cacheRoot = dir.filePath("cache");
+        QDir().mkpath(cacheRoot);
+        const QString outsideFile = dir.filePath("outside.txt");
+        {
+            QFile out(outsideFile);
+            QVERIFY(out.open(QIODevice::WriteOnly));
+            out.write("keep-me");
+        }
+
+        chitra::CatalogDb db(dbPath);
+        QVERIFY(db.open());
+        chitra::CacheManager cache(&db, cacheRoot);
+
+        // Registering or looking up an escaping or absolute rel_path must fail and never delete outside files.
+        QVERIFY(cache.registerExistingFile("esc1", chitra::CacheTier::Original, "../outside.txt").isEmpty());
+        QVERIFY(cache.registerExistingFile("esc2", chitra::CacheTier::Original, outsideFile).isEmpty());
+        db.recordCacheEntry("esc1", chitra::CacheTier::Original, "../outside.txt", 7, 1);
+        db.recordCacheEntry("esc2", chitra::CacheTier::Display, outsideFile, 7, 2);
+        QVERIFY(cache.lookupPath("esc1", chitra::CacheTier::Original, false).isEmpty());
+        QVERIFY(cache.lookupPath("esc2", chitra::CacheTier::Display, false).isEmpty());
+        QCOMPARE(cache.clearOriginalsTier(), 2);
+        QVERIFY(QFileInfo::exists(outsideFile));
+
+        // Remote filenames starting with '.' must not produce hidden dotfiles on export.
+        QCOMPARE(chitra::sanitizeExportFilename(".bashrc", "asset-1"), QString("bashrc"));
+        QCOMPARE(chitra::sanitizeExportFilename("...secret.jpg", "asset-1"), QString("secret.jpg"));
+        QCOMPARE(chitra::sanitizeExportFilename("...", "asset-1"), QString("asset-1.jpg"));
+    }
+
 };
 
 int main(int argc, char *argv[]) {

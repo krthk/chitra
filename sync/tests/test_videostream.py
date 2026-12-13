@@ -172,9 +172,9 @@ class StreamProtocolTests(unittest.TestCase):
                     headers={"Content-Range": "bytes 0-1/1000", "Content-Length": "2"},
                     iter_content=lambda _size: [b"OK"], close=lambda: None)
 
-            asset = SimpleNamespace(versions={"medium": {"url": "https://cdn.invalid/medium"},
-                                              "original": {"url": "https://cdn.invalid/original"},
-                                              "thumb": {"url": "https://cdn.invalid/small"}},
+            asset = SimpleNamespace(versions={"medium": {"url": "https://cvws.icloud-content.com/medium"},
+                                              "original": {"url": "https://cvws.icloud-content.com/original"},
+                                              "thumb": {"url": "https://cvws.icloud-content.com/small"}},
                                     _service=SimpleNamespace(session=SimpleNamespace(request_raw=get)))
             try:
                 with patch.object(srv, "_lookup_live_asset", return_value=("icloud", asset)) as lookup:
@@ -185,7 +185,19 @@ class StreamProtocolTests(unittest.TestCase):
                     self.assertTrue(event["url"].startswith("http://127.0.0.1:"))
                     with urlopen(Request(event["url"], headers={"Range": "bytes=0-1"}), timeout=3) as response:
                         self.assertEqual(response.read(), b"OK")
-                    self.assertEqual(urls, ["https://cdn.invalid/medium"])
+                        self.assertEqual(response.headers.get("Content-Type"), "video/mp4")
+                        self.assertEqual(response.headers.get("X-Content-Type-Options"), "nosniff")
+                    # Browser-originated requests and foreign Host headers are rejected.
+                    for bad_headers in (
+                        {"Origin": "https://evil.example", "Range": "bytes=0-1"},
+                        {"Sec-Fetch-Site": "cross-site", "Range": "bytes=0-1"},
+                        {"Host": "attacker.example", "Range": "bytes=0-1"},
+                    ):
+                        with self.assertRaises(HTTPError) as denied:
+                            urlopen(Request(event["url"], headers=bad_headers), timeout=3)
+                        self.assertEqual(denied.exception.code, 403)
+                        denied.exception.close()
+                    self.assertEqual(urls, ["https://cvws.icloud-content.com/medium"])
                     lookup.assert_called_once_with("clip", wait_for_batch=False, tier="video")
                     self.assertFalse(list((root / "cache").rglob("*.mp4")))
             finally:
@@ -205,7 +217,7 @@ class StreamProtocolTests(unittest.TestCase):
                                  session_dir=root / "session", out_stream=output, err_stream=io.StringIO(),
                                  load_apple_id_fn=lambda: None)
                 transport = FakeTransport((status, b""))
-                asset = SimpleNamespace(versions={"medium": {"url": "https://cdn.invalid/medium"}},
+                asset = SimpleNamespace(versions={"medium": {"url": "https://cvws.icloud-content.com/medium"}},
                                         _service=SimpleNamespace(session=real_session(tmp, transport)))
                 try:
                     srv._auth_ready.set()

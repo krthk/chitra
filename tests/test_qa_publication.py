@@ -77,6 +77,8 @@ class PublicationFilesTests(unittest.TestCase):
             subprocess.run(["git", "init", "-q", root], check=True)
             data = {".env": "PRIVATE_VALUE", "copied.dat": "SQLite format 3\0payload",
                     "cookies.txt": "# Netscape HTTP Cookie File\nPRIVATE_VALUE",
+                    "lwp.txt": "#LWP-Cookies-2.0\nSet-Cookie3: X-APPLE=PRIVATE_VALUE",
+                    "token.cookiejar": "PRIVATE_VALUE",
                     "response.json": json.dumps({"nested": [{"session_token": "PRIVATE_VALUE"}]}),
                     "notes.md": "/" + "home" + "/synthetic-user/work/file"}
             for name, contents in data.items():
@@ -107,7 +109,8 @@ class PublicationFilesTests(unittest.TestCase):
     def test_local_account_data_and_build_output_are_ignored(self):
         paths = [".env", "sync/.env.local", "icloud-session/cookies", "catalog.db",
                  "catalog.db-wal", "catalog.db-shm", ".worktrees/sample/README.md",
-                 "build-debug/CMakeCache.txt", "dist/sample.whl"]
+                 "build-debug/CMakeCache.txt", "dist/sample.whl",
+                 "user.cookiejar", "apple-id", "settings.ini"]
         # Use a standalone repo: this clone's private .git/info/exclude must not help.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

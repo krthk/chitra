@@ -28,7 +28,7 @@ from pyicloud.exceptions import (
 from pyicloud.services.photos.constants import DirectionEnum
 from pyicloud.services.photos.service import PhotoLibrary
 
-from .redact import redact_email, redact_text
+from .redact import redact_email, redact_path, redact_text
 
 KEYRING_SERVICE = "chitra.icloud"
 KEYRING_APPLE_ID_USER = "apple_id"
@@ -57,6 +57,20 @@ def load_saved_apple_id(session_dir: Path) -> str | None:
         return None
 
 
+def _is_secure_keyring_backend(backend: Any) -> bool:
+    """Reject null, fail, and plaintext fallback keyrings (e.g. keyrings.alt)."""
+    if backend is None:
+        return False
+    cls = type(backend)
+    module = (getattr(cls, "__module__", "") or "").lower()
+    name = (getattr(cls, "__name__", "") or "").lower()
+    if module.startswith("keyrings.alt"):
+        return False
+    if any(token in name for token in ("plaintext", "null", "fail")):
+        return False
+    return True
+
+
 def save_apple_id(apple_id: str, session_dir: Path) -> None:
     """Remember the Apple ID (never the password) in the keyring, or in the session folder without one.
 
@@ -69,10 +83,12 @@ def save_apple_id(apple_id: str, session_dir: Path) -> None:
     try:
         import keyring
 
-        keyring.set_password(KEYRING_SERVICE, KEYRING_APPLE_ID_USER, apple_id)
-        # The null backend accepts everything and keeps nothing.
-        if keyring.get_password(KEYRING_SERVICE, KEYRING_APPLE_ID_USER) == apple_id:
-            return
+        backend = keyring.get_keyring() if hasattr(keyring, "get_keyring") else object()
+        if _is_secure_keyring_backend(backend):
+            keyring.set_password(KEYRING_SERVICE, KEYRING_APPLE_ID_USER, apple_id)
+            # The null backend accepts everything and keeps nothing.
+            if keyring.get_password(KEYRING_SERVICE, KEYRING_APPLE_ID_USER) == apple_id:
+                return
     except Exception:
         pass
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as file:
@@ -137,6 +153,7 @@ class ProbeResult:
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
         data["apple_id"] = redact_email(self.apple_id)
+        data["session_dir"] = redact_path(self.session_dir)
         return data
 
 
@@ -302,11 +319,8 @@ def _discover_libraries(photos: Any) -> dict[str, Any]:
 
 
 def _ensure_private_dir(path: Path) -> None:
-    path.mkdir(parents=True, exist_ok=True)
-    try:
-        os.chmod(path, 0o700)
-    except OSError:
-        pass
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(path, 0o700)
 
 
 def reuse_cached_session(api: Any) -> bool:

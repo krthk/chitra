@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import threading
 from typing import Any, Iterable, TextIO
@@ -21,10 +22,13 @@ _UNQUOTED_TOKEN_KEYS = (
     r"session[_-]?id|dsid|scnt|x[_-]apple[_-][a-z0-9_-]+|password)"
 )
 
-# JSON / Python-dict quoted key with quoted string value:
-# e.g. {"session_token": "SECRET"}, {'x_apple_auth': 'VAL'}, {"Authorization": "Bearer eyJ..."}
-_QUOTED_KV_RE = re.compile(
-    rf"(?i)([\"']{_SECRET_KEY_NAMES}[\"']\s*[:=]\s*)([\"'])(?:\\.|[^\"'\\])*\2"
+# JSON / Python-dict quoted key with quoted string value (handles opposite quotes inside value):
+# e.g. {"session_token": "SEC'RET"}, {'x_apple_auth': 'VAL"UE'}, {"Authorization": "Bearer eyJ..."}
+_QUOTED_KV_DQ_RE = re.compile(
+    rf'(?i)([\'"]{_SECRET_KEY_NAMES}[\'"]\s*[:=]\s*)"(?:\\.|[^"\\])*"'
+)
+_QUOTED_KV_SQ_RE = re.compile(
+    rf"(?i)([\"']{_SECRET_KEY_NAMES}[\"']\s*[:=]\s*)'(?:\\.|[^'\\])*'"
 )
 
 # JSON / Python-dict quoted key with unquoted scalar value (e.g. {"dsid": 123456789})
@@ -42,9 +46,12 @@ _AUTH_HEADER_RE = re.compile(
     r"(?i)(\bauthorization\s*[:=]\s*[\"']?(?:(?:bearer|basic|digest|token|hsa|icloud)\s+)?)([^\"'\s,;&}\]]+)"
 )
 
-# Unquoted key with quoted value (may contain spaces)
-_UNQUOTED_KEY_QUOTED_VAL_RE = re.compile(
-    rf"(?i)(\b{_UNQUOTED_TOKEN_KEYS}\s*[:=]\s*)([\"'])(?:\\.|[^\"'\\])*\2"
+# Unquoted key with quoted value (may contain spaces or opposite quote characters)
+_UNQUOTED_KEY_DQ_VAL_RE = re.compile(
+    rf'(?i)(\b{_UNQUOTED_TOKEN_KEYS}\s*[:=]\s*)"(?:\\.|[^"\\])*"'
+)
+_UNQUOTED_KEY_SQ_VAL_RE = re.compile(
+    rf"(?i)(\b{_UNQUOTED_TOKEN_KEYS}\s*[:=]\s*)'(?:\\.|[^'\\])*'"
 )
 
 # Unquoted key with unquoted token value (includes x_apple_*, dsid, session_id, access_token, pcs_token)
@@ -63,15 +70,31 @@ def redact_email(email: str) -> str:
     return f"{local[0]}***@{domain}"
 
 
+def redact_path(path: str) -> str:
+    """Replace the current user's home directory prefix with ``~``."""
+    if not path:
+        return path
+    home = os.path.expanduser("~")
+    if home and home != "~":
+        if path == home:
+            return "~"
+        prefix = home.rstrip(os.sep) + os.sep
+        if path.startswith(prefix):
+            return "~/" + path[len(prefix):]
+    return path
+
+
 def redact_text(text: str) -> str:
     """Scrub CloudKit CDN signed paths, URL query strings, token headers, JSON secrets, and emails."""
     out = _ICLOUD_CDN_RE.sub(r"\1/<redacted>", text)
     out = _URL_QUERY_RE.sub(r"\1?<redacted>", out)
-    out = _QUOTED_KV_RE.sub(r"\1\2<redacted>\2", out)
+    out = _QUOTED_KV_DQ_RE.sub(r'\1"<redacted>"', out)
+    out = _QUOTED_KV_SQ_RE.sub(r"\1'<redacted>'", out)
     out = _QUOTED_KEY_SCALAR_RE.sub(r"\1<redacted>", out)
     out = _COOKIE_LINE_RE.sub(r"\1<redacted>", out)
     out = _AUTH_HEADER_RE.sub(r"\1<redacted>", out)
-    out = _UNQUOTED_KEY_QUOTED_VAL_RE.sub(r"\1\2<redacted>\2", out)
+    out = _UNQUOTED_KEY_DQ_VAL_RE.sub(r'\1"<redacted>"', out)
+    out = _UNQUOTED_KEY_SQ_VAL_RE.sub(r"\1'<redacted>'", out)
     out = _TOKEN_RE.sub(r"\1<redacted>", out)
     out = _EMAIL_RE.sub(lambda m: f"{m.group(1)}***{m.group(3)}", out)
     return out

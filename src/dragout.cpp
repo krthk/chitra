@@ -36,6 +36,9 @@ QString sanitizeExportFilename(const QString &raw, const QString &fallbackAssetI
         cleaned.append(ch);
     }
     cleaned = cleaned.trimmed();
+    while (cleaned.startsWith(QLatin1Char('.')))
+        cleaned.remove(0, 1);
+    cleaned = cleaned.trimmed();
 
     if (!cleaned.isEmpty() && cleaned != QLatin1String(".") && cleaned != QLatin1String(".."))
         return cleaned;

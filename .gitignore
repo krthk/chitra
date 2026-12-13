@@ -17,3 +17,7 @@ catalog.db-wal
 catalog.db-shm
 *.session
 *.cookies
+*.cookiejar
+apple-id
+settings.ini
+backups/

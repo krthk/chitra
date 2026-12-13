@@ -1,7 +1,9 @@
 """Cuts a pyicloud session off when the user signs out or signs in again."""
 from __future__ import annotations
 
+import os
 import threading
+from pathlib import Path
 from typing import Any, Callable
 
 import requests
@@ -33,13 +35,34 @@ class SessionGuard:
                 raise requests.ConnectionError("Signed out")
             return response
 
+        self._session_ref = session
         session._save_session_data = lambda: self.persist(save)
         session.send = guarded_send
+
+    def _lock_down_session_files(self) -> None:
+        session = getattr(self, "_session_ref", None)
+        if session is None:
+            return
+        service = getattr(session, "service", None)
+        for attr in ("cookiejar_path", "session_path"):
+            raw = getattr(service, attr, None)
+            if not raw:
+                continue
+            path = Path(raw)
+            try:
+                if path.is_file() and not path.is_symlink():
+                    os.chmod(path, 0o600)
+            except OSError:
+                pass
 
     def persist(self, save: Callable[[], Any]) -> Any:
         """Run ``save`` unless this session has lost the right to leave anything on disk."""
         with self._lock:
-            return save() if self._persist else None
+            if not self._persist:
+                return None
+            result = save()
+            self._lock_down_session_files()
+            return result
 
     def supersede(self) -> None:
         """Stop saving: a newer sign-in owns the files. Waits only for a save in progress."""
