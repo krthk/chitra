@@ -9,10 +9,12 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fake_apple import FakeApple
 from fake_cloudkit import FakeZone
 
+from chitra_sync.db import SyncDatabase
 from chitra_sync.server import SyncServer
 
 ALICE, BOB = "alice@example.com", "bob@example.com"
@@ -232,6 +234,235 @@ class SignOutTests(AccountTestCase):
         self.assertEqual(self.auth_states(), ["needs_login"])
         self.assertEqual([e["id"] for e in self.events("error")], [3])
         self.assertEqual([e["id"] for e in self.events("shutdown")], [4])
+
+
+class AccountMismatchTests(AccountTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.srv._do_auth_login(ALICE, "pw")
+        self.sync()
+        self.alice = self.zones[ALICE].live_names()
+        self.assertEqual(self.stored(), self.alice)
+
+    def table(self, name: str, columns: str = "*") -> list[tuple]:
+        return [tuple(r) for r in self.srv.db._conn.execute(f"SELECT {columns} FROM {name} ORDER BY 1, 2")]
+
+    def owner(self) -> str:
+        return self.srv.db._conn.execute("SELECT account_id FROM sources WHERE source_id = 'icloud'").fetchone()[0]
+
+    def sign_in_as_bob(self) -> None:
+        self.send("sign_out")
+        self.srv._do_auth_login(BOB, "pw")
+
+    def assert_nothing_was_fetched_or_written(self) -> None:
+        """Try everything that could mix the libraries while the question is open."""
+        zone = self.zones[BOB]
+        before = {name: self.table(name) for name in ("assets", "masters", "sync_zones", "sources")}
+        self.send("hello", icloud_writes=True)
+        self.assertFalse(self.events("capabilities")[-1]["canFavorite"])
+        self.send("sync_start", mode="full")
+        self.assertFalse(self.srv._sync_running)
+        self.send("fetch_assets", tier="thumb", asset_ids=["alice-A0000001"], priority="high")
+        self.send("set_favorite", id=9, source_id="icloud", asset_id="alice-A0000001", favorite=True)
+        self.assertEqual(self.events("favorite_result")[-1]["code"], "writes_unavailable")
+        time.sleep(0.2)
+        self.assertEqual(sum(zone.rpc_counts.values()), 0)
+        self.assertEqual({name: self.table(name) for name in before}, before)
+
+    def test_the_owner_is_stored_as_a_digest_and_survives_a_renamed_apple_id(self) -> None:
+        owner = self.owner()
+        self.assertRegex(owner, r"^[0-9a-f]{64}$")
+        self.assertFalse(any("1001" == str(v) or ALICE in str(v) for row in self.table("sources") for v in row))
+        renamed = "alice.new@example.com"
+        self.apple.accounts[renamed] = self.apple.accounts[ALICE]
+        self.send("sign_out")
+        self.srv._do_auth_login(renamed, "pw")
+        self.assertEqual(self.auth_states()[-1], "authenticated")
+        self.assertEqual(self.owner(), owner)
+
+    def test_a_library_without_an_owner_adopts_the_next_account(self) -> None:
+        self.srv.db._conn.execute("UPDATE sources SET account_id = ''")
+        self.srv.db._conn.commit()
+        self.sign_in_as_bob()
+        self.assertEqual(self.auth_states()[-1], "authenticated")
+        self.assertNotEqual(self.owner(), "")
+
+    def test_password_sign_in_asks_before_anything_is_synced_or_written(self) -> None:
+        self.sign_in_as_bob()
+        event = self.events("auth_state")[-1]
+        self.assertEqual((event["state"], event["apple_id"]), ("account_mismatch", BOB))
+        self.assert_nothing_was_fetched_or_written()
+
+    def test_2fa_asks_once_the_code_is_accepted_and_syncs_nothing_before(self) -> None:
+        self.send("sign_out")
+        self.apple.needs_2fa = True
+        self.srv._do_auth_login(BOB, "pw")
+        self.assertEqual(self.auth_states()[-1], "needs_2fa")
+        self.assert_nothing_was_fetched_or_written()
+        self.srv._do_auth_2fa("123456")
+        self.assertEqual(self.auth_states()[-1], "account_mismatch")
+        self.assert_nothing_was_fetched_or_written()
+
+    def test_resume_after_a_restart_asks_again(self) -> None:
+        self.sign_in_as_bob()
+        self.srv.shutdown()
+        self.srv = self.make_server()
+        self.srv._do_auth_resume("")
+        self.assertEqual(self.auth_states()[-1], "account_mismatch")
+        self.assert_nothing_was_fetched_or_written()
+
+    def test_cancel_keeps_the_library_and_asks_to_sign_in_after_a_restart(self) -> None:
+        before = self.table("assets")
+        self.sign_in_as_bob()
+        self.send("sign_out")
+        self.assertEqual(self.auth_states()[-1], "needs_login")
+        self.assertEqual(self.session_files(), [])
+        self.srv.shutdown()
+        self.srv = self.make_server()
+        self.srv._do_auth_resume("")
+        self.assertEqual(self.auth_states()[-1], "needs_login")
+        self.assertEqual(self.table("assets"), before)
+        self.srv._do_auth_login(ALICE, "pw")
+        self.assertEqual(self.auth_states()[-1], "authenticated")
+
+    def add_local_photo(self) -> Path:
+        """A parked local folder: one photo with its thumbnail in the shared cache."""
+        thumb = self.root / "cache/thumbs/aa/bb/local.jpg"
+        thumb.parent.mkdir(parents=True)
+        thumb.write_bytes(b"local thumbnail")
+        with self.srv.db._write() as cur:
+            cur.execute("INSERT INTO sources (source_id, kind, label) VALUES ('local:x', 'local', 'Scans')")
+            cur.execute("INSERT INTO assets (source_id, asset_id, master_id) VALUES ('local:x', 'scan', 'scan')")
+            cur.execute("INSERT INTO masters (source_id, master_id, thumb_checksum) VALUES ('local:x', 'scan', 'scan:1:2')")
+            cur.execute("INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES ('scan:1:2', 'thumb', 'thumbs/aa/bb/local.jpg')")
+        return thumb
+
+    def local_rows(self) -> dict[str, list[tuple]]:
+        return {name: [r for r in self.table(name) if r[0] == "local:x" or "local.jpg" in str(r)]
+                for name in ("sources", "assets", "masters", "cache_entries")}
+
+    def cached_files(self) -> set[Path]:
+        return {p for p in (self.root / "cache").rglob("*") if p.is_file()}
+
+    def test_clear_and_continue_replaces_the_library_and_leaves_local_folders_alone(self) -> None:
+        self.send("fetch_assets", tier="original", asset_ids=["alice-A0000007"])
+        self.wait(lambda: any(e["asset_id"] == "alice-A0000007" and e["tier"] == "original"
+                              for e in self.events("asset_ready")), "a download")
+        orphan = self.root / "cache/videos/cc/dd/orphan.mov"
+        tile = self.root / "cache/tiles/1.png"
+        for path in (orphan, tile):
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"x")
+        thumb = self.add_local_photo()
+        local = self.local_rows()
+        self.assertTrue(all(local.values()))
+        remote_before = (len(self.zones[ALICE].live), len(self.zones[ALICE].changes))
+
+        self.sign_in_as_bob()
+        self.assertGreater(len(self.cached_files()), 3)
+        self.send("clear_library")
+        self.wait(lambda: self.auth_states()[-1] == "authenticated", "the library to be cleared")
+        self.assertEqual(self.auth_states()[-3:], ["account_mismatch", "clearing_library", "authenticated"])
+        self.assertEqual(len(self.events("library_cleared")), 1)
+        self.assertEqual(self.cached_files(), {thumb, tile})
+        self.assertEqual(self.stored(), {"scan"})
+        for name in ("sync_zones", "albums", "album_assets"):
+            self.assertEqual(self.table(name), [], name)
+
+        self.sync()
+        self.assertEqual(self.stored(), self.zones[BOB].live_names() | {"scan"})
+        self.assertEqual(self.local_rows(), local)
+        self.assertEqual((len(self.zones[ALICE].live), len(self.zones[ALICE].changes)), remote_before)
+        # The new session is the one kept for the next start.
+        self.srv.shutdown()
+        self.srv = self.make_server()
+        self.srv._do_auth_resume("")
+        self.assertEqual(self.auth_states()[-1], "authenticated")
+
+    def test_clear_without_a_mismatch_does_nothing(self) -> None:
+        self.send("clear_library")
+        self.assertEqual(self.stored(), self.alice)
+        self.assertEqual(self.events("library_cleared"), [])
+        self.send("sign_out")
+        self.apple.needs_2fa = True
+        self.srv._do_auth_login(BOB, "pw")
+        self.send("clear_library")
+        self.assertEqual(self.stored(), self.alice)
+
+    def test_an_interrupted_clear_asks_again_and_loses_nothing_the_owner_can_sync(self) -> None:
+        original = SyncDatabase._delete_in_chunks
+
+        def die_after_half_the_assets(db, table, where):
+            if table == "assets":
+                with db._write() as cur:
+                    cur.execute("DELETE FROM assets WHERE rowid IN (SELECT rowid FROM assets LIMIT 60)")
+                raise OSError("disk went away")
+            original(db, table, where)
+
+        self.sign_in_as_bob()
+        with patch.object(SyncDatabase, "_delete_in_chunks", die_after_half_the_assets):
+            self.send("clear_library")
+            self.wait(lambda: self.auth_states()[-1] == "account_mismatch" and self.events("error"), "the failure")
+        self.assertEqual(len(self.stored()), 60)
+        self.assert_nothing_was_fetched_or_written()
+
+        # After a restart it is still the old owner's library: signing back in restores all of it.
+        self.srv.shutdown()
+        self.srv = self.make_server()
+        self.srv._do_auth_resume("")
+        self.assertEqual(self.auth_states()[-1], "account_mismatch")
+        self.send("sign_out")
+        self.srv._do_auth_login(ALICE, "pw")
+        self.assertEqual(self.auth_states()[-1], "authenticated")
+        self.sync()
+        self.assertEqual(self.stored(), self.alice)
+
+        # And the choice can be made again.
+        self.sign_in_as_bob()
+        self.send("clear_library")
+        self.wait(lambda: self.auth_states()[-1] == "authenticated", "the second attempt")
+        self.assertEqual(self.stored(), set())
+
+    def test_sign_out_while_clearing_stops_it(self) -> None:
+        self.sign_in_as_bob()
+        reached, go_on = threading.Event(), threading.Event()
+        self.addCleanup(go_on.set)
+        original = SyncServer._delete_cached_files
+
+        def wait_first(server) -> None:
+            reached.set()
+            go_on.wait(timeout=10)
+            original(server)
+
+        with patch.object(SyncServer, "_delete_cached_files", wait_first):
+            self.send("clear_library")
+            self.assertTrue(reached.wait(timeout=5))
+            owner = self.owner()
+            self.send("auth_login", apple_id=BOB, password="pw")  # ignored until it is done
+            self.send("sign_out")
+            go_on.set()
+            time.sleep(0.2)
+        self.assertEqual(self.auth_states()[-2:], ["clearing_library", "needs_login"])
+        self.assertEqual(self.owner(), owner)
+        self.assertEqual(self.session_files(), [])
+
+    def test_the_old_account_s_late_sync_cannot_write_into_the_cleared_library(self) -> None:
+        zone = self.zones[ALICE]
+        zone.add_new(3)
+        held, release = self.hold_zone(zone, "lookup")
+        self.send("sync_start", mode="incremental")
+        self.assertTrue(held.wait(timeout=5))
+        old = self.srv
+        # The session expired under the running sync, and someone else signs in.
+        self.srv._emit_session_expired()
+        self.srv._do_auth_login(BOB, "pw")
+        self.assertEqual(self.auth_states()[-1], "account_mismatch")
+        self.send("clear_library")
+        self.wait(lambda: self.auth_states()[-1] == "authenticated", "the library to be cleared")
+        release.set()
+        old._sync_thread.join(timeout=5)
+        self.assertFalse(old._sync_thread.is_alive())
+        self.assertEqual(self.stored(), set())
 
 
 if __name__ == "__main__":

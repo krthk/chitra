@@ -1663,7 +1663,7 @@ class SyncServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             db = SyncDatabase(Path(tmp) / "catalog.db")
             try:
-                db.ensure_icloud_source("alice@example.com")
+                db.claim_library("", "alice@example.com")
                 db.upsert_asset_batch([
                     AssetRow(
                         source_id="icloud", asset_id="p-old", zone_name="PrimarySync", master_id="m1",
@@ -2145,7 +2145,7 @@ class SyncServerTests(unittest.TestCase):
                 zone_id={"zoneName": "PrimarySync", "ownerRecordName": "_defaultOwner"},
             )
             try:
-                srv.db.ensure_icloud_source("alice@example.com")
+                srv.db.claim_library("", "alice@example.com")
                 srv.db.upsert_zone_state(
                     server_mod.ALBUM_RELATIONS_ZONE_KEY, sync_token="relation-old",
                     total_remote_count=1, initial_crawl_done=True,
@@ -2416,10 +2416,10 @@ class SyncProtocolV2Tests(unittest.TestCase):
     def _all(self, value: bool) -> dict:
         return {"event": "capabilities", **{k: value for k in self.KEYS}}
 
-    def test_hello_announces_v5_and_a_baseline_with_everything_off(self) -> None:
+    def test_hello_announces_v6_and_a_baseline_with_everything_off(self) -> None:
         self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
         events = _parse_events(self.out)
-        self.assertEqual(events[0], {"event": "hello", "id": 1, "protocol": 5, "ok": True,
+        self.assertEqual(events[0], {"event": "hello", "id": 1, "protocol": 6, "ok": True,
                                      "video_streaming": True})
         # Not signed in yet: nothing may be offered, whatever the switch says.
         self.assertEqual(events[1], self._all(False))

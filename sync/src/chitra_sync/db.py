@@ -16,9 +16,15 @@ from typing import Any, Iterable, Iterator
 from . import schema
 
 
+CACHE_TIER_DIRS = {
+    "thumb": "thumbs", "preview": "previews", "preview_source": "preview-sources",
+    "display": "display", "original": "originals", "video": "videos",
+}
+
+
 def sharded_rel_path(tier: str, cache_key: str, ext: str) -> str:
     """Match C++ CacheManager::shardedRelPath byte-for-byte."""
-    tier_dir = {"thumb": "thumbs", "preview": "previews", "preview_source": "preview-sources", "display": "display", "original": "originals", "video": "videos"}.get(tier, "thumbs")
+    tier_dir = CACHE_TIER_DIRS.get(tier, "thumbs")
     safe_ext = "".join(ch for ch in ext.strip().lower().lstrip(".") if ch.isalnum()) or "bin"
     digest = hashlib.sha256(cache_key.encode("utf-8")).hexdigest()
     return f"{tier_dir}/{digest[:2]}/{digest[2:4]}/{digest}.{safe_ext}"
@@ -105,6 +111,8 @@ class ZoneState:
 # is_deleted indexes: about 8 us a row at 300k assets, so 500 rows hold the WAL write
 # lock for ~4 ms (sync/tests/scale_harness.py).
 TOMBSTONE_TXN_ROWS = 500
+# Rows per transaction when clearing the library; whole-row deletes by rowid are cheap.
+CLEAR_TXN_ROWS = 2000
 # Bulk writers pause about as long as they held the write lock (at most this long)
 # before the next transaction. Back-to-back transactions otherwise starve the UI's
 # writers, whose busy handler sleeps up to 100 ms between attempts.
@@ -195,17 +203,63 @@ class SyncDatabase:
                 pass
             self._conn.close()
 
-    def ensure_icloud_source(self, redacted_apple_id: str) -> None:
+    def claim_library(self, account_id: str, redacted_apple_id: str, *, replace: bool = False) -> bool:
+        """Record ``account_id`` as the owner of the iCloud library.
+
+        False, changing nothing, if the library already belongs to another account.
+        ``replace`` takes it over; only for a library that was just cleared.
+        """
         cfg = json.dumps({"appleId": redacted_apple_id})
         with self._write() as cur:
+            row = cur.execute("SELECT account_id FROM sources WHERE source_id = 'icloud'").fetchone()
+            if row and row[0] and row[0] != account_id and not replace:
+                return False
             cur.execute(
                 """
-                INSERT INTO sources (source_id, kind, label, config_json, last_opened_epoch_ms)
-                VALUES ('icloud', 'icloud', 'iCloud Photos', ?, 0)
-                ON CONFLICT(source_id) DO UPDATE SET config_json = excluded.config_json
+                INSERT INTO sources (source_id, kind, label, config_json, last_opened_epoch_ms, account_id)
+                VALUES ('icloud', 'icloud', 'iCloud Photos', ?, 0, ?)
+                ON CONFLICT(source_id) DO UPDATE SET config_json = excluded.config_json,
+                                                     account_id = excluded.account_id
                 """,
-                (cfg,),
+                (cfg, account_id),
             )
+        return True
+
+    def clear_icloud_library(self) -> None:
+        """Delete every iCloud row, in short transactions, and the cache index of its files.
+
+        Safe to interrupt and repeat. Sync positions and albums go first, so that a library
+        left half cleared is crawled from the start if its owner signs in again. The owner
+        stays recorded until ``claim_library(replace=True)``.
+        """
+        mine = "source_id IN ('icloud', 'icloud_shared')"
+        with self._write() as cur:
+            cur.execute(f"DELETE FROM sync_zones WHERE {mine}")
+            cur.execute(f"DELETE FROM albums WHERE {mine}")
+            cur.execute("DELETE FROM sources WHERE source_id = 'icloud_shared'")
+        for table in ("album_assets", "assets", "masters"):
+            self._delete_in_chunks(table, mine)
+        # What masters and assets still hold belongs to local folders; their thumbnails stay.
+        self._delete_in_chunks(
+            "cache_entries",
+            """cache_key NOT IN (SELECT thumb_checksum FROM masters UNION SELECT original_checksum FROM masters
+                                 UNION SELECT edited_checksum FROM assets
+                                 UNION SELECT source_id || '|' || asset_id FROM assets)""",
+        )
+
+    def _delete_in_chunks(self, table: str, where: str) -> None:
+        deleted = 1
+        while deleted:
+            with self._write() as cur:
+                deleted = cur.execute(
+                    f"DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} WHERE {where} LIMIT ?)",
+                    (CLEAR_TXN_ROWS,),
+                ).rowcount
+            self.pace_bulk_write()
+
+    def cached_rel_paths(self) -> set[str]:
+        with self._lock:
+            return {r[0] for r in self._conn.execute("SELECT rel_path FROM cache_entries")}
 
     def ensure_shared_albums_source(self) -> None:
         with self._write() as cur:

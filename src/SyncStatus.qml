@@ -9,11 +9,11 @@ Item {
     signal authenticationRequested()
     implicitHeight: body.implicitHeight
 
-    readonly property bool needsAttention: ["needs_login", "session_expired", "needs_2fa", "adp_blocked"].includes(backend.authState)
+    readonly property bool needsAttention: ["needs_login", "session_expired", "needs_2fa", "adp_blocked", "account_mismatch"].includes(backend.authState)
     readonly property bool working: backend.syncBusy && backend.syncPhase !== "scanning"
     readonly property string coreState: needsAttention ? "attention"
         : backend.authState === "offline" ? "unreachable"
-        : backend.authState === "resuming" ? "syncing"
+        : backend.authState === "resuming" || backend.authState === "clearing_library" ? "syncing"
         : backend.syncPaused ? (working ? "syncing" : "paused")
         : working ? "syncing" : "connected"
     readonly property color stateColor: coreState === "attention"
@@ -25,10 +25,12 @@ Item {
             if (backend.authState === "session_expired") return qsTr("iCloud session expired")
             if (backend.authState === "needs_2fa") return qsTr("Verification required")
             if (backend.authState === "adp_blocked") return qsTr("iCloud access blocked")
+            if (backend.authState === "account_mismatch") return qsTr("Different Apple Account")
             return qsTr("Sign in to iCloud")
         }
         if (coreState === "unreachable") return qsTr("Can’t reach iCloud")
         if (backend.authState === "resuming") return qsTr("Connecting to iCloud…")
+        if (backend.authState === "clearing_library") return qsTr("Removing the old library…")
         if (backend.syncPaused) return working ? qsTr("Pausing library updates…") : qsTr("Library updates paused")
         if (backend.syncPhase === "crawl")
             return backend.syncTotal > 0
@@ -40,13 +42,15 @@ Item {
     }
     readonly property string detailText: needsAttention ? authMessage
         : coreState === "unreachable" ? qsTr("Photos already on this computer remain available.")
+        : backend.authState === "clearing_library" ? ""
         : backend.syncPaused ? qsTr("Library updates stay paused until you resume, including after restarting Chitra.")
         : working ? "" : qsTr("Chitra checks for changes when you return to the app or press R.")
     // Only a full crawl lasts long enough to be worth pausing from the header. Quick checks on
     // every focus would make the button flash, so they leave pausing to the details popup.
     readonly property bool offersPause: coreState === "syncing" && backend.syncPhase === "crawl" && !backend.syncPaused
     readonly property string attentionActionText: backend.authState === "adp_blocked" ? qsTr("Retry")
-        : backend.authState === "needs_2fa" ? qsTr("Enter Code") : qsTr("Sign in to iCloud")
+        : backend.authState === "needs_2fa" ? qsTr("Enter Code")
+        : backend.authState === "account_mismatch" ? qsTr("Choose…") : qsTr("Sign in to iCloud")
     readonly property bool controlFocused: quickAction.activeFocus || statusButton.activeFocus || attentionAction.activeFocus
     readonly property bool detailsOpen: details.opened
     function coreLabel(state) {

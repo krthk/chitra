@@ -181,6 +181,13 @@ void ICloudSource::signOut() {
     emit workStopped();
 }
 
+void ICloudSource::clearLibrary() {
+    if (!isRunning())
+        return;
+    sendCommand(QStringLiteral("clear_library"));
+    emit workStopped();
+}
+
 void ICloudSource::setSyncPaused(bool paused) {
     if (m_syncPaused == paused)
         return;
@@ -382,6 +389,11 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
 
     if (event == QLatin1String("catalog_batch")) {
         emit catalogChanged();
+        return;
+    }
+
+    if (event == QLatin1String("library_cleared")) {
+        emit libraryCleared();
         return;
     }
 

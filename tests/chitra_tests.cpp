@@ -2627,11 +2627,11 @@ private slots:
             QCOMPARE(backend.authState(), QString("authenticated"));
             QVERIFY(changed.count() >= 1);
 
-            // The handshake names the current version (v5) and carries the switch.
+            // The handshake names the current version (v6) and carries the switch.
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
             QCOMPARE(sent.first().value("cmd").toString(), QString("hello"));
-            QCOMPARE(sent.first().value("protocol").toInt(), 5);
+            QCOMPARE(sent.first().value("protocol").toInt(), 6);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(true));
 
             backend.signOut();
@@ -2653,7 +2653,7 @@ private slots:
             QTRY_COMPARE(backend.authState(), QString("authenticated"));
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
-            QCOMPARE(sent.first().value("protocol").toInt(), 5);
+            QCOMPARE(sent.first().value("protocol").toInt(), 6);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(false));
         }
 

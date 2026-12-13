@@ -237,5 +237,16 @@
   "Your iCloud session expired. Sign in again to reconnect.": "Din iCloud-session er udløbet. Log ind igen for at oprette forbindelse.",
   "Library updates will stay paused.": "Biblioteksopdateringer forbliver sat på pause.",
   "iCloud needs attention": "iCloud kræver din opmærksomhed",
-  "iCloud activity": "iCloud-aktivitet"
+  "iCloud activity": "iCloud-aktivitet",
+  "Different Apple Account": "Anden Apple-konto",
+  "The photos on this computer belong to another Apple Account.": "Fotoene på denne computer tilhører en anden Apple-konto.",
+  "You signed in as %1, but the photos on this computer belong to another Apple Account. Chitra keeps one account per library.": "Du loggede ind som %1, men fotoene på denne computer tilhører en anden Apple-konto. Chitra har én konto pr. bibliotek.",
+  "Clear and Continue removes the old library, with its downloaded photos and videos, from this computer. Nothing is deleted from iCloud.": "Ryd og fortsæt fjerner det gamle bibliotek med dets hentede fotos og videoer fra denne computer. Intet slettes fra iCloud.",
+  "Cancel signs you out and keeps the old library, so you can still browse it offline.": "Annuller logger dig ud og beholder det gamle bibliotek, så du stadig kan se det offline.",
+  "Clear and Continue": "Ryd og fortsæt",
+  "Removes the old library from this computer": "Fjerner det gamle bibliotek fra denne computer",
+  "Cancel": "Annuller",
+  "Signs out and keeps the old library": "Logger ud og beholder det gamle bibliotek",
+  "Removing the old library…": "Fjerner det gamle bibliotek…",
+  "Choose…": "Vælg…"
 }

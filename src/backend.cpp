@@ -344,6 +344,7 @@ void Backend::initialize(bool autoStartICloud) {
         failPendingTransfersForSource(QStringLiteral("icloud"));
         failPendingTransfersForSource(QStringLiteral("icloud_shared"));
     });
+    connect(m_icloudSource.get(), &ICloudSource::libraryCleared, this, &Backend::onLibraryCleared);
     connect(m_icloudSource.get(), &ICloudSource::albumsChanged, this, [this] {
         if (m_loader)
             m_loader->startAlbumsRead();
@@ -3212,6 +3213,37 @@ void Backend::signOut() {
         m_authState = QStringLiteral("needs_login");
         emit authChanged();
     }
+}
+
+void Backend::clearLibrary() {
+    clearNotice();
+    appendDebugLog(QStringLiteral("Clearing the previous account's library."));
+    closeViewer();
+    if (m_icloudSource)
+        m_icloudSource->clearLibrary();
+}
+
+void Backend::onLibraryCleared() {
+    // Nothing of the old library may stay reachable: views, history, details or pixels.
+    if (m_favoriteAsset.isValid())
+        clearFavoriteWrite();
+    m_nav = {};
+    m_pendingExportAssets.clear();
+    if (m_imageProvider)
+        m_imageProvider->clearMemoryCache();
+    // As on a first launch: the new account's library arriving isn't news.
+    m_seenAddedMs = 0;
+    m_rowModel.setNewCutoffEpochMs(0);
+    m_ioPool.start([dbPath = m_db.dbPath(), now = QDateTime::currentMSecsSinceEpoch()] {
+        CatalogDb db(dbPath);
+        if (db.open())
+            db.setNewPhotosCutoff(QStringLiteral("icloud"), now);
+    });
+    applyGridView(QStringLiteral("all"), {}, {}, {}, {}); // reads the catalog from scratch
+    emit navigationChanged();
+    if (m_loader)
+        m_loader->startAlbumsRead();
+    scheduleCacheLimitEnforce();
 }
 
 void Backend::clearNotice() {

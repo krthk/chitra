@@ -1,4 +1,4 @@
-# Sync Protocol v5 (`chitra` ↔ `chitra-sync`)
+# Sync Protocol v6 (`chitra` ↔ `chitra-sync`)
 
 The contract between the UI process (`chitra`, `src/syncbridge.cpp`) and the sidecar
 (`chitra-sync serve`, `sync/src/chitra_sync/server.py`). The UI never talks to Apple;
@@ -24,6 +24,7 @@ the sidecar's scale behaviour are in [architecture.md §6](architecture.md#6-sid
 | 3 | `sync_stop` (Pause Sync) |
 | 4 | `preview_source` download tier for bounded library preview preparation |
 | 5 | `set_favorite`; correlated `favorite_result` |
+| 6 | `clear_library`; `library_cleared`; the `account_mismatch` and `clearing_library` states |
 
 Versions only **add** commands, events and fields. Both ends ignore events, commands'
 extra fields and event fields they don't know, so either side can be older:
@@ -36,10 +37,10 @@ extra fields and event fields they don't know, so either side can be older:
 
 A change that would break an older peer (renaming or removing anything, changing a
 field's meaning) needs a new major design, not a version bump. Any change here must also
-update both ends' contract tests: `FavoriteWritesTests` in `sync/tests/test_writes.py`, `SyncProtocolV2Tests` and `SyncPauseTests` in
+update both ends' contract tests: `AccountMismatchTests` in `sync/tests/test_accounts.py`, `FavoriteWritesTests` in `sync/tests/test_writes.py`, `SyncProtocolV2Tests` and `SyncPauseTests` in
 `sync/tests/test_server.py`, and `syncProtocolV2CapabilitiesComeFromTheSidecar` and
 `pauseSyncStopsCatalogSyncAndSurvivesRestart` in `tests/chitra_tests.cpp`, and
-`favoritePhotoAndVideoWriteAndRollback` in `tests/qa_ui_tests.cpp`.
+`favoritePhotoAndVideoWriteAndRollback` and `otherAccountKeepsOrClearsTheLibrary` in `tests/qa_ui_tests.cpp`.
 
 ## Commands (`chitra` → `chitra-sync`)
 
@@ -79,6 +80,7 @@ returns; pending lookups are coalesced rather than spawning unbounded workers.
 | `auth_login` | `apple_id`, `password` | SRP login. The password lives in memory only and is never logged |
 | `auth_2fa` | `code` | Submit the 6-digit code and trust the session |
 | `sign_out` | — | Stop all work, drop the session cookies and saved Apple ID, then `sync_progress` `idle` and `auth_state` `needs_login`. Queued downloads are dropped without an `asset_failed` each. A request that is still running is not waited for; its result is discarded. Never touches the catalog or cache |
+| `clear_library` | — | v6. Answers `account_mismatch`: replace the old account's library with the new account's. See below. Ignored in any other state |
 | `sync_start` | `mode`: `incremental` \| `full` | Start a sync unless one is running; ignored while signed out. One that arrives while a stopped sync winds down runs right after it |
 | `sync_stop` | — | v3. Stop the running sync at its next checkpoint (an interrupted crawl resumes from there on the next `sync_start`), then `sync_progress` `idle`. Drops a `sync_start` queued behind an earlier stop. Downloads are unaffected. A no-op when nothing runs |
 | `fetch_assets` | `tier`: `thumb` \| `preview_source` \| `display` \| `original` \| `video`, `asset_ids`, `priority`: `high` \| `normal` | Queue downloads (see the download queue in architecture.md §6) |
@@ -117,16 +119,36 @@ requests, and stops requesting further batches while hidden, paused or offline.
 | `hello` | `id`, `protocol` (the sidecar's version), `ok` | Handshake reply |
 | `favorite_result` | `id`, `source_id`, `asset_id`, `favorite`, `ok` (bool), `code` on failure | v5. One terminal result for `set_favorite`; replies echo the request identity and desired state |
 | `capabilities` | `canFavorite`, `canHide`, `canDelete`, `canUpload`, `canAlbums` (bools) | v2. The writes the UI may offer right now. See below |
-| `auth_state` | `state`: `authenticated` \| `needs_login` \| `needs_2fa` \| `adp_blocked` \| `session_expired` \| `offline`, `apple_id`, `hint` | Session state for the sign-in, 2FA and status UI. `authenticated` makes the UI start an incremental sync |
+| `auth_state` | `state`: `authenticated` \| `needs_login` \| `needs_2fa` \| `adp_blocked` \| `session_expired` \| `offline` \| `account_mismatch` \| `clearing_library` (both v6), `apple_id`, `hint` | Session state for the sign-in, 2FA and status UI. `authenticated` makes the UI start an incremental sync |
 | `sync_progress` | `zone`, `synced`, `total`, `phase`: `crawl` \| `changes` \| `albums` \| `idle` | Status-bar progress, throttled. `idle` ends a sync, including one that failed |
 | `catalog_batch` | `inserted`, `updated`, `deleted` | Committed catalog changes: a reload signal, coalesced to at most one per second (architecture.md §6) |
+| `library_cleared` | — | v6. Every iCloud row and cached file of the old account is gone; drop what is in memory and reload. Sent before `authenticated` |
 | `albums_updated` | — | Album metadata or membership changed |
 | `locations_updated` | `updated` | Coordinates were backfilled; the map reloads |
 | `asset_ready` | `source_id`, `asset_id`, `tier`, `cache_key`, `rel_path` | A download is in the cache at `rel_path` (relative to the cache root; the UI rejects paths that escape it) |
 | `asset_progress` | `asset_id`, `tier`, `received`, `total` | Byte progress of a large download, throttled |
 | `asset_failed` | `source_id`, `asset_id`, `tier`, `reason` | A download gave up; `reason` is redacted, user-readable text |
 | `shutdown` | `id`, `ok` | Reply to `shutdown` |
-| `error` | `id` (optional), `code`, `message` | `code` is one of `auth`, `network`, `protocol` (unparseable line), `unknown_cmd`, `schema_error`, `schema_too_new`, `schema_migration_failed`. Schema errors are sent before the sidecar exits with status 3. `message` is redacted |
+| `error` | `id` (optional), `code`, `message` | `code` is one of `auth`, `network`, `protocol` (unparseable line), `unknown_cmd`, `schema_error`, `schema_too_new`, `schema_migration_failed`, `clear_library` (v6). Schema errors are sent before the sidecar exits with status 3. `message` is redacted |
+
+## One account per library (v6)
+
+`sources.account_id` records whose iCloud library the catalog holds, as a digest of Apple's
+account number (`dsid`). The Apple ID can't be used: it can be changed. Password sign-in, the
+2FA code and `auth_resume` all end in the same check, before anything is synced, fetched or
+written. A library without an owner adopts the account; another owner gives
+`account_mismatch`, and the sidecar stays offline until the UI sends one of:
+
+- `sign_out` (Cancel): the new session is dropped and the old library stays, browsable
+  offline. Its owner can sign back in and carry on.
+- `clear_library`: `auth_state` `clearing_library`, then the sidecar deletes the rows of
+  `icloud` and `icloud_shared` in short transactions and every cached file the catalog no
+  longer lists, sends `library_cleared`, records the new owner and sends `authenticated`.
+  Local folders and iCloud are never touched.
+
+The owner changes last and the sync positions go first. So after a crash, `sign_out` or an
+`error` halfway, the library still belongs to the old account: the question is asked again,
+and the old owner signing back in gets a full crawl.
 
 ## Capabilities (v2)
 

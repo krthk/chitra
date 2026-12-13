@@ -60,7 +60,7 @@ This is the product's foundation. Every item must respect it.
    - **Optimize Storage** (default, as in v0.1): thumbnails are kept, and full-size images and originals are downloaded on demand into a bounded cache.
    - **Download Originals:** every original is kept on this machine, in a location you choose (for example an external disk).
 4. **Deletes follow iCloud.** A photo deleted anywhere (iPhone, Mac, icloud.com or Chitra) shows up in Chitra's **Recently Deleted**. When iCloud permanently removes it (about 30 days later), Chitra removes its local copies too.
-5. **Local data survives broken sync.** Local data is only removed because of an explicit deletion or expiry from iCloud, protected by a mass-delete guard (F2.14). An expired sign-in, a broken Apple API, a network outage, sign-out or a sync bug never wipe local data. If sync stops working, Chitra keeps working read-only from what's on disk.
+5. **Local data survives broken sync.** Local data is only removed because of an explicit deletion or expiry from iCloud, protected by a mass-delete guard (F2.14). The one exception: when you sign in to a different Apple Account and choose **Clear and Continue**, the old account's library is removed from this machine, never from iCloud. An expired sign-in, a broken Apple API, a network outage, sign-out or a sync bug never wipe local data. If sync stops working, Chitra keeps working read-only from what's on disk.
 6. **Getting photos out:** copy, drag, export, Open with… and a full **Export Library** escape hatch (F2.13).
 7. **Getting photos in:** upload to iCloud (F3.7, low priority).
 8. **Multiple machines:** each machine is an independent iCloud client with its own trusted session, cache and storage mode. iCloud is the only shared state; Chitra never syncs anything between machines itself. Settings travel via dotfiles (`config.toml`).
@@ -102,7 +102,7 @@ These budgets are **product requirements**, not aspirations. They are measured b
 - [ ] Acceptance-criteria table written per the chitra-qa change-risk checklist, with evidence for each row.
 - [ ] CI's `pr` (core journeys included), `sanitizer`, `bench-runtime` and `bench-static` jobs pass on the PR. Report any FAIL or NOT_RUN checks. UI changes also run `./bin/qa release` with the PNGs inspected.
 - [ ] Unit/QML tests added; `bin/test` green; `qmllint` clean. iCloud writes are tested against a mocked CloudKit.
-- [ ] Respects the library model: no Chitra-only user data, and no path that deletes local data except an iCloud deletion or expiry.
+- [ ] Respects the library model: no Chitra-only user data, and no path that deletes local data except an iCloud deletion or expiry, or a confirmed change of account.
 - [ ] Every new shortcut appears in the `?` overlay and the README; all new strings are in `en.json` and `da.json`.
 - [ ] Works offline; cloud-dependent UI degrades gracefully.
 - [ ] Dark, light and RTL screenshots checked (`omarchy agent look app`).
@@ -154,6 +154,8 @@ These decisions explain why the backlog looks the way it does. Don't reopen them
 **QA timing authority (#84).** ✅ **Decided (2026-12-10):** Use hosted CI with timing gates supported by calibration evidence. Structural and memory comparisons gate PRs on the same runner; timing metrics gate only where repeated measurements support useful sensitivity. Other timings remain explicit reports. Defer dedicated performance hardware until evidence shows a need. `bin/qa ci` is optional.
 
 **CI on a public repository.** ✅ **Decided (2026-12-13):** Hosted runners are free now, so all four jobs run on every PR push and every `master` push, and a ruleset requires them before a merge. A PR doesn't have to be up to date with `master` to land; if `master` goes red, it gets fixed or reverted first. `release` and `sync-scale` run nightly. The local container gate is no longer required; `bin/test` is, before pushing. No self-hosted runners.
+
+**Signing in to a different Apple Account (#149).** ✅ **Decided (2026-12-13):** Show a warning and offer to clear the old library. Cancel keeps it, browsable offline. One library belongs to one account; a library that doesn't know its owner yet adopts the next account that signs in, without asking.
 
 **Q1. Write-back to iCloud?** ✅ **Decided:** Yes, for **favorite, hide, delete (to Recently Deleted, with restore) and upload**. If Apple's API breaks, disable it in a release or fix forward. All writes go behind the `icloud.writes` switch and capability flags. Album editing is a separate question (Q15).
 
