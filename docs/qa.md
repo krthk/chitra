@@ -97,7 +97,7 @@ container builds live in `build/container/` with their own sidecar venv and ccac
 separate from host builds. `bin/qa ci` (optional, for reproducing CI or debugging a
 CI-only failure) runs in three phases so nothing competes with the bench: the `pr` and `sanitizer` profiles and the bench builds (base and head) at once, then the
 two bench parts alone, one after the other. ctest runs suites in parallel only when the machine has cores to spare
-(serial on a 2-vCPU CI runner).
+(serial on a 4-vCPU CI runner).
 
 A failed step prints the lines that name the failure and the end of its log, both
 locally and in the CI job log, so a failure can be read without downloading evidence.

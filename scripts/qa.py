@@ -63,7 +63,7 @@ def cmake_configure_command(root: Path, build: Path, profile: str, ccache: str |
 
 def ctest_parallelism(cpus: int) -> int:
     """Suites to run at once. Several suites keep generous wall-clock guards, and a
-    2-vCPU CI runner has no spare core, so parallelism only uses cores to spare."""
+    4-vCPU CI runner has none to spare, so parallelism only uses cores to spare."""
     return max(1, min(8, cpus // 4))
 
 
