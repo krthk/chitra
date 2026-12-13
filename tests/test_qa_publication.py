@@ -62,6 +62,13 @@ class LicensePackagingTests(unittest.TestCase):
         for source in (".github/workflows/release.yml", "packaging/PKGBUILD.in"):
             self.assertIn("sync/LICENSE", (ROOT / source).read_text())
 
+    def test_only_a_pushed_tag_can_publish_a_release(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text()
+        build, publish = workflow.split("\n  publish:\n")
+        self.assertNotIn(": write", build)
+        self.assertNotIn("gh release", build)
+        self.assertIn("\n    if: github.event_name == 'push' && github.ref_type == 'tag'\n", publish)
+
 
 class PublicationFilesTests(unittest.TestCase):
     def test_forced_tracked_data_is_rejected_without_echoing_its_contents(self):
