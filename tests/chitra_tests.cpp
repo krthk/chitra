@@ -2805,7 +2805,7 @@ private slots:
         h.exportTo("crashed", {1, 2});
         QVERIFY(h.sidecar("crash now"));
         QVERIFY(h.waitForAuth("offline"));
-        QTRY_VERIFY2(backend.errorMessage().contains("chitra-sync exited"), qPrintable(backend.errorMessage()));
+        QTRY_VERIFY2(backend.errorMessage().contains("iCloud sync stopped unexpectedly"), qPrintable(backend.errorMessage()));
         QVERIFY2(backend.errorMessage().startsWith("Exported 0 of 2 photos. " + gone), qPrintable(backend.errorMessage()));
     }
 

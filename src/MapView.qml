@@ -28,6 +28,12 @@ Item {
     property bool searchPopupOpen: false
     readonly property bool searchInputFocused: placeSearchInput.activeFocus
 
+    function dismissSearch() {
+        root.searchPopupOpen = false
+        placeSearchInput.focus = false
+        root.forceActiveFocus()
+    }
+
     readonly property string tileStyle: root.lightTheme ? "light" : "dark"
     readonly property color oceanColor: root.lightTheme ? "#CBDCED" : "#101B29"
     readonly property color hudBg: root.lightTheme ? "#EBFFFFFF" : "#E6161C24"
@@ -258,10 +264,7 @@ Item {
                                     if (root.searchResults.length > 0)
                                         root.jumpToSearchResult(root.searchResults[0])
                                 }
-                                Keys.onEscapePressed: {
-                                    root.searchPopupOpen = false
-                                    focus = false
-                                }
+                                Keys.onEscapePressed: root.dismissSearch()
                             }
 
                             Button {

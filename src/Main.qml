@@ -360,6 +360,8 @@ ApplicationWindow {
         onActivated: {
             if (help.opened)
                 help.close()
+            else if (win.inMap && win.activeMapView && win.activeMapView.searchInputFocused)
+                win.activeMapView.dismissSearch()
             else if (backend.viewerOpen && viewerZoom.userZoomed)
                 viewerZoom.zoomToFit()
             else if (backend.viewerOpen)
