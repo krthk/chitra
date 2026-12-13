@@ -1035,6 +1035,70 @@ class QaUiTests : public QObject {
 private slots:
     void initTestCase() { QQuickStyle::setStyle("Material"); }
 
+    void signInActionsWaitForAuth_data() { scrubberViewportAndReflow_data(); }
+
+    // Keep the session check pending across rendered frames. Tests that only waited
+    // for authenticated missed the sign-in flash during startup and reconnection.
+    void signInActionsWaitForAuth() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        for (bool cachedLibrary : {false, true}) {
+            QTemporaryDir script;
+            QVERIFY(syncStatusState(script.path(), "resuming", "idle"));
+            UiHarness ui;
+            ui.localFolders = false;
+            QVERIFY(ui.init("auth-startup-" + QString::fromLatin1(QTest::currentDataTag())
+                                + (cachedLibrary ? "-cached" : "-empty"), language, light,
+                            cachedLibrary ? seedICloudWithParkedLocalFolder
+                                          : std::function<bool(const QString &, const QString &)>(),
+                            syncStatusSidecar(script.path()), true));
+            QTRY_COMPARE(ui.backend->authState(), QString("resuming"));
+            auto *sidebar = named(ui.root, "sidebarSignInButton");
+            auto *empty = named(ui.root, "emptySignInButton");
+            auto *hint = named(ui.root, "emptyHint");
+            QVERIFY(sidebar && empty && hint);
+            settle(ui.window);
+            QVERIFY(!sidebar->isVisible());
+            QVERIFY(!empty->isVisible());
+            QVERIFY(!hint->isVisible());
+            QVERIFY(ui.snapshot("resuming"));
+            if (cachedLibrary) {
+                QTRY_VERIFY(ui.visibleTile("icloud|cloud-0"));
+                ui.verifyTileRenderedColor("icloud|cloud-0", isBluePixel,
+                                           "cached browsing survives the session check");
+            }
+
+            for (const QString &state : {QString("needs_login"), QString("session_expired"),
+                                         QString("needs_2fa"), QString("offline"),
+                                         QString("clearing_library"), QString("authenticated")}) {
+                QVERIFY(syncStatusState(script.path(), state, "idle"));
+                ui.backend->retryAuth();
+                QTRY_COMPARE(ui.backend->authState(), state);
+                settle(ui.window);
+                const bool needsInput = state != "authenticated" && state != "clearing_library";
+                QCOMPARE(sidebar->isVisible(), needsInput);
+                QCOMPARE(empty->isVisible(), needsInput && !cachedLibrary);
+                QCOMPARE(hint->isVisible(), needsInput && !cachedLibrary);
+                if (state == "needs_login") {
+                    click(ui.window, sidebar);
+                    auto *dialog = ui.window->findChild<QObject *>("signInDialog");
+                    QVERIFY(dialog);
+                    QTRY_VERIFY(dialog->property("opened").toBool());
+                    pressKey(ui.window, Qt::Key_Escape);
+                    QTRY_VERIFY(!dialog->property("opened").toBool());
+                }
+                if (state == "needs_2fa") {
+                    auto *dialog = ui.window->findChild<QObject *>("twoFactorDialog");
+                    QVERIFY(dialog);
+                    QTRY_VERIFY(dialog->property("opened").toBool());
+                    pressKey(ui.window, Qt::Key_Escape);
+                    QTRY_VERIFY(!dialog->property("opened").toBool());
+                }
+            }
+            QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+        }
+    }
+
     void otherAccountKeepsOrClearsTheLibrary_data() { scrubberViewportAndReflow_data(); }
 
     // Signed in to another account: nothing happens to the old library until the user
