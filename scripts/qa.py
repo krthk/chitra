@@ -429,6 +429,9 @@ def main():
             # Framework process-lifetime allocations obscure app leaks; test invalid accesses/UB here.
             env.update(ASAN_OPTIONS="detect_leaks=0:halt_on_error=1",
                        UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1")
+        # Seconds for one test suite. The release matrix runs the UI tests in every theme and
+        # language plus the 25k fixture, which takes ~170 s on a hosted runner.
+        suite_timeout = 600 if args.profile == "release" else 180
         stage = sandbox / "stage"
         env["PYTHONPATH"] = str(root / "sync/src")
 
@@ -486,7 +489,7 @@ def main():
                 ("build", ["cmake", "--build", build, f"-j{args.jobs}"]),
                 ("qml-lint", [sys.executable, root / "scripts/qa_lint.py", lint, *sorted((root / "src").glob("*.qml"))]),
                 ("tests", ["dbus-run-session", "--", "ctest", "--test-dir", build, "--output-on-failure",
-                           "--no-tests=error", "--timeout", "180", "--output-junit", artifacts / "ctest.xml",
+                           "--no-tests=error", "--timeout", str(suite_timeout), "--output-junit", artifacts / "ctest.xml",
                            "--parallel", str(ctest_parallelism(os.cpu_count() or 1))]),
                 ("install", ["cmake", "--install", build, "--prefix", stage]),
                 ("installed-smoke", [sys.executable, root / "scripts/qa_smoke.py", stage, artifacts]),
@@ -509,7 +512,7 @@ def main():
                     report["steps"].append({"name": name, "status": "NOT_RUN", "log": ""})
                     continue
                 timeout = (1500 if name in ("bench", "base-build") else 600 if name == "build"
-                           else 240 if name in ("tests", "desktop-ui-tests") else 180)
+                           else 2 * suite_timeout if name in ("tests", "desktop-ui-tests") else 180)
                 result = execute_step(name, command, root, env, artifacts, timeout=timeout)
                 report["steps"].append(result)
                 failed = result["status"] != "PASS"
