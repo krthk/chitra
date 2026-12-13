@@ -59,7 +59,8 @@ target_link_options(chitra PRIVATE $<$<CONFIG:Debug>:-rdynamic>)
 # The tests load the real Main.qml, so they carry the resources too.
 enable_testing()
 # Qt suites also write per-function JUnit here, read by the core-journeys check in
-# scripts/qa.py; ctest itself only knows whole executables.
+# scripts/qa.py; ctest itself only knows whole executables. Time limits belong to the
+# caller (ctest --timeout): a TIMEOUT property here would override them.
 set(CHITRA_TEST_REPORTS "${CMAKE_BINARY_DIR}/test-reports")
 file(MAKE_DIRECTORY "${CHITRA_TEST_REPORTS}")
 function(chitra_qt_test name)
@@ -80,7 +81,7 @@ add_executable(chitra_ui_tests tests/qa_ui_tests.cpp src/resources.qrc)
 find_package(Qt6 REQUIRED COMPONENTS QuickTest)
 target_link_libraries(chitra_ui_tests PRIVATE chitra_core Qt6::Test Qt6::QuickTest)
 chitra_qt_test(chitra_ui_tests)
-set_tests_properties(chitra_ui_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen TIMEOUT 180)
+set_tests_properties(chitra_ui_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
 # Bench harness (F0.1): the synthetic-library generator, the callgrind hot paths and tests. Not installed.
 add_library(chitra_bench_fixture_lib STATIC bench/fixture.cpp bench/fixture.h)

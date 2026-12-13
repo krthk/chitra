@@ -232,6 +232,122 @@ chitra::Backend::Options backendOptions(const QTemporaryDir &dir, bool localFold
     return opts;
 }
 
+// A signed-in library whose originals "a" to "f" download only when the test says so: the
+// sidecar ignores fetch_assets and acts on lines appended to a control file. "cached" has its
+// original on disk already.
+struct ExportHarness {
+    QTemporaryDir dir;
+    FakeFilePicker picker;
+    std::unique_ptr<chitra::Backend> backend;
+
+    bool init() {
+        if (!QDir(dir.path()).mkpath("data") || !QDir(dir.path()).mkpath("cache"))
+            return false;
+        {
+            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+            if (!db.open() || !db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}))
+                return false;
+            QVector<chitra::LightAsset> assets;
+            qint64 capture = 1760000010000LL;
+            for (const char *id : {"cached", "a", "b", "c", "d", "e", "f"}) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = id;
+                a.filename = a.assetId + ".HEIC";
+                a.captureEpochMs = capture--;
+                a.localDay = 20251009;
+                assets.push_back(a);
+            }
+            chitra::CacheManager cache(&db, dir.filePath("cache"));
+            if (!db.syncLocalAssets("icloud", assets)
+                || cache.storeBytes("icloud|cached", chitra::CacheTier::Original, "heic", "original-cached").isEmpty())
+                return false;
+        }
+        const QString fakeSync = dir.filePath("fake-sync");
+        if (!write(control(), "") || !write(fakeSync, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys, threading, time\n"
+            "from pathlib import Path\n"
+            "args = sys.argv[1:]\n"
+            "cache_dir = Path(args[args.index('--cache-dir') + 1])\n"
+            "control = Path(__file__).with_name('control')\n"
+            "def emit(obj):\n"
+            "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
+            "    sys.stdout.flush()\n"
+            "def act(cmd, arg):\n"
+            "    if cmd == 'ready':\n"
+            "        rel = 'originals/dd/ee/' + arg + '.heic'\n"
+            "        p = cache_dir / rel\n"
+            "        p.parent.mkdir(parents=True, exist_ok=True)\n"
+            "        p.write_bytes(('original-' + arg).encode())\n"
+            "        emit({'event': 'asset_ready', 'asset_id': arg, 'tier': 'original', 'cache_key': 'icloud|' + arg, 'rel_path': rel})\n"
+            "    elif cmd == 'fail':\n"
+            "        emit({'event': 'asset_failed', 'asset_id': arg, 'tier': 'original', 'reason': 'CDN said no'})\n"
+            "    elif cmd == 'auth':\n"
+            "        emit({'event': 'auth_state', 'state': arg, 'apple_id': 'test@example.com', 'hint': ''})\n"
+            "    elif cmd == 'crash':\n"
+            "        os._exit(3)\n"
+            "def follow():\n"
+            "    with control.open() as f:\n"
+            "        f.seek(0, 2)\n"
+            "        while True:\n"
+            "            line = f.readline()\n"
+            "            if line:\n"
+            "                act(*line.split())\n"
+            "            else:\n"
+            "                time.sleep(0.01)\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    cmd = msg.get('cmd')\n"
+            "    if cmd == 'hello':\n"
+            "        threading.Thread(target=follow, daemon=True).start()\n"
+            "        emit({'event': 'hello', 'id': msg.get('id'), 'ok': True})\n"
+            "    elif cmd == 'auth_resume':\n"
+            "        act('auth', 'authenticated')\n"
+            "    elif cmd == 'shutdown':\n"
+            "        break\n")))
+            return false;
+        if (!QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner))
+            return false;
+        chitra::Backend::Options opts = backendOptions(dir, false);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = fakeSync;
+        backend = std::make_unique<chitra::Backend>(opts, &picker);
+        return backend->totalCount() == 7 && waitForAuth("authenticated");
+    }
+
+    QString control() const { return dir.filePath("control"); }
+
+    bool sidecar(const QByteArray &line) {
+        QFile f(control());
+        return f.open(QIODevice::WriteOnly | QIODevice::Append) && f.write(line + '\n') == line.size() + 1;
+    }
+
+    bool waitForAuth(const QString &state) {
+        return QTest::qWaitFor([&] { return backend->authState() == state; }, 5000);
+    }
+
+    // Exports the photos at these grid positions (0 = cached, 1 = a, ...) into a folder.
+    QString exportTo(const QString &folder, std::initializer_list<int> indices) {
+        const QString path = dir.filePath(folder);
+        QDir().mkpath(path);
+        backend->clearSelection();
+        for (int i : indices)
+            backend->toggleSelected(i);
+        picker.nextDirectory = path;
+        picker.nextSavePath = path + "/single.heic";
+        backend->exportCurrentOrSelected();
+        return path;
+    }
+};
+
+QStringList filesIn(const QString &folder) {
+    QStringList out;
+    for (const QString &name : QDir(folder).entryList(QDir::Files, QDir::Name))
+        out << name + "=" + QString::fromUtf8(readFile(folder + "/" + name));
+    return out;
+}
+
 // Every file under root with its size, sorted, to prove nothing was removed or rewritten.
 QStringList filesUnder(const QString &root) {
     QStringList found;
@@ -807,6 +923,28 @@ private slots:
         QCOMPARE(newestAdded, 1700000002000LL);
         QCOMPARE(db.countNewSince("local:test", newestAdded, true, &newestAdded), 0);
         QCOMPARE(newestAdded, 0);
+    }
+
+    // Pruning removed photos once scanned the whole source per photo: 25k photos took 30 s (#95).
+    void syncLocalAssetsPrunesLargeSourceQuickly() {
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db");
+        chitra::CatalogDb db(dbPath);
+        QVERIFY(db.open());
+        QVector<chitra::LightAsset> items(25000);
+        for (int i = 0; i < items.size(); ++i) {
+            items[i].assetId = QStringLiteral("a%1").arg(i);
+            items[i].localDay = 20261201;
+        }
+        QVERIFY(db.syncLocalAssets("local:other", {items.last()}));
+        QElapsedTimer timer;
+        timer.start();
+        QVERIFY(db.syncLocalAssets("local:test", items));
+        items.resize(24000);
+        QVERIFY(db.syncLocalAssets("local:test", items));
+        QVERIFY2(timer.elapsed() < 10000, qPrintable(QStringLiteral("two syncs took %1 ms").arg(timer.elapsed())));
+        QCOMPARE(catalogRows(dbPath, "assets"), 24001);
+        QCOMPARE(catalogRows(dbPath, "masters"), 24001); // the other source keeps its row
     }
 
     void cacheManagerTwoTierLruPinsThumbnails() {
@@ -2551,6 +2689,126 @@ private slots:
         QCOMPARE(launched.size(), 3);
     }
 
+    // #152: one export ends in one message that counts every photo, whatever order the cached
+    // copies, downloads and failures finish in.
+    void backendExportReportsOneResult() {
+        ExportHarness h;
+        QVERIFY(h.init());
+        chitra::Backend &backend = *h.backend;
+
+        // A failure, then successes.
+        QString out = h.exportTo("one", {0, 1, 2});
+        QCOMPARE(backend.noticeMessage(), QString("Downloading 2 originals for export…"));
+        QTRY_COMPARE(filesIn(out), QStringList{"cached.HEIC=original-cached"});
+        QVERIFY(h.sidecar("fail a"));
+        QTRY_VERIFY(backend.debugLogs().join('\n').contains("icloud|a original"));
+        QCOMPARE(backend.errorMessage(), QString()); // still waiting for b
+        QVERIFY(h.sidecar("ready b"));
+        QTRY_COMPARE(backend.errorMessage(), QString("Exported 2 of 3 photos. CDN said no"));
+        QCOMPARE(filesIn(out), QStringList({"b.HEIC=original-b", "cached.HEIC=original-cached"}));
+
+        // A success, then a failure. "a" can be tried again.
+        out = h.exportTo("two", {3, 1});
+        QVERIFY(h.sidecar("ready c"));
+        QTRY_COMPARE(filesIn(out), QStringList{"c.HEIC=original-c"});
+        QVERIFY(backend.errorMessage().isEmpty());
+        QVERIFY(h.sidecar("fail a"));
+        QTRY_COMPARE(backend.errorMessage(), QString("Exported 1 of 2 photos. CDN said no"));
+
+        // Every photo fails.
+        h.exportTo("three", {1, 4});
+        QVERIFY(h.sidecar("fail a"));
+        QVERIFY(h.sidecar("fail d"));
+        QTRY_COMPARE(backend.errorMessage(), QString("Exported 0 of 2 photos. CDN said no"));
+
+        // Every photo works.
+        h.exportTo("four", {0, 4});
+        QVERIFY(h.sidecar("ready d"));
+        QTRY_COMPARE(backend.noticeMessage(), QString("Exported 2 photos"));
+        QCOMPARE(backend.errorMessage(), QString());
+
+        // One photo, by name.
+        h.exportTo("five", {5});
+        QVERIFY(h.sidecar("fail e"));
+        QTRY_COMPARE(backend.errorMessage(), QString("Could not export single.heic. CDN said no"));
+        out = h.exportTo("five", {5});
+        QVERIFY(h.sidecar("ready e"));
+        QTRY_COMPARE(backend.noticeMessage(), QString("Exported single.heic"));
+        QCOMPARE(filesIn(out), QStringList{"single.heic=original-e"});
+
+        // The folder goes away before the download lands.
+        out = h.exportTo("six", {0, 6});
+        QTRY_COMPARE(filesIn(out), QStringList{"cached.HEIC=original-cached"});
+        QVERIFY(QDir(out).removeRecursively());
+        QVERIFY(h.sidecar("ready f"));
+        QTRY_VERIFY2(backend.errorMessage().startsWith("Exported 1 of 2 photos. "), qPrintable(backend.errorMessage()));
+    }
+
+    void backendOverlappingExportsKeepTheirResults() {
+        ExportHarness h;
+        QVERIFY(h.init());
+        chitra::Backend &backend = *h.backend;
+
+        // The same photo in two exports: one download serves both.
+        const QString one = h.exportTo("one", {1, 2});
+        const QString two = h.exportTo("two", {1, 3});
+        QVERIFY(h.sidecar("ready a"));
+        QTRY_COMPARE(filesIn(one), QStringList{"a.HEIC=original-a"});
+        QTRY_COMPARE(filesIn(two), QStringList{"a.HEIC=original-a"});
+        // The second export's success must not hide the first one's failure.
+        QVERIFY(h.sidecar("fail b"));
+        QTRY_COMPARE(backend.errorMessage(), QString("Exported 1 of 2 photos. CDN said no"));
+        QVERIFY(h.sidecar("ready c"));
+        QTRY_COMPARE(backend.errorMessage(),
+                     QString("Exported 1 of 2 photos. CDN said no\nExported 2 photos"));
+
+        // Dismissed is dismissed: a later success is a plain notice.
+        backend.clearNotice();
+        h.exportTo("three", {0, 1});
+        QTRY_COMPARE(backend.noticeMessage(), QString("Exported 2 photos"));
+        QCOMPARE(backend.errorMessage(), QString());
+
+        // Into one folder, a name still being downloaded is taken.
+        const QString shared = h.exportTo("shared", {4, 5});
+        h.exportTo("shared", {4, 6});
+        QVERIFY(h.sidecar("ready d"));
+        QTRY_COMPARE(filesIn(shared), QStringList({"d.HEIC=original-d", "d_1.HEIC=original-d"}));
+    }
+
+    // Downloads that can no longer arrive end the export instead of leaving it waiting.
+    void backendExportFinishesWhenICloudGoesAway() {
+        const QString gone = "iCloud is offline or signed out.";
+        ExportHarness h;
+        QVERIFY(h.init());
+        chitra::Backend &backend = *h.backend;
+
+        QString out = h.exportTo("expired", {0, 1});
+        QTRY_COMPARE(filesIn(out), QStringList{"cached.HEIC=original-cached"});
+        QVERIFY(h.sidecar("auth session_expired"));
+        QTRY_COMPARE(backend.errorMessage(), "Exported 1 of 2 photos. " + gone);
+        QCOMPARE(filesIn(out), QStringList{"cached.HEIC=original-cached"});
+
+        // Started while signed out: the sidecar would queue it until the next sign-in.
+        h.exportTo("still-expired", {0, 1});
+        QTRY_COMPARE(backend.errorMessage(), "Exported 1 of 2 photos. " + gone);
+        h.exportTo("still-expired-single", {1});
+        QTRY_COMPARE(backend.errorMessage(), "Could not export single.heic. " + gone);
+
+        QVERIFY(h.sidecar("auth authenticated"));
+        QVERIFY(h.waitForAuth("authenticated"));
+        h.exportTo("signed-out", {1, 2});
+        backend.signOut();
+        QTRY_COMPARE(backend.errorMessage(), "Exported 0 of 2 photos. " + gone);
+
+        QVERIFY(h.sidecar("auth authenticated"));
+        QVERIFY(h.waitForAuth("authenticated"));
+        h.exportTo("crashed", {1, 2});
+        QVERIFY(h.sidecar("crash now"));
+        QVERIFY(h.waitForAuth("offline"));
+        QTRY_VERIFY2(backend.errorMessage().contains("chitra-sync exited"), qPrintable(backend.errorMessage()));
+        QVERIFY2(backend.errorMessage().startsWith("Exported 0 of 2 photos. " + gone), qPrintable(backend.errorMessage()));
+    }
+
     void localFoldersFlagReadsSettingsThenEnvironment() {
         QTemporaryDir dir;
         const QByteArray savedEnv = qgetenv("CHITRA_EXPERIMENTAL_LOCAL_FOLDERS");
@@ -2734,6 +2992,55 @@ private slots:
             QTest::qWait(100);
             QCOMPARE(capsOf(backend), QStringList());
         }
+    }
+
+    // The sidecar drops its queue on sign-out, so whatever waited for it must say so
+    // instead of loading forever.
+    void signOutFailsWhatWasStillDownloading() {
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(dir.filePath("data")));
+        QVERIFY(QDir().mkpath(dir.filePath("cache")));
+        {
+            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+            QVERIFY(db.open());
+            chitra::SourceInfo src;
+            src.sourceId = "icloud";
+            src.kind = "icloud";
+            src.label = "iCloud Photos";
+            QVERIFY(db.upsertSource(src));
+            chitra::LightAsset a;
+            a.sourceId = "icloud";
+            a.assetId = "clip";
+            a.filename = "IMG_0001.MOV";
+            a.captureEpochMs = 1700000000000LL;
+            a.localDay = 20231114;
+            a.flags = chitra::FlagVideo;
+            QVERIFY(db.syncLocalAssets("icloud", {a}));
+        }
+        const QString fakeSync = dir.filePath("fake-sync");
+        QVERIFY(write(fakeSync, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "for line in sys.stdin:\n"
+            "    cmd = json.loads(line).get('cmd')\n"
+            "    if cmd == 'auth_resume':\n"
+            "        print(json.dumps({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com'}), flush=True)\n"
+            "    elif cmd == 'shutdown':\n"
+            "        break\n")));
+        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        chitra::Backend::Options opts = backendOptions(dir, false);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = fakeSync;
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        backend.openViewer(0);
+        QVERIFY(backend.viewerMediaLoading());
+
+        backend.signOut();
+        QVERIFY(!backend.viewerMediaLoading());
+        QVERIFY(backend.viewerMediaError().contains("Sync stopped"));
+        QCOMPARE(backend.totalCount(), 1);
     }
 
     // Pause Sync with a mocked sidecar: a paused library never asks for a catalog sync

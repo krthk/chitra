@@ -177,6 +177,8 @@ void ICloudSource::signOut() {
     m_authHint.clear();
     m_authState = QStringLiteral("needs_login");
     emit authRequired(m_authState, m_authHint);
+    // The sidecar drops everything it was asked for.
+    emit workStopped();
 }
 
 void ICloudSource::setSyncPaused(bool paused) {
@@ -210,7 +212,7 @@ void ICloudSource::requestAssets(const QStringList &assetIds, CacheTier tier, bo
     if (assetIds.isEmpty())
         return;
     // A sidecar still starting takes the command (QProcess buffers it, as for hello and
-    // auth_resume in start()); a failed start fails every waiter through processStopped.
+    // auth_resume in start()); a failed start fails every waiter through workStopped.
     // Only a sidecar that isn't there at all is offline.
     if (m_process.state() == QProcess::NotRunning) {
         for (const QString &id : assetIds) {
@@ -302,7 +304,7 @@ void ICloudSource::onProcessFinished(int exitCode, QProcess::ExitStatus exitStat
     m_authState = QStringLiteral("offline");
     emit authRequired(m_authState, QString());
     emit syncProgress(sourceId(), 0, 0, QStringLiteral("idle"));
-    emit processStopped();
+    emit workStopped();
     // A schema error event already explains why the sidecar quit; keep that message on screen.
     if ((exitStatus != QProcess::NormalExit || exitCode != 0) && !m_schemaErrorReported)
         emit errorOccurred(QStringLiteral("chitra-sync exited (%1)").arg(exitCode));
@@ -316,7 +318,7 @@ void ICloudSource::onProcessError(QProcess::ProcessError error) {
     m_authState = QStringLiteral("offline");
     emit authRequired(m_authState, QString());
     emit syncProgress(sourceId(), 0, 0, QStringLiteral("idle"));
-    emit processStopped();
+    emit workStopped();
     emit errorOccurred(QStringLiteral("chitra-sync process error (%1)").arg(static_cast<int>(error)));
 }
 

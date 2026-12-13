@@ -378,6 +378,7 @@ The full contract, **Sync Protocol v4**, with every command, event, field and th
   unsupported streams fall back to complete downloads, and partial streams are
   never recorded as cached files. See the protocol for cancellation and limits.
 - Versions only add things; each end ignores what it doesn't know.
+- **Sign-out.** One `SyncServer` instance serves one session. Sign-out closes its catalog connection first (so a sync cut off halfway can't save a position past changes it never stored), then its pyicloud session (`SessionGuard`), deletes the session files, and hands the streams to a new instance. Requests that still hang keep only the retired instance alive; their results can't reach the files, the catalog or the UI. The UI fails whatever was waiting for a download.
 - **Capabilities (F0.6, v2).** After `hello` and after every `auth_state`, the sidecar sends `capabilities` (`canFavorite`, `canHide`, `canDelete`, `canUpload`, `canAlbums`). Each is true only when the UI's `icloud.writes` switch (sent with `hello`) is on, the session is usable, and the sidecar implements that write. The UI enables write actions from these flags (`Backend.canFavorite` …) and treats everything as off until told otherwise and whenever the sidecar stops.
 
 **`catalog_batch` coalescing (F0.8b, backward compatible).** The sidecar sends `catalog_batch` only after the changes it reports are committed. The first change after a quiet period is sent at once, so the first crawl page still appears immediately; after that, changes are summed and sent at most once per second (`CATALOG_BATCH_MIN_INTERVAL_SEC`). Anything pending is always sent before `sync_progress` with `phase: "idle"`, including when a sync stops on an error, so a reload on the idle transition sees every change. The counts in an event are totals since the previous event. `deleted` counts rows that went from shown to deleted exactly once each; `inserted` and `updated` stay approximate, as before (`updated` is always 0 and changed rows count as `inserted`). The UI only uses the event as a reload signal, and a consumer that sums the counts gets the same totals as before. At 300k assets the initial crawl sends 7–8 events instead of 1,501.
@@ -518,6 +519,11 @@ sequenceDiagram
     Cache->>Cache: Stage reflink or copy under cache/drag/<batch>/<real name> (I/O pool)
     Cache-->>QML: QDrag with text/uri-list + preview (count badge)
 ```
+
+One export ends in one message that counts every photo, however its files finish (cached copy,
+download, write error). A failed export stays on screen until it is dismissed or the next
+action; another export's success is added below it. When the iCloud session ends or the
+sidecar stops, photos still downloading count as failed, so an export never waits forever.
 
 Drag-out hands other apps a file they can use, not necessarily the original: HEIC, RAW,
 edited photos and Live Photo stills go out as iCloud's display JPEG (the viewer's image,

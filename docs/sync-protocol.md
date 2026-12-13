@@ -78,7 +78,7 @@ returns; pending lookups are coalesced rather than spawning unbounded workers.
 | `auth_resume` | `apple_id` (optional; else the one saved in the keyring) | Reuse the cached trusted session. Never prompts or sends a password |
 | `auth_login` | `apple_id`, `password` | SRP login. The password lives in memory only and is never logged |
 | `auth_2fa` | `code` | Submit the 6-digit code and trust the session |
-| `sign_out` | — | Drop the session cookies and saved Apple ID. Never touches the catalog or cache |
+| `sign_out` | — | Stop all work, drop the session cookies and saved Apple ID, then `sync_progress` `idle` and `auth_state` `needs_login`. Queued downloads are dropped without an `asset_failed` each. A request that is still running is not waited for; its result is discarded. Never touches the catalog or cache |
 | `sync_start` | `mode`: `incremental` \| `full` | Start a sync unless one is running; ignored while signed out. One that arrives while a stopped sync winds down runs right after it |
 | `sync_stop` | — | v3. Stop the running sync at its next checkpoint (an interrupted crawl resumes from there on the next `sync_start`), then `sync_progress` `idle`. Drops a `sync_start` queued behind an earlier stop. Downloads are unaffected. A no-op when nothing runs |
 | `fetch_assets` | `tier`: `thumb` \| `preview_source` \| `display` \| `original` \| `video`, `asset_ids`, `priority`: `high` \| `normal` | Queue downloads (see the download queue in architecture.md §6) |

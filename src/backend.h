@@ -473,9 +473,26 @@ private:
     void cancelActiveViewportThumbs();
     void requestAssetFromSource(const QString &sourceId, const QString &assetId, CacheTier tier, bool highPriority);
     void cancelAssetFromSource(const QString &sourceId, const QString &assetId, CacheTier tier);
-    void performSingleExport(const LightAsset &asset, const QString &destPath);
+    // One export command: cached files, downloads and copy errors end in a single message.
+    struct ExportRun {
+        int total = 0;
+        int finished = 0; // includes failed
+        int failed = 0;
+        QString firstError;
+    };
+    struct WaitingExport {
+        QString destPath;
+        std::shared_ptr<ExportRun> run;
+    };
     void performBatchExport(const QVector<LightAsset> &assets, const QString &destDir);
-    void startAsyncFileCopy(const QString &srcPath, const QString &destPath);
+    void startExport(const QVector<QPair<LightAsset, QString>> &items); // asset -> destPath
+    void copyExportFiles(const std::shared_ptr<ExportRun> &run, const QVector<QPair<QString, QString>> &copies);
+    void finishExportFiles(const std::shared_ptr<ExportRun> &run, const QStringList &destPaths, int failed,
+                           const QString &error);
+    QVector<WaitingExport> takeWaitingExports(const QString &key);
+    void failWaitingExports();
+    void showExportMessage(const QString &msg);
+    bool canDownload() const;
     void startAsyncClipboardCopy(const QString &localPath);
     void startAsyncClipboardFileCopy(const dragout::Source &src);
     static void copyBytesAtomically(const QString &srcPath, const QString &destPath, QString *errorOut);
@@ -585,7 +602,9 @@ private:
 
     PickerPurpose m_pickerPurpose = PickerPurpose::None;
     QVector<LightAsset> m_pendingExportAssets;
-    QHash<QString, QString> m_waitingExportFiles; // compositeKey -> destPath
+    QMultiHash<QString, WaitingExport> m_waitingExportFiles; // compositeKey -> originals being downloaded
+    QSet<QString> m_exportDests;                             // destinations of unfinished exports
+    QStringList m_exportFailures;                            // results still shown as an error
     QString m_waitingClipboardKey;
     dragout::Source m_waitingClipboardSource; // its fetchTier: Display for a photo, Video for a video
 

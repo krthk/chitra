@@ -14,6 +14,7 @@
 #include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLocale>
 #include <QMetaObject>
 #include <QPair>
 #include <QSaveFile>
@@ -264,7 +265,7 @@ void Backend::initialize(bool autoStartICloud) {
         const PickerPurpose purpose = m_pickerPurpose;
         m_pickerPurpose = PickerPurpose::None;
         if (purpose == PickerPurpose::ExportSingleFile && !m_pendingExportAssets.isEmpty()) {
-            performSingleExport(m_pendingExportAssets.first(), path);
+            startExport({{m_pendingExportAssets.first(), path}});
             m_pendingExportAssets.clear();
         }
     });
@@ -337,10 +338,10 @@ void Backend::initialize(bool autoStartICloud) {
     connect(m_icloudSource.get(), &ICloudSource::debugLogLine, this, [this](const QString &line) {
         appendDebugLog(line);
     });
-    connect(m_icloudSource.get(), &ICloudSource::processStopped, this, [this] {
+    connect(m_icloudSource.get(), &ICloudSource::workStopped, this, [this] {
         if (m_previews)
             m_previews->offline();
-        appendDebugLog(QStringLiteral("iCloud sync process stopped."));
+        appendDebugLog(QStringLiteral("iCloud downloads stopped."));
         failPendingTransfersForSource(QStringLiteral("icloud"));
         failPendingTransfersForSource(QStringLiteral("icloud_shared"));
     });
@@ -500,9 +501,9 @@ void Backend::attachSource(PhotoSource *source) {
                     }
                 }
 
-                if (tier == CacheTier::Original && m_waitingExportFiles.contains(key)) {
-                    const QString destPath = m_waitingExportFiles.take(key);
-                    startAsyncFileCopy(localPath, destPath);
+                if (tier == CacheTier::Original) {
+                    for (const WaitingExport &item : takeWaitingExports(key))
+                        copyExportFiles(item.run, {{localPath, item.destPath}});
                 }
 
                 onDragAssetReady(key, tier, localPath);
@@ -577,9 +578,9 @@ void Backend::attachSource(PhotoSource *source) {
                              : tier == CacheTier::Video ? tr("Download failed.")
                                                         : tr("Could not decode image for clipboard."));
                 }
-                if (tier == CacheTier::Original && m_waitingExportFiles.contains(key)) {
-                    m_waitingExportFiles.remove(key);
-                    setError(reason.isEmpty() ? tr("Download failed.") : reason);
+                if (tier == CacheTier::Original) {
+                    for (const WaitingExport &item : takeWaitingExports(key))
+                        finishExportFiles(item.run, {item.destPath}, 1, reason.isEmpty() ? tr("Download failed.") : reason);
                 }
                 onDragAssetFailed(key, tier, reason);
                 if (tier == CacheTier::Original && m_viewerOriginalLoading && key == m_viewerOriginalKey) {
@@ -666,6 +667,8 @@ void Backend::attachSource(PhotoSource *source) {
         if (stateChanged)
             appendDebugLog(QStringLiteral("Auth state -> %1").arg(state));
         emit authChanged();
+        if (!canDownload())
+            failWaitingExports();
         if (stateChanged && state == QLatin1String("authenticated"))
             requestMissingAlbumCovers();
     });
@@ -685,17 +688,6 @@ void Backend::failPendingTransfersForSource(const QString &sourceId) {
         m_waitingClipboardKey.clear();
         setError(tr("Sync stopped before clipboard copy completed."));
     }
-    bool hadExports = false;
-    for (auto it = m_waitingExportFiles.begin(); it != m_waitingExportFiles.end();) {
-        if (it.key().startsWith(prefix)) {
-            it = m_waitingExportFiles.erase(it);
-            hadExports = true;
-        } else {
-            ++it;
-        }
-    }
-    if (hadExports)
-        setError(tr("Sync stopped before export completed."));
 
     if (m_dragOut.active) {
         for (auto it = m_dragOut.pending.cbegin(); it != m_dragOut.pending.cend(); ++it) {
@@ -2642,26 +2634,110 @@ void Backend::startAsyncClipboardFileCopy(const dragout::Source &src) {
     });
 }
 
-void Backend::startAsyncFileCopy(const QString &srcPath, const QString &destPath) {
+void Backend::startExport(const QVector<QPair<LightAsset, QString>> &items) {
+    auto run = std::make_shared<ExportRun>();
+    run->total = int(items.size());
+    QVector<QPair<QString, QString>> copies;
+    QVector<LightAsset> toDownload;
+    for (const auto &[asset, destPath] : items) {
+        m_exportDests.insert(destPath);
+        const QString srcPath = resolveExportableFile(asset);
+        if (srcPath.isEmpty()) {
+            m_waitingExportFiles.insert(asset.compositeKey(), {destPath, run});
+            toDownload.push_back(asset);
+        } else {
+            copies.push_back({srcPath, destPath});
+        }
+    }
+
+    if (!copies.isEmpty())
+        copyExportFiles(run, copies);
+    if (toDownload.isEmpty())
+        return;
+    showExportMessage(run->total == 1 ? tr("Downloading original for export…")
+                                      : tr("Downloading %Ln originals for export…", "", int(toDownload.size())));
+    // Signed out, the sidecar would hold these until the next sign-in.
+    if (!canDownload()) {
+        failWaitingExports();
+        return;
+    }
+    for (const LightAsset &asset : std::as_const(toDownload))
+        requestAssetFromSource(asset.sourceId, asset.assetId, CacheTier::Original, true);
+}
+
+void Backend::copyExportFiles(const std::shared_ptr<ExportRun> &run, const QVector<QPair<QString, QString>> &copies) {
     auto locker = std::make_shared<QEventLoopLocker>();
     QPointer<Backend> self(this);
-    m_ioPool.start([self, srcPath, destPath, locker] {
-        QString err;
-        copyBytesAtomically(srcPath, destPath, &err);
+    m_ioPool.start([self, run, copies, locker] {
+        int failed = 0;
+        QString firstErr;
+        for (const auto &[srcPath, destPath] : copies) {
+            QString err;
+            copyBytesAtomically(srcPath, destPath, &err);
+            if (!err.isEmpty() && ++failed == 1)
+                firstErr = err;
+        }
         if (!self)
             return;
         QMetaObject::invokeMethod(
             self.data(),
-            [self, destPath, err, locker] {
+            [self, run, copies, failed, firstErr, locker] {
                 if (!self)
                     return;
-                if (!err.isEmpty())
-                    self->setError(err);
-                else
-                    self->setNotice(tr("Exported %1").arg(QFileInfo(destPath).fileName()));
+                QStringList destPaths;
+                for (const auto &copy : copies)
+                    destPaths << copy.second;
+                self->finishExportFiles(run, destPaths, failed, firstErr);
             },
             Qt::QueuedConnection);
     });
+}
+
+void Backend::finishExportFiles(const std::shared_ptr<ExportRun> &run, const QStringList &destPaths, int failed,
+                                const QString &error) {
+    for (const QString &destPath : destPaths)
+        m_exportDests.remove(destPath);
+    run->finished += int(destPaths.size());
+    run->failed += failed;
+    if (failed > 0 && run->firstError.isEmpty())
+        run->firstError = error;
+    if (run->finished < run->total)
+        return;
+
+    const QString fileName = QFileInfo(destPaths.last()).fileName();
+    if (run->failed == 0) {
+        showExportMessage(run->total == 1 ? tr("Exported %1").arg(fileName)
+                                          : tr("Exported %Ln photos", "", run->total));
+        return;
+    }
+    m_exportFailures << (run->total == 1
+                             ? tr("Could not export %1. %2").arg(fileName, run->firstError)
+                             : tr("Exported %1 of %Ln photos. %2", "", run->total)
+                                   .arg(QLocale().toString(run->total - run->failed), run->firstError));
+    setError({});
+}
+
+QVector<Backend::WaitingExport> Backend::takeWaitingExports(const QString &key) {
+    const QVector<WaitingExport> items = m_waitingExportFiles.values(key);
+    m_waitingExportFiles.remove(key);
+    return items;
+}
+
+void Backend::failWaitingExports() {
+    const auto waiting = std::exchange(m_waitingExportFiles, {});
+    for (const WaitingExport &item : waiting)
+        finishExportFiles(item.run, {item.destPath}, 1, tr("iCloud is offline or signed out."));
+}
+
+bool Backend::canDownload() const {
+    return m_authState == QLatin1String("authenticated") || m_authState == QLatin1String("resuming");
+}
+
+void Backend::showExportMessage(const QString &msg) {
+    if (m_exportFailures.isEmpty())
+        setNotice(msg);
+    else
+        setError(msg);
 }
 
 QString Backend::resolveExportableFile(const LightAsset &asset) const {
@@ -2698,6 +2774,7 @@ void Backend::exportCurrentOrSelected() {
     if (targets.isEmpty())
         return;
 
+    m_exportFailures.clear(); // the user has moved on from earlier results
     m_pendingExportAssets = targets;
     if (targets.size() == 1) {
         m_pickerPurpose = PickerPurpose::ExportSingleFile;
@@ -2709,24 +2786,11 @@ void Backend::exportCurrentOrSelected() {
     }
 }
 
-void Backend::performSingleExport(const LightAsset &asset, const QString &destPath) {
-    const QString srcPath = resolveExportableFile(asset);
-    if (srcPath.isEmpty()) {
-        m_waitingExportFiles.insert(asset.compositeKey(), destPath);
-        setNotice(tr("Downloading original for export…"));
-        requestAssetFromSource(asset.sourceId, asset.assetId, CacheTier::Original, true);
-        return;
-    }
-
-    startAsyncFileCopy(srcPath, destPath);
-}
-
 void Backend::performBatchExport(const QVector<LightAsset> &assets, const QString &destDir) {
     const QDir targetDir(destDir);
     const QString expectedDir = QDir::cleanPath(targetDir.absolutePath());
     QSet<QString> claimedPaths;
-    QVector<QPair<QString, QString>> readyCopies;
-    QVector<LightAsset> toDownload;
+    QVector<QPair<LightAsset, QString>> items;
 
     for (const LightAsset &asset : assets) {
         const QString baseName = sanitizeExportFilename(asset.filename, asset.assetId);
@@ -2734,10 +2798,10 @@ void Backend::performBatchExport(const QVector<LightAsset> &assets, const QStrin
         const QString stem = fi.completeBaseName().isEmpty() ? QStringLiteral("photo") : fi.completeBaseName();
         const QString suffix = fi.suffix();
 
-        // Guarantee unique destination path across both existing disk files AND queued batch items.
+        // Unique across files on disk, this batch, and exports that are still running.
         QString destPath = targetDir.filePath(baseName);
         int counter = 1;
-        while (QFileInfo::exists(destPath) || claimedPaths.contains(destPath)) {
+        while (QFileInfo::exists(destPath) || claimedPaths.contains(destPath) || m_exportDests.contains(destPath)) {
             const QString candidate = suffix.isEmpty()
                 ? QStringLiteral("%1_%2").arg(stem).arg(counter)
                 : QStringLiteral("%1_%2.%3").arg(stem).arg(counter).arg(suffix);
@@ -2746,57 +2810,13 @@ void Backend::performBatchExport(const QVector<LightAsset> &assets, const QStrin
         }
         if (QDir::cleanPath(QFileInfo(destPath).absolutePath()) != expectedDir) {
             setError(tr("Selected location is not a local file path."));
-            continue;
+            return;
         }
         claimedPaths.insert(destPath);
 
-        const QString srcPath = resolveExportableFile(asset);
-        if (srcPath.isEmpty()) {
-            m_waitingExportFiles.insert(asset.compositeKey(), destPath);
-            toDownload.push_back(asset);
-        } else {
-            readyCopies.push_back({srcPath, destPath});
-        }
+        items.push_back({asset, destPath});
     }
-
-    const int queued = toDownload.size();
-    if (!readyCopies.isEmpty()) {
-        auto locker = std::make_shared<QEventLoopLocker>();
-        QPointer<Backend> self(this);
-        m_ioPool.start([self, readyCopies, queued, locker] {
-            int exportedNow = 0;
-            QString firstErr;
-            for (const auto &pair : readyCopies) {
-                QString err;
-                copyBytesAtomically(pair.first, pair.second, &err);
-                if (!err.isEmpty()) {
-                    if (firstErr.isEmpty())
-                        firstErr = err;
-                } else {
-                    ++exportedNow;
-                }
-            }
-            if (!self)
-                return;
-            QMetaObject::invokeMethod(
-                self.data(),
-                [self, exportedNow, queued, firstErr, locker] {
-                    if (!self)
-                        return;
-                    if (!firstErr.isEmpty())
-                        self->setError(firstErr);
-                    else if (queued == 0 && exportedNow > 0)
-                        self->setNotice(tr("Exported %Ln photos", "", exportedNow));
-                },
-                Qt::QueuedConnection);
-        });
-    }
-
-    if (queued > 0) {
-        setNotice(tr("Downloading %Ln originals for export…", "", queued));
-        for (const LightAsset &asset : toDownload)
-            requestAssetFromSource(asset.sourceId, asset.assetId, CacheTier::Original, true);
-    }
+    startExport(items);
 }
 
 void Backend::copyBytesAtomically(const QString &srcPath, const QString &destPath, QString *errorOut) {
@@ -3227,6 +3247,7 @@ void Backend::signOut() {
 
 void Backend::clearNotice() {
     m_noticeTimer.stop();
+    m_exportFailures.clear();
     if (!m_errorMessage.isEmpty() || !m_noticeMessage.isEmpty()) {
         m_errorMessage.clear();
         m_noticeMessage.clear();
@@ -3258,6 +3279,7 @@ void Backend::appendDebugLog(const QString &line) {
 }
 
 void Backend::setNotice(const QString &msg) {
+    m_exportFailures.clear();
     m_errorMessage.clear();
     m_noticeMessage = msg;
     if (!m_noticeMessage.isEmpty())
@@ -3269,7 +3291,11 @@ void Backend::setNotice(const QString &msg) {
 
 void Backend::setError(const QString &msg) {
     m_noticeTimer.stop();
-    m_errorMessage = msg;
+    // A failed export stays readable when something else goes wrong or another export ends.
+    QStringList lines = m_exportFailures;
+    if (!msg.isEmpty())
+        lines << msg;
+    m_errorMessage = lines.join(QLatin1Char('\n'));
     emit noticeChanged();
 }
 
