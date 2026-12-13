@@ -152,18 +152,26 @@ def check_sidecar(python: Path, temp: Path) -> None:
     # No PYTHONPATH: the sidecar must find chitra_sync and its SQL where it is installed.
     env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
     probe = run([python, "-P", "-c",
-                 "import json, chitra_sync, chitra_sync.schema as s; d = s._default_dir(); "
+                 "import json, importlib.metadata as m, chitra_sync, chitra_sync.schema as s; "
+                 "d = s._default_dir(); package = m.distribution('chitra-sync'); "
                  "print(json.dumps({'module': chitra_sync.__file__, 'migrations': str(d), "
+                 "'license': package.metadata.get('License-Expression'), "
+                 "'license_text': package.read_text('licenses/LICENSE'), "
                  "'files': {e.name: e.read_bytes().hex() for e in d.iterdir() if e.name.endswith('.sql')}}))"],
                 env)
     if probe.returncode != 0:
         raise SystemExit("installed sidecar cannot load chitra_sync.schema")
     info = json.loads(probe.stdout.strip().splitlines()[-1])
+    source_tree = str(ROOT / "sync/src")
+    editable = info["module"].startswith(source_tree)
+    # uv's editable metadata declares License-File but leaves the notice in the
+    # source project. A distributed wheel must contain its own copy.
+    if info["license"] != "MIT" or (not editable and info["license_text"] != (ROOT / "LICENSE").read_text()):
+        raise SystemExit("installed sidecar is missing its MIT license metadata or notice")
     shared = {p.name: p.read_bytes().hex() for p in SHARE_MIGRATIONS.glob("*.sql")}
     if info["files"] != shared:
         raise SystemExit(f"installed sidecar's migrations ({sorted(info['files'])}) differ from share/migrations")
-    source_tree = str(ROOT / "sync/src")
-    mode = "editable install (source tree via symlinks)" if info["module"].startswith(source_tree) \
+    mode = "editable install (source tree via symlinks)" if editable \
         else "packaged install (wheel contents)"
     print(f"sidecar loads {len(shared)} migrations from {info['migrations']} — {mode}")
 

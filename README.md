@@ -1,61 +1,116 @@
 # Chitra
 
-**An unofficial, native iCloud Photos client for Linux.** Fast, keyboard-first, and usable offline from what's already on disk.
+**An unofficial, native iCloud Photos client for Linux.** Browse your library,
+view photos and videos, and copy or export originals from a keyboard-first Qt app.
+Cached photos remain available offline.
 
-![The Chitra photo grid, with a synthetic library](docs/screenshot.png)
+[Getting started](#getting-started) · [Contributing](CONTRIBUTING.md) ·
+[Report a bug](https://github.com/krthk/chitra/issues/new/choose) ·
+[Security](SECURITY.md)
 
-> **Alpha.** Chitra is developed and tested on Arch Linux with [Omarchy](https://omarchy.org) (Hyprland, Wayland). Other setups are untested. There are no releases yet; build it from source.
->
-> **Not affiliated with, endorsed by or supported by Apple.** Chitra signs in through the same private web services as icloud.com, using [pyicloud](https://github.com/timlaing/pyicloud). Apple can change or block them at any time, and using them is at your own risk. Don't make Chitra the only copy of your photos. Apple, iCloud, iPhone and Apple Photos are trademarks of Apple Inc.
+![Chitra browsing a synthetic photo library](docs/screenshot.png)
 
-## What it does
+> **Alpha software.** Developed and tested on Arch Linux with
+> [Omarchy](https://omarchy.org), Hyprland and Wayland. Other desktop environments
+> and distributions are untested. There are no packaged releases yet; build from source.
 
-- **Opens fast and stays fast.** Built in C++ and Qt Quick for libraries of 300,000 photos: instant grid, smooth scrolling, a year/month timeline, and no CPU use while idle.
-- **Syncs your iCloud library newest first**, including iCloud Shared Library, albums, folders and Shared Albums. It syncs when you focus the window or press `R`, never in the background. `Shift+R`, or the switch behind the sidebar's sync icon, pauses it, and it stays paused after a restart.
-- **Shows what's new.** Photos added to iCloud since you last looked get a dot and an "N new" badge; click it to jump to the newest. The marks clear the next time you switch views or return to the window after seeing them.
-- **Plays everything in the app:** HEIC, Live Photos and videos, with zoom down to the original's pixels.
-- **Places map** (`P`) with photo clusters and place search, drawn from a bundled offline map.
-- **Photo info** (`I`): place, camera, lens, exposure and file details.
-- **Gets photos out quickly:** copy, drag into other apps, or export originals.
-- **Optimize Storage cache.** Thumbnails stay on disk; full-size photos and videos download when you open them. The cache takes 10% of your disk by default and shrinks when space runs low. Change it in Diagnostics (`D`).
-- **Follows your Omarchy theme and language**, light or dark. English and Danish so far.
+## Features
 
-**Chitra is read-only by default:** it can't change or delete anything in iCloud. If you turn on iCloud writes ([Settings](#settings)), you can favorite or unfavorite photos and videos with `F` or the viewer's heart, including in Shared Libraries. Hiding, deleting and uploading are planned behind the same switch. Photo editing and syncing with other services are [not planned](docs/product.md#non-goals-to-prevent-bloat).
+- Browse a date-grouped grid with year and month navigation, albums, folders,
+  Shared Albums and iCloud Shared Library support.
+- Jump to newly added photos with the new-photos badge. Seen markers clear when
+  you leave the view or return to the window.
+- View HEIC images, zoom to image detail, and play videos and Live Photos.
+- Explore photo locations and search places using a bundled offline map.
+- Inspect camera, exposure, location and file information.
+- Copy photos, drag media into other apps, or export originals.
+- Cache thumbnails and download full-size media on demand. Automatic cache limits
+  adapt to disk space; adjust them in Diagnostics (`D`).
+- Follow the live Omarchy theme in light or dark mode. English and Danish
+  translations are included.
 
-## Privacy and your Apple account
+Chitra is built in C++17 and Qt 6 Quick, with a Python sidecar for iCloud access.
+It is designed for large libraries and refreshes on window focus or an explicit
+request, without background polling. `Shift+R` or the switch behind the sidebar's
+sync icon pauses sync, including across restarts.
 
-- **Your password** goes only to Apple and is never saved to disk. The sync process holds it in memory until it exits.
-- **Your session** (the cookies that keep you signed in) is stored in `~/.local/share/chitra/icloud-session`, readable only by your user. Treat that folder like a password. Your Apple ID is saved in the system keyring if there is one. Signing out deletes both and keeps the photos already on disk.
-- **Your photos and their details** stay on your computer, unencrypted, in `~/.cache/chitra` and `~/.local/share/chitra`.
-- **No telemetry, accounts or third-party servers.** Chitra contacts only Apple, unless you set your own map tile server; that server then sees which map areas you view.
-- **If you use Advanced Data Protection,** turn on *Access iCloud Data on the Web* in your iPhone's iCloud settings, or Chitra can't read your photos.
+**Chitra is read-only by default.** Enable iCloud writes in [Configuration](#configuration)
+to favorite or unfavorite photos and videos with `F` or the viewer's heart,
+including in Shared Libraries. Hiding, deleting and uploading are planned behind
+the same switch. See the [roadmap and scope](docs/product.md) for non-goals.
 
-To report a security problem, see [SECURITY.md](SECURITY.md).
+## Getting started
 
-## Install
+You need an Apple Account with iCloud Photos enabled. If you use Advanced Data
+Protection, enable **Access iCloud Data on the Web** in your iCloud settings.
 
-On Arch Linux or Omarchy (Python 3.14 or newer):
+Chitra uses Apple's private web services through
+[pyicloud](https://github.com/timlaing/pyicloud). Apple can change or block them
+without notice. Keep an independent backup of your photos.
+
+### Build from source
+
+On Arch Linux or Omarchy, install the build and runtime dependencies
+(Python 3.14 or newer is required):
 
 ```bash
-sudo pacman -S --needed base-devel cmake sqlite \
+sudo pacman -S --needed git base-devel cmake sqlite \
   qt6-base qt6-declarative qt6-svg qt6-wayland qt6-imageformats \
   qt6-multimedia qt6-multimedia-ffmpeg \
   kimageformats libheif libde265 python uv
 
-git clone https://github.com/krthk/chitra.git && cd chitra
+git clone https://github.com/krthk/chitra.git
+cd chitra
 (cd sync && uv sync --frozen)
 ./bin/build
-
-# Install into ~/.local, so Chitra shows up in your app launcher
-cmake --install build --prefix ~/.local
-mkdir -p ~/.local/bin && ln -sf "$PWD/sync/.venv/bin/chitra-sync" ~/.local/bin/chitra-sync
 ```
 
-The last line links to this checkout, so keep it where it is. Start Chitra from the launcher and choose **Sign in to iCloud**.
+To run directly from the checkout:
 
-If signing in fails, `chitra probe` checks your login, two-factor code and photo access in a terminal, and `chitra probe --recheck` checks the saved session. Its output includes recent filenames, so look it over before sharing it.
+```bash
+PATH="$PWD/sync/.venv/bin:$PATH" ./build/chitra
+```
 
-## Shortcuts
+### Install for your user
+
+```bash
+cmake --install build --prefix ~/.local
+mkdir -p ~/.local/bin
+ln -sf "$PWD/sync/.venv/bin/chitra-sync" ~/.local/bin/chitra-sync
+```
+
+Keep the checkout in place: the sync launcher links to its Python environment.
+Ensure `~/.local/bin` is on your `PATH`, then launch Chitra and choose
+**Sign in to iCloud**. For development and verification, see [Contributing](CONTRIBUTING.md)
+and the [QA guide](docs/qa.md).
+
+## Privacy and account security
+
+Chitra has no telemetry and requires no Chitra account. Network requests go to
+Apple unless you configure a custom map tile server, which can see the map areas
+you request.
+
+- Your password is sent only to Apple and is not saved to disk. The sync process
+  can retain it in memory until it exits.
+- Session cookies live in `~/.local/share/chitra/icloud-session`. Treat this
+  directory like a password. Chitra restricts its permissions to your user.
+  Your Apple ID is saved through the available keyring backend.
+- Photos and metadata are stored **unencrypted** in `~/.cache/chitra` and
+  `~/.local/share/chitra`.
+- Signing out removes the local session and saved Apple ID while preserving
+  cached photos for offline browsing.
+
+Report vulnerabilities privately using [SECURITY.md](SECURITY.md). Before sharing
+logs or screenshots, remove account identifiers, personal photos, filenames,
+album names and locations. Never share session files.
+
+## Keyboard and mouse
+
+Press `?` in the app for shortcut help. Use the mouse wheel to zoom, drag to pan,
+and double-click to switch between fit and full detail.
+
+<details>
+<summary>All keyboard shortcuts</summary>
 
 | Shortcut | Action |
 |---|---|
@@ -82,7 +137,9 @@ If signing in fails, `chitra probe` checks your login, two-factor code and photo
 | `?` | Show or hide shortcuts overlay |
 | `Q` | Quit |
 
-## Settings
+</details>
+
+## Configuration
 
 Settings live in `~/.local/share/chitra/settings.ini`. They will move to `~/.config/chitra/config.toml` ([#6](https://github.com/krthk/chitra/issues/6)).
 
@@ -93,10 +150,32 @@ Settings live in `~/.local/share/chitra/settings.ini`. They will move to `~/.con
 | `[icloud]` `writes=true` | `CHITRA_ICLOUD_WRITES=1` | Allow changes to iCloud: favoriting for now. Off by default |
 | `[experimental]` `local_folders=true` | `CHITRA_EXPERIMENTAL_LOCAL_FOLDERS=1` | Browse local folders too (`O`, or `chitra /path/to/folder`). Unfinished and on hold |
 
+## Troubleshooting
+
+For sign-in problems, `chitra probe` checks authentication, two-factor codes and
+photo access in a terminal. `chitra probe --recheck` tests the saved session.
+Probe output can contain recent filenames; review it before sharing.
+
+For other problems, [open a bug report](https://github.com/krthk/chitra/issues/new/choose)
+with your version, desktop environment, and steps to reproduce. Check existing
+issues first. Use synthetic photos when possible.
+
 ## Contributing
 
-Bug reports and ideas are welcome. Please ask on an issue before writing a pull request; [CONTRIBUTING.md](CONTRIBUTING.md) explains why and how. To learn how Chitra works, start with [docs/architecture.md](docs/architecture.md).
+Bug reports, documentation improvements and focused contributions are welcome.
+Please discuss code changes in an issue before starting; issues marked
+[`help wanted`](https://github.com/krthk/chitra/labels/help%20wanted) are ready to pick up.
+[CONTRIBUTING.md](CONTRIBUTING.md) explains the workflow and checks.
 
-## License
+For technical context, read the [architecture](docs/architecture.md),
+[product scope](docs/product.md), and [development conventions](AGENTS.md).
 
-[MIT](LICENSE). The bundled map data and the code Chitra started from are credited in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+## License and acknowledgments
+
+Chitra's code is licensed under [MIT](LICENSE). Bundled GeoNames data is licensed
+under CC BY 4.0; Natural Earth data is public domain. Qt and other dependencies
+retain their own licenses. See [third-party notices](THIRD_PARTY_NOTICES.md) for
+attribution and distribution information.
+
+Chitra is not affiliated with, endorsed by, or supported by Apple. Apple, iCloud,
+iPhone and Apple Photos are trademarks of Apple Inc.

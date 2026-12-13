@@ -19,7 +19,7 @@ closed, however good they are. Issues labelled `help wanted` are ready to pick u
 leave a comment first so two people don't do the same work. Small fixes to docs or
 typos need no issue.
 
-1. Build Chitra as described in the [README](README.md#install).
+1. Build Chitra as described in the [README](README.md#build-from-source).
 2. Make one focused change, with a test that fails without it. Use only made-up
    photos and data, never a real library.
 3. Run `./bin/test`. CI runs broader checks once the maintainer approves the run;
@@ -35,3 +35,22 @@ applies to everyone. You may use AI tools; you are responsible for what you subm
 read it, test it and be ready to explain it.
 
 Contributions are under the [MIT license](LICENSE).
+
+## Publishing safely
+
+Use a GitHub noreply email for commits if you want to keep your personal address
+private. Check both the author and committer shown by `git show --format=fuller`;
+changing Git settings does not remove metadata already published.
+
+Before pushing, run `python scripts/publication_check.py files` and
+`gitleaks git --log-opts=--all --redact=100` with
+[Gitleaks](https://github.com/gitleaks/gitleaks). The file check rejects account
+data even if it was force-added past `.gitignore`. Neither check can establish
+that a screenshot is safe: inspect its pixels and metadata yourself.
+
+The security workflow runs these checks, an OSV audit of locked Python dependencies,
+and CodeQL for C++, Python and Actions on PRs and weekly. OSV receives only dependency
+names and versions. You can run its check with
+`python scripts/publication_check.py dependencies`; network errors fail the check.
+CodeQL's C++ analysis runs without a build, so it complements the compiler and
+sanitizer rather than proving full coverage. All scanners have blind spots.

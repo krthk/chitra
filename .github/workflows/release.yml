@@ -92,7 +92,8 @@ jobs:
           # Bundle chitra-sync source + lockfile so users can run `install.sh` cleanly.
           # -L turns the chitra_sync/migrations symlinks into copies of share/migrations.
           mkdir -p "$STAGE/lib/chitra/sync"
-          cp -rL sync/pyproject.toml sync/uv.lock sync/.python-version sync/src "$STAGE/lib/chitra/sync/"
+          cp -rL sync/pyproject.toml sync/uv.lock sync/.python-version sync/LICENSE sync/src "$STAGE/lib/chitra/sync/"
+          python packaging/clean_python.py "$STAGE/lib/chitra/sync"
 
           cat > "$STAGE/install.sh" <<'EOF'
           #!/usr/bin/env bash

@@ -2,6 +2,32 @@
 
 Chitra itself is under the [MIT license](LICENSE). It includes the work below.
 
+## Qt
+
+Chitra uses the [Qt 6](https://www.qt.io/) libraries under the GNU Lesser General
+Public License version 3 (LGPLv3). The application uses shared Qt libraries supplied
+by the operating system, including Qt Core, Gui, Network, Qml, Quick, Quick
+Controls 2, DBus and Concurrent; video playback loads Qt Multimedia on demand.
+Qt Test and Quick Test are used only by the test suite.
+
+Qt is copyright The Qt Company Ltd. and other contributors. Copies of
+[LGPLv3](https://spdx.org/licenses/LGPL-3.0-only.html) and
+[GPLv3](https://spdx.org/licenses/GPL-3.0-only.html) accompany
+installed Chitra binaries. In an installed package these files are alongside this
+notice in `share/licenses/chitra`.
+
+You may replace Qt with a modified, interface-compatible shared library and
+reverse engineer the combined work to debug those modifications. Qt source is
+available from [Qt's source archives](https://download.qt.io/archive/qt/) and your
+distribution's source packages. Chitra does not modify or bundle Qt itself.
+
+Image-format and multimedia plugins, codecs, SQLite and their dependencies are
+provided separately by the distribution under their respective licenses. Python
+dependencies, including [pyicloud](https://github.com/timlaing/pyicloud) (MIT),
+retain their license files in their installed package metadata. Redistributors
+who bundle additional libraries must preserve their notices and meet their
+source-distribution requirements.
+
 ## GeoNames
 
 City and town names and positions in the offline map (`share/basemap/world.cbm`,

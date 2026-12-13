@@ -1,6 +1,19 @@
 /build/
+/build-*/
+/dist/
+/.worktrees/
 /sync/.venv/
 **/__pycache__/
 *.py[cod]
 .pytest_cache/
 
+# Local account data and diagnostics must never enter source control.
+.env
+.env.*
+!.env.example
+icloud-session/
+catalog.db
+catalog.db-wal
+catalog.db-shm
+*.session
+*.cookies

@@ -40,7 +40,7 @@ Agents that don't auto-discover `.agents/skills` must open the skill file direct
 - Issues labelled `needs-decision` wait for the owner. Don't guess.
 - Writes to iCloud (favorite, hide, delete, albums, upload) are approved but must
   be tested against a mocked CloudKit and guarded (F2.14 mass-delete guard).
-- Target scale is **300k+ assets** (the owner has ~60k today).
+- Target scale is **300k+ assets**, exercised with synthetic fixtures.
 
 ## Keep it simple
 

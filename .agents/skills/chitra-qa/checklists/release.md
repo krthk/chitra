@@ -43,3 +43,14 @@ release. Record lower-severity exceptions and an explicit owner decision.
 - [ ] Review logs/screenshots for private data before sharing, link retained
   evidence, and record unresolved issues. Credential grep alone is not proof of
   privacy. Publish only under the separately authorized release process.
+- [ ] Run `python scripts/publication_check.py files`,
+  `python scripts/publication_check.py dependencies`, and a full-history Gitleaks
+  scan. Review author/committer metadata and artifact pixels separately.
+- [ ] Inspect the actual release archive for MIT, Qt use notices, LGPLv3 and
+  GPLv3 texts, and the sidecar license. Build its standalone sidecar wheel/sdist
+  and confirm both include MIT metadata and the license. Preserve dependency
+  license files; inventory any newly bundled libraries/plugins/codecs and meet
+  their source/notice requirements. Shared system libraries must remain replaceable.
+  Confirm staged Python trees contain no local-origin `direct_url.json` metadata
+  or bytecode carrying build-machine paths. The Arch package recompiles caches
+  with installed filenames so imports retain their startup benefit.
