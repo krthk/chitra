@@ -20,6 +20,7 @@ does. Tombstones have ``record_type=None`` like pyicloud's ``CKTombstoneRecord``
 from __future__ import annotations
 
 import datetime as dt
+import io
 import random
 import threading
 import time
@@ -27,7 +28,10 @@ from array import array
 from types import SimpleNamespace
 from typing import Any, Callable, Iterator
 
+import requests
 from pyicloud.services.photos.models import PhotoChangeEvent
+from pyicloud.session import PyiCloudSession
+from requests.adapters import BaseAdapter
 
 T0 = dt.datetime(2015, 1, 1, tzinfo=dt.timezone.utc)
 CHANGES_PAGE = 200
@@ -35,6 +39,42 @@ CHANGES_PAGE = 200
 
 class Fault(Exception):
     """Raised by fault hooks to simulate a network failure at a chosen point."""
+
+
+class FakeTransport(BaseAdapter):
+    """Answers requests in order from (status, body) pairs; an exception is raised instead."""
+
+    def __init__(self, *answers: tuple[int, bytes] | Exception) -> None:
+        super().__init__()
+        self.answers = list(answers)
+        self.requests: list[requests.PreparedRequest] = []
+        self.responses: list[requests.Response] = []
+
+    def send(self, request: requests.PreparedRequest, **kwargs: Any) -> requests.Response:
+        del kwargs
+        self.requests.append(request)
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        resp = requests.Response()
+        resp.status_code, body = answer
+        resp.raw = io.BytesIO(body)
+        resp.headers["Content-Length"] = str(len(body))
+        resp.url = request.url or ""
+        resp.request = request
+        self.responses.append(resp)
+        return resp
+
+    def close(self) -> None:
+        pass
+
+
+def real_session(cookie_dir: str, transport: FakeTransport) -> PyiCloudSession:
+    """pyicloud's own session class; only the network below it is fake."""
+    service: Any = SimpleNamespace(account_name="fake@example.com", requires_2sa=False)
+    session = PyiCloudSession(service, "client", cookie_dir, verify=True)
+    session.mount("https://", transport)
+    return session
 
 
 class _Fields:

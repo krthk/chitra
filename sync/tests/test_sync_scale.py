@@ -17,7 +17,11 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
+
+import requests
+from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError
 
 from fake_cloudkit import Fault, FakeZone, build_zone_at_epoch
 from scale_harness import EventSink, db_active_names, make_server
@@ -233,6 +237,116 @@ class DeltaTests(_Tmp):
         self.sync_once(zone)
         self.assertLess(zone.rpc_counts["changes"] - before, total_pages, "resumed from the checkpoint")
         self.assert_matches_remote(zone)
+
+    def _token(self) -> str:
+        return _query_one(self.db, "SELECT sync_token FROM sync_zones WHERE zone_name = 'PrimarySync'")[0]
+
+    def _failing_delta(self, exc: Exception, *, page: int, chunk: int, fail_from: int = 1) -> tuple[FakeZone, EventSink]:
+        """6 new photos (12 change records) plus a deletion, with lookups failing from the Nth on."""
+        zone = FakeZone(count=250, changes_page=page)
+        self.sync_once(zone)
+        zone.remove_permanently([100])
+        zone.add_new(6)
+        lookups = 0
+
+        def hook(kind: str, offset: int) -> None:
+            nonlocal lookups
+            if kind == "lookup":
+                lookups += 1
+                if lookups >= fail_from:
+                    raise exc
+
+        zone.fault_hook = hook
+        with patch.object(server_mod, "CHANGES_APPLY_CHUNK", chunk):
+            sink = self.sync_once(zone)
+        zone.fault_hook = None
+        return zone, sink
+
+    def test_failed_lookup_keeps_changes_pending_until_the_next_sync(self) -> None:
+        cases = [
+            # page, chunk: several pages in one flush, a chunk ending mid-page, one page for all
+            (exc, page, chunk)
+            for exc in (PhotosApiError("HTTP 503", status=503), PhotosAuthError("HTTP 401: unauthorized"))
+            for page, chunk in ((3, 500), (3, 4), (200, 500))
+        ]
+        for exc, page, chunk in cases:
+            with self.subTest(exc=str(exc), page=page, chunk=chunk):
+                self.tearDown()
+                self.setUp()
+                zone, sink = self._failing_delta(exc, page=page, chunk=chunk)
+                self.assertEqual(zone.token_pos(self._token()), 0, "nothing was applied")
+                auth = isinstance(exc, PhotosAuthError)
+                states = [e["state"] for name, e in sink.order if name == "auth_state"]
+                self.assertEqual("session_expired" in states, auth)
+                # The UI must not take the failure for a finished sync.
+                self.assertEqual(any(name == "error" for name, _ in sink.order), not auth)
+                queries = zone.rpc_counts["query"]
+                self.sync_once(zone)
+                self.assert_matches_remote(zone)
+                self.assertEqual(zone.rpc_counts["query"], queries, "recovered without a crawl")
+
+    def test_failure_after_an_applied_chunk_resumes_at_its_checkpoint(self) -> None:
+        # Lookups 1-2 apply the first chunk; the second chunk fails.
+        zone, _ = self._failing_delta(PhotosApiError("HTTP 503", status=503), page=3, chunk=2, fail_from=3)
+        pos = zone.token_pos(self._token())
+        assert pos is not None
+        self.assertGreater(pos, 0)
+        applied = {name for name, _, _ in zone.changes[:pos] if name.startswith("A")} - {zone.asset_name(100)}
+        self.assertLessEqual(applied, db_active_names(self.db), "only applied pages are checkpointed")
+        self.sync_once(zone)
+        self.assert_matches_remote(zone)
+
+    def test_record_throttled_inside_a_successful_lookup_stays_pending(self) -> None:
+        zone = self._crawled(250)
+        zone.add_new(1)
+        srv, _, service = make_server(self.tmp, [zone])
+        client = service.library("PrimarySync").all._client
+        try:
+            throttled = SimpleNamespace(records=[SimpleNamespace(recordName="A0000250", serverErrorCode="THROTTLED")])
+            with patch.object(client, "lookup", return_value=throttled):
+                srv._run_sync("incremental")
+            self.assertEqual(zone.token_pos(self._token()), 0)
+            srv._run_sync("incremental")
+        finally:
+            srv.shutdown()
+        self.assert_matches_remote(zone)
+
+    def test_shutdown_during_a_lookup_does_not_skip_the_rest_of_the_delta(self) -> None:
+        zone = self._crawled(250)
+        zone.add_new(60)  # three lookup batches
+        srv, _, _ = make_server(self.tmp, [zone])
+        zone.fault_hook = lambda kind, offset: srv._stop_event.set() if kind == "lookup" else None
+        try:
+            srv._run_sync("incremental")
+        finally:
+            srv.shutdown()
+        zone.fault_hook = None
+        self.sync_once(zone)
+        self.assert_matches_remote(zone)
+
+    def test_unreachable_icloud_is_not_a_stale_token(self) -> None:
+        # A crawl replaces the token and cannot see what was deleted since the old one.
+        offline = PhotosApiError("Request failed to iCloud")
+        offline.__cause__ = requests.ConnectionError()
+        for exc in (PhotosApiError("HTTP 503", status=503), offline):
+            with self.subTest(exc=str(exc)):
+                self.tearDown()
+                self.setUp()
+                zone = self._crawled(250)
+                zone.remove_permanently([7])
+                queries = zone.rpc_counts["query"]
+
+                def hook(kind: str, offset: int, exc: Exception = exc) -> None:
+                    if kind == "changes":
+                        raise exc
+
+                zone.fault_hook = hook
+                sink = self.sync_once(zone)
+                self.assertTrue(any(name == "error" for name, _ in sink.order))
+                self.assertEqual(zone.rpc_counts["query"], queries, "no crawl")
+                zone.fault_hook = None
+                self.sync_once(zone)
+                self.assert_matches_remote(zone)
 
     def test_mass_delete_is_applied_normally_in_short_transactions(self) -> None:
         zone = self._crawled(3000)

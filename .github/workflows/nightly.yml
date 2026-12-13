@@ -64,11 +64,8 @@ jobs:
       - name: Install pinned Arch snapshot
         run: ci/setup-arch.sh && echo "Arch snapshot $(cat /etc/chitra-ci-snapshot)"
 
-      # Full history: the QA runner's own tests compare commits.
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
 
       # The release profile builds the same Release tree as `pr`, so it reads that cache.
       - name: Restore compiler cache

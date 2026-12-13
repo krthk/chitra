@@ -17,7 +17,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from pyicloud.common.cloudkit.models import CKZoneIDReq
+import requests
+from fake_cloudkit import FakeTransport, real_session
+from pyicloud.common.cloudkit.models import CKZoneChangesZoneReq, CKZoneID, CKZoneIDReq
 from pyicloud.services.photos.client import PhotosCloudKitClient
 from pyicloud.services.photos.models import PhotoChangeEvent
 from pyicloud.services.photos.service import BasePhotoAlbum, PhotoAsset, PhotoLibrary
@@ -284,6 +286,27 @@ class RealPyiCloudContractTests(unittest.TestCase):
         self.assertIn("thumb_image", PhotoAsset.VIDEO_VERSION_LOOKUP)
         self.assertIn("medium_image", PhotoAsset.VIDEO_VERSION_LOOKUP)
         self.assertEqual(PhotoAsset.ITEM_TYPES["com.apple.quicktime-movie"], "movie")
+
+    def test_only_a_rejected_change_request_means_a_stale_token(self) -> None:
+        stale = {"zones": [{"zoneID": {"zoneName": "PrimarySync"}, "serverErrorCode": "BAD_REQUEST"}]}
+        throttled = {"zones": [{"zoneID": {"zoneName": "PrimarySync"}, "serverErrorCode": "THROTTLED"}]}
+        for answer, transient in (
+            ((503, b""), True),
+            ((429, b""), True),
+            (requests.ConnectionError("offline"), True),
+            (requests.ReadTimeout("slow"), True),
+            ((200, json.dumps(throttled).encode()), True),
+            ((200, json.dumps(stale).encode()), False),
+            ((400, b""), False),
+        ):
+            with self.subTest(answer=answer), tempfile.TemporaryDirectory() as tmp:
+                client = PhotosCloudKitClient(
+                    base_url="https://cloudkit.invalid", session=real_session(tmp, FakeTransport(answer)), base_params={})
+                req = CKZoneChangesZoneReq(zoneID=CKZoneID(zoneName="PrimarySync"), syncToken="old")
+                with self.assertRaises(Exception) as caught:
+                    list(client.iter_changes(zone_req=req))
+                self.assertFalse(server_mod._is_auth_error(caught.exception))
+                self.assertEqual(server_mod._is_transient_error(caught.exception), transient)
 
 
 class SyncDbTests(unittest.TestCase):

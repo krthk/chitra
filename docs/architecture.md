@@ -395,7 +395,7 @@ keeps existing membership; shared albums likewise retain their previous ctag unt
 their complete membership has been fetched.
 
 - *Initial crawl* stores newest-first pages of 100 assets, 200 rows per write transaction, with `crawl_offset` committed in the same transaction, so a crash at any point loses at most one uncommitted batch. Offsets are only estimates of where to continue. Every page after the first starts one rank before the last stored asset and must reach back to the crawl frontier (the capture time of the oldest stored asset). If it doesn't, remote deletions moved assets up, and the crawl rewinds (doubling) instead of skipping them. The crawl ends on an empty or short final page, not on the album count read when it started, so photos added during a crawl don't push the oldest assets past the end. De-duplication remembers only the last 1,000 ids, and only assets about to be downloaded are kept in memory.
-- *`changes/zone`* is applied while it streams: 500 changed assets are looked up, converted and upserted at a time, and tombstones are applied in transactions of 500 rows. Memory and lock hold stay flat for any delta size. After each applied step, the token of the last `changes/zone` page read in full is saved, so a delta that fails part way keeps its progress and the next sync continues there. A delta that fails before its first record still falls back to the newest-first crawl, as in v0.1. Tombstones only mark rows `is_deleted = 1`; the sidecar never removes rows. A deleted `CPLMaster` record marks its assets deleted, with one table scan per 500 masters (there is no `assets.master_id` index).
+- *`changes/zone`* is applied while it streams: 500 changed assets are looked up, converted and upserted at a time, and tombstones are applied in transactions of 500 rows. Memory and lock hold stay flat for any delta size. After each applied step, the token of the last `changes/zone` page read in full is saved, so a delta that fails part way keeps its progress and the next sync continues there. Changes whose lookup fails stay pending: the token never moves past a page that was not fully applied, and the UI gets an `error` event. A delta that iCloud rejects before its first record (a stale token) still falls back to the newest-first crawl, as in v0.1; an unreachable, overloaded or throttling iCloud does not. Tombstones only mark rows `is_deleted = 1`; the sidecar never removes rows. A deleted `CPLMaster` record marks its assets deleted, with one table scan per 500 masters (there is no `assets.master_id` index).
 - *Write lock:* every sidecar write is one `BEGIN IMMEDIATE` transaction. Bulk writers (tombstones and delta upserts) pause about as long as they held the lock, up to 50 ms, before the next transaction. Back-to-back transactions would otherwise starve the UI's writers, whose SQLite busy handler sleeps up to 100 ms between retries. A PASSIVE WAL checkpoint runs at the end of each sync.
 - *Download queue:* a heap ordered by priority. Viewer/export requests come first, then on-screen thumbnails in request order, then eager and background thumbnails newest capture first. Each `(asset, tier)` has at most one live entry. Re-requesting an item at a higher priority moves it up at once; before F0.8b it waited at its old priority. `cancel_fetches` drops queued items and their state immediately, and cancelled heap entries are compacted, so memory follows what the UI is currently asking for rather than everything it ever asked for. The resolver batch-resolves (`records/lookup`, 25 assets per RPC) only what workers are downloading plus the next 100 queued items. That always fits the 200-entry live-asset cache, so each asset is looked up once instead of being evicted and looked up again.
 
@@ -517,9 +517,14 @@ sequenceDiagram
         Cache->>Sync: fetch_assets(tier=display|original|video, priority=high)
         Sync->>Cache: Atomic write
     end
-    Cache->>Cache: Stage reflink/hardlink under cache/drag/<batch>/<real name> (I/O pool)
+    Cache->>Cache: Stage reflink or copy under cache/drag/<batch>/<real name> (I/O pool)
     Cache-->>QML: QDrag with text/uri-list + preview (count badge)
 ```
+
+One export ends in one message that counts every photo, however its files finish (cached copy,
+download, write error). A failed export stays on screen until it is dismissed or the next
+action; another export's success is added below it. When the iCloud session ends or the
+sidecar stops, photos still downloading count as failed, so an export never waits forever.
 
 Drag-out hands other apps a file they can use, not necessarily the original: HEIC, RAW,
 edited photos and Live Photo stills go out as iCloud's display JPEG (the viewer's image,
@@ -528,9 +533,11 @@ as the cached original, else the playback copy. Linux has no file promises (XDS 
 and ignored by browsers), so the system drag starts only once every file is on disk; until
 then an in-window placeholder follows the pointer and the busy cursor follows it outside.
 Releasing early keeps the downloads going and says to drag again. Staged batches live under
-`<cache>/drag/`, are swept after an hour on the next drag and all at startup; a reflink or
-hard link costs no disk space. A drag needing more than 50 downloads is refused in favour of
-Export.
+`<cache>/drag/`, are swept after an hour on the next drag and all at startup. A reflink
+costs no disk space; file systems without reflinks (ext4) get a full copy, never a hard
+link, so an app that edits a dropped file cannot change the cached original. Releasing
+while files are being staged stops before the next file and removes the batch. A drag
+needing more than 50 downloads is refused in favour of Export.
 
 ### 7.3 Sync & Auth State Machine
 

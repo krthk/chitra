@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Callable, TextIO
 from urllib.parse import urlencode
 
+import requests
 from pyicloud import PyiCloudService
 from pyicloud.common.cloudkit.models import CKZoneIDReq
 from pyicloud.exceptions import (
@@ -37,7 +38,7 @@ from pyicloud.exceptions import (
     PyiCloudTrustedDeviceVerificationException,
 )
 from pyicloud.services.photos.constants import AlbumTypeEnum, DirectionEnum
-from pyicloud.services.photos.exceptions import PhotosAuthError
+from pyicloud.services.photos.exceptions import PhotosAuthError, PhotosRateLimited
 
 from .db import (
     CACHE_TIER_DIRS,
@@ -66,6 +67,7 @@ EAGER_THUMB_PREFETCH = 80
 CRAWL_PAGE_SIZE = 100
 DB_COMMIT_BATCH_SIZE = 200
 LOOKUP_BATCH_ASSETS = 25
+RETRYABLE_RECORD_ERRORS = frozenset({"THROTTLED", "TRY_AGAIN_LATER", "ZONE_BUSY"})
 PINNED_HEAD_ASSET_LIMIT = 80
 MAX_LIVE_ASSET_CACHE = 200
 MAX_SHARED_STREAM_URL_CACHE = 12000
@@ -568,6 +570,17 @@ def _account_id(api: Any) -> str:
     """
     dsid = ((getattr(api, "data", None) or {}).get("dsInfo") or {}).get("dsid")
     return hashlib.sha256(f"chitra:{dsid}".encode()).hexdigest() if dsid else ""
+
+
+def _is_transient_error(exc: Exception) -> bool:
+    """iCloud was unreachable, overloaded or throttling: says nothing about our sync token."""
+    status = getattr(exc, "status", None)
+    return (
+        isinstance(exc, PhotosRateLimited)
+        or (isinstance(status, int) and status >= 500)
+        # pyicloud reports "no answer at all" as a PhotosApiError without a status.
+        or isinstance(exc.__cause__, (requests.ConnectionError, requests.Timeout))
+    )
 
 
 class SyncServer:
@@ -1422,6 +1435,7 @@ class SyncServer:
         *,
         pin: bool = False,
         cache: bool = True,
+        strict: bool = False,
     ) -> dict[str, Any]:
         """O(1) batched CloudKit records/lookup replacing slow lib.all._get_photo() scans.
 
@@ -1431,6 +1445,10 @@ class SyncServer:
         - When ``master_id`` is unknown, batch-lookup ``[asset_id]`` first, extract
           ``fields.get_value("masterRef").recordName``, then batch-lookup the ``CPLMaster``
           records in chunks of 25 assets.
+
+        A failed lookup is logged and its assets are missing from the result, except an
+        auth error, which is raised. With ``strict`` every failure is raised: the caller
+        needs to tell "not in iCloud any more" from "could not ask".
         """
         if not items:
             return {}
@@ -1457,6 +1475,17 @@ class SyncServer:
 
         found: dict[str, Any] = {}
 
+        def _lookup(names: list[str]) -> list[Any]:
+            resp = client.lookup(record_names=names, zone_id=zone_id_req)
+            records = list(getattr(resp, "records", None) or [])
+            if strict:
+                # CloudKit can throttle single records inside a successful response.
+                for rec in records:
+                    code = getattr(rec, "serverErrorCode", None)
+                    if code in RETRYABLE_RECORD_ERRORS:
+                        raise PhotosRateLimited(f"records/lookup: {code}")
+            return records
+
         def _store_processed(records: list[Any]) -> None:
             for asset in process_fn(records):
                 aid = str(getattr(asset, "asset_id", None) or getattr(asset, "id", ""))
@@ -1479,8 +1508,7 @@ class SyncServer:
                         seen_rec.add(rn)
                         rec_names.append(rn)
             try:
-                resp = client.lookup(record_names=rec_names, zone_id=zone_id_req)
-                records = list(getattr(resp, "records", None) or [])
+                records = _lookup(rec_names)
                 _store_processed(records)
 
                 # If an asset's masterRef differed from the cached master_id, fetch missing masters.
@@ -1494,10 +1522,9 @@ class SyncServer:
                             seen_rec.add(mname)
                             extra_masters.append(mname)
                 if extra_masters:
-                    resp_extra = client.lookup(record_names=extra_masters, zone_id=zone_id_req)
-                    _store_processed(records + list(getattr(resp_extra, "records", None) or []))
+                    _store_processed(records + _lookup(extra_masters))
             except Exception as exc:
-                if _is_auth_error(exc):
+                if strict or _is_auth_error(exc):
                     raise
                 self._log(f"Batched records/lookup failed in {zone_name}: {exc}")
 
@@ -1507,8 +1534,7 @@ class SyncServer:
                 break
             chunk_ids = unknown_ids[start : start + LOOKUP_BATCH_ASSETS]
             try:
-                resp_assets = client.lookup(record_names=chunk_ids, zone_id=zone_id_req)
-                asset_records = list(getattr(resp_assets, "records", None) or [])
+                asset_records = _lookup(chunk_ids)
                 master_names: list[str] = []
                 seen_m: set[str] = set()
                 for rec in asset_records:
@@ -1518,11 +1544,9 @@ class SyncServer:
                         master_names.append(mname)
                 if not master_names:
                     continue
-                resp_masters = client.lookup(record_names=master_names, zone_id=zone_id_req)
-                master_records = list(getattr(resp_masters, "records", None) or [])
-                _store_processed(asset_records + master_records)
+                _store_processed(asset_records + _lookup(master_names))
             except Exception as exc:
-                if _is_auth_error(exc):
+                if strict or _is_auth_error(exc):
                     raise
                 self._log(f"Two-step records/lookup failed in {zone_name}: {exc}")
 
@@ -1752,7 +1776,9 @@ class SyncServer:
         been applied, that page's sync token is saved, so a delta interrupted after
         hours resumes there instead of starting over.
 
-        Returns ``(ok, albums_dirty)``.
+        Returns ``(ok, albums_dirty)``. ``ok`` is False only when the sync token is
+        unusable and the zone must be crawled again. A delta that could not be read or
+        applied is reported to the UI, keeps its token and is retried by the next sync.
         """
         self._emit_sync_progress(zone_name, 0, known_total, "changes", force=True)
         iter_changes = getattr(lib, "iter_changes", None)
@@ -1771,10 +1797,9 @@ class SyncServer:
         def _flush() -> None:
             if changed:
                 ids = list(changed)
-                changed.clear()
                 known = self.db.lookup_assets_zone_batch(ids)
                 items = [(rid, (known.get(rid) or {}).get("master_id") or None) for rid in ids]
-                resolved = self._batch_lookup_assets(lib, zone_name, items, cache=False)
+                resolved = self._batch_lookup_assets(lib, zone_name, items, cache=False, strict=True)
                 rows: list[AssetRow] = []
                 for rid in ids:
                     asset = resolved.pop(rid, None)
@@ -1798,6 +1823,8 @@ class SyncServer:
                     eager.sort(reverse=True)
                     del eager[EAGER_THUMB_PREFETCH:]
                 stats["applied"] += len(ids)
+                # Only now: a failure above must leave the changes pending.
+                changed.clear()
             if dead_assets or dead_masters:
                 # After the upserts: a record changed and then deleted in one delta ends deleted.
                 n = self.db.apply_tombstones(dead_assets, dead_masters)
@@ -1809,7 +1836,8 @@ class SyncServer:
             self._emit_sync_progress(zone_name, stats["applied"], known_total, "changes")
 
         def _checkpoint(token: str | None) -> None:
-            if token and token != sync_token:
+            # A shutdown cuts lookups short, so the last flush may not have applied everything.
+            if token and token != sync_token and not self._stop_event.is_set():
                 self.db.save_sync_token(zone_name, token)
 
         try:
@@ -1855,6 +1883,8 @@ class SyncServer:
                     _flush()
                     _checkpoint(safe_token)
             _flush()
+            if self._stop_event.is_set():
+                return (True, albums_dirty)
         except Exception as exc:
             auth = _is_auth_error(exc)
             if not auth:
@@ -1876,7 +1906,10 @@ class SyncServer:
                 return (True, albums_dirty)
             # Failing before the first record may mean a stale token: fall back to the
             # newest-first crawl as before (see F2.14 for reconciling deletions then).
-            return (records_read > 0, albums_dirty)
+            if not records_read and not _is_transient_error(exc):
+                return (False, albums_dirty)
+            self._emit({"event": "error", "code": "network", "message": redact_text(f"Sync error: {exc}")})
+            return (True, albums_dirty)
 
         latest_token = getattr(lib, "current_sync_token", None) or sync_token
         self.db.upsert_zone_state(

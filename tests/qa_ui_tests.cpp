@@ -1993,6 +1993,62 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // #152: when one photo of an export fails to download, the toast says so after the others
+    // succeed, until it is dismissed.
+    void exportFailureStaysInToast() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        const QString fakeSync = ui.dir.filePath("fake-sync");
+        QVERIFY(writeFile(fakeSync,
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "cache_dir = Path(sys.argv[sys.argv.index('--cache-dir') + 1])\n"
+            "def emit(obj):\n"
+            "    print(json.dumps(obj), flush=True)\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    if msg.get('cmd') == 'hello':\n"
+            "        emit({'event': 'hello', 'id': msg.get('id'), 'ok': True})\n"
+            "    elif msg.get('cmd') == 'auth_resume':\n"
+            "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'qa@example.com', 'hint': ''})\n"
+            "    elif msg.get('cmd') == 'fetch_assets' and msg.get('tier') == 'original':\n"
+            "        for aid in msg['asset_ids']:\n"
+            "            if aid == 'cloud-0':\n"
+            "                emit({'event': 'asset_failed', 'asset_id': aid, 'tier': 'original', 'reason': 'Download returned no data'})\n"
+            "                continue\n"
+            "            rel = 'originals/dd/ee/' + aid + '.heic'\n"
+            "            (cache_dir / rel).parent.mkdir(parents=True, exist_ok=True)\n"
+            "            (cache_dir / rel).write_bytes(aid.encode())\n"
+            "            emit({'event': 'asset_ready', 'asset_id': aid, 'tier': 'original', 'cache_key': 'icloud|' + aid, 'rel_path': rel})\n"
+            "    elif msg.get('cmd') == 'shutdown':\n"
+            "        break\n"));
+        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(ui.init("workflow-export-failure", "en", false, seedICloudWithParkedLocalFolder, fakeSync, true));
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        for (const char *id : {"icloud|cloud-0", "icloud|cloud-1", "icloud|cloud-2"}) {
+            QTRY_VERIFY(ui.visibleTile(id));
+            click(ui.window, ui.visibleTile(id), Qt::ControlModifier);
+        }
+        const QString out = ui.dir.filePath("exported");
+        QVERIFY(QDir().mkpath(out));
+        ui.picker.enqueueDirectory(out);
+        click(ui.window, named(ui.root, "exportButton"));
+
+        QTRY_COMPARE(ui.backend->errorMessage(), QString("Exported 2 of 3 photos. Download returned no data"));
+        QCOMPARE(QDir(out).entryList(QDir::Files, QDir::Name), QStringList({"cloud-1.HEIC", "cloud-2.HEIC"}));
+        QTest::qWait(4500); // a notice goes after 4 s
+        auto *toast = named(ui.root, "noticeToast");
+        QVERIFY(toast && toast->isVisible());
+        QVERIFY(ui.snapshot("toast"));
+        click(ui.window, named(ui.root, "toastDismissButton"));
+        QTRY_VERIFY(!toast->isVisible());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // 3. Empty state, Add Local Folder (empty & sidebar), source filtering, Refresh, Remove folder (×), cancel.
     void sidebarSourcesLocalFoldersAndEmptyState() {
         UiHarness ui;
@@ -2242,7 +2298,8 @@ private slots:
     void favoriteSwitchOffHidesActionAndIgnoresShortcut() {
         UiHarness ui;
         const QString script = ui.dir.filePath("favorite.py");
-        QVERIFY(QFile::copy(QFINDTESTDATA("favorite_sidecar.py"), script));
+        // "../tests" also resolves from build/: makepkg maps __FILE__ to a path that doesn't exist.
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         QVERIFY(ui.init("favorite-disabled", "en", false, seedInfoCatalog, script, true));
         QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
@@ -2268,7 +2325,7 @@ private slots:
         UiHarness ui;
         ui.icloudWrites = true;
         const QString script = ui.dir.filePath("favorite.py");
-        QVERIFY(QFile::copy(QFINDTESTDATA("favorite_sidecar.py"), script));
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         const auto mode = [&](const char *value) { return writeFile(ui.dir.filePath("favorite.mode"), value); };
         auto seed = [](const QString &data, const QString &root) {
@@ -3290,7 +3347,9 @@ private slots:
 
         // Switch to Favorites (~2,500 items) and verify March 2019 scrubber jump still hits red tile.
         click(ui.window, named(ui.root, "navFavorites"));
-        QTRY_VERIFY(ui.backend->totalCount() >= 2400);
+        // The grid keeps the old view until the new one has loaded, which drops a jump made before then.
+        QVERIFY(ui.backend->favoritesCount() >= 2400);
+        QTRY_COMPARE(ui.backend->totalCount(), ui.backend->favoritesCount());
         auto *favMarch = ui.scrollScrubberToMonth(2019, 3);
         QVERIFY(favMarch);
         click(ui.window, favMarch);
@@ -3552,7 +3611,7 @@ private slots:
         const QString finish = ui.dir.filePath("finish");
         const QString counter = ui.dir.filePath("bytes");
         const QString mock = ui.dir.filePath("stream-sync");
-        const QString helper = QFINDTESTDATA("stream_sidecar.py");
+        const QString helper = QFINDTESTDATA("../tests/stream_sidecar.py");
         QVERIFY(!helper.isEmpty());
         const QByteArray script = QStringLiteral(
             "#!/usr/bin/env python3\nimport runpy, sys\n"
