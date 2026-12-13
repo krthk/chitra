@@ -32,7 +32,9 @@ release. Record lower-severity exceptions and an explicit owner decision.
   idle CPU/RSS, growth after repeated browsing, startup/scroll latency and pending
   work. If `bin/bench`/watchdog tooling is absent, record that gap and
   use documented reproducible measurements; do not invent benchmark results.
-- [ ] Test the release package in a disposable prefix/VM: install/start, bundled
+- [ ] Rehearse the release build ([docs/qa.md](../../../../docs/qa.md#shipping-a-release)) and
+  follow the README's install, update and removal steps with the files it produced, in a
+  clean Arch container or VM: both the package and the archive, bundled
   resources, sidecar discovery, upgrade a synthetic prior-version catalog/cache,
   and uninstall. The CMake staged smoke does not certify the installer or upgrades.
 - [ ] If authorized and relevant, run `./bin/qa live-probe` (and any manual

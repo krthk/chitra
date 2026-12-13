@@ -2152,7 +2152,8 @@ private slots:
     void favoriteSwitchOffHidesActionAndIgnoresShortcut() {
         UiHarness ui;
         const QString script = ui.dir.filePath("favorite.py");
-        QVERIFY(QFile::copy(QFINDTESTDATA("favorite_sidecar.py"), script));
+        // "../tests" also resolves from build/: makepkg maps __FILE__ to a path that doesn't exist.
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         QVERIFY(ui.init("favorite-disabled", "en", false, seedInfoCatalog, script, true));
         QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
@@ -2178,7 +2179,7 @@ private slots:
         UiHarness ui;
         ui.icloudWrites = true;
         const QString script = ui.dir.filePath("favorite.py");
-        QVERIFY(QFile::copy(QFINDTESTDATA("favorite_sidecar.py"), script));
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         const auto mode = [&](const char *value) { return writeFile(ui.dir.filePath("favorite.mode"), value); };
         auto seed = [](const QString &data, const QString &root) {
@@ -3464,7 +3465,7 @@ private slots:
         const QString finish = ui.dir.filePath("finish");
         const QString counter = ui.dir.filePath("bytes");
         const QString mock = ui.dir.filePath("stream-sync");
-        const QString helper = QFINDTESTDATA("stream_sidecar.py");
+        const QString helper = QFINDTESTDATA("../tests/stream_sidecar.py");
         QVERIFY(!helper.isEmpty());
         const QByteArray script = QStringLiteral(
             "#!/usr/bin/env python3\nimport runpy, sys\n"
