@@ -2193,7 +2193,8 @@ private slots:
             "        for aid in msg.get('asset_ids', []):\n"
             "            rel = 'thumbs/qa/' + aid + '.png'\n"
             "            os.makedirs(os.path.join(cache, 'thumbs/qa'), exist_ok=True)\n"
-            "            shutil.copy(red, os.path.join(cache, rel))\n"
+            "            shutil.copy(red, os.path.join(cache, rel) + '.tmp')\n"
+            "            os.replace(os.path.join(cache, rel) + '.tmp', os.path.join(cache, rel)) # atomic, like the real sidecar\n"
             "            emit({'event': 'asset_ready', 'asset_id': aid, 'tier': 'thumb', 'rel_path': rel, 'cache_key': 't-' + aid})\n"
             "    elif cmd == 'shutdown':\n"
             "        break\n");
@@ -2267,7 +2268,8 @@ private slots:
             "            rel = 'thumbs/test/' + aid + '.png'\n"
             "            target = cache / rel\n"
             "            target.parent.mkdir(parents=True, exist_ok=True)\n"
-            "            shutil.copy(red, target)\n"
+            "            shutil.copy(red, str(target) + '.tmp')\n"
+            "            os.replace(str(target) + '.tmp', target) # atomic, like the real sidecar\n"
             "            emit({'event': 'asset_ready', 'asset_id': aid, 'tier': 'thumb', 'rel_path': rel, 'cache_key': 't-' + aid})\n"
             "    elif msg.get('cmd') == 'shutdown': break\n");
         QVERIFY(writeFile(mock, script));
@@ -2392,7 +2394,8 @@ private slots:
             "            rel='thumbs/test/'+aid+'.png'\n"
             "            target=cache/rel\n"
             "            target.parent.mkdir(parents=True,exist_ok=True)\n"
-            "            shutil.copy(red,target)\n"
+            "            shutil.copy(red,str(target)+'.tmp')\n"
+            "            os.replace(str(target)+'.tmp',target) # atomic, like the real sidecar\n"
             "            print(json.dumps({'event':'asset_ready','asset_id':aid,'tier':'thumb','rel_path':rel,'cache_key':'t-'+aid}),flush=True)\n"
             "    elif msg.get('cmd')=='shutdown': break\n");
         QVERIFY(writeFile(mock, script));
@@ -2461,6 +2464,65 @@ private slots:
         QTRY_COMPARE(image->property("status").toInt(), 1);
         QTRY_COMPARE(image->opacity(), 1.0);
         ui.verifyTileRenderedColor("icloud|old-0", isRedPixel, "repaired thumbnail replaces preview");
+    }
+
+    // The same for a thumbnail that arrives while the tile is waiting: pixels that can't be
+    // decoded must leave the preview alone and a later arrival must replace it (#124).
+    void arrivedThumbnailThatCannotBeDecodedKeepsPreviewAndRecovers() {
+        UiHarness ui;
+        const QString blue = ui.dir.filePath("blue.png"), red = ui.dir.filePath("red.png");
+        const QString broken = ui.dir.filePath("broken.png"), repair = ui.dir.filePath("repair");
+        const QString mock = ui.dir.filePath("broken-sync");
+        QVERIFY(saveSolidPng(blue, QColor("#2050d0")));
+        QVERIFY(saveSolidPng(red, QColor("#d02040")));
+        QVERIFY(writeFile(broken, "broken thumbnail"));
+        const QByteArray script = QByteArray(
+            "#!/usr/bin/env python3\nimport json, os, shutil, sys, time\nfrom pathlib import Path\n"
+            "args=sys.argv[1:]\ncache=Path(args[args.index('--cache-dir')+1])\n"
+            "red, broken, repair = ") + QStringLiteral("'%1', '%2', '%3'\n").arg(red, broken, repair).toUtf8() + QByteArray(
+            "def send(aid, pixels):\n"
+            "    rel='thumbs/test/'+aid+'.png'\n"
+            "    target=cache/rel\n"
+            "    target.parent.mkdir(parents=True,exist_ok=True)\n"
+            "    shutil.copy(pixels,str(target)+'.tmp')\n"
+            "    os.replace(str(target)+'.tmp',target)\n"
+            "    print(json.dumps({'event':'asset_ready','asset_id':aid,'tier':'thumb','rel_path':rel,'cache_key':'t-'+aid}),flush=True)\n"
+            "for line in sys.stdin:\n"
+            "    msg=json.loads(line)\n"
+            "    if msg.get('cmd')=='auth_resume':\n"
+            "        print(json.dumps({'event':'auth_state','state':'authenticated'}),flush=True)\n"
+            "    elif msg.get('cmd')=='fetch_assets' and msg.get('tier')=='thumb':\n"
+            "        ids=msg.get('asset_ids',[])\n"
+            "        if not os.path.exists(repair):\n"
+            "            for aid in ids: send(aid, broken)\n"
+            "            while not os.path.exists(repair): time.sleep(0.01)\n"
+            "        for aid in ids: send(aid, red)\n"
+            "    elif msg.get('cmd')=='shutdown': break\n");
+        QVERIFY(writeFile(mock, script));
+        QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const auto seed = [&blue](const QString &data, const QString &root) {
+            if (!seedCappedICloud(data, root))
+                return false;
+            QSettings settings(QDir(data).filePath("settings.ini"), QSettings::IniFormat);
+            settings.remove("cache/limit_gb"); // the cap would remove the repaired file again
+            settings.sync();
+            chitra::CatalogDb db(QDir(data).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            chitra::CacheManager cache(&db, QDir(root).filePath("cache"));
+            return !cache.ensurePreview("t-old-0", blue).isEmpty();
+        };
+        QVERIFY(ui.init("preview-broken-arrival", "en", false, seed, mock, true));
+        auto *tile = ui.visibleTile("icloud|old-0");
+        QVERIFY(tile);
+        auto *image = named(tile, "tileThumbnail");
+        QVERIFY(image);
+        QTRY_COMPARE(image->property("status").toInt(), 3);
+        ui.verifyTileRenderedColor("icloud|old-0", isBluePixel, "preview remains after a broken thumbnail arrives");
+        QVERIFY(writeFile(repair, "ready"));
+        QTRY_COMPARE(image->property("status").toInt(), 1);
+        QTRY_COMPARE(image->opacity(), 1.0);
+        ui.verifyTileRenderedColor("icloud|old-0", isRedPixel, "the next arrival replaces the preview");
     }
 
     void compressedYearKeepsPreviewOffline() {

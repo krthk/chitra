@@ -148,7 +148,8 @@ public:
                    bool isVideo,
                    CacheManager *cache = nullptr,
                    QString saveThumbKey = QString(),
-                   QString previewKey = QString())
+                   QString previewKey = QString(),
+                   bool arrived = false)
         : m_state(std::move(state)),
           m_path(std::move(path)),
           m_memKey(std::move(memKey)),
@@ -156,7 +157,8 @@ public:
           m_memCache(memCache),
           m_isVideo(isVideo),
           m_cache(cache),
-          m_saveThumbKey(std::move(saveThumbKey)), m_previewKey(std::move(previewKey)) {
+          m_saveThumbKey(std::move(saveThumbKey)), m_previewKey(std::move(previewKey)),
+          m_arrived(arrived) {
         setAutoDelete(true);
     }
 
@@ -166,10 +168,13 @@ public:
 
         QImage img = CacheManager::decodeImage(m_path, m_state->requestedSize);
         const bool decodedOk = !img.isNull();
-        if (!decodedOk && m_cache && !m_previewKey.isEmpty()
-            && !m_cache->lookupPath(m_previewKey, CacheTier::Preview, false).isEmpty()) {
+        if (!decodedOk
+            && (m_arrived
+                || (m_cache && !m_previewKey.isEmpty()
+                    && !m_cache->lookupPath(m_previewKey, CacheTier::Preview, false).isEmpty()))) {
             // Leave the recognizable underlay visible instead of covering it
             // with a successful gray placeholder. A later asset_ready retries.
+            // That includes one that just arrived and was evicted before this ran (#124).
             postToResponse(m_state, [](AsyncPhotoResponse *resp) {
                 resp->fail(QStringLiteral("Could not decode thumbnail"));
             });
@@ -225,6 +230,7 @@ private:
     CacheManager *m_cache = nullptr;
     QString m_saveThumbKey;
     QString m_previewKey;
+    bool m_arrived = false; // a download a tile was waiting for, not a file found on disk
 };
 
 class RegionDecodeRunnable : public QRunnable {
@@ -587,7 +593,8 @@ bool ThumbImageProvider::onAssetReady(const QString &sourceId, const QString &as
         } else {
             m_pool.start(
                 new DecodeRunnable(entry.state, localPath, entry.memKey, &m_memMutex,
-                                   tier == CacheTier::Display ? &m_displayCache : &m_memCache, entry.isVideo),
+                                   tier == CacheTier::Display ? &m_displayCache : &m_memCache, entry.isVideo,
+                                   nullptr, QString(), QString(), tier == CacheTier::Thumb),
                 tier == CacheTier::Display ? 2 : 1);
         }
     }
