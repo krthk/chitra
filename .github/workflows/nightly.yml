@@ -1,0 +1,103 @@
+# The checks that are too slow or too broad for every PR, run against master once a
+# night: the full theme/language/RTL matrix with the 25k fixture, and the 300k sync
+# harness. Not a merge gate; a failure here is a bug to fix, not a run to retry.
+name: Nightly QA
+
+on:
+  schedule:
+    - cron: '23 10 * * *' # off the hour, when GitHub's scheduler is busiest
+  workflow_dispatch:
+  pull_request:
+    paths: ['.github/workflows/nightly.yml'] # test changes to this file before they land
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: nightly-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changed:
+    name: Is there anything new to test
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last=""
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            last=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?event=schedule&status=completed&per_page=1" --jq '.workflow_runs[0].head_sha // ""')
+          fi
+          echo "This commit: $GITHUB_SHA, last nightly: ${last:-not checked}"
+          if [ "$last" = "$GITHUB_SHA" ]; then echo "run=false"; else echo "run=true"; fi >> "$GITHUB_OUTPUT"
+
+  nightly:
+    name: Nightly (${{ matrix.check }}, Arch Linux)
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [release, sync-scale]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container: archlinux:base
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The same setup as test.yml, which explains the two checkouts.
+      - name: Fetch CI environment definition
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Restore pinned packages
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: /var/cache/pacman/pkg
+          key: arch-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}
+
+      - name: Install pinned Arch snapshot
+        run: ci/setup-arch.sh && echo "Arch snapshot $(cat /etc/chitra-ci-snapshot)"
+
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # The release profile builds the same Release tree as `pr`, so it reads that cache.
+      - name: Restore compiler cache
+        if: matrix.check == 'release'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: build/ccache
+          key: ccache-master-pr-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ github.sha }}
+          restore-keys: ccache-master-pr-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
+
+      - name: Create non-root test user
+        run: |
+          useradd -m tester
+          mkdir -p build/ccache build/qa
+          chown -R tester .
+
+      - name: Sync chitra-sync Python sidecar environment
+        run: su tester -c 'cd sync && uv sync --frozen --no-editable'
+
+      - name: Run release QA profile
+        if: matrix.check == 'release'
+        run: su tester -c './bin/qa release'
+
+      - name: Run 300k sync harness
+        if: matrix.check == 'sync-scale'
+        run: su tester -c './bin/sync-scale --json build/qa/sync-scale.json'
+
+      - name: Preserve QA evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nightly-${{ matrix.check }}-${{ github.sha }}
+          path: build/qa/
+          if-no-files-found: warn
+          retention-days: 14
