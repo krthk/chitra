@@ -153,7 +153,7 @@ These decisions explain why the backlog looks the way it does. Don't reopen them
 
 **QA timing authority (#84).** ✅ **Decided (2026-12-10):** Use hosted CI with timing gates supported by calibration evidence. Structural and memory comparisons gate PRs on the same runner; timing metrics gate only where repeated measurements support useful sensitivity. Other timings remain explicit reports. Defer dedicated performance hardware until evidence shows a need. `bin/qa ci` is optional.
 
-**CI on a public repository.** ✅ **Decided (2026-12-13):** Hosted runners are free now, so all four jobs run on every PR push and every `master` push, and a ruleset requires them before a merge. `release` and `sync-scale` run nightly. The local container gate is no longer required; `bin/test` is, before pushing. No self-hosted runners.
+**CI on a public repository.** ✅ **Decided (2026-12-13):** Hosted runners are free now, so all four jobs run on every PR push and every `master` push, and a ruleset requires them before a merge. A PR doesn't have to be up to date with `master` to land; if `master` goes red, it gets fixed or reverted first. `release` and `sync-scale` run nightly. The local container gate is no longer required; `bin/test` is, before pushing. No self-hosted runners.
 
 **Q1. Write-back to iCloud?** ✅ **Decided:** Yes, for **favorite, hide, delete (to Recently Deleted, with restore) and upload**. If Apple's API breaks, disable it in a release or fix forward. All writes go behind the `icloud.writes` switch and capability flags. Album editing is a separate question (Q15).
 

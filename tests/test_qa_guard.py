@@ -1,4 +1,4 @@
-"""bin/land must not let red or out-of-date PRs reach master."""
+"""bin/land must not let red PRs reach master."""
 import importlib.util
 from pathlib import Path
 import sys
@@ -36,14 +36,13 @@ class GreenChecksTests(unittest.TestCase):
 class LandTests(unittest.TestCase):
     PR = {"state": "OPEN", "isDraft": False, "baseRefName": "master"}
 
-    def test_lands_only_green_open_up_to_date_prs(self):
-        self.assertEqual(guard.land_problems(self.PR, GREEN, 0), [])
+    def test_lands_only_green_open_prs(self):
+        self.assertEqual(guard.land_problems(self.PR, GREEN), [])
         red = [dict(r) for r in GREEN]
         red[1]["conclusion"] = "failure"
-        self.assertTrue(any("sanitizer" in p for p in guard.land_problems(self.PR, red, 0)))
-        self.assertTrue(any("behind master" in p for p in guard.land_problems(self.PR, GREEN, 2)))
-        self.assertTrue(guard.land_problems({**self.PR, "isDraft": True}, GREEN, 0))
-        self.assertTrue(guard.land_problems({**self.PR, "state": "MERGED"}, GREEN, 0))
+        self.assertTrue(any("sanitizer" in p for p in guard.land_problems(self.PR, red)))
+        self.assertTrue(guard.land_problems({**self.PR, "isDraft": True}, GREEN))
+        self.assertTrue(guard.land_problems({**self.PR, "state": "MERGED"}, GREEN))
 
 
 if __name__ == "__main__":

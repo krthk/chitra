@@ -114,11 +114,19 @@ listed test function exists. When a feature lands, add its tests to its journey.
 ### Landing changes
 
 A GitHub ruleset on `master` rejects direct pushes and force-pushes, so every change
-lands through a PR (squash or rebase). It also requires all four QA jobs to pass on a
-head that contains the latest `master`, so what CI tested is what lands. `bin/land <pr>`
-waits for the jobs, says what is missing, and merges (squash by default). Renaming a QA
-job means updating the ruleset and `QA_JOBS` in `scripts/qa_guard.py` too, or every PR
-waits for a check that never reports.
+lands through a PR (squash or rebase). It also requires all four QA jobs to pass on
+the PR's head. `bin/land <pr>` waits for the jobs, says what is missing, and merges
+(squash by default).
+
+The head may be behind `master`. Requiring an update would mean another full CI run for
+every open PR after each merge. The cost is that two PRs that pass alone can break
+together; the four jobs run again on every `master` push to catch that. If `master` goes
+red, fix or revert it before landing anything else. Update the branch first when a PR is
+old, or touches the same area as something that just landed, especially sync writes or
+migrations.
+
+Renaming a QA job means updating the ruleset and `QA_JOBS` in `scripts/qa_guard.py` too,
+or every PR waits for a check that never reports.
 
 For sidecar (`sync/`) changes that affect crawl, `changes/zone`, the download queue or
 catalog writes, also run `bin/sync-scale` (F0.8b). It drives the real `chitra-sync` code
