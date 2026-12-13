@@ -210,3 +210,11 @@ To publish a release tarball, stamped Arch `PKGBUILD`, and `SHA256SUMS.txt` via 
 git tag v0.1.0
 git push origin v0.1.0
 ```
+
+Rehearse it first. A manual run does the same build, checks and packaging on any branch,
+and never creates a tag or release; the files it would publish are in the run's
+`release-<commit>` artifact:
+
+```bash
+gh workflow run release.yml --ref <branch>
+```

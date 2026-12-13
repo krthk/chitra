@@ -1061,10 +1061,12 @@ class SyncServerTests(unittest.TestCase):
                 self.assertTrue(srv._auth_ready.is_set())
                 self.assertIsNotNone(srv._api)
 
-                srv.handle_command({"cmd": "sign_out"})
+                signed_out = srv.handle_command({"cmd": "sign_out"})
+                self.addCleanup(signed_out.shutdown)
 
-                self.assertIsNone(srv._api)
-                self.assertFalse(srv._auth_ready.is_set())
+                for server in (srv, signed_out):
+                    self.assertIsNone(server._api)
+                    self.assertFalse(server._auth_ready.is_set())
                 self.assertFalse(cookie_file.exists())
                 self.assertEqual(cleared_keyring, [True])
                 events = _parse_events(out)
@@ -2501,7 +2503,7 @@ class SyncProtocolV2Tests(unittest.TestCase):
             self.assertTrue(self._last_caps()["canFavorite"])
 
             # Signing out does too.
-            self.srv.handle_command({"id": 2, "cmd": "sign_out"})
+            self.srv = self.srv.handle_command({"id": 2, "cmd": "sign_out"})
             self.assertEqual(self._last_caps(), self._all(False))
 
     def test_writes_switch_off_or_missing_disables_everything(self) -> None:

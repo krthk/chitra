@@ -187,6 +187,10 @@ class QaGateTests(unittest.TestCase):
         self.assertEqual(qa.ctest_parallelism(24), 6)
         self.assertEqual(qa.ctest_parallelism(128), 8)
 
+    def test_no_test_overrides_the_profile_time_limit(self):
+        # A TIMEOUT property beats ctest --timeout: it capped the release matrix at 180 s, not 600 (#95).
+        self.assertNotRegex((ROOT / "CMakeLists.txt").read_text(), r"TIMEOUT \d")
+
     def test_source_manifest_detects_edits_to_untracked_files(self):
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         source = self.root / "new_source.cpp"
@@ -323,8 +327,10 @@ class JourneyTests(unittest.TestCase):
     def test_ci_shares_cores(self):
         self.assertEqual(qa_ci.split_jobs(24, 3), 8)
         self.assertEqual(qa_ci.split_jobs(2, 3), 1)
-class BenchBaseTests(unittest.TestCase):
-    """scripts/qa_bench_base.py: which commit the bench compares with, and its context."""
+
+
+class TempRepoTestCase(unittest.TestCase):
+    """A throwaway repository: the tests also run from a source archive, which has no history."""
 
     def setUp(self):
         self.repo = Path(tempfile.mkdtemp())
@@ -340,6 +346,10 @@ class BenchBaseTests(unittest.TestCase):
     def commit(self, message, date):
         self.git("commit", "-q", "--allow-empty", "-m", message, date=date)
         return self.git("rev-parse", "HEAD")
+
+
+class BenchBaseTests(TempRepoTestCase):
+    """scripts/qa_bench_base.py: which commit the bench compares with, and its context."""
 
     def test_pr_base_is_the_merge_base_with_master(self):
         base = self.commit("one", "2026-01-01T00:00:00")
@@ -412,8 +422,13 @@ class BenchBaseTests(unittest.TestCase):
 
 
 
-class PerfDebtTests(unittest.TestCase):
+class PerfDebtTests(TempRepoTestCase):
     """scripts/qa_perf_debt.py: a master push that drifted past +10% from its anchor."""
+
+    def setUp(self):
+        super().setUp()
+        self.anchor = self.commit("anchor", "2026-01-01T00:00:00")
+        self.commit("feat: x\n\nPerf-Accepted: rss_steady_mb +14%, why", "2026-01-02T00:00:00")
 
     def evidence(self, mode: str, change: float) -> Path:
         import json
@@ -421,8 +436,7 @@ class PerfDebtTests(unittest.TestCase):
         import benchlib
         root = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: __import__("shutil").rmtree(root))
-        anchor = subprocess.check_output(["git", "rev-parse", "HEAD~1"], cwd=ROOT, text=True).strip()
-        doc = {"parts": ["runtime"], "base": {"label": anchor, "fixture": {}}, "head": {"label": "HEAD", "fixture": {}},
+        doc = {"parts": ["runtime"], "base": {"label": self.anchor, "fixture": {}}, "head": {"label": "HEAD", "fixture": {}},
                "samples": {"rss_steady_mb": {"base": [150.0], "head": [150.0 * (1 + change / 100)]}},
                "startup_modules": {}, "sanity_failures": []}
         part = root / "qa-bench-runtime-x" / "run"
@@ -433,13 +447,15 @@ class PerfDebtTests(unittest.TestCase):
 
     def run_dry(self, evidence: Path) -> str:
         return subprocess.check_output([sys.executable, str(SCRIPTS_DIR / "qa_perf_debt.py"), "--repo", "o/r",
-                                        "--head", "HEAD", "--dry-run", str(evidence)], cwd=ROOT, text=True)
+                                        "--head", "HEAD", "--dry-run", str(evidence)], text=True,
+                                       env={**os.environ, "GIT_DIR": str(self.repo / ".git")})
 
     def test_drift_past_ten_percent_drafts_the_issue(self):
         out = self.run_dry(self.evidence("drift", 14.0))
         self.assertIn("# Performance drift since", out)
         self.assertIn("| rss_steady_mb | 150 | 171 | +14.0% |", out)
         self.assertIn("## Accepted regressions since the anchor", out)
+        self.assertIn("rss_steady_mb +14%, why", out)
 
     def test_small_drift_or_pr_results_do_nothing(self):
         self.assertIn("no metric drifted", self.run_dry(self.evidence("drift", 4.0)))
