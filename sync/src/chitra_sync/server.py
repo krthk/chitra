@@ -56,6 +56,7 @@ from .probe import (
     save_apple_id,
 )
 from .redact import redact_email, redact_text
+from .sessionguard import SessionGuard
 from .writes import set_favorite
 
 # Immediately prefetch thumbnails for the newest items as the first crawl page arrives
@@ -571,7 +572,12 @@ def _is_transient_error(exc: Exception) -> bool:
 
 
 class SyncServer:
-    """Line-oriented JSON-RPC daemon bridging C++ SyncBridge to iCloud Photos."""
+    """Line-oriented JSON-RPC daemon bridging C++ SyncBridge to iCloud Photos.
+
+    One instance serves one signed-in session. Sign-out retires it, with all its workers,
+    locks and caches, and a new instance takes the next command (``_do_sign_out``), so a
+    request that never returns can't hold up or leak into the next sign-in.
+    """
 
     def __init__(
         self,
@@ -586,6 +592,7 @@ class SyncServer:
         load_apple_id_fn: Callable[[], str | None] = load_saved_apple_id,
         save_apple_id_fn: Callable[[str], bool] = save_apple_id,
         clear_apple_id_fn: Callable[[], bool] = clear_saved_apple_id,
+        previous: SyncServer | None = None,
     ) -> None:
         self.db = SyncDatabase(db_path)
         self.cache_dir = cache_dir
@@ -601,7 +608,10 @@ class SyncServer:
         self._save_apple_id = save_apple_id_fn
         self._clear_apple_id = clear_apple_id_fn
 
-        self._out_lock = threading.Lock()
+        # Shared with the instance this one replaces: they write to the same streams.
+        self._out_lock = previous._out_lock if previous else threading.Lock()
+        self._retired = False
+        self._session_guard: SessionGuard | None = None
         self._state_lock = threading.Lock()
         self._lib_lock = threading.Lock()
         self._stop_event = threading.Event()
@@ -612,7 +622,7 @@ class SyncServer:
         self._video_pending: tuple[str, Any, int] | None = None
         self._video_resolver: threading.Thread | None = None
         # The UI's `icloud.writes` switch, sent with `hello`. Off until the UI turns it on.
-        self._icloud_writes = False
+        self._icloud_writes = previous._icloud_writes if previous else False
         self._favorite_lock = threading.Lock()
         self._favorite_thread: threading.Thread | None = None
         self._favorite_busy = False
@@ -662,7 +672,8 @@ class SyncServer:
         self._last_progress_zone: str = ""
 
         # Startup maintenance & one-time migrations.
-        self._run_startup_migrations()
+        if previous is None:
+            self._run_startup_migrations()
 
         # Priority download heaps of (prio, order_key, seq, asset_id, tier, gen). Each
         # (asset_id, tier) has at most one live _Fetch; heap entries whose gen no longer
@@ -756,6 +767,8 @@ class SyncServer:
     def _emit(self, payload: dict[str, Any]) -> None:
         line = json.dumps(payload, separators=(",", ":"))
         with self._out_lock:
+            if self._retired:
+                return
             self._out.write(line + "\n")
             self._out.flush()
 
@@ -805,6 +818,8 @@ class SyncServer:
 
     def _log(self, message: str) -> None:
         with self._out_lock:
+            if self._retired:
+                return
             self._err.write(redact_text(message) + "\n")
             self._err.flush()
 
@@ -839,15 +854,17 @@ class SyncServer:
         return False
 
     def run_forever(self) -> int:
+        server = self
+
         # Install a redacting thread exception hook so stray tracebacks never leak secrets.
         def _thread_excepthook(args: threading.ExceptHookArgs) -> None:
-            self._log(f"Unhandled thread error in {args.thread}: {args.exc_type.__name__}: {args.exc_value}")
+            server._log(f"Unhandled thread error in {args.thread}: {args.exc_type.__name__}: {args.exc_value}")
 
         prev_hook = threading.excepthook
         threading.excepthook = _thread_excepthook
         try:
             for raw_line in self._in:
-                if self._stop_event.is_set():
+                if server._stop_event.is_set():
                     break
                 text = raw_line.strip()
                 if not text:
@@ -855,13 +872,13 @@ class SyncServer:
                 try:
                     msg = json.loads(text)
                 except json.JSONDecodeError as exc:
-                    self._emit({"event": "error", "code": "protocol", "message": f"Invalid JSON: {exc}"})
+                    server._emit({"event": "error", "code": "protocol", "message": f"Invalid JSON: {exc}"})
                     continue
                 if isinstance(msg, dict):
-                    self.handle_command(msg)
+                    server = server.handle_command(msg) or server
         finally:
             threading.excepthook = prev_hook
-            self.shutdown()
+            server.shutdown()
         return 0
 
     def shutdown(self) -> None:
@@ -882,7 +899,8 @@ class SyncServer:
         with self._favorite_lock:
             self.db.close()
 
-    def handle_command(self, msg: dict[str, Any]) -> None:
+    def handle_command(self, msg: dict[str, Any]) -> SyncServer | None:
+        """Run one command. Returns the server that takes over, after ``sign_out`` only."""
         cmd = str(msg.get("cmd", ""))
         req_id = msg.get("id")
 
@@ -898,9 +916,7 @@ class SyncServer:
             self._emit({"event": "shutdown", "id": req_id, "ok": True})
             return
         if cmd == "sign_out":
-            self._close_video()
-            self._do_sign_out()
-            return
+            return self._do_sign_out()
         if cmd == "open_video":
             self._close_video()
             with self._video_lock:
@@ -1025,23 +1041,41 @@ class SyncServer:
         except Exception:
             report("video_stream_failed")
 
-    def _do_sign_out(self) -> None:
+    def _claim_session(self, api: Any) -> SessionGuard | None:
+        """Make ``api`` the only session that may save itself; None once signed out."""
+        guard = SessionGuard(api)
+        with self._state_lock:
+            previous, self._session_guard = self._session_guard, guard
+        if previous is not None:
+            previous.supersede()
+        if self._retired:
+            guard.close()
+            return None
+        return guard
+
+    def _retire(self) -> None:
+        """Make everything this instance still does harmless, without waiting for requests."""
+        with self._out_lock:
+            self._retired = True
+        # The catalog goes first. A sync whose requests start failing would otherwise store
+        # what it has and save a position past changes it never applied.
+        self.db.close()
+        self._stop_event.set()
         self._auth_ready.clear()
         with self._state_lock:
+            guard = self._session_guard
             self._api = None
-            self._apple_id = ""
-            self._libraries.clear()
-            self._shared_stream_lib = None
-            self._shared_stream_albums.clear()
-            self._shared_stream_service = None
-            self._shared_stream_urls.clear()
-            self._live_assets.clear()
-            self._pinned_head_assets.clear()
-            self._batch_resolved_miss.clear()
+        if guard is not None:
+            guard.close()
+        self._close_video()
         with self._resolve_cond:
-            self._awaiting.clear()
-            self._resolving_assets.clear()
             self._resolve_cond.notify_all()
+        with self._dl_cond:
+            self._dl_cond.notify_all()
+
+    def _do_sign_out(self) -> SyncServer:
+        self._retire()
+        log: list[str] = []
 
         # Remove session cookies inside session_dir.
         try:
@@ -1055,14 +1089,32 @@ class SyncServer:
                     except OSError:
                         pass
         except OSError as exc:
-            self._log(f"Error cleaning session_dir on sign_out: {exc}")
+            log.append(f"Error cleaning session_dir on sign_out: {exc}")
 
         try:
             self._clear_apple_id()
         except Exception as exc:
-            self._log(f"Could not clear saved Apple ID from keyring: {exc}")
+            log.append(f"Could not clear saved Apple ID from keyring: {exc}")
 
-        self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": "", "hint": ""})
+        successor = SyncServer(
+            db_path=self.db.db_path,
+            cache_dir=self.cache_dir,
+            session_dir=self.session_dir,
+            in_stream=self._in,
+            out_stream=self._out,
+            err_stream=self._err,
+            service_factory=self._factory,
+            load_apple_id_fn=self._load_apple_id,
+            save_apple_id_fn=self._save_apple_id,
+            clear_apple_id_fn=self._clear_apple_id,
+            previous=self,
+        )
+        for line in log:
+            successor._log(line)
+        # The retired sync can't report its own end any more.
+        successor._emit_sync_progress("", 0, 0, "idle", force=True)
+        successor._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": "", "hint": ""})
+        return successor
 
     def _do_auth_resume(self, apple_id: str) -> None:
         try:
@@ -1079,6 +1131,8 @@ class SyncServer:
                 cookie_directory=str(self.session_dir),
                 authenticate=False,
             )
+            if self._claim_session(candidate) is None:
+                return
             sess_data = getattr(getattr(candidate, "session", None), "data", {}) or {}
             reuse_fn = getattr(candidate, "_try_reuse_cached_session", None)
             if sess_data.get("session_token") and callable(reuse_fn) and reuse_fn(False, False):
@@ -1129,7 +1183,12 @@ class SyncServer:
                 apple_id,
                 password=password,
                 cookie_directory=str(self.session_dir),
+                authenticate=False,
             )
+            guard = self._claim_session(api)
+            if guard is None:
+                return
+            api.authenticate()
         except PyiCloudPCSTimeoutException:
             self._emit_auth_state({
                 "event": "auth_state",
@@ -1156,7 +1215,7 @@ class SyncServer:
             self._shared_stream_service = None
             self._shared_stream_urls.clear()
         try:
-            self._save_apple_id(apple_id)
+            guard.persist(lambda: self._save_apple_id(apple_id))
         except Exception as exc:
             self._log(f"Could not save Apple ID in keyring: {exc}")
 
@@ -1248,7 +1307,8 @@ class SyncServer:
         except BaseException:
             with self._state_lock:
                 self._sync_running = False
-            raise
+            if not self._retired:  # signed out: the catalog closed under it
+                raise
 
     def _ensure_libraries(self, *, force_refresh: bool = False) -> dict[str, Any]:
         with self._lib_lock:
@@ -2925,6 +2985,9 @@ class SyncServer:
 
             try:
                 self._resolve_batch(batch_ids, awaited)
+            except Exception:
+                if not self._retired:  # signed out: the catalog closed under it
+                    raise
             finally:
                 with self._resolve_cond:
                     for aid in batch_ids:

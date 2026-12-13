@@ -337,10 +337,10 @@ void Backend::initialize(bool autoStartICloud) {
     connect(m_icloudSource.get(), &ICloudSource::debugLogLine, this, [this](const QString &line) {
         appendDebugLog(line);
     });
-    connect(m_icloudSource.get(), &ICloudSource::processStopped, this, [this] {
+    connect(m_icloudSource.get(), &ICloudSource::workStopped, this, [this] {
         if (m_previews)
             m_previews->offline();
-        appendDebugLog(QStringLiteral("iCloud sync process stopped."));
+        appendDebugLog(QStringLiteral("iCloud downloads stopped."));
         failPendingTransfersForSource(QStringLiteral("icloud"));
         failPendingTransfersForSource(QStringLiteral("icloud_shared"));
     });

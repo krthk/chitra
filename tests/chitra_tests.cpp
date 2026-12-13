@@ -2736,6 +2736,55 @@ private slots:
         }
     }
 
+    // The sidecar drops its queue on sign-out, so whatever waited for it must say so
+    // instead of loading forever.
+    void signOutFailsWhatWasStillDownloading() {
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(dir.filePath("data")));
+        QVERIFY(QDir().mkpath(dir.filePath("cache")));
+        {
+            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+            QVERIFY(db.open());
+            chitra::SourceInfo src;
+            src.sourceId = "icloud";
+            src.kind = "icloud";
+            src.label = "iCloud Photos";
+            QVERIFY(db.upsertSource(src));
+            chitra::LightAsset a;
+            a.sourceId = "icloud";
+            a.assetId = "clip";
+            a.filename = "IMG_0001.MOV";
+            a.captureEpochMs = 1700000000000LL;
+            a.localDay = 20231114;
+            a.flags = chitra::FlagVideo;
+            QVERIFY(db.syncLocalAssets("icloud", {a}));
+        }
+        const QString fakeSync = dir.filePath("fake-sync");
+        QVERIFY(write(fakeSync, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "for line in sys.stdin:\n"
+            "    cmd = json.loads(line).get('cmd')\n"
+            "    if cmd == 'auth_resume':\n"
+            "        print(json.dumps({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com'}), flush=True)\n"
+            "    elif cmd == 'shutdown':\n"
+            "        break\n")));
+        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        chitra::Backend::Options opts = backendOptions(dir, false);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = fakeSync;
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        backend.openViewer(0);
+        QVERIFY(backend.viewerMediaLoading());
+
+        backend.signOut();
+        QVERIFY(!backend.viewerMediaLoading());
+        QVERIFY(backend.viewerMediaError().contains("Sync stopped"));
+        QCOMPARE(backend.totalCount(), 1);
+    }
+
     // Pause Sync with a mocked sidecar: a paused library never asks for a catalog sync
     // (sign-in, focus, R), pausing stops the running one, resuming starts one, and the
     // pause survives a restart.
