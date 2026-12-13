@@ -520,6 +520,11 @@ sequenceDiagram
     Cache-->>QML: QDrag with text/uri-list + preview (count badge)
 ```
 
+One export ends in one message that counts every photo, however its files finish (cached copy,
+download, write error). A failed export stays on screen until it is dismissed or the next
+action; another export's success is added below it. When the iCloud session ends or the
+sidecar stops, photos still downloading count as failed, so an export never waits forever.
+
 Drag-out hands other apps a file they can use, not necessarily the original: HEIC, RAW,
 edited photos and Live Photo stills go out as iCloud's display JPEG (the viewer's image,
 with edits) named `<name>.jpg`; unedited JPEG/PNG/GIF/WebP photos as their original; videos

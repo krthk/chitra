@@ -49,6 +49,7 @@
   "Copy coordinates": "Kopiér koordinater",
   "Copy photo or video to clipboard": "Kopiér foto eller video til udklipsholder",
   "Could not decode image for clipboard.": "Kunne ikke afkode billede til udklipsholder.",
+  "Could not export %1. %2": "Kunne ikke eksportere %1. %2",
   "Could not load video.": "Kunne ikke indlæse video.",
   "Could not open file chooser: %1": "Kunne ikke åbne filvælger: %1",
   "Could not play this video.": "Kunne ikke afspille denne video.",
@@ -80,6 +81,7 @@
   "Export Selected": "Eksportér valgte",
   "Export original photo(s)": "Eksportér originale fotos",
   "Exported %1": "Eksporterede %1",
+  "Exported %1 of %Ln photos. %2": { "one": "Eksporterede %1 af %Ln foto. %2", "other": "Eksporterede %1 af %Ln fotos. %2" },
   "Exported %Ln photos": { "one": "Eksporterede %Ln foto", "other": "Eksporterede %Ln fotos" },
   "Favorite": "Favorit",
   "Favorites": "Favoritter",
@@ -182,7 +184,6 @@
   "Switch to fisheye ribbon timeline (T)": "Skift til fiskeøje-tidslinje (T)",
   "Switch to fisheye timeline": "Skift til fiskeøje-tidslinje",
   "Sync stopped before clipboard copy completed.": "Synkronisering stoppede før kopiering blev fuldført.",
-  "Sync stopped before export completed.": "Synkronisering stoppede før eksport blev fuldført.",
   "Sync stopped before the photos were ready to drag.": "Synkronisering stoppede, før fotoene var klar til at trække.",
   "Sync stopped before video finished downloading.": "Synkronisering stoppede før videoen var hentet færdig.",
   "Syncing %1 / %2": "Synkroniserer %1 / %2",
@@ -236,6 +237,7 @@
   "iCloud status: %1": "iCloud-status: %1",
   "Your iCloud session expired. Sign in again to reconnect.": "Din iCloud-session er udløbet. Log ind igen for at oprette forbindelse.",
   "Library updates will stay paused.": "Biblioteksopdateringer forbliver sat på pause.",
+  "iCloud is offline or signed out.": "iCloud er offline eller logget ud.",
   "iCloud needs attention": "iCloud kræver din opmærksomhed",
   "iCloud activity": "iCloud-aktivitet"
 }

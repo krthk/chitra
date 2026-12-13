@@ -51,6 +51,13 @@
              "chitra_tests::backendDragOutOfflineSaysWhy", "chitra_tests::placedFileNeverSharesBytesWithCache"]
     },
     {
+      "id": "export",
+      "name": "Export originals and see the result",
+      "qt": ["chitra_ui_tests::selectionViewerClipboardAndExport", "chitra_ui_tests::exportFailureStaysInToast",
+             "chitra_tests::backendExportReportsOneResult", "chitra_tests::backendOverlappingExportsKeepTheirResults",
+             "chitra_tests::backendExportFinishesWhenICloudGoesAway"]
+    },
+    {
       "id": "favorite",
       "name": "Heart photos and videos in iCloud, recover from failed writes",
       "qt": ["chitra_ui_tests::favoritePhotoAndVideoWriteAndRollback", "chitra_ui_tests::favoriteSwitchOffHidesActionAndIgnoresShortcut", "chitra_tests::syncProtocolV2CapabilitiesComeFromTheSidecar"]
