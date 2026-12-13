@@ -1049,14 +1049,12 @@ bool CatalogDb::syncLocalAssets(const QString &sourceId, const QVector<LightAsse
     }
 
     if (ok) {
+        // assets has no index on master_id: a lookup per master would scan the whole source.
         const char *pruneMastersSql =
             "DELETE FROM masters "
             "WHERE source_id = ?1 "
-            "  AND NOT EXISTS ("
-            "      SELECT 1 FROM assets a "
-            "      WHERE a.source_id = masters.source_id "
-            "        AND a.master_id = masters.master_id "
-            "        AND a.is_deleted = 0"
+            "  AND master_id NOT IN ("
+            "      SELECT a.master_id FROM assets a WHERE a.source_id = ?1 AND a.is_deleted = 0"
             "  );";
         sqlite3_stmt *prune = nullptr;
         if (sqlite3_prepare_v2(m_db, pruneMastersSql, -1, &prune, nullptr) == SQLITE_OK) {
