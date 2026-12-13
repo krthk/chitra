@@ -212,6 +212,7 @@ Item {
             horizontalAlignment: Text.AlignHCenter
             font.pixelSize: 13
             color: root.foregroundColor
+            textFormat: Text.PlainText
             text: root.playbackError !== ""
                   ? qsTr("Playback error: %1").arg(root.playbackError)
                   : qsTr("Could not play this video.")

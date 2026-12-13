@@ -30,6 +30,8 @@
 #include <QSettings>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTimeZone>
 #include <QPointingDevice>
@@ -3263,6 +3265,83 @@ private slots:
         QTRY_VERIFY(ui.visibleTile("icloud_shared|hike-1") != nullptr);
 
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Album titles and filenames can come from other people (Shared Albums). Qt's default
+    // text format renders HTML-looking strings and fetches their <img> over the network,
+    // so anything from iCloud, a file or an error has to be plain text.
+    void untrustedNamesStayPlainText() {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        int requests = 0;
+        connect(&server, &QTcpServer::newConnection, &server, [&] {
+            ++requests;
+            while (QTcpSocket *socket = server.nextPendingConnection())
+                socket->abort();
+        });
+        const auto hostile = [&](const QString &name) {
+            return QStringLiteral("<img src=\"http://127.0.0.1:%1/%2.png\"><b>%2</b>").arg(server.serverPort()).arg(name);
+        };
+
+        UiHarness ui;
+        ui.localFolders = false;
+        QVERIFY(ui.init("untrusted-names", "en", false, [&](const QString &dataDir, const QString &) {
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0});
+            db.upsertSource({"icloud_shared", "icloud_shared", "Shared Albums", "{}", 0, 0});
+            chitra::LightAsset a;
+            a.sourceId = "icloud_shared";
+            a.assetId = "shared-1";
+            a.filename = hostile("file") + ".jpg";
+            a.localDay = 20260703;
+            a.captureEpochMs = 1783036800000LL;
+            a.width = 120;
+            a.height = 90;
+            db.syncLocalAssets("icloud_shared", {a});
+            db.upsertAlbum({"icloud", "mine", "PrimarySync", "album", hostile("mine"), "", 0, true, "", 0});
+            db.upsertAlbum({"icloud_shared", "theirs", "SharedStream:theirs", "shared", hostile("theirs"), "", 0, true, "shared-1", 1});
+            return db.replaceAlbumAssets("icloud_shared", "theirs", {"shared-1"});
+        }));
+
+        // Every Text on screen that shows a hostile name, and whether it is plain.
+        QStringList shown;
+        QStringList rich;
+        const std::function<void(QQuickItem *)> visit = [&](QQuickItem *item) {
+            if (item->inherits("QQuickText")) {
+                const QString text = item->property("text").toString();
+                if (text.contains(QLatin1String("<img"))) {
+                    shown << text;
+                    if (item->property("textFormat").toInt() != Qt::PlainText && !rich.contains(text))
+                        rich << text;
+                }
+            }
+            for (QQuickItem *child : item->childItems())
+                visit(child);
+        };
+        const auto scan = [&] {
+            shown.clear();
+            visit(ui.root);
+            return shown.join('\n');
+        };
+
+        QTRY_VERIFY(inViewport(named(ui.root, "sharedAlbum_0"), ui.root));
+        QVERIFY(scan().contains("/mine.png"));
+        click(ui.window, named(ui.root, "sharedAlbum_0"));
+        QTRY_COMPARE(ui.backend->totalCount(), 1);
+        QTRY_VERIFY(scan().count("/theirs.png") >= 2); // sidebar and heading
+
+        QTest::keyClick(ui.window, Qt::Key_I);
+        QTRY_VERIFY(scan().contains("/file.png"));
+        QTRY_VERIFY(scan().count("/theirs.png") >= 3); // and the photo's albums
+        QTest::keyClick(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QTRY_VERIFY(scan().count("/theirs.png") >= 4); // and the back button
+
+        QTest::qWait(200); // long enough for a stray image request to reach the server
+        QVERIFY2(rich.isEmpty(), qPrintable("rendered as HTML:\n" + rich.join('\n')));
+        QCOMPARE(requests, 0);
     }
 
     // The zoom column stays one clean stack: equal buttons on one axis, each icon's ink

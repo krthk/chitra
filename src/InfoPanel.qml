@@ -71,6 +71,7 @@ Rectangle {
             Layout.alignment: Qt.AlignTop
         }
         Label {
+            textFormat: Text.PlainText
             text: infoRow.value
             color: root.fg
             font.pixelSize: 13
@@ -349,6 +350,7 @@ Rectangle {
                 Divider {}
                 SectionTitle { text: { const _lang = root.languageKey; return qsTr("Camera") } }
                 Label {
+                    textFormat: Text.PlainText
                     text: root.shown.camera || ""
                     visible: text !== ""
                     color: root.fg
@@ -357,6 +359,7 @@ Rectangle {
                     wrapMode: Text.Wrap
                 }
                 Label {
+                    textFormat: Text.PlainText
                     text: root.shown.lens || ""
                     visible: text !== ""
                     color: root.muted
@@ -386,6 +389,7 @@ Rectangle {
                             model: exposureStrip.parts
                             delegate: Label {
                                 required property string modelData
+                                textFormat: Text.PlainText
                                 text: modelData
                                 color: root.fg
                                 font.pixelSize: 12
@@ -406,6 +410,7 @@ Rectangle {
                 SectionTitle { text: { const _lang = root.languageKey; return qsTr("File") } }
                 Label {
                     objectName: "infoFilename"
+                    textFormat: Text.PlainText
                     text: root.shown.filename || ""
                     visible: text !== ""
                     color: root.fg
