@@ -515,7 +515,7 @@ sequenceDiagram
         Cache->>Sync: fetch_assets(tier=display|original|video, priority=high)
         Sync->>Cache: Atomic write
     end
-    Cache->>Cache: Stage reflink/hardlink under cache/drag/<batch>/<real name> (I/O pool)
+    Cache->>Cache: Stage reflink or copy under cache/drag/<batch>/<real name> (I/O pool)
     Cache-->>QML: QDrag with text/uri-list + preview (count badge)
 ```
 
@@ -526,9 +526,11 @@ as the cached original, else the playback copy. Linux has no file promises (XDS 
 and ignored by browsers), so the system drag starts only once every file is on disk; until
 then an in-window placeholder follows the pointer and the busy cursor follows it outside.
 Releasing early keeps the downloads going and says to drag again. Staged batches live under
-`<cache>/drag/`, are swept after an hour on the next drag and all at startup; a reflink or
-hard link costs no disk space. A drag needing more than 50 downloads is refused in favour of
-Export.
+`<cache>/drag/`, are swept after an hour on the next drag and all at startup. A reflink
+costs no disk space; file systems without reflinks (ext4) get a full copy, never a hard
+link, so an app that edits a dropped file cannot change the cached original. Releasing
+while files are being staged stops before the next file and removes the batch. A drag
+needing more than 50 downloads is refused in favour of Export.
 
 ### 7.3 Sync & Auth State Machine
 

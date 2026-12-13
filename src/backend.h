@@ -592,6 +592,7 @@ private:
     struct DragOut {
         bool active = false;         // button held, files not handed to the system drag yet
         int id = 0;                  // stale staging results are dropped by id
+        std::shared_ptr<std::atomic<bool>> released; // tells the staging worker to stop copying
         QVector<dragout::Source> sources;
         QHash<QString, int> pending; // compositeKey -> index in sources, awaiting download
         QString thumbPath;
