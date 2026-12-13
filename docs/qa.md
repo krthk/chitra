@@ -125,9 +125,8 @@ red, fix or revert it before landing anything else. Update the branch first when
 old, or touches the same area as something that just landed, especially sync writes or
 migrations.
 
- Renaming a QA
-job means updating the ruleset and `QA_JOBS` in `scripts/qa_guard.py` too, or every PR
-waits for a check that never reports.
+Renaming a QA job means updating the ruleset and `QA_JOBS` in `scripts/qa_guard.py` too,
+or every PR waits for a check that never reports.
 
 For sidecar (`sync/`) changes that affect crawl, `changes/zone`, the download queue or
 catalog writes, also run `bin/sync-scale` (F0.8b). It drives the real `chitra-sync` code
