@@ -8,6 +8,11 @@ and trust**, not feature count.
 This file is the entry point for every coding agent (Claude, Codex, Antigravity,
 Gemini, …). `CLAUDE.md` and `GEMINI.md` are symlinks to it.
 
+**This repository is public.** Everything you push or post (commits, branches, PRs,
+issues, CI logs) can be read by anyone and can't be reliably taken back. "The owner"
+in these docs is the maintainer, `krthk` on GitHub. If you work for someone else, their changes
+still need the owner's agreement on an issue first ([CONTRIBUTING.md](CONTRIBUTING.md)).
+
 ## Read before you start
 
 | When | Read |
@@ -37,16 +42,17 @@ Agents that don't auto-discover `.agents/skills` must open the skill file direct
   be tested against a mocked CloudKit and guarded (F2.14 mass-delete guard).
 - Target scale is **300k+ assets** (the owner has ~60k today).
 
-## Keep it simple; one user for now
+## Keep it simple
 
 - **Don't over-engineer.** Build the simplest thing that solves the problem at hand.
   Extra abstractions, options, fallbacks and handling for hypothetical cases add
   complexity that causes more bugs than it prevents.
-- **The owner is the only user**, building and dogfooding Chitra. Don't spend effort
-  on backward compatibility (no shims or legacy code paths). The blast radius is
-  small, so it's fine to take reasonable risks and fix forward rather than guard
-  against every possible breakage. This doesn't relax the guardrails above or the
-  safety of the owner's photos and local data.
+- **Chitra is alpha software.** Don't spend effort on backward compatibility for
+  settings, the sidecar protocol or the CLI (no shims or legacy code paths); fix
+  forward instead. This doesn't relax the guardrails above.
+- **Other people's data is the exception.** Catalogs and caches exist on machines we
+  can't see or repair. Every schema change migrates them, and no upgrade may lose
+  photos, sign-ins or pending work.
 
 ## Leave it better than you found it (kaizen)
 
@@ -398,14 +404,12 @@ the same time, and hands unfinished work from one to another.
 - Never write to the owner's real catalog or cache (`~/.local/share/chitra`,
   `~/.cache/chitra`). You *may* read it for diagnosis when the owner allows it, and
   use copies for experiments.
-- The owner's installed app is **decoupled from this checkout**: it is installed
-  only when the owner runs `~/.local/bin/chitra-update` (builds the latest pushed
-  `master` from GitHub). Don't install from your working tree into `~/.local`,
-  and don't make that script run automatically. "Is my installed app current?"
-  means comparing its release commit with `origin/master`.
+- Don't install from your working tree into `~/.local`: the owner's installed app is
+  separate from this checkout.
+- Keep machine details out of commits, PRs and issues: home directory paths,
+  hostnames, private links, and counts or dates from a real library.
 - QA never authorizes publishing, installing system packages, changing desktop
-  settings, or using root. If root is needed, follow the user's global agent
-  instructions (`nod` / `agent-jit`).
+  settings, or using root. If root is needed, ask the user.
 
 ## Working with the owner
 

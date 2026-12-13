@@ -213,9 +213,7 @@ tier is superseded by Q22.
 
 **Q19. Early-start video playback (#88).** ✅ **Decided (2026-12-10):** Prototype
 sidecar-mediated range playback with medium quality as the default, accepting
-more buffering instead of automatically reducing quality. The owner explicitly
-authorized a reversible patch of the local installation for real-library trials.
-No merge or release was requested.
+more buffering instead of automatically reducing quality.
 
 **Q20. How big may the cache get?** ✅ **Decided (2026-12-10):** One cache limit
 for every cached photo file, configurable, and on Auto by default so it suits
