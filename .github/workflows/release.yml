@@ -100,7 +100,8 @@ jobs:
           install -Dm644 -t "$PREFIX/share/licenses/chitra" "$SCRIPT_DIR"/share/licenses/chitra/*
 
           SYNC_DEST="$PREFIX/lib/chitra/sync"
-          rm -rf "$SYNC_DEST"
+          # A source install links chitra-sync to its checkout; don't write through that link.
+          rm -rf "$SYNC_DEST" "$PREFIX/bin/chitra-sync"
           mkdir -p "$SYNC_DEST"
           cp -r "$SCRIPT_DIR/lib/chitra/sync/." "$SYNC_DEST/"
 
