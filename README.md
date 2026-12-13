@@ -148,7 +148,8 @@ you request.
   can retain it in memory until it exits.
 - Session cookies live in `~/.local/share/chitra/icloud-session`. Treat this
   directory like a password. Chitra restricts its permissions to your user.
-  Your Apple ID is saved through the available keyring backend.
+  Your Apple ID is saved in the system keyring, or in this directory when no
+  keyring is available.
 - Photos and metadata are stored **unencrypted** in `~/.cache/chitra` and
   `~/.local/share/chitra`.
 - Signing out removes the local session and saved Apple ID while preserving

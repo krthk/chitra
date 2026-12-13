@@ -32,6 +32,7 @@ from .redact import redact_email, redact_text
 
 KEYRING_SERVICE = "chitra.icloud"
 KEYRING_APPLE_ID_USER = "apple_id"
+APPLE_ID_FILE = "apple-id"  # in the session folder
 
 
 def default_session_dir() -> Path:
@@ -41,8 +42,12 @@ def default_session_dir() -> Path:
     return base / "chitra" / "icloud-session"
 
 
-def load_saved_apple_id() -> str | None:
-    """Read the last-used Apple ID from the OS keyring if available."""
+def load_saved_apple_id(session_dir: Path) -> str | None:
+    """The last-used Apple ID: from the session folder if it had to be kept there, else the keyring."""
+    try:
+        return (session_dir / APPLE_ID_FILE).read_text(encoding="utf-8").strip() or None
+    except (OSError, ValueError):
+        pass
     try:
         import keyring
 
@@ -52,15 +57,26 @@ def load_saved_apple_id() -> str | None:
         return None
 
 
-def save_apple_id(apple_id: str) -> bool:
-    """Persist the Apple ID (never the password) in the OS keyring when available."""
+def save_apple_id(apple_id: str, session_dir: Path) -> None:
+    """Remember the Apple ID (never the password) in the keyring, or in the session folder without one.
+
+    The file exists only when the keyring couldn't take the last sign-in, so it wins over
+    whatever an older one left there.
+    """
+    apple_id = apple_id.strip().lower()
+    path = session_dir / APPLE_ID_FILE
+    path.unlink(missing_ok=True)
     try:
         import keyring
 
-        keyring.set_password(KEYRING_SERVICE, KEYRING_APPLE_ID_USER, apple_id.strip().lower())
-        return True
+        keyring.set_password(KEYRING_SERVICE, KEYRING_APPLE_ID_USER, apple_id)
+        # The null backend accepts everything and keeps nothing.
+        if keyring.get_password(KEYRING_SERVICE, KEYRING_APPLE_ID_USER) == apple_id:
+            return
     except Exception:
-        return False
+        pass
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as file:
+        file.write(apple_id)
 
 
 def clear_saved_apple_id() -> bool:
@@ -318,8 +334,8 @@ def run_probe(
     input_fn: Callable[[str], str] = input,
     password_fn: Callable[[str], str] = getpass.getpass,
     err_stream: TextIO = sys.stderr,
-    save_apple_id_fn: Callable[[str], bool] = save_apple_id,
-    load_apple_id_fn: Callable[[], str | None] = load_saved_apple_id,
+    save_apple_id_fn: Callable[[str], Any] | None = None,
+    load_apple_id_fn: Callable[[], str | None] | None = None,
 ) -> ProbeResult:
     """Authenticate against iCloud and verify Photos CloudKit access."""
     factory = service_factory or PyiCloudService
@@ -328,7 +344,7 @@ def run_probe(
 
     resolved_apple_id = (apple_id or "").strip().lower()
     if not resolved_apple_id:
-        saved = load_apple_id_fn()
+        saved = load_apple_id_fn() if load_apple_id_fn else load_saved_apple_id(resolved_dir)
         if saved and recheck_only:
             resolved_apple_id = saved
         elif saved:
@@ -341,7 +357,7 @@ def run_probe(
                     ok=False,
                     apple_id="",
                     session_dir=str(resolved_dir),
-                    error="No Apple ID provided or saved in keyring for --recheck.",
+                    error="No Apple ID provided or saved for --recheck.",
                     hint="Run `chitra probe --apple-id you@example.com` first.",
                 )
             resolved_apple_id = input_fn("Apple ID (email): ").strip().lower()
@@ -479,7 +495,13 @@ def run_probe(
             result.requires_2fa_completed = True
 
         result.trusted_session = bool(getattr(api, "is_trusted_session", False))
-        save_apple_id_fn(resolved_apple_id)
+        try:
+            if save_apple_id_fn:
+                save_apple_id_fn(resolved_apple_id)
+            else:
+                save_apple_id(resolved_apple_id, resolved_dir)
+        except OSError as exc:
+            print(f"Could not save the Apple ID: {redact_text(str(exc))}", file=err_stream)
 
     # Record account-level PCS / Advanced Data Protection flags if exposed.
     api_data = getattr(api, "data", None)
