@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from pyicloud.exceptions import PyiCloudPCSTimeoutException
+from pyicloud.exceptions import PyiCloudAPIResponseException, PyiCloudPCSTimeoutException
 
 from chitra_sync import cli
 from chitra_sync.probe import run_probe
@@ -86,6 +86,7 @@ class _FakeService:
     ) -> None:
         self.apple_id = apple_id
         self.session = _FakeSession(cached_token)
+        self.data: dict = {}
         self._reuse_ok = reuse_ok
         self.requires_2fa = require_2fa
         self.requires_2sa = False
@@ -100,8 +101,10 @@ class _FakeService:
             }
         )
 
-    def _try_reuse_cached_session(self, force_refresh: bool, pause_2fa: bool) -> bool:
-        return self._reuse_ok
+    def _validate_token(self) -> dict:
+        if not self._reuse_ok:
+            raise PyiCloudAPIResponseException("Invalid token", 421)
+        return self.data
 
     def _update_state(self) -> None:
         pass

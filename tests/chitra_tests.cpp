@@ -3043,6 +3043,85 @@ private slots:
         QCOMPARE(backend.totalCount(), 1);
     }
 
+    void offlineSessionResumesOnFocusAndRefresh_data() {
+        QTest::addColumn<bool>("sidecarStops");
+        QTest::newRow("sidecar running") << false;
+        QTest::newRow("sidecar stopped") << true;
+    }
+
+    // Started without a network: coming back to the window or pressing R reconnects, once
+    // each, and nothing asks in between.
+    void offlineSessionResumesOnFocusAndRefresh() {
+        QFETCH(bool, sidecarStops);
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(dir.filePath("data")));
+        QVERIFY(QDir().mkpath(dir.filePath("cache")));
+        const QString fakeSync = dir.filePath("fake-sync");
+        const QString logPath = fakeSync + ".commands";
+        // Offline for the first two attempts; the third is slow and answers after the next command.
+        QVERIFY(write(fakeSync, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "log = sys.argv[0] + '.commands'\n"
+            "def auth(state):\n"
+            "    print(json.dumps({'event': 'auth_state', 'state': state, 'apple_id': 'test@example.com'}), flush=True)\n"
+            "waiting = False\n"
+            "for line in sys.stdin:\n"
+            "    cmd = json.loads(line)['cmd']\n"
+            "    with open(log, 'a') as f:\n"
+            "        f.write(cmd + '\\n')\n"
+            "    if cmd == 'auth_resume':\n"
+            "        waiting = open(log).read().count('auth_resume') == 3\n"
+            "        if not waiting:\n"
+            "            auth('offline')\n"
+            "            if os.path.exists(sys.argv[0] + '.stops'):\n"
+            "                break\n"
+            "    elif cmd == 'sync_start' and waiting:\n"
+            "        waiting = False\n"
+            "        auth('authenticated')\n"
+            "    elif cmd == 'shutdown':\n"
+            "        break\n")));
+        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        if (sidecarStops)
+            QVERIFY(write(fakeSync + ".stops", "1"));
+        const auto sent = [&logPath](const QByteArray &command) {
+            return int(readFile(logPath).split('\n').count(command));
+        };
+        // Offline again, and the sidecar process gone if this row stops it.
+        const auto settledOffline = [&](chitra::Backend &backend, int hellos) {
+            QTRY_COMPARE(backend.authState(), QString("offline"));
+            if (sidecarStops)
+                QTRY_COMPARE(sent("hello"), hellos);
+            QTest::qWait(200);
+        };
+
+        chitra::Backend::Options opts = backendOptions(dir, false);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = fakeSync;
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QTRY_COMPARE(sent("auth_resume"), 1);
+        settledOffline(backend, 1);
+        QCOMPARE(sent("auth_resume"), 1); // no polling
+
+        backend.onWindowActivated();
+        QTRY_COMPARE(sent("auth_resume"), 2);
+        settledOffline(backend, 2);
+        for (int i = 0; i < 5; ++i)
+            backend.onWindowActivated();
+        settledOffline(backend, 2);
+        QCOMPARE(sent("auth_resume"), 2);
+
+        backend.refreshNow();
+        QCOMPARE(backend.authState(), QString("resuming"));
+        QTRY_COMPARE(sent("auth_resume"), 3);
+        backend.refreshNow(); // still connecting: doesn't start over
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        QCOMPARE(sent("auth_resume"), 3);
+        QTRY_VERIFY(sent("sync_start") >= 2); // the reconnected library syncs
+        QCOMPARE(sent("hello"), sidecarStops ? 3 : 1);
+    }
+
     // Pause Sync with a mocked sidecar: a paused library never asks for a catalog sync
     // (sign-in, focus, R), pausing stops the running one, resuming starts one, and the
     // pause survives a restart.

@@ -205,6 +205,10 @@ void ICloudSource::refresh() {
         start(true);
         return;
     }
+    if (m_authState == QLatin1String("offline")) { // running, but it couldn't reach iCloud
+        resumeAuth(m_appleId);
+        return;
+    }
     if (m_syncPaused)
         return;
     sendCommand(QStringLiteral("sync_start"), {{QStringLiteral("mode"), QStringLiteral("incremental")}});

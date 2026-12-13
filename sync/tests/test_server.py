@@ -248,9 +248,8 @@ class _FakeService:
         self.requires_2fa = False
         self.photos = _FakePhotos(libs)
 
-    def _try_reuse_cached_session(self, force_refresh: bool, pause_2fa: bool) -> bool:
-        del force_refresh, pause_2fa
-        return True
+    def _validate_token(self) -> dict:
+        return {}
 
     def _update_state(self) -> None:
         pass

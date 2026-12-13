@@ -15,6 +15,7 @@ from fake_apple import FakeApple
 from fake_cloudkit import FakeZone
 
 from chitra_sync.db import SyncDatabase
+from chitra_sync.probe import run_probe
 from chitra_sync.server import SyncServer
 
 ALICE, BOB = "alice@example.com", "bob@example.com"
@@ -463,6 +464,71 @@ class AccountMismatchTests(AccountTestCase):
         old._sync_thread.join(timeout=5)
         self.assertFalse(old._sync_thread.is_alive())
         self.assertEqual(self.stored(), set())
+
+
+class ResumeTests(AccountTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.srv._do_auth_login(ALICE, "pw")
+        self.restart()
+
+    def restart(self) -> None:
+        self.srv.shutdown()
+        self.srv = self.make_server()
+
+    def test_no_network_is_offline_and_the_same_session_resumes_later(self) -> None:
+        files = self.session_files()
+        self.apple.down = True
+        self.srv._do_auth_resume("")
+        self.assertEqual(self.auth_states()[-1], "offline")
+        self.assertEqual(self.session_files(), files)
+        self.apple.down = False
+        self.srv._do_auth_resume("")
+        self.assertEqual(self.auth_states()[-1], "authenticated")
+        self.sync()
+        self.assertEqual(self.stored(), self.zones[ALICE].live_names())
+
+    def test_a_session_apple_refuses_is_expired(self) -> None:
+        self.apple.rejects_session = True
+        self.srv._do_auth_resume("")
+        self.assertEqual(self.auth_states()[-1], "session_expired")
+
+    def test_a_session_that_is_no_longer_trusted_is_expired(self) -> None:
+        self.apple.needs_2fa = True
+        self.srv._do_auth_resume("")
+        self.assertEqual(self.auth_states()[-1], "session_expired")
+        self.send("sync_start", mode="full")
+        self.assertFalse(self.srv._sync_running)
+
+    def test_a_slow_resume_cannot_undo_a_newer_sign_in(self) -> None:
+        for outcome in ("down", "rejects_session"):
+            with self.subTest(outcome):
+                self.restart()
+                self.apple.held.clear()
+                self.apple.release.clear()
+                self.apple.hold_path = "/validate"
+                resume = threading.Thread(target=self.srv._do_auth_resume, args=("",))
+                resume.start()
+                self.assertTrue(self.apple.held.wait(timeout=5))
+                self.apple.hold_path = ""
+                self.srv._do_auth_login(ALICE, "pw")
+                self.assertEqual(self.auth_states()[-1], "authenticated")
+                setattr(self.apple, outcome, True)
+                self.apple.release.set()
+                resume.join(timeout=5)
+                setattr(self.apple, outcome, False)
+                self.assertFalse(resume.is_alive())
+                self.assertEqual(self.auth_states()[-1], "authenticated")
+                self.assertTrue(self.srv._auth_ready.is_set())
+
+    def test_the_probe_says_when_icloud_cannot_be_reached(self) -> None:
+        self.apple.down = True
+        result = run_probe(apple_id=ALICE, session_dir=self.srv.session_dir, recheck_only=True,
+                           service_factory=self.apple.service, save_apple_id_fn=lambda _: True,
+                           input_fn=lambda _: self.fail("asked a question"),
+                           password_fn=lambda _: self.fail("asked for a password"))
+        self.assertFalse(result.ok)
+        self.assertIn("reach iCloud", result.error)
 
 
 if __name__ == "__main__":
