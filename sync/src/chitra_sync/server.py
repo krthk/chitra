@@ -1661,6 +1661,7 @@ class SyncServer:
         safe_token: str | None = None  # every change up to this token has been read
         records_read = 0
         albums_dirty = False
+        album_ids = self.db.get_album_sync_tags("icloud")
 
         def _flush() -> None:
             if changed:
@@ -1729,7 +1730,11 @@ class SyncServer:
                 rec_type = str(getattr(change, "record_type", "") or "")
                 if not rec_name:
                     continue
-                if rec_type in ("CPLAlbum", "CPLContainerRelation"):
+                deleted = bool(getattr(change, "deleted", False))
+                # A deletion carries no record type: recognise album records by their name.
+                if rec_type in ("CPLAlbum", "CPLContainerRelation") or (
+                    deleted and not rec_type and (rec_name in album_ids or _parse_relation_record_name(rec_name))
+                ):
                     if not albums_dirty:
                         self.db.upsert_zone_state(
                             USER_ALBUMS_SYNC_SENTINEL, sync_token=None, total_remote_count=0,
@@ -1737,7 +1742,7 @@ class SyncServer:
                         )
                     albums_dirty = True
                     continue
-                if bool(getattr(change, "deleted", False)):
+                if deleted:
                     if rec_type == "CPLMaster":
                         dead_masters.append(rec_name)
                     else:
