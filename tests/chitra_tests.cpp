@@ -6165,6 +6165,37 @@ private slots:
         QCOMPARE(chitra::sanitizeExportFilename("...", "asset-1"), QString("asset-1.jpg"));
     }
 
+    void nonOmarchyFallbackCliFlagsAndSidecarMissing() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        // Fallback theme must provide lighter_background for distinct surface contrast.
+        Theme fallbackTheme(dir.filePath("no-omarchy-theme"));
+        QVERIFY(fallbackTheme.colors().contains("lighter_background"));
+        QVERIFY(fallbackTheme.colors().value("lighter_background").value<QColor>() != fallbackTheme.background());
+
+        // CLI rejects unknown flags instead of silently opening the GUI, while allowing Qt flags.
+        char prog[] = "chitra";
+        char badFlag[] = "--not-a-flag";
+        char qtFlag[] = "-platform";
+        char *badArgv[] = {prog, badFlag};
+        char *qtArgv[] = {prog, qtFlag};
+        QVERIFY(cli::isCliInvocation(2, badArgv));
+        QVERIFY(!cli::isCliInvocation(2, qtArgv));
+
+        // Missing sidecar with autoStartICloud=true transitions to explicit sidecar_missing state.
+        chitra::Backend::Options missingOpts;
+        missingOpts.dataDir = dir.filePath("data-missing");
+        missingOpts.cacheDir = dir.filePath("cache-missing");
+        missingOpts.sessionDir = dir.filePath("session-missing");
+        missingOpts.syncExecutable = QString();
+        missingOpts.autoStartICloud = true;
+        FakeFilePicker picker;
+        chitra::Backend missingBackend(missingOpts, &picker);
+        QCOMPARE(missingBackend.authState(), QString("sidecar_missing"));
+        QVERIFY(missingBackend.appVersion().contains(QStringLiteral(CHITRA_VERSION)));
+    }
+
 };
 
 int main(int argc, char *argv[]) {

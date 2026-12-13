@@ -26,6 +26,7 @@ Item {
 
     property var searchResults: []
     property bool searchPopupOpen: false
+    readonly property bool searchInputFocused: placeSearchInput.activeFocus
 
     readonly property string tileStyle: root.lightTheme ? "light" : "dark"
     readonly property color oceanColor: root.lightTheme ? "#CBDCED" : "#101B29"

@@ -19,10 +19,13 @@ ApplicationWindow {
     Material.foreground: theme.foreground
 
     readonly property bool rightToLeft: Application.layoutDirection === Qt.RightToLeft
-    // Wait for the saved session check before offering credentials again.
+    // Wait for the saved session check and in-flight auth before offering credentials again.
     readonly property bool signInAvailable: backend.authState !== "resuming"
+                                           && backend.authState !== "signing_in"
+                                           && backend.authState !== "verifying_2fa"
                                            && backend.authState !== "authenticated"
                                            && backend.authState !== "clearing_library"
+                                           && backend.authState !== "sidecar_missing"
     property bool sidebarOpen: true
     property bool videoMuted: false
 
@@ -37,6 +40,7 @@ ApplicationWindow {
     // Return and Space press the focused header control instead of opening a photo.
     readonly property bool headerControlFocused: syncHeaderControl.controlFocused || bannerActionBtn.activeFocus || newPhotosBadge.activeFocus
     readonly property bool typing: dialogTyping || help.opened || (albumSortCombo.popup && albumSortCombo.popup.visible)
+                                   || Boolean(activeMapView && activeMapView.searchInputFocused)
 
     // Closing the viewer is a step back in history, so Forward reopens the photo.
     function leaveViewer() {
@@ -117,7 +121,6 @@ ApplicationWindow {
         rightPadding: 12
         topPadding: 0
         bottomPadding: 0
-        Material.roundedScale: theme.radius
         focusPolicy: Qt.NoFocus
         background: Rectangle {
             implicitHeight: 34
@@ -145,7 +148,6 @@ ApplicationWindow {
         topPadding: 0
         bottomPadding: 0
         highlighted: true
-        Material.roundedScale: theme.radius
         focusPolicy: Qt.NoFocus
         background: Rectangle {
             implicitHeight: 34
@@ -179,6 +181,8 @@ ApplicationWindow {
             message = backend.authHint !== "" ? backend.authHint : qsTr("Advanced Data Protection is blocking web access.")
         else if (backend.authState === "account_mismatch")
             message = qsTr("The photos on this computer belong to another Apple Account.")
+        else if (backend.authState === "sidecar_missing")
+            message = qsTr("Could not find chitra-sync. Reinstall Chitra or set CHITRA_SYNC_BIN.")
         return message !== "" && backend.syncPaused ? message + "\n" + qsTr("Library updates will stay paused.") : message
     }
 
@@ -189,6 +193,8 @@ ApplicationWindow {
             twoFactorDialog.open()
         else if (backend.authState === "account_mismatch")
             accountDialog.open()
+        else if (backend.authState === "sidecar_missing")
+            debugDialog.open()
         else
             signInDialog.open()
     }
@@ -1146,7 +1152,42 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         visible: win.signInAvailable
                         text: backend.authState === "needs_2fa" ? qsTr("Enter 2FA Code") : qsTr("Sign in to iCloud")
-                        onClicked: backend.authState === "needs_2fa" ? twoFactorDialog.open() : signInDialog.open()
+                        onClicked: win.openAuthentication()
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        SecondaryButton {
+                            objectName: "sidebarShortcutsButton"
+                            Layout.fillWidth: true
+                            implicitHeight: 30
+                            leftPadding: 6
+                            rightPadding: 6
+                            font.pixelSize: 12
+                            text: qsTr("Shortcuts")
+                            Accessible.name: qsTr("Keyboard Shortcuts")
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 400
+                            ToolTip.text: qsTr("Keyboard Shortcuts") + " (?)"
+                            onClicked: help.open()
+                        }
+
+                        SecondaryButton {
+                            objectName: "sidebarDiagnosticsButton"
+                            Layout.fillWidth: true
+                            implicitHeight: 30
+                            leftPadding: 6
+                            rightPadding: 6
+                            font.pixelSize: 12
+                            text: qsTr("Diagnostics")
+                            Accessible.name: qsTr("Diagnostics & Cache")
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 400
+                            ToolTip.text: qsTr("Diagnostics & Cache") + " (D)"
+                            onClicked: debugDialog.open()
+                        }
                     }
                 }
             }
@@ -2094,13 +2135,24 @@ ApplicationWindow {
                                 Label {
                                     objectName: "emptyHint"
                                     visible: win.signInAvailable || backend.localFoldersEnabled
+                                             || backend.authState === "sidecar_missing"
+                                             || (backend.authState === "authenticated" && backend.syncBusy)
                                     Layout.fillWidth: true
                                     horizontalAlignment: Text.AlignHCenter
                                     wrapMode: Text.Wrap
                                     color: theme.colors.muted || theme.foreground
-                                    text: backend.localFoldersEnabled
-                                          ? qsTr("Sign in to iCloud Photos or add a local folder to start browsing.")
-                                          : qsTr("Sign in to iCloud Photos to start browsing.")
+                                    text: {
+                                        const _lang = translator.language
+                                        if (backend.authState === "sidecar_missing")
+                                            return qsTr("Could not find chitra-sync. Reinstall Chitra or set CHITRA_SYNC_BIN.")
+                                        if (backend.authState === "authenticated")
+                                            return backend.syncBusy
+                                                ? qsTr("Syncing your library…")
+                                                : qsTr("Photos matching this view will appear here.")
+                                        return backend.localFoldersEnabled
+                                            ? qsTr("Sign in to iCloud Photos or add a local folder to start browsing.")
+                                            : qsTr("Sign in to iCloud Photos to start browsing.")
+                                    }
                                 }
 
                                 RowLayout {
@@ -2111,8 +2163,14 @@ ApplicationWindow {
                                         id: emptySignInBtn
                                         objectName: "emptySignInButton"
                                         visible: win.signInAvailable
-                                        text: qsTr("Sign in to iCloud")
-                                        onClicked: signInDialog.open()
+                                        text: backend.authState === "needs_2fa"
+                                              ? qsTr("Enter Code")
+                                              : (backend.authState === "adp_blocked"
+                                                 ? qsTr("Retry")
+                                                 : (backend.authState === "account_mismatch"
+                                                    ? qsTr("Choose…")
+                                                    : qsTr("Sign in to iCloud")))
+                                        onClicked: win.openAuthentication()
                                     }
 
                                     SecondaryButton {
@@ -2768,6 +2826,10 @@ ApplicationWindow {
                                         && backend.viewerMediaUrl !== ""
                                         && (win.viewerIsVideo || (win.viewerIsLivePhoto && backend.viewerLivePlaying))
                                 source: "qrc:/VideoPlayerView.qml"
+                                onStatusChanged: {
+                                    if (status === Loader.Error)
+                                        backend.reportPlaybackError("")
+                                }
                                 onLoaded: {
                                     const p = win.activeVideoPlayer
                                     if (!p)
@@ -2783,6 +2845,7 @@ ApplicationWindow {
                                     p.borderColor = Qt.binding(() => theme.colors.selection || theme.foreground)
                                     p.cornerRadius = Qt.binding(() => theme.radius)
                                     p.livePlaybackFinished.connect(() => backend.stopLivePhotoPlayback())
+                                    p.livePlaybackFailed.connect(err => backend.reportPlaybackError(err))
                                     p.playbackFailed.connect(() => backend.fallbackViewerStream())
                                     p.muteRequested.connect(m => { win.videoMuted = m })
                                 }
@@ -3217,28 +3280,40 @@ ApplicationWindow {
         }
     }
 
-    // Apple ID Sign-In Dialog
+    // Apple Account Sign-In Dialog
     Dialog {
         id: signInDialog
         objectName: "signInDialog"
         anchors.centerIn: Overlay.overlay
         modal: true
         title: qsTr("Sign in to iCloud Photos")
-        Material.roundedScale: theme.radius
         Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
         background: Rectangle {
             color: theme.background
             border.color: theme.colors.selection
             radius: theme.radius
         }
-        standardButtons: Dialog.Ok | Dialog.Cancel
+        property string validationError: ""
+        function submitIfValid() {
+            if (appleIdField.text.trim() === "" || passwordField.text === "") {
+                validationError = qsTr("Enter both your Apple Account email and password.")
+                return
+            }
+            validationError = ""
+            signInDialog.accept()
+        }
         onOpened: {
+            validationError = ""
             appleIdField.text = backend.appleId
             passwordField.text = ""
             if (appleIdField.text === "")
                 appleIdField.forceActiveFocus()
             else
                 passwordField.forceActiveFocus()
+        }
+        onClosed: {
+            passwordField.text = ""
+            validationError = ""
         }
         onAccepted: {
             if (appleIdField.text.trim() !== "" && passwordField.text !== "")
@@ -3247,7 +3322,7 @@ ApplicationWindow {
         }
 
         ColumnLayout {
-            implicitWidth: 360
+            implicitWidth: 380
             spacing: 12
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
@@ -3257,14 +3332,15 @@ ApplicationWindow {
                 wrapMode: Text.Wrap
                 font.pixelSize: 12
                 color: theme.colors.muted || theme.foreground
-                text: qsTr("Your password is never stored on disk. Only the trusted session cookie is saved locally.")
+                text: qsTr("Your credentials go directly to Apple and your password is never stored on disk. Chitra is read-only by default and collects no telemetry.")
             }
 
             TextField {
                 id: appleIdField
                 objectName: "appleIdField"
                 Layout.fillWidth: true
-                placeholderText: qsTr("Apple ID (email)")
+                placeholderText: qsTr("Apple Account (email)")
+                onTextEdited: signInDialog.validationError = ""
                 onAccepted: passwordField.forceActiveFocus()
             }
 
@@ -3274,7 +3350,36 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 placeholderText: qsTr("Password")
                 echoMode: TextInput.Password
-                onAccepted: signInDialog.accept()
+                onTextEdited: signInDialog.validationError = ""
+                onAccepted: signInDialog.submitIfValid()
+            }
+
+            Label {
+                visible: signInDialog.validationError !== ""
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                font.pixelSize: 12
+                color: theme.colors.red || theme.accent
+                textFormat: Text.PlainText
+                text: signInDialog.validationError
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 4
+                spacing: 10
+                Item { Layout.fillWidth: true }
+                SecondaryButton {
+                    text: qsTr("Cancel")
+                    focusPolicy: Qt.StrongFocus
+                    onClicked: signInDialog.reject()
+                }
+                PrimaryButton {
+                    objectName: "signInSubmitButton"
+                    text: qsTr("Sign In")
+                    focusPolicy: Qt.StrongFocus
+                    onClicked: signInDialog.submitIfValid()
+                }
             }
         }
     }
@@ -3286,17 +3391,29 @@ ApplicationWindow {
         anchors.centerIn: Overlay.overlay
         modal: true
         title: qsTr("Two-Factor Verification")
-        Material.roundedScale: theme.radius
         Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
         background: Rectangle {
             color: theme.background
             border.color: theme.colors.selection
             radius: theme.radius
         }
-        standardButtons: Dialog.Ok | Dialog.Cancel
+        property string validationError: ""
+        function submitIfValid() {
+            if (codeField.text.trim() === "") {
+                validationError = qsTr("Enter the 6-digit verification code.")
+                return
+            }
+            validationError = ""
+            twoFactorDialog.accept()
+        }
         onOpened: {
+            validationError = backend.errorMessage
             codeField.text = ""
             codeField.forceActiveFocus()
+        }
+        onClosed: {
+            codeField.text = ""
+            validationError = ""
         }
         onAccepted: {
             if (codeField.text.trim() !== "")
@@ -3304,7 +3421,7 @@ ApplicationWindow {
         }
 
         ColumnLayout {
-            implicitWidth: 320
+            implicitWidth: 340
             spacing: 12
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
@@ -3321,7 +3438,36 @@ ApplicationWindow {
                 objectName: "twoFactorCodeField"
                 Layout.fillWidth: true
                 placeholderText: qsTr("6-digit code")
-                onAccepted: twoFactorDialog.accept()
+                onTextEdited: twoFactorDialog.validationError = ""
+                onAccepted: twoFactorDialog.submitIfValid()
+            }
+
+            Label {
+                visible: twoFactorDialog.validationError !== ""
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                font.pixelSize: 12
+                color: theme.colors.red || theme.accent
+                textFormat: Text.PlainText
+                text: twoFactorDialog.validationError
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 4
+                spacing: 10
+                Item { Layout.fillWidth: true }
+                SecondaryButton {
+                    text: qsTr("Cancel")
+                    focusPolicy: Qt.StrongFocus
+                    onClicked: twoFactorDialog.reject()
+                }
+                PrimaryButton {
+                    objectName: "twoFactorSubmitButton"
+                    text: qsTr("Verify")
+                    focusPolicy: Qt.StrongFocus
+                    onClicked: twoFactorDialog.submitIfValid()
+                }
             }
         }
     }
@@ -3335,7 +3481,6 @@ ApplicationWindow {
         modal: true
         closePolicy: Popup.CloseOnEscape
         title: qsTr("Different Apple Account")
-        Material.roundedScale: theme.radius
         Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
         background: Rectangle {
             color: theme.background
@@ -3420,14 +3565,12 @@ ApplicationWindow {
         anchors.centerIn: Overlay.overlay
         modal: true
         title: qsTr("Diagnostics & Cache")
-        Material.roundedScale: theme.radius
         Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
         background: Rectangle {
             color: theme.background
             border.color: theme.colors.selection
             radius: theme.radius
         }
-        standardButtons: Dialog.Close
         onOpened: {
             cacheLimitSpinBox.value = backend.cacheLimitGb > 0 ? backend.cacheLimitGb
                                                                : Math.max(1, Math.round(backend.cacheLimitInForceGb))
@@ -3436,10 +3579,19 @@ ApplicationWindow {
 
         ColumnLayout {
             implicitWidth: 520
-            implicitHeight: 360
+            implicitHeight: 380
             spacing: 12
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
+
+            Label {
+                objectName: "appVersionLabel"
+                Layout.fillWidth: true
+                font.pixelSize: 12
+                color: theme.colors.muted || theme.foreground
+                textFormat: Text.PlainText
+                text: qsTr("Chitra %1").arg(backend.appVersion)
+            }
 
             Label {
                 Layout.fillWidth: true
@@ -3541,6 +3693,12 @@ ApplicationWindow {
                 }
 
                 SecondaryButton {
+                    objectName: "copyDiagnosticsButton"
+                    text: qsTr("Copy Diagnostics")
+                    onClicked: backend.copyDiagnostics()
+                }
+
+                SecondaryButton {
                     objectName: "signOutButton"
                     visible: backend.authState === "authenticated"
                     text: qsTr("Sign Out")
@@ -3551,6 +3709,12 @@ ApplicationWindow {
                 }
 
                 Item { Layout.fillWidth: true }
+
+                SecondaryButton {
+                    objectName: "debugCloseButton"
+                    text: qsTr("Close")
+                    onClicked: debugDialog.close()
+                }
             }
 
             ScrollView {
@@ -3597,45 +3761,61 @@ ApplicationWindow {
                 Layout.bottomMargin: 6
             }
 
-            Repeater {
-                objectName: "shortcutRows"
-                model: [
-                    { keys: "← → ↑ ↓ / H J K L", action: qsTr("Navigate photos, or pan a zoomed photo") },
-                    { keys: "PgUp / PgDn / Home / End", action: qsTr("Jump by page or to start/end") },
-                    { keys: "Enter / Space", action: qsTr("Open, close, or play/pause video") },
-                    { keys: "Shift+Space", action: qsTr("Play Live Photo") },
-                    { keys: "← → / , .", action: qsTr("Seek video or step frames") },
-                    { keys: "M", action: qsTr("Mute or unmute video") },
-                    { keys: "X / Shift+Click", action: qsTr("Select photos for batch export") },
-                    { keys: "Ctrl+C", action: qsTr("Copy photo or video to clipboard") },
-                    { keys: "Ctrl+S", action: qsTr("Export original photo(s)") },
-                    { keys: "R", action: qsTr("Refresh library") },
-                    { keys: "Shift+R", action: qsTr("Pause or resume iCloud sync") },
-                    { keys: "P", action: qsTr("Open or close Places map") },
-                    { keys: "Alt+← / Alt+→", action: qsTr("Go back or forward (or the mouse side buttons)") },
-                    { keys: "+ / - / 0 / 1", action: qsTr("Zoom a photo or the map") },
-                    { keys: "1 / 2 / 3 / 4", action: qsTr("Switch Years / Months / Days / All Photos") },
-                    { keys: "T", action: qsTr("Switch timeline style") },
-                    { keys: "F", action: qsTr("Toggle favorite photo or video") },
-                    { keys: "I", action: qsTr("Show or hide photo info; hold to peek") },
-                    { keys: "S", action: qsTr("Toggle sidebar") },
-                    { keys: "O", action: qsTr("Add local folder"), localFolders: true },
-                    { keys: "D", action: qsTr("Diagnostics and cache") },
-                    { keys: "Esc", action: qsTr("Fit photo, close viewer, or clear selection") },
-                    { keys: "?", action: qsTr("Show or hide the shortcuts") },
-                    { keys: "Q", action: qsTr("Quit") }
-                ].filter(row => !row.localFolders || backend.localFoldersEnabled)
-                delegate: RowLayout {
-                    required property var modelData
-                    spacing: 20
+            Flickable {
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(shortcutListCol.implicitHeight, Math.max(180, win.height - 170))
+                implicitWidth: shortcutListCol.implicitWidth
+                contentWidth: width
+                contentHeight: shortcutListCol.implicitHeight
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
 
-                    Label {
-                        Layout.preferredWidth: 176
-                        text: modelData.keys
-                        color: theme.accent
-                        font.bold: true
+                ColumnLayout {
+                    id: shortcutListCol
+                    width: parent.width
+                    spacing: 8
+
+                    Repeater {
+                        objectName: "shortcutRows"
+                        model: [
+                            { keys: "← → ↑ ↓ / H J K L", action: qsTr("Navigate photos, or pan a zoomed photo") },
+                            { keys: "PgUp / PgDn / Home / End", action: qsTr("Jump by page or to start/end") },
+                            { keys: "Enter / Space", action: qsTr("Open, close, or play/pause video") },
+                            { keys: "Shift+Space / Hold", action: qsTr("Play Live Photo") },
+                            { keys: "← → / , .", action: qsTr("Seek video or step frames") },
+                            { keys: "M", action: qsTr("Mute or unmute video") },
+                            { keys: "X / Shift+Click / Ctrl+Click", action: qsTr("Select photos for batch export") },
+                            { keys: "Ctrl+C", action: qsTr("Copy photo or video to clipboard") },
+                            { keys: "Ctrl+S", action: qsTr("Export original photo(s)") },
+                            { keys: "R", action: qsTr("Refresh library") },
+                            { keys: "Shift+R", action: qsTr("Pause or resume iCloud sync") },
+                            { keys: "P", action: qsTr("Open or close Places map") },
+                            { keys: "Alt+← / Alt+→", action: qsTr("Go back or forward (or the mouse side buttons)") },
+                            { keys: "+ / - / 0 / 1", action: qsTr("Zoom a photo or the map") },
+                            { keys: "1 / 2 / 3 / 4", action: qsTr("Switch Years / Months / Days / All Photos") },
+                            { keys: "T", action: qsTr("Switch timeline style") },
+                            { keys: "F", action: qsTr("Toggle favorite photo or video (when writes are enabled)") },
+                            { keys: "I", action: qsTr("Show or hide photo info; hold to peek") },
+                            { keys: "S", action: qsTr("Toggle sidebar") },
+                            { keys: "O", action: qsTr("Add local folder"), localFolders: true },
+                            { keys: "D", action: qsTr("Diagnostics and cache") },
+                            { keys: "Esc", action: qsTr("Fit photo, close viewer, or clear selection") },
+                            { keys: "?", action: qsTr("Show or hide the shortcuts") },
+                            { keys: "Q", action: qsTr("Quit") }
+                        ].filter(row => !row.localFolders || backend.localFoldersEnabled)
+                        delegate: RowLayout {
+                            required property var modelData
+                            spacing: 20
+
+                            Label {
+                                Layout.preferredWidth: 190
+                                text: modelData.keys
+                                color: theme.accent
+                                font.bold: true
+                            }
+                            Label { text: modelData.action }
+                        }
                     }
-                    Label { text: modelData.action }
                 }
             }
 
