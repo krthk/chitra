@@ -22,7 +22,7 @@ from fake_cloudkit import FakeTransport, real_session
 from pyicloud.common.cloudkit.models import CKZoneChangesZoneReq, CKZoneID, CKZoneIDReq
 from pyicloud.services.photos.client import PhotosCloudKitClient
 from pyicloud.services.photos.models import PhotoChangeEvent
-from pyicloud.services.photos.service import BasePhotoAlbum, PhotoAsset, PhotoLibrary
+from pyicloud.services.photos.service import BasePhotoAlbum, BasePhotoLibrary, PhotoAsset, PhotoLibrary
 
 from chitra_sync import server as server_mod
 from chitra_sync.db import compute_local_day, sharded_rel_path
@@ -286,6 +286,16 @@ class RealPyiCloudContractTests(unittest.TestCase):
         self.assertIn("thumb_image", PhotoAsset.VIDEO_VERSION_LOOKUP)
         self.assertIn("medium_image", PhotoAsset.VIDEO_VERSION_LOOKUP)
         self.assertEqual(PhotoAsset.ITEM_TYPES["com.apple.quicktime-movie"], "movie")
+
+    def test_deletions_have_no_record_type(self) -> None:
+        zone = {"zoneID": {"zoneName": "PrimarySync"}, "syncToken": "new", "moreComing": False,
+                "records": [{"recordName": "photo-IN-album", "deleted": True}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            session = real_session(tmp, FakeTransport((200, json.dumps({"zones": [zone]}).encode())))
+            client = PhotosCloudKitClient(base_url="https://cloudkit.invalid", session=session, base_params={})
+            lib = SimpleNamespace(zone_id={"zoneName": "PrimarySync"}, _client=client)
+            (change,) = BasePhotoLibrary.iter_changes(lib, since="old")
+        self.assertEqual((change.record_name, change.record_type, change.deleted), ("photo-IN-album", None, True))
 
     def test_only_a_rejected_change_request_means_a_stale_token(self) -> None:
         stale = {"zones": [{"zoneID": {"zoneName": "PrimarySync"}, "serverErrorCode": "BAD_REQUEST"}]}
@@ -1649,16 +1659,37 @@ class SyncServerTests(unittest.TestCase):
                 lib._album_members["alb-sf"] = [sf_photo]
                 lib._changes = [
                     SimpleNamespace(record_name="alb-sf", record_type="CPLAlbum", deleted=False),
-                    SimpleNamespace(record_name="old-rel", record_type="CPLContainerRelation", deleted=True),
                 ]
                 with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
                     srv._run_sync("incremental")
                 self.assertEqual(shared_alb.crawl_calls, 1)  # unchanged ctag skipped!
-                alb_ids = {
-                    r[0]
-                    for r in conn.execute("SELECT album_id FROM albums WHERE source_id = 'icloud' AND is_deleted = 0").fetchall()
-                }
-                self.assertEqual(alb_ids, {"folder-trips", "alb-japan", "alb-sf"})
+
+                def active_albums() -> set[str]:
+                    return {r[0] for r in conn.execute(
+                        "SELECT album_id FROM albums WHERE source_id = 'icloud' AND is_deleted = 0")}
+
+                def photos() -> list[tuple[str, int]]:
+                    return conn.execute(
+                        "SELECT asset_id, is_deleted FROM assets WHERE source_id = 'icloud' ORDER BY asset_id").fetchall()
+
+                self.assertEqual(active_albums(), {"folder-trips", "alb-japan", "alb-sf"})
+
+                # 5b. A photo removed from an album, then an album deleted: pyicloud reports both
+                #     as deletions without a record type. The photos themselves stay.
+                for gone, remove in (
+                    ("a-kyoto-IN-alb-japan", lambda: lib._album_members["alb-japan"].clear()),
+                    ("alb-sf", lambda: lib._album_records.pop()),
+                ):
+                    with self.subTest(gone=gone):
+                        remove()
+                        lib._changes = [
+                            PhotoChangeEvent(kind="deleted", record_name=gone, record_type=None, deleted=True, modified=None)
+                        ]
+                        srv._run_sync("incremental")
+                        self.assertEqual(photos(), [("a-kyoto", 0), ("a-sf", 0)])
+                        self.assertEqual(conn.execute(
+                            "SELECT COUNT(*) FROM album_assets WHERE album_id = 'alb-japan'").fetchone()[0], 0)
+                self.assertEqual(active_albums(), {"folder-trips", "alb-japan"})
 
                 # 6. Pre-v4 location backfill populates missing lat/lon and marks zone backfilled
                 conn.execute("UPDATE assets SET latitude = NULL, longitude = NULL WHERE asset_id = 'a-sf'")
