@@ -42,18 +42,20 @@ class Fault(Exception):
 
 
 class FakeTransport(BaseAdapter):
-    """Answers requests in order from (status, body) pairs; an exception is raised instead."""
+    """Answers requests in order from (status, body) pairs, or with what a function returns
+    for each request; an exception is raised instead."""
 
-    def __init__(self, *answers: tuple[int, bytes] | Exception) -> None:
+    def __init__(self, *answers: Any) -> None:
         super().__init__()
-        self.answers = list(answers)
+        pending = list(answers)
+        self.answer = answers[0] if callable(answers[0]) else lambda _request: pending.pop(0)
         self.requests: list[requests.PreparedRequest] = []
         self.responses: list[requests.Response] = []
 
     def send(self, request: requests.PreparedRequest, **kwargs: Any) -> requests.Response:
         del kwargs
         self.requests.append(request)
-        answer = self.answers.pop(0)
+        answer = self.answer(request)
         if isinstance(answer, Exception):
             raise answer
         resp = requests.Response()
