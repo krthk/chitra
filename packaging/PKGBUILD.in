@@ -49,6 +49,7 @@ package() {
   install -dm755 "$pkgdir/usr/lib/chitra/sync"
   cp -a sync/.venv "$pkgdir/usr/lib/chitra/sync/.venv"
   cp -r sync/pyproject.toml sync/uv.lock sync/.python-version sync/LICENSE "$pkgdir/usr/lib/chitra/sync/"
+  python packaging/clean_python.py "$pkgdir/usr/lib/chitra/sync/.venv"
 
   # Remove uv lockfile (world-writable 0666) and shell activation scripts with build-dir paths.
   rm -f "$pkgdir/usr/lib/chitra/sync/.venv/.lock" \

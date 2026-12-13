@@ -51,3 +51,5 @@ release. Record lower-severity exceptions and an explicit owner decision.
   and confirm both include MIT metadata and the license. Preserve dependency
   license files; inventory any newly bundled libraries/plugins/codecs and meet
   their source/notice requirements. Shared system libraries must remain replaceable.
+  Confirm staged Python trees contain no local-origin `direct_url.json` metadata
+  or generated `__pycache__` directories carrying build-machine paths.

@@ -3,6 +3,7 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import tomllib
 import unittest
@@ -15,6 +16,26 @@ spec.loader.exec_module(publication)
 
 
 class LicensePackagingTests(unittest.TestCase):
+    def test_staged_python_tree_keeps_licenses_but_drops_local_build_origins(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {"pkg/__pycache__/module.cpython.pyc": b"compiled build path",
+                     "pkg/module.py": b"# synthetic source\n",
+                     "pkg-1.dist-info/direct_url.json": b'{"url":"file:///private-build/source"}',
+                     "pkg-1.dist-info/METADATA": b"License-Expression: MIT\n",
+                     "pkg-1.dist-info/licenses/LICENSE": b"Synthetic copyright notice"}
+            for name, contents in files.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(contents)
+            subprocess.run([sys.executable, ROOT / "packaging/clean_python.py", root], check=True)
+            self.assertFalse((root / "pkg/__pycache__").exists())
+            self.assertFalse((root / "pkg-1.dist-info/direct_url.json").exists())
+            for name in ("pkg/module.py", "pkg-1.dist-info/METADATA", "pkg-1.dist-info/licenses/LICENSE"):
+                self.assertEqual((root / name).read_bytes(), files[name])
+            # Repeated staging cleanup must be harmless.
+            subprocess.run([sys.executable, ROOT / "packaging/clean_python.py", root], check=True)
+
     def test_sidecar_declares_and_ships_the_project_license(self):
         project = tomllib.loads((ROOT / "sync/pyproject.toml").read_text())["project"]
         self.assertEqual(project.get("license"), "MIT")
