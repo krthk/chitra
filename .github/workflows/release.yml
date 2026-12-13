@@ -15,6 +15,7 @@ jobs:
   build:
     name: Build and verify release
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     container: archlinux:base
     defaults:
       run:
@@ -24,12 +25,16 @@ jobs:
       # installed from the pinned snapshot (see test.yml). The second checkout clones.
       - name: Fetch CI environment definition
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install pinned Arch snapshot
         run: ci/setup-arch.sh
 
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # `git archive` below runs as root, after the tree is handed to the builder.
       - name: Trust the checkout for git
@@ -43,8 +48,9 @@ jobs:
           # A rehearsal has no tag, so it builds the version the tree declares.
           TAG="v${CMAKE_VERSION}"
           if [ "$GITHUB_EVENT_NAME" = push ]; then TAG="$GITHUB_REF_NAME"; fi
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
-            echo "Invalid release tag: $TAG" >&2
+          # CMake project(VERSION) and Arch pkgver only accept numeric X.Y.Z versions.
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid release tag (expected vMAJOR.MINOR.PATCH): $TAG" >&2
             exit 1
           fi
           VERSION="${TAG#v}"
@@ -58,6 +64,11 @@ jobs:
         run: |
           useradd -m builder
           chown -R builder .
+
+      - name: Run publication and dependency checks
+        run: |
+          python3 scripts/publication_check.py files
+          python3 scripts/publication_check.py dependencies
 
       - name: Run release QA gate
         run: |
@@ -78,14 +89,14 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
           REPO: ${{ github.repository }}
         run: |
-          STAGE="dist/chitra-${VERSION}-linux-x86_64"
+          STAGE="dist/chitra-${VERSION}-arch-x86_64"
           mkdir -p "$STAGE" dist
           cmake --install build/qa-release --prefix "$STAGE"
 
           # Bundle chitra-sync source + lockfile so users can run `install.sh` cleanly.
           # -L turns the chitra_sync/migrations symlinks into copies of share/migrations.
           mkdir -p "$STAGE/lib/chitra/sync"
-          cp -rL sync/pyproject.toml sync/uv.lock sync/.python-version sync/LICENSE sync/src "$STAGE/lib/chitra/sync/"
+          cp -rL sync/pyproject.toml sync/uv.lock sync/LICENSE sync/src "$STAGE/lib/chitra/sync/"
           python packaging/clean_python.py "$STAGE/lib/chitra/sync"
 
           cat > "$STAGE/install.sh" <<'EOF'
@@ -96,6 +107,9 @@ jobs:
 
           install -Dm755 "$SCRIPT_DIR/bin/chitra" "$PREFIX/bin/chitra"
           install -Dm644 "$SCRIPT_DIR/share/applications/chitra.desktop" "$PREFIX/share/applications/chitra.desktop"
+          if [ "$PREFIX" != "/usr" ]; then
+            sed -i "s|^Exec=chitra\$|Exec=$PREFIX/bin/chitra|" "$PREFIX/share/applications/chitra.desktop"
+          fi
           install -Dm644 "$SCRIPT_DIR/share/icons/hicolor/scalable/apps/chitra.svg" "$PREFIX/share/icons/hicolor/scalable/apps/chitra.svg"
           install -Dm644 -t "$PREFIX/share/licenses/chitra" "$SCRIPT_DIR"/share/licenses/chitra/*
 
@@ -124,7 +138,17 @@ jobs:
           EOF
           chmod +x "$STAGE/install.sh"
 
-          tar -C dist -czf "dist/chitra-${VERSION}-linux-x86_64.tar.gz" "chitra-${VERSION}-linux-x86_64"
+          tar -C dist -czf "dist/chitra-${VERSION}-arch-x86_64.tar.gz" "chitra-${VERSION}-arch-x86_64"
+
+          # Verify the prebuilt archive installs cleanly into a user prefix and finds chitra-sync.
+          tar_test=$(su builder -c 'mktemp -d')
+          su builder -c "tar -C '$tar_test' -xf 'dist/chitra-${VERSION}-arch-x86_64.tar.gz'"
+          su builder -c "PREFIX='$tar_test/prefix' '$tar_test/chitra-${VERSION}-arch-x86_64/install.sh'"
+          grep -qF "Exec=$tar_test/prefix/bin/chitra" "$tar_test/prefix/share/applications/chitra.desktop"
+          su builder -c "'$tar_test/prefix/bin/chitra' --version" | grep -qF "chitra ${VERSION}"
+          su builder -c "'$tar_test/prefix/bin/chitra-sync' --version" | grep -qF "chitra-sync ${VERSION}"
+          su builder -c "'$tar_test/prefix/bin/chitra' probe --help >/dev/null"
+          rm -rf "$tar_test"
 
           # Create source tarball + stamped Arch PKGBUILD for AUR / omarchy-pkgs.
           git archive --format=tar.gz --prefix="chitra-${VERSION}/" -o "dist/chitra-${VERSION}-src.tar.gz" HEAD
@@ -133,8 +157,6 @@ jobs:
               -e "s|@REPO@|${REPO}|g" \
               -e "s|@SHA256@|${SRC_SHA}|g" \
               packaging/PKGBUILD.in > dist/PKGBUILD
-
-          (cd dist && sha256sum "chitra-${VERSION}-linux-x86_64.tar.gz" "chitra-${VERSION}-src.tar.gz" PKGBUILD > SHA256SUMS.txt)
 
       # makepkg uses the source archive next to the PKGBUILD instead of downloading it.
       # Outside the checkout, so check() sees a tree without a repository, as users do.
@@ -146,9 +168,13 @@ jobs:
           cp dist/PKGBUILD "$dir/"
           cp "dist/chitra-${VERSION}-src.tar.gz" "$dir/chitra-${VERSION}.tar.gz"
           su builder -c "cd '$dir' && makepkg"
+          su builder -c "cd '$dir' && makepkg --printsrcinfo" > dist/.SRCINFO
+          cp "$dir/chitra-${VERSION}-"*.pkg.tar.zst dist/
           pacman -U --noconfirm "$dir/chitra-${VERSION}-"*.pkg.tar.zst
-          chitra --version
-          chitra-sync --version
+          chitra --version | grep -qF "chitra ${VERSION}"
+          chitra-sync --version | grep -qF "chitra-sync ${VERSION}"
+          chitra probe --help >/dev/null
+          (cd dist && sha256sum "chitra-${VERSION}-arch-x86_64.tar.gz" "chitra-${VERSION}-src.tar.gz" "chitra-${VERSION}-"*.pkg.tar.zst PKGBUILD .SRCINFO > SHA256SUMS.txt)
 
       - name: Keep the release files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -156,7 +182,9 @@ jobs:
           name: release-${{ github.sha }}
           path: |
             dist/*.tar.gz
+            dist/*.pkg.tar.zst
             dist/PKGBUILD
+            dist/.SRCINFO
             dist/SHA256SUMS.txt
           if-no-files-found: error
 
@@ -168,11 +196,21 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-${{ github.sha }}
           path: dist
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.pkg.tar.zst
+            dist/PKGBUILD
+            dist/SHA256SUMS.txt
       - name: Create the release for the pushed tag
         env:
           GH_TOKEN: ${{ github.token }}
