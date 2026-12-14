@@ -381,14 +381,15 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Space"
-        enabled: !win.typing && !win.headerControlFocused && !viewerFavoriteButton.activeFocus && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
+        enabled: !win.typing && !win.headerControlFocused && !viewerFavoriteButton.activeFocus
+                 && !viewerMediaRetryButton.activeFocus && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
         onActivated: {
             if (!backend.viewerOpen) {
                 backend.openFocused()
             } else if (win.viewerIsVideo) {
-                if (win.activeVideoPlayer)
+                if (win.activeVideoPlayer && !win.activeVideoPlayer.hasError)
                     win.activeVideoPlayer.togglePlayPause()
-                else if (backend.viewerMediaError !== "")
+                else if (backend.viewerMediaError !== "" || (win.activeVideoPlayer && win.activeVideoPlayer.hasError))
                     backend.retryViewerMedia()
             } else {
                 win.leaveViewer()
@@ -2299,6 +2300,8 @@ ApplicationWindow {
                         // once the gesture settles (#10).
                         Item {
                             id: viewerCanvas
+                            objectName: "viewerCanvas"
+                            focus: true
                             Layout.fillWidth: true
                             Layout.fillHeight: true
 
@@ -2343,6 +2346,8 @@ ApplicationWindow {
                                 property string photoKey: backend.viewerOpen
                                                           ? (backend.viewerAsset.compositeKey || "")
                                                           : ""
+                                property int viewerImageRetryRev: 0
+                                property int viewerThumbRetryRev: 0
 
                                 readonly property bool needsFullRes: {
                                     const a = backend.viewerAsset
@@ -2354,7 +2359,13 @@ ApplicationWindow {
                                     return zoomScale * dpr > (dw / contentW) * 1.05
                                 }
 
-                                onPhotoKeyChanged: resetToFit()
+                                onPhotoKeyChanged: {
+                                    viewerImageRetryRev = 0
+                                    viewerThumbRetryRev = 0
+                                    viewerThumb.loadedKey = ""
+                                    viewerImage.loadedKey = ""
+                                    resetToFit()
+                                }
                                 onWidthChanged: if (!userZoomed) resetToFit()
                                 onHeightChanged: if (!userZoomed) resetToFit()
                                 onContentWChanged: if (!userZoomed) resetToFit()
@@ -2629,38 +2640,68 @@ ApplicationWindow {
 
                                 Image {
                                     id: viewerThumb
+                                    objectName: "viewerThumb"
+                                    property string loadedKey: ""
+                                    readonly property url expectedSource: backend.viewerOpen && backend.viewerAsset.thumbUrl
+                                            ? (backend.viewerAsset.thumbUrl
+                                               + (viewerZoom.viewerThumbRetryRev > 0 ? "&v=" + viewerZoom.viewerThumbRetryRev : ""))
+                                            : ""
                                     x: viewerZoom.originX
                                     y: viewerZoom.originY
                                     width: viewerZoom.contentW
                                     height: viewerZoom.contentH
                                     scale: viewerZoom.zoomScale
                                     transformOrigin: Item.TopLeft
-                                    visible: backend.viewerOpen && viewerImage.status !== Image.Ready
+                                    visible: backend.viewerOpen && !viewerImage.showingCurrent
+                                             && loadedKey !== "" && loadedKey === viewerZoom.photoKey
                                     asynchronous: true
                                     cache: false
                                     fillMode: Image.PreserveAspectFit
-                                    source: backend.viewerOpen && backend.viewerAsset.thumbUrl
-                                            ? backend.viewerAsset.thumbUrl : ""
+                                    source: expectedSource
+                                    onStatusChanged: {
+                                        if (status === Image.Ready && expectedSource.toString() !== ""
+                                                && source.toString() === expectedSource.toString()
+                                                && viewerZoom.photoKey !== "")
+                                            loadedKey = viewerZoom.photoKey
+                                        else if (status === Image.Error || status === Image.Null)
+                                            loadedKey = ""
+                                    }
                                 }
 
                                 Image {
                                     id: viewerImage
                                     objectName: "viewerImage"
+                                    property string loadedKey: ""
+                                    readonly property url expectedSource: backend.viewerOpen && backend.viewerAsset.displayUrl
+                                            ? (backend.viewerAsset.displayUrl
+                                               + (viewerZoom.viewerImageRetryRev > 0 ? "&v=" + viewerZoom.viewerImageRetryRev : ""))
+                                            : ""
+                                    readonly property bool showingCurrent: backend.viewerOpen
+                                            && loadedKey !== "" && loadedKey === viewerZoom.photoKey
+                                            && status !== Image.Error
                                     x: viewerZoom.originX
                                     y: viewerZoom.originY
                                     width: viewerZoom.contentW
                                     height: viewerZoom.contentH
                                     scale: viewerZoom.zoomScale
                                     transformOrigin: Item.TopLeft
+                                    visible: showingCurrent
                                     asynchronous: true
                                     cache: false
                                     fillMode: Image.PreserveAspectFit
-                                    source: backend.viewerOpen && backend.viewerAsset.displayUrl
-                                            ? backend.viewerAsset.displayUrl : ""
+                                    source: expectedSource
                                     sourceSize: Qt.size(
                                         Math.max(1, Math.ceil(viewerZoom.width * viewerZoom.dpr)),
                                         Math.max(1, Math.ceil(viewerZoom.height * viewerZoom.dpr))
                                     )
+                                    onStatusChanged: {
+                                        if (status === Image.Ready && expectedSource.toString() !== ""
+                                                && source.toString() === expectedSource.toString()
+                                                && viewerZoom.photoKey !== "")
+                                            loadedKey = viewerZoom.photoKey
+                                        else if (status === Image.Error || status === Image.Null)
+                                            loadedKey = ""
+                                    }
                                 }
 
                                 Image {
@@ -2726,39 +2767,6 @@ ApplicationWindow {
                                         color: theme.foreground
                                         //: Viewer zoom level, e.g. "150%"
                                         text: qsTr("%1%").arg(Math.round(viewerZoom.zoomScale / viewerZoom.oneToOne * 100))
-                                    }
-                                }
-
-                                Rectangle {
-                                    objectName: "viewerOriginalStatus"
-                                    visible: viewerZoom.userZoomed && viewerZoom.needsFullRes
-                                             && backend.viewerOriginalLoading
-                                    anchors.horizontalCenter: parent.horizontalCenter
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    z: 4
-                                    width: originalStatusLabel.implicitWidth + 36
-                                    height: Math.max(36, originalStatusLabel.implicitHeight + 14)
-                                    radius: Math.max(6, Math.min(12, theme.radius + 4))
-                                    color: theme.colors.lighter_background || theme.background
-                                    border.width: 1
-                                    border.color: theme.colors.selection || theme.accent
-                                    Accessible.role: Accessible.StaticText
-                                    Accessible.name: qsTr("Loading full resolution…")
-
-                                    Row {
-                                        anchors.centerIn: parent
-                                        spacing: 8
-                                        BusyIndicator {
-                                            running: parent.parent.visible
-                                            implicitWidth: 16
-                                            implicitHeight: 16
-                                        }
-                                        Label {
-                                            id: originalStatusLabel
-                                            font.pixelSize: 13
-                                            color: theme.foreground
-                                            text: qsTr("Loading full resolution…")
-                                        }
                                     }
                                 }
 
@@ -2906,9 +2914,7 @@ ApplicationWindow {
                                     border.width: 1
                                 }
                                 contentItem: Label {
-                                    text: backend.viewerMediaLoading
-                                          ? qsTr("LIVE…")
-                                          : qsTr("LIVE")
+                                    text: qsTr("LIVE")
                                     font.pixelSize: 11
                                     font.bold: true
                                     color: backend.viewerLivePlaying ? theme.accentForeground : "#FFFFFF"
@@ -2917,80 +2923,275 @@ ApplicationWindow {
                                 }
                             }
 
-                            // Video / Live Photo download progress or error status pill.
+                            // Quiet bottom-trailing corner status for all viewer loading, buffering,
+                            // full-resolution and error states (Q25 / #177). At most one status is shown.
                             Rectangle {
                                 id: viewerMediaStatusPill
                                 objectName: "viewerMediaStatusPill"
-                                visible: backend.viewerOpen
-                                         && (win.viewerIsVideo || win.viewerIsLivePhoto)
-                                         && (backend.viewerMediaLoading || backend.viewerMediaError !== "")
-                                anchors.horizontalCenter: parent.horizontalCenter
+
+                                readonly property string currentKey: viewerZoom.photoKey
+                                readonly property bool videoPlaybackErrored: win.viewerIsVideo && !win.viewerIsLivePhoto
+                                    && Boolean(win.activeVideoPlayer) && win.activeVideoPlayer.hasError
+                                readonly property bool videoBufferingActive: win.viewerIsVideo && !win.viewerIsLivePhoto
+                                    && Boolean(win.activeVideoPlayer) && win.activeVideoPlayer.showBuffering
+                                    && !win.activeVideoPlayer.hasError
+                                readonly property bool originalLoadingActive: !win.viewerIsVideo
+                                    && viewerZoom.userZoomed && viewerZoom.needsFullRes
+                                    && backend.viewerOriginalLoading
+                                readonly property bool photoLoadingActive: !win.viewerIsVideo
+                                    && viewerImage.status === Image.Loading && !viewerImage.showingCurrent
+                                readonly property bool photoErrorActive: !win.viewerIsVideo
+                                    && viewerImage.status === Image.Error
+
+                                readonly property string rawState: {
+                                    if (!backend.viewerOpen || currentKey === "")
+                                        return ""
+                                    if ((win.viewerIsVideo || win.viewerIsLivePhoto) && !backend.viewerMediaLoading
+                                            && backend.viewerMediaError !== "")
+                                        return "media_error"
+                                    if (videoPlaybackErrored)
+                                        return "playback_error"
+                                    if (photoErrorActive)
+                                        return "photo_error"
+                                    if ((win.viewerIsVideo || win.viewerIsLivePhoto) && backend.viewerMediaLoading)
+                                        return "media_loading"
+                                    if (videoBufferingActive)
+                                        return "video_buffering"
+                                    if (originalLoadingActive)
+                                        return "original_loading"
+                                    if (photoLoadingActive)
+                                        return "photo_loading"
+                                    return ""
+                                }
+
+                                readonly property bool isImmediateState: rawState === "media_error"
+                                    || rawState === "playback_error" || rawState === "photo_error"
+                                    || rawState === "video_buffering"
+                                readonly property bool isTransientState: rawState === "media_loading"
+                                    || rawState === "original_loading" || rawState === "photo_loading"
+
+                                property string graceKey: ""
+                                property string graceState: ""
+                                property bool graceReady: false
+
+                                function syncGrace() {
+                                    const transient = rawState === "media_loading"
+                                        || rawState === "original_loading" || rawState === "photo_loading"
+                                    if (!backend.viewerOpen || currentKey === "" || !transient) {
+                                        viewerStatusGraceTimer.stop()
+                                        graceKey = ""
+                                        graceState = ""
+                                        graceReady = false
+                                        return
+                                    }
+                                    if (graceKey === currentKey && graceState === rawState)
+                                        return
+                                    viewerStatusGraceTimer.stop()
+                                    graceKey = currentKey
+                                    graceState = rawState
+                                    graceReady = false
+                                    viewerStatusGraceTimer.restart()
+                                }
+
+                                onCurrentKeyChanged: syncGrace()
+                                onRawStateChanged: syncGrace()
+                                onIsTransientStateChanged: syncGrace()
+
+                                Connections {
+                                    target: backend
+                                    function onViewerChanged() {
+                                        viewerMediaStatusPill.syncGrace()
+                                    }
+                                }
+
+                                Timer {
+                                    id: viewerStatusGraceTimer
+                                    objectName: "viewerStatusGraceTimer"
+                                    interval: 300
+                                    repeat: false
+                                    onTriggered: {
+                                        if (backend.viewerOpen
+                                                && viewerMediaStatusPill.currentKey !== ""
+                                                && viewerMediaStatusPill.currentKey === viewerMediaStatusPill.graceKey
+                                                && viewerMediaStatusPill.rawState === viewerMediaStatusPill.graceState
+                                                && viewerMediaStatusPill.isTransientState) {
+                                            viewerMediaStatusPill.graceReady = true
+                                        }
+                                    }
+                                }
+
+                                readonly property string visibleState: {
+                                    if (!backend.viewerOpen || currentKey === "")
+                                        return ""
+                                    if (isImmediateState)
+                                        return rawState
+                                    if (isTransientState && graceReady && graceKey === currentKey && graceState === rawState)
+                                        return rawState
+                                    return ""
+                                }
+                                readonly property bool isError: visibleState === "media_error"
+                                    || visibleState === "playback_error" || visibleState === "photo_error"
+                                readonly property bool isLoading: visibleState === "media_loading"
+                                    || visibleState === "video_buffering" || visibleState === "original_loading"
+                                    || visibleState === "photo_loading"
+                                readonly property bool canRetry: isError
+
+                                readonly property string accessibleStateText: {
+                                    const _lang = translator.language
+                                    switch (visibleState) {
+                                    case "media_error":
+                                        return backend.viewerMediaError !== "" ? backend.viewerMediaError : qsTr("Could not load video.")
+                                    case "playback_error":
+                                        return (win.activeVideoPlayer && win.activeVideoPlayer.playbackError !== "")
+                                               ? qsTr("Playback error: %1").arg(win.activeVideoPlayer.playbackError)
+                                               : qsTr("Could not play this video.")
+                                    case "photo_error":
+                                        return backend.viewerImageError !== "" ? backend.viewerImageError : qsTr("Could not load photo.")
+                                    case "media_loading":
+                                        return win.viewerIsLivePhoto ? qsTr("Loading Live Photo…") : qsTr("Downloading video…")
+                                    case "video_buffering":
+                                        return qsTr("Buffering…")
+                                    case "original_loading":
+                                        return qsTr("Loading full resolution…")
+                                    case "photo_loading":
+                                        return qsTr("Loading photo…")
+                                    default:
+                                        return ""
+                                    }
+                                }
+
+                                function retryCurrent() {
+                                    if (visibleState === "photo_error") {
+                                        backend.clearViewerImageError()
+                                        viewerZoom.viewerImageRetryRev += 1
+                                        if (viewerThumb.status === Image.Error)
+                                            viewerZoom.viewerThumbRetryRev += 1
+                                    } else if (visibleState === "media_error" || visibleState === "playback_error") {
+                                        backend.retryViewerMedia()
+                                    }
+                                }
+
+                                onVisibleStateChanged: {
+                                    if (visibleState !== "" && accessibleStateText !== "")
+                                        Accessible.announce(accessibleStateText, Accessible.Polite)
+                                }
+
+                                visible: visibleState !== ""
+                                anchors.right: parent.right
+                                anchors.rightMargin: 16
                                 anchors.bottom: parent.bottom
-                                anchors.bottomMargin: 20
-                                z: 5
-                                width: Math.min(parent.width - 48, mediaStatusRow.implicitWidth + 24)
-                                height: Math.max(40, mediaStatusRow.implicitHeight + 14)
-                                radius: Math.max(6, Math.min(12, theme.radius + 4))
+                                anchors.bottomMargin: win.viewerIsVideo
+                                                      ? 90
+                                                      : (viewerZoom.userZoomed && width > Math.max(0, (viewerCanvas.width - 96) / 2)
+                                                         ? 58 : 16)
+                                z: 6
+                                readonly property real maxStatusWidth: Math.max(120, Math.min(400, viewerCanvas.width - 32))
+                                width: Math.min(maxStatusWidth, Math.ceil(mediaStatusRow.implicitWidth + 20))
+                                height: Math.max(32, Math.ceil(mediaStatusRow.implicitHeight + 12))
+                                radius: Math.max(6, Math.min(10, theme.radius + 2))
                                 color: theme.colors.lighter_background || theme.background
                                 border.width: 1
-                                border.color: backend.viewerMediaError !== ""
+                                border.color: isError
                                               ? (theme.colors.red || theme.accent)
                                               : (theme.colors.selection || theme.accent)
+                                Accessible.role: Accessible.StatusBar
+                                Accessible.name: accessibleStateText
 
                                 RowLayout {
                                     id: mediaStatusRow
                                     anchors.fill: parent
-                                    anchors.leftMargin: 12
+                                    anchors.leftMargin: 10
                                     anchors.rightMargin: 10
-                                    spacing: 10
+                                    anchors.topMargin: 6
+                                    anchors.bottomMargin: 6
+                                    spacing: 8
 
                                     BusyIndicator {
-                                        visible: backend.viewerMediaLoading
-                                        running: visible
-                                        implicitWidth: 18
-                                        implicitHeight: 18
+                                        id: viewerMediaSpinner
+                                        objectName: "viewerMediaSpinner"
+                                        visible: viewerMediaStatusPill.isLoading
+                                        running: viewerMediaStatusPill.visible && viewerMediaStatusPill.isLoading
+                                        padding: 0
+                                        implicitWidth: 16
+                                        implicitHeight: 16
+                                        Layout.preferredWidth: 16
+                                        Layout.preferredHeight: 16
+                                        Layout.alignment: Qt.AlignVCenter
                                     }
 
                                     Label {
+                                        id: viewerMediaStatusLabel
                                         objectName: "viewerMediaStatusLabel"
-                                        font.pixelSize: 13
-                                        color: backend.viewerMediaError !== ""
-                                               ? (theme.colors.red || theme.foreground)
+                                        Layout.fillWidth: true
+                                        Layout.alignment: Qt.AlignVCenter
+                                        font.pixelSize: 12
+                                        textFormat: Text.PlainText
+                                        wrapMode: viewerMediaStatusPill.isError ? Text.Wrap : Text.NoWrap
+                                        maximumLineCount: viewerMediaStatusPill.isError ? 3 : 1
+                                        elide: Text.ElideRight
+                                        color: viewerMediaStatusPill.isError
+                                               ? (theme.light
+                                                  ? Qt.darker(theme.colors.red || theme.foreground, 1.5)
+                                                  : (theme.colors.red || theme.foreground))
                                                : theme.foreground
                                         text: {
                                             const _lang = translator.language
-                                            if (!backend.viewerMediaLoading)
-                                                return backend.viewerMediaError
-                                            if (win.viewerIsLivePhoto)
-                                                return qsTr("Loading Live Photo…")
-                                            if (backend.viewerMediaTotalMb > 0.05) {
-                                                return qsTr("Downloading video… %1 / %2 MB")
-                                                    .arg(backend.viewerMediaReceivedMb.toLocaleString(Qt.locale(), 'f', 1))
-                                                    .arg(backend.viewerMediaTotalMb.toLocaleString(Qt.locale(), 'f', 1))
+                                            switch (viewerMediaStatusPill.visibleState) {
+                                            case "media_error":
+                                                return backend.viewerMediaError !== "" ? backend.viewerMediaError : qsTr("Could not load video.")
+                                            case "playback_error":
+                                                return (win.activeVideoPlayer && win.activeVideoPlayer.playbackError !== "")
+                                                       ? qsTr("Playback error: %1").arg(win.activeVideoPlayer.playbackError)
+                                                       : qsTr("Could not play this video.")
+                                            case "photo_error":
+                                                return backend.viewerImageError !== "" ? backend.viewerImageError : qsTr("Could not load photo.")
+                                            case "media_loading":
+                                                if (win.viewerIsLivePhoto)
+                                                    return qsTr("Loading Live Photo…")
+                                                if (backend.viewerMediaTotalMb > 0.05) {
+                                                    return qsTr("Downloading video… %1 / %2 MB")
+                                                        .arg(backend.viewerMediaReceivedMb.toLocaleString(Qt.locale(), 'f', 1))
+                                                        .arg(backend.viewerMediaTotalMb.toLocaleString(Qt.locale(), 'f', 1))
+                                                }
+                                                if (backend.viewerMediaReceivedMb > 0.05) {
+                                                    return qsTr("Downloading video… %1 MB")
+                                                        .arg(backend.viewerMediaReceivedMb.toLocaleString(Qt.locale(), 'f', 1))
+                                                }
+                                                return qsTr("Downloading video…")
+                                            case "video_buffering":
+                                                return qsTr("Buffering…")
+                                            case "original_loading":
+                                                return qsTr("Loading full resolution…")
+                                            case "photo_loading":
+                                                return qsTr("Loading photo…")
+                                            default:
+                                                return ""
                                             }
-                                            if (backend.viewerMediaReceivedMb > 0.05) {
-                                                return qsTr("Downloading video… %1 MB")
-                                                    .arg(backend.viewerMediaReceivedMb.toLocaleString(Qt.locale(), 'f', 1))
-                                            }
-                                            return qsTr("Downloading video…")
                                         }
                                     }
 
                                     SecondaryButton {
+                                        id: viewerMediaRetryButton
                                         objectName: "viewerMediaRetryButton"
-                                        visible: !backend.viewerMediaLoading && backend.viewerMediaError !== ""
-                                        implicitHeight: 28
+                                        visible: viewerMediaStatusPill.canRetry
+                                        Layout.alignment: Qt.AlignVCenter
+                                        implicitHeight: 26
                                         leftPadding: 10
                                         rightPadding: 10
+                                        font.pixelSize: 12
+                                        focusPolicy: Qt.TabFocus
+                                        Accessible.role: Accessible.Button
+                                        Accessible.name: qsTr("Retry")
                                         text: qsTr("Retry")
-                                        onClicked: backend.retryViewerMedia()
+                                        Keys.onReturnPressed: clicked()
+                                        Keys.onEnterPressed: clicked()
+                                        onVisibleChanged: {
+                                            if (!visible && activeFocus && backend.viewerOpen)
+                                                viewerCanvas.forceActiveFocus(Qt.TabFocusReason)
+                                        }
+                                        onClicked: viewerMediaStatusPill.retryCurrent()
                                     }
                                 }
-                            }
-
-                            BusyIndicator {
-                                anchors.centerIn: parent
-                                running: backend.viewerOpen && viewerImage.status === Image.Loading
                             }
 
                             DragHandler {

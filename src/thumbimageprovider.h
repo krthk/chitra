@@ -35,7 +35,9 @@ public:
                       CacheTier tier, const QString &localPath);
     void onAssetFailed(const QString &sourceId, const QString &assetId,
                        CacheTier tier, const QString &reason);
-    void failAllWaitersForSource(const QString &sourceId);
+    QStringList failAllWaitersForSource(const QString &sourceId);
+    QStringList failWaitersForSourceTier(const QString &sourceId, CacheTier tier,
+                                         const QString &reason);
 
     // Decoded images are kept in memory so scrolling back or stepping back in the
     // viewer doesn't decode again. Grid thumbnails get a byte budget that the

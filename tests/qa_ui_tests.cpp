@@ -3859,13 +3859,30 @@ private slots:
         QTRY_VERIFY(ui.backend->viewerMediaUrl().startsWith("http://127.0.0.1:"));
         QQuickItem *player = nullptr;
         QTRY_VERIFY((player = named(ui.root, "videoPlayerView")));
-        auto *busy = named(player, "videoBufferingStatus");
-        QVERIFY(busy);
-        QTRY_VERIFY(busy->isVisible());
+        // Buffering uses the single unified corner status pill above video controls, not a duplicate pill.
+        QVERIFY(!named(player, "videoBufferingStatus"));
+        auto *canvas = named(ui.root, "viewerCanvas");
+        auto *pill = named(ui.root, "viewerMediaStatusPill");
+        auto *label = named(ui.root, "viewerMediaStatusLabel");
+        auto *controlsBar = named(player, "videoControlsBar");
+        QVERIFY(canvas && pill && label && controlsBar);
+        QTRY_VERIFY(pill->isVisible());
+        QTRY_VERIFY(label->property("text").toString().contains(QStringLiteral("Buffering")));
+        settle(ui.window);
+        const QRectF canvasRect = canvas->mapRectToScene(canvas->boundingRect());
+        const QRectF pillRect = pill->mapRectToScene(pill->boundingRect());
+        const QRectF controlsRect = controlsBar->mapRectToScene(controlsBar->boundingRect());
+        QVERIFY2(pillRect.left() > canvasRect.center().x() && pillRect.bottom() <= controlsRect.top(),
+                 qPrintable(QString("pill %1,%2 %3x%4 vs controls top %5")
+                                .arg(pillRect.x()).arg(pillRect.y()).arg(pillRect.width())
+                                .arg(pillRect.height()).arg(controlsRect.top())));
+        QVERIFY(!pillRect.intersects(controlsRect));
+        QVERIFY(!pillRect.contains(canvasRect.center()));
         QVERIFY(!player->property("showingFrame").toBool());
         QVERIFY(writeFile(start, "ready"));
         QTRY_VERIFY_WITH_TIMEOUT(player->property("positionMs").toInt() > 0, 10000);
         QTRY_VERIFY(player->property("showingFrame").toBool());
+        QTRY_VERIFY(!pill->isVisible());
         QFile bytesFile(counter); QVERIFY(bytesFile.open(QIODevice::ReadOnly));
         qint64 transferred = 0;
         for (const auto &line : bytesFile.readAll().split('\n')) transferred += line.toLongLong();
@@ -4277,6 +4294,9 @@ private slots:
         QTest::keyClick(ui.window, Qt::Key_Return);
         QTRY_VERIFY(ui.backend->viewerOpen());
         QTRY_VERIFY(scan().count("/theirs.png") >= 4); // and the back button
+        auto *statusLabel = named(ui.root, "viewerMediaStatusLabel");
+        QVERIFY(statusLabel);
+        QCOMPARE(statusLabel->property("textFormat").toInt(), int(Qt::PlainText));
 
         QTest::qWait(200); // long enough for a stray image request to reach the server
         QVERIFY2(rich.isEmpty(), qPrintable("rendered as HTML:\n" + rich.join('\n')));
@@ -6426,6 +6446,1018 @@ private slots:
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(!diagnostics->property("visible").toBool());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #177 / Q25: fast cached opens stay quiet; slow photos keep the center clear, preserve the
+    // current item's preview fitted and centered, and show one compact bottom-trailing corner status.
+    void viewerCornerStatusQuietFastAndSlowPhotos() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+
+        const QString gateWithPreview = ui.dir.filePath("release_preview_photo.flag");
+        const QString gateNoPreview = ui.dir.filePath("release_nopreview_photo.flag");
+        const QString mock = ui.dir.filePath("mock-slow-photo-sync.py");
+
+        // Build PNG bytes for the mock sidecar to write on release:
+        // slow-with-preview has catalog dims 200x150 (landscape) but actual display is 150x200 (portrait red).
+        const QString redPortraitPath = ui.dir.filePath("red_portrait.png");
+        const QString amberPath = ui.dir.filePath("amber_photo.png");
+        QVERIFY(saveSolidPng(redPortraitPath, QColor("#d02040"), 150, 200));
+        QVERIFY(saveSolidPng(amberPath, QColor("#c88a20"), 160, 120));
+
+        const auto js = [](const QString &s) {
+            return QString::fromUtf8(QJsonDocument(QJsonArray{s}).toJson(QJsonDocument::Compact)).mid(1).chopped(1);
+        };
+        const QByteArray script = QStringLiteral(
+            "#!/usr/bin/env python3\n"
+            "import json, pathlib, shutil, sys, threading, time\n"
+            "cache_dir = pathlib.Path(sys.argv[sys.argv.index('--cache-dir') + 1])\n"
+            "gates = {'slow-prev': pathlib.Path(%1), 'slow-none': pathlib.Path(%2)}\n"
+            "files = {'slow-prev': pathlib.Path(%3), 'slow-none': pathlib.Path(%4)}\n"
+            "lock = threading.Lock()\n"
+            "def emit(o):\n"
+            "    with lock:\n"
+            "        sys.stdout.write(json.dumps(o) + '\\n')\n"
+            "        sys.stdout.flush()\n"
+            "def deliver(aid, tier):\n"
+            "    if tier != 'display' or aid not in gates:\n"
+            "        return\n"
+            "    gate = gates[aid]\n"
+            "    for _ in range(400):\n"
+            "        if gate.exists():\n"
+            "            break\n"
+            "        time.sleep(0.02)\n"
+            "    if not gate.exists():\n"
+            "        return\n"
+            "    rel = f'display/00/00/{aid}.png'\n"
+            "    dst = cache_dir / rel\n"
+            "    dst.parent.mkdir(parents=True, exist_ok=True)\n"
+            "    shutil.copyfile(files[aid], dst)\n"
+            "    emit({'event': 'asset_ready', 'source_id': 'icloud', 'asset_id': aid, 'tier': 'display',\n"
+            "          'cache_key': f'icloud|{aid}', 'rel_path': rel})\n"
+            "for raw in sys.stdin:\n"
+            "    raw = raw.strip()\n"
+            "    if not raw: continue\n"
+            "    msg = json.loads(raw)\n"
+            "    cmd = msg.get('cmd')\n"
+            "    if cmd == 'hello':\n"
+            "        emit({'event': 'hello', 'protocol': 6})\n"
+            "    elif cmd == 'auth_resume':\n"
+            "        emit({'event': 'auth_state', 'state': 'authenticated'})\n"
+            "    elif cmd == 'sync_start':\n"
+            "        emit({'event': 'sync_progress', 'phase': 'idle', 'synced': 3, 'total': 3})\n"
+            "    elif cmd == 'fetch_assets':\n"
+            "        tier = msg.get('tier', 'thumb')\n"
+            "        for aid in msg.get('asset_ids', []):\n"
+            "            threading.Thread(target=deliver, args=(aid, tier), daemon=True).start()\n"
+            "    elif cmd == 'shutdown':\n"
+            "        emit({'event': 'shutdown', 'ok': True})\n"
+            "        break\n").arg(js(gateWithPreview), js(gateNoPreview), js(redPortraitPath), js(amberPath)).toUtf8();
+        QVERIFY(writeFile(mock, script));
+        QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+
+        QVERIFY(ui.init("corner-photos", "en", false, [&](const QString &dataDir, const QString &rootDir) {
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open() || !db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}))
+                return false;
+            chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
+            auto solidBytes = [](const QColor &c, int w, int h) {
+                QImage img(w, h, QImage::Format_RGB32);
+                img.fill(c);
+                QByteArray out;
+                QBuffer buf(&out);
+                buf.open(QIODevice::WriteOnly);
+                img.save(&buf, "PNG");
+                return out;
+            };
+            QVector<chitra::LightAsset> assets;
+            auto make = [](const QString &id, const QString &name, qint64 ts, int w, int h) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud"; a.assetId = id; a.filename = name;
+                a.captureEpochMs = ts; a.localDay = 20261210; a.width = w; a.height = h;
+                a.thumbChecksum = "th_" + id;
+                return a;
+            };
+            assets << make("fast-cached", "FAST.PNG", 1796800003000LL, 200, 150);
+            assets << make("slow-prev", "SLOW_PREV.PNG", 1796800002000LL, 200, 150);
+            assets << make("slow-none", "SLOW_NONE.PNG", 1796800001000LL, 160, 120);
+            if (!db.syncLocalAssets("icloud", assets))
+                return false;
+            const QByteArray green = solidBytes(QColor("#208050"), 200, 150);
+            const QByteArray blue = solidBytes(QColor("#2060c8"), 150, 200);
+            return !cache.storeBytes("th_fast-cached", chitra::CacheTier::Thumb, "png", green).isEmpty()
+                && !cache.storeBytes("icloud|fast-cached", chitra::CacheTier::Display, "png", green).isEmpty()
+                && !cache.storeBytes("th_slow-prev", chitra::CacheTier::Thumb, "png", blue).isEmpty();
+        }, mock, true));
+
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        QTRY_VERIFY(ui.visibleTile("icloud|fast-cached"));
+
+        auto *canvas = named(ui.root, "viewerCanvas");
+        auto *zoom = named(ui.root, "viewerZoom");
+        auto *viewerImg = named(ui.root, "viewerImage");
+        auto *viewerThumb = named(ui.root, "viewerThumb");
+        auto *pill = named(ui.root, "viewerMediaStatusPill");
+        auto *label = named(ui.root, "viewerMediaStatusLabel");
+        auto *spinner = named(ui.root, "viewerMediaSpinner");
+        auto *retryBtn = named(ui.root, "viewerMediaRetryButton");
+        auto *graceTimer = pill ? pill->findChild<QObject *>("viewerStatusGraceTimer") : nullptr;
+        QVERIFY(canvas && zoom && viewerImg && viewerThumb && pill && label && spinner && retryBtn && graceTimer);
+
+        // No legacy centered original status pill exists anywhere in the viewer.
+        QVERIFY(!named(ui.root, "viewerOriginalStatus"));
+
+        auto pixelAtScene = [&](const QPointF &pt) {
+            const QImage frame = ui.window->grabWindow();
+            return frame.pixelColor((pt * ui.window->devicePixelRatio()).toPoint());
+        };
+        auto assertNoCenteredSpinner = [&] {
+            const QRectF cRect = canvas->mapRectToScene(canvas->boundingRect());
+            QQuickItem *centered = findItem(canvas, [&](QQuickItem *it) {
+                if (!it->isVisible() || !QString::fromLatin1(it->metaObject()->className()).contains("BusyIndicator"))
+                    return false;
+                const QRectF r = it->mapRectToScene(it->boundingRect());
+                return r.contains(cRect.center()) || std::abs(r.center().x() - cRect.center().x()) < 40;
+            });
+            QVERIFY2(!centered, "Found a centered BusyIndicator inside viewerCanvas");
+        };
+
+        // 1. Fast cached open stays quiet: green photo loads without showing any corner status.
+        int shownCount = 0;
+        QObject::connect(pill, &QQuickItem::visibleChanged, pill, [&] {
+            if (pill->isVisible())
+                ++shownCount;
+        });
+        doubleClick(ui.window, ui.visibleTile("icloud|fast-cached"));
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("fast-cached"));
+        QTRY_COMPARE(viewerImg->property("status").toInt(), 1);
+        settle(ui.window);
+        QCOMPARE(shownCount, 0);
+        QVERIFY(!pill->isVisible());
+        assertNoCenteredSpinner();
+        const QPointF zoomCenter = zoom->mapToScene(QPointF(zoom->width() / 2, zoom->height() / 2));
+        QTRY_VERIFY(isGreenPixel(pixelAtScene(zoomCenter)));
+
+        // 2. Step to slow-prev (cached blue thumb, held red portrait display):
+        //    blue preview renders fitted & centered, green pixels from fast-cached never leak,
+        //    and after grace period a single compact bottom-trailing corner status appears.
+        pressKey(ui.window, Qt::Key_Right);
+        QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("slow-prev"));
+        QTRY_VERIFY(viewerThumb->isVisible());
+        QTRY_VERIFY(isBluePixel(pixelAtScene(zoomCenter)));
+        QVERIFY(!isGreenPixel(pixelAtScene(zoomCenter)));
+
+        // Record fitted geometry before corner status appears.
+        settle(ui.window);
+        const qreal beforeScale = zoom->property("zoomScale").toReal();
+        const qreal beforeOriginX = zoom->property("originX").toReal();
+        const qreal beforeOriginY = zoom->property("originY").toReal();
+
+        QTRY_VERIFY_WITH_TIMEOUT(pill->isVisible(), 2000);
+        settle(ui.window);
+        assertNoCenteredSpinner();
+        QVERIFY(spinner->isVisible() && spinner->property("running").toBool());
+        QVERIFY(!retryBtn->isVisible());
+        QCOMPARE(label->property("text").toString(), QString("Loading photo…"));
+
+        // Verify bottom-trailing corner geometry (right/bottom in LTR) and clear center.
+        const QRectF canvasRect = canvas->mapRectToScene(canvas->boundingRect());
+        const QRectF pillRect = pill->mapRectToScene(pill->boundingRect());
+        QVERIFY2(pillRect.left() > canvasRect.center().x(),
+                 qPrintable(QString("pill not in trailing half: pill.left=%1 center.x=%2")
+                                .arg(pillRect.left()).arg(canvasRect.center().x())));
+        QVERIFY2(pillRect.top() > canvasRect.center().y(),
+                 qPrintable(QString("pill not in bottom half: pill.top=%1 center.y=%2")
+                                .arg(pillRect.top()).arg(canvasRect.center().y())));
+        QVERIFY(canvasRect.contains(pillRect));
+        QVERIFY(!pillRect.contains(canvasRect.center()));
+
+        // Preview remains fitted, centered, and blue while corner status is visible.
+        QCOMPARE(zoom->property("zoomScale").toReal(), beforeScale);
+        QCOMPARE(zoom->property("originX").toReal(), beforeOriginX);
+        QCOMPARE(zoom->property("originY").toReal(), beforeOriginY);
+        QVERIFY(isBluePixel(pixelAtScene(zoomCenter)));
+        QVERIFY(ui.snapshot("slow-photo-corner"));
+
+        // Release display image: corner status clears, red portrait pixels replace blue preview,
+        // and viewerZoom refits to the decoded 150x200 portrait dimensions.
+        QVERIFY(writeFile(gateWithPreview, "go"));
+        QTRY_COMPARE_WITH_TIMEOUT(viewerImg->property("status").toInt(), 1, 5000);
+        QTRY_VERIFY(!pill->isVisible());
+        QVERIFY(!spinner->property("running").toBool());
+        QTRY_COMPARE(ui.backend->viewerContentWidth(), 150);
+        QTRY_COMPARE(ui.backend->viewerContentHeight(), 200);
+        QTRY_VERIFY(isRedPixel(pixelAtScene(zoomCenter)));
+
+        // 3. Step to slow-none (no cached thumb, held amber display):
+        //    previous red pixels must NOT leak; corner status appears and clears on delivery.
+        pressKey(ui.window, Qt::Key_Right);
+        QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("slow-none"));
+        settle(ui.window);
+        QVERIFY(!isRedPixel(pixelAtScene(zoomCenter)));
+        QTRY_VERIFY_WITH_TIMEOUT(pill->isVisible(), 2000);
+        QCOMPARE(label->property("text").toString(), QString("Loading photo…"));
+        QVERIFY(writeFile(gateNoPreview, "go"));
+        QTRY_COMPARE_WITH_TIMEOUT(viewerImg->property("status").toInt(), 1, 5000);
+        QTRY_VERIFY(!pill->isVisible());
+        QTRY_VERIFY(([&] {
+            const QColor c = pixelAtScene(zoomCenter);
+            return c.red() > 150 && c.green() > 100 && c.blue() < 80;
+        })());
+
+        // Closing viewer leaves zero timers/status over the grid.
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+        QVERIFY(!pill->isVisible());
+        QVERIFY(!graceTimer->property("running").toBool());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #177 / Q25: video download (unknown & known MB progress), Live Photo clip load, and zoomed
+    // full-resolution original requests all share the single quiet corner status clear of controls.
+    void viewerCornerStatusVideoLiveAndOriginal() {
+        const QString ffmpegBin = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
+        QVERIFY2(!ffmpegBin.isEmpty(), "ffmpeg is required");
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+
+        const QString mp4Path = ui.dir.filePath("clip.mp4");
+        {
+            QProcess p;
+            p.start(ffmpegBin, {
+                "-y", "-loglevel", "error", "-f", "lavfi",
+                "-i", "color=c=0x1e88e5:s=160x120:r=15:d=2.0",
+                "-c:v", "mpeg4", "-pix_fmt", "yuv420p", "-movflags", "+faststart", mp4Path,
+            });
+            QVERIFY(p.waitForFinished(15000) && p.exitCode() == 0);
+        }
+        const QString origPngPath = ui.dir.filePath("orig_2400.png");
+        QVERIFY(saveSolidPng(origPngPath, QColor("#208050"), 2400, 1800));
+
+        const QString stepFile = ui.dir.filePath("progress_step.txt");
+        const QString releaseVideo = ui.dir.filePath("release_video.flag");
+        const QString releaseLive = ui.dir.filePath("release_live.flag");
+        const QString releaseOrigOk = ui.dir.filePath("release_orig_ok.flag");
+        const QString releaseOrigFail = ui.dir.filePath("release_orig_fail.flag");
+        const QString mock = ui.dir.filePath("mock-media-corner.py");
+
+        const auto js = [](const QString &s) {
+            return QString::fromUtf8(QJsonDocument(QJsonArray{s}).toJson(QJsonDocument::Compact)).mid(1).chopped(1);
+        };
+        const QByteArray script = QStringLiteral(
+            "#!/usr/bin/env python3\n"
+            "import json, pathlib, shutil, sys, threading, time\n"
+            "cache_dir = pathlib.Path(sys.argv[sys.argv.index('--cache-dir') + 1])\n"
+            "step_file = pathlib.Path(%1)\n"
+            "rel_vid = pathlib.Path(%2)\n"
+            "rel_live = pathlib.Path(%3)\n"
+            "rel_ok = pathlib.Path(%4)\n"
+            "rel_fail = pathlib.Path(%5)\n"
+            "mp4 = pathlib.Path(%6)\n"
+            "orig_png = pathlib.Path(%7)\n"
+            "lock = threading.Lock()\n"
+            "def emit(o):\n"
+            "    with lock:\n"
+            "        sys.stdout.write(json.dumps(o) + '\\n')\n"
+            "        sys.stdout.flush()\n"
+            "def handle_fetch(aid, tier):\n"
+            "    if tier == 'video' and aid == 'vid-slow':\n"
+            "        last_step = ''\n"
+            "        for _ in range(500):\n"
+            "            if step_file.exists():\n"
+            "                st = step_file.read_text().strip()\n"
+            "                if st != last_step:\n"
+            "                    last_step = st\n"
+            "                    if st == 'unknown':\n"
+            "                        emit({'event': 'asset_progress', 'source_id': 'icloud', 'asset_id': aid, 'tier': 'video',\n"
+            "                              'received': int(2.4 * 1024 * 1024), 'total': 0})\n"
+            "                    elif st == 'known':\n"
+            "                        emit({'event': 'asset_progress', 'source_id': 'icloud', 'asset_id': aid, 'tier': 'video',\n"
+            "                              'received': int(4.5 * 1024 * 1024), 'total': int(12.0 * 1024 * 1024)})\n"
+            "            if rel_vid.exists():\n"
+            "                rel = 'videos/00/00/vid-slow.mp4'\n"
+            "                dst = cache_dir / rel\n"
+            "                dst.parent.mkdir(parents=True, exist_ok=True)\n"
+            "                shutil.copyfile(mp4, dst)\n"
+            "                emit({'event': 'asset_ready', 'source_id': 'icloud', 'asset_id': aid, 'tier': 'video',\n"
+            "                      'cache_key': 'icloud|vid-slow', 'rel_path': rel})\n"
+            "                return\n"
+            "            time.sleep(0.02)\n"
+            "    elif tier == 'video' and aid == 'live-slow':\n"
+            "        for _ in range(400):\n"
+            "            if rel_live.exists():\n"
+            "                rel = 'videos/00/00/live-slow.mp4'\n"
+            "                dst = cache_dir / rel\n"
+            "                dst.parent.mkdir(parents=True, exist_ok=True)\n"
+            "                shutil.copyfile(mp4, dst)\n"
+            "                emit({'event': 'asset_ready', 'source_id': 'icloud', 'asset_id': aid, 'tier': 'video',\n"
+            "                      'cache_key': 'icloud|live-slow', 'rel_path': rel})\n"
+            "                return\n"
+            "            time.sleep(0.02)\n"
+            "    elif tier == 'original' and aid == 'zoom-ok':\n"
+            "        for _ in range(400):\n"
+            "            if rel_ok.exists():\n"
+            "                rel = 'originals/00/00/zoom-ok.png'\n"
+            "                dst = cache_dir / rel\n"
+            "                dst.parent.mkdir(parents=True, exist_ok=True)\n"
+            "                shutil.copyfile(orig_png, dst)\n"
+            "                emit({'event': 'asset_ready', 'source_id': 'icloud', 'asset_id': aid, 'tier': 'original',\n"
+            "                      'cache_key': 'orig_zoom-ok', 'rel_path': rel})\n"
+            "                return\n"
+            "            time.sleep(0.02)\n"
+            "    elif tier == 'original' and aid == 'zoom-fail':\n"
+            "        for _ in range(400):\n"
+            "            if rel_fail.exists():\n"
+            "                emit({'event': 'asset_failed', 'source_id': 'icloud', 'asset_id': aid, 'tier': 'original',\n"
+            "                      'reason': 'Original unavailable'})\n"
+            "                return\n"
+            "            time.sleep(0.02)\n"
+            "for raw in sys.stdin:\n"
+            "    raw = raw.strip()\n"
+            "    if not raw: continue\n"
+            "    msg = json.loads(raw)\n"
+            "    cmd = msg.get('cmd')\n"
+            "    if cmd == 'hello':\n"
+            "        emit({'event': 'hello', 'protocol': 6})\n"
+            "    elif cmd == 'auth_resume':\n"
+            "        emit({'event': 'auth_state', 'state': 'authenticated'})\n"
+            "    elif cmd == 'sync_start':\n"
+            "        emit({'event': 'sync_progress', 'phase': 'idle', 'synced': 4, 'total': 4})\n"
+            "    elif cmd == 'fetch_assets':\n"
+            "        tier = msg.get('tier', 'thumb')\n"
+            "        for aid in msg.get('asset_ids', []):\n"
+            "            threading.Thread(target=handle_fetch, args=(aid, tier), daemon=True).start()\n"
+            "    elif cmd == 'shutdown':\n"
+            "        emit({'event': 'shutdown', 'ok': True})\n"
+            "        break\n").arg(js(stepFile), js(releaseVideo), js(releaseLive), js(releaseOrigOk),
+                             js(releaseOrigFail), js(mp4Path), js(origPngPath)).toUtf8();
+        QVERIFY(writeFile(mock, script));
+        QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+
+        QVERIFY(ui.init("corner-media", "en", false, [&](const QString &dataDir, const QString &rootDir) {
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open() || !db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}))
+                return false;
+            chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
+            auto solidBytes = [](const QColor &c, int w, int h) {
+                QImage img(w, h, QImage::Format_RGB32);
+                img.fill(c);
+                QByteArray out;
+                QBuffer buf(&out);
+                buf.open(QIODevice::WriteOnly);
+                img.save(&buf, "PNG");
+                return out;
+            };
+            const QByteArray blue = solidBytes(QColor("#2060c8"), 640, 480);
+            const QByteArray green = solidBytes(QColor("#208050"), 640, 480);
+            QVector<chitra::LightAsset> assets;
+            auto add = [&](const QString &id, const QString &name, qint64 ts, int w, int h, quint8 flags,
+                           const QByteArray &bytes) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud"; a.assetId = id; a.filename = name;
+                a.captureEpochMs = ts; a.localDay = 20261210; a.width = w; a.height = h;
+                a.flags = flags; a.thumbChecksum = "th_" + id; a.originalChecksum = "orig_" + id;
+                assets.push_back(a);
+                return !cache.storeBytes(a.thumbChecksum, chitra::CacheTier::Thumb, "png", bytes).isEmpty()
+                    && !cache.storeBytes(a.compositeKey(), chitra::CacheTier::Display, "png", bytes).isEmpty();
+            };
+            if (!add("vid-slow", "CLIP.MOV", 1796800004000LL, 640, 480, chitra::FlagVideo, blue)) return false;
+            if (!add("live-slow", "LIVE.HEIC", 1796800003000LL, 640, 480, chitra::FlagLivePhoto, green)) return false;
+            if (!add("zoom-ok", "ZOOM_OK.HEIC", 1796800002000LL, 2400, 1800, chitra::FlagNone, green)) return false;
+            if (!add("zoom-fail", "ZOOM_FAIL.HEIC", 1796800001000LL, 2400, 1800, chitra::FlagNone, blue)) return false;
+            if (!db.syncLocalAssets("icloud", assets))
+                return false;
+            sqlite3 *raw = nullptr;
+            if (sqlite3_open(QDir(dataDir).filePath("catalog.db").toUtf8().constData(), &raw) != SQLITE_OK)
+                return false;
+            const int rc = sqlite3_exec(raw, "UPDATE assets SET is_live_photo = 1 WHERE asset_id = 'live-slow';",
+                                        nullptr, nullptr, nullptr);
+            sqlite3_close(raw);
+            return rc == SQLITE_OK;
+        }, mock, true));
+
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        QTRY_VERIFY(ui.visibleTile("icloud|vid-slow"));
+
+        auto *canvas = named(ui.root, "viewerCanvas");
+        auto *zoom = named(ui.root, "viewerZoom");
+        auto *pill = named(ui.root, "viewerMediaStatusPill");
+        auto *label = named(ui.root, "viewerMediaStatusLabel");
+        auto *spinner = named(ui.root, "viewerMediaSpinner");
+        auto *liveBtn = named(ui.root, "viewerLiveButton");
+        auto *zoomLabel = named(ui.root, "viewerZoomLabel");
+        QVERIFY(canvas && zoom && pill && label && spinner && liveBtn && zoomLabel);
+
+        auto pixelAtScene = [&](const QPointF &pt) {
+            const QImage frame = ui.window->grabWindow();
+            return frame.pixelColor((pt * ui.window->devicePixelRatio()).toPoint());
+        };
+
+        // 1. Video download: retained blue still, bottom-trailing corner ABOVE controls band.
+        doubleClick(ui.window, ui.visibleTile("icloud|vid-slow"));
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QTRY_VERIFY_WITH_TIMEOUT(pill->isVisible(), 2000);
+        settle(ui.window);
+        QCOMPARE(label->property("text").toString(), QString("Downloading video…"));
+        const QPointF zoomCenter = zoom->mapToScene(QPointF(zoom->width() / 2, zoom->height() / 2));
+        QTRY_VERIFY(isBluePixel(pixelAtScene(zoomCenter)));
+
+        auto verifyAboveControlsBand = [&] {
+            settle(ui.window);
+            const QRectF cRect = canvas->mapRectToScene(canvas->boundingRect());
+            const QRectF pRect = pill->mapRectToScene(pill->boundingRect());
+            // Video controls bar occupies the bottom 78 px of viewerCanvas (16 loader margin + 16 bar margin + 46 height).
+            QVERIFY2(pRect.bottom() <= cRect.bottom() - 80,
+                     qPrintable(QString("video status too low: pill.bottom=%1 canvas.bottom=%2")
+                                    .arg(pRect.bottom()).arg(cRect.bottom())));
+            QVERIFY(pRect.left() > cRect.center().x() || cRect.width() < 560);
+            QVERIFY(cRect.contains(pRect));
+        };
+        verifyAboveControlsBand();
+
+        // Unknown-total progress: shows actual MB received, never invents a percentage.
+        QVERIFY(writeFile(stepFile, "unknown"));
+        QTRY_VERIFY(label->property("text").toString().contains("2.4 MB"));
+        QVERIFY(!label->property("text").toString().contains('%'));
+        // Accessible name stays static across progress ticks (no per-tick spam).
+        QCOMPARE(pill->property("accessibleStateText").toString(), QString("Downloading video…"));
+
+        // Known-total progress: shows received / total MB.
+        QVERIFY(writeFile(stepFile, "known"));
+        QTRY_VERIFY(label->property("text").toString().contains("4.5")
+                    && label->property("text").toString().contains("12.0"));
+        QCOMPARE(pill->property("accessibleStateText").toString(), QString("Downloading video…"));
+        QVERIFY(ui.snapshot("slow-video-corner"));
+
+        // Narrow window: still stays above controls band and inside canvas.
+        ui.window->resize(520, 520);
+        waitForPlaced(ui.window, pill);
+        verifyAboveControlsBand();
+        ui.window->resize(1024, 700);
+        waitForPlaced(ui.window, canvas);
+
+        // Release video: status clears and playback controls appear.
+        QVERIFY(writeFile(releaseVideo, "go"));
+        QTRY_VERIFY_WITH_TIMEOUT(!pill->isVisible(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "videoControlsBar") != nullptr, 5000);
+
+        // 2. Live Photo: quiet until clicked; clicking LIVE shows one corner status (button stays "LIVE").
+        click(ui.window, named(ui.root, "viewerNextButton"));
+        QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("live-slow"));
+        QVERIFY(liveBtn->isVisible());
+        QVERIFY(!pill->isVisible());
+        click(ui.window, liveBtn);
+        QTRY_VERIFY(ui.backend->viewerMediaLoading());
+        QTRY_VERIFY_WITH_TIMEOUT(pill->isVisible(), 2000);
+        QCOMPARE(label->property("text").toString(), QString("Loading Live Photo…"));
+        QVERIFY(writeFile(releaseLive, "go"));
+        QTRY_VERIFY_WITH_TIMEOUT(ui.backend->viewerLivePlaying(), 5000);
+        QTRY_VERIFY(!pill->isVisible());
+
+        // 3. Zoomed full-resolution original: unobtrusive corner status, never overlaps zoom %.
+        click(ui.window, named(ui.root, "viewerNextButton"));
+        QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("zoom-ok"));
+        QTRY_COMPARE(ui.backend->viewerDisplayWidth(), 640);
+        // Zoom in past display derivative (1:1 exceeds 640px display width on 2400px photo).
+        pressKey(ui.window, Qt::Key_1);
+        QTRY_VERIFY(!zoom->property("zoomAnimating").toBool());
+        QTRY_VERIFY(zoom->property("needsFullRes").toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(pill->isVisible(), 2000);
+        QCOMPARE(label->property("text").toString(), QString("Loading full resolution…"));
+        QVERIFY(zoomLabel->isVisible());
+
+        // Verify zero overlap with viewerZoomLabel even at narrow width.
+        ui.window->resize(440, 520);
+        waitForPlaced(ui.window, pill);
+        {
+            const QRectF pRect = pill->mapRectToScene(pill->boundingRect());
+            const QRectF zRect = zoomLabel->mapRectToScene(zoomLabel->boundingRect());
+            const QRectF cRect = canvas->mapRectToScene(canvas->boundingRect());
+            QVERIFY2(!pRect.intersects(zRect), "corner status overlapped viewerZoomLabel on narrow window");
+            QVERIFY(cRect.contains(pRect));
+        }
+        const qreal zoomBefore = zoom->property("zoomScale").toReal();
+        QVERIFY(writeFile(releaseOrigOk, "go"));
+        QTRY_VERIFY_WITH_TIMEOUT(ui.backend->viewerOriginalReady(), 5000);
+        QTRY_VERIFY(!pill->isVisible());
+        QCOMPARE(zoom->property("zoomScale").toReal(), zoomBefore);
+
+        // 4. Failed original clears cleanly without blocking zoom.
+        ui.window->resize(1024, 700);
+        waitForPlaced(ui.window, canvas);
+        click(ui.window, named(ui.root, "viewerNextButton"));
+        QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("zoom-fail"));
+        QTRY_COMPARE(ui.backend->viewerDisplayWidth(), 640);
+        pressKey(ui.window, Qt::Key_1);
+        QTRY_VERIFY(zoom->property("userZoomed").toBool());
+        QTRY_VERIFY(!zoom->property("zoomAnimating").toBool());
+        QTRY_VERIFY(zoom->property("needsFullRes").toBool());
+        QTRY_VERIFY(ui.backend->viewerOriginalLoading());
+        QTRY_VERIFY_WITH_TIMEOUT(pill->isVisible(), 2000);
+        QVERIFY(writeFile(releaseOrigFail, "go"));
+        QTRY_VERIFY_WITH_TIMEOUT(ui.backend->viewerOriginalFailed(), 5000);
+        QTRY_VERIFY(!pill->isVisible());
+        QVERIFY(zoom->property("userZoomed").toBool());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #177: errors (corrupt/missing local photo, hostile remote video error, uncached while signed out)
+    // become static readable corner errors with stopped spinner, plain text, keyboard/click Retry, and
+    // successful recovery, while cached offline media still opens without error.
+    void viewerCornerStatusErrorsAndRecovery() {
+        // Part A: Corrupt & missing local photos + keyboard Retry + focus recovery.
+        {
+            UiHarness ui;
+            ui.localFolders = true;
+            QString corruptPath;
+            QString missingPath;
+            QVERIFY(ui.init("corner-local-errors", "en", false, [&](const QString &dataDir, const QString &rootDir) {
+                chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+                if (!db.open())
+                    return false;
+                const QString folder = QDir(rootDir).filePath("local");
+                QDir().mkpath(folder);
+                corruptPath = QDir(folder).filePath("corrupt.png");
+                missingPath = QDir(folder).filePath("missing.png");
+                if (!writeFile(corruptPath, "not a valid png file"))
+                    return false;
+                if (!db.upsertSource({"local:err", "local", "Local",
+                                      QString("{\"rootPath\":\"%1\"}").arg(folder), 0, 0}))
+                    return false;
+                chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
+                QImage blue(120, 90, QImage::Format_RGB32);
+                blue.fill(QColor("#2060c8"));
+                QByteArray blueBytes;
+                QBuffer buf(&blueBytes);
+                buf.open(QIODevice::WriteOnly);
+                blue.save(&buf, "PNG");
+
+                chitra::LightAsset a1;
+                a1.sourceId = "local:err"; a1.assetId = "corrupt"; a1.filename = "corrupt.png";
+                a1.localPath = corruptPath; a1.captureEpochMs = 1796800002000LL; a1.localDay = 20261210;
+                a1.width = 120; a1.height = 90; a1.flags = chitra::FlagLocal; a1.thumbChecksum = "th_corrupt";
+
+                chitra::LightAsset a2;
+                a2.sourceId = "local:err"; a2.assetId = "missing"; a2.filename = "missing.png";
+                a2.localPath = missingPath; a2.captureEpochMs = 1796800001000LL; a2.localDay = 20261210;
+                a2.width = 120; a2.height = 90; a2.flags = chitra::FlagLocal; a2.thumbChecksum = "th_missing";
+
+                return db.syncLocalAssets("local:err", {a1, a2})
+                    && !cache.storeBytes("th_corrupt", chitra::CacheTier::Thumb, "png", blueBytes).isEmpty();
+            }));
+
+            auto *zoom = named(ui.root, "viewerZoom");
+            auto *viewerImg = named(ui.root, "viewerImage");
+            auto *pill = named(ui.root, "viewerMediaStatusPill");
+            auto *label = named(ui.root, "viewerMediaStatusLabel");
+            auto *spinner = named(ui.root, "viewerMediaSpinner");
+            auto *retryBtn = named(ui.root, "viewerMediaRetryButton");
+            QVERIFY(zoom && viewerImg && pill && label && spinner && retryBtn);
+
+            auto pixelAtCenter = [&] {
+                const QPointF center = zoom->mapToScene(QPointF(zoom->width() / 2, zoom->height() / 2));
+                const QImage frame = ui.window->grabWindow();
+                return frame.pixelColor((center * ui.window->devicePixelRatio()).toPoint());
+            };
+
+            QTRY_VERIFY(ui.visibleTile("local:err|corrupt"));
+            doubleClick(ui.window, ui.visibleTile("local:err|corrupt"));
+            QTRY_VERIFY(ui.backend->viewerOpen());
+            QTRY_COMPARE(viewerImg->property("status").toInt(), 3); // Image.Error
+            QTRY_VERIFY(pill->isVisible());
+            waitForPlaced(ui.window, pill);
+            QVERIFY(!spinner->property("running").toBool());
+            QTRY_VERIFY(retryBtn->isVisible() && inViewport(retryBtn, ui.root));
+            QCOMPARE(label->property("text").toString(), QString("Could not load photo."));
+            // Cached blue thumbnail stays visible underneath the error instead of a gray placeholder.
+            QTRY_VERIFY(isBluePixel(pixelAtCenter()));
+
+            // Repair corrupt file on disk and recover via keyboard Tab + Return on Retry!
+            QVERIFY(saveSolidPng(corruptPath, QColor("#208050"), 120, 90));
+            for (int i = 0; i < 20 && !retryBtn->hasActiveFocus(); ++i)
+                pressKey(ui.window, Qt::Key_Tab);
+            QVERIFY2(retryBtn->hasActiveFocus(), "Tab did not reach viewerMediaRetryButton");
+            pressKey(ui.window, Qt::Key_Return);
+            QTRY_COMPARE_WITH_TIMEOUT(viewerImg->property("status").toInt(), 1, 5000);
+            QTRY_VERIFY(!pill->isVisible());
+            QVERIFY(!retryBtn->hasActiveFocus());
+            QTRY_VERIFY(isGreenPixel(pixelAtCenter()));
+
+            // Step to missing local file: explicit failure + click Retry recovery.
+            pressKey(ui.window, Qt::Key_Right);
+            QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("missing"));
+            QTRY_COMPARE(viewerImg->property("status").toInt(), 3);
+            QTRY_VERIFY(pill->isVisible());
+            QVERIFY(!spinner->property("running").toBool());
+            QVERIFY(retryBtn->isVisible());
+            QVERIFY(saveSolidPng(missingPath, QColor("#d02040"), 120, 90));
+            click(ui.window, retryBtn);
+            QTRY_COMPARE_WITH_TIMEOUT(viewerImg->property("status").toInt(), 1, 5000);
+            QTRY_VERIFY(!pill->isVisible());
+            QTRY_VERIFY(isRedPixel(pixelAtCenter()));
+        }
+
+        // Part B: Remote hostile HTML error stays plain text + fits width + Retry recovers;
+        //         uncached media fails while signed out (needs_login) while cached offline opens.
+        {
+            QTcpServer server;
+            QVERIFY(server.listen(QHostAddress::LocalHost));
+            int httpHits = 0;
+            connect(&server, &QTcpServer::newConnection, &server, [&] {
+                ++httpHits;
+                while (QTcpSocket *s = server.nextPendingConnection())
+                    s->abort();
+            });
+
+            UiHarness ui;
+            const QString stateFile = ui.dir.filePath("auth_mode.txt");
+            const QString attemptFile = ui.dir.filePath("video_attempt.txt");
+            const QString mock = ui.dir.filePath("mock-errors-sync.py");
+            const QString redPng = ui.dir.filePath("recovered.png");
+            QVERIFY(saveSolidPng(redPng, QColor("#d02040"), 160, 120));
+            const QString mp4Path = ui.dir.filePath("recovered.mp4");
+            const QString ffmpegBin = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
+            QVERIFY(!ffmpegBin.isEmpty());
+            {
+                QProcess p;
+                p.start(ffmpegBin, {"-y", "-loglevel", "error", "-f", "lavfi",
+                                    "-i", "color=c=0x1e88e5:s=160x120:r=15:d=1.0",
+                                    "-c:v", "mpeg4", "-pix_fmt", "yuv420p", mp4Path});
+                QVERIFY(p.waitForFinished(15000) && p.exitCode() == 0);
+            }
+            QVERIFY(writeFile(stateFile, "needs_login"));
+
+            const auto js = [](const QString &s) {
+                return QString::fromUtf8(QJsonDocument(QJsonArray{s}).toJson(QJsonDocument::Compact)).mid(1).chopped(1);
+            };
+            const QString hostileErr = QStringLiteral(
+                "<img src=\"http://127.0.0.1:%1/evil.png\"><b>Download failed with a very long diagnostic message "
+                "that must stay bounded inside the corner status pill even on narrow windows.</b>")
+                .arg(server.serverPort());
+            const QByteArray script = QStringLiteral(
+                "#!/usr/bin/env python3\n"
+                "import json, pathlib, shutil, sys\n"
+                "cache_dir = pathlib.Path(sys.argv[sys.argv.index('--cache-dir') + 1])\n"
+                "state_file = pathlib.Path(%1)\n"
+                "attempt_file = pathlib.Path(%2)\n"
+                "red_png = pathlib.Path(%3)\n"
+                "mp4 = pathlib.Path(%4)\n"
+                "hostile = %5\n"
+                "def emit(o): sys.stdout.write(json.dumps(o) + '\\n'); sys.stdout.flush()\n"
+                "for raw in sys.stdin:\n"
+                "    raw = raw.strip()\n"
+                "    if not raw: continue\n"
+                "    msg = json.loads(raw)\n"
+                "    cmd = msg.get('cmd')\n"
+                "    if cmd == 'hello':\n"
+                "        emit({'event': 'hello', 'protocol': 6})\n"
+                "    elif cmd == 'auth_resume':\n"
+                "        emit({'event': 'auth_state', 'state': state_file.read_text().strip()})\n"
+                "    elif cmd == 'sync_start':\n"
+                "        emit({'event': 'sync_progress', 'phase': 'idle', 'synced': 3, 'total': 3})\n"
+                "    elif cmd == 'fetch_assets':\n"
+                "        tier = msg.get('tier', 'thumb')\n"
+                "        for aid in msg.get('asset_ids', []):\n"
+                "            if tier == 'video' and aid == 'vid-err':\n"
+                "                n = int(attempt_file.read_text().strip()) if attempt_file.exists() else 0\n"
+                "                attempt_file.write_text(str(n + 1))\n"
+                "                if n == 0:\n"
+                "                    emit({'event': 'asset_failed', 'source_id': 'icloud', 'asset_id': aid, 'tier': 'video', 'reason': hostile})\n"
+                "                else:\n"
+                "                    rel = 'videos/00/00/vid-err.mp4'\n"
+                "                    dst = cache_dir / rel\n"
+                "                    dst.parent.mkdir(parents=True, exist_ok=True)\n"
+                "                    shutil.copyfile(mp4, dst)\n"
+                "                    emit({'event': 'asset_ready', 'source_id': 'icloud', 'asset_id': aid, 'tier': 'video',\n"
+                "                          'cache_key': 'icloud|vid-err', 'rel_path': rel})\n"
+                "            elif tier == 'display' and aid == 'photo-uncached':\n"
+                "                rel = 'display/00/00/photo-uncached.png'\n"
+                "                dst = cache_dir / rel\n"
+                "                dst.parent.mkdir(parents=True, exist_ok=True)\n"
+                "                shutil.copyfile(red_png, dst)\n"
+                "                emit({'event': 'asset_ready', 'source_id': 'icloud', 'asset_id': aid, 'tier': 'display',\n"
+                "                      'cache_key': 'icloud|photo-uncached', 'rel_path': rel})\n"
+                "    elif cmd == 'shutdown':\n"
+                "        emit({'event': 'shutdown', 'ok': True})\n"
+                "        break\n").arg(js(stateFile), js(attemptFile), js(redPng), js(mp4Path), js(hostileErr)).toUtf8();
+            QVERIFY(writeFile(mock, script));
+            QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+
+            QVERIFY(ui.init("corner-signedout", "en", false, [&](const QString &dataDir, const QString &rootDir) {
+                chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+                if (!db.open() || !db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}))
+                    return false;
+                chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
+                QImage green(160, 120, QImage::Format_RGB32); green.fill(QColor("#208050"));
+                QByteArray greenBytes; QBuffer buf(&greenBytes); buf.open(QIODevice::WriteOnly); green.save(&buf, "PNG");
+
+                QVector<chitra::LightAsset> assets;
+                auto make = [](const QString &id, const QString &name, qint64 ts, quint8 flags) {
+                    chitra::LightAsset a;
+                    a.sourceId = "icloud"; a.assetId = id; a.filename = name;
+                    a.captureEpochMs = ts; a.localDay = 20261210; a.width = 160; a.height = 120;
+                    a.flags = flags; a.thumbChecksum = "th_" + id;
+                    return a;
+                };
+                assets << make("photo-cached", "CACHED.PNG", 1796800003000LL, chitra::FlagNone);
+                assets << make("photo-uncached", "UNCACHED.PNG", 1796800002000LL, chitra::FlagNone);
+                assets << make("vid-err", "VID.MOV", 1796800001000LL, chitra::FlagVideo);
+                if (!db.syncLocalAssets("icloud", assets))
+                    return false;
+                return !cache.storeBytes("th_photo-cached", chitra::CacheTier::Thumb, "png", greenBytes).isEmpty()
+                    && !cache.storeBytes("icloud|photo-cached", chitra::CacheTier::Display, "png", greenBytes).isEmpty()
+                    && !cache.storeBytes("th_vid-err", chitra::CacheTier::Thumb, "png", greenBytes).isEmpty()
+                    && !cache.storeBytes("icloud|vid-err", chitra::CacheTier::Display, "png", greenBytes).isEmpty();
+            }, mock, true));
+
+            QTRY_COMPARE(ui.backend->authState(), QString("needs_login"));
+            auto *canvas = named(ui.root, "viewerCanvas");
+            auto *viewerImg = named(ui.root, "viewerImage");
+            auto *pill = named(ui.root, "viewerMediaStatusPill");
+            auto *label = named(ui.root, "viewerMediaStatusLabel");
+            auto *spinner = named(ui.root, "viewerMediaSpinner");
+            auto *retryBtn = named(ui.root, "viewerMediaRetryButton");
+            QVERIFY(canvas && viewerImg && pill && label && spinner && retryBtn);
+
+            // Cached photo still opens while signed out with zero error.
+            QTRY_VERIFY(ui.visibleTile("icloud|photo-cached"));
+            doubleClick(ui.window, ui.visibleTile("icloud|photo-cached"));
+            QTRY_COMPARE(viewerImg->property("status").toInt(), 1);
+            QVERIFY(!pill->isVisible());
+
+            // Uncached photo fails immediately while signed out (no endless busy).
+            pressKey(ui.window, Qt::Key_Right);
+            QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("photo-uncached"));
+            QTRY_COMPARE(viewerImg->property("status").toInt(), 3);
+            QTRY_VERIFY(pill->isVisible());
+            QVERIFY(!spinner->property("running").toBool());
+            QVERIFY(retryBtn->isVisible());
+
+            // Uncached video fails immediately while signed out (no endless busy).
+            pressKey(ui.window, Qt::Key_Right);
+            QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("vid-err"));
+            QTRY_VERIFY(pill->isVisible());
+            QVERIFY(!spinner->property("running").toBool());
+            QVERIFY(retryBtn->isVisible());
+
+            // Sign back in -> Retry triggers hostile HTML error on attempt 1 -> plain text, bounded width,
+            // zero HTTP hits -> second Retry succeeds and clears error!
+            QVERIFY(writeFile(stateFile, "authenticated"));
+            ui.backend->retryAuth();
+            QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+            click(ui.window, retryBtn);
+            QTRY_VERIFY(label->property("text").toString().contains("<img"));
+            QCOMPARE(label->property("textFormat").toInt(), int(Qt::PlainText));
+            settle(ui.window);
+            QVERIFY(canvas->mapRectToScene(canvas->boundingRect()).contains(pill->mapRectToScene(pill->boundingRect())));
+            QTest::qWait(150);
+            QCOMPARE(httpHits, 0);
+            QVERIFY(!spinner->property("running").toBool());
+
+            // Second Retry recovers video cleanly.
+            click(ui.window, retryBtn);
+            QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->viewerMediaUrl().isEmpty(), 5000);
+            QTRY_VERIFY(!pill->isVisible());
+
+            // Step back to uncached photo and Retry -> recovers red image cleanly.
+            click(ui.window, named(ui.root, "viewerPrevButton"));
+            QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("photo-uncached"));
+            QTRY_COMPARE_WITH_TIMEOUT(viewerImg->property("status").toInt(), 1, 5000);
+            QTRY_VERIFY(!pill->isVisible());
+        }
+    }
+
+    // #177: rapid navigation cancels/resets prior asset's timer and status; late completions never
+    // leak old progress, old errors, or old pixels under the new asset's identity.
+    void viewerCornerStatusRapidNavigationNoStaleState() {
+        UiHarness ui;
+        const QString releaseA = ui.dir.filePath("release_a.flag");
+        const QString releaseC = ui.dir.filePath("release_c.flag");
+        const QString failA = ui.dir.filePath("fail_a.flag");
+        const QString mock = ui.dir.filePath("mock-rapid-nav.py");
+        const QString redPng = ui.dir.filePath("red_a.png");
+        const QString amberPng = ui.dir.filePath("amber_c.png");
+        QVERIFY(saveSolidPng(redPng, QColor("#d02040"), 160, 120));
+        QVERIFY(saveSolidPng(amberPng, QColor("#c88a20"), 160, 120));
+
+        const auto js = [](const QString &s) {
+            return QString::fromUtf8(QJsonDocument(QJsonArray{s}).toJson(QJsonDocument::Compact)).mid(1).chopped(1);
+        };
+        const QByteArray script = QStringLiteral(
+            "#!/usr/bin/env python3\n"
+            "import json, pathlib, shutil, sys, threading, time\n"
+            "cache_dir = pathlib.Path(sys.argv[sys.argv.index('--cache-dir') + 1])\n"
+            "rel_a, fail_a, rel_c = pathlib.Path(%1), pathlib.Path(%2), pathlib.Path(%3)\n"
+            "red_png, amber_png = pathlib.Path(%4), pathlib.Path(%5)\n"
+            "lock = threading.Lock()\n"
+            "def emit(o):\n"
+            "    with lock:\n"
+            "        sys.stdout.write(json.dumps(o) + '\\n'); sys.stdout.flush()\n"
+            "def deliver(aid, tier):\n"
+            "    if tier != 'display': return\n"
+            "    if aid == 'slow-a':\n"
+            "        for _ in range(400):\n"
+            "            if fail_a.exists():\n"
+            "                emit({'event': 'asset_failed', 'source_id': 'icloud', 'asset_id': aid, 'tier': 'display', 'reason': 'Late A error'})\n"
+            "                return\n"
+            "            if rel_a.exists():\n"
+            "                rel = 'display/00/00/slow-a.png'\n"
+            "                dst = cache_dir / rel; dst.parent.mkdir(parents=True, exist_ok=True)\n"
+            "                shutil.copyfile(red_png, dst)\n"
+            "                emit({'event': 'asset_ready', 'source_id': 'icloud', 'asset_id': aid, 'tier': 'display', 'cache_key': 'icloud|slow-a', 'rel_path': rel})\n"
+            "                return\n"
+            "            time.sleep(0.02)\n"
+            "    elif aid == 'slow-c':\n"
+            "        for _ in range(400):\n"
+            "            if rel_c.exists():\n"
+            "                rel = 'display/00/00/slow-c.png'\n"
+            "                dst = cache_dir / rel; dst.parent.mkdir(parents=True, exist_ok=True)\n"
+            "                shutil.copyfile(amber_png, dst)\n"
+            "                emit({'event': 'asset_ready', 'source_id': 'icloud', 'asset_id': aid, 'tier': 'display', 'cache_key': 'icloud|slow-c', 'rel_path': rel})\n"
+            "                return\n"
+            "            time.sleep(0.02)\n"
+            "for raw in sys.stdin:\n"
+            "    raw = raw.strip()\n"
+            "    if not raw: continue\n"
+            "    msg = json.loads(raw)\n"
+            "    cmd = msg.get('cmd')\n"
+            "    if cmd == 'hello': emit({'event': 'hello', 'protocol': 6})\n"
+            "    elif cmd == 'auth_resume': emit({'event': 'auth_state', 'state': 'authenticated'})\n"
+            "    elif cmd == 'sync_start': emit({'event': 'sync_progress', 'phase': 'idle', 'synced': 3, 'total': 3})\n"
+            "    elif cmd == 'fetch_assets':\n"
+            "        for aid in msg.get('asset_ids', []):\n"
+            "            threading.Thread(target=deliver, args=(aid, msg.get('tier', 'thumb')), daemon=True).start()\n"
+            "    elif cmd == 'shutdown': emit({'event': 'shutdown', 'ok': True}); break\n")
+            .arg(js(releaseA), js(failA), js(releaseC), js(redPng), js(amberPng)).toUtf8();
+        QVERIFY(writeFile(mock, script));
+        QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+
+        QVERIFY(ui.init("corner-rapid", "en", false, [&](const QString &dataDir, const QString &rootDir) {
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open() || !db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}))
+                return false;
+            chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
+            auto solid = [](const QColor &c) {
+                QImage img(160, 120, QImage::Format_RGB32); img.fill(c);
+                QByteArray out; QBuffer buf(&out); buf.open(QIODevice::WriteOnly); img.save(&buf, "PNG");
+                return out;
+            };
+            QVector<chitra::LightAsset> assets;
+            auto make = [](const QString &id, qint64 ts) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud"; a.assetId = id; a.filename = id + ".png";
+                a.captureEpochMs = ts; a.localDay = 20261210; a.width = 160; a.height = 120;
+                a.thumbChecksum = "th_" + id;
+                return a;
+            };
+            assets << make("slow-a", 1796800003000LL) << make("cached-b", 1796800002000LL) << make("slow-c", 1796800001000LL);
+            if (!db.syncLocalAssets("icloud", assets))
+                return false;
+            return !cache.storeBytes("th_slow-a", chitra::CacheTier::Thumb, "png", solid(QColor("#d02040"))).isEmpty()
+                && !cache.storeBytes("th_cached-b", chitra::CacheTier::Thumb, "png", solid(QColor("#208050"))).isEmpty()
+                && !cache.storeBytes("icloud|cached-b", chitra::CacheTier::Display, "png", solid(QColor("#208050"))).isEmpty()
+                && !cache.storeBytes("th_slow-c", chitra::CacheTier::Thumb, "png", solid(QColor("#2060c8"))).isEmpty();
+        }, mock, true));
+
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        QTRY_VERIFY(ui.visibleTile("icloud|slow-a"));
+        auto *zoom = named(ui.root, "viewerZoom");
+        auto *pill = named(ui.root, "viewerMediaStatusPill");
+        auto *graceTimer = pill ? pill->findChild<QObject *>("viewerStatusGraceTimer") : nullptr;
+        QVERIFY(zoom && pill && graceTimer);
+
+        auto pixelAtCenter = [&] {
+            const QPointF center = zoom->mapToScene(QPointF(zoom->width() / 2, zoom->height() / 2));
+            const QImage frame = ui.window->grabWindow();
+            return frame.pixelColor((center * ui.window->devicePixelRatio()).toPoint());
+        };
+
+        // Open slow-a -> wait until corner pill is shown -> step to cached-b.
+        doubleClick(ui.window, ui.visibleTile("icloud|slow-a"));
+        QTRY_VERIFY_WITH_TIMEOUT(pill->isVisible(), 2000);
+        QTRY_VERIFY(isRedPixel(pixelAtCenter()));
+
+        pressKey(ui.window, Qt::Key_Right);
+        QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("cached-b"));
+        QVERIFY(!pill->isVisible());
+        auto *viewerImg = named(ui.root, "viewerImage");
+        QVERIFY(viewerImg);
+        QTRY_COMPARE(viewerImg->property("status").toInt(), 1);
+        QTRY_VERIFY(!graceTimer->property("running").toBool());
+        QVERIFY(!pill->isVisible());
+        QTRY_VERIFY(isGreenPixel(pixelAtCenter()));
+
+        // Late failure for slow-a must NOT show an error or alter cached-b.
+        QVERIFY(writeFile(failA, "fail"));
+        QTest::qWait(150);
+        QVERIFY(!pill->isVisible());
+        QVERIFY(ui.backend->viewerImageError().isEmpty());
+        QVERIFY(isGreenPixel(pixelAtCenter()));
+
+        // Step to slow-c: blue preview shows (no stale green from cached-b), then close before ready.
+        pressKey(ui.window, Qt::Key_Right);
+        QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("slow-c"));
+        QTRY_VERIFY(isBluePixel(pixelAtCenter()));
+        QTRY_VERIFY_WITH_TIMEOUT(pill->isVisible(), 2000);
+
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+        QVERIFY(!pill->isVisible());
+        QVERIFY(!graceTimer->property("running").toBool());
+
+        // Release slow-c while viewer is closed -> no status appears over grid.
+        QVERIFY(writeFile(releaseC, "go"));
+        QTest::qWait(150);
+        QVERIFY(!pill->isVisible());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #177: dark/light theme, narrow/wide, sidebar/info drawer, Danish translation, and Arabic RTL
+    // logical trailing corner placement.
+    void viewerCornerStatusLayoutRtlAndAccessibility() {
+        struct Case {
+            const char *name;
+            const char *lang;
+            bool light;
+            bool rtl;
+            const char *expectedError;
+        };
+        const Case cases[] = {
+            {"dark-da-ltr", "da", false, false, "Video er ikke cachet i offlinetilstand."},
+            {"light-ar-rtl", "ar", true, true, "Video not cached while offline."},
+        };
+
+        for (const Case &c : cases) {
+            UiHarness ui;
+            QVERIFY(ui.init(QString("corner-%1").arg(c.name), c.lang, c.light,
+                            [&](const QString &dataDir, const QString &rootDir) {
+                chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+                if (!db.open() || !db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}))
+                    return false;
+                chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
+                QImage blue(200, 150, QImage::Format_RGB32); blue.fill(QColor("#2060c8"));
+                QByteArray bytes; QBuffer buf(&bytes); buf.open(QIODevice::WriteOnly); blue.save(&buf, "PNG");
+                chitra::LightAsset a;
+                a.sourceId = "icloud"; a.assetId = "vid-off"; a.filename = "VID.MOV";
+                a.captureEpochMs = 1796800001000LL; a.localDay = 20261210;
+                a.width = 200; a.height = 150; a.flags = chitra::FlagVideo; a.thumbChecksum = "th_vid";
+                return db.syncLocalAssets("icloud", {a})
+                    && !cache.storeBytes("th_vid", chitra::CacheTier::Thumb, "png", bytes).isEmpty()
+                    && !cache.storeBytes("icloud|vid-off", chitra::CacheTier::Display, "png", bytes).isEmpty();
+            }));
+
+            QTRY_VERIFY(ui.visibleTile("icloud|vid-off"));
+            doubleClick(ui.window, ui.visibleTile("icloud|vid-off"));
+            QTRY_VERIFY(ui.backend->viewerOpen());
+
+            auto *canvas = named(ui.root, "viewerCanvas");
+            auto *pill = named(ui.root, "viewerMediaStatusPill");
+            auto *label = named(ui.root, "viewerMediaStatusLabel");
+            auto *retryBtn = named(ui.root, "viewerMediaRetryButton");
+            QVERIFY(canvas && pill && label && retryBtn);
+            QTRY_VERIFY(pill->isVisible());
+            QCOMPARE(label->property("text").toString(), QString::fromUtf8(c.expectedError));
+            QCOMPARE(pill->property("accessibleStateText").toString(), QString::fromUtf8(c.expectedError));
+
+            auto checkBounds = [&](const char *where) {
+                settle(ui.window);
+                const QRectF cRect = canvas->mapRectToScene(canvas->boundingRect());
+                const QRectF pRect = pill->mapRectToScene(pill->boundingRect());
+                QVERIFY2(cRect.contains(pRect), qPrintable(QString("%1 %2: pill outside canvas").arg(c.name, where)));
+                QVERIFY2(pRect.bottom() <= cRect.bottom() - 80,
+                         qPrintable(QString("%1 %2: pill inside controls band").arg(c.name, where)));
+                if (c.rtl) {
+                    QVERIFY2(pRect.left() - cRect.left() <= 20 && pRect.left() - cRect.left() <= cRect.right() - pRect.right() + 1,
+                             qPrintable(QString("%1 %2: RTL pill not on left trailing edge").arg(c.name, where)));
+                } else {
+                    QVERIFY2(cRect.right() - pRect.right() <= 20 && cRect.right() - pRect.right() <= pRect.left() - cRect.left() + 1,
+                             qPrintable(QString("%1 %2: LTR pill not on right trailing edge").arg(c.name, where)));
+                }
+            };
+
+            checkBounds("wide-default");
+            // Open Info drawer + narrow window, verify pill still stays in trailing corner inside canvas.
+            pressKey(ui.window, Qt::Key_I);
+            QTRY_VERIFY(ui.backend->info()->isOpen());
+            ui.window->resize(760, 560);
+            waitForPlaced(ui.window, pill);
+            checkBounds("narrow-info-open");
+            if (c.rtl)
+                QVERIFY(ui.snapshot("rtl-light-corner"));
+
+            // Collapse sidebar and re-check.
+            pressKey(ui.window, Qt::Key_S);
+            waitForPlaced(ui.window, pill);
+            checkBounds("sidebar-collapsed");
+            QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+        }
     }
 };
 
