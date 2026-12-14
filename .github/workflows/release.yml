@@ -216,8 +216,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
+          # 0.x is alpha: GitHub must not show it as the latest stable release.
+          PRERELEASE: ${{ startsWith(github.ref_name, 'v0.') }}
         run: |
           gh release create "$TAG" dist/* \
             --verify-tag \
+            --prerelease="$PRERELEASE" \
             --title "Chitra ${TAG}" \
             --generate-notes
