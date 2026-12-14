@@ -27,6 +27,8 @@ ApplicationWindow {
                                            && backend.authState !== "clearing_library"
                                            && backend.authState !== "sidecar_missing"
     property bool sidebarOpen: true
+    // Room the page headers leave for showSidebarButton while the sidebar is hidden.
+    readonly property int sidebarButtonInset: sidebarOpen ? 0 : 44
     property bool videoMuted: false
 
     readonly property bool viewerIsVideo: backend.viewerOpen && Boolean(backend.viewerAsset.isVideo)
@@ -1277,7 +1279,7 @@ ApplicationWindow {
 
                             RowLayout {
                                 anchors.fill: parent
-                                anchors.leftMargin: 16
+                                anchors.leftMargin: 16 + win.sidebarButtonInset
                                 anchors.rightMargin: 16
                                 spacing: 10
 
@@ -2170,7 +2172,7 @@ ApplicationWindow {
 
                             RowLayout {
                                 anchors.fill: parent
-                                anchors.leftMargin: 12
+                                anchors.leftMargin: 12 + win.sidebarButtonInset
                                 anchors.rightMargin: 12
                                 spacing: 10
 
@@ -3255,6 +3257,7 @@ ApplicationWindow {
                             m.cornerRadius = Qt.binding(() => theme.radius)
                             m.languageKey = Qt.binding(() => translator.language)
                             m.backText = Qt.binding(() => win.backText(backend.backTarget))
+                            m.headerInset = Qt.binding(() => win.sidebarButtonInset)
                         }
                     }
                 }
@@ -3277,6 +3280,40 @@ ApplicationWindow {
                     languageKey: translator.language
                     onCopyCoordinates: backend.copyInfoCoordinates()
                     onShowOnMap: (latitude, longitude) => backend.showOnMap(latitude, longitude)
+                }
+            }
+        }
+
+        // Stands in for the hidden sidebar in the header of every page (grid, viewer, Places).
+        SecondaryButton {
+            id: showSidebarButton
+            objectName: "showSidebarButton"
+            visible: !win.sidebarOpen
+            anchors.left: parent.left
+            anchors.leftMargin: 12
+            y: 7
+            width: 34
+            Accessible.name: qsTr("Show sidebar")
+            ToolTip.visible: hovered
+            ToolTip.delay: 400
+            ToolTip.text: qsTr("Show sidebar") + " (S)"
+            onClicked: win.sidebarOpen = true
+            contentItem: Item {
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: 16
+                    height: 14
+                    radius: Math.min(3, theme.radius)
+                    color: "transparent"
+                    border.width: 1
+                    border.color: theme.foreground
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.leftMargin: 5
+                        width: 1
+                        height: parent.height
+                        color: theme.foreground
+                    }
                 }
             }
         }
