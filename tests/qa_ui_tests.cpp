@@ -2452,6 +2452,61 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    void hiddenSidebarLeavesButtonOnEveryPage_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("light");
+        QTest::newRow("dark-en") << QString("en") << false;
+        QTest::newRow("light-ar-rtl") << QString("ar") << true;
+    }
+
+    // Hiding the sidebar must leave a visible way back, clear of each page's own header.
+    void hiddenSidebarLeavesButtonOnEveryPage() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        UiHarness ui;
+        QVERIFY(ui.init("show-sidebar-" + QString::fromLatin1(QTest::currentDataTag()), language, light, seedMultiYearCatalog));
+        ui.window->resize(ui.window->minimumWidth(), 620);
+        QTRY_COMPARE(ui.root->width(), qreal(ui.window->minimumWidth()));
+        auto *sidebar = named(ui.root, "sidebar");
+        auto *button = named(ui.root, "showSidebarButton");
+        QVERIFY(sidebar && button);
+
+        const auto check = [&](const char *neighbour) {
+            QVERIFY(sidebar->isVisible());
+            QVERIFY(!button->isVisible());
+            pressChar(ui.window, 'S');
+            QTRY_VERIFY(!sidebar->isVisible());
+            settle(ui.window);
+            QVERIFY(inViewport(button, ui.root));
+            auto *item = named(ui.root, neighbour);
+            QVERIFY2(item && item->isVisible(), neighbour);
+            const QRectF buttonRect = button->mapRectToScene(button->boundingRect());
+            const QRectF itemRect = item->mapRectToScene(item->boundingRect());
+            const bool rtl = language == "ar";
+            QCOMPARE(qRound(rtl ? ui.root->width() - buttonRect.right() : buttonRect.left()), 12);
+            QVERIFY2(rtl ? itemRect.right() < buttonRect.left() : itemRect.left() > buttonRect.right(), neighbour);
+            QVERIFY(ui.snapshot(neighbour));
+            click(ui.window, button);
+            QTRY_VERIFY(sidebar->isVisible());
+            QVERIFY(!button->isVisible());
+        };
+        check("viewHeading");
+        if (QTest::currentTestFailed())
+            return;
+        ui.backend->openViewer(0);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        check("viewerBackButton");
+        if (QTest::currentTestFailed())
+            return;
+        ui.backend->closeViewer();
+        ui.backend->openMap();
+        QTRY_VERIFY(named(ui.root, "mapHeading"));
+        check("mapHeading");
+        if (QTest::currentTestFailed())
+            return;
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // 5. View-switch & reflow combinations: Favorites -> scrubber jump -> viewer step -> All Photos -> sidebar collapse -> scrubber jump.
     void favoritesAndReflowScrubberCombinations() {
         UiHarness ui;

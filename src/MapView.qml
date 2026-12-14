@@ -24,6 +24,8 @@ Item {
     property string languageKey: "en"
     // Shown after a link out of a photo's context (Show on map) lands here.
     property string backText: ""
+    // Extra room at the start of the header for the window's "Show sidebar" button.
+    property int headerInset: 0
 
     property var searchResults: []
     property bool searchPopupOpen: false
@@ -104,7 +106,7 @@ Item {
 
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 16
+                anchors.leftMargin: 16 + root.headerInset
                 anchors.rightMargin: 16
                 spacing: 10
 
