@@ -261,7 +261,7 @@ Useful CLI commands:
 - `chitra --help` — list CLI commands and probe options
 - `chitra probe` (`--apple-id`, `--recheck`, `--samples`, `--json`) — verify authentication, two-factor codes, and CloudKit Photos access in a terminal. Probe output can contain recent filenames; review it before sharing.
 
-In the app, open **Diagnostics & Cache** (`D`, or from the sidebar footer) to inspect
+In the app, open **Diagnostics & Cache** (`D`) to inspect
 cache usage, copy redacted diagnostics for a bug report, or sign out.
 
 For questions, distro setup help, or early feedback, use

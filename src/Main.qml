@@ -1157,41 +1157,6 @@ ApplicationWindow {
                         text: backend.authState === "needs_2fa" ? qsTr("Enter 2FA Code") : qsTr("Sign in to iCloud")
                         onClicked: win.openAuthentication()
                     }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 6
-
-                        SecondaryButton {
-                            objectName: "sidebarShortcutsButton"
-                            Layout.fillWidth: true
-                            implicitHeight: 30
-                            leftPadding: 6
-                            rightPadding: 6
-                            font.pixelSize: 12
-                            text: qsTr("Shortcuts")
-                            Accessible.name: qsTr("Keyboard Shortcuts")
-                            ToolTip.visible: hovered
-                            ToolTip.delay: 400
-                            ToolTip.text: qsTr("Keyboard Shortcuts") + " (?)"
-                            onClicked: help.open()
-                        }
-
-                        SecondaryButton {
-                            objectName: "sidebarDiagnosticsButton"
-                            Layout.fillWidth: true
-                            implicitHeight: 30
-                            leftPadding: 6
-                            rightPadding: 6
-                            font.pixelSize: 12
-                            text: qsTr("Diagnostics")
-                            Accessible.name: qsTr("Diagnostics & Cache")
-                            ToolTip.visible: hovered
-                            ToolTip.delay: 400
-                            ToolTip.text: qsTr("Diagnostics & Cache") + " (D)"
-                            onClicked: debugDialog.open()
-                        }
-                    }
                 }
             }
 
