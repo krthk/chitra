@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import QtQuick.Templates as T
 
 // Lazy-loaded via Loader in Main.qml when Places (Map) is opened:
 // zero startup cost, zero idle RAM, and zero network calls until opened.
@@ -227,11 +228,19 @@ Item {
                     visible: root.width >= 520
 
                     Rectangle {
+                        id: searchBox
+                        objectName: "mapSearchBox"
                         anchors.fill: parent
                         radius: Math.min(8, root.cornerRadius)
                         color: root.lightTheme ? "#FFFFFF" : root.surfaceColor
                         border.color: placeSearchInput.activeFocus ? root.accentColor : root.hudBorder
                         border.width: 1
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.IBeamCursor
+                            onClicked: placeSearchInput.forceActiveFocus()
+                        }
 
                         RowLayout {
                             anchors.fill: parent
@@ -239,7 +248,7 @@ Item {
                             anchors.rightMargin: 6
                             spacing: 4
 
-                            TextField {
+                            T.TextField {
                                 id: placeSearchInput
                                 objectName: "mapSearchInput"
                                 Layout.fillWidth: true
@@ -249,8 +258,14 @@ Item {
                                 rightPadding: 0
                                 topPadding: 0
                                 bottomPadding: 0
+                                clip: true
+                                selectByMouse: true
+                                horizontalAlignment: TextInput.AlignLeft
+                                verticalAlignment: TextInput.AlignVCenter
                                 font.pixelSize: 12
                                 color: root.foregroundColor
+                                selectionColor: root.accentColor
+                                selectedTextColor: root.accentForegroundColor
                                 placeholderTextColor: root.mutedColor
                                 placeholderText: {
                                     const _l = root.languageKey
@@ -259,6 +274,19 @@ Item {
                                 Accessible.role: Accessible.EditableText
                                 Accessible.name: placeholderText
                                 background: Item {}
+
+                                Text {
+                                    objectName: "mapSearchPlaceholder"
+                                    anchors.fill: parent
+                                    verticalAlignment: Text.AlignVCenter
+                                    horizontalAlignment: Text.AlignLeft
+                                    text: placeSearchInput.placeholderText
+                                    font: placeSearchInput.font
+                                    color: placeSearchInput.placeholderTextColor
+                                    elide: Text.ElideRight
+                                    visible: !placeSearchInput.length && !placeSearchInput.preeditText
+                                }
+
                                 onTextEdited: root.runPlaceSearch(text)
                                 onAccepted: {
                                     if (root.searchResults.length > 0)
@@ -267,10 +295,12 @@ Item {
                                 Keys.onEscapePressed: root.dismissSearch()
                             }
 
-                            Button {
+                            T.Button {
+                                objectName: "mapSearchClearButton"
                                 visible: placeSearchInput.text.length > 0
-                                implicitWidth: 18
-                                implicitHeight: 18
+                                Layout.preferredWidth: 18
+                                Layout.preferredHeight: 18
+                                Layout.alignment: Qt.AlignVCenter
                                 padding: 0
                                 focusPolicy: Qt.NoFocus
                                 text: "×"
@@ -336,6 +366,7 @@ Item {
 
                                         Label {
                                             Layout.fillWidth: true
+                                            textFormat: Text.PlainText
                                             text: srItem.modelData.name
                                             font.pixelSize: 12
                                             color: root.foregroundColor

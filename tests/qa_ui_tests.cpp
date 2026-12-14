@@ -4781,6 +4781,168 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    void mapPlaceSearchAlignmentAndInput_data() { scrubberViewportAndReflow_data(); }
+
+    void mapPlaceSearchAlignmentAndInput() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        UiHarness ui;
+        ui.localFolders = false;
+        QVERIFY(ui.init("map-search-" + QString::fromLatin1(QTest::currentDataTag()), language, light,
+                        [&](const QString &dataDir, const QString &rootDir) {
+                            const QString cacheDir = QDir(rootDir).filePath("cache");
+                            QDir().mkpath(cacheDir);
+                            const QString sfPath = QDir(cacheDir).filePath("thumbs/sf/01/sf1.png");
+                            QDir().mkpath(QFileInfo(sfPath).absolutePath());
+                            if (!saveSolidPng(sfPath, QColor("#e8590c"), 160, 120))
+                                return false;
+                            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+                            if (!db.open())
+                                return false;
+                            db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0});
+                            chitra::LightAsset a;
+                            a.sourceId = "icloud";
+                            a.assetId = "sf-1";
+                            a.filename = "SF.JPG";
+                            a.thumbChecksum = "cs-sf1";
+                            a.editedChecksum = "cs-sf1";
+                            a.localDay = 20260710;
+                            a.captureEpochMs = 1783641600000LL;
+                            a.width = 160;
+                            a.height = 120;
+                            db.syncLocalAssets("icloud", {a});
+                            db.setAssetLocation("icloud", "sf-1", 37.7749, -122.4194);
+                            db.recordCacheEntry("cs-sf1", chitra::CacheTier::Thumb, "thumbs/sf/01/sf1.png", 1024, 1000);
+                            return true;
+                        }));
+
+        click(ui.window, named(ui.root, "navMap"));
+        QTRY_COMPARE(ui.backend->activeView(), QString("map"));
+        QQuickItem *input = nullptr;
+        QTRY_VERIFY((input = named(ui.root, "mapSearchInput")) && input->isVisible());
+        QQuickItem *searchBox = input->parentItem() ? input->parentItem()->parentItem() : nullptr;
+        QVERIFY(searchBox != nullptr && searchBox->isVisible());
+        settle(ui.window);
+
+        const QString placeholderStr = input->property("placeholderText").toString();
+        QVERIFY(!placeholderStr.isEmpty());
+        QQuickItem *placeholder = findItem(searchBox, [&](QQuickItem *item) {
+            return item != input && item->property("text").toString() == placeholderStr;
+        });
+        QVERIFY2(placeholder != nullptr, "Expected placeholder text item inside Places search box");
+
+        auto paintedTextRect = [](QQuickItem *textItem) -> QRectF {
+            const QRectF itemScene = textItem->mapRectToScene(textItem->boundingRect());
+            const qreal contentH = textItem->property("contentHeight").toReal() * textItem->scale();
+            if (contentH <= 0.0 || contentH >= itemScene.height())
+                return itemScene;
+            const int vAlign = textItem->property("verticalAlignment").toInt();
+            qreal top = itemScene.top();
+            if (vAlign == Qt::AlignVCenter)
+                top = itemScene.center().y() - contentH / 2.0;
+            else if (vAlign == Qt::AlignBottom)
+                top = itemScene.bottom() - contentH;
+            return QRectF(itemScene.left(), top, itemScene.width(), contentH);
+        };
+
+        const QRectF boxRect = searchBox->mapRectToScene(searchBox->boundingRect());
+        QVERIFY(boxRect.height() >= 26.0);
+
+        // 1. Unfocused: placeholder is visible, unscaled, strictly inside and vertically centered in the search box.
+        QVERIFY(placeholder->isVisible());
+        QCOMPARE(placeholder->scale(), 1.0);
+        const QRectF unfocusedRect = paintedTextRect(placeholder);
+        QVERIFY2(unfocusedRect.top() >= boxRect.top() + 2.0 && unfocusedRect.bottom() <= boxRect.bottom() - 2.0,
+                 qPrintable(QString("Unfocused placeholder (%1..%2) misaligned inside search box (%3..%4)")
+                                .arg(unfocusedRect.top()).arg(unfocusedRect.bottom())
+                                .arg(boxRect.top()).arg(boxRect.bottom())));
+        QVERIFY2(qAbs(unfocusedRect.center().y() - boxRect.center().y()) <= 2.0,
+                 qPrintable(QString("Unfocused placeholder center y=%1 not centered in search box center y=%2")
+                                .arg(unfocusedRect.center().y()).arg(boxRect.center().y())));
+
+        // 2. Click search bar: placeholder must NOT float up over the border or overlap the text well.
+        click(ui.window, input);
+        QTRY_VERIFY(input->hasActiveFocus());
+        // Wait past any Material floating animation (~150-250ms) so a floating placeholder would be caught.
+        QTest::qWait(250);
+        settle(ui.window);
+        QVERIFY(ui.snapshot("map-search-focused"));
+        QVERIFY(placeholder->isVisible());
+        QCOMPARE(placeholder->scale(), 1.0);
+        const QRectF focusedRect = paintedTextRect(placeholder);
+        QVERIFY2(focusedRect.top() >= boxRect.top() + 2.0 && focusedRect.bottom() <= boxRect.bottom() - 2.0,
+                 qPrintable(QString("Focused placeholder (%1..%2) moved outside/over search box (%3..%4)")
+                                .arg(focusedRect.top()).arg(focusedRect.bottom())
+                                .arg(boxRect.top()).arg(boxRect.bottom())));
+        QVERIFY2(qAbs(focusedRect.center().y() - boxRect.center().y()) <= 2.0,
+                 qPrintable(QString("Focused placeholder center y=%1 drifted from search box center y=%2")
+                                .arg(focusedRect.center().y()).arg(boxRect.center().y())));
+        QVERIFY2(qAbs(focusedRect.top() - unfocusedRect.top()) <= 1.0,
+                 qPrintable(QString("Focused placeholder jumped vertically from %1 to %2")
+                                .arg(unfocusedRect.top()).arg(focusedRect.top())));
+        const QRectF cursorScene = input->mapRectToScene(input->property("cursorRectangle").toRectF());
+        const bool rtl = (language == "ar");
+        QVERIFY2(rtl ? cursorScene.center().x() > boxRect.center().x()
+                     : cursorScene.center().x() < boxRect.center().x(),
+                 qPrintable(QString("Cursor x=%1 on wrong side of search box center x=%2 (rtl=%3)")
+                                .arg(cursorScene.center().x()).arg(boxRect.center().x()).arg(rtl)));
+        QCOMPARE(placeholder->property("effectiveHorizontalAlignment").toInt(), int(rtl ? Qt::AlignRight : Qt::AlignLeft));
+
+        // 3. Typing characters including app shortcut letters ('S', 'r', 'd') types into search
+        //    without triggering sidebar/refresh/debug shortcuts, and hides the placeholder.
+        auto *sidebar = named(ui.root, "sidebar");
+        QVERIFY(sidebar != nullptr && sidebar->isVisible());
+        for (const char ch : std::string_view("san"))
+            pressChar(ui.window, ch);
+        QTRY_COMPARE(input->property("text").toString(), QString("san"));
+        QVERIFY2(sidebar->isVisible(), "Typing 'S' in Places search must not toggle the sidebar");
+        QVERIFY2(!placeholder->isVisible(), "Placeholder must hide once search text is entered");
+        QTRY_VERIFY(named(ui.root, "mapSearchResults") && named(ui.root, "mapSearchResults")->isVisible());
+        QVERIFY(ui.snapshot("map-search-typed"));
+
+        // 4. Selecting the first result jumps, closes the popup, keeps placeholder hidden, and clears focus.
+        auto *firstResult = named(ui.root, "mapSearchResult_0");
+        QVERIFY(firstResult != nullptr && firstResult->isVisible());
+        const QString pickedName = input->property("text").toString();
+        click(ui.window, firstResult);
+        QTRY_VERIFY(!named(ui.root, "mapSearchResults")->isVisible());
+        QTRY_VERIFY(!input->hasActiveFocus());
+        QVERIFY(!input->property("text").toString().isEmpty());
+        QVERIFY(input->property("text").toString() != pickedName || input->property("text").toString().startsWith("San", Qt::CaseInsensitive));
+        QVERIFY(!placeholder->isVisible());
+
+        // 5. Clicking clear (×) resets text and restores the centered placeholder.
+        QQuickItem *clearBtn = named(searchBox, "mapSearchClearButton");
+        QVERIFY(clearBtn != nullptr && clearBtn->isVisible());
+        auto *clearGlyph = qobject_cast<QQuickItem *>(clearBtn->property("contentItem").value<QObject *>());
+        QVERIFY(clearGlyph != nullptr);
+        const QRectF clearRect = clearGlyph->mapRectToScene(clearGlyph->boundingRect());
+        QVERIFY2(clearRect.left() >= boxRect.left() + 2.0 && clearRect.right() <= boxRect.right() - 2.0
+                     && clearRect.top() >= boxRect.top() + 2.0 && clearRect.bottom() <= boxRect.bottom() - 2.0,
+                 qPrintable(QString("Clear button glyph (%1,%2 %3x%4) misaligned inside search box (%5,%6 %7x%8)")
+                                .arg(clearRect.left()).arg(clearRect.top()).arg(clearRect.width()).arg(clearRect.height())
+                                .arg(boxRect.left()).arg(boxRect.top()).arg(boxRect.width()).arg(boxRect.height())));
+        QVERIFY2(qAbs(clearRect.center().y() - boxRect.center().y()) <= 2.0,
+                 qPrintable(QString("Clear button glyph center y=%1 not centered in search box center y=%2")
+                                .arg(clearRect.center().y()).arg(boxRect.center().y())));
+        click(ui.window, clearBtn);
+        QTRY_COMPARE(input->property("text").toString(), QString());
+        QVERIFY(placeholder->isVisible());
+        const QRectF clearedRect = paintedTextRect(placeholder);
+        QVERIFY2(qAbs(clearedRect.center().y() - boxRect.center().y()) <= 2.0,
+                 qPrintable(QString("Cleared placeholder center y=%1 drifted from search box center y=%2")
+                                .arg(clearedRect.center().y()).arg(boxRect.center().y())));
+
+        // 6. Focus + Escape unfocuses cleanly without leaving Places.
+        click(ui.window, input);
+        QTRY_VERIFY(input->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!input->hasActiveFocus());
+        QCOMPARE(ui.backend->activeView(), QString("map"));
+
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // 13. Mouse-wheel scrolling behaves like a web page. A notch as Wayland delivers it
     //     (angleDelta 120 plus a ~15 px pixelDelta, no phase, from the seat's "touchpad"
     //     device) must scroll a full notch, not the 33 px of the touchpad path; it eases over
