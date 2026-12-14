@@ -3136,18 +3136,7 @@ ApplicationWindow {
                                                : theme.foreground
                                         text: {
                                             const _lang = translator.language
-                                            switch (viewerMediaStatusPill.visibleState) {
-                                            case "media_error":
-                                                return backend.viewerMediaError !== "" ? backend.viewerMediaError : qsTr("Could not load video.")
-                                            case "playback_error":
-                                                return (win.activeVideoPlayer && win.activeVideoPlayer.playbackError !== "")
-                                                       ? qsTr("Playback error: %1").arg(win.activeVideoPlayer.playbackError)
-                                                       : qsTr("Could not play this video.")
-                                            case "photo_error":
-                                                return backend.viewerImageError !== "" ? backend.viewerImageError : qsTr("Could not load photo.")
-                                            case "media_loading":
-                                                if (win.viewerIsLivePhoto)
-                                                    return qsTr("Loading Live Photo…")
+                                            if (viewerMediaStatusPill.visibleState === "media_loading" && !win.viewerIsLivePhoto) {
                                                 if (backend.viewerMediaTotalMb > 0.05) {
                                                     return qsTr("Downloading video… %1 / %2 MB")
                                                         .arg(backend.viewerMediaReceivedMb.toLocaleString(Qt.locale(), 'f', 1))
@@ -3157,16 +3146,8 @@ ApplicationWindow {
                                                     return qsTr("Downloading video… %1 MB")
                                                         .arg(backend.viewerMediaReceivedMb.toLocaleString(Qt.locale(), 'f', 1))
                                                 }
-                                                return qsTr("Downloading video…")
-                                            case "video_buffering":
-                                                return qsTr("Buffering…")
-                                            case "original_loading":
-                                                return qsTr("Loading full resolution…")
-                                            case "photo_loading":
-                                                return qsTr("Loading photo…")
-                                            default:
-                                                return ""
                                             }
+                                            return viewerMediaStatusPill.accessibleStateText
                                         }
                                     }
 
