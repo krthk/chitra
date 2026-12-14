@@ -117,7 +117,8 @@ private:
     QString m_customUrlTemplate;
     qint64 m_memCacheBudget = kDefaultMemCacheBytes;
     QCache<QString, QImage> m_memCache;
-    QHash<QString, QList<QPointer<MapTileResponse>>> m_waiters;
+    // Responses that are alive: each one detaches itself before it is destroyed.
+    QHash<QString, QList<MapTileResponse *>> m_waiters;
     QSet<QString> m_inFlightNet;
 
     QThreadPool m_diskPool;

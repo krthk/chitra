@@ -3838,6 +3838,44 @@ private slots:
         QCOMPARE(delivered.load(), 4 * 5);
     }
 
+    // #115: the same race for map tiles. Many responses wait for one tile. Once the first
+    // is delivered, the reader thread deletes the others from the far end while the render
+    // thread is still posting its way towards them, so the two meet in every round.
+    void mapTileResponsesCanBeDeletedWhileTilesFinish() {
+        QTemporaryDir dir;
+        constexpr int kRounds = 200;
+        std::atomic<int> delivered{0};
+        std::unique_ptr<QThread> reader(QThread::create([&] {
+            chitra::MapTileProvider provider(dir.path(), /*offline=*/true);
+            for (int i = 0; i < kRounds; ++i) {
+                // A new tile each round, as a cached one is posted from this thread. Large
+                // ones over land render slowly enough for every request to be waiting.
+                const QString id = QStringLiteral("dark/6/%1/%2").arg(32 + i % 16).arg(16 + i / 16);
+                std::vector<std::unique_ptr<QQuickImageResponse>> responses;
+                for (int n = 0; n < 1000; ++n)
+                    responses.emplace_back(provider.requestImageResponse(id, QSize(1024, 1024)));
+                bool done = false;
+                QObject::connect(responses.front().get(), &QQuickImageResponse::finished, [&] {
+                    while (responses.size() > 1) {
+                        if (responses.size() % 2) // cancelled first, as Qt does, or just deleted
+                            responses.back()->cancel();
+                        responses.pop_back();
+                    }
+                    done = true;
+                });
+                QDeadlineTimer deadline(5000);
+                while (!done && !deadline.hasExpired())
+                    QCoreApplication::processEvents();
+                std::unique_ptr<QQuickTextureFactory> tile(responses.front()->textureFactory());
+                if (done && tile && tile->textureSize() == QSize(1024, 1024))
+                    delivered.fetch_add(1);
+            }
+        }));
+        reader->start();
+        QVERIFY(reader->wait(120000));
+        QCOMPARE(delivered.load(), kRounds);
+    }
+
     // F0.8c: decoded thumbnails are bounded by a byte budget the grid sizes from its
     // viewport, viewer images live apart and go when the viewer closes, and a hidden
     // window drops them all.
