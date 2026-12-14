@@ -13,6 +13,13 @@ body:
       description: What you did, what you expected and what you saw instead.
     validations:
       required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: Impact and workaround
+      description: What does this prevent you from doing? How often does it happen, and is there a workaround? The maintainer assigns priority and size during triage.
+    validations:
+      required: true
   - type: input
     id: version
     attributes:

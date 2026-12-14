@@ -12,6 +12,12 @@ security problems, follow [SECURITY.md](SECURITY.md) instead.
 For ideas, check the [non-goals](docs/product.md#non-goals-to-prevent-bloat) and
 [parked items](docs/product.md#parked--dropped) first. They are settled for now.
 
+Describe the impact and any workaround; you don't need to estimate engineering
+effort. The maintainer applies priority and size labels before work starts.
+[The issue rubric](docs/issues.md) explains triage and when a discovery belongs
+in the current task. Maintainers and agents use the
+[work-item template](.github/ISSUE_TEMPLATE/work-item.md).
+
 ## Pull requests
 
 **Please ask on an issue before you write code.** Changes nobody has agreed on may be

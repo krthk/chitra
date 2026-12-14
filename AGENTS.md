@@ -22,6 +22,7 @@ still need the owner's agreement on an issue first ([CONTRIBUTING.md](CONTRIBUTI
 | Planning *any* app change (feature, fix, refactor, release) | [chitra-qa skill](.agents/skills/chitra-qa/SKILL.md) and its [change-risk table](.agents/skills/chitra-qa/checklists/change-risk.md). Read it **while planning**, not just before handoff |
 | QA commands and profiles | [docs/qa.md](docs/qa.md) |
 | The backlog | GitHub issues: `gh issue list --label P0` (then `P1`, …). Titles keep feature IDs like `F1.1`. Skip `needs-decision` issues |
+| Creating or triaging issues, or discovering extra work | [docs/issues.md](docs/issues.md): scope/split rubric, labels, evidence and acceptance criteria; [work-item template](.github/ISSUE_TEMPLATE/work-item.md) |
 
 Agents that don't auto-discover `.agents/skills` must open the skill file directly.
 
@@ -398,8 +399,11 @@ the same time, and hands unfinished work from one to another.
   release without being asked. Releases are cut by pushing a `v*` tag after
   `./bin/qa release` and the [release checklist](.agents/skills/chitra-qa/checklists/release.md).
 - Deferred phases, follow-ups and feature requests become GitHub issues
-  (`gh issue create`) with priority (`P0`–`P4`, `future`) and `size:` labels.
-  Never reuse a feature ID; new issues don't need one.
+  using the [issue rubric](docs/issues.md) and [work-item template](.github/ISSUE_TEMPLATE/work-item.md).
+  Apply actual intent, priority (`P0`–`P4`, `future`) and `size:` labels, include
+  evidence and verifiable acceptance criteria, and link the source task. Keep
+  required correctness/tests/docs in scope; small verified cleanups follow the
+  kaizen rule above. Never reuse a feature ID; new issues don't need one.
 
 ## Safety and privacy
 

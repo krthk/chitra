@@ -19,7 +19,10 @@ IDs such as `F1.1` stay in issue titles so older commits and docs still resolve.
    shipping a regression.
 4. One issue per PR. Close it from the PR/commit (`Closes #N`) and put measured
    bench numbers in the PR when the change touches performance.
-5. New work found along the way becomes a new issue. Never reuse feature IDs.
+5. Follow the [issue rubric](issues.md) for discoveries: required work stays in
+   scope, small verified cleanups may ride along separately, and independent
+   outcomes get their own issue. Never reuse feature IDs. Pick up only triaged
+   issues with priority, size, intent and verifiable acceptance criteria.
 
 ---
 
