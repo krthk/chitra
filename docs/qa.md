@@ -211,6 +211,8 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
+0.x tags are published as GitHub pre-releases, so they never show up as "Latest".
+
 Rehearse it first. A manual run does the same build, checks and packaging on any branch,
 and never creates a tag or release; the files it would publish are in the run's
 `release-<commit>` artifact:

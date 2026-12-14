@@ -68,6 +68,8 @@ class LicensePackagingTests(unittest.TestCase):
         self.assertNotIn(": write", build)
         self.assertNotIn("gh release", build)
         self.assertIn("\n    if: github.event_name == 'push' && github.ref_type == 'tag'\n", publish)
+        # The artifact upload and dist/* both skip dotfiles, so one would be checksummed but never published.
+        self.assertNotIn("dist/.", workflow)
 
 
 class PublicationFilesTests(unittest.TestCase):
