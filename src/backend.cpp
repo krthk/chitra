@@ -324,7 +324,15 @@ void Backend::initialize(bool autoStartICloud) {
                 m_viewerMediaError.clear();
                 if (url.isEmpty()) {
                     m_icloudSource->cancelVideoStream();
-                    requestAssetFromSource(sourceId, assetId, CacheTier::Video, true);
+                    if (m_icloudSource->isRunning() && canDownload()) {
+                        requestAssetFromSource(sourceId, assetId, CacheTier::Video, true);
+                    } else {
+                        m_waitingVideoKey.clear();
+                        m_waitingVideoSourceId.clear();
+                        m_waitingVideoAssetId.clear();
+                        m_viewerMediaLoading = false;
+                        m_viewerMediaError = unavailableDownloadReason(CacheTier::Video);
+                    }
                 }
                 emit viewerMediaChanged();
             });
@@ -399,6 +407,17 @@ ThumbImageProvider *Backend::createImageProvider() {
             QMetaObject::invokeMethod(
                 this,
                 [this, sourceId, assetId, tier, highPriority] {
+                    if ((sourceId == QLatin1String("icloud") || sourceId == QLatin1String("icloud_shared"))
+                        && tier == CacheTier::Display
+                        && (!m_icloudSource || !m_icloudSource->isRunning() || !canDownload())) {
+                        const QString reason = unavailableDownloadReason(CacheTier::Display);
+                        const QString key = sourceId + QLatin1Char('|') + assetId;
+                        if (m_viewerOpen && key == m_viewer.key)
+                            setViewerImageError(reason);
+                        if (m_imageProvider)
+                            m_imageProvider->onAssetFailed(sourceId, assetId, tier, reason);
+                        return;
+                    }
                     requestAssetFromSource(sourceId, assetId, tier, highPriority);
                 },
                 Qt::QueuedConnection);
@@ -530,6 +549,8 @@ void Backend::attachSource(PhotoSource *source) {
 
                 if (m_viewerOpen && key == m_viewer.key
                     && (tier == CacheTier::Display || tier == CacheTier::Original)) {
+                    if (tier == CacheTier::Display)
+                        setViewerImageError({});
                     if (tier == CacheTier::Original && key == m_viewerOriginalKey) {
                         m_viewerOriginalLoading = false;
                         m_viewerOriginalReady = true;
@@ -603,6 +624,8 @@ void Backend::attachSource(PhotoSource *source) {
                         finishExportFiles(item.run, {item.destPath}, 1, reason.isEmpty() ? tr("Download failed.") : reason);
                 }
                 onDragAssetFailed(key, tier, reason);
+                if (tier == CacheTier::Display && m_viewerOpen && key == m_viewer.key)
+                    setViewerImageError(reason.isEmpty() ? tr("Could not load photo.") : reason);
                 if (tier == CacheTier::Original && m_viewerOriginalLoading && key == m_viewerOriginalKey) {
                     // Keep the display image. No error dialog: offline and a failed original
                     // must not loop or block zoom (#10).
@@ -687,8 +710,10 @@ void Backend::attachSource(PhotoSource *source) {
         if (stateChanged)
             appendDebugLog(QStringLiteral("Auth state -> %1").arg(state));
         emit authChanged();
-        if (!canDownload())
+        if (!canDownload()) {
             failWaitingExports();
+            failUnavailableViewerTransfers();
+        }
         if (stateChanged && state == QLatin1String("authenticated"))
             requestMissingAlbumCovers();
     });
@@ -700,10 +725,20 @@ void Backend::attachSource(PhotoSource *source) {
 }
 
 void Backend::failPendingTransfersForSource(const QString &sourceId) {
+    QStringList failedDisplayKeys;
     if (m_imageProvider)
-        m_imageProvider->failAllWaitersForSource(sourceId);
+        failedDisplayKeys = m_imageProvider->failAllWaitersForSource(sourceId);
 
     const QString prefix = sourceId + QLatin1Char('|');
+    if (m_viewerOpen && failedDisplayKeys.contains(m_viewer.key))
+        setViewerImageError(unavailableDownloadReason(CacheTier::Display));
+
+    if (m_viewerOriginalLoading && m_viewerOriginalKey.startsWith(prefix)) {
+        m_viewerOriginalLoading = false;
+        m_viewerOriginalFailed = true;
+        emit viewerOriginalChanged();
+    }
+
     if (m_waitingClipboardKey.startsWith(prefix)) {
         m_waitingClipboardKey.clear();
         setError(tr("Sync stopped before clipboard copy completed."));
@@ -728,6 +763,8 @@ void Backend::failPendingTransfersForSource(const QString &sourceId) {
         m_waitingVideoSourceId.clear();
         m_waitingVideoAssetId.clear();
         m_viewerMediaLoading = false;
+        m_viewerMediaReceivedBytes = 0;
+        m_viewerMediaTotalBytes = 0;
         m_pendingLivePlay = false;
         m_viewerLivePlaying = false;
         if (showErr)
@@ -1768,7 +1805,7 @@ void Backend::openViewerAt(int flatIndex) {
     m_viewer = m_rowModel.locatorAt(flatIndex);
     m_focused = m_viewer;
 
-    if (!a.isLocal())
+    if (!a.isLocal() && canDownload())
         requestAssetFromSource(a.sourceId(), a.assetId(), CacheTier::Display, true);
 
     noteViewerPhoto();
@@ -1813,7 +1850,7 @@ void Backend::showViewerAssets(QVector<LightAsset> assets, int index, bool detac
     const LightAsset &a = m_mapViewerAssets.at(m_viewerIndex);
     m_viewer = AssetLocator{a.compositeKey(), a.localDay, a.captureEpochMs};
 
-    if (!a.isLocal())
+    if (!a.isLocal() && canDownload())
         requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Display, true);
 
     noteViewerPhoto();
@@ -1856,6 +1893,7 @@ void Backend::closeViewer() {
     m_viewerContentH = 0;
     m_viewerDisplayW = 0;
     m_viewerDisplayH = 0;
+    setViewerImageError({});
     clearViewerMedia(true);
     // Full-size viewer images are tens of MB each; reopening decodes from the disk cache.
     if (m_imageProvider)
@@ -1915,6 +1953,7 @@ void Backend::resetViewerZoomFetch() {
 
 void Backend::noteViewerPhoto() {
     resetViewerZoomFetch();
+    setViewerImageError({});
     const auto asset = currentViewerLightAsset();
     m_viewerContentW = asset ? qMax(0, asset->width) : 0;
     m_viewerContentH = asset ? qMax(0, asset->height) : 0;
@@ -2017,6 +2056,11 @@ void Backend::requestViewerOriginal() {
                     self->scheduleViewerContentProbe();
                     return;
                 }
+                if (!self->m_icloudSource || !self->m_icloudSource->isRunning() || !self->canDownload()) {
+                    self->m_viewerOriginalFailed = true;
+                    emit self->viewerOriginalChanged();
+                    return;
+                }
                 self->m_viewerOriginalLoading = true;
                 emit self->viewerOriginalChanged();
                 // A sidecar that is already gone fails this synchronously, before we return.
@@ -2037,7 +2081,7 @@ void Backend::stepViewer(int delta) {
         m_viewerIndex = next;
         const LightAsset &a = m_mapViewerAssets.at(next);
         m_viewer = AssetLocator{a.compositeKey(), a.localDay, a.captureEpochMs};
-        if (!a.isLocal())
+        if (!a.isLocal() && canDownload())
             requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Display, true);
         noteViewerPhoto();
         prepareViewerMedia();
@@ -2055,7 +2099,7 @@ void Backend::stepViewer(int delta) {
     const GridAsset &a = m_rowModel.assetRef(next);
     m_viewer = m_rowModel.locatorAt(next);
     m_focused = m_viewer;
-    if (!a.isLocal())
+    if (!a.isLocal() && canDownload())
         requestAssetFromSource(a.sourceId(), a.assetId(), CacheTier::Display, true);
 
     noteViewerPhoto();
@@ -2162,7 +2206,7 @@ void Backend::prepareViewerMedia() {
     if (a.isVideo()) {
         if (a.isLocal()) {
             m_viewerMediaError = tr("Video file not found.");
-        } else if (m_icloudSource && m_icloudSource->isRunning()) {
+        } else if (m_icloudSource && m_icloudSource->isRunning() && canDownload()) {
             m_viewerMediaLoading = true;
             m_waitingVideoKey = a.compositeKey();
             m_waitingVideoSourceId = a.sourceId;
@@ -2170,7 +2214,7 @@ void Backend::prepareViewerMedia() {
             if (!m_icloudSource->requestVideoStream(a.assetId))
                 requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Video, true);
         } else {
-            m_viewerMediaError = tr("Video not cached while offline.");
+            m_viewerMediaError = unavailableDownloadReason(CacheTier::Video);
         }
         emit viewerMediaChanged();
         return;
@@ -2184,6 +2228,67 @@ void Backend::prepareViewerMedia() {
         m_waitingVideoSourceId = a.sourceId;
         m_waitingVideoAssetId = a.assetId;
         requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Video, true);
+    }
+}
+
+void Backend::clearViewerImageError() {
+    setViewerImageError({});
+}
+
+void Backend::setViewerImageError(const QString &error) {
+    if (m_viewerImageError == error)
+        return;
+    m_viewerImageError = error;
+    emit viewerImageErrorChanged();
+}
+
+QString Backend::unavailableDownloadReason(CacheTier tier) const {
+    if (!m_icloudSource || !m_icloudSource->isRunning() || m_authState == QLatin1String("offline")) {
+        if (tier == CacheTier::Video) {
+            const auto a = currentViewerLightAsset();
+            if (a && a->isLivePhoto() && !a->isVideo())
+                return tr("Live Photo clip is not cached while offline.");
+            return tr("Video not cached while offline.");
+        }
+        return tr("Photo not cached while offline.");
+    }
+    return tr("iCloud is offline or signed out.");
+}
+
+void Backend::failUnavailableViewerTransfers() {
+    if (m_viewerOriginalLoading) {
+        m_viewerOriginalLoading = false;
+        m_viewerOriginalFailed = true;
+        emit viewerOriginalChanged();
+    }
+    if (!m_waitingVideoKey.isEmpty()
+        && (m_waitingVideoSourceId == QLatin1String("icloud")
+            || m_waitingVideoSourceId == QLatin1String("icloud_shared"))) {
+        if (m_icloudSource)
+            m_icloudSource->cancelVideoStream();
+        const auto cur = currentViewerLightAsset();
+        const bool showErr = m_viewerOpen && m_viewer.key == m_waitingVideoKey
+            && (m_pendingLivePlay || m_viewerMediaLoading || (cur && cur->isVideo()));
+        m_waitingVideoKey.clear();
+        m_waitingVideoSourceId.clear();
+        m_waitingVideoAssetId.clear();
+        m_viewerMediaLoading = false;
+        m_viewerMediaReceivedBytes = 0;
+        m_viewerMediaTotalBytes = 0;
+        m_pendingLivePlay = false;
+        m_viewerLivePlaying = false;
+        if (showErr)
+            m_viewerMediaError = tr("Sync stopped before video finished downloading.");
+        emit viewerMediaChanged();
+    }
+    if (m_imageProvider) {
+        const QString reason = unavailableDownloadReason(CacheTier::Display);
+        QStringList failed = m_imageProvider->failWaitersForSourceTier(
+            QStringLiteral("icloud"), CacheTier::Display, reason);
+        failed += m_imageProvider->failWaitersForSourceTier(
+            QStringLiteral("icloud_shared"), CacheTier::Display, reason);
+        if (m_viewerOpen && failed.contains(m_viewer.key))
+            setViewerImageError(reason);
     }
 }
 
@@ -2203,9 +2308,17 @@ void Backend::fallbackViewerStream() {
         return;
     m_icloudSource->cancelVideoStream();
     m_viewerMediaUrl.clear();
-    m_viewerMediaLoading = true;
     m_viewerMediaError.clear();
-    requestAssetFromSource(m_waitingVideoSourceId, m_waitingVideoAssetId, CacheTier::Video, true);
+    if (m_icloudSource->isRunning() && canDownload()) {
+        m_viewerMediaLoading = true;
+        requestAssetFromSource(m_waitingVideoSourceId, m_waitingVideoAssetId, CacheTier::Video, true);
+    } else {
+        m_waitingVideoKey.clear();
+        m_waitingVideoSourceId.clear();
+        m_waitingVideoAssetId.clear();
+        m_viewerMediaLoading = false;
+        m_viewerMediaError = unavailableDownloadReason(CacheTier::Video);
+    }
     emit viewerMediaChanged();
 }
 
@@ -2239,7 +2352,7 @@ void Backend::startLivePhotoPlayback() {
         return;
     }
 
-    if (m_icloudSource && m_icloudSource->isRunning()) {
+    if (m_icloudSource && m_icloudSource->isRunning() && canDownload()) {
         m_pendingLivePlay = true;
         m_viewerMediaLoading = true;
         m_viewerMediaError.clear();
@@ -2251,7 +2364,7 @@ void Backend::startLivePhotoPlayback() {
             requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Video, true);
         }
     } else {
-        m_viewerMediaError = tr("Live Photo clip is not cached while offline.");
+        m_viewerMediaError = unavailableDownloadReason(CacheTier::Video);
     }
     emit viewerMediaChanged();
 }

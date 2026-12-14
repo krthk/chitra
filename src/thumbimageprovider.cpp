@@ -149,7 +149,7 @@ public:
                    CacheManager *cache = nullptr,
                    QString saveThumbKey = QString(),
                    QString previewKey = QString(),
-                   bool arrived = false)
+                   bool failOnDecodeError = false)
         : m_state(std::move(state)),
           m_path(std::move(path)),
           m_memKey(std::move(memKey)),
@@ -158,7 +158,7 @@ public:
           m_isVideo(isVideo),
           m_cache(cache),
           m_saveThumbKey(std::move(saveThumbKey)), m_previewKey(std::move(previewKey)),
-          m_arrived(arrived) {
+          m_failOnDecodeError(failOnDecodeError) {
         setAutoDelete(true);
     }
 
@@ -169,14 +169,15 @@ public:
         QImage img = CacheManager::decodeImage(m_path, m_state->requestedSize);
         const bool decodedOk = !img.isNull();
         if (!decodedOk
-            && (m_arrived
+            && (m_failOnDecodeError
                 || (m_cache && !m_previewKey.isEmpty()
                     && !m_cache->lookupPath(m_previewKey, CacheTier::Preview, false).isEmpty()))) {
             // Leave the recognizable underlay visible instead of covering it
-            // with a successful gray placeholder. A later asset_ready retries.
-            // That includes one that just arrived and was evicted before this ran (#124).
+            // with a successful gray placeholder. A later asset_ready or Retry
+            // recovers. That includes a thumb evicted right after arrival (#124)
+            // and a corrupt viewer display image (#177).
             postToResponse(m_state, [](AsyncPhotoResponse *resp) {
-                resp->fail(QStringLiteral("Could not decode thumbnail"));
+                resp->fail(QStringLiteral("Could not decode image"));
             });
             return;
         }
@@ -230,7 +231,7 @@ private:
     CacheManager *m_cache = nullptr;
     QString m_saveThumbKey;
     QString m_previewKey;
-    bool m_arrived = false; // a download a tile was waiting for, not a file found on disk
+    bool m_failOnDecodeError = false; // arrived download or viewer display image: fail instead of gray placeholder
 };
 
 class RegionDecodeRunnable : public QRunnable {
@@ -535,8 +536,17 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
             new DecodeRunnable(state, diskPath, memKey, &m_memMutex, memCache,
                                asset.isVideo(), tier == CacheTier::Thumb ? m_cache : nullptr, saveThumbKey,
                                tier == CacheTier::Thumb ? (asset.thumbChecksum.isEmpty() ? asset.compositeKey() : asset.thumbChecksum)
-                                                        : QString()),
+                                                        : QString(),
+                               tier == CacheTier::Display),
             tier == CacheTier::Display ? 2 : 0);
+        return response;
+    }
+
+    // Missing local display file fails cleanly instead of falling through to a remote waiter.
+    if (asset.isLocal() && tier == CacheTier::Display) {
+        postToResponse(state, [](AsyncPhotoResponse *resp) {
+            resp->fail(QStringLiteral("Photo file not found."));
+        });
         return response;
     }
 
@@ -594,7 +604,8 @@ bool ThumbImageProvider::onAssetReady(const QString &sourceId, const QString &as
             m_pool.start(
                 new DecodeRunnable(entry.state, localPath, entry.memKey, &m_memMutex,
                                    tier == CacheTier::Display ? &m_displayCache : &m_memCache, entry.isVideo,
-                                   nullptr, QString(), QString(), tier == CacheTier::Thumb),
+                                   nullptr, QString(), QString(),
+                                   tier == CacheTier::Thumb || tier == CacheTier::Display),
                 tier == CacheTier::Display ? 2 : 1);
         }
     }
@@ -735,7 +746,7 @@ void ThumbImageProvider::onAssetFailed(const QString &sourceId, const QString &a
     }
 }
 
-void ThumbImageProvider::failAllWaitersForSource(const QString &sourceId) {
+QStringList ThumbImageProvider::failAllWaitersForSource(const QString &sourceId) {
     QList<WaiterEntry> toFail;
     {
         QMutexLocker lock(&m_waitMutex);
@@ -749,12 +760,43 @@ void ThumbImageProvider::failAllWaitersForSource(const QString &sourceId) {
         }
     }
 
+    QStringList failedDisplayKeys;
     const QString errMsg = QStringLiteral("Source disconnected");
     for (const WaiterEntry &entry : toFail) {
         if (!entry.state || entry.state->cancelled.loadAcquire() != 0)
             continue;
+        if (entry.tier == CacheTier::Display && !entry.region)
+            failedDisplayKeys.push_back(entry.sourceId + QLatin1Char('|') + entry.assetId);
         postToResponse(entry.state, [errMsg](AsyncPhotoResponse *resp) { resp->fail(errMsg); });
     }
+    return failedDisplayKeys;
+}
+
+QStringList ThumbImageProvider::failWaitersForSourceTier(const QString &sourceId, CacheTier tier,
+                                                         const QString &reason) {
+    QList<WaiterEntry> toFail;
+    {
+        QMutexLocker lock(&m_waitMutex);
+        for (auto it = m_waiters.begin(); it != m_waiters.end();) {
+            if (it.value().sourceId == sourceId && it.value().tier == tier) {
+                toFail.push_back(it.value());
+                it = m_waiters.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    QStringList failedKeys;
+    const QString errMsg = reason.isEmpty() ? QStringLiteral("Asset download failed") : reason;
+    for (const WaiterEntry &entry : toFail) {
+        if (!entry.state || entry.state->cancelled.loadAcquire() != 0)
+            continue;
+        if (!entry.region)
+            failedKeys.push_back(entry.sourceId + QLatin1Char('|') + entry.assetId);
+        postToResponse(entry.state, [errMsg](AsyncPhotoResponse *resp) { resp->fail(errMsg); });
+    }
+    return failedKeys;
 }
 
 } // namespace chitra

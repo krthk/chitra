@@ -47,31 +47,20 @@ Item {
             || (player.mediaStatus === MediaPlayer.BufferingMedia && !root.paused))
     onBufferingChanged: if (!buffering) showBuffering = false
     onVisibleChanged: if (!visible) showBuffering = false
-
-    Timer {
-        interval: 500
-        running: root.buffering && root.visible
-        onTriggered: root.showBuffering = true
+    onMediaSourceChanged: {
+        showBuffering = false
+        if (root.buffering && root.visible)
+            bufferingTimer.restart()
+        else
+            bufferingTimer.stop()
     }
 
-    Rectangle {
-        objectName: "videoBufferingStatus"
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: 76
-        width: bufferingRow.implicitWidth + 24
-        height: 36
-        radius: Math.min(8, root.cornerRadius)
-        color: root.surfaceColor
-        visible: root.showBuffering && !root.livePhotoMode
-        z: 2
-        RowLayout {
-            id: bufferingRow
-            anchors.centerIn: parent
-            spacing: 8
-            BusyIndicator { implicitWidth: 18; implicitHeight: 18; running: parent.parent.visible }
-            Label { text: qsTr("Buffering…"); color: root.foregroundColor; font.pixelSize: 13 }
-        }
+    Timer {
+        id: bufferingTimer
+        interval: 500
+        repeat: false
+        running: root.buffering && root.visible
+        onTriggered: root.showBuffering = true
     }
 
     function formatTime(ms) {
@@ -191,36 +180,6 @@ Item {
         anchors.fill: parent
         enabled: !root.livePhotoMode && !root.hasError
         onClicked: root.togglePlayPause()
-    }
-
-    // Playback error overlay (only for regular videos; Live Photo errors fall back to still + banner).
-    Rectangle {
-        id: errorBanner
-        objectName: "videoPlaybackError"
-        visible: !root.livePhotoMode && root.hasError
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: 20
-        width: Math.min(parent.width - 48, errLabel.implicitWidth + 28)
-        height: errLabel.implicitHeight + 18
-        radius: Math.max(6, Math.min(10, root.cornerRadius))
-        color: root.surfaceColor
-        border.color: root.borderColor
-        border.width: 1
-
-        Label {
-            id: errLabel
-            anchors.centerIn: parent
-            width: Math.min(implicitWidth, root.width - 76)
-            wrapMode: Text.Wrap
-            horizontalAlignment: Text.AlignHCenter
-            font.pixelSize: 13
-            color: root.foregroundColor
-            textFormat: Text.PlainText
-            text: root.playbackError !== ""
-                  ? qsTr("Playback error: %1").arg(root.playbackError)
-                  : qsTr("Could not play this video.")
-        }
     }
 
     // Floating video control bar (hidden in Live Photo mode).

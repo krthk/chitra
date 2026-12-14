@@ -275,4 +275,11 @@ Escape dismiss it, and keyboard dismissal restores focus to the status icon.
 The layout, palette and corners follow the live theme. Existing general error
 notices remain separate from connection and authentication state.
 
+**Q25. Where should viewer loading feedback appear?** ✅ **Decided (2026-12-14):**
+Corner status (#177), chosen after comparing header, edge and corner mockups.
+Keep the centre of photos and videos clear, retain the current asset's preview
+while better media arrives, and keep the compact status clear of playback
+controls. Apply the same placement to photo/video/Live Photo preparation and
+buffering, following the live theme and RTL layout.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

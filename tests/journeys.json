@@ -28,13 +28,20 @@
       "id": "viewer",
       "name": "Open a photo and step next/previous",
       "qt": ["chitra_ui_tests::selectionViewerClipboardAndExport",
-             "chitra_ui_tests::viewerRefitsAfterContentSizeProbe"],
+             "chitra_ui_tests::viewerRefitsAfterContentSizeProbe",
+             "chitra_ui_tests::viewerCornerStatusQuietFastAndSlowPhotos",
+             "chitra_ui_tests::viewerCornerStatusErrorsAndRecovery",
+             "chitra_ui_tests::viewerCornerStatusRapidNavigationNoStaleState",
+             "chitra_ui_tests::viewerCornerStatusLayoutRtlAndAccessibility",
+             "chitra_tests::viewerUnavailableSessionFailsUncachedButOpensCached"],
       "bench": ["viewer_open_ms", "viewer_next_p50_ms", "viewer_decode_instructions"]
     },
     {
       "id": "video",
       "name": "Play a video or Live Photo",
-      "qt": ["chitra_ui_tests::videoAndLivePhotoViewerPlayback", "chitra_tests::backendVideoAndLivePhotoViewerLifecycle"]
+      "qt": ["chitra_ui_tests::videoAndLivePhotoViewerPlayback",
+             "chitra_ui_tests::viewerCornerStatusVideoLiveAndOriginal",
+             "chitra_tests::backendVideoAndLivePhotoViewerLifecycle"]
     },
     {
       "id": "albums",

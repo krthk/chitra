@@ -84,6 +84,7 @@ class Backend : public QObject {
     Q_PROPERTY(QString viewerMediaUrl READ viewerMediaUrl NOTIFY viewerMediaChanged)
     Q_PROPERTY(bool viewerMediaLoading READ viewerMediaLoading NOTIFY viewerMediaChanged)
     Q_PROPERTY(QString viewerMediaError READ viewerMediaError NOTIFY viewerMediaChanged)
+    Q_PROPERTY(QString viewerImageError READ viewerImageError NOTIFY viewerImageErrorChanged)
     Q_PROPERTY(bool viewerLivePlaying READ viewerLivePlaying NOTIFY viewerMediaChanged)
     Q_PROPERTY(double viewerMediaReceivedMb READ viewerMediaReceivedMb NOTIFY viewerMediaChanged)
     Q_PROPERTY(double viewerMediaTotalMb READ viewerMediaTotalMb NOTIFY viewerMediaChanged)
@@ -212,6 +213,7 @@ public:
     QString viewerMediaUrl() const { return m_viewerMediaUrl; }
     bool viewerMediaLoading() const { return m_viewerMediaLoading; }
     QString viewerMediaError() const { return m_viewerMediaError; }
+    QString viewerImageError() const { return m_viewerImageError; }
     bool viewerLivePlaying() const { return m_viewerLivePlaying; }
     double viewerMediaReceivedMb() const { return static_cast<double>(m_viewerMediaReceivedBytes) / (1024.0 * 1024.0); }
     double viewerMediaTotalMb() const { return static_cast<double>(m_viewerMediaTotalBytes) / (1024.0 * 1024.0); }
@@ -295,6 +297,7 @@ public:
     // Queues the unedited iCloud original once, when zoom needs more than the display
     // derivative. Edited photos, local files and a failed fetch are no-ops (no error dialog).
     Q_INVOKABLE void requestViewerOriginal();
+    Q_INVOKABLE void clearViewerImageError();
     Q_INVOKABLE void retryViewerMedia();
     Q_INVOKABLE void fallbackViewerStream();
     Q_INVOKABLE void startLivePhotoPlayback();
@@ -382,6 +385,7 @@ signals:
     void newPhotosChanged();
     void viewerChanged();
     void viewerMediaChanged();
+    void viewerImageErrorChanged();
     void viewerContentChanged();
     void viewerOriginalChanged();
     void focusChanged();
@@ -498,6 +502,9 @@ private:
                            const QString &error);
     QVector<WaitingExport> takeWaitingExports(const QString &key);
     void failWaitingExports();
+    void failUnavailableViewerTransfers();
+    QString unavailableDownloadReason(CacheTier tier) const;
+    void setViewerImageError(const QString &error);
     void showExportMessage(const QString &msg);
     bool canDownload() const;
     void startAsyncClipboardCopy(const QString &localPath);
@@ -569,6 +576,7 @@ private:
     QString m_viewerMediaUrl;
     bool m_viewerMediaLoading = false;
     QString m_viewerMediaError;
+    QString m_viewerImageError;
     bool m_viewerLivePlaying = false;
     bool m_pendingLivePlay = false;
     qint64 m_viewerMediaReceivedBytes = 0;

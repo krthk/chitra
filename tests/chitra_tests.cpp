@@ -6233,6 +6233,141 @@ private slots:
         QVERIFY(missingBackend.appVersion().contains(QStringLiteral(CHITRA_VERSION)));
     }
 
+    // #177 / #171 boundary: uncached iCloud viewer media, display images and originals fail cleanly
+    // when the running sidecar has no usable session (needs_login / offline / session_expired),
+    // while already-cached media keeps opening offline.
+    void viewerUnavailableSessionFailsUncachedButOpensCached() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dataDir = dir.filePath("data");
+        const QString cacheDir = dir.filePath("cache");
+        QVERIFY(QDir().mkpath(dataDir));
+        QVERIFY(QDir().mkpath(cacheDir));
+
+        chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+        QVERIFY(db.open());
+        QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+        chitra::CacheManager cache(&db, cacheDir);
+
+        QByteArray pngBytes;
+        {
+            QImage img(64, 48, QImage::Format_RGB32);
+            img.fill(QColor("#2060c8"));
+            QBuffer buf(&pngBytes);
+            QVERIFY(buf.open(QIODevice::WriteOnly));
+            QVERIFY(img.save(&buf, "PNG"));
+        }
+        const QByteArray fakeMp4("ftypmp42-cached-clip");
+
+        QVector<chitra::LightAsset> assets;
+        auto makeAsset = [&](const QString &id, const QString &name, qint64 ts, quint8 flags) {
+            chitra::LightAsset a;
+            a.sourceId = "icloud";
+            a.assetId = id;
+            a.filename = name;
+            a.captureEpochMs = ts;
+            a.localDay = 20261210;
+            a.width = 64;
+            a.height = 48;
+            a.flags = flags;
+            a.thumbChecksum = "th_" + id;
+            a.originalChecksum = "orig_" + id;
+            return a;
+        };
+        assets.push_back(makeAsset("vid-cached", "CACHED.MP4", 1796800005000LL, chitra::FlagVideo));
+        assets.push_back(makeAsset("vid-uncached", "UNCACHED.MP4", 1796800004000LL, chitra::FlagVideo));
+        assets.push_back(makeAsset("live-uncached", "LIVE.HEIC", 1796800003000LL, chitra::FlagLivePhoto));
+        assets.push_back(makeAsset("photo-cached", "CACHED.JPG", 1796800002000LL, chitra::FlagNone));
+        assets.push_back(makeAsset("photo-uncached", "UNCACHED.JPG", 1796800001000LL, chitra::FlagNone));
+        QVERIFY(db.syncLocalAssets("icloud", assets));
+        {
+            sqlite3 *raw = nullptr;
+            QCOMPARE(sqlite3_open(QDir(dataDir).filePath("catalog.db").toUtf8().constData(), &raw), SQLITE_OK);
+            QCOMPARE(sqlite3_exec(raw, "UPDATE assets SET is_live_photo = 1 WHERE asset_id = 'live-uncached';",
+                                  nullptr, nullptr, nullptr), SQLITE_OK);
+            sqlite3_close(raw);
+        }
+        QVERIFY(!cache.storeBytes("icloud|vid-cached", chitra::CacheTier::Video, "mp4", fakeMp4).isEmpty());
+        QVERIFY(!cache.storeBytes("icloud|photo-cached", chitra::CacheTier::Display, "png", pngBytes).isEmpty());
+        QVERIFY(!cache.storeBytes("orig_photo-cached", chitra::CacheTier::Original, "png", pngBytes).isEmpty());
+
+        const QString fakeSync = dir.filePath("fake-signedout-sync.py");
+        const QString stateFile = dir.filePath("auth_state.txt");
+        auto writeBytes = [](const QString &path, const QByteArray &data) {
+            QFile f(path);
+            return f.open(QIODevice::WriteOnly) && f.write(data) == data.size();
+        };
+        QVERIFY(writeBytes(stateFile, "needs_login"));
+        QVERIFY(writeBytes(fakeSync, QStringLiteral(
+            "#!/usr/bin/env python3\n"
+            "import json, pathlib, sys\n"
+            "state_file = pathlib.Path(%1)\n"
+            "def emit(o): sys.stdout.write(json.dumps(o) + '\\n'); sys.stdout.flush()\n"
+            "for raw in sys.stdin:\n"
+            "    raw = raw.strip()\n"
+            "    if not raw: continue\n"
+            "    msg = json.loads(raw)\n"
+            "    cmd = msg.get('cmd')\n"
+            "    if cmd == 'hello':\n"
+            "        emit({'event': 'hello', 'protocol': 6, 'video_streaming': True})\n"
+            "    elif cmd == 'auth_resume':\n"
+            "        st = state_file.read_text().strip()\n"
+            "        emit({'event': 'auth_state', 'state': st})\n"
+            "    elif cmd == 'open_video':\n"
+            "        emit({'event': 'video_stream_failed', 'request_id': msg.get('request_id'), 'source_id': 'icloud', 'asset_id': msg.get('asset_id')})\n"
+            "    elif cmd == 'shutdown':\n"
+            "        emit({'event': 'shutdown', 'ok': True})\n"
+            "        break\n").arg(QString::fromUtf8(QJsonDocument(QJsonArray{stateFile}).toJson(QJsonDocument::Compact)).mid(1).chopped(1)).toUtf8()));
+        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+
+        chitra::Backend::Options opts = backendOptions(dir, false);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = fakeSync;
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QTRY_COMPARE(backend.authState(), QString("needs_login"));
+
+        std::unique_ptr<chitra::ThumbImageProvider> provider(backend.createImageProvider());
+        const auto detach = qScopeGuard([&] { backend.detachImageProvider(); });
+
+        // 0: cached video opens cleanly even while signed out.
+        backend.openViewer(0);
+        QVERIFY(!backend.viewerMediaLoading());
+        QVERIFY(backend.viewerMediaError().isEmpty());
+        QVERIFY(backend.viewerMediaUrl().startsWith("file:"));
+
+        // 1: uncached video fails explicitly instead of loading forever.
+        backend.stepViewer(1);
+        QVERIFY(!backend.viewerMediaLoading());
+        QVERIFY(!backend.viewerMediaError().isEmpty());
+        QVERIFY(backend.viewerMediaUrl().isEmpty());
+
+        // 2: uncached Live Photo fails explicitly when playback is requested.
+        backend.stepViewer(1);
+        backend.startLivePhotoPlayback();
+        QVERIFY(!backend.viewerMediaLoading());
+        QVERIFY(!backend.viewerMediaError().isEmpty());
+
+        // 3: cached photo display and original stay usable while signed out.
+        backend.stepViewer(1);
+        const auto cachedResp = requestImage(provider.get(), QStringLiteral("display/icloud%7Cphoto-cached"), QSize(128, 128));
+        QVERIFY(cachedResp && cachedResp->errorString().isEmpty() && cachedResp->textureFactory() != nullptr);
+        QVERIFY(backend.viewerImageError().isEmpty());
+        backend.requestViewerOriginal();
+        QTRY_VERIFY(backend.viewerOriginalReady());
+        QVERIFY(!backend.viewerOriginalLoading());
+
+        // 4: uncached photo display and original fail explicitly instead of hanging forever.
+        backend.stepViewer(1);
+        const auto uncachedResp = requestImage(provider.get(), QStringLiteral("display/icloud%7Cphoto-uncached"), QSize(128, 128));
+        QVERIFY(uncachedResp && !uncachedResp->errorString().isEmpty());
+        QTRY_VERIFY(!backend.viewerImageError().isEmpty());
+        backend.requestViewerOriginal();
+        QTRY_VERIFY(backend.viewerOriginalFailed());
+        QVERIFY(!backend.viewerOriginalLoading());
+        backend.closeViewer();
+    }
+
 };
 
 int main(int argc, char *argv[]) {
