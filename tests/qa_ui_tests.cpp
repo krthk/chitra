@@ -4950,6 +4950,80 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // Every offered place must be reachable. The popup also closes when a press falls through
+    // to the map, so assert on the chosen place and where the map went.
+    void mapPlaceSearchResultsNavigate() {
+        UiHarness ui;
+        ui.localFolders = false;
+        QVERIFY(ui.init("map-search-navigate", "en", false, [](const QString &dataDir, const QString &) {
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            return db.open() && db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0});
+        }));
+        // Qt 6.12 caches whether an item's children stay inside it the first time the pointer
+        // misses that item, and then skips the whole subtree. Bring the pointer in only once
+        // Places is laid out: checked any earlier, the empty geometry hides the problem.
+        ui.backend->openMap();
+        QTRY_COMPARE(ui.backend->activeView(), QString("map"));
+        QQuickItem *input = nullptr;
+        QTRY_VERIFY((input = named(ui.root, "mapSearchInput")) && input->isVisible() && input->width() > 0);
+        settle(ui.window);
+        QQuickItem *panArea = named(ui.root, "mapPanArea");
+        QVERIFY(panArea);
+        QTest::mouseMove(ui.window, panArea->mapToScene(panArea->boundingRect().center()).toPoint());
+
+        auto *map = qobject_cast<chitra::MapController *>(ui.backend->mapController());
+        QVERIFY(map);
+        const QVariantList places = map->searchPlaces("argen");
+        QVERIFY(places.size() >= 3);
+        auto search = [&] {
+            map->jumpToPlace(0, 0, 3);
+            click(ui.window, input);
+            QTRY_VERIFY(input->hasActiveFocus());
+            QTest::keyClick(ui.window, Qt::Key_A, Qt::ControlModifier);
+            for (const char ch : std::string_view("argen"))
+                pressChar(ui.window, ch);
+            QTRY_VERIFY(named(ui.root, "mapSearchResults")->isVisible());
+            settle(ui.window);
+        };
+        auto verifyArrived = [&](int i) {
+            const QVariantMap place = places.at(i).toMap();
+            const QString at = QString("result %1 (%2): map at %3,%4, text %5").arg(i).arg(place["name"].toString())
+                                   .arg(map->centerLat()).arg(map->centerLon()).arg(input->property("text").toString());
+            QVERIFY2(input->property("text").toString() == place["name"].toString(), qPrintable(at));
+            QVERIFY2(qAbs(map->centerLat() - place["lat"].toDouble()) < 0.01, qPrintable(at));
+            QVERIFY2(qAbs(map->centerLon() - place["lon"].toDouble()) < 0.01, qPrintable(at));
+            QVERIFY(!named(ui.root, "mapSearchResults")->isVisible());
+        };
+        for (int i = 0; i < places.size(); ++i) {
+            search();
+            if (QTest::currentTestFailed())
+                return;
+            click(ui.window, named(ui.root, "mapSearchResult_" + QString::number(i)));
+            verifyArrived(i);
+            if (QTest::currentTestFailed())
+                return;
+        }
+        // The same list from the keyboard: arrows move the highlight, and stop at the ends.
+        for (int i = 0; i < places.size(); ++i) {
+            search();
+            if (QTest::currentTestFailed())
+                return;
+            pressKey(ui.window, Qt::Key_Up);
+            for (int step = 0; step < i; ++step)
+                pressKey(ui.window, Qt::Key_Down);
+            pressKey(ui.window, Qt::Key_Return);
+            verifyArrived(i);
+            if (QTest::currentTestFailed())
+                return;
+        }
+        search();
+        for (int step = 0; step < 20; ++step)
+            pressKey(ui.window, Qt::Key_Down);
+        pressKey(ui.window, Qt::Key_Return);
+        verifyArrived(places.size() - 1);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void mapPlaceSearchAlignmentAndInput_data() { scrubberViewportAndReflow_data(); }
 
     void mapPlaceSearchAlignmentAndInput() {
@@ -5072,12 +5146,17 @@ private slots:
         // 4. Selecting the first result jumps, closes the popup, keeps placeholder hidden, and clears focus.
         auto *firstResult = named(ui.root, "mapSearchResult_0");
         QVERIFY(firstResult != nullptr && firstResult->isVisible());
-        const QString pickedName = input->property("text").toString();
+        QQuickItem *results = named(ui.root, "mapSearchResults");
+        const QRectF resultsRect = results->mapRectToScene(results->boundingRect());
+        QVERIFY(qAbs(rtl ? resultsRect.left() - boxRect.left() : resultsRect.right() - boxRect.right()) <= 1.0);
+        QVERIFY(qAbs(resultsRect.top() - boxRect.bottom() - 6.0) <= 1.0);
+        auto *map = qobject_cast<chitra::MapController *>(ui.backend->mapController());
+        QVERIFY(map);
+        const QString pickedName = map->searchPlaces("san").value(0).toMap().value("name").toString();
         click(ui.window, firstResult);
         QTRY_VERIFY(!named(ui.root, "mapSearchResults")->isVisible());
         QTRY_VERIFY(!input->hasActiveFocus());
-        QVERIFY(!input->property("text").toString().isEmpty());
-        QVERIFY(input->property("text").toString() != pickedName || input->property("text").toString().startsWith("San", Qt::CaseInsensitive));
+        QCOMPARE(input->property("text").toString(), pickedName);
         QVERIFY(!placeholder->isVisible());
 
         // 5. Clicking clear (×) resets text and restores the centered placeholder.

@@ -27,6 +27,7 @@ Item {
 
     property var searchResults: []
     property bool searchPopupOpen: false
+    property int searchIndex: 0 // the result Enter opens
     readonly property bool searchInputFocused: placeSearchInput.activeFocus
 
     function dismissSearch() {
@@ -77,6 +78,7 @@ Item {
         }
         const hits = root.controller.searchPlaces(text)
         root.searchResults = hits
+        root.searchIndex = 0
         root.searchPopupOpen = hits.length > 0
     }
 
@@ -103,6 +105,7 @@ Item {
             z: 60
 
             RowLayout {
+                id: toolbarRow
                 anchors.fill: parent
                 anchors.leftMargin: 16
                 anchors.rightMargin: 16
@@ -290,8 +293,10 @@ Item {
                                 onTextEdited: root.runPlaceSearch(text)
                                 onAccepted: {
                                     if (root.searchResults.length > 0)
-                                        root.jumpToSearchResult(root.searchResults[0])
+                                        root.jumpToSearchResult(root.searchResults[root.searchIndex])
                                 }
+                                Keys.onUpPressed: root.searchIndex = Math.max(0, root.searchIndex - 1)
+                                Keys.onDownPressed: root.searchIndex = Math.max(0, Math.min(root.searchResults.length - 1, root.searchIndex + 1))
                                 Keys.onEscapePressed: root.dismissSearch()
                             }
 
@@ -318,74 +323,6 @@ Item {
                                     color: root.mutedColor
                                     horizontalAlignment: Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
-                                }
-                            }
-                        }
-                    }
-
-                    // Search results dropdown
-                    Rectangle {
-                        objectName: "mapSearchResults"
-                        visible: root.searchPopupOpen && root.searchResults.length > 0
-                        anchors.top: parent.bottom
-                        anchors.topMargin: 6
-                        anchors.right: parent.right
-                        width: Math.max(parent.width, 230)
-                        height: Math.min(260, searchResultsCol.implicitHeight + 8)
-                        radius: Math.min(10, root.cornerRadius + 2)
-                        color: root.hudBg
-                        border.color: root.hudBorder
-                        border.width: 1
-                        z: 80
-
-                        Column {
-                            id: searchResultsCol
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.top: parent.top
-                            anchors.margins: 4
-                            spacing: 2
-
-                            Repeater {
-                                model: root.searchResults
-                                delegate: Rectangle {
-                                    id: srItem
-                                    required property var modelData
-                                    required property int index
-                                    objectName: "mapSearchResult_" + index
-                                    width: searchResultsCol.width
-                                    height: 30
-                                    radius: 6
-                                    color: srMouse.containsMouse ? root.selectionColor : "transparent"
-
-                                    RowLayout {
-                                        anchors.fill: parent
-                                        anchors.leftMargin: 10
-                                        anchors.rightMargin: 10
-                                        spacing: 8
-
-                                        Label {
-                                            Layout.fillWidth: true
-                                            textFormat: Text.PlainText
-                                            text: srItem.modelData.name
-                                            font.pixelSize: 12
-                                            color: root.foregroundColor
-                                            elide: Text.ElideRight
-                                        }
-                                        Label {
-                                            text: root.placeKindLabel(srItem.modelData.kind)
-                                            font.pixelSize: 10
-                                            color: root.mutedColor
-                                        }
-                                    }
-
-                                    MouseArea {
-                                        id: srMouse
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: root.jumpToSearchResult(srItem.modelData)
-                                    }
                                 }
                             }
                         }
@@ -1418,6 +1355,78 @@ Item {
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    // Search results dropdown. It belongs to the view, not to the toolbar it hangs from: Qt 6.12
+    // can skip delivering pointer events to children outside their parent's bounds.
+    Rectangle {
+        objectName: "mapSearchResults"
+        visible: searchContainer.visible && root.searchPopupOpen && root.searchResults.length > 0
+        x: toolbarRow.x + searchContainer.x + (LayoutMirroring.enabled ? 0 : searchContainer.width - width)
+        y: toolbarRow.y + searchContainer.y + searchContainer.height + 6
+        width: Math.max(searchContainer.width, 230)
+        height: Math.min(260, searchResultsCol.implicitHeight + 8)
+        radius: Math.min(10, root.cornerRadius + 2)
+        color: root.hudBg
+        border.color: root.hudBorder
+        border.width: 1
+        z: 80
+
+        Column {
+            id: searchResultsCol
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: 4
+            spacing: 2
+
+            Repeater {
+                model: root.searchResults
+                delegate: Rectangle {
+                    id: srItem
+                    required property var modelData
+                    required property int index
+                    objectName: "mapSearchResult_" + index
+                    width: searchResultsCol.width
+                    height: 30
+                    radius: 6
+                    Accessible.role: Accessible.ListItem
+                    Accessible.name: modelData.name
+                    Accessible.selected: root.searchIndex === index
+                    Accessible.onPressAction: root.jumpToSearchResult(modelData)
+                    color: root.searchIndex === index ? root.selectionColor : "transparent"
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        spacing: 8
+
+                        Label {
+                            Layout.fillWidth: true
+                            textFormat: Text.PlainText
+                            text: srItem.modelData.name
+                            font.pixelSize: 12
+                            color: root.foregroundColor
+                            elide: Text.ElideRight
+                        }
+                        Label {
+                            text: root.placeKindLabel(srItem.modelData.kind)
+                            font.pixelSize: 10
+                            color: root.mutedColor
+                        }
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        onPositionChanged: root.searchIndex = srItem.index
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.jumpToSearchResult(srItem.modelData)
                     }
                 }
             }
