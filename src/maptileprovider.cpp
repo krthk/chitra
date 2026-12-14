@@ -265,7 +265,7 @@ QQuickImageResponse *MapTileProvider::requestImageResponse(const QString &id, co
         }
         auto &waiters = m_waiters[key];
         const bool alreadyPending = !waiters.isEmpty();
-        waiters.append(QPointer<MapTileResponse>(resp));
+        waiters.append(resp);
         if (alreadyPending)
             return resp;
     }
@@ -314,7 +314,7 @@ void MapTileProvider::detachWaiter(const QString &key, MapTileResponse *response
     auto it = m_waiters.find(key);
     if (it == m_waiters.end())
         return;
-    it->removeAll(QPointer<MapTileResponse>(response));
+    it->removeAll(response);
     if (it->isEmpty())
         m_waiters.erase(it);
 }
@@ -419,29 +419,24 @@ void MapTileProvider::startNetworkFetch(const QString &key, const TileCoord &coo
 }
 
 void MapTileProvider::deliverTile(const QString &key, const QImage &image, const QString &error) {
-    QList<QPointer<MapTileResponse>> targets;
-    {
-        QMutexLocker locker(&m_mutex);
-        m_inFlightNet.remove(key);
-        if (!image.isNull()) {
-            const qint64 cost = qMax<qint64>(1, image.sizeInBytes());
-            m_memCache.insert(key, new QImage(image), int(qMin<qint64>(cost, m_memCacheBudget)));
-        }
-        targets = m_waiters.take(key);
+    // Post under the lock. The reader thread owns and deletes responses, and a waiting one
+    // calls detachWaiter() first, so it can't be destroyed between the lookup and the post
+    // (#115). Once posted, the event dies with its receiver.
+    QMutexLocker locker(&m_mutex);
+    m_inFlightNet.remove(key);
+    if (!image.isNull()) {
+        const qint64 cost = qMax<qint64>(1, image.sizeInBytes());
+        m_memCache.insert(key, new QImage(image), int(qMin<qint64>(cost, m_memCacheBudget)));
     }
-
-    for (const QPointer<MapTileResponse> &ptr : targets) {
-        if (!ptr)
-            continue;
+    const QList<MapTileResponse *> targets = m_waiters.take(key);
+    for (MapTileResponse *resp : targets) {
         QMetaObject::invokeMethod(
-            ptr.data(),
-            [ptr, image, error] {
-                if (!ptr)
-                    return;
+            resp,
+            [resp, image, error] {
                 if (!image.isNull())
-                    ptr->finishWithImage(image);
+                    resp->finishWithImage(image);
                 else
-                    ptr->finishEmpty(error);
+                    resp->finishEmpty(error);
             },
             Qt::QueuedConnection);
     }
