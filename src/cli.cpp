@@ -11,15 +11,32 @@
 
 namespace cli {
 
+static bool isQtGuiFlag(const char *arg) {
+    static const char *const kQtFlags[] = {
+        "-platform", "-platformpluginpath", "-platformtheme", "-plugin",
+        "-qmljsdebugger", "-qwindowgeometry", "-qwindowicon", "-qwindowtitle",
+        "-reverse", "-session", "-display", "-style", "--style", "--platform",
+    };
+    for (const char *flag : kQtFlags) {
+        if (std::strcmp(arg, flag) == 0)
+            return true;
+    }
+    return false;
+}
+
 bool isCliInvocation(int argc, char *argv[]) {
     if (argc < 2)
         return false;
     const char *cmd = argv[1];
-    return std::strcmp(cmd, "probe") == 0
+    if (std::strcmp(cmd, "probe") == 0
         || std::strcmp(cmd, "--help") == 0
         || std::strcmp(cmd, "-h") == 0
         || std::strcmp(cmd, "--version") == 0
-        || std::strcmp(cmd, "-v") == 0;
+        || std::strcmp(cmd, "-v") == 0) {
+        return true;
+    }
+    // Reject unknown flags on stderr rather than silently ignoring them and opening the GUI.
+    return cmd[0] == '-' && !isQtGuiFlag(cmd);
 }
 
 QString findSyncExecutable(const QString &appDir) {
@@ -84,7 +101,11 @@ int run(int argc, char *argv[]) {
         return 0;
     }
     if (cmd == "--version" || cmd == "-v") {
-        std::printf("chitra %s\n", qPrintable(app.applicationVersion()));
+        const QString commit = QStringLiteral(CHITRA_GIT_COMMIT);
+        if (!commit.isEmpty())
+            std::printf("chitra %s (%s)\n", qPrintable(app.applicationVersion()), qPrintable(commit));
+        else
+            std::printf("chitra %s\n", qPrintable(app.applicationVersion()));
         return 0;
     }
 
@@ -94,7 +115,7 @@ int run(int argc, char *argv[]) {
             std::fprintf(
                 stderr,
                 "chitra: could not find 'chitra-sync' sidecar.\n"
-                "Set CHITRA_SYNC_BIN or run `uv sync` inside sync/.\n"
+                "Reinstall Chitra, set CHITRA_SYNC_BIN, or run `uv sync` inside sync/.\n"
             );
             return 1;
         }
@@ -111,8 +132,9 @@ int run(int argc, char *argv[]) {
         return proc.exitStatus() == QProcess::NormalExit ? proc.exitCode() : 1;
     }
 
+    std::fprintf(stderr, "chitra: unknown option '%s'\n\n", qPrintable(cmd));
     printUsage();
-    return 1;
+    return 2;
 }
 
 } // namespace cli

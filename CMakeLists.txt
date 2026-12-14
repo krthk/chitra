@@ -9,8 +9,22 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Qml Quick QuickControls2 DBus Concurrent Test)
+option(BUILD_TESTING "Build tests and benchmarks" ON)
+
+find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Network Qml Quick QuickControls2 DBus Concurrent)
 find_package(SQLite3 REQUIRED)
+
+set(CHITRA_GIT_COMMIT "")
+find_package(Git QUIET)
+if(Git_FOUND AND EXISTS "${CMAKE_SOURCE_DIR}/.git")
+  execute_process(
+    COMMAND "${GIT_EXECUTABLE}" rev-parse --short HEAD
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    OUTPUT_VARIABLE CHITRA_GIT_COMMIT
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET
+  )
+endif()
 
 # Everything but main.cpp, shared by the app and the tests, so each source
 # compiles once and a new file in src/ needs no line here.
@@ -39,6 +53,7 @@ else()
 endif()
 target_compile_definitions(chitra_core PUBLIC
   CHITRA_VERSION="${PROJECT_VERSION}"
+  CHITRA_GIT_COMMIT="${CHITRA_GIT_COMMIT}"
   $<$<CONFIG:Debug>:CHITRA_GUI_WATCHDOG=1>)
 
 # Schema migrations (F0.3): share/migrations/*.sql is the single source; it is
@@ -56,6 +71,8 @@ add_executable(chitra src/main.cpp src/resources.qrc)
 target_link_libraries(chitra PRIVATE chitra_core)
 target_link_options(chitra PRIVATE $<$<CONFIG:Debug>:-rdynamic>)
 
+if(BUILD_TESTING)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Test QuickTest)
 # The tests load the real Main.qml, so they carry the resources too.
 enable_testing()
 # Qt suites also write per-function JUnit here, read by the core-journeys check in
@@ -78,7 +95,6 @@ set_tests_properties(chitra_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscre
 
 add_executable(chitra_ui_tests tests/qa_ui_tests.cpp src/resources.qrc)
 # QuickTest only for qWaitForPolish; the app doesn't link it.
-find_package(Qt6 REQUIRED COMPONENTS QuickTest)
 target_link_libraries(chitra_ui_tests PRIVATE chitra_core Qt6::Test Qt6::QuickTest)
 chitra_qt_test(chitra_ui_tests)
 set_tests_properties(chitra_ui_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
@@ -124,6 +140,7 @@ target_link_libraries(chitra_migration_tests PRIVATE chitra_core Qt6::Test)
 target_compile_definitions(chitra_migration_tests PRIVATE
   CHITRA_SOURCE_DIR="${CMAKE_SOURCE_DIR}" CHITRA_SYNC_PYTHON="${CHITRA_SYNC_PYTHON}")
 chitra_qt_test(chitra_migration_tests)
+endif()
 
 # `cmake --install build --prefix ~/.local` puts the app in the launcher
 # before it is packaged; a package installs the same files under /usr.

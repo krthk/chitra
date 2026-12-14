@@ -105,6 +105,7 @@ class Backend : public QObject {
     Q_PROPERTY(int syncTotal READ syncTotal NOTIFY syncChanged)
     Q_PROPERTY(bool syncBusy READ syncBusy NOTIFY syncChanged)
     Q_PROPERTY(bool syncPaused READ syncPaused NOTIFY syncChanged)
+    Q_PROPERTY(QString appVersion READ appVersion CONSTANT)
     Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY noticeChanged)
     Q_PROPERTY(QString noticeMessage READ noticeMessage NOTIFY noticeChanged)
     Q_PROPERTY(bool debugLogEnabled READ debugLogEnabled WRITE setDebugLogEnabled NOTIFY debugLogChanged)
@@ -237,6 +238,7 @@ public:
             || m_syncPhase == QLatin1String("scanning");
     }
     bool syncPaused() const { return m_syncPaused; }
+    QString appVersion() const;
     QString errorMessage() const { return m_errorMessage; }
     QString noticeMessage() const { return m_noticeMessage; }
     bool debugLogEnabled() const { return m_debugLogEnabled; }
@@ -367,6 +369,8 @@ public:
     // Re-reads cache disk use off the GUI thread; cacheChanged follows.
     Q_INVOKABLE void refreshCacheStats();
     Q_INVOKABLE void clearNotice();
+    Q_INVOKABLE void copyDiagnostics();
+    Q_INVOKABLE void reportPlaybackError(const QString &message);
     Q_INVOKABLE void reformatDates();
 
 signals:

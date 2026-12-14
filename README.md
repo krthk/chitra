@@ -4,7 +4,7 @@
 view photos and videos, and copy or export originals from a keyboard-first Qt app.
 Cached photos remain available offline.
 
-[Install](#install-a-release) · [Contributing](CONTRIBUTING.md) ·
+[Install](#install-a-release) · [Discussions](https://github.com/krthk/chitra/discussions) · [Contributing](CONTRIBUTING.md) ·
 [Report a bug](https://github.com/krthk/chitra/issues/new/choose) ·
 [Security](SECURITY.md)
 
@@ -16,8 +16,9 @@ Cached photos remain available offline.
 
 ## Features
 
-- Browse a date-grouped grid with year and month navigation, albums, folders,
-  Shared Albums and iCloud Shared Library support.
+- Browse a date-grouped grid with Years, Months, Days, and All Photos views,
+  a switchable timeline scrubber rail, albums, folders, Shared Albums, and
+  iCloud Shared Library support.
 - Jump to newly added photos with the new-photos badge. Seen markers clear when
   you leave the view or return to the window.
 - View HEIC images, zoom to image detail, and play videos and Live Photos.
@@ -26,8 +27,9 @@ Cached photos remain available offline.
 - Copy photos, drag media into other apps, or export originals.
 - Cache thumbnails and download full-size media on demand. Automatic cache limits
   adapt to disk space; adjust them in Diagnostics (`D`).
-- Follow the live Omarchy theme in light or dark mode. English and Danish
-  translations are included.
+- Follow the live Omarchy theme in light or dark mode (and your desktop's
+  light/dark scheme and system locale on other Linux desktops). English and
+  Danish translations are included.
 
 Chitra is built in C++17 and Qt 6 Quick, with a Python sidecar for iCloud access.
 It is designed for large libraries and refreshes on window focus or an explicit
@@ -53,18 +55,27 @@ without notice. Keep an independent backup of your photos.
 ### Install a release
 
 Downloads are on the [Releases page](https://github.com/krthk/chitra/releases). If none
-is listed yet, [build from source](#build-from-source). They are for an up-to-date
-Arch Linux or Omarchy on x86_64. Pick one of the two, and download into an empty directory.
+is listed yet, [build from source](#build-from-source). Release packages are built for
+an up-to-date Arch Linux or Omarchy on x86_64.
 
-**Arch package.** Download `PKGBUILD`, then build and install the package. This also
-runs Chitra's tests, which takes a few minutes; add `--nocheck` to skip them.
+**Prebuilt Arch package (fastest on Omarchy / Arch).** Download the `.pkg.tar.zst`
+package and `SHA256SUMS.txt` into an empty directory, verify, and install with `pacman`:
+
+```bash
+sha256sum --ignore-missing -c SHA256SUMS.txt
+sudo pacman -U chitra-*-x86_64.pkg.tar.zst
+```
+
+**Build the Arch package locally (`PKGBUILD`).** Download `PKGBUILD` into an empty
+directory, then build and install. This also runs Chitra's tests, which takes a few
+minutes; add `--nocheck` to skip them.
 
 ```bash
 sudo pacman -S --needed base-devel
 makepkg -si
 ```
 
-**Prebuilt archive, for your user only.** Download the `linux-x86_64` archive and
+**Prebuilt Arch archive, for your user only.** Download the `arch-x86_64` archive and
 `SHA256SUMS.txt`. The installer puts Chitra in `~/.local` and downloads the Python
 packages for iCloud sync.
 
@@ -74,8 +85,8 @@ sudo pacman -S --needed sqlite python uv \
   qt6-multimedia qt6-multimedia-ffmpeg kimageformats libheif libde265
 
 sha256sum --ignore-missing -c SHA256SUMS.txt
-tar -xf chitra-*-linux-x86_64.tar.gz
-./chitra-*-linux-x86_64/install.sh
+tar -xf chitra-*-arch-x86_64.tar.gz
+./chitra-*-arch-x86_64/install.sh
 ```
 
 Open Chitra from the app launcher or run `chitra` (the archive needs `~/.local/bin` on
@@ -107,8 +118,8 @@ Both keep your data. To delete that too, sign out in Chitra before removing it, 
 
 ### Build from source
 
-On Arch Linux or Omarchy, install the build and runtime dependencies
-(Python 3.14 or newer is required):
+Chitra requires Qt 6 (6.4 or newer; 6.9+ recommended), SQLite 3, Python 3.12 or newer,
+and [`uv`](https://docs.astral.sh/uv/). On Arch Linux or Omarchy:
 
 ```bash
 sudo pacman -S --needed git base-devel cmake sqlite \
@@ -121,6 +132,36 @@ cd chitra
 (cd sync && uv sync --frozen)
 ./bin/build
 ```
+
+Optional runtime packages: `xdg-desktop-portal` (with a desktop backend for file
+export dialogs) and a Secret Service keyring such as `gnome-keyring` or `kwallet`.
+To build only the application without the test suite, pass
+`cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF && cmake --build build`.
+
+<details>
+<summary>Dependencies on other Linux distributions (community-tested)</summary>
+
+**Fedora 41+:**
+```bash
+sudo dnf install git gcc-c++ cmake pkgconf-pkg-config sqlite-devel \
+  qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtsvg-devel qt6-qtmultimedia \
+  qt6-qtimageformats qt6-qtwayland kf6-kimageformats libheif-devel python3
+# For HEIC/H.265 video decoding, also install libheif-freeworld and ffmpeg from RPM Fusion.
+```
+
+**Debian 13 / Ubuntu 24.04+:**
+```bash
+sudo apt install git build-essential cmake pkg-config libsqlite3-dev \
+  qt6-base-dev qt6-declarative-dev qt6-svg-dev qt6-wayland \
+  qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtmultimedia \
+  qt6-image-formats-plugins kimageformat6-plugins libheif-dev python3
+# Ubuntu 24.04 ships libheif 1.17 (tiled HEIC zoom uses whole-image decode); install uv from astral.sh.
+```
+
+On GNOME Wayland, installing `qadwaitadecorations-qt6` (if packaged by your distro)
+gives Qt windows a matching titlebar.
+
+</details>
 
 To run directly from the checkout:
 
@@ -172,8 +213,11 @@ and double-click to switch between fit and full detail.
 | Shortcut | Action |
 |---|---|
 | `←` `→` `↑` `↓` / `H` `J` `K` `L` | Navigate photos; pan when a photo is zoomed |
+| `PgUp` / `PgDn` / `Home` / `End` | Jump by page or to start/end of the grid |
 | Mouse wheel | Zoom a photo at the cursor (drag pans while zoomed; double-click toggles fit and 100%) |
 | `+` / `-` / `0` / `1` | Zoom a photo or the map: in, out, fit, or 100% |
+| `1` / `2` / `3` / `4` | Switch Years / Months / Days / All Photos views (in grid) |
+| `T` | Switch timeline rail style |
 | `Enter` / `Space` | Open or close viewer; play/pause video |
 | `Shift+Space` / press-and-hold | Play Live Photo motion clip in viewer |
 | `←` `→` (while playing) / `,` `.` | Seek video (±5 s) or step frames |
@@ -203,17 +247,26 @@ Settings live in `~/.local/share/chitra/settings.ini`. They will move to `~/.con
 | Setting | Environment variable | What it does |
 |---|---|---|
 | `[cache]` `limit_gb=20` | | A fixed cache limit instead of Auto. If the disk runs low, Chitra still uses less |
+| `[cache]` `prepare_previews=false` | | Disable background low-res preview preparation for uncached photos |
 | `[map]` `tile_url=…` | `CHITRA_MAP_TILE_URL` | Use your own map tile server instead of the bundled map |
 | `[icloud]` `writes=true` | `CHITRA_ICLOUD_WRITES=1` | Allow changes to iCloud: favoriting for now. Off by default |
+| | `CHITRA_OFFLINE=1` | Start offline without launching `chitra-sync` |
+| | `CHITRA_SYNC_BIN=/path/to/chitra-sync` | Override the path to the `chitra-sync` sidecar binary |
 | `[experimental]` `local_folders=true` | `CHITRA_EXPERIMENTAL_LOCAL_FOLDERS=1` | Browse local folders too (`O`, or `chitra /path/to/folder`). Unfinished and on hold |
 
-## Troubleshooting
+## Troubleshooting and feedback
 
-For sign-in problems, `chitra probe` checks authentication, two-factor codes and
-photo access in a terminal. `chitra probe --recheck` tests the saved session.
-Probe output can contain recent filenames; review it before sharing.
+Useful CLI commands:
+- `chitra --version` — print app version and build commit
+- `chitra --help` — list CLI commands and probe options
+- `chitra probe` (`--apple-id`, `--recheck`, `--samples`, `--json`) — verify authentication, two-factor codes, and CloudKit Photos access in a terminal. Probe output can contain recent filenames; review it before sharing.
 
-For other problems, [open a bug report](https://github.com/krthk/chitra/issues/new/choose)
+In the app, open **Diagnostics & Cache** (`D`, or from the sidebar footer) to inspect
+cache usage, copy redacted diagnostics for a bug report, or sign out.
+
+For questions, distro setup help, or early feedback, use
+[GitHub Discussions](https://github.com/krthk/chitra/discussions).
+For bugs, [open a bug report](https://github.com/krthk/chitra/issues/new/choose)
 with your version, desktop environment, and steps to reproduce. Check existing
 issues first. Use synthetic photos when possible.
 
@@ -230,9 +283,10 @@ For technical context, read the [architecture](docs/architecture.md),
 ## License and acknowledgments
 
 Chitra's code is licensed under [MIT](LICENSE). Bundled GeoNames data is licensed
-under CC BY 4.0; Natural Earth data is public domain. Qt and other dependencies
-retain their own licenses. See [third-party notices](THIRD_PARTY_NOTICES.md) for
-attribution and distribution information.
+under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); Natural Earth data
+is public domain. Qt, `libheif`, and other dependencies retain their own licenses.
+See [third-party notices](THIRD_PARTY_NOTICES.md) for attribution and distribution
+information.
 
 Chitra is not affiliated with, endorsed by, or supported by Apple. Apple, iCloud,
 iPhone and Apple Photos are trademarks of Apple Inc.

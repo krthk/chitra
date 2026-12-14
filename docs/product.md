@@ -28,7 +28,7 @@ IDs such as `F1.1` stay in issue titles so older commits and docs still resolve.
 > **Chitra is iCloud Photos for Linux.** It brings the experience of Photos on a Mac to Omarchy, but faster, lighter and keyboard-first.
 
 ### Who it's for
-An Omarchy or Hyprland user whose photos all come from an iPhone and live in iCloud Photos (60k today, possibly 200–300k later). They want to:
+An Omarchy, Hyprland, or Linux desktop user whose photos come from an iPhone and live in iCloud Photos (tens of thousands to 300k+ items). They want to:
 - see new iPhone photos on the desktop **immediately**;
 - browse, find, tidy (favorite, hide, delete) and grab photos without waiting;
 - see changes made on the iPhone (including deletes) reflected in Chitra, and changes made in Chitra reflected on the iPhone;
@@ -38,8 +38,8 @@ An Omarchy or Hyprland user whose photos all come from an iPhone and live in iCl
 ### The six jobs Chitra must do excellently
 | # | Job | Today (v0.1) | Target |
 |---|---|---|---|
-| J1 | **See it:** fast browsing and viewing | Grid + basic viewer | Zoom, in-app video and Live Photos, info panel, justified grid |
-| J2 | **Find it:** get to any photo in seconds | Scroll + scrubber | Search, media types, albums, library switcher; later a dedicated intelligent-search release |
+| J1 | **See it:** fast browsing and viewing | Grid, Years/Months/Days views, viewer zoom/pan, video & Live Photos, info panel | Justified grid, compare edited vs original |
+| J2 | **Find it:** get to any photo in seconds | Scroll, timeline rail, albums, folders, Shared Albums, Shared Library, Places map | Search, media-type filters, go-to-date; later an intelligent-search release |
 | J3 | **Grab it:** get photos into other apps | Copy, drag, export | Export presets, right-click Open with…, wallpaper, CLI |
 | J4 | **Tidy it:** changes that sync with iCloud | Favorite/unfavorite behind the write switch | Favorite, hide, delete (with Recently Deleted), albums |
 | J5 | **Keep it:** your library survives on disk | Optimize Storage cache | Download Originals mode, sync-safety guards, export the whole library |
@@ -88,7 +88,7 @@ These budgets are **product requirements**, not aspirations. They are measured b
 ### Architectural rules that protect the budgets
 - **Lazy everything optional.** Qt Multimedia and any future ML code load via `Loader` or plugins only when first used, and never at startup.
 - **Network and auth live only in the sidecar.** `chitra-sync` only runs while it has work and exits when idle.
-- **SQLite is the index; RAM holds only `LightAsset`.** New metadata goes into new tables or columns read on demand, never into the in-RAM struct unless it's needed for grid layout or filtering.
+- **SQLite is the index; RAM holds only `GridAsset`.** New metadata goes into new tables or columns read on demand, never into the in-RAM struct unless it's needed for grid layout or filtering.
 - **No background polling.** Sync runs on window focus, `R`, and explicit actions. "Eventually reflected" means "on the next focus or refresh".
 - **Every new dependency needs a written justification** in its PR, covering what it costs in size, startup and idle time and why no in-tree option works.
 
@@ -105,7 +105,7 @@ These budgets are **product requirements**, not aspirations. They are measured b
 - [ ] Respects the library model: no Chitra-only user data, and no path that deletes local data except an iCloud deletion or expiry, or a confirmed change of account.
 - [ ] Every new shortcut appears in the `?` overlay and the README; all new strings are in `en.json` and `da.json`.
 - [ ] Works offline; cloud-dependent UI degrades gracefully.
-- [ ] Dark, light and RTL screenshots checked (`omarchy agent look app`).
+- [ ] Dark, light and RTL screenshots checked (`./bin/qa release`).
 - [ ] Any schema change ships as a numbered migration in `share/migrations/`.
 - [ ] Docs updated: README for user-facing changes, `architecture.md` if a contract changed, this file if a budget or rule changed. The PR closes its issue.
 

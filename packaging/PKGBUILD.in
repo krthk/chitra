@@ -1,12 +1,16 @@
-# Maintainer: Chitra Contributors
+# Maintainer: Karthik Puthraya <krthk@users.noreply.github.com>
 pkgname=chitra
 pkgver=@VERSION@
 pkgrel=1
 pkgdesc="Unofficial iCloud Photos client for Linux"
 arch=('x86_64')
 url="https://github.com/@REPO@"
-license=('MIT' 'CC-BY-4.0')
+# Core app and sidecar are MIT; bundled GeoNames data is CC-BY-4.0;
+# the bundled Python virtualenv under /usr/lib/chitra/sync/.venv also ships
+# third-party PyPI wheels (Apache-2.0, BSD-2-Clause, BSD-3-Clause, MPL-2.0, PSF-2.0).
+license=('MIT' 'CC-BY-4.0' 'Apache-2.0' 'BSD-2-Clause' 'BSD-3-Clause' 'MPL-2.0' 'PSF-2.0')
 depends=(
+  'hicolor-icon-theme'
   'qt6-base'
   'qt6-declarative'
   'qt6-svg'
@@ -21,26 +25,34 @@ depends=(
   'python'
 )
 optdepends=(
-  'xdg-desktop-portal: native open and save file dialogs'
-  'gnome-keyring: store Apple ID in the system keyring'
+  'xdg-desktop-portal: native open and save file dialogs (with a desktop portal backend)'
+  'org.freedesktop.secrets: store Apple Account in the system keyring'
 )
-makedepends=('cmake' 'gcc' 'uv')
+makedepends=('cmake' 'uv')
 checkdepends=('dbus' 'git' 'noto-fonts')
 # makepkg -i would also install the debug package, and removing chitra would leave it behind.
 options=('!debug')
 source=("${pkgname}-${pkgver}.tar.gz::https://github.com/@REPO@/releases/download/v${pkgver}/${pkgname}-${pkgver}-src.tar.gz")
 sha256sums=('@SHA256@')
 
+prepare() {
+  cd "${pkgname}-${pkgver}/sync"
+  # Pre-fetch locked PyPI wheels in prepare() so build() stays offline in clean chroots.
+  UV_CACHE_DIR="$srcdir/uv-cache" \
+    uv sync --frozen --no-editable --no-python-downloads --python /usr/bin/python
+}
+
 build() {
   cd "${pkgname}-${pkgver}"
-  (cd sync && uv sync --frozen --no-editable --no-python-downloads --python /usr/bin/python)
+  (cd sync && UV_CACHE_DIR="$srcdir/uv-cache" \
+    uv sync --offline --frozen --no-editable --no-python-downloads --python /usr/bin/python)
   cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
   cmake --build build -j"$(nproc)"
 }
 
 check() {
   cd "${pkgname}-${pkgver}"
-  LANG=en_US.UTF-8 dbus-run-session -- ctest --test-dir build --output-on-failure
+  LANG=C.UTF-8 dbus-run-session -- ctest --test-dir build --output-on-failure
 }
 
 package() {
@@ -55,7 +67,7 @@ package() {
   # Install the self-contained chitra-sync virtual environment and a relocatable /usr/bin wrapper.
   install -dm755 "$pkgdir/usr/lib/chitra/sync"
   cp -a sync/.venv "$pkgdir/usr/lib/chitra/sync/.venv"
-  cp -r sync/pyproject.toml sync/uv.lock sync/.python-version sync/LICENSE "$pkgdir/usr/lib/chitra/sync/"
+  install -Dm644 -t "$pkgdir/usr/lib/chitra/sync" sync/pyproject.toml sync/uv.lock sync/LICENSE
   python packaging/clean_python.py "$pkgdir/usr/lib/chitra/sync/.venv"
   # Keep fast imports without embedding the builder's home/source directory.
   python -m compileall -q -s "$pkgdir" -p / "$pkgdir/usr/lib/chitra/sync/.venv"
@@ -67,7 +79,7 @@ package() {
   # Rewrite any $srcdir shebangs inside .venv/bin/* to the installed venv interpreter.
   for script in "$pkgdir/usr/lib/chitra/sync/.venv/bin/"*; do
     if [ -f "$script" ] && [ ! -L "$script" ] && head -n 1 "$script" | grep -qF "$srcdir"; then
-      sed -i '1c\#!/usr/lib/chitra/sync/.venv/bin/python' "$script"
+      sed -i '1c\#!/usr/lib/chitra/sync/.venv/bin/python -P' "$script"
     fi
   done
 

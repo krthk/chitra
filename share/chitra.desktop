@@ -8,4 +8,6 @@ Exec=chitra
 Icon=chitra
 Terminal=false
 Categories=Graphics;Photography;Viewer;
+Keywords=iCloud;Photos;Images;Gallery;Apple;
+StartupNotify=true
 StartupWMClass=chitra

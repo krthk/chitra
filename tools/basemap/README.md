@@ -12,6 +12,13 @@ The compiled `share/basemap/world.cbm` file is committed to the repository so
 regular builds and distro packages do not need network access or Python GIS
 libraries.
 
+## Committed artifact provenance
+
+- **Output file:** `share/basemap/world.cbm` (9,833,005 bytes)
+- **SHA-256:** `d18e06a04c1503092128072a5915e07f3b02416a581db97a783677f22c9ea601`
+- **Sources:** Natural Earth 1:10m vectors + 1:50m `GRAY_50M_SR` raster (Public Domain) and GeoNames `cities15000` (CC BY 4.0), built with `tools/basemap/build_basemap.py`.
+- When regenerating `world.cbm`, record the updated output SHA-256 and upstream dataset release date here.
+
 ## Included datasets
 
 - **Natural Earth 1:10m Physical (Public Domain):** `ne_10m_land`,

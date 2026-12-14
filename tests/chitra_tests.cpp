@@ -2805,7 +2805,7 @@ private slots:
         h.exportTo("crashed", {1, 2});
         QVERIFY(h.sidecar("crash now"));
         QVERIFY(h.waitForAuth("offline"));
-        QTRY_VERIFY2(backend.errorMessage().contains("chitra-sync exited"), qPrintable(backend.errorMessage()));
+        QTRY_VERIFY2(backend.errorMessage().contains("iCloud sync stopped unexpectedly"), qPrintable(backend.errorMessage()));
         QVERIFY2(backend.errorMessage().startsWith("Exported 0 of 2 photos. " + gone), qPrintable(backend.errorMessage()));
     }
 
@@ -4687,8 +4687,7 @@ private slots:
 
     // Album queries must walk an album's memberships and look each photo up by key,
     // never the whole library per album. Without ANALYZE statistics SQLite picked the
-    // library index instead: 420 ms per album list (on the GUI thread, after every sync
-    // batch and on every sort change) and tens of ms per album open on a 66k library.
+    // library index instead, taking hundreds of ms per album list on large libraries.
     // With 120k photos and 40 tiny albums the right plan takes about a millisecond and
     // the wrong one about a second on any machine, so the limits here hold under sanitizers too.
     void albumQueriesScaleWithAlbumSizeNotLibrarySize() {
@@ -6163,6 +6162,37 @@ private slots:
         QCOMPARE(chitra::sanitizeExportFilename(".bashrc", "asset-1"), QString("bashrc"));
         QCOMPARE(chitra::sanitizeExportFilename("...secret.jpg", "asset-1"), QString("secret.jpg"));
         QCOMPARE(chitra::sanitizeExportFilename("...", "asset-1"), QString("asset-1.jpg"));
+    }
+
+    void nonOmarchyFallbackCliFlagsAndSidecarMissing() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        // Fallback theme must provide lighter_background for distinct surface contrast.
+        Theme fallbackTheme(dir.filePath("no-omarchy-theme"));
+        QVERIFY(fallbackTheme.colors().contains("lighter_background"));
+        QVERIFY(fallbackTheme.colors().value("lighter_background").value<QColor>() != fallbackTheme.background());
+
+        // CLI rejects unknown flags instead of silently opening the GUI, while allowing Qt flags.
+        char prog[] = "chitra";
+        char badFlag[] = "--not-a-flag";
+        char qtFlag[] = "-platform";
+        char *badArgv[] = {prog, badFlag};
+        char *qtArgv[] = {prog, qtFlag};
+        QVERIFY(cli::isCliInvocation(2, badArgv));
+        QVERIFY(!cli::isCliInvocation(2, qtArgv));
+
+        // Missing sidecar with autoStartICloud=true transitions to explicit sidecar_missing state.
+        chitra::Backend::Options missingOpts;
+        missingOpts.dataDir = dir.filePath("data-missing");
+        missingOpts.cacheDir = dir.filePath("cache-missing");
+        missingOpts.sessionDir = dir.filePath("session-missing");
+        missingOpts.syncExecutable = QString();
+        missingOpts.autoStartICloud = true;
+        FakeFilePicker picker;
+        chitra::Backend missingBackend(missingOpts, &picker);
+        QCOMPARE(missingBackend.authState(), QString("sidecar_missing"));
+        QVERIFY(missingBackend.appVersion().contains(QStringLiteral(CHITRA_VERSION)));
     }
 
 };

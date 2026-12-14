@@ -9,11 +9,11 @@ Item {
     signal authenticationRequested()
     implicitHeight: body.implicitHeight
 
-    readonly property bool needsAttention: ["needs_login", "session_expired", "needs_2fa", "adp_blocked", "account_mismatch"].includes(backend.authState)
+    readonly property bool needsAttention: ["needs_login", "session_expired", "needs_2fa", "adp_blocked", "account_mismatch", "sidecar_missing"].includes(backend.authState)
     readonly property bool working: backend.syncBusy && backend.syncPhase !== "scanning"
     readonly property string coreState: needsAttention ? "attention"
         : backend.authState === "offline" ? "unreachable"
-        : backend.authState === "resuming" || backend.authState === "clearing_library" ? "syncing"
+        : backend.authState === "resuming" || backend.authState === "signing_in" || backend.authState === "verifying_2fa" || backend.authState === "clearing_library" ? "syncing"
         : backend.syncPaused ? (working ? "syncing" : "paused")
         : working ? "syncing" : "connected"
     readonly property color stateColor: coreState === "attention"
@@ -26,10 +26,13 @@ Item {
             if (backend.authState === "needs_2fa") return qsTr("Verification required")
             if (backend.authState === "adp_blocked") return qsTr("iCloud access blocked")
             if (backend.authState === "account_mismatch") return qsTr("Different Apple Account")
+            if (backend.authState === "sidecar_missing") return qsTr("iCloud sync unavailable")
             return qsTr("Sign in to iCloud")
         }
         if (coreState === "unreachable") return qsTr("Can’t reach iCloud")
         if (backend.authState === "resuming") return qsTr("Connecting to iCloud…")
+        if (backend.authState === "signing_in") return qsTr("Signing in to iCloud…")
+        if (backend.authState === "verifying_2fa") return qsTr("Verifying code…")
         if (backend.authState === "clearing_library") return qsTr("Removing the old library…")
         if (backend.syncPaused) return working ? qsTr("Pausing library updates…") : qsTr("Library updates paused")
         if (backend.syncPhase === "crawl")
@@ -50,7 +53,8 @@ Item {
     readonly property bool offersPause: coreState === "syncing" && backend.syncPhase === "crawl" && !backend.syncPaused
     readonly property string attentionActionText: backend.authState === "adp_blocked" ? qsTr("Retry")
         : backend.authState === "needs_2fa" ? qsTr("Enter Code")
-        : backend.authState === "account_mismatch" ? qsTr("Choose…") : qsTr("Sign in to iCloud")
+        : backend.authState === "account_mismatch" ? qsTr("Choose…")
+        : backend.authState === "sidecar_missing" ? qsTr("Diagnostics") : qsTr("Sign in to iCloud")
     readonly property bool controlFocused: quickAction.activeFocus || statusButton.activeFocus || attentionAction.activeFocus
     readonly property bool detailsOpen: details.opened
     function coreLabel(state) {

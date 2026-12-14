@@ -17,10 +17,12 @@
 #include <QLocale>
 #include <QMetaObject>
 #include <QPair>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSettings>
 #include <QStorageInfo>
 #include <QStandardPaths>
+#include <QSysInfo>
 #include <QUrl>
 
 #include <algorithm>
@@ -38,6 +40,17 @@
 namespace chitra {
 
 namespace {
+
+QString redactLogLine(QString line) {
+    const QString home = QDir::homePath();
+    if (!home.isEmpty() && home != QLatin1String("/")) {
+        line.replace(home + QLatin1Char('/'), QStringLiteral("~/"));
+        line.replace(home, QStringLiteral("~"));
+    }
+    static const QRegularExpression emailRe(QStringLiteral(R"(([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*(@[A-Za-z0-9.-]+\.[A-Za-z]{2,}))"));
+    line.replace(emailRe, QStringLiteral("\\1***\\2"));
+    return line;
+}
 
 bool isBusyPhase(const QString &phase) {
     return phase == QLatin1String("crawl")
@@ -368,8 +381,14 @@ void Backend::initialize(bool autoStartICloud) {
     if (m_loader)
         m_loader->startAlbumsRead();
 
-    if (autoStartICloud && !m_opts.syncExecutable.isEmpty())
-        m_icloudSource->start(true);
+    if (autoStartICloud) {
+        if (!m_opts.syncExecutable.isEmpty()) {
+            m_icloudSource->start(true);
+        } else {
+            m_authState = QStringLiteral("sidecar_missing");
+            emit authChanged();
+        }
+    }
 }
 
 ThumbImageProvider *Backend::createImageProvider() {
@@ -3296,8 +3315,53 @@ void Backend::reformatDates() {
     }
 }
 
+QString Backend::appVersion() const {
+    const QString commit = QStringLiteral(CHITRA_GIT_COMMIT);
+    return commit.isEmpty()
+        ? QStringLiteral(CHITRA_VERSION)
+        : QStringLiteral("%1 (%2)").arg(QStringLiteral(CHITRA_VERSION), commit);
+}
+
+void Backend::copyDiagnostics() {
+    QStringList lines;
+    lines << QStringLiteral("Chitra: %1").arg(appVersion());
+    lines << QStringLiteral("Qt: %1 (platform: %2)").arg(QString::fromLatin1(qVersion()), QGuiApplication::platformName());
+    lines << QStringLiteral("OS: %1 (%2)").arg(QSysInfo::prettyProductName(), QSysInfo::currentCpuArchitecture());
+#ifdef CHITRA_HAVE_LIBHEIF
+    lines << QStringLiteral("HEIF tiled decode: compiled-in");
+#else
+    lines << QStringLiteral("HEIF tiled decode: fallback");
+#endif
+    lines << QStringLiteral("Auth: %1 | Sync: %2 | Paused: %3")
+                 .arg(m_authState, m_syncPhase, m_syncPaused ? QStringLiteral("yes") : QStringLiteral("no"));
+    lines << QStringLiteral("Sidecar: %1").arg(m_opts.syncExecutable.isEmpty() ? QStringLiteral("missing") : QStringLiteral("configured"));
+    lines << QStringLiteral("Cache: %1 MB thumbs, %2 MB originals (limit %3 GB, auto=%4)")
+                 .arg(cacheThumbMb(), 0, 'f', 1)
+                 .arg(cacheOriginalsMb(), 0, 'f', 1)
+                 .arg(cacheLimitInForceGb(), 0, 'f', 1)
+                 .arg(cacheLimitGb() == 0 ? QStringLiteral("yes") : QStringLiteral("no"));
+    if (!m_debugLogs.isEmpty()) {
+        lines << QString();
+        lines << QStringLiteral("Recent redacted log:");
+        const int start = qMax(0, m_debugLogs.size() - 50);
+        for (int i = start; i < m_debugLogs.size(); ++i)
+            lines << redactLogLine(m_debugLogs.at(i));
+    }
+    if (QClipboard *cb = QGuiApplication::clipboard())
+        cb->setText(lines.join(QLatin1Char('\n')));
+    setNotice(tr("Diagnostics copied to clipboard. Review before sharing."));
+}
+
+void Backend::reportPlaybackError(const QString &message) {
+    const QString cleaned = message.trimmed();
+    if (cleaned.isEmpty())
+        setError(tr("Video playback unavailable. Check that Qt Multimedia and FFmpeg codecs are installed."));
+    else
+        setError(tr("Playback error: %1").arg(cleaned));
+}
+
 void Backend::appendDebugLog(const QString &line) {
-    const QString trimmed = line.trimmed();
+    const QString trimmed = redactLogLine(line.trimmed());
     if (trimmed.isEmpty())
         return;
     const QString formatted = trimmed.startsWith(QLatin1Char('['))

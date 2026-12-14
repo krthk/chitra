@@ -21,12 +21,28 @@ reverse engineer the combined work to debug those modifications. Qt source is
 available from [Qt's source archives](https://download.qt.io/archive/qt/) and your
 distribution's source packages. Chitra does not modify or bundle Qt itself.
 
+## libheif
+
+Zoomed HEIC region decoding compiles against `libheif` headers (`<libheif/heif.h>`)
+and dynamically loads the distribution's `libheif.so.1` shared library at runtime
+when first needed. `libheif` is licensed under the GNU Lesser General Public License
+version 3 or later (LGPL-3.0-or-later). Chitra does not modify or bundle `libheif`;
+you may replace the system `libheif` shared library with an interface-compatible
+version and debug those modifications.
+
+## Distribution & Python dependencies
+
 Image-format and multimedia plugins, codecs, SQLite and their dependencies are
 provided separately by the distribution under their respective licenses. Python
-dependencies, including [pyicloud](https://github.com/timlaing/pyicloud) (MIT),
-retain their license files in their installed package metadata. Redistributors
-who bundle additional libraries must preserve their notices and meet their
-source-distribution requirements.
+dependencies for `chitra-sync`, including [pyicloud](https://github.com/timlaing/pyicloud)
+(MIT), retain their license files in their installed `.dist-info` metadata. Prebuilt
+Arch packages (`.pkg.tar.zst`) bundle the locked Python virtual environment under
+`/usr/lib/chitra/sync/.venv`, which includes third-party PyPI packages under MIT,
+Apache-2.0 (`requests`, `tzdata`, `cryptography`), BSD-2-Clause (`fido2`),
+BSD-3-Clause (`cryptography`, `protobuf`, `idna`, `pycparser`, `secretstorage`),
+MPL-2.0 (`certifi`), and PSF-2.0 (`typing-extensions`). Redistributors who bundle
+additional libraries must preserve their notices and meet their source-distribution
+requirements.
 
 ## GeoNames
 

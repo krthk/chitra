@@ -1,5 +1,8 @@
 blank_issues_enabled: true
 contact_links:
+  - name: Questions, Linux setup help & feedback
+    url: https://github.com/krthk/chitra/discussions
+    about: Ask questions, share feedback, or get help running Chitra on your distro.
   - name: Security problem
     url: https://github.com/krthk/chitra/security/advisories/new
     about: Report it privately. Please don't open a public issue.

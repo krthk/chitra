@@ -177,8 +177,12 @@ Item {
         objectName: "videoOutput"
         anchors.fill: parent
         fillMode: VideoOutput.PreserveAspectFit
-        endOfStreamPolicy: VideoOutput.KeepLastFrame
         visible: root.frameReady && !root.hasError
+        // endOfStreamPolicy requires Qt 6.9+; set dynamically so Qt 6.4-6.8 still loads video.
+        Component.onCompleted: {
+            if ("endOfStreamPolicy" in videoOut && VideoOutput.KeepLastFrame !== undefined)
+                videoOut.endOfStreamPolicy = VideoOutput.KeepLastFrame
+        }
     }
 
     // Click on the video surface toggles play/pause (disabled in Live Photo mode so press-and-hold works).

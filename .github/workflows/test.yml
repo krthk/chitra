@@ -25,6 +25,7 @@ jobs:
         # both on one runner (bench/benchlib.py); separate jobs keep each under ~8 min.
         profile: [pr, sanitizer, bench-runtime, bench-static]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     # ci/setup-arch.sh moves every package to the snapshot in ci/arch-snapshot, so the
     # tag only decides how much is downloaded. `bin/qa --container` uses the same setup.
     container: archlinux:base
@@ -41,6 +42,8 @@ jobs:
       # installed from the pinned snapshot. The second checkout below makes a real clone.
       - name: Fetch CI environment definition
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Restore pinned packages
         id: packages
@@ -64,6 +67,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       # checkout's own safe.directory entry is gone once it finishes; the bench steps
       # below run git as root before the tree is handed to the test user.
@@ -159,6 +163,7 @@ jobs:
     needs: validate
     if: github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.validate.result == 'success'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
       issues: write
@@ -166,6 +171,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: qa-bench-*-${{ github.sha }}
