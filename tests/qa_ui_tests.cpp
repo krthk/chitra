@@ -6988,8 +6988,9 @@ private slots:
                 missingPath = QDir(folder).filePath("missing.png");
                 if (!writeFile(corruptPath, "not a valid png file"))
                     return false;
-                if (!db.upsertSource({"local:err", "local", "Local",
-                                      QString("{\"rootPath\":\"%1\"}").arg(folder), 0, 0}))
+                // No rootPath: a startup scan would add the same files again under another source,
+                // and the copy without a cached thumbnail can take the tile about to be clicked.
+                if (!db.upsertSource({"local:err", "local", "Local", "{}", 0, 0}))
                     return false;
                 chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
                 QImage blue(120, 90, QImage::Format_RGB32);
@@ -7030,6 +7031,7 @@ private slots:
             QTRY_VERIFY(ui.visibleTile("local:err|corrupt"));
             doubleClick(ui.window, ui.visibleTile("local:err|corrupt"));
             QTRY_VERIFY(ui.backend->viewerOpen());
+            QCOMPARE(ui.backend->viewerAsset().value("compositeKey").toString(), QString("local:err|corrupt"));
             QTRY_COMPARE(viewerImg->property("status").toInt(), 3); // Image.Error
             QTRY_VERIFY(pill->isVisible());
             waitForPlaced(ui.window, pill);
