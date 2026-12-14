@@ -80,7 +80,7 @@
     {
       "id": "map",
       "name": "Browse Places on the map",
-      "qt": ["chitra_ui_tests::mapViewClusterZoomDrawerAndViewerRoundTrip", "chitra_ui_tests::mapFilmstripTouchpadScroll", "chitra_tests::mapControllerProjectionClusteringZoomAndTileCache"]
+      "qt": ["chitra_ui_tests::mapViewClusterZoomDrawerAndViewerRoundTrip", "chitra_ui_tests::mapPlaceSearchAlignmentAndInput", "chitra_ui_tests::mapFilmstripTouchpadScroll", "chitra_tests::mapControllerProjectionClusteringZoomAndTileCache"]
     }
   ]
 }
