@@ -46,8 +46,8 @@ Item {
     readonly property string detailText: needsAttention ? authMessage
         : coreState === "unreachable" ? qsTr("Photos already on this computer remain available.")
         : backend.authState === "clearing_library" ? ""
-        : backend.syncPaused ? qsTr("Library updates stay paused until you resume, including after restarting Chitra.")
-        : working ? "" : qsTr("Chitra checks for changes when you return to the app or press R.")
+        : backend.syncPaused ? qsTr("New photos and changes won’t appear until you resume.")
+        : ""
     // Only a full crawl lasts long enough to be worth pausing from the header. Quick checks on
     // every focus would make the button flash, so they leave pausing to the details popup.
     readonly property bool offersPause: coreState === "syncing" && backend.syncPhase === "crawl" && !backend.syncPaused
@@ -126,8 +126,8 @@ Item {
                 onVisibleChanged: if (!visible && activeFocus && statusButton.visible) statusButton.forceActiveFocus(Qt.TabFocusReason)
                 Layout.preferredWidth: status.offersPause ? 32 : implicitWidth
                 text: status.coreState === "unreachable" ? qsTr("Retry") : backend.syncPaused ? qsTr("Resume") : ""
-                Accessible.name: status.coreState === "unreachable" ? qsTr("Retry iCloud connection") : backend.syncPaused ? qsTr("Resume sync") : qsTr("Pause sync")
-                Accessible.description: qsTr("Photos and videos still download while library updates are paused.")
+                Accessible.name: status.coreState === "unreachable" ? qsTr("Retry iCloud connection") : backend.syncPaused ? qsTr("Resume library updates") : qsTr("Pause library updates")
+                Accessible.description: status.coreState === "unreachable" ? qsTr("Photos already on this computer remain available.") : qsTr("Photos you open can still download.")
                 ToolTip.visible: hovered
                 ToolTip.delay: 400
                 ToolTip.text: Accessible.name + (status.coreState === "unreachable" ? "" : " (Shift+R)") + "\n" + Accessible.description
@@ -169,61 +169,45 @@ Item {
             }
         }
 
-        Rectangle {
-            id: attention
-            objectName: "syncAttention"
-            visible: status.needsAttention
-            Layout.fillWidth: true
-            implicitHeight: attentionColumn.implicitHeight + 24
-            color: theme.colors.lighter_background || theme.background
-            radius: Math.min(6, theme.radius)
-            border.color: status.stateColor
-            ColumnLayout {
-                id: attentionColumn
-                anchors.fill: parent
-                anchors.margins: 12
-                spacing: 8
-                Label {
-                    textFormat: Text.PlainText
-                    text: status.statusText
-                    Layout.fillWidth: true
-                    font.pixelSize: 12
-                    font.bold: true
-                    color: theme.foreground
-                    wrapMode: Text.Wrap
-                }
-                Label {
-                    textFormat: Text.PlainText
-                    text: status.authMessage
-                    Layout.fillWidth: true
-                    font.pixelSize: 12
-                    color: theme.foreground
-                    wrapMode: Text.Wrap
-                }
-                ActionButton {
-                    id: attentionAction
-                    objectName: "syncAttentionAction"
-                    Layout.fillWidth: true
-                    text: status.attentionActionText
-                    onClicked: status.authenticationRequested()
-                    background: Rectangle {
-                        color: attentionAction.down ? Qt.darker(theme.accent, 1.1) : theme.accent
-                        radius: Math.min(5, theme.radius)
-                        border.width: attentionAction.activeFocus ? 2 : 0
-                        border.color: theme.foreground
-                    }
-                    contentItem: Label {
-                        text: attentionAction.text
-                        font: attentionAction.font
-                        color: theme.accentForeground
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                        wrapMode: Text.Wrap
-                    }
-                }
+    }
+
+    component MenuAction: ActionButton {
+        id: action
+        property string shortcut: ""
+        property bool prominent: false
+        Layout.fillWidth: true
+        implicitHeight: Math.max(34, contentItem.implicitHeight + topPadding + bottomPadding)
+        Accessible.name: text
+        Keys.onTabPressed: details.moveFocus(1, false)
+        Keys.onBacktabPressed: details.moveFocus(-1, false)
+        background: Rectangle {
+            radius: Math.min(5, theme.radius)
+            color: action.prominent ? (action.down ? Qt.darker(theme.accent, 1.1) : theme.accent)
+                : action.down || action.hovered ? theme.colors.selection : "transparent"
+            border.width: action.activeFocus ? 1 : 0
+            border.color: action.prominent ? theme.foreground : theme.accent
+        }
+        contentItem: RowLayout {
+            spacing: 8
+            opacity: action.enabled ? 1 : 0.5
+            Label {
+                objectName: action.objectName + "Label"
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                text: action.text
+                font: action.font
+                color: action.prominent ? theme.accentForeground : theme.foreground
+                wrapMode: Text.Wrap
+            }
+            Label {
+                objectName: action.objectName + "Shortcut"
+                visible: text !== ""
+                text: action.shortcut
+                color: action.prominent ? theme.accentForeground : theme.foreground
+                opacity: 0.75
+                font.pixelSize: 11
             }
         }
-
     }
 
     Popup {
@@ -239,6 +223,23 @@ Item {
         modal: false
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
         property bool fromKeyboard: false
+        property bool authenticateOnClose: false
+        function actions() {
+            return [attentionAction, refreshAction, updatesAction].filter(action => action.visible && action.enabled)
+        }
+        function focusAction(index) {
+            const items = actions()
+            if (items.length > 0)
+                items[(index + items.length) % items.length].forceActiveFocus(Qt.TabFocusReason)
+        }
+        function moveFocus(step, wrap) {
+            const items = actions()
+            const index = items.findIndex(action => action.activeFocus) + step
+            if (!wrap && (index < 0 || index >= items.length))
+                closeToStatus()
+            else
+                focusAction(index)
+        }
         function closeToStatus() {
             fromKeyboard = true
             close()
@@ -246,11 +247,18 @@ Item {
         onAboutToShow: fromKeyboard = statusButton.activeFocus
         onOpened: {
             if (fromKeyboard)
-                updatesSwitch.forceActiveFocus(Qt.TabFocusReason)
+                focusAction(0)
             else
                 contentItem.forceActiveFocus(Qt.PopupFocusReason)
         }
-        onClosed: if (fromKeyboard && statusButton.visible) statusButton.forceActiveFocus(Qt.PopupFocusReason)
+        onClosed: {
+            if (fromKeyboard && statusButton.visible)
+                statusButton.forceActiveFocus(Qt.PopupFocusReason)
+            if (authenticateOnClose) {
+                authenticateOnClose = false
+                status.authenticationRequested()
+            }
+        }
         background: Rectangle {
             color: theme.background
             border.color: theme.colors.muted || theme.foreground
@@ -261,7 +269,28 @@ Item {
             // Popups live in the window overlay, outside the mirrored sidebar.
             LayoutMirroring.enabled: status.LayoutMirroring.enabled
             LayoutMirroring.childrenInherit: true
-            Keys.onTabPressed: updatesSwitch.forceActiveFocus(Qt.TabFocusReason)
+            Keys.onTabPressed: details.moveFocus(1, false)
+            Keys.onBacktabPressed: details.moveFocus(-1, false)
+            Keys.onDownPressed: details.moveFocus(1, true)
+            Keys.onUpPressed: details.moveFocus(-1, true)
+            Keys.onShortcutOverride: event => {
+                if (event.key === Qt.Key_Home || event.key === Qt.Key_End
+                    || (event.key === Qt.Key_R && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))))
+                    event.accepted = true
+            }
+            Keys.onPressed: event => {
+                if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
+                    details.focusAction(event.key === Qt.Key_Home ? 0 : -1)
+                    event.accepted = true
+                } else if (event.key === Qt.Key_R && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
+                    details.close()
+                    if (event.modifiers & Qt.ShiftModifier)
+                        backend.toggleSyncPaused()
+                    else
+                        backend.refreshNow()
+                    event.accepted = true
+                }
+            }
             spacing: 8
             Label {
                 objectName: "syncStatusLabel"
@@ -282,53 +311,50 @@ Item {
                 font.pixelSize: 12
                 wrapMode: Text.Wrap
             }
-            ActionButton {
-                id: updatesSwitch
-                objectName: "syncUpdatesSwitch"
-                Layout.fillWidth: true
-                text: qsTr("Library updates")
-                leftPadding: 6
-                rightPadding: 6
-                font.pixelSize: 13
-                Accessible.role: Accessible.CheckBox
-                Accessible.name: text
-                Accessible.checkable: true
-                Accessible.checked: !backend.syncPaused
-                Keys.onTabPressed: details.closeToStatus()
-                Keys.onBacktabPressed: details.closeToStatus()
-                onClicked: backend.toggleSyncPaused()
-                contentItem: RowLayout {
-                    spacing: 8
-                    Label {
-                        objectName: "syncUpdatesLabel"
-                        text: updatesSwitch.text
-                        font: updatesSwitch.font
-                        color: theme.foreground
-                        Layout.fillWidth: true
-                        elide: Text.ElideRight
-                    }
-                    Rectangle {
-                        objectName: "syncUpdatesTrack"
-                        implicitWidth: 30
-                        implicitHeight: 18
-                        radius: height / 2
-                        color: backend.syncPaused ? "transparent" : theme.accent
-                        border.width: backend.syncPaused ? 1 : 0
-                        border.color: theme.foreground
-                        Rectangle {
-                            readonly property bool atRight: backend.syncPaused === status.LayoutMirroring.enabled
-                            x: atRight ? parent.width - width - 3 : 3
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 12
-                            height: 12
-                            radius: 6
-                            color: backend.syncPaused ? theme.foreground : theme.accentForeground
-                        }
+            MenuAction {
+                id: attentionAction
+                objectName: "syncAttentionAction"
+                visible: status.needsAttention || status.coreState === "unreachable"
+                prominent: true
+                text: status.coreState === "unreachable" ? qsTr("Retry") : status.attentionActionText
+                onClicked: {
+                    if (status.needsAttention) {
+                        details.authenticateOnClose = true
+                        details.close()
+                    } else {
+                        details.close()
+                        backend.retryAuth()
                     }
                 }
             }
+            MenuAction {
+                id: refreshAction
+                objectName: "syncRefreshAction"
+                visible: !status.needsAttention && status.coreState !== "unreachable" && !backend.syncPaused
+                enabled: backend.authState === "authenticated" && !status.working
+                text: qsTr("Check now")
+                shortcut: "R"
+                onClicked: {
+                    details.close()
+                    backend.refreshNow()
+                }
+            }
+            MenuAction {
+                id: updatesAction
+                objectName: "syncUpdatesAction"
+                visible: !status.needsAttention && status.coreState !== "unreachable"
+                enabled: backend.authState !== "clearing_library"
+                text: backend.syncPaused ? qsTr("Resume library updates") : qsTr("Pause library updates")
+                shortcut: "Shift+R"
+                onClicked: {
+                    details.close()
+                    backend.toggleSyncPaused()
+                }
+            }
             Label {
-                text: qsTr("Photos and videos still download while library updates are paused.") + " " + qsTr("Shift+R pauses or resumes library updates.")
+                objectName: "syncDownloadNote"
+                visible: backend.syncPaused && backend.authState === "authenticated"
+                text: qsTr("Photos you open can still download.")
                 Layout.fillWidth: true
                 color: theme.foreground
                 opacity: 0.75
