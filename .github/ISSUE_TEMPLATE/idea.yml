@@ -6,6 +6,7 @@ body:
     attributes:
       value: |
         Chitra keeps a small scope. Please check the [non-goals and parked items](https://github.com/krthk/chitra/blob/master/docs/product.md#parked--dropped) first.
+        This page is public. Don't include personal photos, account details or session files. The maintainer assigns priority and size during triage.
   - type: textarea
     id: problem
     attributes:
@@ -17,3 +18,10 @@ body:
     id: idea
     attributes:
       label: What would help?
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Outcome and workaround
+      description: How would you know this helped? How often do you need it, and what do you do today?
+    validations:
+      required: true
