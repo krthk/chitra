@@ -6366,7 +6366,7 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
-    void placesSearchDoesNotTriggerGlobalShortcutsAndFooterOpensDialogs() {
+    void placesSearchDoesNotTriggerGlobalShortcutsAndKeysOpenDialogs() {
         UiHarness ui;
         ui.localFolders = false;
         QVERIFY(ui.init("places-search", "en", false, [&](const QString &dataDir, const QString &rootDir) {
@@ -6417,21 +6417,15 @@ private slots:
         pressChar(ui.window, 'P');
         QTRY_COMPARE(ui.backend->activeView(), QString("all"));
 
-        // 2. Discoverable sidebar footer opens Shortcuts (?) and Diagnostics (D) with version + Copy Diagnostics.
-        auto *shortcutsBtn = named(ui.root, "sidebarShortcutsButton");
-        auto *diagBtn = named(ui.root, "sidebarDiagnosticsButton");
-        QVERIFY(shortcutsBtn && diagBtn);
-        QVERIFY(inViewport(shortcutsBtn, ui.root));
-        QVERIFY(inViewport(diagBtn, ui.root));
-
-        click(ui.window, shortcutsBtn);
+        // 2. ? opens Shortcuts and D opens Diagnostics with version + Copy Diagnostics.
+        pressChar(ui.window, '?');
         auto *help = ui.window->findChild<QObject *>("help");
         QVERIFY(help);
         QTRY_VERIFY(help->property("opened").toBool());
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
 
-        click(ui.window, diagBtn);
+        pressChar(ui.window, 'D');
         QTRY_VERIFY(diagnostics->property("opened").toBool());
         auto *diagContent = qvariant_cast<QQuickItem *>(diagnostics->property("contentItem"));
         QVERIFY(diagContent);
