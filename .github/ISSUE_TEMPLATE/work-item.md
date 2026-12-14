@@ -2,11 +2,13 @@
 name: Maintainer or agent work item
 about: A scoped bug, improvement, investigation or owner decision
 title: ""
+type: Task
 labels: ""
 assignees: ""
 ---
 
-<!-- Follow docs/issues.md. Apply actual intent, priority and size labels before
+<!-- Follow docs/issues.md. Set the native Type (default Task; change to Bug or
+Feature when appropriate) and apply actual intent, priority and size labels before
 submitting; add needs-decision or other risk labels when applicable. For CLI use,
 copy only the body below. No secrets, personal metadata or real-library images. -->
 
@@ -18,6 +20,7 @@ job. Investigations: what is unknown. State what you haven't verified. -->
 
 ## Triage
 
+- Type (also set the GitHub field):
 - Area:
 - Priority and why:
 - Size and uncertainty (including verification):

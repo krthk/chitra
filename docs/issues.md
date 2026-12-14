@@ -32,9 +32,24 @@ Examples: fixing cancelled exports also needs cancellation tests; adding export
 presets is separate. Correcting stale export instructions can ride along as a
 docs commit; changing account/cache ownership cannot.
 
-## Labels and triage
+## Type, labels and triage
 
-Every triaged issue has these **actual GitHub labels**, not just words in its body:
+Every triaged issue has exactly one native **Type** (`Bug`, `Feature` or `Task`),
+plus the actual GitHub labels below. Writing a Type in the body does not set the field.
+
+| Type | Use for |
+|---|---|
+| `Bug` | Confirmed incorrect behavior or a regression |
+| `Feature` | A new user-facing capability |
+| `Task` | Bounded investigations, owner decisions, documentation, maintenance and QA infrastructure |
+
+Classify by the deliverable, not the title prefix or a label alone. For example,
+reproducing a suspected playback leak is a Task; fixing a confirmed playback
+defect is a Bug. Reclassify when investigation changes the scope. Use the three
+default Types; do not add custom ones.
+
+Keep existing `bug`/`enhancement` labels for compatibility with current tooling.
+Type does not replace priority, size, risk or readiness labels.
 
 | Dimension | Rule |
 |---|---|
@@ -70,14 +85,15 @@ verifiable issues. If the solution is unknown, estimate a bounded investigation
 and its deliverable instead of guessing an implementation size. Mark estimates
 as provisional when uncertainty remains.
 
-Agents and maintainers apply labels when creating issues. External reporters
+Agents and maintainers set Type and apply labels when creating issues. External reporters
 describe impact; they need not estimate engineering effort or know the roadmap.
 Maintainers triage their reports before pickup. New reports and automated alerts
-may temporarily lack priority/size; they are **untriaged**, not ready work.
-Automation must preserve human labels when updating an existing issue. An alert
+may temporarily lack Type/priority/size; they are **untriaged**, not ready work.
+Automation must preserve human Type and labels when updating an existing issue. An alert
 with unknown scope needs triage, not an invented size.
 
-The public forms supply intent labels. Form answers become issue text; they
+The public forms supply default Types and intent labels; maintainers may reclassify
+them during triage. Form answers become issue text; they
 do not dynamically assign priority/size labels ([GitHub form syntax](https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/syntax-for-issue-forms)).
 This rubric is a review rule, not automated enforcement. CLI/API-created issues
 also need review; disabling blank issues would not enforce their contents.
@@ -94,7 +110,7 @@ idea forms collect reports which a maintainer can develop into ready work.
   version/commit, and minimal reproduction or sanitized evidence. Distinguish
   observed facts from hypotheses. For features, describe the unmet job. Say what
   was not reproduced or checked.
-- **Triage:** affected area, priority rationale, size and uncertainty, impact,
+- **Triage:** Type, affected area, priority rationale, size and uncertainty, impact,
   workaround, and release-blocking status where relevant.
 - **Scope and links:** one outcome, explicit exclusions, source PR/issue,
   duplicates checked and dependencies. Name the discovery's origin so the next
@@ -122,20 +138,21 @@ and metadata as well as text before publishing.
 ## Create, pick up and close
 
 1. Search for duplicates and check [product scope](product.md#parked--dropped).
-2. Apply the scope rule above. For a new issue, fill the template and choose real
-   labels. External contributors still need the owner's agreement before coding.
-3. Review the body, labels and attachments for privacy and missing evidence.
+2. Apply the scope rule above. For a new issue, fill the template, set Type
+   and apply real labels. External contributors still need the owner's agreement
+   before coding.
+3. Review the body, Type, labels and attachments for privacy and missing evidence.
 4. Create with a body file so Markdown/newlines survive shell quoting:
 
    ```sh
-   gh issue create --title 'fix(viewer): explain unavailable media offline' \
+   gh issue create --type Bug --title 'fix(viewer): explain unavailable media offline' \
      --label bug --label P2 --label size:S --body-file /tmp/chitra-issue.md
    ```
 
    Copy the template body without its YAML front matter, fill every applicable
-   section, and replace the example's title and labels with your own.
-5. Read back the created issue (`gh issue view N --json title,body,labels`) and
-   link it from the source task. Before pickup, ensure scope, labels, acceptance
+   section, and replace the example's title, Type and labels with your own.
+5. Read back Type, labels and body with `gh api repos/krthk/chitra/issues/N`.
+   Link the created issue from the source task. Before pickup, ensure scope, Type, labels, acceptance
    checks and owner decisions are complete, and no other agent has claimed it.
 6. During work, update the issue if scope, evidence or estimates change. A blocked
    issue stays open. Priorities and estimates can change with new evidence; say why.
@@ -145,6 +162,6 @@ and metadata as well as text before publishing.
    Close duplicates with a canonical link; rejected work with the owner's reason.
    Record owner decisions in `product.md` and link any implementation follow-up.
 
-When reviewing the backlog, triage missing labels first, then recheck stale
+When reviewing the backlog, triage missing Type/labels first, then recheck stale
 issues against current behavior and decisions. Preserve their history and
 feature IDs. Don't guess priorities or close old issues without evidence.

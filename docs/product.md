@@ -22,7 +22,8 @@ IDs such as `F1.1` stay in issue titles so older commits and docs still resolve.
 5. Follow the [issue rubric](issues.md) for discoveries: required work stays in
    scope, small verified cleanups may ride along separately, and independent
    outcomes get their own issue. Never reuse feature IDs. Pick up only triaged
-   issues with priority, size, intent and verifiable acceptance criteria.
+   issues with a Type (Bug, Feature or Task), priority, size, intent and verifiable
+   acceptance criteria.
 
 ---
 
@@ -153,6 +154,13 @@ These are **out of scope**. Agents should push back if asked to build them witho
 ## Owner decisions
 
 These decisions explain why the backlog looks the way it does. Don't reopen them without the owner.
+
+**Q26. Native issue Types (#205).** ✅ **Decided (2026-12-14):** Use exactly one
+of GitHub’s default Bug, Feature or Task Types on every triaged issue. Bug is
+confirmed incorrect behavior, Feature is a new user-facing capability, and Task
+is investigation, documentation, maintenance, QA infrastructure or an owner
+decision. Keep existing labels for compatibility; no custom Types. This does
+not decide the priority semantics in #196.
 
 **QA timing authority (#84).** ✅ **Decided (2026-12-10):** Use hosted CI with timing gates supported by calibration evidence. Structural and memory comparisons gate PRs on the same runner; timing metrics gate only where repeated measurements support useful sensitivity. Other timings remain explicit reports. Defer dedicated performance hardware until evidence shows a need. `bin/qa ci` is optional.
 
