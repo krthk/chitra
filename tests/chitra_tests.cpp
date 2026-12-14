@@ -4687,8 +4687,7 @@ private slots:
 
     // Album queries must walk an album's memberships and look each photo up by key,
     // never the whole library per album. Without ANALYZE statistics SQLite picked the
-    // library index instead: 420 ms per album list (on the GUI thread, after every sync
-    // batch and on every sort change) and tens of ms per album open on a 66k library.
+    // library index instead, taking hundreds of ms per album list on large libraries.
     // With 120k photos and 40 tiny albums the right plan takes about a millisecond and
     // the wrong one about a second on any machine, so the limits here hold under sanitizers too.
     void albumQueriesScaleWithAlbumSizeNotLibrarySize() {

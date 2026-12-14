@@ -658,7 +658,7 @@ QVector<AlbumInfo> CatalogDb::listAlbums(const QString &sourceFilter) const {
     // One pass over album_assets for every album's live count and newest activity.
     // CROSS JOIN pins the join order: walk the memberships and look each asset up by
     // primary key. Left to itself (no ANALYZE stats) SQLite walked every library asset
-    // per album instead, 420 ms for 38 albums on a 66k library (#perf).
+    // per album instead, taking hundreds of ms on large multi-album libraries (#perf).
     QString sql = QStringLiteral(
         "SELECT al.source_id, al.album_id, al.zone_name, al.kind, al.title, al.parent_id, "
         "       al.position, al.sort_ascending, al.cover_asset_id, "
