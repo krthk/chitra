@@ -400,8 +400,8 @@ the same time, and hands unfinished work from one to another.
   `./bin/qa release` and the [release checklist](.agents/skills/chitra-qa/checklists/release.md).
 - Deferred phases, follow-ups and feature requests become GitHub issues
   using the [issue rubric](docs/issues.md) and [work-item template](.github/ISSUE_TEMPLATE/work-item.md).
-  Apply actual intent, priority (`P0`–`P4`, `future`) and `size:` labels, include
-  evidence and verifiable acceptance criteria, and link the source task. Keep
+  Set exactly one native Type (`Bug`, `Feature`, `Task`) and apply actual intent,
+  priority (`P0`–`P4`, `future`) and `size:` labels. Include evidence and verifiable acceptance criteria, and link the source task. Keep
   required correctness/tests/docs in scope; small verified cleanups follow the
   kaizen rule above. Never reuse a feature ID; new issues don't need one.
 
