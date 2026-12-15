@@ -154,6 +154,7 @@ PR pass. Invariants:
 | `share/basemap/world.cbm` | Offline map, built by `tools/basemap/build_basemap.py` |
 | `sync/` | `chitra-sync` sidecar (uv project): `server.py` (protocol + sync), `db.py`, `schema.py`, `probe.py`; tests in `sync/tests` with a fake CloudKit |
 | `tests/` | `chitra_tests.cpp` (backend/model), `qa_ui_tests.cpp` (real window input against `Main.qml`), `migration_tests.cpp`, `test_qa.py` |
+| `fixtures/cc0/` | Curated 100-item CC0 1.0 media pack (92 photos, 4 Live Photos, 4 videos + `manifest.json`) used by `./bin/qa shot`, `./bin/qa try`, `./bin/qa pr`/`release` showcase PNGs, and docs; excluded from release tarballs via `.gitattributes` |
 | `bench/` | 300k synthetic fixture generator, callgrind hot paths, bench lib (base-vs-head gate), `noise.json` (A/A noise), `calibrate.py` |
 | `bin/` | `build`, `test`, `qa`, `bench`, `sync-scale` entry points |
 | `scripts/` | QA runner implementation (`qa.py`, smoke, lint, migrations, live probe) |
@@ -292,6 +293,10 @@ handed to you by another agent):
 4. **Ship.** When the work is complete and the full suite passes, check the diff for
    private details, commit, push your branch and open a PR (following the template)
    without waiting to be asked, then see its CI through to green.
+   For any visible UI change, generate PR screenshots with `./bin/qa shot --view ... --theme both`
+   (using the curated CC0 pack in `fixtures/cc0/`, or use the `showcase-*.png` captured
+   automatically by `./bin/qa pr` / `release`) rather than solid-color `qa_ui_tests` squares;
+   never use a real photo library.
    Finished work isn't done while it sits uncommitted in a worktree. If the suite
    fails or you are blocked on an owner decision, don't open the PR; hand off
    with what's failing or open instead. Merging is still the owner's call (see
@@ -304,8 +309,10 @@ handed to you by another agent):
 
 **Offer an optional owner preview early.** For changes whose interaction, layout,
 keyboard/mouse feel or native behavior would benefit from human input, prepare
-`./bin/qa try --prepare-only` once focused checks give reasonable confidence,
-and offer its launcher before finishing the whole feature set. Launch it when
+`./bin/qa try --prepare-only` (65k scale library overlaid with CC0 photos) or
+`./bin/qa try --showcase --prepare-only` (100-item CC0 library with playable
+videos, Live Photos, synthetic EXIF and a mock connected sidecar) once focused checks
+give reasonable confidence, and offer its launcher before finishing the whole feature set. Launch it when
 requested, using a fixture suited to the change. Include the build identity,
 synthetic fixture, relaunch command and a few things to try in the handoff/PR.
 Continue independent work while feedback is pending. This adds no approval gate:

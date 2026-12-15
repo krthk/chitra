@@ -110,6 +110,24 @@ class ShowcaseTests(unittest.TestCase):
             self.assertTrue((cache / "thumbs/pool/4x3-0.jpg").read_bytes().startswith(b"\xff\xd8"))
             self.assertTrue((cache / "display/pool/4x3.jpg").read_bytes().startswith(b"\xff\xd8\xff\xe1"))
 
+    def test_qa_bundle_rejects_blank_png_and_accepts_rich_renders(self):
+        from unittest.mock import patch
+        import sys
+        showcase = load_showcase()
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import qa_smoke
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            def write_blank(root, binary, output_png, **kwargs):
+                qa_smoke.write_solid_png(output_png, 1280, 800, (0x1e, 0x1e, 0x2e))
+                return output_png
+
+            with patch.object(showcase, "capture_shot", side_effect=write_blank):
+                with self.assertRaises(RuntimeError) as ctx:
+                    showcase.capture_qa_bundle(ROOT, Path("/bin/true"), out_dir)
+                self.assertIn("failed content check", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

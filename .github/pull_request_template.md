@@ -7,10 +7,11 @@ Focus on the reasoning, not a restatement of the diff.
 
 Required when the change adds or alters anything visible. Show what's new, with
 before/after for changes to existing UI, in dark and light themes where relevant.
-Generate clean CC0 showcase screenshots with `./bin/qa shot --view grid --theme both`
-(or other `--view` / `--auth` presets; see `docs/qa.md`), or attach screenshots from
-`build/qa/<run>/*.png` / a disposable test catalog—never a real photo library.
-Write "N/A (no visual change)" otherwise.
+Default to the curated CC0 showcase pack via `./bin/qa shot --view grid --theme both`
+(or other `--view` / `--auth` presets, or the `showcase-*.png` artifacts produced
+automatically by `./bin/qa pr` / `release`; see `docs/qa.md`) rather than solid-color
+test-oracle squares. Never use a real photo library. Write "N/A (no visual change)"
+otherwise.
 
 ## Verification
 

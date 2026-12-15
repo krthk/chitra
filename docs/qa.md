@@ -103,7 +103,10 @@ verified CC0 1.0 with stripped upstream EXIF and checked by
 Screenshots render offscreen by default into a private `build/qa/shots-<timestamp>/`
 directory using a disposable showcase catalog and local mock sidecar (never touching
 real user data or contacting Apple). Pass `--desktop` to capture on the live
-Wayland/GPU display. Keep solid-color pixel assertions in `tests/qa_ui_tests.cpp`
+Wayland/GPU display. `./bin/qa pr` and `./bin/qa release` also run a `showcase-shots`
+step automatically, saving verified `showcase-grid-dark.png`, `showcase-grid-light.png`,
+`showcase-info-dark.png`, and `showcase-map-dark.png` right into `build/qa/<run>/`
+(and PR CI artifacts). Keep solid-color pixel assertions in `tests/qa_ui_tests.cpp`
 and the 300k benchmark fixture separate from the CC0 pack: neither replaces the other.
 
 ### Local runs match CI

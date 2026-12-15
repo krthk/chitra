@@ -502,6 +502,12 @@ def main():
                 ("sidecar-version", [venv_python, "-P", "-m", "chitra_sync.cli", "--version"]),
                 ("installed-migrations", [sys.executable, root / "scripts/qa_migrations.py", stage, venv_python, artifacts]),
             ]
+            if args.profile in ("pr", "release") and (root / "fixtures/cc0/manifest.json").is_file():
+                steps.append((
+                    "showcase-shots",
+                    [sys.executable, root / "scripts/qa_showcase.py", "--qa-bundle",
+                     "--binary", stage / "bin/chitra", "--output", artifacts],
+                ))
 
         test_reports = build / "test-reports"
         for stale in test_reports.glob("*.xml"):

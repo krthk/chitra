@@ -652,6 +652,34 @@ def capture_docs_bundle(root: Path, binary: Path, out_dir: Path, *, offscreen: b
     return written
 
 
+def capture_qa_bundle(root: Path, binary: Path, out_dir: Path, *, offscreen: bool = True) -> list[Path]:
+    """Capture a compact CC0 showcase set for ./bin/qa pr and ./bin/qa release artifacts."""
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import qa_smoke
+
+    jobs = [
+        ("showcase-grid-dark.png",  "grid", "dark",  "1280x800", None,     1400),
+        ("showcase-grid-light.png", "grid", "light", "1280x800", None,     1400),
+        ("showcase-info-dark.png",  "info", "dark",  "1280x800", "Return", 1700),
+        ("showcase-map-dark.png",   "map",  "dark",  "1280x800", "P",      2000),
+    ]
+    written = []
+    for filename, view, theme, size, keys, delay_ms in jobs:
+        dest = out_dir / filename
+        capture_shot(root, binary, dest, view=view, theme=theme, lang="en",
+                     auth="connected", size=size, keys=keys, delay_ms=delay_ms, offscreen=offscreen)
+        width, height, _, distinct_colors = qa_smoke.inspect_png_pixels(dest.read_bytes())
+        if width < 640 or height < 480 or distinct_colors < 12:
+            raise RuntimeError(
+                f"Showcase screenshot failed content check: {filename} ({width}x{height}, colors={distinct_colors})"
+            )
+        print(f"Verified {filename}: {width}x{height}, distinct_colors={distinct_colors}", flush=True)
+        written.append(dest)
+    return written
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="bin/qa shot",
@@ -663,6 +691,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--docs", action="store_true",
                         help="Regenerate the full README showcase set + 1280x640 social preview")
+    parser.add_argument("--qa-bundle", action="store_true",
+                        help="Capture and verify showcase-*.png for ./bin/qa pr and release artifacts")
     parser.add_argument("--theme", choices=("dark", "light", "both", "host"), default="dark",
                         help="Theme palette (default: dark)")
     parser.add_argument("--lang", choices=("en", "da", "ar", "host"), default="en",
@@ -688,6 +718,12 @@ def main(argv: list[str] | None = None) -> int:
         written = capture_docs_bundle(ROOT, binary, out_dir, offscreen=offscreen)
         for path in written:
             print(f"Wrote {path}")
+        return 0
+
+    if args.qa_bundle:
+        out_dir = args.output or (ROOT / "build/qa/showcase")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        capture_qa_bundle(ROOT, binary, out_dir, offscreen=offscreen)
         return 0
 
     views = args.view or ["grid"]

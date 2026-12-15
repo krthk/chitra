@@ -63,6 +63,11 @@ Read `build/qa/<run>/scorecard.md` first. If everything passes, stop there; open
 instead of printing whole files. Redirect long build/test output to a file.
 
 Screenshots are evidence for visual review, not automatically approved layouts.
+For PR screenshots of visible UI changes, default to the CC0 showcase pack via
+`./bin/qa shot --view ... --theme both` (or the `showcase-*.png` captured
+automatically by `./bin/qa pr` and `./bin/qa release`), reserving solid-color
+`qa_ui_tests` PNGs for automated pixel assertions and debugging. Never attach
+screenshots of a real photo library.
 A failure blocks a passing QA claim; missing tools or skipped checks are gaps.
 Open PNGs only when the change affects what is drawn: at most 3, covering the
 changed screens, checked for clipping, overlap, focus and contrast. Open more
