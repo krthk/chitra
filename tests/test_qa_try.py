@@ -181,6 +181,7 @@ print(json.dumps({'assets': a.count}))
         self.assertIn('positive', result.stderr)
 
     def test_showcase_preview_uses_cc0_catalog_and_mock_sidecar(self):
+        import hashlib
         preview = load_preview()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -188,13 +189,34 @@ print(json.dumps({'assets': a.count}))
             shutil.copy2(ROOT / 'scripts/qa_showcase.py', root / 'scripts/qa_showcase.py')
             (root / 'share').symlink_to(ROOT / 'share')
             (root / 'sync').symlink_to(ROOT / 'sync')
-            (root / 'fixtures').symlink_to(ROOT / 'fixtures')
+            # Use a tiny hermetic CC0 fixture so release source tarballs (which exclude fixtures/cc0) pass CTest.
+            cc0 = root / 'fixtures/cc0'
+            cc0.mkdir(parents=True)
+            jpg = b'\xff\xd8\xff\xe0\x00\x06TEST\x00\x00\xff\xd9'
+            (cc0 / '001-sample.jpg').write_bytes(jpg)
+            (cc0 / 'manifest.json').write_text(json.dumps({
+                'version': 1, 'license': 'CC0-1.0',
+                'counts': {'total': 1, 'photos': 1, 'live_photos': 0, 'videos': 0},
+                'assets': [{
+                    'id': '001-sample', 'kind': 'photo', 'file': '001-sample.jpg',
+                    'sha256': hashlib.sha256(jpg).hexdigest(), 'bytes': len(jpg),
+                    'width': 800, 'height': 600, 'featured': True, 'album': 'Swiss Alps',
+                    'favorite': True, 'shared_library': False,
+                    'capture_iso': '2026-05-24T12:00:00+02:00', 'capture_epoch_ms': 1779616800000,
+                    'tz_offset_sec': 7200, 'local_day': 20260524,
+                    'latitude': 47.0502, 'longitude': 8.3093, 'place': 'Lucerne, Switzerland',
+                    'camera': {'make': 'Apple', 'model': 'iPhone 16 Pro', 'lens': '24mm',
+                               'focal': 6.77, 'focal35': 24, 'f': 1.78, 'shutter': [1, 500], 'iso': 64},
+                    'license': 'CC0-1.0', 'license_url': 'https://creativecommons.org/publicdomain/zero/1.0/',
+                    'source_title': 'File:Sample.jpg', 'source_url': 'https://commons.wikimedia.org/wiki/File:Sample.jpg',
+                }],
+            }))
             identity = {'branch': 'feat/cc0', 'commit': 'def456', 'dirty': False}
             with patch.object(preview, 'build'), patch.object(preview, 'source_identity', return_value=identity):
                 session = preview.prepare(root, 65000, showcase=True)
             manifest = json.loads((session / 'preview.json').read_text())
             self.assertEqual(manifest['mode'], 'showcase')
-            self.assertEqual(manifest['requested_assets'], 100)
+            self.assertEqual(manifest['requested_assets'], 1)
             result = subprocess.run([str(session / 'launch')], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             observed = json.loads((session / 'home/observed.json').read_text())
