@@ -134,6 +134,9 @@ add_test(
 add_test(NAME chitra_qa_runner_tests
   COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p "test_qa*.py" -v)
 
+add_test(NAME chitra_installer_tests
+  COMMAND "${CHITRA_SYNC_PYTHON}" "${CMAKE_SOURCE_DIR}/tests/test_install.py" -v)
+
 # Migration runner tests, including checks that C++ and chitra-sync agree.
 add_executable(chitra_migration_tests tests/migration_tests.cpp)
 target_link_libraries(chitra_migration_tests PRIVATE chitra_core Qt6::Test)
