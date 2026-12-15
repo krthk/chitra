@@ -38,4 +38,43 @@ std::optional<NavEntry> NavHistory::forward(NavEntry leaving) {
     return m_entries.at(++m_index);
 }
 
+void NavHistory::pruneAsset(const QString &compositeKey) {
+    if (compositeKey.isEmpty())
+        return;
+    for (NavEntry &entry : m_entries) {
+        if (entry.viewerAssets.isEmpty())
+            continue;
+        const QString curKey = (entry.viewerIndex >= 0 && entry.viewerIndex < entry.viewerAssets.size())
+            ? entry.viewerAssets.at(entry.viewerIndex).compositeKey()
+            : entry.viewer.key;
+        bool removed = false;
+        for (int i = entry.viewerAssets.size() - 1; i >= 0; --i) {
+            if (entry.viewerAssets.at(i).compositeKey() == compositeKey) {
+                entry.viewerAssets.removeAt(i);
+                removed = true;
+            }
+        }
+        if (!removed)
+            continue;
+        if (entry.viewerAssets.isEmpty()) {
+            entry.viewerIndex = -1;
+            entry.viewer = {};
+            entry.viewerInGrid = false;
+            continue;
+        }
+        int nextIdx = -1;
+        if (!curKey.isEmpty() && curKey != compositeKey) {
+            for (int i = 0; i < entry.viewerAssets.size(); ++i) {
+                if (entry.viewerAssets.at(i).compositeKey() == curKey) {
+                    nextIdx = i;
+                    break;
+                }
+            }
+        }
+        entry.viewerIndex = (nextIdx >= 0) ? nextIdx : qBound(0, entry.viewerIndex, int(entry.viewerAssets.size()) - 1);
+        const LightAsset &a = entry.viewerAssets.at(entry.viewerIndex);
+        entry.viewer = AssetLocator{a.compositeKey(), a.localDay, a.captureEpochMs};
+    }
+}
+
 } // namespace chitra

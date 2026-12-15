@@ -370,23 +370,52 @@ void Backend::initialize(bool autoStartICloud) {
         emit deleteChanged();
         emit favoriteChanged();
         if (ok) {
+            m_nav.pruneAsset(deletedKey);
+            emit navigationChanged();
             if (!m_mapViewerAssets.isEmpty()) {
+                const QString currentKey = m_viewerOpen && m_viewerIndex >= 0 && m_viewerIndex < m_mapViewerAssets.size()
+                    ? m_mapViewerAssets.at(m_viewerIndex).compositeKey()
+                    : QString();
+                bool removedAny = false;
                 for (int i = m_mapViewerAssets.size() - 1; i >= 0; --i) {
-                    if (m_mapViewerAssets.at(i).compositeKey() == deletedKey)
+                    if (m_mapViewerAssets.at(i).compositeKey() == deletedKey) {
                         m_mapViewerAssets.removeAt(i);
+                        removedAny = true;
+                    }
                 }
-                if (m_viewerOpen) {
+                if (removedAny && m_viewerOpen) {
                     if (m_mapViewerAssets.isEmpty()) {
                         closeViewer();
                     } else {
-                        m_viewerIndex = qBound(0, m_viewerIndex, int(m_mapViewerAssets.size()) - 1);
+                        int nextIndex = -1;
+                        if (!currentKey.isEmpty() && currentKey != deletedKey) {
+                            for (int i = 0; i < m_mapViewerAssets.size(); ++i) {
+                                if (m_mapViewerAssets.at(i).compositeKey() == currentKey) {
+                                    nextIndex = i;
+                                    break;
+                                }
+                            }
+                        }
+                        const bool switched = (nextIndex < 0);
+                        m_viewerIndex = switched
+                            ? qBound(0, m_viewerIndex, int(m_mapViewerAssets.size()) - 1)
+                            : nextIndex;
                         const LightAsset &a = m_mapViewerAssets.at(m_viewerIndex);
                         m_viewer = AssetLocator{a.compositeKey(), a.localDay, a.captureEpochMs};
+                        if (switched) {
+                            if (!a.isLocal() && canDownload())
+                                requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Display, true);
+                            noteViewerPhoto();
+                            prepareViewerMedia();
+                        }
                         emit viewerChanged();
-                        prepareViewerMedia();
-                        updateInfoSubject();
                     }
                 }
+            }
+            if (m_mapController) {
+                m_mapController->pruneDrawerAsset(deletedKey);
+                if (m_activeView == QLatin1String("map"))
+                    m_mapController->loadFromCatalog(!m_hideLocalAssets, false);
             }
             setNotice(wasVideo ? tr("Moved video to Recently Deleted") : tr("Moved photo to Recently Deleted"));
             if (m_loader)

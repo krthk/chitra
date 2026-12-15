@@ -71,6 +71,8 @@ public:
     // Saves `leaving` as the current place and steps back or forward; nullopt at either end.
     std::optional<NavEntry> back(NavEntry leaving);
     std::optional<NavEntry> forward(NavEntry leaving);
+    // Removes a deleted asset from any saved viewer lists so Back/Forward cannot reopen it.
+    void pruneAsset(const QString &compositeKey);
 
 private:
     void storeCurrent(NavEntry leaving);

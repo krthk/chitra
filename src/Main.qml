@@ -327,6 +327,7 @@ ApplicationWindow {
         sequence: "Delete"
         autoRepeat: false
         enabled: !win.typing && backend.deleteTarget.enabled
+                 && (backend.viewerOpen || (!win.inMap && !gridArea.isCompressedView && backend.selectedCount <= 1))
         onActivated: win.promptDeleteCurrent()
     }
     Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.refreshNow() }
@@ -823,6 +824,16 @@ ApplicationWindow {
         } else if (actionId === "clearSelection") {
             backend.clearSelection()
         } else if (actionId === "delete") {
+            if (gridSingle) {
+                if (resolvedIdx < 0)
+                    return
+                backend.setFocusedIndex(resolvedIdx)
+                if (backend.deleteTarget.compositeKey !== photoContextMenu.targetCompositeKey)
+                    return
+            } else if (photoContextMenu.contextKind === "viewer") {
+                if (!backend.viewerOpen || backend.viewerAsset.compositeKey !== photoContextMenu.targetCompositeKey)
+                    return
+            }
             win.promptDeleteCurrent()
         }
     }

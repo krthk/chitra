@@ -73,6 +73,7 @@
       "qt": ["chitra_ui_tests::favoritePhotoAndVideoWriteAndRollback",
              "chitra_ui_tests::favoriteSwitchOffHidesActionAndIgnoresShortcut",
              "chitra_ui_tests::deletePhotoAndVideoFromContextMenuAndShortcut",
+             "chitra_ui_tests::deleteFailurePlacesAndNavigationRegressions",
              "chitra_tests::syncProtocolV2CapabilitiesComeFromTheSidecar"]
     },
     {

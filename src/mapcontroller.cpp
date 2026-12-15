@@ -1079,6 +1079,31 @@ void MapController::closeDrawer() {
     recomputeClusters();
 }
 
+void MapController::pruneDrawerAsset(const QString &compositeKey) {
+    if (compositeKey.isEmpty())
+        return;
+    if (m_selectedClusterCoverKey == compositeKey)
+        m_selectedClusterCoverKey.clear();
+    if (m_drawerKeys.isEmpty())
+        return;
+    bool removed = false;
+    for (int i = m_drawerKeys.size() - 1; i >= 0; --i) {
+        if (m_drawerKeys.at(i) == compositeKey) {
+            m_drawerKeys.removeAt(i);
+            if (i < m_drawerPhotos.size())
+                m_drawerPhotos.removeAt(i);
+            removed = true;
+        }
+    }
+    if (!removed)
+        return;
+    if (m_drawerKeys.isEmpty()) {
+        closeDrawer();
+    } else {
+        emit drawerChanged();
+    }
+}
+
 void MapController::openDrawerPhoto(int index) {
     if (index < 0 || index >= m_drawerKeys.size())
         return;
