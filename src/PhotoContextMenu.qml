@@ -1,0 +1,294 @@
+// Themed context menu for photo tiles and the viewer (F1.10).
+// Built on Popup (already loaded by Main.qml) so it adds zero startup modules,
+// follows the live Omarchy theme and RTL layout, and supports full keyboard navigation.
+
+pragma ComponentBehavior: Bound
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+Popup {
+    id: root
+    objectName: "contextMenu"
+
+    property var themeObj: null
+    property bool rightToLeft: false
+    // Array of { id, text, shortcut?, enabled?, visible?, destructive?, separator? }.
+    property var items: []
+
+    signal triggered(string actionId)
+
+    property real anchorX: 0
+    property real anchorY: 0
+    property bool openedByKeyboard: false
+    property bool actionTriggered: false
+    property Item returnFocusTarget: null
+
+    readonly property color bgColor: themeObj ? themeObj.background : "#18181b"
+    readonly property color fgColor: themeObj ? themeObj.foreground : "#ffffff"
+    readonly property color mutedColor: themeObj ? (themeObj.colors.muted || themeObj.foreground) : "#a0a0a0"
+    readonly property color lineColor: themeObj ? (themeObj.colors.selection || themeObj.colors.muted || themeObj.foreground) : "#333333"
+    readonly property color hoverColor: themeObj ? (themeObj.colors.selection || themeObj.colors.lighter_background || "#2a2a2e") : "#2a2a2e"
+    readonly property color accentColor: themeObj ? themeObj.accent : "#4da3ff"
+    readonly property color dangerColor: themeObj ? (themeObj.colors.red || themeObj.accent) : "#e05252"
+    readonly property int cornerRadius: themeObj ? Math.min(8, themeObj.radius) : 6
+
+    readonly property var normalizedItems: {
+        const raw = root.items || []
+        const out = []
+        let pendingSep = false
+        for (let i = 0; i < raw.length; ++i) {
+            const entry = raw[i]
+            if (!entry || entry.visible === false)
+                continue
+            if (entry.separator) {
+                if (out.length > 0)
+                    pendingSep = true
+                continue
+            }
+            if (pendingSep) {
+                out.push({ separator: true, id: "sep_" + out.length })
+                pendingSep = false
+            }
+            out.push(entry)
+        }
+        return out
+    }
+
+    modal: false
+    focus: true
+    padding: 6
+    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+    enter: null
+    exit: null
+
+    width: Math.max(210, Math.min(320, Math.ceil(contentColumn.implicitWidth) + leftPadding + rightPadding))
+
+    function clampPosition() {
+        const p = root.parent
+        if (!p || p.width <= 0 || p.height <= 0)
+            return
+        const margin = 8
+        const w = Math.max(root.width, root.implicitWidth)
+        const h = Math.max(root.height, root.implicitHeight)
+        const desiredX = root.rightToLeft ? (root.anchorX - w) : root.anchorX
+        root.x = Math.round(Math.max(margin, Math.min(desiredX, Math.max(margin, p.width - w - margin))))
+        root.y = Math.round(Math.max(margin, Math.min(root.anchorY, Math.max(margin, p.height - h - margin))))
+    }
+
+    function openAt(sceneX, sceneY, fromKeyboard, focusTarget) {
+        root.anchorX = sceneX
+        root.anchorY = sceneY
+        root.openedByKeyboard = Boolean(fromKeyboard)
+        root.returnFocusTarget = focusTarget || null
+        root.actionTriggered = false
+        if (root.opened)
+            root.close()
+        root.clampPosition()
+        root.open()
+    }
+
+    function actionButtons() {
+        const buttons = []
+        for (let i = 0; i < itemRepeater.count; ++i) {
+            const row = itemRepeater.itemAt(i) as MenuEntry
+            if (row && !row.isSeparator && row.actionButton && row.actionButton.enabled)
+                buttons.push(row.actionButton)
+        }
+        return buttons
+    }
+
+    function focusAction(index) {
+        const buttons = actionButtons()
+        if (buttons.length === 0)
+            return
+        const target = ((index % buttons.length) + buttons.length) % buttons.length
+        buttons[target].forceActiveFocus(Qt.TabFocusReason)
+    }
+
+    function moveFocus(step) {
+        const buttons = actionButtons()
+        if (buttons.length === 0)
+            return
+        const current = buttons.findIndex(b => b.activeFocus)
+        if (current < 0) {
+            focusAction(step >= 0 ? 0 : buttons.length - 1)
+            return
+        }
+        focusAction(current + step)
+    }
+
+    function trigger(actionId) {
+        root.actionTriggered = true
+        root.close()
+        root.triggered(actionId)
+    }
+
+    onOpened: {
+        clampPosition()
+        if (root.openedByKeyboard)
+            focusAction(0)
+        else
+            contentColumn.forceActiveFocus(Qt.PopupFocusReason)
+    }
+
+    onClosed: {
+        if (!root.actionTriggered && root.returnFocusTarget && root.returnFocusTarget.visible)
+            root.returnFocusTarget.forceActiveFocus(Qt.PopupFocusReason)
+        root.actionTriggered = false
+    }
+
+    onWidthChanged: if (opened) clampPosition()
+    onHeightChanged: if (opened) clampPosition()
+
+    component MenuEntry: Item {
+        id: entryItem
+        required property var modelData
+        required property int index
+
+        readonly property bool isSeparator: Boolean(modelData && modelData.separator)
+        readonly property AbstractButton actionButton: isSeparator ? null : menuButton
+
+        Layout.fillWidth: true
+        implicitWidth: isSeparator ? 0 : Math.ceil(menuButton.implicitWidth)
+        implicitHeight: isSeparator ? 9 : Math.max(32, Math.ceil(menuButton.implicitHeight))
+
+        Rectangle {
+            visible: entryItem.isSeparator
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: 6
+            anchors.rightMargin: 6
+            height: 1
+            color: root.lineColor
+            Accessible.ignored: true
+        }
+
+        AbstractButton {
+            id: menuButton
+            objectName: entryItem.isSeparator ? "" : ("contextMenuItem_" + (entryItem.modelData.id || entryItem.index))
+            visible: !entryItem.isSeparator
+            enabled: !entryItem.isSeparator && entryItem.modelData.enabled !== false
+            anchors.fill: parent
+            leftPadding: 10
+            rightPadding: 10
+            topPadding: 6
+            bottomPadding: 6
+            focusPolicy: Qt.StrongFocus
+            hoverEnabled: true
+
+            readonly property bool destructive: Boolean(!entryItem.isSeparator && entryItem.modelData.destructive)
+            readonly property string shortcutText: (!entryItem.isSeparator && entryItem.modelData.shortcut)
+                                                   ? String(entryItem.modelData.shortcut) : ""
+            readonly property string labelText: (!entryItem.isSeparator && entryItem.modelData.text)
+                                                ? String(entryItem.modelData.text) : ""
+
+            text: labelText
+            Accessible.role: Accessible.MenuItem
+            Accessible.name: labelText
+            Accessible.description: shortcutText
+
+            Keys.onUpPressed: root.moveFocus(-1)
+            Keys.onDownPressed: root.moveFocus(1)
+            Keys.onTabPressed: root.moveFocus(1)
+            Keys.onBacktabPressed: root.moveFocus(-1)
+            Keys.onReturnPressed: if (enabled) root.trigger(String(entryItem.modelData.id))
+            Keys.onEnterPressed: if (enabled) root.trigger(String(entryItem.modelData.id))
+            Keys.onSpacePressed: if (enabled) root.trigger(String(entryItem.modelData.id))
+            Keys.onPressed: function(event) {
+                if (event.key === Qt.Key_Home) {
+                    root.focusAction(0)
+                    event.accepted = true
+                } else if (event.key === Qt.Key_End) {
+                    root.focusAction(-1)
+                    event.accepted = true
+                }
+            }
+
+            onClicked: root.trigger(String(entryItem.modelData.id))
+
+            background: Rectangle {
+                radius: Math.min(5, root.cornerRadius)
+                color: (menuButton.down || menuButton.hovered || menuButton.activeFocus)
+                       ? (menuButton.destructive
+                          ? Qt.rgba(root.dangerColor.r, root.dangerColor.g, root.dangerColor.b, 0.16)
+                          : root.hoverColor)
+                       : "transparent"
+                border.width: menuButton.activeFocus ? 1 : 0
+                border.color: menuButton.destructive ? root.dangerColor : root.accentColor
+            }
+
+            contentItem: RowLayout {
+                spacing: 16
+                opacity: menuButton.enabled ? 1.0 : 0.45
+
+                Label {
+                    objectName: menuButton.objectName !== "" ? (menuButton.objectName + "Label") : ""
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: menuButton.labelText
+                    color: menuButton.destructive ? root.dangerColor : root.fgColor
+                    font.pixelSize: 13
+                    elide: Text.ElideRight
+                }
+
+                Label {
+                    objectName: menuButton.objectName !== "" ? (menuButton.objectName + "Shortcut") : ""
+                    visible: text !== ""
+                    textFormat: Text.PlainText
+                    text: menuButton.shortcutText
+                    color: menuButton.destructive ? root.dangerColor : root.mutedColor
+                    opacity: 0.75
+                    font.pixelSize: 11
+                }
+            }
+        }
+    }
+
+    background: Rectangle {
+        color: root.bgColor
+        border.width: 1
+        border.color: root.lineColor
+        radius: root.cornerRadius
+    }
+
+    contentItem: ColumnLayout {
+        id: contentColumn
+        focus: true
+        spacing: 2
+        LayoutMirroring.enabled: root.rightToLeft
+        LayoutMirroring.childrenInherit: true
+        Accessible.role: Accessible.PopupMenu
+        Accessible.name: qsTr("Context menu")
+
+        Keys.onShortcutOverride: function(event) {
+            if (event.key === Qt.Key_Up || event.key === Qt.Key_Down
+                    || event.key === Qt.Key_Home || event.key === Qt.Key_End
+                    || event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab
+                    || event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+                    || event.key === Qt.Key_Space)
+                event.accepted = true
+        }
+        Keys.onUpPressed: root.moveFocus(-1)
+        Keys.onDownPressed: root.moveFocus(1)
+        Keys.onTabPressed: root.moveFocus(1)
+        Keys.onBacktabPressed: root.moveFocus(-1)
+        Keys.onPressed: function(event) {
+            if (event.key === Qt.Key_Home) {
+                root.focusAction(0)
+                event.accepted = true
+            } else if (event.key === Qt.Key_End) {
+                root.focusAction(-1)
+                event.accepted = true
+            }
+        }
+
+        Repeater {
+            id: itemRepeater
+            model: root.normalizedItems
+            delegate: MenuEntry {}
+        }
+    }
+}

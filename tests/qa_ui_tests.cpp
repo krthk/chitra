@@ -122,6 +122,21 @@ void click(QQuickWindow *window, QQuickItem *item, Qt::KeyboardModifiers modifie
     QTest::mouseClick(window, Qt::LeftButton, modifiers, point);
 }
 
+void rightClick(QQuickWindow *window, QQuickItem *item, QPointF localPos = QPointF(-1, -1)) {
+    QPointer<QQuickItem> targetItem(item);
+    QVERIFY2(targetItem != nullptr, "Attempted to right-click null QQuickItem");
+    settle(window);
+    QVERIFY2(targetItem != nullptr, "Right-click target was destroyed during settle");
+    QVERIFY2(targetItem->isVisible() && targetItem->width() > 0 && targetItem->height() > 0,
+             qPrintable(QStringLiteral("Item not right-clickable: %1").arg(targetItem->objectName())));
+    const QPointF target = (localPos.x() >= 0 && localPos.y() >= 0)
+                               ? localPos
+                               : QPointF(targetItem->width() / 2, targetItem->height() / 2);
+    const QPoint point = targetItem->mapToScene(target).toPoint();
+    QTest::mouseMove(window, point);
+    QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier, point);
+}
+
 // Layouts place items on a later polish pass: an item that just became visible can still
 // be at its old position for a frame. Waits until a frame leaves its scene rect unchanged.
 void waitForPlaced(QQuickWindow *window, QQuickItem *item) {
@@ -7710,6 +7725,285 @@ private slots:
             checkBounds("sidebar-collapsed");
             QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
         }
+    }
+
+    void contextMenuInGalleryAndViewer_data() {
+        scrubberViewportAndReflow_data();
+    }
+
+    void contextMenuInGalleryAndViewer() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        UiHarness ui;
+        ui.icloudWrites = true;
+        const QString script = ui.dir.filePath("favorite.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        auto seed = [](const QString &data, const QString &root) {
+            if (!seedInfoCatalog(data, root))
+                return false;
+            chitra::CatalogDb db(QDir(data).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            chitra::CacheManager cache(&db, QDir(root).filePath("cache"));
+            QImage red(1600, 1200, QImage::Format_RGB32);
+            red.fill(QColor("#d04040"));
+            QByteArray jpeg;
+            QBuffer buf(&jpeg);
+            buf.open(QIODevice::WriteOnly);
+            if (!red.save(&buf, "JPEG"))
+                return false;
+            return !cache.storeBytes("icloud|info-0", chitra::CacheTier::Display, "jpg", jpeg).isEmpty()
+                && !cache.storeBytes("icloud|info-0", chitra::CacheTier::Original, "jpg", jpeg).isEmpty();
+        };
+        QVERIFY(ui.init(QStringLiteral("workflow-context-menu-%1-%2").arg(language, light ? "light" : "dark"),
+                        language, light, seed, script, true));
+        const auto failureShot = qScopeGuard([&] { if (QTest::currentTestFailed()) ui.snapshot("failure"); });
+        QTRY_VERIFY(ui.backend->canFavorite());
+        QTRY_COMPARE(ui.backend->totalCount(), 3);
+
+        auto menuPopup = [&]() -> QObject * { return ui.window->findChild<QObject *>("contextMenu"); };
+        auto menuOpen = [&]() -> bool {
+            auto *p = menuPopup();
+            return p && p->property("opened").toBool();
+        };
+        auto checkMenuInWindow = [&](const char *where) {
+            auto *popup = menuPopup();
+            QVERIFY2(popup != nullptr, where);
+            auto *content = popup->property("contentItem").value<QQuickItem *>();
+            QVERIFY2(content != nullptr, where);
+            settle(ui.window);
+            const QRectF rect = content->mapRectToScene(content->boundingRect());
+            QVERIFY2(rect.width() >= 160 && rect.height() >= 32, where);
+            QVERIFY2(rect.left() >= 0 && rect.top() >= 0
+                         && rect.right() <= ui.root->width() && rect.bottom() <= ui.root->height(),
+                     qPrintable(QStringLiteral("%1: menu rect %2,%3..%4,%5 outside %6x%7")
+                                    .arg(QLatin1String(where)).arg(rect.left()).arg(rect.top())
+                                    .arg(rect.right()).arg(rect.bottom())
+                                    .arg(ui.root->width()).arg(ui.root->height())));
+        };
+
+        // 1. Right-click unselected tile 1 in gallery -> focuses tile 1, opens menu with Get Info + Favorite.
+        auto waitTile = [&](const QString &key) -> QQuickItem * {
+            settle(ui.window);
+            QQuickItem *found = nullptr;
+            (void)QTest::qWaitFor([&]() {
+                found = ui.visibleTile(key);
+                return found != nullptr && found->isVisible() && found->width() > 0 && found->height() > 0;
+            }, 3000);
+            settle(ui.window);
+            return ui.visibleTile(key);
+        };
+        QQuickItem *tile1 = waitTile("icloud|info-1");
+        QVERIFY(tile1);
+
+        rightClick(ui.window, tile1);
+        QTRY_VERIFY(menuOpen());
+        QCOMPARE(ui.backend->focusedIndex(), 1);
+        checkMenuInWindow("gallery-single");
+        auto *infoItem = named(ui.root, "contextMenuItem_info");
+        auto *favItem = named(ui.root, "contextMenuItem_favorite");
+        auto *openItem = named(ui.root, "contextMenuItem_open");
+        auto *copyItem = named(ui.root, "contextMenuItem_copy");
+        auto *exportItem = named(ui.root, "contextMenuItem_export");
+        auto *selectItem = named(ui.root, "contextMenuItem_select");
+        QVERIFY(infoItem && infoItem->isVisible());
+        QVERIFY(favItem && favItem->isVisible());
+        QVERIFY(openItem && openItem->isVisible());
+        QVERIFY(copyItem && copyItem->isVisible());
+        QVERIFY(exportItem && exportItem->isVisible());
+        QVERIFY(selectItem && selectItem->isVisible());
+        auto *accInfo = QAccessible::queryAccessibleInterface(infoItem);
+        QVERIFY(accInfo && accInfo->role() == QAccessible::MenuItem && !accInfo->text(QAccessible::Name).isEmpty());
+        QVERIFY(ui.snapshot("gallery-menu"));
+
+        // Click Get Info -> closes menu and opens info drawer showing tile 1.
+        click(ui.window, infoItem);
+        QTRY_VERIFY(!menuOpen());
+        QTRY_VERIFY(ui.backend->info()->isOpen());
+        QTRY_COMPARE(ui.backend->info()->details().value("key").toString(), QString("icloud|info-1"));
+
+        // 2. Right-click tile 0 (re-located after info drawer reflow) -> favorite via context menu.
+        QQuickItem *tile0 = waitTile("icloud|info-0");
+        QVERIFY(tile0);
+        rightClick(ui.window, tile0);
+        QTRY_VERIFY(menuOpen());
+        QCOMPARE(ui.backend->focusedIndex(), 0);
+        favItem = named(ui.root, "contextMenuItem_favorite");
+        QVERIFY(favItem && favItem->isVisible() && favItem->isEnabled());
+        click(ui.window, favItem);
+        QTRY_VERIFY(!menuOpen());
+        QTRY_COMPARE(ui.backend->favoritesCount(), 1);
+        QVERIFY(ui.backend->database()->getAsset("icloud", "info-0")->isFavorite());
+        QTRY_VERIFY(ui.backend->favoriteTarget().value("enabled").toBool());
+
+        // 3. Copy and Export from gallery context menu.
+        QGuiApplication::clipboard()->clear();
+        tile0 = waitTile("icloud|info-0");
+        QVERIFY(tile0);
+        rightClick(ui.window, tile0);
+        QTRY_VERIFY(menuOpen());
+        click(ui.window, named(ui.root, "contextMenuItem_copy"));
+        QTRY_VERIFY(!menuOpen());
+        QTRY_VERIFY(!QGuiApplication::clipboard()->image().isNull());
+        const QColor copiedPixel = QGuiApplication::clipboard()->image().pixelColor(10, 10);
+        QVERIFY2(copiedPixel.red() > 150 && copiedPixel.green() < 100, "Copied wrong photo pixels");
+
+        const QString singleExport = ui.dir.filePath("ctx-export-0.jpg");
+        ui.picker.enqueueSaveFile(singleExport);
+        tile0 = waitTile("icloud|info-0");
+        QVERIFY(tile0);
+        rightClick(ui.window, tile0);
+        QTRY_VERIFY(menuOpen());
+        click(ui.window, named(ui.root, "contextMenuItem_export"));
+        QTRY_VERIFY(!menuOpen());
+        QTRY_VERIFY(QFile::exists(singleExport));
+
+        // 4. Multi-select right-click preserves selection when clicking inside, clears when clicking outside.
+        tile0 = waitTile("icloud|info-0");
+        tile1 = waitTile("icloud|info-1");
+        QQuickItem *tile2 = waitTile("icloud|info-2");
+        QVERIFY(tile0 && tile1 && tile2);
+        rightClick(ui.window, tile0);
+        QTRY_VERIFY(menuOpen());
+        click(ui.window, named(ui.root, "contextMenuItem_select"));
+        QTRY_COMPARE(ui.backend->selectedCount(), 1);
+        click(ui.window, tile1, Qt::ControlModifier);
+        QTRY_COMPARE(ui.backend->selectedCount(), 2);
+
+        rightClick(ui.window, tile1);
+        QTRY_VERIFY(menuOpen());
+        QCOMPARE(ui.backend->selectedCount(), 2);
+        QVERIFY(!named(ui.root, "contextMenuItem_open"));
+        QVERIFY(!named(ui.root, "contextMenuItem_favorite"));
+        QVERIFY(named(ui.root, "contextMenuItem_export"));
+        auto *clearSelItem = named(ui.root, "contextMenuItem_clearSelection");
+        QVERIFY(clearSelItem && clearSelItem->isVisible());
+        click(ui.window, clearSelItem);
+        QTRY_VERIFY(!menuOpen());
+        QTRY_COMPARE(ui.backend->selectedCount(), 0);
+
+        // Re-select 0 & 1, then right-click tile 2 (outside selection) -> clears selection and focuses tile 2.
+        click(ui.window, tile0, Qt::ControlModifier);
+        click(ui.window, tile1, Qt::ControlModifier);
+        QTRY_COMPARE(ui.backend->selectedCount(), 2);
+        rightClick(ui.window, tile2);
+        QTRY_VERIFY(menuOpen());
+        QCOMPARE(ui.backend->selectedCount(), 0);
+        QCOMPARE(ui.backend->focusedIndex(), 2);
+        QVERIFY(named(ui.root, "contextMenuItem_open"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!menuOpen());
+
+        // 5. Keyboard open (Shift+F10), arrow navigation, Enter to Open viewer on tile 0.
+        ui.backend->setFocusedIndex(0);
+        pressKey(ui.window, Qt::Key_F10, Qt::ShiftModifier);
+        QTRY_VERIFY(menuOpen());
+        checkMenuInWindow("gallery-keyboard");
+        auto *kbOpen = named(ui.root, "contextMenuItem_open");
+        auto *kbInfo = named(ui.root, "contextMenuItem_info");
+        QVERIFY(kbOpen && kbInfo);
+        QTRY_VERIFY(kbOpen->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Down);
+        QTRY_VERIFY(kbInfo->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Up);
+        QTRY_VERIFY(kbOpen->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(!menuOpen());
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("info-0"));
+
+        // 6. Viewer right-click: Get Info/Hide Info, Show in Places, Favorite, Actual Size/Zoom to Fit, Copy, Export.
+        QTRY_VERIFY(ui.backend->info()->details().value("key").toString() == QString("icloud|info-0")
+                    && ui.backend->info()->details().contains("latitude"));
+        auto *viewerCanvas = named(ui.root, "viewerCanvas");
+        QVERIFY(viewerCanvas);
+        // Right-click near bottom-right corner to also verify viewport edge clamping.
+        rightClick(ui.window, viewerCanvas, QPointF(viewerCanvas->width() - 12, viewerCanvas->height() - 12));
+        QTRY_VERIFY(menuOpen());
+        checkMenuInWindow("viewer-corner-clamp");
+        QVERIFY(!named(ui.root, "contextMenuItem_open"));
+        QVERIFY(named(ui.root, "contextMenuItem_info"));
+        QVERIFY(named(ui.root, "contextMenuItem_showOnMap"));
+        QVERIFY(named(ui.root, "contextMenuItem_favorite"));
+        QVERIFY(named(ui.root, "contextMenuItem_zoomToggle"));
+        QVERIFY(named(ui.root, "contextMenuItem_copy"));
+        QVERIFY(named(ui.root, "contextMenuItem_export"));
+        QVERIFY(ui.snapshot("viewer-menu"));
+
+        // Zoom to Actual Size via context menu, then back to Fit.
+        auto *viewerZoom = named(ui.root, "viewerZoom");
+        QVERIFY(viewerZoom && !viewerZoom->property("userZoomed").toBool());
+        click(ui.window, named(ui.root, "contextMenuItem_zoomToggle"));
+        QTRY_VERIFY(!menuOpen());
+        QTRY_VERIFY(viewerZoom->property("userZoomed").toBool());
+
+        // Keyboard Menu key in viewer opens menu; Escape closes only the menu (not zoom or viewer).
+        pressKey(ui.window, Qt::Key_Menu);
+        QTRY_VERIFY(menuOpen());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!menuOpen());
+        QVERIFY(ui.backend->viewerOpen());
+        QVERIFY(viewerZoom->property("userZoomed").toBool());
+
+        rightClick(ui.window, viewerCanvas);
+        QTRY_VERIFY(menuOpen());
+        click(ui.window, named(ui.root, "contextMenuItem_zoomToggle"));
+        QTRY_VERIFY(!viewerZoom->property("userZoomed").toBool());
+
+        // Unfavorite from viewer context menu.
+        rightClick(ui.window, viewerCanvas);
+        QTRY_VERIFY(menuOpen());
+        click(ui.window, named(ui.root, "contextMenuItem_favorite"));
+        QTRY_COMPARE(ui.backend->favoritesCount(), 0);
+        QVERIFY(!ui.backend->database()->getAsset("icloud", "info-0")->isFavorite());
+
+        // Show in Places from viewer context menu.
+        rightClick(ui.window, viewerCanvas);
+        QTRY_VERIFY(menuOpen());
+        click(ui.window, named(ui.root, "contextMenuItem_showOnMap"));
+        QTRY_VERIFY(!menuOpen());
+        QTRY_COMPARE(ui.backend->activeView(), QString("map"));
+        QVERIFY(!ui.backend->viewerOpen());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void contextMenuHidesUnavailableWriteActions() {
+        UiHarness ui;
+        ui.icloudWrites = false;
+        const QString script = ui.dir.filePath("favorite.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(ui.init("context-menu-writes-off", "en", false, seedInfoCatalog, script, true));
+        QTRY_COMPARE(ui.backend->totalCount(), 3);
+        QVERIFY(!ui.backend->canFavorite());
+
+        auto menuPopup = [&]() -> QObject * { return ui.window->findChild<QObject *>("contextMenu"); };
+        auto menuOpen = [&]() -> bool {
+            auto *p = menuPopup();
+            return p && p->property("opened").toBool();
+        };
+
+        QQuickItem *tile0 = nullptr;
+        QTRY_VERIFY((tile0 = ui.visibleTile("icloud|info-0")) != nullptr);
+        rightClick(ui.window, tile0);
+        QTRY_VERIFY(menuOpen());
+        QVERIFY(named(ui.root, "contextMenuItem_open"));
+        QVERIFY(named(ui.root, "contextMenuItem_info"));
+        QVERIFY(!named(ui.root, "contextMenuItem_favorite"));
+        click(ui.window, named(ui.root, "contextMenuItem_open"));
+        QTRY_VERIFY(ui.backend->viewerOpen());
+
+        auto *viewerCanvas = named(ui.root, "viewerCanvas");
+        QVERIFY(viewerCanvas);
+        rightClick(ui.window, viewerCanvas);
+        QTRY_VERIFY(menuOpen());
+        QVERIFY(named(ui.root, "contextMenuItem_info"));
+        QVERIFY(!named(ui.root, "contextMenuItem_favorite"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!menuOpen());
+        QVERIFY(ui.backend->viewerOpen());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 };
 

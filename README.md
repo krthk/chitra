@@ -271,6 +271,7 @@ and double-click to switch between fit and full detail.
 | `Ctrl+C` | Copy photo to clipboard (a video is copied as a file) |
 | `Ctrl+S` | Export original photo(s) |
 | `F` | Favorite/unfavorite the current photo or video (iCloud writes enabled) |
+| `Right-click` / `Menu` / `Shift+F10` | Open context menu on a photo in the gallery or viewer |
 | `R` | Refresh library (incremental sync) |
 | `Shift+R` | Pause or resume library updates (also in the sidebar's iCloud menu) |
 | `P` | Open or close Places map |

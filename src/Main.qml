@@ -41,7 +41,8 @@ ApplicationWindow {
                                          || accountDialog.opened
     // Return and Space press the focused header control instead of opening a photo.
     readonly property bool headerControlFocused: syncHeaderControl.controlFocused || bannerActionBtn.activeFocus || newPhotosBadge.activeFocus
-    readonly property bool typing: dialogTyping || help.opened || (albumSortCombo.popup && albumSortCombo.popup.visible)
+    readonly property bool typing: dialogTyping || help.opened || photoContextMenu.opened
+                                   || (albumSortCombo.popup && albumSortCombo.popup.visible)
                                    || Boolean(activeMapView && activeMapView.searchInputFocused)
 
     // Closing the viewer is a step back in history, so Forward reopens the photo.
@@ -248,6 +249,8 @@ ApplicationWindow {
             viewportPrioTimer.restart()
         }
         function onViewChanged() {
+            if (photoContextMenu.opened)
+                photoContextMenu.close()
             if (backend.activeView !== "map") {
                 gridList.positionViewAtBeginning()
                 gridArea.updateActiveMonth()
@@ -255,12 +258,16 @@ ApplicationWindow {
             }
         }
         function onGridGranularityChanged() {
+            if (photoContextMenu.opened)
+                photoContextMenu.close()
             if (!gridArea.isCompressedView) {
                 gridArea.updateActiveMonth()
                 viewportPrioTimer.restart()
             }
         }
         function onViewerChanged() {
+            if (photoContextMenu.opened)
+                photoContextMenu.close()
             if (!backend.viewerOpen)
                 viewportPrioTimer.restart()
         }
@@ -358,7 +365,7 @@ ApplicationWindow {
     Shortcut { sequence: "T"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.rowModel.monthBucketCount > 1; onActivated: backend.toggleTimelineStyle() }
     Shortcut {
         sequence: "Escape"
-        enabled: !win.dialogTyping && !syncHeaderControl.detailsOpen
+        enabled: !win.dialogTyping && !syncHeaderControl.detailsOpen && !photoContextMenu.opened
         onActivated: {
             if (help.opened)
                 help.close()
@@ -542,6 +549,199 @@ ApplicationWindow {
         sequences: [StandardKey.Save]
         enabled: !win.typing && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
         onActivated: backend.exportCurrentOrSelected()
+    }
+    Shortcut {
+        sequences: ["Menu", "Shift+F10"]
+        enabled: !win.typing && (backend.viewerOpen || (!win.inMap && !gridArea.isCompressedView && backend.focusedIndex >= 0))
+        onActivated: win.openKeyboardContextMenu()
+    }
+
+    function gridTileAnchorScenePos(flatIndex) {
+        const rowIdx = backend.rowModel.rowForAssetIndex(flatIndex)
+        if (rowIdx >= 0 && rowIdx < gridList.count) {
+            gridList.positionViewAtIndex(rowIdx, ListView.Contain)
+            const rowItem = gridList.itemAtIndex(rowIdx)
+            if (rowItem) {
+                const cols = Math.max(1, backend.rowModel.columns)
+                let col = 0
+                for (let c = 0; c < cols; ++c) {
+                    if (backend.rowModel.assetIndexAt(rowIdx, c) === flatIndex) {
+                        col = c
+                        break
+                    }
+                }
+                const visualCol = win.rightToLeft ? (cols - 1 - col) : col
+                const tileX = 12 + visualCol * (gridArea.tileSize + gridArea.tileGap)
+                              + gridArea.tileSize / 2
+                const tileY = rowItem.height / 2
+                const pt = rowItem.mapToItem(null, tileX, tileY)
+                return { x: pt.x, y: pt.y }
+            }
+        }
+        const fallback = gridArea.mapToItem(null, gridArea.width / 2, gridArea.height / 2)
+        return { x: fallback.x, y: fallback.y }
+    }
+
+    function openGridContextMenu(flatIndex, sceneX, sceneY, fromKeyboard) {
+        if (flatIndex < 0 || backend.totalCount <= 0)
+            return
+        const tileSelected = backend.isSelected(flatIndex)
+        if (tileSelected && backend.selectedCount > 1) {
+            backend.setFocusedIndex(flatIndex)
+            photoContextMenu.multiCount = backend.selectedCount
+        } else if (fromKeyboard && backend.selectedCount > 1) {
+            photoContextMenu.multiCount = backend.selectedCount
+        } else {
+            if (backend.selectedCount > 0 && !tileSelected)
+                backend.clearSelection()
+            backend.setFocusedIndex(flatIndex)
+            photoContextMenu.multiCount = 0
+        }
+        photoContextMenu.contextKind = "grid"
+        photoContextMenu.targetFlatIndex = flatIndex
+        photoContextMenu.openAt(sceneX, sceneY, fromKeyboard, gridArea)
+    }
+
+    function openViewerContextMenu(sceneX, sceneY, fromKeyboard) {
+        if (!backend.viewerOpen || !backend.viewerAsset.compositeKey)
+            return
+        photoContextMenu.contextKind = "viewer"
+        photoContextMenu.targetFlatIndex = -1
+        photoContextMenu.multiCount = 0
+        photoContextMenu.openAt(sceneX, sceneY, fromKeyboard, viewerCanvas)
+    }
+
+    function openKeyboardContextMenu() {
+        if (backend.viewerOpen) {
+            const pt = viewerCanvas.mapToItem(null, viewerCanvas.width / 2, viewerCanvas.height / 2)
+            openViewerContextMenu(pt.x, pt.y, true)
+        } else if (!win.inMap && !gridArea.isCompressedView && backend.focusedIndex >= 0) {
+            const pt = gridTileAnchorScenePos(backend.focusedIndex)
+            openGridContextMenu(backend.focusedIndex, pt.x, pt.y, true)
+        }
+    }
+
+    function buildContextMenuItems() {
+        const _lang = translator.language
+        const _selRev = backend.selectionRevision
+        const infoText = backend.info.open ? qsTr("Hide Info") : qsTr("Get Info")
+
+        if (photoContextMenu.contextKind === "grid") {
+            if (photoContextMenu.multiCount > 1) {
+                return [
+                    { id: "info", text: infoText, shortcut: "I" },
+                    { separator: true },
+                    { id: "export", text: qsTr("Export %Ln Originals…", "", photoContextMenu.multiCount), shortcut: "Ctrl+S" },
+                    { separator: true },
+                    { id: "clearSelection", text: qsTr("Clear Selection"), shortcut: "Esc" }
+                ]
+            }
+            const fav = backend.favoriteTarget
+            const selected = photoContextMenu.targetFlatIndex >= 0 && backend.isSelected(photoContextMenu.targetFlatIndex)
+            return [
+                { id: "open", text: qsTr("Open"), shortcut: "Enter" },
+                { id: "info", text: infoText, shortcut: "I" },
+                { separator: true },
+                {
+                    id: "favorite",
+                    visible: Boolean(fav.available),
+                    enabled: Boolean(fav.enabled),
+                    text: fav.isFavorite ? qsTr("Remove from favorites") : qsTr("Add to favorites"),
+                    shortcut: "F"
+                },
+                { separator: true },
+                { id: "copy", text: qsTr("Copy"), shortcut: "Ctrl+C" },
+                { id: "export", text: qsTr("Export Original…"), shortcut: "Ctrl+S" },
+                { separator: true },
+                { id: "select", text: selected ? qsTr("Deselect") : qsTr("Select"), shortcut: "X" }
+            ]
+        }
+
+        if (photoContextMenu.contextKind === "viewer") {
+            const fav = backend.favoriteTarget
+            const viewerInfo = backend.info.details && backend.info.details.key === backend.viewerAsset.compositeKey
+                               ? backend.info.details : ({})
+            const hasLocation = viewerInfo.latitude !== undefined && viewerInfo.longitude !== undefined
+            const playerReady = win.viewerIsVideo && Boolean(win.activeVideoPlayer) && !win.activeVideoPlayer.hasError
+            return [
+                { id: "info", text: infoText, shortcut: "I" },
+                { id: "showOnMap", visible: hasLocation, text: qsTr("Show in Places") },
+                { separator: true },
+                {
+                    id: "favorite",
+                    visible: Boolean(fav.available),
+                    enabled: Boolean(fav.enabled),
+                    text: fav.isFavorite ? qsTr("Remove from favorites") : qsTr("Add to favorites"),
+                    shortcut: "F"
+                },
+                {
+                    id: "livePhoto",
+                    visible: win.viewerIsLivePhoto,
+                    text: backend.viewerLivePlaying ? qsTr("Stop Live Photo") : qsTr("Play Live Photo"),
+                    shortcut: "Shift+Space"
+                },
+                {
+                    id: "videoPlayPause",
+                    visible: playerReady,
+                    text: (win.activeVideoPlayer && win.activeVideoPlayer.playing) ? qsTr("Pause") : qsTr("Play"),
+                    shortcut: "Space"
+                },
+                {
+                    id: "videoMute",
+                    visible: win.viewerIsVideo || win.viewerIsLivePhoto,
+                    text: win.videoMuted ? qsTr("Unmute") : qsTr("Mute"),
+                    shortcut: "M"
+                },
+                {
+                    id: "zoomToggle",
+                    visible: !win.viewerIsVideo,
+                    text: viewerZoom.userZoomed ? qsTr("Zoom to Fit") : qsTr("Actual Size"),
+                    shortcut: viewerZoom.userZoomed ? "0" : "1"
+                },
+                { separator: true },
+                { id: "copy", text: qsTr("Copy"), shortcut: "Ctrl+C" },
+                { id: "export", text: qsTr("Export Original…"), shortcut: "Ctrl+S" }
+            ]
+        }
+
+        return []
+    }
+
+    function handleContextMenuAction(actionId) {
+        if (actionId === "open") {
+            if (photoContextMenu.targetFlatIndex >= 0)
+                backend.openViewer(photoContextMenu.targetFlatIndex)
+        } else if (actionId === "info") {
+            backend.info.toggle()
+        } else if (actionId === "showOnMap") {
+            const viewerInfo = backend.info.details && backend.info.details.key === backend.viewerAsset.compositeKey
+                               ? backend.info.details : ({})
+            if (viewerInfo.latitude !== undefined && viewerInfo.longitude !== undefined)
+                backend.showOnMap(viewerInfo.latitude, viewerInfo.longitude)
+        } else if (actionId === "favorite") {
+            backend.toggleFavorite()
+        } else if (actionId === "livePhoto") {
+            backend.toggleLivePhotoPlayback()
+        } else if (actionId === "videoPlayPause") {
+            if (win.activeVideoPlayer && !win.activeVideoPlayer.hasError)
+                win.activeVideoPlayer.togglePlayPause()
+        } else if (actionId === "videoMute") {
+            win.videoMuted = !win.videoMuted
+        } else if (actionId === "zoomToggle") {
+            if (viewerZoom.userZoomed)
+                viewerZoom.zoomToFit()
+            else
+                viewerZoom.zoomActual()
+        } else if (actionId === "copy") {
+            backend.copyAssetToClipboard(photoContextMenu.contextKind === "grid" ? photoContextMenu.targetFlatIndex : -1)
+        } else if (actionId === "export") {
+            backend.exportCurrentOrSelected()
+        } else if (actionId === "select") {
+            if (photoContextMenu.targetFlatIndex >= 0)
+                backend.toggleSelected(photoContextMenu.targetFlatIndex)
+        } else if (actionId === "clearSelection") {
+            backend.clearSelection()
+        }
     }
 
     Item {
@@ -1939,9 +2139,17 @@ ApplicationWindow {
 
                                                 MouseArea {
                                                     anchors.fill: parent
-                                                    onPressed: gridArea.forceActiveFocus(Qt.MouseFocusReason)
+                                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                                    onPressed: function(mouse) {
+                                                        gridArea.forceActiveFocus(Qt.MouseFocusReason)
+                                                        if (mouse.button === Qt.RightButton && tile.flatIdx >= 0) {
+                                                            const pos = mapToItem(null, mouse.x, mouse.y)
+                                                            win.openGridContextMenu(tile.flatIdx, pos.x, pos.y, false)
+                                                            mouse.accepted = true
+                                                        }
+                                                    }
                                                     onClicked: function(mouse) {
-                                                        if (tile.flatIdx < 0)
+                                                        if (mouse.button !== Qt.LeftButton || tile.flatIdx < 0)
                                                             return
                                                         if (mouse.modifiers & Qt.ShiftModifier) {
                                                             backend.selectRangeTo(tile.flatIdx)
@@ -1955,8 +2163,8 @@ ApplicationWindow {
                                                             backend.setFocusedIndex(tile.flatIdx)
                                                         }
                                                     }
-                                                    onDoubleClicked: {
-                                                        if (tile.flatIdx >= 0)
+                                                    onDoubleClicked: function(mouse) {
+                                                        if (mouse.button === Qt.LeftButton && tile.flatIdx >= 0)
                                                             backend.openViewer(tile.flatIdx)
                                                     }
                                                 }
@@ -2850,6 +3058,24 @@ ApplicationWindow {
                                     if (holdingLive) {
                                         holdingLive = false
                                         backend.stopLivePhotoPlayback()
+                                    }
+                                }
+                            }
+
+                            // Right-click anywhere in the viewer canvas opens the photo context menu.
+                            // Only accepts RightButton so left-button zoom, pan, Live Photo hold, and video clicks pass through.
+                            MouseArea {
+                                id: viewerContextArea
+                                objectName: "viewerContextArea"
+                                anchors.fill: parent
+                                z: 4
+                                acceptedButtons: Qt.RightButton
+                                enabled: backend.viewerOpen
+                                onPressed: function(mouse) {
+                                    if (mouse.button === Qt.RightButton) {
+                                        const pos = mapToItem(null, mouse.x, mouse.y)
+                                        win.openViewerContextMenu(pos.x, pos.y, false)
+                                        mouse.accepted = true
                                     }
                                 }
                             }
@@ -3982,6 +4208,7 @@ ApplicationWindow {
                             { keys: "T", action: qsTr("Switch timeline style") },
                             { keys: "F", action: qsTr("Toggle favorite photo or video (when writes are enabled)") },
                             { keys: "I", action: qsTr("Show or hide photo info; hold to peek") },
+                            { keys: "Menu / Shift+F10", action: qsTr("Open context menu") },
                             { keys: "S", action: qsTr("Toggle sidebar") },
                             { keys: "O", action: qsTr("Add local folder"), localFolders: true },
                             { keys: "D", action: qsTr("Diagnostics and cache") },
@@ -4013,6 +4240,18 @@ ApplicationWindow {
                 color: theme.colors.muted || theme.foreground
             }
         }
+    }
+
+    PhotoContextMenu {
+        id: photoContextMenu
+        parent: Overlay.overlay
+        themeObj: theme
+        rightToLeft: win.rightToLeft
+        property string contextKind: ""
+        property int targetFlatIndex: -1
+        property int multiCount: 0
+        items: opened ? win.buildContextMenuItems() : []
+        onTriggered: function(actionId) { win.handleContextMenuAction(actionId) }
     }
 
     // The mouse's back and forward side buttons, anywhere in the window, as in a browser.

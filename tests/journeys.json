@@ -28,6 +28,8 @@
       "id": "viewer",
       "name": "Open a photo and step next/previous",
       "qt": ["chitra_ui_tests::selectionViewerClipboardAndExport",
+             "chitra_ui_tests::contextMenuInGalleryAndViewer",
+             "chitra_ui_tests::contextMenuHidesUnavailableWriteActions",
              "chitra_ui_tests::viewerRefitsAfterContentSizeProbe",
              "chitra_ui_tests::viewerCornerStatusQuietFastAndSlowPhotos",
              "chitra_ui_tests::viewerCornerStatusErrorsAndRecovery",

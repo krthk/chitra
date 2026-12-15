@@ -293,4 +293,9 @@ while better media arrives, and keep the compact status clear of playback
 controls. Apply the same placement to photo/video/Live Photo preparation and
 buffering, following the live theme and RTL layout.
 
+**Q27. Unavailable write actions in context menus (#4).** ✅ **Decided (2026-12-15):**
+Hide unavailable iCloud write actions (Favorite, Delete, etc.) when `icloud.writes` is off,
+signed out, offline, or on unsupported sources (such as Shared Albums), matching the viewer
+toolbar's heart button so menus stay clean and uncluttered.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.
