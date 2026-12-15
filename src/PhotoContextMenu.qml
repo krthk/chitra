@@ -23,6 +23,7 @@ Popup {
     property real anchorY: 0
     property bool openedByKeyboard: false
     property bool actionTriggered: false
+    property string focusedActionId: ""
     property Item returnFocusTarget: null
 
     readonly property color bgColor: themeObj ? themeObj.background : "#18181b"
@@ -83,10 +84,38 @@ Popup {
         root.openedByKeyboard = Boolean(fromKeyboard)
         root.returnFocusTarget = focusTarget || null
         root.actionTriggered = false
+        root.focusedActionId = ""
         if (root.opened)
             root.close()
         root.clampPosition()
         root.open()
+    }
+
+    function restoreFocusedAction() {
+        if (!root.opened)
+            return
+        const buttons = actionButtons()
+        if (buttons.length === 0) {
+            contentColumn.forceActiveFocus(Qt.PopupFocusReason)
+            return
+        }
+        if (root.focusedActionId !== "") {
+            for (let i = 0; i < buttons.length; ++i) {
+                if (buttons[i].objectName === "contextMenuItem_" + root.focusedActionId) {
+                    buttons[i].forceActiveFocus(Qt.TabFocusReason)
+                    return
+                }
+            }
+            // The previously focused action disappeared; move focus to the first enabled item.
+            buttons[0].forceActiveFocus(Qt.TabFocusReason)
+        } else if (root.openedByKeyboard) {
+            buttons[0].forceActiveFocus(Qt.TabFocusReason)
+        }
+    }
+
+    onNormalizedItemsChanged: {
+        if (root.opened)
+            Qt.callLater(root.restoreFocusedAction)
     }
 
     function actionButtons() {
@@ -137,6 +166,7 @@ Popup {
         if (!root.actionTriggered && root.returnFocusTarget && root.returnFocusTarget.visible)
             root.returnFocusTarget.forceActiveFocus(Qt.PopupFocusReason)
         root.actionTriggered = false
+        root.focusedActionId = ""
     }
 
     onWidthChanged: if (opened) clampPosition()
@@ -205,6 +235,11 @@ Popup {
                     root.focusAction(-1)
                     event.accepted = true
                 }
+            }
+
+            onActiveFocusChanged: {
+                if (activeFocus && !entryItem.isSeparator && entryItem.modelData && entryItem.modelData.id)
+                    root.focusedActionId = String(entryItem.modelData.id)
             }
 
             onClicked: root.trigger(String(entryItem.modelData.id))

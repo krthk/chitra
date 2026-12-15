@@ -8005,6 +8005,142 @@ private slots:
         QVERIFY(ui.backend->viewerOpen());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
+
+    void contextMenuPreservesIdentityFocusAndViewerExport() {
+        UiHarness ui;
+        auto seed = [](const QString &data, const QString &root) {
+            if (!seedInfoCatalog(data, root))
+                return false;
+            chitra::CatalogDb db(QDir(data).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            chitra::CacheManager cache(&db, QDir(root).filePath("cache"));
+            const QList<QPair<QString, QColor>> items = {
+                {"icloud|info-0", QColor("#d04040")},
+                {"icloud|info-1", QColor("#40a060")},
+                {"icloud|info-2", QColor("#4060d0")},
+            };
+            for (const auto &it : items) {
+                QImage img(1600, 1200, QImage::Format_RGB32);
+                img.fill(it.second);
+                QByteArray jpeg;
+                QBuffer buf(&jpeg);
+                buf.open(QIODevice::WriteOnly);
+                if (!img.save(&buf, "JPEG"))
+                    return false;
+                if (cache.storeBytes(it.first, chitra::CacheTier::Display, "jpg", jpeg).isEmpty()
+                    || cache.storeBytes(it.first, chitra::CacheTier::Original, "jpg", jpeg).isEmpty())
+                    return false;
+            }
+            return true;
+        };
+        const QString reloadSidecar = ui.dir.filePath("reload-sidecar.py");
+        QVERIFY(writeFile(reloadSidecar,
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "def emit(o): print(json.dumps(o), flush=True)\n"
+            "for line in sys.stdin:\n"
+            "    m = json.loads(line)\n"
+            "    c = m.get('cmd')\n"
+            "    if c == 'hello': emit({'event': 'hello', 'id': m['id'], 'protocol': 6, 'ok': True})\n"
+            "    elif c == 'auth_resume': emit({'event': 'auth_state', 'state': 'authenticated'})\n"
+            "    elif c == 'sync_start': emit({'event': 'catalog_batch', 'inserted': 1, 'updated': 0, 'deleted': 0})\n"
+            "    elif c == 'shutdown': break\n"));
+        QVERIFY(QFile::setPermissions(reloadSidecar, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(ui.init("context-menu-regressions", "en", false, seed, reloadSidecar, true));
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        QTRY_COMPARE(ui.backend->totalCount(), 3);
+
+        auto menuPopup = [&]() -> QObject * { return ui.window->findChild<QObject *>("contextMenu"); };
+        auto menuOpen = [&]() -> bool {
+            auto *p = menuPopup();
+            return p && p->property("opened").toBool();
+        };
+
+        // 1. Viewer Export Original… exports the displayed photo even when a grid multi-selection exists.
+        ui.backend->toggleSelected(0);
+        ui.backend->toggleSelected(1);
+        QCOMPARE(ui.backend->selectedCount(), 2);
+        ui.backend->openViewer(2);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("info-2"));
+
+        const QString viewerExport = ui.dir.filePath("viewer-only-export.jpg");
+        const int dirBefore = ui.picker.directoryRequests;
+        ui.picker.enqueueSaveFile(viewerExport);
+        auto *viewerCanvas = named(ui.root, "viewerCanvas");
+        QVERIFY(viewerCanvas);
+        rightClick(ui.window, viewerCanvas);
+        QTRY_VERIFY(menuOpen());
+        click(ui.window, named(ui.root, "contextMenuItem_export"));
+        QTRY_VERIFY(!menuOpen());
+        QTRY_VERIFY(QFile::exists(viewerExport));
+        QCOMPARE(ui.picker.directoryRequests, dirBefore);
+        QImage exported(viewerExport);
+        QVERIFY(!exported.isNull());
+        const QColor exportedPixel = exported.pixelColor(10, 10);
+        QVERIFY2(exportedPixel.blue() > 150 && exportedPixel.red() < 100,
+                 "Viewer Export Original exported the retained grid selection instead of info-2");
+
+        // 2. Async menu rebuild while open preserves keyboard focus by action ID.
+        pressKey(ui.window, Qt::Key_Menu);
+        QTRY_VERIFY(menuOpen());
+        auto *infoItem = named(ui.root, "contextMenuItem_info");
+        auto *zoomItem = named(ui.root, "contextMenuItem_zoomToggle");
+        QVERIFY(infoItem && zoomItem);
+        QTRY_VERIFY(infoItem->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Down);
+        QTRY_VERIFY(zoomItem->hasActiveFocus());
+        // Flipping info.open changes the "Get Info"/"Hide Info" text and rebuilds menu items.
+        ui.backend->info()->toggle();
+        QTRY_VERIFY(ui.backend->info()->isOpen());
+        settle(ui.window);
+        QTRY_VERIFY(named(ui.root, "contextMenuItem_zoomToggle")
+                    && named(ui.root, "contextMenuItem_zoomToggle")->hasActiveFocus());
+        auto *viewerZoom = named(ui.root, "viewerZoom");
+        QVERIFY(viewerZoom && !viewerZoom->property("userZoomed").toBool());
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(!menuOpen());
+        QTRY_VERIFY(viewerZoom->property("userZoomed").toBool());
+        ui.backend->closeViewer();
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+        ui.backend->clearSelection();
+
+        // 3. Inserting a newer photo while the grid context menu is open keeps targeting the original asset key.
+        settle(ui.window);
+        QQuickItem *tile1 = nullptr;
+        QTRY_VERIFY((tile1 = ui.visibleTile("icloud|info-1")) != nullptr);
+        settle(ui.window);
+        tile1 = ui.visibleTile("icloud|info-1");
+        QVERIFY(tile1);
+        rightClick(ui.window, tile1);
+        QTRY_VERIFY(menuOpen());
+        QCOMPARE(ui.backend->focusedIndex(), 1);
+        {
+            chitra::CatalogDb db(ui.dir.filePath("data/catalog.db"));
+            QVERIFY(db.open());
+            chitra::LightAsset newer;
+            newer.sourceId = "icloud";
+            newer.assetId = "info-newer";
+            newer.filename = "IMG_9999.HEIC";
+            newer.localDay = 20250316;
+            newer.captureEpochMs = QDateTime(QDate(2025, 3, 16), QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch();
+            newer.width = 1600;
+            newer.height = 1200;
+            QVector<chitra::LightAsset> all = db.loadLightAssets({});
+            all.prepend(newer);
+            QVERIFY(db.syncLocalAssets("icloud", all));
+        }
+        ui.backend->refreshNow();
+        QTRY_COMPARE(ui.backend->totalCount(), 4);
+        QTRY_COMPARE(ui.backend->rowModel()->indexForKey("icloud|info-1"), 2);
+        QVERIFY(menuOpen());
+        click(ui.window, named(ui.root, "contextMenuItem_open"));
+        QTRY_VERIFY(!menuOpen());
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("info-1"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
 };
 
 QTEST_MAIN(QaUiTests)

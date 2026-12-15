@@ -334,6 +334,7 @@ public:
     // Actions: clipboard, export, drag-and-drop
     Q_INVOKABLE void copyAssetToClipboard(int flatIndex = -1);
     Q_INVOKABLE void exportCurrentOrSelected();
+    Q_INVOKABLE void exportViewerAsset();
 
     // Drag-out (#2). When a press becomes a drag, beginDragOut collects the photos (the whole
     // selection when the tile is selected; flatIndex -1 is the viewer's photo), downloads any

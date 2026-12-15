@@ -245,6 +245,15 @@ ApplicationWindow {
                 accountDialog.close()
         }
         function onCatalogUpdated() {
+            if (photoContextMenu.opened && photoContextMenu.contextKind === "grid" && photoContextMenu.multiCount <= 1) {
+                const resolved = win.resolveGridTargetIndex()
+                if (resolved < 0) {
+                    photoContextMenu.close()
+                } else {
+                    photoContextMenu.targetFlatIndex = resolved
+                    backend.setFocusedIndex(resolved)
+                }
+            }
             gridArea.updateActiveMonth()
             viewportPrioTimer.restart()
         }
@@ -582,8 +591,18 @@ ApplicationWindow {
         return { x: fallback.x, y: fallback.y }
     }
 
+    function resolveGridTargetIndex() {
+        if (photoContextMenu.targetCompositeKey === "")
+            return -1
+        return backend.rowModel.indexForKey(photoContextMenu.targetCompositeKey)
+    }
+
     function openGridContextMenu(flatIndex, sceneX, sceneY, fromKeyboard) {
         if (flatIndex < 0 || backend.totalCount <= 0)
+            return
+        const asset = backend.rowModel.assetAt(flatIndex)
+        const key = asset && asset.compositeKey ? String(asset.compositeKey) : ""
+        if (key === "")
             return
         const tileSelected = backend.isSelected(flatIndex)
         if (tileSelected && backend.selectedCount > 1) {
@@ -599,6 +618,7 @@ ApplicationWindow {
         }
         photoContextMenu.contextKind = "grid"
         photoContextMenu.targetFlatIndex = flatIndex
+        photoContextMenu.targetCompositeKey = key
         photoContextMenu.openAt(sceneX, sceneY, fromKeyboard, gridArea)
     }
 
@@ -607,6 +627,7 @@ ApplicationWindow {
             return
         photoContextMenu.contextKind = "viewer"
         photoContextMenu.targetFlatIndex = -1
+        photoContextMenu.targetCompositeKey = String(backend.viewerAsset.compositeKey)
         photoContextMenu.multiCount = 0
         photoContextMenu.openAt(sceneX, sceneY, fromKeyboard, viewerCanvas)
     }
@@ -708,10 +729,14 @@ ApplicationWindow {
     }
 
     function handleContextMenuAction(actionId) {
+        const gridSingle = photoContextMenu.contextKind === "grid" && photoContextMenu.multiCount <= 1
+        const resolvedIdx = gridSingle ? win.resolveGridTargetIndex() : -1
         if (actionId === "open") {
-            if (photoContextMenu.targetFlatIndex >= 0)
-                backend.openViewer(photoContextMenu.targetFlatIndex)
+            if (resolvedIdx >= 0)
+                backend.openViewer(resolvedIdx)
         } else if (actionId === "info") {
+            if (gridSingle && resolvedIdx >= 0)
+                backend.setFocusedIndex(resolvedIdx)
             backend.info.toggle()
         } else if (actionId === "showOnMap") {
             const viewerInfo = backend.info.details && backend.info.details.key === backend.viewerAsset.compositeKey
@@ -719,6 +744,11 @@ ApplicationWindow {
             if (viewerInfo.latitude !== undefined && viewerInfo.longitude !== undefined)
                 backend.showOnMap(viewerInfo.latitude, viewerInfo.longitude)
         } else if (actionId === "favorite") {
+            if (gridSingle) {
+                if (resolvedIdx < 0)
+                    return
+                backend.setFocusedIndex(resolvedIdx)
+            }
             backend.toggleFavorite()
         } else if (actionId === "livePhoto") {
             backend.toggleLivePhotoPlayback()
@@ -733,12 +763,26 @@ ApplicationWindow {
             else
                 viewerZoom.zoomActual()
         } else if (actionId === "copy") {
-            backend.copyAssetToClipboard(photoContextMenu.contextKind === "grid" ? photoContextMenu.targetFlatIndex : -1)
+            if (photoContextMenu.contextKind === "grid") {
+                if (resolvedIdx >= 0)
+                    backend.copyAssetToClipboard(resolvedIdx)
+            } else {
+                backend.copyAssetToClipboard(-1)
+            }
         } else if (actionId === "export") {
-            backend.exportCurrentOrSelected()
+            if (photoContextMenu.contextKind === "viewer") {
+                backend.exportViewerAsset()
+            } else if (gridSingle) {
+                if (resolvedIdx < 0)
+                    return
+                backend.setFocusedIndex(resolvedIdx)
+                backend.exportCurrentOrSelected()
+            } else {
+                backend.exportCurrentOrSelected()
+            }
         } else if (actionId === "select") {
-            if (photoContextMenu.targetFlatIndex >= 0)
-                backend.toggleSelected(photoContextMenu.targetFlatIndex)
+            if (resolvedIdx >= 0)
+                backend.toggleSelected(resolvedIdx)
         } else if (actionId === "clearSelection") {
             backend.clearSelection()
         }
@@ -4249,6 +4293,7 @@ ApplicationWindow {
         rightToLeft: win.rightToLeft
         property string contextKind: ""
         property int targetFlatIndex: -1
+        property string targetCompositeKey: ""
         property int multiCount: 0
         items: opened ? win.buildContextMenuItems() : []
         onTriggered: function(actionId) { win.handleContextMenuAction(actionId) }

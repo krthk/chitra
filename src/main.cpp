@@ -117,7 +117,14 @@ int main(int argc, char *argv[]) {
                     bool matched = QKeySequence(shortcut->property("sequence").toString()) == key;
                     if (!matched) {
                         for (const QVariant &seq : shortcut->property("sequences").toList()) {
-                            if (QKeySequence(seq.toString()) == key) {
+                            if (seq.metaType().id() == QMetaType::Int) {
+                                const auto bindings = QKeySequence::keyBindings(
+                                    static_cast<QKeySequence::StandardKey>(seq.toInt()));
+                                if (bindings.contains(key)) {
+                                    matched = true;
+                                    break;
+                                }
+                            } else if (QKeySequence(seq.toString()) == key) {
                                 matched = true;
                                 break;
                             }
