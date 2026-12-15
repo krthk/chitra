@@ -54,9 +54,46 @@ without notice. Keep an independent backup of your photos.
 
 ### Install a release
 
-Downloads are on the [Releases page](https://github.com/krthk/chitra/releases). If none
-is listed yet, [build from source](#build-from-source). Release packages are built for
-an up-to-date Arch Linux or Omarchy on x86_64.
+**Omarchy / Arch Linux, x86_64:** paste this into a terminal:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/krthk/chitra/master/install.sh | bash
+```
+
+The [installer](install.sh) downloads the newest release, **including alpha
+prereleases**, verifies its SHA-256 checksum, and uses `sudo pacman -U` to install
+Chitra and its runtime dependencies. Review pacman's confirmation when prompted.
+Use an up-to-date system with `curl`, `python3` and `sudo` available.
+
+**Prefer a per-user install?** On the same systems, use:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/krthk/chitra/master/install.sh | bash -s -- --user
+```
+
+This verifies the release archive, uses pacman for system dependencies, then
+installs Chitra in `~/.local`. Add `~/.local/bin` to your `PATH` to use `chitra`
+from a terminal.
+
+Open **Chitra** from your app launcher or run `chitra`, then choose **Sign in to
+iCloud**. The installer leaves sign-in to you.
+
+Other distributions and CPU architectures: [build from source](#build-from-source).
+The prebuilt packages target Arch Linux x86_64.
+
+**Let your coding agent install it.** Copy this prompt into Codex, Claude Code,
+or your preferred coding agent:
+
+```text
+Install the newest release of Chitra from https://github.com/krthk/chitra/releases (including alpha prereleases). Check my Linux distribution and CPU architecture, choose a compatible package, verify it against the release's SHA256SUMS.txt, install it with its runtime dependencies, and tell me how to launch it. Preserve an existing per-user install location. If no release supports my system, explain the source-build option before proceeding. Leave iCloud sign-in to me.
+```
+
+<details>
+<summary>Manual download, local package build, or per-user install</summary>
+
+Downloads are on the [Releases page](https://github.com/krthk/chitra/releases).
+Download each artifact and `SHA256SUMS.txt` from the same release into an empty
+directory. If no release is available, [build from source](#build-from-source).
 
 **Prebuilt Arch package (fastest on Omarchy / Arch).** Download the `.pkg.tar.zst`
 package and `SHA256SUMS.txt` into an empty directory, verify, and install with `pacman`:
@@ -92,10 +129,14 @@ tar -xf chitra-*-arch-x86_64.tar.gz
 Open Chitra from the app launcher or run `chitra` (the archive needs `~/.local/bin` on
 your `PATH`), then choose **Sign in to iCloud**.
 
+</details>
+
 ### Update or remove
 
-To update, install the new release the same way. Your settings, sign-in and cached
-photos stay.
+To update, run the same one-line command again (keep `--user` for a per-user
+install), or repeat your manual install.
+Your settings, sign-in and cached photos stay. The installer does not add an
+automatic update service.
 
 Chitra's sync only works with the Python minor version it was installed with, such as
 3.14. When Arch moves to the next one:
