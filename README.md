@@ -8,11 +8,15 @@ Cached photos remain available offline.
 [Report a bug](https://github.com/krthk/chitra/issues/new/choose) ·
 [Security](SECURITY.md)
 
-![Chitra browsing a synthetic photo library](docs/screenshot.png)
+![Chitra browsing a CC0 photography library](docs/screenshot.png)
 
 > **Alpha software.** Developed and tested on Arch Linux with
 > [Omarchy](https://omarchy.org), Hyprland and Wayland. Other desktop environments
 > and distributions are untested.
+
+| Viewer & EXIF Info | Places Offline Map | Light Theme |
+|---|---|---|
+| ![Viewer and EXIF info drawer](docs/screenshot-viewer.png) | ![Places offline map with photo clusters](docs/screenshot-map.png) | ![Chitra in light theme](docs/screenshot-light.png) |
 
 ## Features
 
@@ -284,7 +288,9 @@ For technical context, read the [architecture](docs/architecture.md),
 
 Chitra's code is licensed under [MIT](LICENSE). Bundled GeoNames data is licensed
 under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); Natural Earth data
-is public domain. Qt, `libheif`, and other dependencies retain their own licenses.
+is public domain. Showcase screenshots use verified [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)
+photographs and videos recorded in [fixtures/cc0/manifest.json](fixtures/cc0/manifest.json)
+(excluded from release source tarballs). Qt, `libheif`, and other dependencies retain their own licenses.
 See [third-party notices](THIRD_PARTY_NOTICES.md) for attribution and distribution
 information.
 

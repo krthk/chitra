@@ -33,9 +33,12 @@ Reuse the existing harness before adding an automation framework or test API.
 
 For interaction, visual design, mouse/keyboard feel or native desktop behavior,
 offer a runnable synthetic preview once focused checks pass, early enough for the
-owner to shape the feature. Use `./bin/qa try --prepare-only` to prepare it or
-`./bin/qa try` to open it when requested. Tailor the disposable fixture to the
-behavior; the default library does not exercise playable video or real sync.
+owner to shape the feature. Use `./bin/qa try --prepare-only` (65k scale library
+with CC0 photos) or `./bin/qa try --showcase --prepare-only` (100-item CC0 library
+with playable videos, Live Photos, synthetic EXIF and a healthy mock sidecar), or
+omit `--prepare-only` to open it when requested. For clean before/after PR
+screenshots in dark and light themes, use `./bin/qa shot --view ... --theme both`
+(see [the QA guide](../../../docs/qa.md#deterministic-pr-and-documentation-screenshots-binqa-shot)).
 
 Give the owner the launcher, branch/commit and dirty state, fixture summary and a
 few concrete things to try. Keep working independently while feedback is pending.
