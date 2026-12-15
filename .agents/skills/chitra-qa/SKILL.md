@@ -33,9 +33,12 @@ Reuse the existing harness before adding an automation framework or test API.
 
 For interaction, visual design, mouse/keyboard feel or native desktop behavior,
 offer a runnable synthetic preview once focused checks pass, early enough for the
-owner to shape the feature. Use `./bin/qa try --prepare-only` to prepare it or
-`./bin/qa try` to open it when requested. Tailor the disposable fixture to the
-behavior; the default library does not exercise playable video or real sync.
+owner to shape the feature. Use `./bin/qa try --prepare-only` (65k scale library
+with CC0 photos) or `./bin/qa try --showcase --prepare-only` (100-item CC0 library
+with playable videos, Live Photos, synthetic EXIF and a healthy mock sidecar), or
+omit `--prepare-only` to open it when requested. For clean before/after PR
+screenshots in dark and light themes, use `./bin/qa shot --view ... --theme both`
+(see [the QA guide](../../../docs/qa.md#deterministic-pr-and-documentation-screenshots-binqa-shot)).
 
 Give the owner the launcher, branch/commit and dirty state, fixture summary and a
 few concrete things to try. Keep working independently while feedback is pending.
@@ -60,6 +63,11 @@ Read `build/qa/<run>/scorecard.md` first. If everything passes, stop there; open
 instead of printing whole files. Redirect long build/test output to a file.
 
 Screenshots are evidence for visual review, not automatically approved layouts.
+For PR screenshots of visible UI changes, default to the CC0 showcase pack via
+`./bin/qa shot --view ... --theme both` (or the `showcase-*.png` captured
+automatically by `./bin/qa pr` and `./bin/qa release`), reserving solid-color
+`qa_ui_tests` PNGs for automated pixel assertions and debugging. Never attach
+screenshots of a real photo library.
 A failure blocks a passing QA claim; missing tools or skipped checks are gaps.
 Open PNGs only when the change affects what is drawn: at most 3, covering the
 changed screens, checked for clipping, overlap, focus and contrast. Open more

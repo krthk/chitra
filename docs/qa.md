@@ -36,8 +36,9 @@ Use a synthetic native app when the owner wants to judge a feature's feel, or an
 agent would benefit from that feedback before finishing the feature set:
 
 ```bash
-./bin/qa try                       # build this checkout and open a native preview
-./bin/qa try --count 25000         # choose a smaller synthetic library
+./bin/qa try                       # build this checkout and open a native preview (65k library with CC0 pool)
+./bin/qa try --showcase            # open the curated 100-item CC0 showcase (playable videos, Live Photos, EXIF, mock sidecar)
+./bin/qa try --count 25000         # choose a smaller synthetic scale library
 ./bin/qa try --prepare-only        # prepare a runnable preview without opening it
 ```
 
@@ -51,13 +52,15 @@ performance benchmarks while someone is interacting with a preview.
 
 The command builds only the app and existing fixture generator. Each invocation
 gets a private `build/qa/try-*/` profile and a copy of that build, so a subsequent
-rebuild cannot silently change the preview already handed to the owner. The
-starting library has about 65k primary synthetic assets, albums, favorites, shared
-photos and known map locations. Cached pictures are generated patterns; video
-badges/metadata are present, but playable clips and most originals are absent.
-For video, cache failures, auth or sync changes, prepare matching synthetic media
-or the existing mocked boundary before offering a trial; the default fixture is
-not evidence for those behaviors.
+rebuild cannot silently change the preview already handed to the owner. The default
+scale library has about 65k primary synthetic assets, albums, favorites, shared
+photos and known map locations, and overlays the curated CC0 photo pool onto its
+private preview cache (leaving the benchmark fixture and its hash untouched).
+Playable video clips and most originals are absent in scale mode; pass `--showcase`
+for a fast 100-item CC0 library with realistic albums, Shared Albums, playable CC0
+videos, playable Live Photos, synthetic EXIF metadata and a local mock sidecar in a
+healthy connected state. For auth/sync failure paths or real sync changes, still
+use the existing mocked boundary before offering a trial.
 
 HOME and data/cache/config/state directories are private. The desktop's display,
 GPU and session remain available. Only the current theme palette and language are
@@ -81,6 +84,30 @@ Include in the handoff or PR:
 - Launcher and source identity, plus what synthetic state/media it contains.
 - A few concrete actions to try and the behavior to judge.
 - Whether it was tried, is pending, or is not relevant; pending is informational.
+
+### Deterministic PR and documentation screenshots (`bin/qa shot`)
+
+Use `./bin/qa shot` to capture clean, reproducible screenshots against the curated
+100-item CC0 media pack ([fixtures/cc0/manifest.json](../fixtures/cc0/manifest.json),
+verified CC0 1.0 with stripped upstream EXIF and checked by
+`scripts/publication_check.py`):
+
+```bash
+./bin/qa shot --view grid --theme both                  # dark + light grid shots for PR before/after
+./bin/qa shot --view viewer --view info --view map      # multiple views in one run
+./bin/qa shot --view grid --auth paused --theme dark    # simulate paused / attention / offline sync states
+./bin/qa shot --view grid --lang ar --theme light       # RTL / Danish visual review
+./bin/qa shot --docs                                    # regenerate docs/screenshot*.png and social-preview.png
+```
+
+Screenshots render offscreen by default into a private `build/qa/shots-<timestamp>/`
+directory using a disposable showcase catalog and local mock sidecar (never touching
+real user data or contacting Apple). Pass `--desktop` to capture on the live
+Wayland/GPU display. `./bin/qa pr` and `./bin/qa release` also run a `showcase-shots`
+step automatically, saving verified `showcase-grid-dark.png`, `showcase-grid-light.png`,
+`showcase-info-dark.png`, and `showcase-map-dark.png` right into `build/qa/<run>/`
+(and PR CI artifacts). Keep solid-color pixel assertions in `tests/qa_ui_tests.cpp`
+and the 300k benchmark fixture separate from the CC0 pack: neither replaces the other.
 
 ### Local runs match CI
 
