@@ -1,4 +1,5 @@
 """Tests for the curated CC0 showcase pack and ./bin/qa shot helper."""
+import hashlib
 import importlib.util
 from contextlib import closing
 import json
@@ -6,8 +7,10 @@ from pathlib import Path
 import sqlite3
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -17,6 +20,98 @@ def load_showcase():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def make_hermetic_root(base: Path) -> Path:
+    """Create a minimal standalone root with share/sync symlinks and a 4-asset CC0 fixture."""
+    base.mkdir(parents=True, exist_ok=True)
+    (base / "share").symlink_to(ROOT / "share")
+    (base / "sync").symlink_to(ROOT / "sync")
+    cc0 = base / "fixtures/cc0"
+    cc0.mkdir(parents=True)
+
+    # Distinct minimal valid stripped JPEGs so thumb/display identity can be checked by bytes.
+    jpg_land_a = b"\xff\xd8\xff\xe0\x00\x06LANDA\x00\xff\xd9"
+    jpg_land_b = b"\xff\xd8\xff\xe0\x00\x06LANDB\x00\xff\xd9"
+    jpg_port_a = b"\xff\xd8\xff\xe0\x00\x06PORTA\x00\xff\xd9"
+    jpg_sq_a = b"\xff\xd8\xff\xe0\x00\x06SQUAA\x00\xff\xd9"
+    mp4_bytes = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
+
+    files = {
+        "001-land-a.jpg": jpg_land_a,
+        "002-land-b.jpg": jpg_land_b,
+        "003-port-a.jpg": jpg_port_a,
+        "003-port-a.mp4": mp4_bytes,
+        "004-sq-a.jpg": jpg_sq_a,
+        "004-sq-a.mp4": mp4_bytes,
+    }
+    for name, data in files.items():
+        (cc0 / name).write_bytes(data)
+
+    cam = {"make": "FUJIFILM", "model": "X100VI", "lens": "Fujinon 23mm f/2",
+           "focal": 23.0, "focal35": 35, "f": 2.8, "shutter": [1, 500], "iso": 160}
+    assets = [
+        {
+            "id": "001-land-a", "kind": "photo", "file": "001-land-a.jpg",
+            "sha256": hashlib.sha256(jpg_land_a).hexdigest(), "bytes": len(jpg_land_a),
+            "width": 1200, "height": 800, "featured": True, "album": "Swiss Alps",
+            "favorite": True, "shared_library": False,
+            "capture_iso": "2026-05-24T12:00:00+02:00", "capture_epoch_ms": 1779616800000,
+            "tz_offset_sec": 7200, "local_day": 20260524,
+            "latitude": 47.0502, "longitude": 8.3093, "place": "Lucerne, Switzerland",
+            "camera": cam, "license": "CC0-1.0",
+            "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+            "source_title": "File:LandA.jpg", "source_url": "https://commons.wikimedia.org/wiki/File:LandA.jpg",
+        },
+        {
+            "id": "002-land-b", "kind": "photo", "file": "002-land-b.jpg",
+            "sha256": hashlib.sha256(jpg_land_b).hexdigest(), "bytes": len(jpg_land_b),
+            "width": 1200, "height": 800, "featured": False, "album": "Everyday Moments",
+            "favorite": False, "shared_library": True,
+            "capture_iso": "2026-05-23T12:00:00+02:00", "capture_epoch_ms": 1779530400000,
+            "tz_offset_sec": 7200, "local_day": 20260523,
+            "latitude": 37.7749, "longitude": -122.4194, "place": "San Francisco, USA",
+            "camera": cam, "license": "CC0-1.0",
+            "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+            "source_title": "File:LandB.jpg", "source_url": "https://commons.wikimedia.org/wiki/File:LandB.jpg",
+        },
+        {
+            "id": "003-port-a", "kind": "live", "file": "003-port-a.jpg", "video_file": "003-port-a.mp4",
+            "sha256": hashlib.sha256(jpg_port_a).hexdigest(),
+            "video_sha256": hashlib.sha256(mp4_bytes).hexdigest(),
+            "bytes": len(jpg_port_a), "video_bytes": len(mp4_bytes),
+            "width": 800, "height": 1200, "duration_ms": 2400, "featured": False,
+            "album": "Kyoto & Tokyo", "favorite": True, "shared_library": False,
+            "capture_iso": "2026-05-22T12:00:00+09:00", "capture_epoch_ms": 1779418800000,
+            "tz_offset_sec": 32400, "local_day": 20260522,
+            "latitude": 35.0116, "longitude": 135.7681, "place": "Kyoto, Japan",
+            "camera": cam, "license": "CC0-1.0",
+            "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+            "source_title": "File:PortA.webm", "source_url": "https://commons.wikimedia.org/wiki/File:PortA.webm",
+        },
+        {
+            "id": "004-sq-a", "kind": "video", "file": "004-sq-a.jpg", "video_file": "004-sq-a.mp4",
+            "sha256": hashlib.sha256(jpg_sq_a).hexdigest(),
+            "video_sha256": hashlib.sha256(mp4_bytes).hexdigest(),
+            "bytes": len(jpg_sq_a), "video_bytes": len(mp4_bytes),
+            "width": 800, "height": 800, "duration_ms": 5000, "featured": False,
+            "album": "California Coast", "favorite": False, "shared_library": False,
+            "capture_iso": "2026-05-21T12:00:00-07:00", "capture_epoch_ms": 1779390000000,
+            "tz_offset_sec": -25200, "local_day": 20260521,
+            "latitude": 36.2704, "longitude": -121.8081, "place": "Big Sur, USA",
+            "camera": cam, "license": "CC0-1.0",
+            "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+            "source_title": "File:SqA.webm", "source_url": "https://commons.wikimedia.org/wiki/File:SqA.webm",
+        },
+    ]
+    manifest = {
+        "version": 1,
+        "license": "CC0-1.0",
+        "counts": {"total": 4, "photos": 2, "live_photos": 1, "videos": 1},
+        "assets": assets,
+    }
+    (cc0 / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    return base
 
 
 class ShowcaseTests(unittest.TestCase):
@@ -31,6 +126,8 @@ class ShowcaseTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("qa shot", result.stdout)
 
+    @unittest.skipUnless((ROOT / "fixtures/cc0/manifest.json").is_file(),
+                         "optional CC0 pack excluded from exported source tarballs")
     def test_manifest_covers_photos_live_photos_and_videos(self):
         manifest = json.loads((ROOT / "fixtures/cc0/manifest.json").read_text())
         counts = manifest["counts"]
@@ -59,11 +156,12 @@ class ShowcaseTests(unittest.TestCase):
     def test_build_showcase_profile_populates_catalog_cache_and_mock_sidecar(self):
         showcase = load_showcase()
         with tempfile.TemporaryDirectory() as tmp:
-            session = Path(tmp)
-            info = showcase.build_showcase_profile(ROOT, session, theme="light", lang="da", auth="connected")
-            self.assertEqual(info["assets"], 100)
-            self.assertGreaterEqual(info["videos"], 4)
-            self.assertGreaterEqual(info["live_photos"], 4)
+            root = make_hermetic_root(Path(tmp) / "repo")
+            session = Path(tmp) / "session"
+            info = showcase.build_showcase_profile(root, session, theme="light", lang="da", auth="connected")
+            self.assertEqual(info["assets"], 4)
+            self.assertEqual(info["videos"], 1)
+            self.assertEqual(info["live_photos"], 1)
             self.assertTrue((session / "mock_sidecar.py").is_file())
             self.assertIn('mode = "light"', (session / "home/.local/state/omarchy/current/theme/colors.toml").read_text())
             self.assertEqual((session / "home/.config/omarchy/language").read_text().strip(), "da")
@@ -85,34 +183,145 @@ class ShowcaseTests(unittest.TestCase):
                 shared_albums = db.execute("SELECT COUNT(*) FROM albums WHERE source_id='icloud_shared'").fetchone()[0]
                 display_rel = db.execute("SELECT rel_path FROM cache_entries WHERE tier='display' LIMIT 1").fetchone()[0]
 
-            self.assertEqual(total, 100)
-            self.assertEqual(videos, info["videos"])
-            self.assertEqual(lives, info["live_photos"])
-            self.assertEqual(geotagged, 100)
-            self.assertEqual(video_cache, info["videos"] + info["live_photos"])
-            self.assertGreaterEqual(albums, 8)
-            self.assertGreaterEqual(shared_albums, 2)
-            # Runtime display copy carries synthetic EXIF APP1 while repo source remains stripped.
+            self.assertEqual(total, 4)
+            self.assertEqual(videos, 1)
+            self.assertEqual(lives, 1)
+            self.assertEqual(geotagged, 4)
+            self.assertEqual(video_cache, 2)
+            self.assertEqual(albums, 4)
+            self.assertEqual(shared_albums, 2)
             display_bytes = (session / "cache/chitra" / display_rel).read_bytes()
             self.assertTrue(display_bytes.startswith(b"\xff\xd8\xff\xe1"))
 
-    def test_overlay_cc0_pool_replaces_pool_jpegs_by_aspect(self):
+    def test_mock_sidecar_handles_fetch_assets_ready_and_failed(self):
         showcase = load_showcase()
         with tempfile.TemporaryDirectory() as tmp:
-            cache = Path(tmp)
-            for rel in ("thumbs/pool/4x3-0.jpg", "thumbs/pool/3x4-0.jpg", "thumbs/pool/1x1-0.jpg",
+            root = make_hermetic_root(Path(tmp) / "repo")
+            session = Path(tmp) / "session"
+            showcase.build_showcase_profile(root, session, auth="connected")
+            db_path = session / "data/chitra/catalog.db"
+            cache_root = session / "cache/chitra"
+            commands = [
+                {"id": 1, "cmd": "hello", "protocol": 6, "icloud_writes": True},
+                {"id": 2, "cmd": "auth_resume"},
+                {"id": 3, "cmd": "sync_start", "mode": "incremental"},
+                {"id": 4, "cmd": "fetch_assets", "tier": "original",
+                 "asset_ids": ["cc0-001", "cc0-004", "shared-weekend-01", "missing-999"]},
+                {"id": 5, "cmd": "fetch_assets", "tier": "video", "asset_ids": ["cc0-001", "cc0-003"]},
+                {"id": 6, "cmd": "fetch_assets", "tier": "preview_source", "asset_ids": ["cc0-001"]},
+                {"id": 7, "cmd": "shutdown"},
+            ]
+            # Use the exact production launch arguments from ICloudSource::start() in src/syncbridge.cpp.
+            proc = subprocess.run(
+                [str(session / "mock_sidecar.py"), "serve", "--db", str(db_path),
+                 "--cache-dir", str(cache_root), "--session-dir", str(session / "data/chitra/icloud-session")],
+                input="\n".join(json.dumps(c) for c in commands) + "\n",
+                capture_output=True, text=True, check=True,
+            )
+            events = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+            ready = {(e["tier"], e["asset_id"]): e for e in events if e.get("event") == "asset_ready"}
+            failed = {(e["tier"], e["asset_id"]): e for e in events if e.get("event") == "asset_failed"}
+
+            self.assertIn(("original", "cc0-001"), ready)
+            self.assertEqual(ready[("original", "cc0-001")]["source_id"], "icloud")
+            self.assertTrue((cache_root / ready[("original", "cc0-001")]["rel_path"]).is_file())
+            self.assertIn(("original", "cc0-004"), ready)
+            self.assertTrue(ready[("original", "cc0-004")]["rel_path"].endswith(".mp4"))
+            self.assertIn(("original", "shared-weekend-01"), ready)
+            self.assertEqual(ready[("original", "shared-weekend-01")]["source_id"], "icloud_shared")
+            self.assertTrue((cache_root / ready[("original", "shared-weekend-01")]["rel_path"]).is_file())
+            self.assertIn(("original", "missing-999"), failed)
+            self.assertIn(("video", "cc0-003"), ready)
+            self.assertIn(("video", "cc0-001"), failed)
+            self.assertIn(("preview_source", "cc0-001"), ready)
+            ps = ready[("preview_source", "cc0-001")]
+            self.assertTrue(ps["cache_key"].startswith("cc0th_"))
+            expected_digest = hashlib.sha256(ps["cache_key"].encode("utf-8")).hexdigest()
+            self.assertEqual(ps["rel_path"],
+                             f"preview-sources/{expected_digest[:2]}/{expected_digest[2:4]}/{expected_digest}.jpg")
+            self.assertTrue((cache_root / ps["rel_path"]).is_file())
+            self.assertTrue(any(e.get("event") == "sync_progress" and e.get("phase") == "idle" for e in events))
+            self.assertTrue(any(e.get("event") == "shutdown" and e.get("ok") is True for e in events))
+
+    def test_overlay_cc0_pool_matches_display_with_primary_thumb_variant(self):
+        showcase = load_showcase()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_hermetic_root(Path(tmp) / "repo")
+            cache = Path(tmp) / "cache"
+            for rel in ("thumbs/pool/4x3-0.jpg", "thumbs/pool/4x3-1.jpg",
+                        "thumbs/pool/3x4-0.jpg", "thumbs/pool/1x1-0.jpg",
                         "display/pool/4x3.jpg", "display/pool/3x4.jpg"):
                 p = cache / rel
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_bytes(b"placeholder")
-            replaced = showcase.overlay_cc0_pool(ROOT, cache)
-            self.assertEqual(replaced, 5)
-            self.assertTrue((cache / "thumbs/pool/4x3-0.jpg").read_bytes().startswith(b"\xff\xd8"))
-            self.assertTrue((cache / "display/pool/4x3.jpg").read_bytes().startswith(b"\xff\xd8\xff\xe1"))
+            replaced = showcase.overlay_cc0_pool(root, cache)
+            self.assertEqual(replaced, 6)
+            # Primary thumb variant 0 and display image for the same aspect must pick the same photo.
+            thumb_4x3 = (cache / "thumbs/pool/4x3-0.jpg").read_bytes()
+            display_4x3 = (cache / "display/pool/4x3.jpg").read_bytes()
+            self.assertIn(b"LANDA", thumb_4x3)
+            self.assertIn(b"LANDA", display_4x3)
+            self.assertTrue(display_4x3.startswith(b"\xff\xd8\xff\xe1"))
+            # Variant 1 picks the next landscape photo for grid variety.
+            self.assertIn(b"LANDB", (cache / "thumbs/pool/4x3-1.jpg").read_bytes())
+
+    def test_offscreen_env_pins_qt_scale_and_software_backend(self):
+        showcase = load_showcase()
+        with tempfile.TemporaryDirectory() as tmp:
+            session = Path(tmp)
+            inherited = {
+                "PATH": "/usr/bin",
+                "WAYLAND_DISPLAY": "wayland-0",
+                "QT_SCALE_FACTOR": "2",
+                "QT_QUICK_BACKEND": "rhi",
+                "QSG_RHI_BACKEND": "vulkan",
+                "QML_IMPORT_TRACE": "1",
+                "CHITRA_OFFLINE": "1",
+            }
+            off = showcase.showcase_environment(session, inherited, offscreen=True)
+            self.assertEqual(off["QT_QPA_PLATFORM"], "offscreen")
+            self.assertEqual(off["QT_QUICK_BACKEND"], "software")
+            self.assertEqual(off["QT_SCALE_FACTOR"], "1")
+            self.assertNotIn("QSG_RHI_BACKEND", off)
+            self.assertNotIn("QML_IMPORT_TRACE", off)
+
+            desk = showcase.showcase_environment(session, inherited, offscreen=False)
+            self.assertEqual(desk["QT_SCALE_FACTOR"], "2")
+            self.assertEqual(desk["WAYLAND_DISPLAY"], "wayland-0")
+            self.assertNotIn("QT_QPA_PLATFORM", desk)
+
+    def test_capture_shot_does_not_reuse_stale_output_png(self):
+        showcase = load_showcase()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_hermetic_root(Path(tmp) / "repo")
+            noop_bin = Path(tmp) / "noop_chitra"
+            noop_bin.write_text("#!/bin/sh\nexit 0\n")
+            noop_bin.chmod(0o755)
+            existing = Path(tmp) / "docs/screenshot.png"
+            existing.parent.mkdir(parents=True)
+            existing.write_bytes(b"stale-png-bytes")
+
+            with self.assertRaises(RuntimeError) as ctx:
+                showcase.capture_shot(root, noop_bin, existing, view="grid")
+            self.assertIn("not written", str(ctx.exception))
+            self.assertEqual(existing.read_bytes(), b"stale-png-bytes")
+
+    def test_ensure_binary_runs_incremental_build_even_when_binary_exists(self):
+        showcase = load_showcase()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build_dir = root / "build"
+            build_dir.mkdir()
+            (build_dir / "CMakeCache.txt").write_text("# cached\n")
+            (build_dir / "chitra").write_bytes(b"old-binary")
+            with patch.object(showcase.subprocess, "run") as mock_run:
+                result = showcase.ensure_binary(root)
+            self.assertEqual(result, build_dir / "chitra")
+            self.assertEqual(mock_run.call_count, 1)
+            cmd = mock_run.call_args.args[0]
+            self.assertEqual(cmd[:3], ["cmake", "--build", str(build_dir)])
 
     def test_qa_bundle_rejects_blank_png_and_accepts_rich_renders(self):
-        from unittest.mock import patch
-        import sys
         showcase = load_showcase()
         sys.path.insert(0, str(ROOT / "scripts"))
         import qa_smoke

@@ -143,7 +143,7 @@ class PublicationFilesTests(unittest.TestCase):
                 "assets": [
                     {"id": "good", "file": "good.jpg", "sha256": hashlib.sha256(clean_jpg).hexdigest(),
                      "license": "CC0-1.0", "source_url": "https://commons.wikimedia.org/wiki/File:Good.jpg"},
-                    {"id": "dirty", "file": "dirty.jpg", "sha256": hashlib.sha256(exif_jpg).hexdigest(),
+                    {"id": "dirty", "file": "dirty.jpg", "sha256": "",
                      "license": "CC-BY-4.0", "source_url": "https://commons.wikimedia.org/wiki/File:Dirty.jpg"},
                 ]
             }
@@ -152,6 +152,7 @@ class PublicationFilesTests(unittest.TestCase):
             failures = publication.check_files(root)
             joined = "\n".join(failures)
             self.assertIn("non-CC0 license", joined)
+            self.assertIn("missing or invalid sha256", joined)
             self.assertIn("unstripped JPEG metadata", joined)
             self.assertIn("untracked by fixtures/cc0/manifest.json", joined)
 

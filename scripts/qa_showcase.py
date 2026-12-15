@@ -192,8 +192,10 @@ def write_mock_sidecar(path: Path, auth_mode: str = "connected") -> Path:
     }.get(auth_mode, "authenticated")
     script = f'''#!/usr/bin/env python3
 """Disposable showcase/preview mock sidecar. Never contacts Apple."""
+import hashlib
 import json
 from pathlib import Path
+import shutil
 import sqlite3
 import sys
 
@@ -202,9 +204,92 @@ def emit(event):
     print(json.dumps(event), flush=True)
 
 
-db = Path(sys.argv[sys.argv.index("--db") + 1]) if "--db" in sys.argv else None
+def arg_value(flag):
+    if flag in sys.argv:
+        idx = sys.argv.index(flag)
+        if idx + 1 < len(sys.argv):
+            return Path(sys.argv[idx + 1])
+    return None
+
+
+db = arg_value("--db")
+cache_root = arg_value("--cache-dir") or arg_value("--cache")
 auth_state = {auth_state!r}
 can_write = False
+
+
+def resolve_fetch(raw_id, tier):
+    if "|" in str(raw_id):
+        source_id, asset_id = str(raw_id).split("|", 1)
+    else:
+        source_id, asset_id = None, str(raw_id)
+    if auth_state != "authenticated" or db is None or cache_root is None:
+        return (source_id or "icloud", asset_id, None)
+    with sqlite3.connect(db) as conn:
+        if source_id is not None:
+            row = conn.execute(
+                "SELECT a.source_id, m.item_type, m.thumb_checksum FROM assets a "
+                "JOIN masters m ON m.source_id=a.source_id AND m.master_id=a.master_id "
+                "WHERE a.source_id=? AND a.asset_id=?",
+                (source_id, asset_id),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT a.source_id, m.item_type, m.thumb_checksum FROM assets a "
+                "JOIN masters m ON m.source_id=a.source_id AND m.master_id=a.master_id "
+                "WHERE a.asset_id=? ORDER BY CASE a.source_id WHEN 'icloud' THEN 0 ELSE 1 END LIMIT 1",
+                (asset_id,),
+            ).fetchone()
+        if not row:
+            return (source_id or "icloud", asset_id, None)
+        resolved_source, item_type, thumb_ck = row
+        composite = f"{{resolved_source}}|{{asset_id}}"
+
+        def lookup(cache_key, lookup_tier):
+            hit = conn.execute(
+                "SELECT rel_path FROM cache_entries WHERE cache_key=? AND tier=?",
+                (cache_key, lookup_tier),
+            ).fetchone()
+            if hit and (cache_root / hit[0]).is_file():
+                return hit[0]
+            return None
+
+        if tier == "thumb":
+            rel = lookup(thumb_ck, "thumb")
+            return (resolved_source, asset_id, (thumb_ck, rel) if rel else None)
+        if tier == "preview_source":
+            rel = lookup(thumb_ck, "thumb")
+            if not rel:
+                return (resolved_source, asset_id, None)
+            digest = hashlib.sha256(thumb_ck.encode("utf-8")).hexdigest()
+            dst_rel = f"preview-sources/{{digest[:2]}}/{{digest[2:4]}}/{{digest}}.jpg"
+            dst = cache_root / dst_rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(cache_root / rel, dst)
+            return (resolved_source, asset_id, (thumb_ck, dst_rel))
+        if tier == "display":
+            rel = lookup(composite, "display")
+            return (resolved_source, asset_id, (composite, rel) if rel else None)
+        if tier == "video":
+            rel = lookup(composite, "video")
+            return (resolved_source, asset_id, (composite, rel) if rel else None)
+        if tier == "original":
+            existing = lookup(composite, "original")
+            if existing:
+                return (resolved_source, asset_id, (composite, existing))
+            src_rel = lookup(composite, "video") if item_type == "video" else lookup(composite, "display")
+            if not src_rel:
+                return (resolved_source, asset_id, None)
+            ext = Path(src_rel).suffix or ".jpg"
+            dst_rel = f"originals/cc0/{{asset_id}}{{ext}}"
+            dst = cache_root / dst_rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if not dst.is_file():
+                shutil.copyfile(cache_root / src_rel, dst)
+            return (resolved_source, asset_id, (composite, dst_rel))
+    return (source_id or "icloud", asset_id, None)
+
+
 for line in sys.stdin:
     line = line.strip()
     if not line:
@@ -217,9 +302,31 @@ for line in sys.stdin:
     elif cmd == "auth_resume":
         emit({{"event": "auth_state", "state": auth_state}})
         emit({{"event": "capabilities", "canFavorite": can_write and auth_state == "authenticated"}})
-    elif cmd == "sync":
+    elif cmd in ("sync", "sync_start"):
         if auth_state == "authenticated":
-            emit({{"event": "sync_done", "id": message.get("id", 0), "ok": True, "added": 0, "updated": 0, "deleted": 0}})
+            emit({{"event": "sync_progress", "zone": "PrimarySync", "synced": 0, "total": 0, "phase": "idle"}})
+    elif cmd == "fetch_assets":
+        tier = str(message.get("tier", ""))
+        for raw_id in message.get("asset_ids") or []:
+            source_id, asset_id, resolved = resolve_fetch(raw_id, tier)
+            if resolved:
+                cache_key, rel_path = resolved
+                emit({{
+                    "event": "asset_ready",
+                    "source_id": source_id,
+                    "asset_id": asset_id,
+                    "tier": tier,
+                    "cache_key": cache_key,
+                    "rel_path": rel_path,
+                }})
+            else:
+                emit({{
+                    "event": "asset_failed",
+                    "source_id": source_id,
+                    "asset_id": asset_id,
+                    "tier": tier,
+                    "reason": "Not cached in local showcase library",
+                }})
     elif cmd == "set_favorite":
         ok = can_write and auth_state == "authenticated" and db is not None
         if ok:
@@ -242,6 +349,7 @@ for line in sys.stdin:
         emit({{"event": "auth_state", "state": "needs_login"}})
         emit({{"event": "capabilities", "canFavorite": False}})
     elif cmd == "shutdown":
+        emit({{"event": "shutdown", "id": message.get("id", 0), "ok": True}})
         break
 '''
     path.write_text(script)
@@ -520,13 +628,13 @@ def build_showcase_profile(
 def showcase_environment(session: Path, inherited: dict[str, str], *, auth: str = "connected",
                          offscreen: bool = True) -> dict[str, str]:
     """Build an isolated environment pointing Chitra at a disposable showcase session."""
-    env = {k: v for k, v in inherited.items()
-           if not k.startswith(("CHITRA_", "OMARCHY_LOOK_", "QT_QPA_PLATFORM"))}
+    drop_prefixes = ("CHITRA_", "OMARCHY_LOOK_", "QT_", "QML_", "QSG_") if offscreen else ("CHITRA_", "OMARCHY_LOOK_")
+    env = {k: v for k, v in inherited.items() if not k.startswith(drop_prefixes)}
     for key, sub in (("HOME", "home"), ("XDG_DATA_HOME", "data"), ("XDG_CACHE_HOME", "cache"),
                      ("XDG_CONFIG_HOME", "config"), ("XDG_STATE_HOME", "state")):
         env[key] = str(session / sub)
     if offscreen:
-        env["QT_QPA_PLATFORM"] = "offscreen"
+        env.update(QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software", QT_SCALE_FACTOR="1")
     if auth == "offline":
         env.update(CHITRA_OFFLINE="1", CHITRA_SYNC_BIN="/usr/bin/false",
                    CHITRA_ICLOUD_WRITES="0", CHITRA_EXPERIMENTAL_LOCAL_FOLDERS="0")
@@ -540,7 +648,8 @@ def overlay_cc0_pool(root: Path, cache_dir: Path) -> int:
     """Replace geometric bench-fixture pool JPEGs in a private preview cache with real CC0 photos.
 
     Leaves chitra_bench_fixture and its content_hash completely untouched; only swaps the
-    pool image files on disk inside an isolated preview session.
+    pool image files on disk inside an isolated preview session, matching each aspect's
+    display image with its primary thumbnail variant.
     """
     cc0_dir = root / "fixtures/cc0"
     manifest_path = cc0_dir / "manifest.json"
@@ -553,13 +662,21 @@ def overlay_cc0_pool(root: Path, cache_dir: Path) -> int:
     portraits = [a for a in assets if a["height"] > a["width"]]
     squares = [a for a in assets if abs(a["width"] - a["height"]) <= 0.1 * max(a["width"], a["height"])] or landscapes
 
-    def bucket_for(name: str) -> list[dict]:
+    aspect_offsets = {"4x3": 0, "3x4": 0, "16x9": 3, "9x16": 3, "screen": 6, "1x1": 0, "3x2": 6, "pano": 9}
+
+    def pick_for(name: str) -> dict:
         stem = Path(name).stem
-        if stem.startswith(("3x4", "9x16", "screen")):
-            return portraits or assets
-        if stem.startswith("1x1"):
-            return squares
-        return landscapes or assets
+        parts = stem.split("-", 1)
+        aspect = parts[0]
+        variant = int(parts[1]) if len(parts) == 2 and parts[1].isdigit() else 0
+        if aspect in ("3x4", "9x16", "screen"):
+            choices = portraits or assets
+        elif aspect == "1x1":
+            choices = squares
+        else:
+            choices = landscapes or assets
+        base = aspect_offsets.get(aspect, 0)
+        return choices[(base + variant) % len(choices)]
 
     replaced = 0
     for sub in ("thumbs/pool", "display/pool"):
@@ -567,9 +684,8 @@ def overlay_cc0_pool(root: Path, cache_dir: Path) -> int:
         if not pool_dir.is_dir():
             continue
         is_display = sub.startswith("display/")
-        for idx, dst in enumerate(sorted(pool_dir.glob("*.jpg"))):
-            choices = bucket_for(dst.name)
-            pick = choices[idx % len(choices)]
+        for dst in sorted(pool_dir.glob("*.jpg")):
+            pick = pick_for(dst.name)
             raw = (cc0_dir / pick["file"]).read_bytes()
             if is_display:
                 raw = inject_synthetic_exif(raw, pick.get("camera", {}))
@@ -579,15 +695,13 @@ def overlay_cc0_pool(root: Path, cache_dir: Path) -> int:
 
 
 def ensure_binary(root: Path) -> Path:
-    binary = root / "build/chitra"
-    if binary.is_file():
-        return binary
     build_dir = root / "build"
     build_dir.mkdir(exist_ok=True)
-    subprocess.run(["cmake", "-S", str(root), "-B", str(build_dir), "-DCMAKE_BUILD_TYPE=Release"], check=True)
+    if not (build_dir / "CMakeCache.txt").is_file():
+        subprocess.run(["cmake", "-S", str(root), "-B", str(build_dir), "-DCMAKE_BUILD_TYPE=Release"], check=True)
     subprocess.run(["cmake", "--build", str(build_dir), "--target", "chitra",
                     "-j", str(min(os.cpu_count() or 2, 8))], check=True)
-    return binary
+    return build_dir / "chitra"
 
 
 def capture_shot(
@@ -611,12 +725,13 @@ def capture_shot(
 
     with tempfile.TemporaryDirectory(prefix="chitra-shot-") as tmp:
         session = Path(tmp)
+        staged_png = session / "capture.png"
         build_showcase_profile(
             root, session, theme=theme, lang=lang, auth=auth,
             info_open=bool(preset["info_open"]),
         )
         env = showcase_environment(session, os.environ, auth=auth, offscreen=offscreen)
-        env["OMARCHY_LOOK_SCREENSHOT"] = str(output_png)
+        env["OMARCHY_LOOK_SCREENSHOT"] = str(staged_png)
         env["OMARCHY_LOOK_SIZE"] = size
         env["OMARCHY_LOOK_DELAY_MS"] = str(actual_delay)
         if actual_keys:
@@ -627,8 +742,19 @@ def capture_shot(
         for bad in ("qrc:/Main.qml:", "TypeError:", "ReferenceError:"):
             if bad in proc.stderr:
                 raise RuntimeError(f"Unexpected QML error while capturing {output_png.name}:\n{proc.stderr}")
-        if not output_png.is_file() or output_png.stat().st_size == 0:
+        if not staged_png.is_file() or staged_png.stat().st_size == 0:
             raise RuntimeError(f"Screenshot was not written: {output_png}")
+        fd, tmp_name = tempfile.mkstemp(
+            dir=output_png.parent, prefix=f".{output_png.name}.", suffix=".tmp"
+        )
+        os.close(fd)
+        tmp_dest = Path(tmp_name)
+        try:
+            shutil.copyfile(staged_png, tmp_dest)
+            os.replace(tmp_dest, output_png)
+        except BaseException:
+            tmp_dest.unlink(missing_ok=True)
+            raise
     return output_png
 
 

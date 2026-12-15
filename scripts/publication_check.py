@@ -106,7 +106,9 @@ def check_cc0_fixtures(root: Path, tracked: list[str]) -> list[str]:
             continue
         data = path.read_bytes()
         actual_sha = hashlib.sha256(data).hexdigest()
-        if expected_sha and actual_sha != expected_sha:
+        if not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
+            failures.append(f"{rel}: missing or invalid sha256 in manifest.json")
+        elif actual_sha != expected_sha:
             failures.append(f"{rel}: sha256 mismatch with manifest.json")
         if path.suffix.lower() in (".jpg", ".jpeg"):
             markers = jpeg_forbidden_markers(data)
