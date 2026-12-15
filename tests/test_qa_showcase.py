@@ -205,12 +205,15 @@ class ShowcaseTests(unittest.TestCase):
                 {"id": 1, "cmd": "hello", "protocol": 6, "icloud_writes": True},
                 {"id": 2, "cmd": "auth_resume"},
                 {"id": 3, "cmd": "sync_start", "mode": "incremental"},
-                {"id": 4, "cmd": "fetch_assets", "tier": "original", "asset_ids": ["cc0-001", "cc0-004", "missing-999"]},
+                {"id": 4, "cmd": "fetch_assets", "tier": "original",
+                 "asset_ids": ["cc0-001", "cc0-004", "shared-weekend-01", "missing-999"]},
                 {"id": 5, "cmd": "fetch_assets", "tier": "video", "asset_ids": ["cc0-001", "cc0-003"]},
                 {"id": 6, "cmd": "shutdown"},
             ]
+            # Use the exact production launch arguments from ICloudSource::start() in src/syncbridge.cpp.
             proc = subprocess.run(
-                [str(session / "mock_sidecar.py"), "--db", str(db_path), "--cache", str(cache_root)],
+                [str(session / "mock_sidecar.py"), "serve", "--db", str(db_path),
+                 "--cache-dir", str(cache_root), "--session-dir", str(session / "data/chitra/icloud-session")],
                 input="\n".join(json.dumps(c) for c in commands) + "\n",
                 capture_output=True, text=True, check=True,
             )
@@ -219,9 +222,13 @@ class ShowcaseTests(unittest.TestCase):
             failed = {(e["tier"], e["asset_id"]): e for e in events if e.get("event") == "asset_failed"}
 
             self.assertIn(("original", "cc0-001"), ready)
+            self.assertEqual(ready[("original", "cc0-001")]["source_id"], "icloud")
             self.assertTrue((cache_root / ready[("original", "cc0-001")]["rel_path"]).is_file())
             self.assertIn(("original", "cc0-004"), ready)
             self.assertTrue(ready[("original", "cc0-004")]["rel_path"].endswith(".mp4"))
+            self.assertIn(("original", "shared-weekend-01"), ready)
+            self.assertEqual(ready[("original", "shared-weekend-01")]["source_id"], "icloud_shared")
+            self.assertTrue((cache_root / ready[("original", "shared-weekend-01")]["rel_path"]).is_file())
             self.assertIn(("original", "missing-999"), failed)
             self.assertIn(("video", "cc0-003"), ready)
             self.assertIn(("video", "cc0-001"), failed)

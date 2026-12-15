@@ -212,25 +212,37 @@ def arg_value(flag):
 
 
 db = arg_value("--db")
-cache_root = arg_value("--cache")
+cache_root = arg_value("--cache-dir") or arg_value("--cache")
 auth_state = {auth_state!r}
 can_write = False
 
 
-def resolve_fetch(source_id, asset_id, tier):
+def resolve_fetch(raw_id, tier):
+    if "|" in str(raw_id):
+        source_id, asset_id = str(raw_id).split("|", 1)
+    else:
+        source_id, asset_id = None, str(raw_id)
     if auth_state != "authenticated" or db is None or cache_root is None:
-        return None
-    composite = f"{{source_id}}|{{asset_id}}"
+        return (source_id or "icloud", asset_id, None)
     with sqlite3.connect(db) as conn:
-        row = conn.execute(
-            "SELECT m.item_type, m.thumb_checksum FROM assets a "
-            "JOIN masters m ON m.source_id=a.source_id AND m.master_id=a.master_id "
-            "WHERE a.source_id=? AND a.asset_id=?",
-            (source_id, asset_id),
-        ).fetchone()
+        if source_id is not None:
+            row = conn.execute(
+                "SELECT a.source_id, m.item_type, m.thumb_checksum FROM assets a "
+                "JOIN masters m ON m.source_id=a.source_id AND m.master_id=a.master_id "
+                "WHERE a.source_id=? AND a.asset_id=?",
+                (source_id, asset_id),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT a.source_id, m.item_type, m.thumb_checksum FROM assets a "
+                "JOIN masters m ON m.source_id=a.source_id AND m.master_id=a.master_id "
+                "WHERE a.asset_id=? ORDER BY CASE a.source_id WHEN 'icloud' THEN 0 ELSE 1 END LIMIT 1",
+                (asset_id,),
+            ).fetchone()
         if not row:
-            return None
-        item_type, thumb_ck = row
+            return (source_id or "icloud", asset_id, None)
+        resolved_source, item_type, thumb_ck = row
+        composite = f"{{resolved_source}}|{{asset_id}}"
 
         def lookup(cache_key, lookup_tier):
             hit = conn.execute(
@@ -243,37 +255,37 @@ def resolve_fetch(source_id, asset_id, tier):
 
         if tier == "thumb":
             rel = lookup(thumb_ck, "thumb")
-            return (thumb_ck, rel) if rel else None
+            return (resolved_source, asset_id, (thumb_ck, rel) if rel else None)
         if tier == "preview_source":
             rel = lookup(thumb_ck, "thumb")
             if not rel:
-                return None
+                return (resolved_source, asset_id, None)
             dst_rel = f"preview-sources/{{asset_id}}.jpg"
             dst = cache_root / dst_rel
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(cache_root / rel, dst)
-            return (composite, dst_rel)
+            return (resolved_source, asset_id, (composite, dst_rel))
         if tier == "display":
             rel = lookup(composite, "display")
-            return (composite, rel) if rel else None
+            return (resolved_source, asset_id, (composite, rel) if rel else None)
         if tier == "video":
             rel = lookup(composite, "video")
-            return (composite, rel) if rel else None
+            return (resolved_source, asset_id, (composite, rel) if rel else None)
         if tier == "original":
             existing = lookup(composite, "original")
             if existing:
-                return (composite, existing)
+                return (resolved_source, asset_id, (composite, existing))
             src_rel = lookup(composite, "video") if item_type == "video" else lookup(composite, "display")
             if not src_rel:
-                return None
+                return (resolved_source, asset_id, None)
             ext = Path(src_rel).suffix or ".jpg"
             dst_rel = f"originals/cc0/{{asset_id}}{{ext}}"
             dst = cache_root / dst_rel
             dst.parent.mkdir(parents=True, exist_ok=True)
             if not dst.is_file():
                 shutil.copyfile(cache_root / src_rel, dst)
-            return (composite, dst_rel)
-    return None
+            return (resolved_source, asset_id, (composite, dst_rel))
+    return (source_id or "icloud", asset_id, None)
 
 
 for line in sys.stdin:
@@ -294,11 +306,7 @@ for line in sys.stdin:
     elif cmd == "fetch_assets":
         tier = str(message.get("tier", ""))
         for raw_id in message.get("asset_ids") or []:
-            if "|" in str(raw_id):
-                source_id, asset_id = str(raw_id).split("|", 1)
-            else:
-                source_id, asset_id = "icloud", str(raw_id)
-            resolved = resolve_fetch(source_id, asset_id, tier)
+            source_id, asset_id, resolved = resolve_fetch(raw_id, tier)
             if resolved:
                 cache_key, rel_path = resolved
                 emit({{
