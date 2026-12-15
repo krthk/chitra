@@ -208,7 +208,8 @@ class ShowcaseTests(unittest.TestCase):
                 {"id": 4, "cmd": "fetch_assets", "tier": "original",
                  "asset_ids": ["cc0-001", "cc0-004", "shared-weekend-01", "missing-999"]},
                 {"id": 5, "cmd": "fetch_assets", "tier": "video", "asset_ids": ["cc0-001", "cc0-003"]},
-                {"id": 6, "cmd": "shutdown"},
+                {"id": 6, "cmd": "fetch_assets", "tier": "preview_source", "asset_ids": ["cc0-001"]},
+                {"id": 7, "cmd": "shutdown"},
             ]
             # Use the exact production launch arguments from ICloudSource::start() in src/syncbridge.cpp.
             proc = subprocess.run(
@@ -232,6 +233,13 @@ class ShowcaseTests(unittest.TestCase):
             self.assertIn(("original", "missing-999"), failed)
             self.assertIn(("video", "cc0-003"), ready)
             self.assertIn(("video", "cc0-001"), failed)
+            self.assertIn(("preview_source", "cc0-001"), ready)
+            ps = ready[("preview_source", "cc0-001")]
+            self.assertTrue(ps["cache_key"].startswith("cc0th_"))
+            expected_digest = hashlib.sha256(ps["cache_key"].encode("utf-8")).hexdigest()
+            self.assertEqual(ps["rel_path"],
+                             f"preview-sources/{expected_digest[:2]}/{expected_digest[2:4]}/{expected_digest}.jpg")
+            self.assertTrue((cache_root / ps["rel_path"]).is_file())
             self.assertTrue(any(e.get("event") == "sync_progress" and e.get("phase") == "idle" for e in events))
             self.assertTrue(any(e.get("event") == "shutdown" and e.get("ok") is True for e in events))
 

@@ -192,6 +192,7 @@ def write_mock_sidecar(path: Path, auth_mode: str = "connected") -> Path:
     }.get(auth_mode, "authenticated")
     script = f'''#!/usr/bin/env python3
 """Disposable showcase/preview mock sidecar. Never contacts Apple."""
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -260,11 +261,12 @@ def resolve_fetch(raw_id, tier):
             rel = lookup(thumb_ck, "thumb")
             if not rel:
                 return (resolved_source, asset_id, None)
-            dst_rel = f"preview-sources/{{asset_id}}.jpg"
+            digest = hashlib.sha256(thumb_ck.encode("utf-8")).hexdigest()
+            dst_rel = f"preview-sources/{{digest[:2]}}/{{digest[2:4]}}/{{digest}}.jpg"
             dst = cache_root / dst_rel
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(cache_root / rel, dst)
-            return (resolved_source, asset_id, (composite, dst_rel))
+            return (resolved_source, asset_id, (thumb_ck, dst_rel))
         if tier == "display":
             rel = lookup(composite, "display")
             return (resolved_source, asset_id, (composite, rel) if rel else None)
@@ -742,9 +744,17 @@ def capture_shot(
                 raise RuntimeError(f"Unexpected QML error while capturing {output_png.name}:\n{proc.stderr}")
         if not staged_png.is_file() or staged_png.stat().st_size == 0:
             raise RuntimeError(f"Screenshot was not written: {output_png}")
-        tmp_dest = output_png.with_name(f".{output_png.name}.tmp")
-        shutil.copyfile(staged_png, tmp_dest)
-        os.replace(tmp_dest, output_png)
+        fd, tmp_name = tempfile.mkstemp(
+            dir=output_png.parent, prefix=f".{output_png.name}.", suffix=".tmp"
+        )
+        os.close(fd)
+        tmp_dest = Path(tmp_name)
+        try:
+            shutil.copyfile(staged_png, tmp_dest)
+            os.replace(tmp_dest, output_png)
+        except BaseException:
+            tmp_dest.unlink(missing_ok=True)
+            raise
     return output_png
 
 
