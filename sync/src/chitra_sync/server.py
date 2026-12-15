@@ -64,7 +64,7 @@ from .probe import (
 )
 from .redact import redact_email, redact_text
 from .sessionguard import SessionGuard
-from .writes import set_favorite
+from .writes import delete_asset, set_favorite
 
 # Immediately prefetch thumbnails for the newest items as the first crawl page arrives
 # so the initial viewport fills right away while older years backfill in the background.
@@ -91,13 +91,13 @@ SYNC_PROGRESS_MIN_INTERVAL_SEC = 0.8
 ASSET_PROGRESS_MIN_INTERVAL_SEC = 0.25
 # Sync Protocol version this sidecar speaks (docs/sync-protocol.md). Versions only add
 # events, commands and fields, so a peer on an older version keeps working.
-PROTOCOL_VERSION = 6
+PROTOCOL_VERSION = 7
 # The iCloud writes the UI can offer, in the order of the `capabilities` event.
 CAPABILITY_KEYS = ("canFavorite", "canHide", "canDelete", "canUpload", "canAlbums")
 # Which writes this sidecar has a command for. A capability is only ever reported true
-# for a write it can actually perform (favorite #23; hide, delete, upload and albums
-# remain unavailable).
-WRITE_SUPPORT: dict[str, bool] = {key: key == "canFavorite" for key in CAPABILITY_KEYS}
+# for a write it can actually perform (favorite #23, single-asset delete #24; hide,
+# upload and albums remain unavailable).
+WRITE_SUPPORT: dict[str, bool] = {key: key in ("canFavorite", "canDelete") for key in CAPABILITY_KEYS}
 
 # F0.8b scale limits (measured with sync/tests/scale_harness.py at 300k assets).
 # Each crawl page after the first starts this many ranks before the last one stored,
@@ -706,9 +706,12 @@ class SyncServer:
         self._favorite_lock = threading.Lock()
         self._favorite_thread: threading.Thread | None = None
         self._favorite_busy = False
+        self._delete_thread: threading.Thread | None = None
+        self._delete_busy = False
         # Confirmed writes during this sync override records fetched before the write.
         # Cleared before the next sync, whose fresh server reads are authoritative.
         self._favorite_overrides: dict[tuple[str, str], bool] = {}
+        self._deleted_overrides: set[tuple[str, str]] = set()
         self._favorite_sync_active = False
         self._sync_thread: threading.Thread | None = None
         # `sync_stop` (the UI's Pause Sync) ends the running sync at its next checkpoint
@@ -984,6 +987,8 @@ class SyncServer:
             t.join(timeout=0.5)
         if self._favorite_thread:
             self._favorite_thread.join(timeout=2.0)
+        if self._delete_thread:
+            self._delete_thread.join(timeout=2.0)
         with self._favorite_lock:
             self.db.close()
 
@@ -1037,6 +1042,9 @@ class SyncServer:
             return
         if cmd == "set_favorite":
             self._start_favorite(msg)
+            return
+        if cmd == "delete_asset":
+            self._start_delete(msg)
             return
         if cmd == "sync_start":
             mode = str(msg.get("mode") or "incremental")
@@ -1649,9 +1657,12 @@ class SyncServer:
         with self._favorite_lock:
             for row in rows:
                 if row.source_id == "icloud":
-                    value = self._favorite_overrides.get((row.zone_name, row.asset_id))
+                    key = (row.zone_name, row.asset_id)
+                    value = self._favorite_overrides.get(key)
                     if value is not None:
                         row.is_favorite = value
+                    if key in self._deleted_overrides:
+                        row.is_deleted = True
             return self.db.upsert_asset_batch(rows, **kwargs)
 
     def _start_favorite(self, msg: dict[str, Any]) -> None:
@@ -1666,7 +1677,7 @@ class SyncServer:
             self._emit({**reply, "ok": False, "code": "writes_unavailable"})
             return
         with self._favorite_lock:
-            if self._favorite_busy or self._stop_event.is_set():
+            if self._favorite_busy or self._delete_busy or self._stop_event.is_set():
                 self._emit({**reply, "ok": False, "code": "write_busy"})
                 return
             self._favorite_busy = True
@@ -1708,10 +1719,64 @@ class SyncServer:
                 self._favorite_busy = False
             self._emit(result)
 
+    def _start_delete(self, msg: dict[str, Any]) -> None:
+        reply = {"event": "delete_result", "id": msg.get("id"),
+                 "asset_id": msg.get("asset_id"), "source_id": msg.get("source_id")}
+        if (msg.get("source_id") != "icloud" or not isinstance(msg.get("asset_id"), str)
+                or not msg["asset_id"]):
+            self._emit({**reply, "ok": False, "code": "invalid_request"})
+            return
+        if not self.capabilities()["canDelete"]:
+            self._emit({**reply, "ok": False, "code": "writes_unavailable"})
+            return
+        with self._favorite_lock:
+            if self._delete_busy or self._favorite_busy or self._stop_event.is_set():
+                self._emit({**reply, "ok": False, "code": "write_busy"})
+                return
+            self._delete_busy = True
+            self._delete_thread = threading.Thread(
+                target=self._write_delete, args=(reply,), daemon=True, name="chitra-delete")
+            self._delete_thread.start()
+
+    def _write_delete(self, reply: dict[str, Any]) -> None:
+        result = {**reply, "ok": False, "code": "delete_failed"}
+        try:
+            info = self.db.lookup_asset_zone(reply["asset_id"], "icloud")
+            if not info:
+                raise ValueError("Unknown iCloud asset")
+            zone_name = info["zone_name"]
+            lib = next((lib for lib in self._ensure_libraries().values()
+                        if lib.zone_id.get("zoneName") == zone_name), None)
+            if lib is None:
+                raise ValueError("iCloud library unavailable")
+            if not self.capabilities()["canDelete"] or self._stop_event.is_set():
+                raise ValueError("iCloud writes unavailable")
+            api = self._api
+            delete_asset(lib, reply["asset_id"], authorize=lambda:
+                         self._api is api and self.capabilities()["canDelete"] and not self._stop_event.is_set())
+            with self._favorite_lock:
+                if self._stop_event.is_set():
+                    return
+                self.db.mark_asset_deleted(reply["asset_id"], "icloud")
+                if self._favorite_sync_active:
+                    self._deleted_overrides.add((zone_name, reply["asset_id"]))
+            result = {**reply, "ok": True}
+            self._note_catalog_change(0, 0, 1)
+            self._flush_catalog_batch()
+        except Exception as exc:
+            if _is_auth_error(exc):
+                self._emit_session_expired()
+            self._log(f"Delete write failed: {exc}")
+        finally:
+            with self._favorite_lock:
+                self._delete_busy = False
+            self._emit(result)
+
     def _run_sync(self, mode: str) -> None:
         with self._favorite_lock:
             self._favorite_sync_active = True
             self._favorite_overrides.clear()
+            self._deleted_overrides.clear()
         try:
             try:
                 libs = self._ensure_libraries(force_refresh=True)
@@ -1818,6 +1883,7 @@ class SyncServer:
             with self._favorite_lock:
                 self._favorite_sync_active = False
                 self._favorite_overrides.clear()
+                self._deleted_overrides.clear()
             # The UI reloads on the idle transition; never leave coalesced changes behind it.
             self._flush_catalog_batch()
             self.db.checkpoint()

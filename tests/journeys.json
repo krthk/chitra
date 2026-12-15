@@ -69,8 +69,11 @@
     },
     {
       "id": "favorite",
-      "name": "Heart photos and videos in iCloud, recover from failed writes",
-      "qt": ["chitra_ui_tests::favoritePhotoAndVideoWriteAndRollback", "chitra_ui_tests::favoriteSwitchOffHidesActionAndIgnoresShortcut", "chitra_tests::syncProtocolV2CapabilitiesComeFromTheSidecar"]
+      "name": "Heart or delete photos and videos in iCloud, recover from failed writes",
+      "qt": ["chitra_ui_tests::favoritePhotoAndVideoWriteAndRollback",
+             "chitra_ui_tests::favoriteSwitchOffHidesActionAndIgnoresShortcut",
+             "chitra_ui_tests::deletePhotoAndVideoFromContextMenuAndShortcut",
+             "chitra_tests::syncProtocolV2CapabilitiesComeFromTheSidecar"]
     },
     {
       "id": "sync-recovery",

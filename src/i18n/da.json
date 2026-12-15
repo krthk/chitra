@@ -280,5 +280,20 @@
   "Clear Selection": "Ryd markering",
   "Actual Size": "Faktisk størrelse",
   "Zoom to Fit": "Tilpas til vindue",
-  "Open context menu": "Åbn genvejsmenu"
+  "Open context menu": "Åbn genvejsmenu",
+  "Delete…": "Slet…",
+  "Delete": "Slet",
+  "Delete Photo": "Slet foto",
+  "Delete Video": "Slet video",
+  "Move %1 to Recently Deleted?": "Flyt %1 til Senest slettet?",
+  "Move this photo to Recently Deleted?": "Flyt dette foto til Senest slettet?",
+  "Move this video to Recently Deleted?": "Flyt denne video til Senest slettet?",
+  "This removes it from your iCloud Photos library across your devices. You can recover it from Recently Deleted on iCloud.com or an Apple device for 30 days.": "Dette fjerner elementet fra dit iCloud Fotos-bibliotek på tværs af dine enheder. Du kan gendanne det fra Senest slettet på iCloud.com eller en Apple-enhed i 30 dage.",
+  "Moves this item to iCloud Recently Deleted": "Flytter dette element til Senest slettet i iCloud",
+  "Keeps this item in your library": "Beholder dette element i dit bibliotek",
+  "Moved photo to Recently Deleted": "Flyttede foto til Senest slettet",
+  "Moved video to Recently Deleted": "Flyttede video til Senest slettet",
+  "Could not delete photo from iCloud. Try again.": "Kunne ikke slette foto fra iCloud. Prøv igen.",
+  "Could not delete video from iCloud. Try again.": "Kunne ikke slette video fra iCloud. Prøv igen.",
+  "Delete photo or video (when writes are enabled)": "Slet foto eller video (når skrivning er slået til)"
 }

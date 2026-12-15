@@ -7991,6 +7991,7 @@ private slots:
         QVERIFY(named(ui.root, "contextMenuItem_open"));
         QVERIFY(named(ui.root, "contextMenuItem_info"));
         QVERIFY(!named(ui.root, "contextMenuItem_favorite"));
+        QVERIFY(!named(ui.root, "contextMenuItem_delete"));
         click(ui.window, named(ui.root, "contextMenuItem_open"));
         QTRY_VERIFY(ui.backend->viewerOpen());
 
@@ -8000,9 +8001,174 @@ private slots:
         QTRY_VERIFY(menuOpen());
         QVERIFY(named(ui.root, "contextMenuItem_info"));
         QVERIFY(!named(ui.root, "contextMenuItem_favorite"));
+        QVERIFY(!named(ui.root, "contextMenuItem_delete"));
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(!menuOpen());
         QVERIFY(ui.backend->viewerOpen());
+
+        // Del key does nothing when writes are off.
+        pressKey(ui.window, Qt::Key_Delete);
+        QTest::qWait(80);
+        auto *delDlg = ui.window->findChild<QObject *>("deleteDialog");
+        QVERIFY(delDlg && !delDlg->property("opened").toBool());
+        QVERIFY(!QFile::exists(ui.dir.filePath("favorite.commands")));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void deletePhotoAndVideoFromContextMenuAndShortcut_data() {
+        scrubberViewportAndReflow_data();
+    }
+
+    void deletePhotoAndVideoFromContextMenuAndShortcut() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        UiHarness ui;
+        ui.icloudWrites = true;
+        const QString script = ui.dir.filePath("favorite.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const auto mode = [&](const char *value) { return writeFile(ui.dir.filePath("favorite.mode"), value); };
+        auto seed = [](const QString &data, const QString &root) {
+            if (!seedInfoCatalog(data, root))
+                return false;
+            sqlite3 *db = nullptr;
+            if (sqlite3_open(QDir(data).filePath("catalog.db").toUtf8().constData(), &db) != SQLITE_OK)
+                return false;
+            const int result = sqlite3_exec(db,
+                "UPDATE masters SET item_type='video' WHERE master_id=(SELECT master_id FROM assets WHERE asset_id='info-1');",
+                nullptr, nullptr, nullptr);
+            sqlite3_close(db);
+            return result == SQLITE_OK;
+        };
+        QVERIFY(ui.init(QStringLiteral("workflow-delete-%1-%2").arg(language, light ? "light" : "dark"),
+                        language, light, seed, script, true));
+        const auto failureShot = qScopeGuard([&] { if (QTest::currentTestFailed()) ui.snapshot("failure"); });
+        QTRY_VERIFY(ui.backend->canDelete());
+        QTRY_COMPARE(ui.backend->totalCount(), 3);
+
+        auto menuPopup = [&]() -> QObject * { return ui.window->findChild<QObject *>("contextMenu"); };
+        auto menuOpen = [&]() -> bool {
+            auto *p = menuPopup();
+            return p && p->property("opened").toBool();
+        };
+        auto deleteDialog = [&]() -> QObject * { return ui.window->findChild<QObject *>("deleteDialog"); };
+        auto dialogOpen = [&]() -> bool {
+            auto *d = deleteDialog();
+            return d && d->property("opened").toBool();
+        };
+        auto isDeletedInDb = [&](const char *assetId) -> bool {
+            sqlite3 *db = nullptr;
+            if (sqlite3_open(ui.dir.filePath("data/catalog.db").toUtf8().constData(), &db) != SQLITE_OK)
+                return false;
+            sqlite3_stmt *stmt = nullptr;
+            bool deleted = false;
+            if (sqlite3_prepare_v2(db, "SELECT is_deleted FROM assets WHERE source_id='icloud' AND asset_id=?1;",
+                                   -1, &stmt, nullptr) == SQLITE_OK) {
+                sqlite3_bind_text(stmt, 1, assetId, -1, SQLITE_STATIC);
+                if (sqlite3_step(stmt) == SQLITE_ROW)
+                    deleted = sqlite3_column_int(stmt, 0) != 0;
+                sqlite3_finalize(stmt);
+            }
+            sqlite3_close(db);
+            return deleted;
+        };
+        auto waitTile = [&](const QString &key) -> QQuickItem * {
+            settle(ui.window);
+            QQuickItem *found = nullptr;
+            (void)QTest::qWaitFor([&]() {
+                found = ui.visibleTile(key);
+                return found != nullptr && found->isVisible() && found->width() > 0 && found->height() > 0;
+            }, 3000);
+            settle(ui.window);
+            return ui.visibleTile(key);
+        };
+
+        // 1. Right-click tile 0 -> Delete… -> Cancel is default focused; pressing Return aborts safely.
+        QQuickItem *tile0 = waitTile("icloud|info-0");
+        QVERIFY(tile0);
+        rightClick(ui.window, tile0);
+        QTRY_VERIFY(menuOpen());
+        auto *delMenuItem = named(ui.root, "contextMenuItem_delete");
+        QVERIFY(delMenuItem && delMenuItem->isVisible() && delMenuItem->isEnabled());
+        click(ui.window, delMenuItem);
+        QTRY_VERIFY(!menuOpen());
+        QTRY_VERIFY(dialogOpen());
+        auto *cancelBtn = named(ui.root, "deleteCancelButton");
+        auto *confirmBtn = named(ui.root, "deleteConfirmButton");
+        auto *dlgText = named(ui.root, "deleteDialogText");
+        QVERIFY(cancelBtn && confirmBtn && dlgText);
+        QCOMPARE(dlgText->property("textFormat").toInt(), int(Qt::PlainText));
+        QVERIFY(dlgText->property("text").toString().contains("IMG_4821.HEIC"));
+        QTRY_VERIFY(cancelBtn->hasActiveFocus());
+        QVERIFY(ui.snapshot("delete-dialog"));
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(!dialogOpen());
+        QCOMPARE(ui.backend->totalCount(), 3);
+        QVERIFY(!isDeletedInDb("info-0"));
+        QVERIFY(!QFile::exists(ui.dir.filePath("favorite.commands")));
+
+        // 2. Held failure: disables concurrent writes while pending, preserves photo and DB on failure.
+        QVERIFY(mode("hold-fail"));
+        rightClick(ui.window, waitTile("icloud|info-0"));
+        QTRY_VERIFY(menuOpen());
+        click(ui.window, named(ui.root, "contextMenuItem_delete"));
+        QTRY_VERIFY(dialogOpen());
+        click(ui.window, named(ui.root, "deleteConfirmButton"));
+        QTRY_VERIFY(!dialogOpen());
+        QTRY_VERIFY(ui.backend->deleteTarget().value("pending").toBool());
+        QVERIFY(!ui.backend->deleteTarget().value("enabled").toBool());
+        QVERIFY(!ui.backend->favoriteTarget().value("enabled").toBool());
+        QVERIFY(writeFile(ui.dir.filePath("favorite.release"), "release"));
+        QTRY_VERIFY(!ui.backend->errorMessage().isEmpty());
+        QTRY_VERIFY(ui.backend->deleteTarget().value("enabled").toBool());
+        QCOMPARE(ui.backend->totalCount(), 3);
+        QVERIFY(!isDeletedInDb("info-0"));
+        ui.backend->clearNotice();
+
+        // 3. Explicit retry succeeds and removes photo from grid and SQLite active set.
+        QVERIFY(QFile::remove(ui.dir.filePath("favorite.release")));
+        QVERIFY(mode("success"));
+        rightClick(ui.window, waitTile("icloud|info-0"));
+        QTRY_VERIFY(menuOpen());
+        click(ui.window, named(ui.root, "contextMenuItem_delete"));
+        QTRY_VERIFY(dialogOpen());
+        click(ui.window, named(ui.root, "deleteConfirmButton"));
+        QTRY_VERIFY(!dialogOpen());
+        QTRY_COMPARE(ui.backend->totalCount(), 2);
+        QVERIFY(isDeletedInDb("info-0"));
+        QCOMPARE(ui.backend->rowModel()->indexForKey("icloud|info-0"), -1);
+        QTRY_VERIFY(!ui.backend->noticeMessage().isEmpty());
+
+        // 4. Open video (info-1) in viewer: right-click shows Delete…, Del key opens dialog, confirm advances to info-2.
+        ui.backend->openViewer(0);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("info-1"));
+        QVERIFY(ui.backend->viewerAsset().value("isVideo").toBool());
+        auto *viewerCanvas = named(ui.root, "viewerCanvas");
+        QVERIFY(viewerCanvas);
+        rightClick(ui.window, viewerCanvas);
+        QTRY_VERIFY(menuOpen());
+        QVERIFY(named(ui.root, "contextMenuItem_delete"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!menuOpen());
+
+        pressKey(ui.window, Qt::Key_Delete);
+        QTRY_VERIFY(dialogOpen());
+        click(ui.window, named(ui.root, "deleteConfirmButton"));
+        QTRY_VERIFY(!dialogOpen());
+        QTRY_COMPARE(ui.backend->totalCount(), 1);
+        QVERIFY(isDeletedInDb("info-1"));
+        QVERIFY(ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("info-2"));
+
+        // 5. Deleting the last item in the viewer closes the viewer cleanly.
+        pressKey(ui.window, Qt::Key_Delete);
+        QTRY_VERIFY(dialogOpen());
+        click(ui.window, named(ui.root, "deleteConfirmButton"));
+        QTRY_VERIFY(!dialogOpen());
+        QTRY_COMPARE(ui.backend->totalCount(), 0);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+        QVERIFY(isDeletedInDb("info-2"));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

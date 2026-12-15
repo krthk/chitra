@@ -2526,10 +2526,10 @@ class SyncProtocolV2Tests(unittest.TestCase):
     def _all(self, value: bool) -> dict:
         return {"event": "capabilities", **{k: value for k in self.KEYS}}
 
-    def test_hello_announces_v6_and_a_baseline_with_everything_off(self) -> None:
+    def test_hello_announces_v7_and_a_baseline_with_everything_off(self) -> None:
         self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
         events = _parse_events(self.out)
-        self.assertEqual(events[0], {"event": "hello", "id": 1, "protocol": 6, "ok": True,
+        self.assertEqual(events[0], {"event": "hello", "id": 1, "protocol": 7, "ok": True,
                                      "video_streaming": True})
         # Not signed in yet: nothing may be offered, whatever the switch says.
         self.assertEqual(events[1], self._all(False))
@@ -2542,15 +2542,15 @@ class SyncProtocolV2Tests(unittest.TestCase):
         auth = [i for i, e in enumerate(events) if e.get("event") == "auth_state"]
         self.assertEqual([events[i]["state"] for i in auth], ["authenticated"])
         self.assertEqual(events[auth[0] + 1]["event"], "capabilities")
-        # Only favorites are implemented; hide/delete/upload/albums remain off.
-        self.assertEqual(self._last_caps(), {**self._all(False), "canFavorite": True})
+        # Favorites and single-asset delete are implemented; hide/upload/albums remain off.
+        self.assertEqual(self._last_caps(), {**self._all(False), "canFavorite": True, "canDelete": True})
 
     def test_writes_switch_session_and_support_all_gate_a_capability(self) -> None:
-        with patch.dict(server_mod.WRITE_SUPPORT, {"canFavorite": True, "canHide": True}):
+        with patch.dict(server_mod.WRITE_SUPPORT, {"canFavorite": True, "canHide": True, "canDelete": True}):
             self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
             self.srv._do_auth_resume("alice@example.com")
             caps = self._last_caps()
-            self.assertEqual({k for k in self.KEYS if caps[k]}, {"canFavorite", "canHide"})
+            self.assertEqual({k for k in self.KEYS if caps[k]}, {"canFavorite", "canHide", "canDelete"})
 
             # The session expiring takes every write away.
             self.srv._emit_session_expired()

@@ -14,7 +14,7 @@
 namespace chitra {
 
 // Sync Protocol version this UI speaks (docs/sync-protocol.md).
-inline constexpr int kSyncProtocolVersion = 6;
+inline constexpr int kSyncProtocolVersion = 7;
 
 // The iCloud writes the sidecar says the UI may offer right now (`capabilities` event).
 // Everything is off until a v2 sidecar says otherwise, and again whenever it stops.
@@ -74,6 +74,7 @@ public:
     bool requestVideoStream(const QString &assetId);
     void cancelVideoStream();
     bool setFavorite(const QString &assetId, bool favorite);
+    bool deleteAsset(const QString &assetId);
 
 signals:
     void assetRequestsCancelled(const QStringList &assetIds, CacheTier tier);
@@ -85,6 +86,7 @@ signals:
     void locationsChanged();
     void capabilitiesChanged();
     void favoriteFinished(bool ok);
+    void deleteFinished(bool ok);
     // Empty URL requests the existing complete-download fallback.
     void videoStreamReady(const QString &sourceId, const QString &assetId, const QString &url);
 
@@ -99,6 +101,7 @@ private:
     void handleMessage(const QJsonObject &obj);
     void setCapabilities(const SyncCapabilities &caps);
     void finishFavorite(bool ok);
+    void finishDelete(bool ok);
 
     CatalogDb *m_db = nullptr;
     CacheManager *m_cache = nullptr;
@@ -112,6 +115,9 @@ private:
     QString m_favoriteAsset;
     bool m_favoriteValue = false;
     QTimer m_favoriteTimer;
+    int m_deleteRequest = 0;
+    QString m_deleteAsset;
+    QTimer m_deleteTimer;
     int m_videoStreamRequest = 0;
     bool m_videoStreaming = false;
     bool m_stopping = false;
