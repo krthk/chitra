@@ -5325,9 +5325,14 @@ private slots:
         for (int i = 0; i < 80; ++i) {
             waylandWheel(ui.window, grid, 1, 15);
             QTest::qWait(15);
-            QVERIFY(y() >= grid->property("originY").toReal() - 0.5);
+            const qreal cy = y();
+            const qreal oy = grid->property("originY").toReal();
+            QVERIFY2(cy >= oy - 0.5,
+                     qPrintable(QStringLiteral("wheel top bound overshot: contentY=%1 originY=%2 atYBeginning=%3")
+                                    .arg(cy).arg(oy).arg(grid->property("atYBeginning").toBool())));
         }
         QTRY_VERIFY(grid->property("atYBeginning").toBool());
+        QCOMPARE(y(), grid->property("originY").toReal());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
@@ -5394,15 +5399,132 @@ private slots:
                  qPrintable(QStringLiteral("a repeated flick moved %1 px, a single one %2 px").arg(y() - second).arg(flick)));
 
         // Flicking back up stops exactly at the top, never past it.
+        auto *scroller = grid->findChild<QObject *>("gridWheelScroller");
+        QVERIFY(scroller);
         for (int i = 0; i < 40 && !grid->property("atYBeginning").toBool(); ++i) {
             touchpadScroll(ui.window, at, 240, 10, 8);
             for (int f = 0; f < 10; ++f) {
                 QTest::qWait(16);
-                QVERIFY(y() >= grid->property("originY").toReal() - 0.5);
+                const qreal cy = y();
+                const qreal oy = grid->property("originY").toReal();
+                QVERIFY2(cy >= oy - 0.5,
+                         qPrintable(QStringLiteral("touchpad top bound overshot: contentY=%1 originY=%2 coasting=%3 atYBeginning=%4")
+                                        .arg(cy).arg(oy)
+                                        .arg(scroller->property("coasting").toBool())
+                                        .arg(grid->property("atYBeginning").toBool())));
             }
         }
         settled();
         QCOMPARE(y(), grid->property("originY").toReal());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // 13c. Regression for #179: scrolling up to the top of a variable-height ListView
+    //      when originY is still a negative estimate (before row 0 is built). Clamping
+    //      once before writing contentY writes the stale negative originY; when Qt
+    //      refills row 0 during that write, originY rebases to 0 while contentY can stay
+    //      negative, leaving a blank gap above the newest photos.
+    void scrollUpToTopClampsWhenOriginRebases() {
+        UiHarness ui;
+        QVERIFY(ui.init("top-bound-origin-rebase", "en", false, seedMultiYearCatalog));
+        auto *grid = named(ui.root, "gridList");
+        QVERIFY(grid);
+        auto *scroller = grid->findChild<QObject *>("gridWheelScroller");
+        QVERIFY(scroller);
+        QTRY_VERIFY(grid->property("count").toInt() > 50);
+        QTRY_VERIFY(ui.visibleTile("local:qa|2026-12-0"));
+        settle(ui.window);
+
+        auto *initialTile = ui.visibleTile("local:qa|2026-12-0");
+        QVERIFY(initialTile);
+        const qreal expectedTopTileY = initialTile->mapToItem(grid, QPointF(0, 0)).y();
+        const QPointF at = grid->mapToScene(QPointF(grid->width() / 2, grid->height() / 2));
+        auto y = [grid] { return grid->property("contentY").toReal(); };
+        auto origin = [grid] { return grid->property("originY").toReal(); };
+
+        // Scroll down through heterogeneous rows, then scroll back up to a position near
+        // the top where row 0 is not yet instantiated and originY is a negative estimate.
+        auto positionWithNegativeOrigin = [&]() -> bool {
+            QMetaObject::invokeMethod(grid, "positionViewAtBeginning");
+            QTest::qWait(20);
+            for (qreal py = 200.0; py <= 2000.0; py += 200.0) {
+                grid->setProperty("contentY", py);
+                QTest::qWait(8);
+            }
+            for (qreal py = 2000.0; py > 310.0; py -= 180.0) {
+                grid->setProperty("contentY", py);
+                QTest::qWait(8);
+            }
+            grid->setProperty("contentY", 310.0);
+            return origin() < -10.0;
+        };
+
+        // 1. Direct touchpad swipe crossing the top bound in one step.
+        QVERIFY2(positionWithNegativeOrigin(),
+                 qPrintable(QStringLiteral("expected negative estimated originY, got %1").arg(origin())));
+        const qreal estimatedBeforeTouch = origin();
+        touchpadScroll(ui.window, at, 1800, 1, 0);
+        for (int f = 0; f < 6; ++f) {
+            QVERIFY2(y() >= origin() - 0.5,
+                     qPrintable(QStringLiteral("touchpad swipe left contentY=%1 above rebased originY=%2 (was %3)")
+                                    .arg(y()).arg(origin()).arg(estimatedBeforeTouch)));
+            QTest::qWait(16);
+        }
+        QCOMPARE(y(), origin());
+        QVERIFY(grid->property("atYBeginning").toBool());
+        QVERIFY(!scroller->property("coasting").toBool());
+        auto *tileAfterTouch = ui.visibleTile("local:qa|2026-12-0");
+        QVERIFY(tileAfterTouch);
+        QVERIFY2(qAbs(tileAfterTouch->mapToItem(grid, QPointF(0, 0)).y() - expectedTopTileY) <= 1.0,
+                 qPrintable(QStringLiteral("top tile shifted from y=%1 to y=%2")
+                                .arg(expectedTopTileY)
+                                .arg(tileAfterTouch->mapToItem(grid, QPointF(0, 0)).y())));
+        ui.verifyTileRenderedColor("local:qa|2026-12-0", isGreenPixel, "newest asset after touchpad top clamp");
+
+        // 2. Mouse-wheel ease crossing the top bound when originY rebases.
+        QVERIFY2(positionWithNegativeOrigin(),
+                 qPrintable(QStringLiteral("expected negative estimated originY, got %1").arg(origin())));
+        const qreal estimatedBeforeWheel = origin();
+        for (int i = 0; i < 6; ++i)
+            waylandWheel(ui.window, grid, 1, 10);
+        for (int f = 0; f < 25; ++f) {
+            QTest::qWait(16);
+            QVERIFY2(y() >= origin() - 0.5,
+                     qPrintable(QStringLiteral("wheel ease left contentY=%1 above rebased originY=%2 (was %3)")
+                                    .arg(y()).arg(origin()).arg(estimatedBeforeWheel)));
+        }
+        QTRY_VERIFY(!scroller->property("easing").toBool());
+        QCOMPARE(y(), origin());
+        QVERIFY(grid->property("atYBeginning").toBool());
+        auto *tileAfterWheel = ui.visibleTile("local:qa|2026-12-0");
+        QVERIFY(tileAfterWheel);
+        QVERIFY2(qAbs(tileAfterWheel->mapToItem(grid, QPointF(0, 0)).y() - expectedTopTileY) <= 1.0,
+                 qPrintable(QStringLiteral("top tile shifted after wheel from y=%1 to y=%2")
+                                .arg(expectedTopTileY)
+                                .arg(tileAfterWheel->mapToItem(grid, QPointF(0, 0)).y())));
+        ui.verifyTileRenderedColor("local:qa|2026-12-0", isGreenPixel, "newest asset after wheel top clamp");
+
+        // 3. Touchpad coast crossing the top bound after a fast upward flick.
+        QVERIFY2(positionWithNegativeOrigin(),
+                 qPrintable(QStringLiteral("expected negative estimated originY, got %1").arg(origin())));
+        grid->setProperty("contentY", 520.0);
+        touchpadScroll(ui.window, at, 140, 4, 8);
+        for (int f = 0; f < 40; ++f) {
+            QTest::qWait(16);
+            QVERIFY2(y() >= origin() - 0.5,
+                     qPrintable(QStringLiteral("touchpad coast left contentY=%1 above rebased originY=%2 coasting=%3")
+                                    .arg(y()).arg(origin()).arg(scroller->property("coasting").toBool())));
+        }
+        QTRY_VERIFY(!scroller->property("coasting").toBool());
+        QCOMPARE(y(), origin());
+        QVERIFY(grid->property("atYBeginning").toBool());
+        auto *tileAfterCoast = ui.visibleTile("local:qa|2026-12-0");
+        QVERIFY(tileAfterCoast);
+        QVERIFY2(qAbs(tileAfterCoast->mapToItem(grid, QPointF(0, 0)).y() - expectedTopTileY) <= 1.0,
+                 qPrintable(QStringLiteral("top tile shifted after coast from y=%1 to y=%2")
+                                .arg(expectedTopTileY)
+                                .arg(tileAfterCoast->mapToItem(grid, QPointF(0, 0)).y())));
+        ui.verifyTileRenderedColor("local:qa|2026-12-0", isGreenPixel, "newest asset after coast top clamp");
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

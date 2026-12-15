@@ -76,11 +76,26 @@ WheelHandler {
     function position() {
         return scrollOrientation === Qt.Horizontal ? flickable.contentX : flickable.contentY
     }
-    function setPosition(value) {
+    function writePosition(value) {
         if (scrollOrientation === Qt.Horizontal)
             flickable.contentX = value
         else
             flickable.contentY = value
+    }
+    function setPosition(value) {
+        // Variable-height ListViews estimate origin and content extent until edge rows
+        // are built. Writing contentY/contentX refills delegates and can rebase those
+        // bounds past the position we just clamped to the old estimate; re-clamp right
+        // away so the view never rests outside its real bounds (#179).
+        let target = bounded(value)
+        for (let i = 0; i < 3; ++i) {
+            writePosition(target)
+            const pos = position()
+            const clamped = bounded(pos)
+            if (clamped === pos)
+                break
+            target = clamped
+        }
     }
     function minimum() {
         return scrollOrientation === Qt.Horizontal ? flickable.originX : flickable.originY
@@ -217,12 +232,15 @@ WheelHandler {
             const dtMs = Math.max(1, Math.min(50, frameTime * 1000))
             const k = 1 - Math.exp(-dtMs / scroller.settleMs)
             let next = scroller.position() + (target - scroller.position()) * k
-            if (Math.abs(target - next) < 0.5) {
+            const done = Math.abs(target - next) < 0.5
+            if (done)
                 next = target
-                stop()
-            }
             scroller.setPosition(next)
-            scroller.lastWrittenPosition = scroller.position()
+            const pos = scroller.position()
+            scroller.lastWrittenPosition = pos
+            scroller.targetPosition = scroller.bounded(scroller.targetPosition)
+            if (done || Math.abs(scroller.targetPosition - pos) < 0.5)
+                stop()
         }
     }
 
@@ -240,8 +258,11 @@ WheelHandler {
                                       + scroller.coastVelocity * scroller.coastTauMs / 1000 * (1 - decay))
             scroller.coastVelocity *= decay
             scroller.setPosition(next)
-            scroller.lastWrittenPosition = scroller.position()
-            if (next <= scroller.minimum() || next >= scroller.maximum() || Math.abs(scroller.coastVelocity) < 20)
+            const pos = scroller.position()
+            scroller.lastWrittenPosition = pos
+            if ((scroller.coastVelocity < 0 && pos <= scroller.minimum())
+                    || (scroller.coastVelocity > 0 && pos >= scroller.maximum())
+                    || Math.abs(scroller.coastVelocity) < 20)
                 stop()
         }
     }
