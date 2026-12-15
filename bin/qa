@@ -5,4 +5,8 @@ if [[ "${1:-}" == "try" ]]; then
     shift
     exec python3 "$root/scripts/qa_try.py" "$@"
 fi
+if [[ "${1:-}" == "shot" ]]; then
+    shift
+    exec python3 "$root/scripts/qa_showcase.py" "$@"
+fi
 exec python3 "$root/scripts/qa.py" "$@"

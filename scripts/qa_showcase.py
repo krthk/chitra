@@ -1,0 +1,715 @@
+#!/usr/bin/env python3
+"""Build a disposable CC0 showcase catalog and capture deterministic QA / PR / docs screenshots."""
+from __future__ import annotations
+
+import argparse
+from contextlib import closing
+from datetime import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import struct
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+SHARED_ZONE = "SharedSync-CC0-SHOWCASE-0001"
+
+# Curated Omarchy-compatible palettes (Catppuccin Mocha & Latte) so dark/light
+# PR and documentation screenshots are deterministic across machines and CI.
+THEME_PALETTES: dict[str, str] = {
+    "dark": """mode = "dark"
+accent = "#89b4fa"
+selection = "#45475a"
+muted = "#6c7086"
+background = "#1e1e2e"
+dark_background = "#161622"
+darker_background = "#101019"
+lighter_background = "#313244"
+foreground = "#cdd6f4"
+dark_foreground = "#6c7086"
+light_foreground = "#bac2de"
+bright_foreground = "#cdd6f4"
+red = "#f38ba8"
+yellow = "#f9e2af"
+orange = "#fab387"
+green = "#a6e3a1"
+cyan = "#94e2d5"
+blue = "#89b4fa"
+magenta = "#f5c2e7"
+""",
+    "light": """mode = "light"
+accent = "#1e66f5"
+selection = "#ccd0da"
+muted = "#7c7f93"
+background = "#eff1f5"
+dark_background = "#e6e9ef"
+darker_background = "#dce0e8"
+lighter_background = "#ffffff"
+foreground = "#4c4f69"
+dark_foreground = "#6c6f85"
+light_foreground = "#5c5f77"
+bright_foreground = "#4c4f69"
+red = "#d20f39"
+yellow = "#df8e1d"
+orange = "#fe640b"
+green = "#40a02b"
+cyan = "#179299"
+blue = "#1e66f5"
+magenta = "#ea76cb"
+""",
+}
+
+VIEW_PRESETS: dict[str, dict] = {
+    "grid": {"keys": "", "delay_ms": 1400, "info_open": False},
+    "days": {"keys": "3", "delay_ms": 1400, "info_open": False},
+    "months": {"keys": "2", "delay_ms": 1600, "info_open": False},
+    "years": {"keys": "1", "delay_ms": 1600, "info_open": False},
+    "viewer": {"keys": "Return", "delay_ms": 1500, "info_open": False},
+    "info": {"keys": "Return", "delay_ms": 1700, "info_open": True},
+    "map": {"keys": "P", "delay_ms": 1800, "info_open": False},
+    "diagnostics": {"keys": "D", "delay_ms": 1200, "info_open": False},
+    "shortcuts": {"keys": "?", "delay_ms": 1200, "info_open": False},
+}
+
+ALBUM_FOLDERS: dict[str, str] = {
+    "Kyoto & Tokyo": "trips",
+    "Nordic Coast": "trips",
+    "Swiss Alps": "trips",
+    "California Coast": "trips",
+}
+
+ALBUM_ORDER: tuple[str, ...] = (
+    "Kyoto & Tokyo",
+    "Nordic Coast",
+    "Swiss Alps",
+    "California Coast",
+    "European Streets",
+    "Nature & Gardens",
+    "Everyday Moments",
+    "Night & Sky",
+)
+
+
+def build_exif_app1(camera: dict) -> bytes:
+    """Build a minimal little-endian TIFF/EXIF APP1 segment matching src/exifreader.cpp."""
+    if not camera:
+        return b""
+
+    def pack_ifd(entries: list[tuple[int, int, int, bytes]], base_offset: int) -> bytes:
+        # Sort by tag ID per TIFF spec.
+        entries = sorted(entries, key=lambda item: item[0])
+        # Header (2) + entries (12*n) + next IFD offset (4)
+        data_offset = base_offset + 2 + 12 * len(entries) + 4
+        head = bytearray(struct.pack("<H", len(entries)))
+        extra = bytearray()
+        for tag, typ, count, raw in entries:
+            if len(raw) <= 4:
+                head.extend(struct.pack("<HHI", tag, typ, count))
+                head.extend(raw.ljust(4, b"\x00"))
+            else:
+                head.extend(struct.pack("<HHII", tag, typ, count, data_offset + len(extra)))
+                extra.extend(raw)
+                if len(extra) % 2:
+                    extra.append(0)
+        head.extend(struct.pack("<I", 0))
+        return bytes(head) + bytes(extra)
+
+    def ascii_bytes(text: str) -> bytes:
+        return text.encode("utf-8") + b"\x00"
+
+    def rational_bytes(num: int, den: int) -> bytes:
+        return struct.pack("<II", max(0, int(num)), max(1, int(den)))
+
+    make_b = ascii_bytes(str(camera.get("make", "")))
+    model_b = ascii_bytes(str(camera.get("model", "")))
+    lens_b = ascii_bytes(str(camera.get("lens", "")))
+
+    # Build IFD0 first with placeholder ExifIFD offset to measure its exact length.
+    ifd0_base = 8  # Right after "II*\0" + offset(8)
+    ifd0_stub = [
+        (0x010F, 2, len(make_b), make_b),
+        (0x0110, 2, len(model_b), model_b),
+        (0x8769, 4, 1, struct.pack("<I", 0)),
+    ]
+    exif_ifd_offset = ifd0_base + len(pack_ifd(ifd0_stub, ifd0_base))
+    ifd0_entries = [
+        (0x010F, 2, len(make_b), make_b),
+        (0x0110, 2, len(model_b), model_b),
+        (0x8769, 4, 1, struct.pack("<I", exif_ifd_offset)),
+    ]
+    ifd0 = pack_ifd(ifd0_entries, ifd0_base)
+
+    shutter = camera.get("shutter", [1, 500])
+    f_val = float(camera.get("f", 2.8))
+    focal = float(camera.get("focal", 24.0))
+    focal35 = int(camera.get("focal35", 24))
+    iso = int(camera.get("iso", 100))
+
+    exif_entries = [
+        (0x829A, 5, 1, rational_bytes(shutter[0], shutter[1])),
+        (0x829D, 5, 1, rational_bytes(round(f_val * 100), 100)),
+        (0x8827, 3, 1, struct.pack("<H", iso)),
+        (0x920A, 5, 1, rational_bytes(round(focal * 100), 100)),
+        (0xA405, 3, 1, struct.pack("<H", focal35)),
+        (0xA434, 2, len(lens_b), lens_b),
+    ]
+    exif_ifd = pack_ifd(exif_entries, exif_ifd_offset)
+    tiff = b"II*\x00" + struct.pack("<I", ifd0_base) + ifd0 + exif_ifd
+    payload = b"Exif\x00\x00" + tiff
+    return b"\xff\xe1" + struct.pack(">H", len(payload) + 2) + payload
+
+
+def inject_synthetic_exif(jpeg_bytes: bytes, camera: dict) -> bytes:
+    """Insert a clean synthetic EXIF APP1 block right after SOI in a stripped JPEG."""
+    if not camera or len(jpeg_bytes) < 2 or jpeg_bytes[:2] != b"\xff\xd8":
+        return jpeg_bytes
+    app1 = build_exif_app1(camera)
+    return jpeg_bytes[:2] + app1 + jpeg_bytes[2:]
+
+
+def _apply_schema(root: Path, db_path: Path) -> None:
+    sync_src = str(root / "sync/src")
+    if sync_src not in sys.path:
+        sys.path.insert(0, sync_src)
+    from chitra_sync import schema  # type: ignore
+
+    migrations = schema.load_migrations(root / "share/migrations")
+    schema.migrate(db_path, migrations=migrations)
+
+
+def write_mock_sidecar(path: Path, auth_mode: str = "connected") -> Path:
+    """Write a minimal disposable stdio JSON-lines sidecar for showcase & preview sessions."""
+    auth_state = {
+        "connected": "authenticated",
+        "paused": "authenticated",
+        "attention": "session_expired",
+        "needs_login": "needs_login",
+    }.get(auth_mode, "authenticated")
+    script = f'''#!/usr/bin/env python3
+"""Disposable showcase/preview mock sidecar. Never contacts Apple."""
+import json
+from pathlib import Path
+import sqlite3
+import sys
+
+
+def emit(event):
+    print(json.dumps(event), flush=True)
+
+
+db = Path(sys.argv[sys.argv.index("--db") + 1]) if "--db" in sys.argv else None
+auth_state = {auth_state!r}
+can_write = False
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    message = json.loads(line)
+    cmd = message.get("cmd")
+    if cmd == "hello":
+        can_write = message.get("icloud_writes") is True
+        emit({{"event": "hello", "id": message["id"], "protocol": 6, "ok": True}})
+    elif cmd == "auth_resume":
+        emit({{"event": "auth_state", "state": auth_state}})
+        emit({{"event": "capabilities", "canFavorite": can_write and auth_state == "authenticated"}})
+    elif cmd == "sync":
+        if auth_state == "authenticated":
+            emit({{"event": "sync_done", "id": message.get("id", 0), "ok": True, "added": 0, "updated": 0, "deleted": 0}})
+    elif cmd == "set_favorite":
+        ok = can_write and auth_state == "authenticated" and db is not None
+        if ok:
+            with sqlite3.connect(db) as conn:
+                conn.execute(
+                    "UPDATE assets SET is_favorite=? WHERE source_id=? AND asset_id=?",
+                    (int(message["favorite"]), message["source_id"], message["asset_id"]),
+                )
+        emit({{
+            "event": "favorite_result",
+            "id": message["id"],
+            "source_id": message["source_id"],
+            "asset_id": message["asset_id"],
+            "favorite": message["favorite"],
+            "ok": ok,
+        }})
+    elif cmd == "sign_out":
+        auth_state = "needs_login"
+        can_write = False
+        emit({{"event": "auth_state", "state": "needs_login"}})
+        emit({{"event": "capabilities", "canFavorite": False}})
+    elif cmd == "shutdown":
+        break
+'''
+    path.write_text(script)
+    path.chmod(0o755)
+    return path
+
+
+def _write_theme(session: Path, theme: str) -> None:
+    target = session / "home/.local/state/omarchy/current/theme/colors.toml"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if theme == "host":
+        host_file = Path.home() / ".local/state/omarchy/current/theme/colors.toml"
+        if host_file.is_file():
+            shutil.copyfile(host_file, target)
+            return
+        theme = "dark"
+    target.write_text(THEME_PALETTES[theme])
+
+
+def _write_language(session: Path, lang: str) -> None:
+    target = session / "home/.config/omarchy/language"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if lang == "host":
+        host_file = Path.home() / ".config/omarchy/language"
+        if host_file.is_file():
+            shutil.copyfile(host_file, target)
+            return
+        lang = "en"
+    target.write_text(lang + "\n")
+
+
+def _asset_filename(idx: int, entry: dict) -> str:
+    cam_make = entry.get("camera", {}).get("make", "")
+    kind = entry.get("kind", "photo")
+    num = 4800 + idx
+    if kind == "video":
+        return f"IMG_{num}.MOV"
+    if kind == "live":
+        return f"IMG_{num}.HEIC"
+    if cam_make == "FUJIFILM":
+        return f"DSCF{2100 + idx}.JPG"
+    if cam_make == "SONY":
+        return f"DSC0{3200 + idx}.JPG"
+    if "Leica" in cam_make:
+        return f"L100{1400 + idx}.JPG"
+    return f"IMG_{num}.HEIC"
+
+
+def build_showcase_profile(
+    root: Path,
+    session: Path,
+    *,
+    theme: str = "dark",
+    lang: str = "en",
+    auth: str = "connected",
+    info_open: bool = False,
+) -> dict:
+    """Populate a private Chitra HOME/XDG profile with the curated 100-item CC0 showcase library."""
+    cc0_dir = root / "fixtures/cc0"
+    manifest_path = cc0_dir / "manifest.json"
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"Missing CC0 fixture manifest: {manifest_path}")
+    manifest = json.loads(manifest_path.read_text())
+    assets = manifest["assets"]
+
+    for sub in ("home", "data/chitra", "cache/chitra/thumbs/cc0", "cache/chitra/display/cc0",
+                "cache/chitra/videos/cc0", "config", "state"):
+        (session / sub).mkdir(parents=True, exist_ok=True)
+
+    _write_theme(session, theme)
+    _write_language(session, lang)
+
+    settings_lines = ["[ui]", f"info_panel_open={'true' if info_open else 'false'}"]
+    if auth == "paused":
+        settings_lines += ["", "[icloud]", "sync_paused=true"]
+    (session / "data/chitra/settings.ini").write_text("\n".join(settings_lines) + "\n")
+
+    if auth != "offline":
+        write_mock_sidecar(session / "mock_sidecar.py", auth_mode=auth)
+
+    db_path = session / "data/chitra/catalog.db"
+    _apply_schema(root, db_path)
+
+    cache_root = session / "cache/chitra"
+    max_capture = max(a["capture_epoch_ms"] for a in assets)
+
+    with closing(sqlite3.connect(db_path)) as db, db:
+        db.execute(
+            "INSERT OR REPLACE INTO sources (source_id, kind, label, config_json, last_opened_epoch_ms) "
+            "VALUES ('icloud', 'icloud', 'iCloud Photos', '{}', ?)",
+            (max_capture,),
+        )
+        db.execute(
+            "INSERT OR REPLACE INTO sources (source_id, kind, label, config_json, last_opened_epoch_ms) "
+            "VALUES ('icloud_shared', 'icloud_shared', 'Shared Albums', '{}', ?)",
+            (max_capture,),
+        )
+
+        album_members: dict[str, list[tuple[str, int]]] = {name: [] for name in ALBUM_ORDER}
+        primary_count = 0
+        shared_lib_count = 0
+
+        for idx, entry in enumerate(assets):
+            asset_id = f"cc0-{idx + 1:03d}"
+            master_id = f"m-{asset_id}"
+            kind = entry["kind"]
+            is_video = kind == "video"
+            is_live = kind == "live"
+            zone = SHARED_ZONE if entry.get("shared_library") else "PrimarySync"
+            if zone == "PrimarySync":
+                primary_count += 1
+            else:
+                shared_lib_count += 1
+
+            filename = _asset_filename(idx, entry)
+            thumb_ck = f"cc0th_{entry['sha256'][:20]}"
+            orig_ck = f"cc0or_{entry['sha256'][:20]}"
+            capture_ms = int(entry["capture_epoch_ms"])
+            tz_sec = int(entry["tz_offset_sec"])
+            local_day = int(entry["local_day"])
+            duration_ms = int(entry.get("duration_ms", 0)) if is_video else 0
+
+            src_jpg = cc0_dir / entry["file"]
+            raw_jpg = src_jpg.read_bytes()
+            thumb_rel = f"thumbs/cc0/{entry['file']}"
+            display_rel = f"display/cc0/{entry['file']}"
+            thumb_dst = cache_root / thumb_rel
+            display_dst = cache_root / display_rel
+            shutil.copyfile(src_jpg, thumb_dst)
+            display_bytes = inject_synthetic_exif(raw_jpg, entry.get("camera", {}))
+            display_dst.write_bytes(display_bytes)
+
+            db.execute(
+                "INSERT INTO masters (source_id, master_id, filename, item_type, width, height, "
+                "original_checksum, thumb_checksum, medium_checksum, resources_json, is_deleted) "
+                "VALUES ('icloud', ?, ?, ?, ?, ?, ?, ?, '', '{}', 0)",
+                (master_id, filename, "video" if is_video else "image",
+                 int(entry["width"]), int(entry["height"]), orig_ck, thumb_ck),
+            )
+            db.execute(
+                "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, "
+                "tz_offset_sec, local_day, added_epoch_ms, is_favorite, is_hidden, is_deleted, "
+                "is_live_photo, has_adjustments, edited_checksum, local_path, latitude, longitude, duration_ms) "
+                "VALUES ('icloud', ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 0, '', '', ?, ?, ?)",
+                (asset_id, zone, master_id, capture_ms, tz_sec, local_day, capture_ms,
+                 int(bool(entry.get("favorite"))), int(is_live),
+                 entry.get("latitude"), entry.get("longitude"), duration_ms),
+            )
+            db.execute(
+                "INSERT OR REPLACE INTO cache_entries (cache_key, tier, rel_path, size_bytes, last_access_epoch_ms) "
+                "VALUES (?, 'thumb', ?, ?, ?)",
+                (thumb_ck, thumb_rel, thumb_dst.stat().st_size, max_capture),
+            )
+            db.execute(
+                "INSERT OR REPLACE INTO cache_entries (cache_key, tier, rel_path, size_bytes, last_access_epoch_ms) "
+                "VALUES (?, 'display', ?, ?, ?)",
+                (f"icloud|{asset_id}", display_rel, len(display_bytes), max_capture),
+            )
+
+            video_file = entry.get("video_file")
+            if video_file and (is_video or is_live):
+                src_mp4 = cc0_dir / video_file
+                video_rel = f"videos/cc0/{video_file}"
+                video_dst = cache_root / video_rel
+                shutil.copyfile(src_mp4, video_dst)
+                db.execute(
+                    "INSERT OR REPLACE INTO cache_entries (cache_key, tier, rel_path, size_bytes, last_access_epoch_ms) "
+                    "VALUES (?, 'video', ?, ?, ?)",
+                    (f"icloud|{asset_id}", video_rel, video_dst.stat().st_size, max_capture),
+                )
+
+            album_name = entry.get("album")
+            if album_name in album_members:
+                album_members[album_name].append((asset_id, capture_ms))
+
+        # Trips folder + realistic user albums
+        db.execute(
+            "INSERT INTO albums (source_id, album_id, zone_name, kind, title, parent_id, position, "
+            "sort_ascending, cover_asset_id, item_count, updated_epoch_ms, is_deleted) "
+            "VALUES ('icloud', 'trips', 'PrimarySync', 'folder', 'Trips', '', 0, 1, '', 0, ?, 0)",
+            (max_capture,),
+        )
+        for pos, title in enumerate(ALBUM_ORDER, start=1):
+            members = album_members[title]
+            if not members:
+                continue
+            album_id = "album-" + hashlib.sha1(title.encode()).hexdigest()[:10]
+            parent_id = ALBUM_FOLDERS.get(title, "")
+            cover_id = members[0][0]
+            updated = max(ts for _, ts in members)
+            db.execute(
+                "INSERT INTO albums (source_id, album_id, zone_name, kind, title, parent_id, position, "
+                "sort_ascending, cover_asset_id, item_count, updated_epoch_ms, is_deleted) "
+                "VALUES ('icloud', ?, 'PrimarySync', 'album', ?, ?, ?, 1, ?, ?, ?, 0)",
+                (album_id, title, parent_id, pos, cover_id, len(members), updated),
+            )
+            for member_pos, (aid, ts) in enumerate(members):
+                db.execute(
+                    "INSERT OR IGNORE INTO album_assets (source_id, album_id, asset_id, position, added_epoch_ms) "
+                    "VALUES ('icloud', ?, ?, ?, ?)",
+                    (album_id, aid, member_pos, ts),
+                )
+
+        # Two curated Shared Albums (their own source so they stay out of the main library grid)
+        shared_specs = [
+            ("shared-weekend", "Weekend Table", [e for e in assets if e["album"] == "Everyday Moments"][:6]),
+            ("shared-roadtrip", "Road Trip", [e for e in assets if e["album"] == "California Coast"][:8]),
+        ]
+        for s_idx, (salbum_id, stitle, sentries) in enumerate(shared_specs):
+            zone = f"SharedStream:{salbum_id}"
+            cover_id = ""
+            for m_pos, entry in enumerate(sentries):
+                aid = f"{salbum_id}-{m_pos + 1:02d}"
+                mid = f"m-{aid}"
+                if not cover_id:
+                    cover_id = aid
+                thumb_ck = f"cc0th_{entry['sha256'][:20]}"
+                orig_ck = f"cc0or_{entry['sha256'][:20]}"
+                ts = int(entry["capture_epoch_ms"])
+                db.execute(
+                    "INSERT INTO masters (source_id, master_id, filename, item_type, width, height, "
+                    "original_checksum, thumb_checksum, medium_checksum, resources_json, is_deleted) "
+                    "VALUES ('icloud_shared', ?, ?, 'image', ?, ?, ?, ?, '', '{}', 0)",
+                    (mid, f"SHARED_{m_pos + 1:03d}.JPG", int(entry["width"]), int(entry["height"]), orig_ck, thumb_ck),
+                )
+                db.execute(
+                    "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, "
+                    "tz_offset_sec, local_day, added_epoch_ms, is_favorite, is_hidden, is_deleted, "
+                    "is_live_photo, has_adjustments, edited_checksum, local_path, latitude, longitude, duration_ms) "
+                    "VALUES ('icloud_shared', ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, '', '', ?, ?, 0)",
+                    (aid, zone, mid, ts, int(entry["tz_offset_sec"]), int(entry["local_day"]), ts,
+                     entry.get("latitude"), entry.get("longitude")),
+                )
+                db.execute(
+                    "INSERT OR REPLACE INTO cache_entries (cache_key, tier, rel_path, size_bytes, last_access_epoch_ms) "
+                    "VALUES (?, 'display', ?, ?, ?)",
+                    (f"icloud_shared|{aid}", f"display/cc0/{entry['file']}",
+                     (cache_root / f"display/cc0/{entry['file']}").stat().st_size, max_capture),
+                )
+                db.execute(
+                    "INSERT OR IGNORE INTO album_assets (source_id, album_id, asset_id, position, added_epoch_ms) "
+                    "VALUES ('icloud_shared', ?, ?, ?, ?)",
+                    (salbum_id, aid, m_pos, ts),
+                )
+            db.execute(
+                "INSERT INTO albums (source_id, album_id, zone_name, kind, title, parent_id, position, "
+                "sort_ascending, cover_asset_id, item_count, updated_epoch_ms, is_deleted) "
+                "VALUES ('icloud_shared', ?, ?, 'shared', ?, '', ?, 1, ?, ?, ?, 0)",
+                (salbum_id, zone, stitle, s_idx, cover_id, len(sentries), max_capture),
+            )
+
+        db.execute(
+            "INSERT INTO sync_zones (source_id, zone_name, sync_token, total_remote_count, "
+            "initial_crawl_done, last_sync_epoch_ms) VALUES ('icloud', 'PrimarySync', 'showcase-token', ?, 1, ?)",
+            (primary_count, max_capture),
+        )
+        db.execute(
+            "INSERT INTO sync_zones (source_id, zone_name, sync_token, total_remote_count, "
+            "initial_crawl_done, last_sync_epoch_ms) VALUES ('icloud', ?, 'showcase-shared-token', ?, 1, ?)",
+            (SHARED_ZONE, shared_lib_count, max_capture),
+        )
+
+    return {
+        "assets": len(assets),
+        "photos": manifest["counts"]["photos"],
+        "live_photos": manifest["counts"]["live_photos"],
+        "videos": manifest["counts"]["videos"],
+        "albums": len([a for a in ALBUM_ORDER if album_members[a]]),
+        "shared_albums": len(shared_specs),
+        "theme": theme,
+        "lang": lang,
+        "auth": auth,
+    }
+
+
+def showcase_environment(session: Path, inherited: dict[str, str], *, auth: str = "connected",
+                         offscreen: bool = True) -> dict[str, str]:
+    """Build an isolated environment pointing Chitra at a disposable showcase session."""
+    env = {k: v for k, v in inherited.items()
+           if not k.startswith(("CHITRA_", "OMARCHY_LOOK_", "QT_QPA_PLATFORM"))}
+    for key, sub in (("HOME", "home"), ("XDG_DATA_HOME", "data"), ("XDG_CACHE_HOME", "cache"),
+                     ("XDG_CONFIG_HOME", "config"), ("XDG_STATE_HOME", "state")):
+        env[key] = str(session / sub)
+    if offscreen:
+        env["QT_QPA_PLATFORM"] = "offscreen"
+    if auth == "offline":
+        env.update(CHITRA_OFFLINE="1", CHITRA_SYNC_BIN="/usr/bin/false",
+                   CHITRA_ICLOUD_WRITES="0", CHITRA_EXPERIMENTAL_LOCAL_FOLDERS="0")
+    else:
+        env.update(CHITRA_OFFLINE="0", CHITRA_SYNC_BIN=str(session / "mock_sidecar.py"),
+                   CHITRA_ICLOUD_WRITES="1", CHITRA_EXPERIMENTAL_LOCAL_FOLDERS="0")
+    return env
+
+
+def overlay_cc0_pool(root: Path, cache_dir: Path) -> int:
+    """Replace geometric bench-fixture pool JPEGs in a private preview cache with real CC0 photos.
+
+    Leaves chitra_bench_fixture and its content_hash completely untouched; only swaps the
+    pool image files on disk inside an isolated preview session.
+    """
+    cc0_dir = root / "fixtures/cc0"
+    manifest_path = cc0_dir / "manifest.json"
+    if not manifest_path.is_file():
+        return 0
+    assets = [a for a in json.loads(manifest_path.read_text()).get("assets", []) if a.get("kind") == "photo"]
+    if not assets:
+        return 0
+    landscapes = [a for a in assets if a["width"] > a["height"]]
+    portraits = [a for a in assets if a["height"] > a["width"]]
+    squares = [a for a in assets if abs(a["width"] - a["height"]) <= 0.1 * max(a["width"], a["height"])] or landscapes
+
+    def bucket_for(name: str) -> list[dict]:
+        stem = Path(name).stem
+        if stem.startswith(("3x4", "9x16", "screen")):
+            return portraits or assets
+        if stem.startswith("1x1"):
+            return squares
+        return landscapes or assets
+
+    replaced = 0
+    for sub in ("thumbs/pool", "display/pool"):
+        pool_dir = cache_dir / sub
+        if not pool_dir.is_dir():
+            continue
+        is_display = sub.startswith("display/")
+        for idx, dst in enumerate(sorted(pool_dir.glob("*.jpg"))):
+            choices = bucket_for(dst.name)
+            pick = choices[idx % len(choices)]
+            raw = (cc0_dir / pick["file"]).read_bytes()
+            if is_display:
+                raw = inject_synthetic_exif(raw, pick.get("camera", {}))
+            dst.write_bytes(raw)
+            replaced += 1
+    return replaced
+
+
+def ensure_binary(root: Path) -> Path:
+    binary = root / "build/chitra"
+    if binary.is_file():
+        return binary
+    build_dir = root / "build"
+    build_dir.mkdir(exist_ok=True)
+    subprocess.run(["cmake", "-S", str(root), "-B", str(build_dir), "-DCMAKE_BUILD_TYPE=Release"], check=True)
+    subprocess.run(["cmake", "--build", str(build_dir), "--target", "chitra",
+                    "-j", str(min(os.cpu_count() or 2, 8))], check=True)
+    return binary
+
+
+def capture_shot(
+    root: Path,
+    binary: Path,
+    output_png: Path,
+    *,
+    view: str = "grid",
+    theme: str = "dark",
+    lang: str = "en",
+    auth: str = "connected",
+    size: str = "1280x800",
+    keys: str | None = None,
+    delay_ms: int | None = None,
+    offscreen: bool = True,
+) -> Path:
+    preset = VIEW_PRESETS[view]
+    actual_keys = preset["keys"] if keys is None else keys
+    actual_delay = preset["delay_ms"] if delay_ms is None else delay_ms
+    output_png.parent.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory(prefix="chitra-shot-") as tmp:
+        session = Path(tmp)
+        build_showcase_profile(
+            root, session, theme=theme, lang=lang, auth=auth,
+            info_open=bool(preset["info_open"]),
+        )
+        env = showcase_environment(session, os.environ, auth=auth, offscreen=offscreen)
+        env["OMARCHY_LOOK_SCREENSHOT"] = str(output_png)
+        env["OMARCHY_LOOK_SIZE"] = size
+        env["OMARCHY_LOOK_DELAY_MS"] = str(actual_delay)
+        if actual_keys:
+            env["OMARCHY_LOOK_KEYS"] = actual_keys
+        proc = subprocess.run([str(binary)], env=env, capture_output=True, text=True, timeout=45)
+        if proc.returncode != 0:
+            raise RuntimeError(f"chitra exited {proc.returncode}:\n{proc.stderr}")
+        for bad in ("qrc:/Main.qml:", "TypeError:", "ReferenceError:"):
+            if bad in proc.stderr:
+                raise RuntimeError(f"Unexpected QML error while capturing {output_png.name}:\n{proc.stderr}")
+        if not output_png.is_file() or output_png.stat().st_size == 0:
+            raise RuntimeError(f"Screenshot was not written: {output_png}")
+    return output_png
+
+
+def capture_docs_bundle(root: Path, binary: Path, out_dir: Path, *, offscreen: bool = True) -> list[Path]:
+    """Regenerate README showcase screenshots and the 1280x640 GitHub Social Preview."""
+    jobs = [
+        ("screenshot.png",       "grid",  "dark",  "1280x800", None,       1500),
+        ("screenshot-viewer.png","info",  "dark",  "1280x800", "Return",   1800),
+        ("screenshot-map.png",   "map",   "dark",  "1280x800", "P",        2200),
+        ("screenshot-light.png", "grid",  "light", "1280x800", None,       1500),
+        ("social-preview.png",   "grid",  "dark",  "1280x640", None,       1500),
+    ]
+    written = []
+    for filename, view, theme, size, keys, delay_ms in jobs:
+        dest = out_dir / filename
+        print(f"Capturing {dest.relative_to(root) if dest.is_relative_to(root) else dest} ({view}, {theme}, {size})...",
+              flush=True)
+        capture_shot(root, binary, dest, view=view, theme=theme, lang="en",
+                     auth="connected", size=size, keys=keys, delay_ms=delay_ms, offscreen=offscreen)
+        written.append(dest)
+    return written
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="bin/qa shot",
+        description="Capture deterministic CC0 showcase screenshots for PRs, QA review, and docs.",
+    )
+    parser.add_argument(
+        "--view", action="append", choices=sorted(VIEW_PRESETS),
+        help="View preset(s) to capture (repeatable; default: grid)",
+    )
+    parser.add_argument("--docs", action="store_true",
+                        help="Regenerate the full README showcase set + 1280x640 social preview")
+    parser.add_argument("--theme", choices=("dark", "light", "both", "host"), default="dark",
+                        help="Theme palette (default: dark)")
+    parser.add_argument("--lang", choices=("en", "da", "ar", "host"), default="en",
+                        help="UI language (default: en)")
+    parser.add_argument("--auth", choices=("connected", "paused", "attention", "needs_login", "offline"),
+                        default="connected", help="Simulated iCloud auth/sync state (default: connected)")
+    parser.add_argument("--size", default="1280x800", help="Window size WxH (default: 1280x800)")
+    parser.add_argument("--keys", default=None, help="Override OMARCHY_LOOK_KEYS sequence")
+    parser.add_argument("--delay-ms", type=int, default=None, help="Override settle delay in ms")
+    parser.add_argument("--desktop", action="store_true",
+                        help="Capture on the live Wayland/GPU display instead of offscreen")
+    parser.add_argument("--binary", type=Path, default=None,
+                        help="Path to an existing chitra executable (default: build/chitra)")
+    parser.add_argument("--output", type=Path, default=None,
+                        help="Output directory (default: docs/ for --docs, else build/qa/shots-<timestamp>)")
+    args = parser.parse_args(argv)
+
+    binary = args.binary if args.binary else ensure_binary(ROOT)
+    offscreen = not args.desktop
+
+    if args.docs:
+        out_dir = args.output or (ROOT / "docs")
+        written = capture_docs_bundle(ROOT, binary, out_dir, offscreen=offscreen)
+        for path in written:
+            print(f"Wrote {path}")
+        return 0
+
+    views = args.view or ["grid"]
+    themes = ["dark", "light"] if args.theme == "both" else [args.theme]
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    out_dir = args.output or (ROOT / "build/qa" / f"shots-{stamp}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    for theme in themes:
+        for view in views:
+            suffix = f"-{args.lang}" if args.lang != "en" else ""
+            auth_suffix = f"-{args.auth}" if args.auth != "connected" else ""
+            dest = out_dir / f"{view}-{theme}{suffix}{auth_suffix}.png"
+            print(f"Capturing {dest} ...", flush=True)
+            capture_shot(
+                ROOT, binary, dest, view=view, theme=theme, lang=args.lang,
+                auth=args.auth, size=args.size, keys=args.keys,
+                delay_ms=args.delay_ms, offscreen=offscreen,
+            )
+    print(f"Screenshots saved in {out_dir}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

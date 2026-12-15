@@ -127,6 +127,43 @@ class PublicationFilesTests(unittest.TestCase):
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 1, result.stdout)
 
+    def test_cc0_fixture_check_rejects_unstripped_exif_non_cc0_and_undeclared_files(self):
+        import hashlib
+        clean_jpg = b"\xff\xd8\xff\xe0\x00\x04\x00\x00\xff\xd9"
+        exif_jpg = b"\xff\xd8\xff\xe1\x00\x08Exif\x00\x00\xff\xd9"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q", root], check=True)
+            cc0 = root / "fixtures/cc0"
+            cc0.mkdir(parents=True)
+            (cc0 / "good.jpg").write_bytes(clean_jpg)
+            (cc0 / "dirty.jpg").write_bytes(exif_jpg)
+            (cc0 / "stray.jpg").write_bytes(clean_jpg)
+            manifest = {
+                "assets": [
+                    {"id": "good", "file": "good.jpg", "sha256": hashlib.sha256(clean_jpg).hexdigest(),
+                     "license": "CC0-1.0", "source_url": "https://commons.wikimedia.org/wiki/File:Good.jpg"},
+                    {"id": "dirty", "file": "dirty.jpg", "sha256": hashlib.sha256(exif_jpg).hexdigest(),
+                     "license": "CC-BY-4.0", "source_url": "https://commons.wikimedia.org/wiki/File:Dirty.jpg"},
+                ]
+            }
+            (cc0 / "manifest.json").write_text(json.dumps(manifest))
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            failures = publication.check_files(root)
+            joined = "\n".join(failures)
+            self.assertIn("non-CC0 license", joined)
+            self.assertIn("unstripped JPEG metadata", joined)
+            self.assertIn("untracked by fixtures/cc0/manifest.json", joined)
+
+            # Recovery: strip metadata, fix license, and remove undeclared file.
+            (cc0 / "dirty.jpg").write_bytes(clean_jpg)
+            (cc0 / "stray.jpg").unlink()
+            manifest["assets"][1]["sha256"] = hashlib.sha256(clean_jpg).hexdigest()
+            manifest["assets"][1]["license"] = "CC0-1.0"
+            (cc0 / "manifest.json").write_text(json.dumps(manifest))
+            subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+            self.assertEqual(publication.check_files(root), [])
+
 
 class DependencyAuditTests(unittest.TestCase):
     def test_advisories_are_reported_and_a_fixed_version_recovers(self):

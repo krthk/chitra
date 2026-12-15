@@ -180,6 +180,26 @@ print(json.dumps({'assets': a.count}))
         self.assertEqual(result.returncode, 2)
         self.assertIn('positive', result.stderr)
 
+    def test_showcase_preview_uses_cc0_catalog_and_mock_sidecar(self):
+        preview = load_preview()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make_binaries(root)
+            shutil.copy2(ROOT / 'scripts/qa_showcase.py', root / 'scripts/qa_showcase.py')
+            (root / 'share').symlink_to(ROOT / 'share')
+            (root / 'sync').symlink_to(ROOT / 'sync')
+            (root / 'fixtures').symlink_to(ROOT / 'fixtures')
+            identity = {'branch': 'feat/cc0', 'commit': 'def456', 'dirty': False}
+            with patch.object(preview, 'build'), patch.object(preview, 'source_identity', return_value=identity):
+                session = preview.prepare(root, 65000, showcase=True)
+            manifest = json.loads((session / 'preview.json').read_text())
+            self.assertEqual(manifest['mode'], 'showcase')
+            self.assertEqual(manifest['requested_assets'], 100)
+            result = subprocess.run([str(session / 'launch')], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            observed = json.loads((session / 'home/observed.json').read_text())
+            self.assertEqual(observed['sync'], str(session / 'mock_sidecar.py'))
+
 
 if __name__ == '__main__':
     unittest.main()

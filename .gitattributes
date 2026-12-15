@@ -1,0 +1,3 @@
+# Exclude the curated CC0 showcase/QA media pack from `git archive` source
+# tarballs (used by PKGBUILD / AUR) until #178 decides how demo mode ships media.
+fixtures/cc0/ export-ignore
