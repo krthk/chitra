@@ -58,7 +58,15 @@ Downloads are on the [Releases page](https://github.com/krthk/chitra/releases). 
 is listed yet, [build from source](#build-from-source). Release packages are built for
 an up-to-date Arch Linux or Omarchy on x86_64.
 
-**Prebuilt Arch package (fastest on Omarchy / Arch).** Download the `.pkg.tar.zst`
+**From the AUR (recommended on Omarchy / Arch).** On Omarchy, open the menu and choose
+**Install > AUR**, then pick `chitra`. Or run an AUR helper, which builds the package and
+updates it with the rest of your system:
+
+```bash
+yay -S chitra
+```
+
+**Prebuilt Arch package (fastest).** Download the `.pkg.tar.zst`
 package and `SHA256SUMS.txt` into an empty directory, verify, and install with `pacman`:
 
 ```bash
@@ -100,9 +108,9 @@ photos stay.
 Chitra's sync only works with the Python minor version it was installed with, such as
 3.14. When Arch moves to the next one:
 
-- **Arch package:** `pacman` stops the system update because `chitra` needs the older
-  Python. Run `sudo pacman -R chitra`, update the system, then run `makepkg -sifC` next
-  to the `PKGBUILD`.
+- **AUR or Arch package:** `pacman` stops the system update because `chitra` needs the
+  older Python. Run `sudo pacman -R chitra`, update the system, then reinstall with
+  `yay -S chitra`, or `makepkg -sifC` next to the `PKGBUILD`.
 - **Archive:** run `install.sh` again after the update.
 
 To remove the Arch package, run `sudo pacman -Rs chitra`. To remove an archive install:

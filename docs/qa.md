@@ -220,3 +220,14 @@ and never creates a tag or release; the files it would publish are in the run's
 ```bash
 gh workflow run release.yml --ref <branch>
 ```
+
+After a release is published, update the [AUR package](https://aur.archlinux.org/packages/chitra)
+with its `PKGBUILD`. Omarchy's Install > AUR menu installs from there. The owner's AUR key is
+needed to push:
+
+```bash
+git clone ssh://aur@aur.archlinux.org/chitra.git && cd chitra
+curl -fLO https://github.com/krthk/chitra/releases/download/v<version>/PKGBUILD
+makepkg --printsrcinfo > .SRCINFO
+git add PKGBUILD .SRCINFO && git commit -m "Update to <version>" && git push
+```
