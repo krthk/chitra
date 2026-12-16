@@ -351,12 +351,13 @@ class UploadProbe:
         if not self.album_id or not asset_id:
             self.step(f"album_add:{label}", started, False, error="no album or no new asset")
             return
+        busy: list[str] = []  # each time iCloud was too busy to take it, and it was sent again (#267)
         try:
-            add_to_album(self.lib, asset_id, self.album_id)
+            add_to_album(self.lib, asset_id, self.album_id, on_busy=busy.append)
         except Exception as exc:
-            self.failed(f"album_add:{label}", started, exc)
+            self.failed(f"album_add:{label}", started, exc, **({"busy": busy} if busy else {}))
             return
-        self.step(f"album_add:{label}", started, True)
+        self.step(f"album_add:{label}", started, True, **({"busy": busy} if busy else {}))
 
     def read_back(self, sample: Sample, result: Any, uploaded_ms: int, step: str | None = None) -> Any | None:
         from .server import _asset_to_row

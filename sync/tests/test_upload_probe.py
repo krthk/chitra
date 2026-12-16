@@ -28,6 +28,12 @@ MEDIA = probe.REPO_MEDIA_DIR
 EMBEDDED_SUFFIXES = (".jpg", ".heic", ".mov", ".mp4")  # files that carry the embedded date
 
 
+def busy():
+    """What pyicloud raises for CloudKit's 409 TRY_AGAIN_LATER, reason rewritten (#267)."""
+    return PhotosApiError("Authentication required for Account. (409)", status=409, payload={
+        "serverErrorCode": "TRY_AGAIN_LATER", "reason": "Sync zone CAS Op-Lock failed."})
+
+
 def _record(name, kind, tag, **fields):
     return CKRecord(recordName=name, recordType=kind, recordChangeTag=str(tag),
                     fields={k: {"type": "INT64", "value": v} for k, v in fields.items()})
@@ -70,7 +76,7 @@ class FakeICloud:
         self.relations = set()
         self.log = []  # every write and read-back, in order
         self.reject = {}  # suffix -> Apple's error message
-        self.fail_on = {}  # (call, suffix or record) -> exception
+        self.fail_on = {}  # (call, suffix or record) -> exception, or a list of them raised one per call
         self.duplicate_of = {}  # suffix -> an asset iCloud claims it already holds
         self.pair_live = False
         self.album_listing_lag = 0  # listings that still miss a new album
@@ -152,8 +158,11 @@ class FakeICloud:
         (op,) = operations
         record = op.record
         key = ("modify", record.recordName.split("-IN-")[0])
-        if key in self.fail_on:
-            raise self.fail_on[key]
+        failure = self.fail_on.get(key)
+        if isinstance(failure, list):
+            failure = failure.pop(0) if failure else None
+        if failure is not None:
+            raise failure
         if record.recordType == "CPLContainerRelation":
             asset_id = record.fields.get_value("itemId")
             album_id = record.fields.get_value("containerId")
@@ -291,6 +300,28 @@ class UploadProbeTests(unittest.TestCase):
         self.run_probe()
         first = [entry[0] for entry in self.icloud.log[:4]]
         self.assertEqual(first, ["album_create", "upload", "album_add", "read_back"])
+
+    def test_an_album_add_icloud_was_too_busy_for_is_sent_again(self):
+        self.icloud.fail_on[("modify", "NEWASSET0001")] = [busy()]
+        with patch("chitra_sync.writes.BUSY_BACKOFF_S", (0, 0, 0)):
+            report = self.run_probe()
+        add = self.step(report, "album_add:jpeg")
+        self.assertTrue(add["ok"], add)
+        self.assertEqual(add["busy"], ["TRY_AGAIN_LATER"])
+        self.assertTrue(self.step(report, "album_member_listed")["ok"])
+        self.assertTrue(report["ok"], report)
+
+    def test_an_album_add_icloud_stays_too_busy_for_fails_alone_and_the_run_goes_on(self):
+        self.icloud.fail_on[("modify", "NEWASSET0001")] = [busy() for _ in range(4)]
+        with patch("chitra_sync.writes.BUSY_BACKOFF_S", (0, 0, 0)):
+            report = self.run_probe()
+        add = self.step(report, "album_add:jpeg")
+        self.assertFalse(add["ok"])
+        self.assertEqual(add["busy"], ["TRY_AGAIN_LATER"] * 3)
+        self.assertIsNone(report["stopped"])
+        self.assertTrue(self.step(report, "read_back:mp4")["ok"])
+        self.assertEqual(report["cleanup"]["assets_left"], [])
+        self.assertTrue(report["cleanup"]["album_deleted"])
 
     def test_report_holds_no_record_names_tokens_or_account(self):
         self.icloud.fail_on[("modify", "NEWASSET0001")] = PhotosApiError(

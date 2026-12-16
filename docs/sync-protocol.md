@@ -103,7 +103,10 @@ The `set_favorite` (v5) and `delete_asset` (v7) writes take `source_id: "icloud"
 asset’s actual PrimarySync or SharedSync library zone. Shared Albums (`icloud_shared`), local
 sources, already-deleted records and malformed requests are refused. Only one write request may be
 in flight at a time; a concurrent write is rejected with `write_busy`. A record conflict is
-refetched and retried once; transport errors are never retried. The catalog is updated only after
+refetched and retried once; transport errors are never retried. A write CloudKit turns down as
+busy (`TRY_AGAIN_LATER`, `ZONE_BUSY` or `THROTTLED`, in a 409 or on the record) wrote nothing and
+is sent again after 0.5, 1 and 2 s; such an answer never counts as a refused session, although
+pyicloud words every 409 as "Authentication required". The catalog is updated only after
 iCloud acknowledges the change. Confirmed writes override stale records already fetched by an
 in-flight sync; the next sync reads authoritative server state again. `delete_asset` never sets
 `isExpunged` and never removes local cached files (recovery stays in iCloud Recently Deleted until
@@ -260,7 +263,8 @@ pending work survives restarts, crashes and lost sessions.
   iCloud (a `CPLContainerRelation`, then an `albums_updated`). The album must be a live user
   album of the Personal library: shared albums, folders and deleted albums refuse the whole
   command with `album_unavailable`. A photo that iCloud stored but that couldn't join the
-  album is still `done` (or `duplicate`), with `code` `album_failed`. A duplicate joins the
+  album is still `done` (or `duplicate`), with `code` `album_failed`. Right after an upload,
+  iCloud can be too busy for the album change; it is sent again as above. A duplicate joins the
   album too. To upload into a new album, the UI first sends `album_create` and then
   `upload` with the returned `album_id`.
 - **Duplicates**: a file iCloud already holds is not stored twice; `duplicate` names the

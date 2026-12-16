@@ -66,7 +66,7 @@ from .probe import (
 from .redact import redact_email, redact_text
 from .sessionguard import SessionGuard
 from .uploads import PERSONAL_ZONE, Uploader
-from .writes import album_title_ok, create_album, delete_asset, set_favorite
+from .writes import RETRYABLE_RECORD_ERRORS, album_title_ok, busy_code, create_album, delete_asset, set_favorite
 
 # Immediately prefetch thumbnails for the newest items as the first crawl page arrives
 # so the initial viewport fills right away while older years backfill in the background.
@@ -74,7 +74,6 @@ EAGER_THUMB_PREFETCH = 80
 CRAWL_PAGE_SIZE = 100
 DB_COMMIT_BATCH_SIZE = 200
 LOOKUP_BATCH_ASSETS = 25
-RETRYABLE_RECORD_ERRORS = frozenset({"THROTTLED", "TRY_AGAIN_LATER", "ZONE_BUSY"})
 PINNED_HEAD_ASSET_LIMIT = 80
 MAX_LIVE_ASSET_CACHE = 200
 MAX_SHARED_STREAM_URL_CACHE = 12000
@@ -690,6 +689,11 @@ def _is_auth_error(exc: Exception) -> bool:
         return False
     if isinstance(exc, (PyiCloudAuthRequiredException, PhotosAuthError)):
         return True
+    # CloudKit's own answer before pyicloud's text, which says "Authentication required for
+    # Account." for any 409 (and 421, 450, 500): CloudKit's 409 is a busy zone or a conflicting
+    # write, never the session (#267).
+    if getattr(exc, "status", None) == 409 or busy_code(exc):
+        return False
     msg = str(exc).lower()
     return "401" in msg or "authentication" in msg or "unauthorized" in msg
 
@@ -709,6 +713,7 @@ def _is_transient_error(exc: Exception) -> bool:
     status = getattr(exc, "status", None)
     return (
         isinstance(exc, PhotosRateLimited)
+        or busy_code(exc) is not None
         or (isinstance(status, int) and status >= 500)
         # pyicloud reports "no answer at all" as a PhotosApiError without a status.
         or isinstance(exc.__cause__, (requests.ConnectionError, requests.Timeout))

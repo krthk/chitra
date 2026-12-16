@@ -15,6 +15,7 @@ import time
 from types import SimpleNamespace
 from typing import Any
 import unittest
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from fake_cloudkit import FakeTransport, real_session
@@ -22,6 +23,7 @@ from pyicloud.services.photos.client import PhotosCloudKitClient
 from pyicloud.services.photos.service import PhotoLibrary
 
 from chitra_sync import server as server_mod
+from chitra_sync import writes as writes_mod
 from chitra_sync.probe import _discover_libraries
 from chitra_sync.server import SyncServer
 from test_server import _FakeAsset, _parse_events
@@ -30,6 +32,9 @@ from test_server import _FakeAsset, _parse_events
 OWNER = "_synthetic_owner"
 OTHER_OWNER = "_synthetic_other_owner"
 PERSONAL = {"zoneName": "PrimarySync", "zoneType": "REGULAR_CUSTOM_ZONE"}
+# What CloudKit answered the live probe's album add straight after its upload (#267).
+BUSY = (409, {"serverErrorCode": "TRY_AGAIN_LATER", "reason": "Sync zone CAS Op-Lock failed. There was a "
+              "concurrent write and this operation was rejected. Retry request..."})
 
 
 def _zone(name: str, owner: str, token: str) -> dict[str, Any]:
@@ -51,6 +56,8 @@ class CloudKitHosts:
         self.on_album_create = lambda: None  # e.g. another device makes an album meanwhile
         self.album_create_lost = False  # the reply comes back, but the album never lists
         self.album_create_error = ""  # a serverErrorCode for the create
+        self.modify_answers: list[tuple[int, dict[str, Any]]] = []  # for the next modifies, instead of taking them
+        self.assets: dict[str, dict[str, Any]] = {}  # CPLAsset records, by name
         session = real_session(cookie_dir, FakeTransport(self.answer))
         self.photos = SimpleNamespace(
             session=session, service_endpoint="https://ck.invalid/private", params={}, _shared_library=None,
@@ -65,6 +72,12 @@ class CloudKitHosts:
         self.requests.append((database, "/" + endpoint, body))
         if endpoint == "zones/list":
             reply: dict[str, Any] = {"zones": self.private_zones if database == "private" else self.shared_zones}
+        elif endpoint == "records/modify" and self.modify_answers:
+            status, reply = self.modify_answers.pop(0)
+            return status, json.dumps(reply).encode(), {"Content-Type": "application/json"}
+        elif endpoint == "records/lookup":
+            reply = {"records": [self.assets[r["recordName"]] for r in body["records"]
+                                 if r["recordName"] in self.assets]}
         elif endpoint == "records/modify":
             # Accepted as sent, with the change tag CloudKit gives a saved record.
             records = []
@@ -78,6 +91,10 @@ class CloudKitHosts:
                         record = {**record, "fields": {}}
                     else:
                         record = self.add_album(record)
+                elif record["recordType"] == "CPLAsset":
+                    stored = self.assets[record["recordName"]]
+                    record = stored | {"recordChangeTag": "tag-1", "fields": stored["fields"] | record["fields"]}
+                    self.assets[record["recordName"]] = record
                 records.append(record)
             reply = {"records": records}
         elif endpoint == "changes/zone":
@@ -101,6 +118,10 @@ class CloudKitHosts:
         self.add_album({"recordName": name, "recordType": "CPLAlbum", "recordChangeTag": "tag-0", "fields": {
             "albumNameEnc": {"type": "ENCRYPTED_BYTES", "value": base64.b64encode(title.encode()).decode()},
             "albumType": {"type": "INT64", "value": 0}, "isDeleted": {"type": "INT64", "value": 0}}})
+
+    def asset(self, name: str) -> None:
+        self.assets[name] = {"recordName": name, "recordType": "CPLAsset", "recordChangeTag": "tag-0", "fields": {
+            "isFavorite": {"type": "INT64", "value": 0}, "isDeleted": {"type": "INT64", "value": 0}}}
 
     def sent(self, endpoint: str) -> list[tuple[str, dict[str, Any]]]:
         return [(db, body) for db, ep, body in self.requests if ep == endpoint]
@@ -233,6 +254,91 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
             members = self.srv.db._conn.execute("SELECT asset_id FROM album_assets WHERE album_id = ?",
                                                 (reply["album_id"],)).fetchall()
         self.assertEqual([tuple(m) for m in members], [("A_new",)])
+
+    def wait_for(self, event: str) -> dict[str, Any]:
+        deadline = time.monotonic() + 10  # a guard against a hang, not a timing assertion
+        while not self.events(event) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return self.events(event)[-1]
+
+    def test_an_album_add_icloud_turns_down_as_busy_is_sent_again_and_the_photo_joins(self) -> None:
+        self.srv._ensure_libraries()
+        album = self.create_album("Trip")
+        lib = self.srv._libraries["root"]
+        lib._client.upload_file = lambda path, *, zone_name, **kw: SimpleNamespace(
+            cplAsset="A_new", cplMaster="M_new", is_duplicate=False)
+        lib._hydrate_uploaded_asset = lambda result: _FakeAsset(
+            "A_new", "a.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc))
+        photo = self.root / "a.jpg"
+        photo.write_bytes(b"synthetic")
+        self.hosts.modify_answers = [BUSY]  # straight after the upload, as the live probe saw
+        with patch.object(writes_mod, "BUSY_BACKOFF_S", (0, 0, 0)):
+            self.srv.handle_command({"cmd": "upload", "id": 3, "album_id": album["album_id"],
+                                     "files": [{"path": str(photo)}]})
+            self.srv._uploader.join(timeout=10)
+        self.assertIsNone(self.srv._uploader._thread)
+        state = self.events("upload_state")[-1]
+        self.assertEqual((state["state"], state.get("code")), ("done", None))
+        relations = [b for _, b in self.hosts.sent("/records/modify")
+                     if b["operations"][0]["record"]["recordType"] == "CPLContainerRelation"]
+        self.assertEqual(len(relations), 2)  # turned down once, then taken
+        with self.srv.db._lock:
+            members = self.srv.db._conn.execute("SELECT asset_id FROM album_assets WHERE album_id = ?",
+                                                (album["album_id"],)).fetchall()
+        self.assertEqual([tuple(m) for m in members], [("A_new",)])
+        self.assertEqual(self.events("auth_state"), [])
+        self.assertIn("iCloud was busy (TRY_AGAIN_LATER)", self.err.getvalue())
+
+    def test_favorite_and_delete_icloud_turns_down_as_busy_never_end_the_session(self) -> None:
+        self.srv._ensure_libraries()
+        self.srv._upsert_asset_batch([server_mod._asset_to_row(
+            _FakeAsset("A1", "a.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)), "PrimarySync")])
+        per_record = (200, {"records": [{"recordName": "A1", "serverErrorCode": "ZONE_BUSY"}]})
+        cases = [  # (what CloudKit answers the writes, whether the write goes through)
+            ([BUSY], True), ([per_record], True), ([BUSY] * 4, False)]
+        for answers, taken in cases:
+            for cmd, event in (("set_favorite", "favorite_result"), ("delete_asset", "delete_result")):
+                with self.subTest(cmd=cmd, answers=len(answers), taken=taken):
+                    self.hosts.asset("A1")
+                    self.hosts.modify_answers = list(answers)
+                    self.out.seek(0)
+                    self.out.truncate()
+                    with patch.object(writes_mod, "BUSY_BACKOFF_S", (0, 0, 0)):
+                        self.srv.handle_command({"cmd": cmd, "id": 4, "asset_id": "A1", "source_id": "icloud",
+                                                 "favorite": True})
+                        result = self.wait_for(event)
+                    self.assertEqual(result["ok"], taken, result)
+                    self.assertEqual(self.hosts.modify_answers, [])
+                    self.assertEqual(self.events("auth_state"), [])
+                    self.assertTrue(self.srv._auth_ready.is_set())
+
+    def test_pyicloud_calls_a_busy_zone_an_authentication_error_and_the_sidecar_does_not(self) -> None:
+        self.srv._ensure_libraries()
+        self.hosts.modify_answers = [BUSY]
+        with patch.object(writes_mod, "BUSY_BACKOFF_S", ()), self.assertRaises(Exception) as caught:
+            writes_mod.add_to_album(self.srv._libraries["root"], "A1", "ALBUM")
+        exc = caught.exception
+        self.assertIn("Authentication required for Account.", str(exc))  # pyicloud's rewrite
+        self.assertFalse(server_mod._is_auth_error(exc))
+        # A sync that meets it tries again next time, rather than recrawling or signing out.
+        self.assertTrue(server_mod._is_transient_error(exc))
+
+    def test_a_refused_session_still_ends_it(self) -> None:
+        self.srv._ensure_libraries()
+        self.srv._upsert_asset_batch([server_mod._asset_to_row(
+            _FakeAsset("A1", "a.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)), "PrimarySync")])
+        for status in (401, 421):
+            with self.subTest(status):
+                self.hosts.asset("A1")
+                self.hosts.modify_answers = [(status, {"reason": "Unauthorized"})]
+                self.srv._auth_ready.set()
+                self.out.seek(0)
+                self.out.truncate()
+                self.srv.handle_command({"cmd": "set_favorite", "id": 4, "asset_id": "A1", "source_id": "icloud",
+                                         "favorite": True})
+                self.assertFalse(self.wait_for("favorite_result")["ok"])
+                self.assertEqual(self.events("auth_state")[-1]["state"], "session_expired")
+                self.assertEqual(self.hosts.modify_answers, [])  # sent once: never retried
 
     def test_an_unclear_reply_fails_unless_exactly_one_new_album_has_the_title(self) -> None:
         cases = {
