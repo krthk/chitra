@@ -197,12 +197,15 @@ def _upload_outcome(exc: Exception) -> str:
     "signed_out" (the session was refused), or "unclear" (it may be stored anyway)."""
     from .server import _is_auth_error
 
+    if _is_auth_error(exc):
+        return "signed_out"
     payload = getattr(exc, "payload", None)
     response = payload.get("response") if isinstance(payload, dict) else None
     status = response.get("status") if isinstance(response, dict) else None
-    if isinstance(status, int) and status >= 400 and status != 409:
+    # A 4xx turns the file down; a 5xx is iCloud failing, which may come after storing it.
+    if isinstance(status, int) and 400 <= status < 500 and status != 409:
         return "refused"
-    return "signed_out" if _is_auth_error(exc) else "unclear"
+    return "unclear"
 
 
 def _is_fatal(exc: BaseException) -> bool:
@@ -597,6 +600,12 @@ class UploadProbe:
 
     # --- cleanup -------------------------------------------------------------------------
 
+    def _file_name(self, label: str) -> str:
+        """The uploaded file a tracked label stands for, as the owner finds it in Photos."""
+        base = label.removesuffix("-again")
+        name = self.files[base].name if base in self.files else label
+        return f"{name} (the second copy)" if base != label else name
+
     def cleanup(self) -> dict[str, Any]:
         """Move this run's photos to Recently Deleted and delete its album. Never anything else."""
         from .writes import delete_asset
@@ -615,7 +624,7 @@ class UploadProbe:
                 left.append(label)
                 continue
             self.step(f"cleanup:delete:{label}", started, True)
-        names = ", ".join(self.files[lbl].name if lbl in self.files else lbl for lbl in left)
+        names = ", ".join(self._file_name(lbl) for lbl in left)
         if left:
             self.manual.append(f"Delete these photos by hand (in Photos or on icloud.com): {names}.")
         album_deleted = self.delete_album()

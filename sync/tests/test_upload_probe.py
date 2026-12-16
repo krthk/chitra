@@ -25,10 +25,12 @@ from pyicloud.services.photos.models import PhotosPutAssetResult, PhotosPutAsset
 from pyicloud.services.photos.service import BasePhotoAlbum, PhotoAlbum, PhotoLibrary
 
 from chitra_sync import upload_probe as probe
+from chitra_sync.probe import _discover_libraries
+from test_libraries import CloudKitHosts
 
 MEDIA = probe.REPO_MEDIA_DIR
 EMBEDDED_SUFFIXES = (".jpg", ".heic", ".mov", ".mp4")  # files that carry the embedded date
-# No reply at all: the album or file may be stored. (A reply pyicloud doubts is writes' to settle, #263.)
+# No reply at all: the album or file may be stored. (A reply lacking fields is writes' to settle, #263.)
 NO_REPLY = PhotosApiError("Request failed to iCloud")
 
 
@@ -451,6 +453,25 @@ class UploadProbeTests(unittest.TestCase):
         self.assertIn("Traceback in album lookup after error (messages left out):", log)
         self.assertNotIn("UNLABELLED", log)
 
+    def test_a_server_failure_is_looked_for_and_a_refused_session_is_no_verdict_on_the_format(self):
+        self.icloud.fail_on[("upload", ".png")] = PhotosApiError("putAsset failed", payload={"response": {"status": 503}})
+        signed_out = PhotosAuthError("401 Unauthorized")
+        signed_out.payload = {"response": {"status": 401}}
+        self.icloud.fail_on[("upload", ".mp4")] = signed_out
+        report = self.run_probe()
+        self.assertIs(self.step(report, "upload:png")["found_after_error"], False)  # looked for: not stored
+        self.assertEqual(self.step(report, "upload:png")["outcome"], "unclear")
+        self.assertEqual(self.step(report, "upload:mp4")["outcome"], "signed_out")
+        self.assertEqual((report["formats"]["png"], report["formats"]["mp4"]), ("unclear", "unclear"))
+
+    def test_a_second_copy_left_behind_is_named_by_its_file(self):
+        self.icloud.store_again_then_fail = PhotosApiError("putAsset reply unreadable")
+        self.icloud.delete_fails = type("Every", (), {"__contains__": lambda self, name: True})()
+        report = self.run_probe()
+        manual = " ".join(report["cleanup"]["manual"])
+        self.assertIn("-photo.jpg (the second copy)", manual)
+        self.assertNotIn("again", manual)
+
     def test_a_refused_upload_is_not_looked_for(self):
         self.icloud.reject[".webp"] = "Unsupported"
         self.icloud.fail_on[("upload", ".mp4")] = PhotosAuthError("401 Unauthorized")
@@ -693,6 +714,79 @@ class OptInTests(unittest.TestCase):
             with self.assertRaisesRegex(probe.ProbeStop, "No saved Apple ID"):
                 probe.open_library(Path(tmp), service_factory=Service, load_apple_id=lambda _d: None)
             self.assertEqual(len(calls), 1)
+
+
+class AddedIndexHosts(CloudKitHosts):
+    """CloudKit with photos in the recently-added index, as pyicloud's real library reads it."""
+
+    def __init__(self, cookie_dir, added):
+        super().__init__(cookie_dir)
+        self.added = added  # (asset, filename), newest first
+
+    def answer(self, request):
+        body = json.loads(request.body or b"{}")
+        query = body.get("query", {})
+        if query.get("recordType") != "CPLAssetAndMasterByAddedDate":
+            return super().answer(request)
+        self.requests.append(("private", "/records/query", body))
+        rank = next(f["fieldValue"]["value"] for f in query["filterBy"] if f["fieldName"] == "startRank")
+        # The newest up to that rank, oldest of them first.
+        window = range(min(rank, len(self.added) - 1), max(rank - body["resultsLimit"] // 2, -1), -1)
+        records = []
+        for i in window:
+            asset, filename = self.added[i]
+            master = f"M_{asset}"
+            records += [
+                {"recordName": master, "recordType": "CPLMaster", "recordChangeTag": "1", "fields": {
+                    "filenameEnc": {"type": "ENCRYPTED_BYTES", "value": base64.b64encode(filename.encode()).decode()}}},
+                {"recordName": asset, "recordType": "CPLAsset", "recordChangeTag": "1", "fields": {
+                    "masterRef": {"type": "REFERENCE", "value": {"recordName": master, "action": "DELETE_SELF"}}}}]
+        return 200, json.dumps({"records": records}).encode()
+
+
+class RecentlyAddedThroughPyiCloudTests(unittest.TestCase):
+    """The lookup after an unclear upload, through pyicloud's real library and client."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.files = probe.prepare_files(MEDIA, Path(self.tmp.name), "0a1b2c3d")
+        self.png = next(s for s in probe.SAMPLES if s.label == "png")
+
+    def find(self, added, **kwargs):
+        hosts = AddedIndexHosts(str(Path(self.tmp.name) / "cookies"), added)
+        lib = _discover_libraries(hosts.photos)["root"]
+        clock = Clock()
+        runner = probe.UploadProbe(lib, self.files, "0a1b2c3d", clock=clock, sleep=clock.sleep, poll_timeout=2,
+                                   poll_interval=2, log=lambda line: None)
+        return runner, runner.find_upload_after_error(self.png, **kwargs), hosts
+
+    def others(self, n):
+        return [(f"OTHER{i:03d}", f"IMG_{i:04d}.JPG") for i in range(n)]
+
+    def test_the_newest_with_the_run_s_file_name_is_the_upload(self):
+        name = self.files["png"].name
+        added = self.others(120)
+        added[3] = ("A_NEW", name)
+        added[30] = ("A_OLDER", name)  # e.g. the copy an earlier duplicate check found
+        runner, found, hosts = self.find(added, known={"A_OLDER"})
+        self.assertTrue(found)
+        self.assertEqual(runner.created, {"png": "A_NEW"})
+        self.assertEqual(runner.manual, [])
+        query = hosts.sent("/records/query")[0][1]["query"]
+        filters = {f["fieldName"]: f["fieldValue"]["value"] for f in query["filterBy"]}
+        self.assertEqual((filters["direction"], filters["startRank"]), ("DESCENDING", 99))  # newest first
+
+        runner, found, _ = self.find(added)  # without the known copy, the newer one still wins
+        self.assertEqual(runner.created, {"png": "A_NEW"})
+
+    def test_only_the_newest_fifty_are_looked_at(self):
+        added = self.others(120)
+        added[probe.RECENT_LOOKUP] = ("A_TOO_OLD", self.files["png"].name)
+        runner, found, _ = self.find(added)
+        self.assertIs(found, False)
+        self.assertEqual(runner.created, {})
+        self.assertEqual(len(runner.manual), 1)
 
 
 class PyiCloudProbeContractTests(unittest.TestCase):
