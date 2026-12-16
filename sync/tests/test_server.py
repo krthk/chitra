@@ -2739,6 +2739,38 @@ class SyncProtocolV2Tests(unittest.TestCase):
         self.assertEqual(self._events("auth_state")[-1]["state"], "authenticated")
         self.assertTrue(self._last_caps()["canFavorite"])
 
+    def test_a_sign_in_during_a_failed_discovery_ends_up_signed_in(self) -> None:
+        self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
+        old_api, newer = _FakeService({"root": self.personal}), _FakeService({"root": self.personal})
+        signing_in: list[threading.Thread] = []
+
+        def sign_in_again_then_refused(exc: Exception) -> bool:
+            # The old session's discovery has checked it is current; a new sign-in completes now.
+            signing_in.append(threading.Thread(target=self.srv._open_session, args=(newer,)))
+            signing_in[0].start()
+            signing_in[0].join(timeout=0.5)  # it waits for the report, if the two take turns
+            return True
+
+        discoveries = iter([PhotosAuthError("401 Unauthorized")])
+
+        def discover(photos: Any) -> dict[str, Any]:
+            failure = next(discoveries, None)
+            if failure is not None:
+                raise failure
+            return {"root": self.personal}
+
+        with patch("chitra_sync.server._discover_libraries", side_effect=discover), \
+                patch("chitra_sync.server._is_auth_error", side_effect=sign_in_again_then_refused):
+            self.srv._api = old_api
+            self.srv._auth_ready.set()
+            self.srv._discover_after_sign_in(old_api)
+            signing_in[0].join(timeout=10)
+            self._discovered()
+        self.assertIs(self.srv._api, newer)
+        self.assertEqual([e["state"] for e in self._events("auth_state")], ["session_expired", "authenticated"])
+        self.assertTrue(self.srv._auth_ready.is_set())
+        self.assertTrue(self._last_caps()["canFavorite"])
+
     def test_albums_are_offered_only_when_the_personal_library_can_take_one(self) -> None:
         self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
         self.personal.correlated_album_creation_available = False

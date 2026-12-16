@@ -343,8 +343,8 @@ class UploadProbe:
             self.failed("album_create", started, exc, **self.find_album_after_error())
             return
         self._name(self.album_id, "album")
-        # ack_gaps: found in the listing after pyicloud doubted iCloud's reply, and the fields
-        # the listed album lacks or has otherwise (#263). Names only.
+        # ack_gaps: the fields pyicloud checks that iCloud's reply lacked or had otherwise, the
+        # album then found stored as sent (#263). Names only.
         self.step("album_create", started, True, **({"ack_gaps": gaps[0]} if gaps else {}))
 
         started = self.clock()

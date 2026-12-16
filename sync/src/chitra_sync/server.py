@@ -770,6 +770,9 @@ class SyncServer:
         self._favorite_lock = threading.Lock()
         self._favorite_thread: threading.Thread | None = None
         self._discovery_thread: threading.Thread | None = None
+        # A session opening and an older session's failure being reported take turns, so the
+        # failure can't land after the new session's "authenticated" (see _discover_after_sign_in).
+        self._session_lock = threading.Lock()
         self._favorite_busy = False
         self._delete_thread: threading.Thread | None = None
         self._album_create_busy = False  # under _favorite_lock, like the other writes
@@ -1276,43 +1279,46 @@ class SyncServer:
     def _open_session(self, api: Any, *, replace_library: bool = False) -> None:
         """Last step of every sign-in: go online, unless this library is someone else's."""
         mine = self.db.claim_library(_account_id(api), redact_email(self._apple_id), replace=replace_library)
-        with self._state_lock:
-            self._api = api if mine else None
-            self._mismatched_api = None if mine else api
-            self._unverified_api = None
-            self._libraries.clear()
-            self._shared_stream_lib = None
-            self._shared_stream_albums.clear()
-            self._shared_stream_service = None
-            self._shared_stream_urls.clear()
-        if mine:
-            self._auth_ready.set()
-        else:
-            self._auth_ready.clear()
-        self._emit_auth_state({"event": "auth_state", "state": "authenticated" if mine else "account_mismatch",
-                               "apple_id": self._apple_id, "hint": ""})
+        with self._session_lock:
+            with self._state_lock:
+                self._api = api if mine else None
+                self._mismatched_api = None if mine else api
+                self._unverified_api = None
+                self._libraries.clear()
+                self._shared_stream_lib = None
+                self._shared_stream_albums.clear()
+                self._shared_stream_service = None
+                self._shared_stream_urls.clear()
+            if mine:
+                self._auth_ready.set()
+            else:
+                self._auth_ready.clear()
+            self._emit_auth_state({"event": "auth_state", "state": "authenticated" if mine else "account_mismatch",
+                                   "apple_id": self._apple_id, "hint": ""})
         if mine:
             self._uploader.kick()
             # canAlbums waits for the libraries, which a paused library never syncs to open.
-            self._discovery_thread = threading.Thread(target=self._discover_after_sign_in, args=(api,),
-                                                      daemon=True, name="chitra-discovery")
-            self._discovery_thread.start()
+            discovery = threading.Thread(target=self._discover_after_sign_in, args=(api,), daemon=True,
+                                         name="chitra-discovery")
+            self._discovery_thread = discovery
+            discovery.start()
 
     def _discover_after_sign_in(self, api: Any) -> None:
         """Open the libraries; a failure that ends the session ends it as a sync's would."""
         try:
             self._ensure_libraries()
         except Exception as exc:
-            with self._state_lock:
-                current = self._api is api and not self._retired
-            if not current:  # signed in again or out meanwhile: not this session's to report
-                return
-            if isinstance(exc, PyiCloudPCSTimeoutException):
-                self._emit_adp_blocked()
-            elif _is_auth_error(exc):
-                self._emit_session_expired()
-            else:  # offline or a glitch: the next sync or write tries again, and reports it
-                self._log(f"Library discovery after sign-in failed: {exc}")
+            with self._session_lock:  # no new session opens between this check and the report
+                with self._state_lock:
+                    current = self._api is api and not self._retired
+                if not current:  # signed in again or out meanwhile: not this session's to report
+                    return
+                if isinstance(exc, PyiCloudPCSTimeoutException):
+                    self._emit_adp_blocked()
+                elif _is_auth_error(exc):
+                    self._emit_session_expired()
+                else:  # offline or a glitch: the next sync or write tries again, and reports it
+                    self._log(f"Library discovery after sign-in failed: {exc}")
 
     def _do_clear_library(self) -> SyncServer | None:
         """The user chose to replace the other account's library with the new one's."""
@@ -1861,9 +1867,8 @@ class SyncServer:
                 lib, reply["title"],
                 authorize=lambda: self._api is api and self.capabilities()["canAlbums"]
                 and not self._stop_event.is_set(),
-                recovered=lambda gaps: self._log("Album create: pyicloud doubted iCloud's reply; found the new "
-                                                 f"album in the listing (it lacks or differs in: "
-                                                 f"{', '.join(gaps) or 'nothing'})"))
+                recovered=lambda gaps: self._log("Album create: iCloud's reply lacked or differed in "
+                                                 f"{', '.join(gaps)}; found the album stored as sent"))
             if self._retired:  # signed out meanwhile: this catalog is someone else's now
                 return
             self.db.add_created_album(album_id, reply["title"])
