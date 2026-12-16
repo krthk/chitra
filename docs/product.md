@@ -346,8 +346,11 @@ in the first release.
 - **Duplicates and scope.** Files iCloud already holds are not uploaded again; with
   an album target, the existing photo is added to the album. Uploads go to the
   Personal library, even for Shared Library users. Files that aren't photos or
-  videos are skipped and named. With `icloud.writes` off, every way in is refused
-  with the reason.
+  videos are skipped and named.
+- **Gates.** Like every iCloud write, the ways in are offered only while
+  `icloud.writes` is on, the session is usable and the sidecar reports `canUpload`
+  (and `canAlbums` for album targets). Otherwise each way in is refused with the
+  reason and nothing is sent. Uploads already queued wait rather than fail.
 - **Still open.** Live Photo pairing, the date iCloud gives files without EXIF, and
   the accepted formats wait on a read-write live probe (#235) before implementation.
 
