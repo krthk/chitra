@@ -170,6 +170,9 @@ class _FakeClient:
             key = zone.key_for_name(rn)
             if key is None or not zone.exists(key):
                 continue
+            if rn in zone.record_errors:
+                records.append(SimpleNamespace(recordName=rn, serverErrorCode=zone.record_errors[rn]))
+                continue
             if rn == zone.asset_name(key):
                 extra = {"duration": round(zone.video_duration_sec(key) * 1000)} if zone.is_video(key) else {}
                 extra.update(zone.subtype_fields(key))
@@ -286,6 +289,8 @@ class FakeZone:
         self.lookup_names = 0
         self.downloads: list[tuple[str, str]] = []
         self.fault_hook: Callable[[str, int], None] | None = None
+        # recordName -> serverErrorCode: lookups return an error entry for these instead.
+        self.record_errors: dict[str, str] = {}
         self.download_hook: Callable[[FakeAsset, str], None] | None = None
 
     # --- identity -------------------------------------------------------

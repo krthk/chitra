@@ -420,8 +420,8 @@ def _extract_duration_ms(asset_rec: Any) -> int:
     return ms if 0 < ms <= MAX_VIDEO_DURATION_MS else 0
 
 
-# assets.media_kinds bits, one per sidebar media type (docs/architecture.md). The UI's
-# MediaKind enum (src/catalogsnapshot.h) mirrors them; never renumber a bit, add new ones at the top.
+# assets.media_kinds bits, one per sidebar media type (docs/architecture.md). The UI reads
+# the same values; never renumber a bit, add new ones at the top.
 MEDIA_VIDEO = 1 << 0
 MEDIA_LIVE = 1 << 1
 MEDIA_PORTRAIT = 1 << 2
@@ -3155,10 +3155,12 @@ class SyncServer:
                 )
                 break
             last_rowid = batch[-1][0]
-            gif_masters = {mid: aid for _, aid, mid, name in batch if mid and name.lower().endswith(".gif")}
+            # Several assets can share a master, so map each asset to its own.
+            gif_master_of = {aid: mid for _, aid, mid, name in batch if mid and name.lower().endswith(".gif")}
             try:
                 resp = client.lookup(
-                    record_names=[aid for _, aid, _, _ in batch] + list(gif_masters), zone_id=zone_id_req
+                    record_names=[aid for _, aid, _, _ in batch] + sorted(set(gif_master_of.values())),
+                    zone_id=zone_id_req,
                 )
                 records = list(getattr(resp, "records", None) or [])
             except Exception as exc:
@@ -3170,6 +3172,16 @@ class SyncServer:
 
             by_name: dict[str, Any] = {}
             for rec in records:
+                code = getattr(rec, "serverErrorCode", None) or (
+                    rec.get("serverErrorCode") if isinstance(rec, dict) else None
+                )
+                if code in RETRYABLE_RECORD_ERRORS:
+                    # Throttled inside a successful response: stop before the cursor
+                    # moves, so the next sync looks this batch up again.
+                    self._log(f"Media type backfill paused in {zone_name}: records/lookup {code}")
+                    return
+                if code:
+                    continue  # e.g. deleted since: nothing to classify
                 rname = str(
                     getattr(rec, "recordName", None)
                     or (rec.get("recordName") if isinstance(rec, dict) else "")
@@ -3178,23 +3190,26 @@ class SyncServer:
                 if rname:
                     by_name[rname] = rec
             updates: list[tuple[int, int, str, str]] = []
-            gif_assets = {aid: mid for mid, aid in gif_masters.items()}
             for _, aid, _, _ in batch:
                 rec = by_name.get(aid)
                 if rec is None:
                     continue
                 keep = MEDIA_KINDS_NOT_FROM_ASSET
                 kinds = _asset_record_kinds(rec)
-                master = by_name.get(gif_assets.get(aid, ""))
+                master = by_name.get(gif_master_of.get(aid, ""))
                 if master is not None:
                     keep &= ~MEDIA_ANIMATED
                     kinds |= _master_record_kinds(master)
                 updates.append((kinds, keep, "icloud", aid))
 
             done = len(batch) < LOOKUP_BATCH_ASSETS
-            total_updated += self.db.update_asset_media_kinds(
+            updated = self.db.update_asset_media_kinds(
                 updates, zone_name=zone_name, last_rowid=last_rowid, done=done
             )
+            if updated:
+                # Per batch, so the UI hears about committed rows even if a later batch fails.
+                self._note_catalog_change(0, updated, 0)
+                total_updated += updated
             self.db.pace_bulk_write()
             cursor_rowid = last_rowid
             if done:
@@ -3202,7 +3217,6 @@ class SyncServer:
 
         if total_updated > 0:
             self._log(f"Backfilled media types of {total_updated} item(s) in {zone_name}")
-            self._note_catalog_change(0, total_updated, 0)
 
     # ------------------------------------------------------------------
     # Download queue

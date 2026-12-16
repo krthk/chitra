@@ -1215,13 +1215,18 @@ class SyncDatabase:
         limit: int,
         source_id: str = "icloud",
     ) -> list[tuple[int, str, str, str]]:
-        """``(rowid, asset_id, master_id, filename)`` of the zone's live assets after ``after_rowid``."""
+        """``(rowid, asset_id, master_id, filename)`` of the zone's live assets after ``after_rowid``.
+
+        NOT INDEXED makes SQLite seek the rowid cursor; left to itself it picks
+        idx_assets_source_sort and sorts the whole source for every batch (about
+        100 ms a batch at 300k assets, twelve thousand batches).
+        """
         with self._lock:
             rows = self._conn.execute(
                 """
                 SELECT a.rowid AS rowid, a.asset_id AS asset_id, a.master_id AS master_id,
                        COALESCE(m.filename, '') AS filename
-                FROM assets a
+                FROM assets a NOT INDEXED
                 LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id
                 WHERE a.source_id = ? AND a.zone_name = ? AND a.is_deleted = 0 AND a.rowid > ?
                 ORDER BY a.rowid ASC
