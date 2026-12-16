@@ -84,33 +84,14 @@ Backend::Options Backend::defaultOptions() {
     opts.sessionDir = QDir(opts.dataDir).filePath(QStringLiteral("icloud-session"));
     opts.syncExecutable = cli::findSyncExecutable(QCoreApplication::applicationDirPath());
     opts.autoStartICloud = qEnvironmentVariable("CHITRA_OFFLINE") != QLatin1String("1");
-    opts.icloudWrites = readICloudWritesFlag(opts.dataDir);
+    opts.configPath = QDir(QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation))
+                          .filePath(QStringLiteral("chitra/config.toml"));
     // The bench harness must never start the sidecar, so never touches the network.
     if (qEnvironmentVariableIsSet("CHITRA_BENCH")) {
         opts.syncExecutable.clear();
         opts.autoStartICloud = false;
     }
     return opts;
-}
-
-namespace {
-
-// A boolean switch read once at startup: the env var (1/true/yes/on, anything else is off)
-// wins over the key in dataDir/settings.ini.
-// TODO(F0.4): move these to the same group and key in ~/.config/chitra/config.toml.
-bool readStartupFlag(const char *envVar, const QString &key, const QString &dataDir) {
-    const QString env = qEnvironmentVariable(envVar).trimmed().toLower();
-    if (!env.isEmpty())
-        return env == QLatin1String("1") || env == QLatin1String("true")
-            || env == QLatin1String("yes") || env == QLatin1String("on");
-    QSettings settings(QDir(dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
-    return settings.value(key, false).toBool();
-}
-
-} // namespace
-
-bool Backend::readICloudWritesFlag(const QString &dataDir) {
-    return readStartupFlag("CHITRA_ICLOUD_WRITES", QStringLiteral("icloud/writes"), dataDir);
 }
 
 Backend::Backend(QObject *parent)
@@ -151,9 +132,28 @@ void Backend::initialize(bool autoStartICloud) {
     // Files staged for earlier drags (#2) are no longer being read by anyone.
     m_ioPool.start([root = dragStagingRoot()] { dragout::pruneStaging(root, 0); });
 
-    // Load persisted preferences from settings in opts.dataDir.
-    QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
-    m_cacheLimitFixedBytes = cachelimit::readFixedBytes(m_opts.dataDir);
+    // The user's settings come from config.toml, after moving any an older Chitra kept in
+    // settings.ini; settings.ini keeps the app's own state.
+    const QString iniPath = QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini"));
+    m_config = m_opts.configPath.isEmpty() ? config::resolve(QString())
+                                           : config::load(m_opts.configPath, iniPath);
+    m_icloudWrites = m_config.value(QStringLiteral("icloud.writes")).toBool();
+    m_cacheLimitFixedBytes = cachelimit::fixedBytes(m_config.value(QStringLiteral("cache.limit_gb")));
+    for (const QString &line : std::as_const(m_config.log))
+        appendDebugLog(line);
+    if (!m_opts.configPath.isEmpty()) {
+        m_configWriter = std::make_unique<config::Writer>(m_opts.configPath);
+        // Edits on disk apply live where they can. Editors save by writing a new file and
+        // renaming it over the old one, which only the directory watch sees.
+        QDir().mkpath(QFileInfo(m_opts.configPath).absolutePath());
+        m_configDebounce.setSingleShot(true);
+        m_configDebounce.setInterval(150);
+        connect(&m_configWatcher, &QFileSystemWatcher::directoryChanged, this, [this] { m_configDebounce.start(); });
+        connect(&m_configWatcher, &QFileSystemWatcher::fileChanged, this, [this] { m_configDebounce.start(); });
+        connect(&m_configDebounce, &QTimer::timeout, this, &Backend::reloadConfig);
+        watchConfig();
+    }
+    QSettings settings(iniPath, QSettings::IniFormat);
     const QString savedStyle = settings.value(QStringLiteral("ui/timeline_style"), QStringLiteral("fisheye")).toString();
     m_timelineStyle = (savedStyle == QLatin1String("heatmap")) ? QStringLiteral("heatmap") : QStringLiteral("fisheye");
     m_heatmapPinned = settings.value(QStringLiteral("ui/heatmap_pinned"), true).toBool();
@@ -196,6 +196,7 @@ void Backend::initialize(bool autoStartICloud) {
             emit noticeChanged();
         }
     });
+    reportConfigWarnings(m_config.warnings);
 
     QString err;
     if (!m_db.open(&err)) {
@@ -210,7 +211,13 @@ void Backend::initialize(bool autoStartICloud) {
     const bool mapOffline = !m_opts.autoStartICloud
         || qEnvironmentVariable("CHITRA_OFFLINE") == QLatin1String("1")
         || qEnvironmentVariableIsSet("CHITRA_BENCH");
-    m_mapController = std::make_unique<MapController>(m_db.dbPath(), m_opts.dataDir, &m_ioPool, mapOffline);
+    m_mapController = std::make_unique<MapController>(
+        m_db.dbPath(), m_config.value(QStringLiteral("map.tiles_enabled")).toBool(), &m_ioPool, mapOffline);
+    connect(m_mapController.get(), &MapController::tilesSwitched, this, [this](bool enabled) {
+        const QString id = QStringLiteral("map.tiles_enabled");
+        if (enabled != m_config.value(id).toBool()) // not when config.toml switched them
+            saveSetting(id, enabled);
+    });
     connect(m_mapController.get(), &MapController::openViewerRequested,
             this, &Backend::openViewerForKeys);
     connect(m_mapController.get(), &MapController::mapThumbnailsNeeded,
@@ -283,13 +290,13 @@ void Backend::initialize(bool autoStartICloud) {
     });
 
     m_icloudSource = std::make_unique<ICloudSource>(&m_db, &m_cache, m_opts.sessionDir, m_opts.syncExecutable,
-                                                    m_opts.icloudWrites);
+                                                    m_icloudWrites);
     m_icloudSource->setSyncPaused(m_syncPaused);
     m_uploads = std::make_unique<UploadController>(
         &m_ioPool, QDir(m_opts.dataDir).filePath(QStringLiteral("pasted")),
         UploadController::Hooks{
             [this] { return canUpload(); },
-            [this] { return m_opts.icloudWrites; },
+            [this] { return m_icloudWrites; },
             [this](const QString &msg) { setNotice(msg); },
             [this](const QString &msg) { setError(msg); },
             [this] {
@@ -338,7 +345,7 @@ void Backend::initialize(bool autoStartICloud) {
         }, Qt::QueuedConnection);
     });
     connect(m_icloudSource.get(), &ICloudSource::uploadReplaced, this, &Backend::followUploadedPhoto);
-    if (settings.value(QStringLiteral("cache/prepare_previews"), true).toBool()) {
+    if (m_config.value(QStringLiteral("cache.prepare_previews")).toBool()) {
         m_previews = std::make_unique<PreviewPreparation>(m_db.dbPath(), m_opts.cacheDir);
         connect(m_previews.get(), &PreviewPreparation::thumbnailsNeeded, this,
                 [this](const QString &, const QStringList &ids) {
@@ -543,11 +550,7 @@ MapTileProvider *Backend::createMapTileProvider() {
     const bool offline = !m_opts.autoStartICloud
         || qEnvironmentVariable("CHITRA_OFFLINE") == QLatin1String("1")
         || qEnvironmentVariableIsSet("CHITRA_BENCH");
-    QString customUrl = qEnvironmentVariable("CHITRA_MAP_TILE_URL").trimmed();
-    if (customUrl.isEmpty()) {
-        QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
-        customUrl = settings.value(QStringLiteral("map/tile_url")).toString().trimmed();
-    }
+    const QString customUrl = m_config.value(QStringLiteral("map.tile_url")).toString();
     auto *provider = new MapTileProvider(m_opts.cacheDir, offline, customUrl);
     m_mapTileProvider = provider;
     if (m_info)
@@ -1520,7 +1523,7 @@ QVariantMap Backend::viewerAsset() const {
 
 QVariantMap Backend::favoriteTarget() const {
     QVariantMap asset = m_viewerOpen ? viewerAsset() : m_rowModel.assetAt(m_focusedIndex);
-    const bool available = m_opts.icloudWrites && canFavorite() && asset.value(QStringLiteral("sourceId")).toString() == QLatin1String("icloud")
+    const bool available = m_icloudWrites && canFavorite() && asset.value(QStringLiteral("sourceId")).toString() == QLatin1String("icloud")
         && (m_viewerOpen || m_activeView != QLatin1String("map"));
     asset.insert(QStringLiteral("available"), available);
     asset.insert(QStringLiteral("enabled"), available && !m_favoriteAsset.isValid() && m_deleteKey.isEmpty());
@@ -1568,7 +1571,7 @@ void Backend::reconcileFavoriteWrite() {
 
 QVariantMap Backend::deleteTarget() const {
     QVariantMap asset = m_viewerOpen ? viewerAsset() : m_rowModel.assetAt(m_focusedIndex);
-    const bool available = m_opts.icloudWrites && canDelete()
+    const bool available = m_icloudWrites && canDelete()
         && asset.value(QStringLiteral("sourceId")).toString() == QLatin1String("icloud")
         && !asset.value(QStringLiteral("assetId")).toString().isEmpty()
         && (m_viewerOpen || m_activeView != QLatin1String("map"));
@@ -1580,7 +1583,7 @@ QVariantMap Backend::deleteTarget() const {
 }
 
 void Backend::deleteAsset(const QString &sourceId, const QString &assetId) {
-    if (!m_opts.icloudWrites || !canDelete() || !m_icloudSource
+    if (!m_icloudWrites || !canDelete() || !m_icloudSource
         || sourceId != QLatin1String("icloud") || assetId.isEmpty()
         || !m_deleteKey.isEmpty() || m_favoriteAsset.isValid())
         return;
@@ -1615,8 +1618,8 @@ void Backend::setCacheLimitGb(int gb) {
     const int wanted = gb <= 0 ? 0 : qMin(gb, cachelimit::kMaxFixedGb);
     if (wanted == cacheLimitGb())
         return;
-    cachelimit::writeFixedGb(m_opts.dataDir, wanted);
-    m_cacheLimitFixedBytes = cachelimit::readFixedBytes(m_opts.dataDir);
+    saveSetting(QStringLiteral("cache.limit_gb"), wanted > 0 ? QVariant(double(wanted)) : QVariant());
+    m_cacheLimitFixedBytes = cachelimit::fixedBytes(wanted);
     emit cacheChanged();
     runCacheLimitEnforce();
 }
@@ -3597,6 +3600,77 @@ void Backend::appendDebugLog(const QString &line) {
         m_debugLogs.removeFirst();
     m_debugLogs.append(formatted);
     emit debugLogChanged();
+}
+
+void Backend::saveSetting(const QString &id, const QVariant &value) {
+    m_config.values.insert(id, value.isNull() ? config::find(id)->defaultValue : value);
+    if (!m_configWriter)
+        return;
+    m_configWriter->set(id, value);
+    QPointer<Backend> self(this);
+    config::Writer *writer = m_configWriter.get(); // ~Backend waits for m_ioPool
+    m_ioPool.start([self, writer] {
+        QString error;
+        if (writer->flush(&error))
+            return;
+        QMetaObject::invokeMethod(qApp, [self, error] {
+            if (self)
+                self->setError(error);
+        }, Qt::QueuedConnection);
+    });
+}
+
+void Backend::watchConfig() {
+    const QStringList watched = m_configWatcher.files() + m_configWatcher.directories();
+    if (!watched.isEmpty())
+        m_configWatcher.removePaths(watched);
+    const QFileInfo file(m_opts.configPath);
+    if (QFileInfo::exists(file.absolutePath()))
+        m_configWatcher.addPath(file.absolutePath());
+    if (file.exists())
+        m_configWatcher.addPath(file.absoluteFilePath());
+}
+
+void Backend::reloadConfig() {
+    watchConfig(); // a rename drops the file from the watch
+    QPointer<Backend> self(this);
+    m_ioPool.start([self, path = m_opts.configPath] {
+        QString error;
+        const QString text = config::readText(path, &error);
+        if (!error.isEmpty())
+            return; // keep the settings in force; a later change reads it again
+        config::Values values = config::resolve(text);
+        QMetaObject::invokeMethod(qApp, [self, values = std::move(values)] {
+            if (self)
+                self->applyConfig(values);
+        }, Qt::QueuedConnection);
+    });
+}
+
+// The cache limit and map tiles apply at once. icloud.writes and cache.prepare_previews
+// are read at startup, and map.tile_url when Places first opens, so those wait.
+void Backend::applyConfig(const config::Values &values) {
+    const QVariant limit = values.value(QStringLiteral("cache.limit_gb"));
+    const bool limitChanged = limit != m_config.value(QStringLiteral("cache.limit_gb"));
+    m_config.values = values.values;
+    if (limitChanged) {
+        m_cacheLimitFixedBytes = cachelimit::fixedBytes(limit);
+        emit cacheChanged();
+        runCacheLimitEnforce();
+    }
+    if (m_mapController)
+        m_mapController->setTilesEnabled(values.value(QStringLiteral("map.tiles_enabled")).toBool());
+    reportConfigWarnings(values.warnings);
+}
+
+void Backend::reportConfigWarnings(const QStringList &warnings) {
+    if (warnings == m_configWarnings)
+        return;
+    m_configWarnings = warnings;
+    for (const QString &line : warnings)
+        appendDebugLog(line);
+    if (!warnings.isEmpty())
+        setNotice(tr("Some settings in config.toml can't be used, so their defaults apply. Diagnostics (D) lists them."));
 }
 
 void Backend::setNotice(const QString &msg) {

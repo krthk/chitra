@@ -431,7 +431,13 @@ struct UiHarness {
         options.sessionDir = dir.filePath("session");
         options.syncExecutable = syncExecutable;
         options.autoStartICloud = autoStartICloud;
-        options.icloudWrites = icloudWrites;
+        options.configPath = dir.filePath("config/chitra/config.toml");
+        if (icloudWrites) {
+            QDir().mkpath(QFileInfo(options.configPath).absolutePath());
+            QFile config(options.configPath);
+            if (!config.open(QIODevice::WriteOnly) || config.write("[icloud]\nwrites = true\n") < 0)
+                return false;
+        }
         backend = std::make_unique<chitra::Backend>(options, &picker);
         modelTester = std::make_unique<QAbstractItemModelTester>(
             backend->rowModel(), QAbstractItemModelTester::FailureReportingMode::QtTest);
@@ -2854,7 +2860,7 @@ private slots:
         QCoreApplication::sendEvent(ui.window, &drop);
         auto *toast = named(ui.root, "noticeToast");
         QTRY_VERIFY(toast->isVisible());
-        QVERIFY2(ui.backend->errorMessage().contains("writes=true"), qPrintable(ui.backend->errorMessage()));
+        QVERIFY2(ui.backend->errorMessage().contains("writes = true"), qPrintable(ui.backend->errorMessage()));
         pressKey(ui.window, Qt::Key_V, Qt::ControlModifier);
         QTest::qWait(50);
         QVERIFY(!QFile::exists(ui.dir.filePath("upload.commands")));

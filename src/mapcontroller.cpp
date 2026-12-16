@@ -5,13 +5,11 @@
 #include "maptileprovider.h"
 
 #include <QDateTime>
-#include <QDir>
 #include <QEventLoopLocker>
 #include <QHash>
 #include <QLocale>
 #include <QMetaObject>
 #include <QPointer>
-#include <QSettings>
 #include <QThreadPool>
 #include <QUrl>
 
@@ -257,17 +255,15 @@ void MapLabelModel::clear() {
 // MapController
 
 MapController::MapController(const QString &dbPath,
-                             const QString &dataDir,
+                             bool tilesEnabled,
                              QThreadPool *ioPool,
                              bool offline,
                              QObject *parent)
     : QObject(parent),
       m_dbPath(dbPath),
-      m_dataDir(dataDir),
       m_ioPool(ioPool),
       m_offline(offline) {
-    QSettings settings(QDir(m_dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
-    m_tilesEnabled = !m_offline && settings.value(QStringLiteral("map/tiles_enabled"), true).toBool();
+    m_tilesEnabled = !m_offline && tilesEnabled;
     recomputeScaleBar();
 }
 
@@ -389,13 +385,10 @@ void MapController::setTilesEnabled(bool enabled) {
     ++m_tileRevision;
     if (m_tileProvider)
         m_tileProvider->setTilesEnabled(m_tilesEnabled);
-    if (!m_dataDir.isEmpty()) {
-        QSettings settings(QDir(m_dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
-        settings.setValue(QStringLiteral("map/tiles_enabled"), enabled);
-    }
     if (m_zoom > effectiveMaxZoom())
         m_zoom = effectiveMaxZoom();
     emit tilesEnabledChanged();
+    emit tilesSwitched(enabled);
     recomputeViewport();
 }
 

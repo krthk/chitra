@@ -1,0 +1,81 @@
+// User settings (F0.4, #6): $XDG_CONFIG_HOME/chitra/config.toml, a human-editable file
+// that travels with dotfiles. settings.ini in the data directory keeps internal state
+// only (window and view state, the sync pause, cache bookkeeping).
+//
+// Every setting is one entry in schema(): parsing, validation, environment overrides
+// and saving all read from it. Precedence: environment variable > config.toml > default.
+//
+// The reader understands the part of TOML these settings need: tables, bare and dotted
+// keys, booleans, numbers and strings. Anything else (arrays, inline tables, dates,
+// multi-line strings) is reported and ignored. Saving changes only the line of the
+// setting being changed, so the user's comments, order and formatting survive, and a
+// file with mistakes in it is never rewritten because of them.
+
+#pragma once
+
+#include <QHash>
+#include <QMutex>
+#include <QString>
+#include <QStringList>
+#include <QVariant>
+#include <QVector>
+
+namespace chitra::config {
+
+enum class Type { Bool, Number, String };
+
+struct Setting {
+    QString id; // "table.key", as written in config.toml
+    Type type = Type::Bool;
+    QVariant defaultValue; // null: unset (cache.limit_gb unset means Auto)
+    double min = 0; // Number only: the smallest valid value
+    const char *env = nullptr; // overrides the file when set
+};
+
+const QVector<Setting> &schema();
+const Setting *find(const QString &id);
+
+struct Values {
+    QHash<QString, QVariant> values; // effective value of every schema id
+    QStringList warnings; // one line per problem, e.g. "config.toml line 3: …"
+    QStringList log; // what load() did, for Diagnostics
+    QVariant value(const QString &id) const { return values.value(id); }
+};
+
+// Effective values for config.toml text: environment, then the text, then defaults.
+Values resolve(const QString &text);
+
+// text with id set to value, touching only that setting's line (or adding one under its
+// table). A null value, or the default, removes the setting so the default applies.
+QString withValue(const QString &text, const QString &id, const QVariant &value);
+
+// The startup read. First moves the user settings an older Chitra kept in iniPath
+// (settings.ini) into path, once: values the file doesn't set yet are added, and each
+// key leaves settings.ini only after the file holding it is saved. If saving fails,
+// nothing is removed and the moved values still apply for this run.
+Values load(const QString &path, const QString &iniPath);
+
+// Reads path, or empty text when it doesn't exist. error is set when it exists but
+// can't be read.
+QString readText(const QString &path, QString *error = nullptr);
+
+// Saves settings changed in the app, off the GUI thread. set() records the newest value
+// per setting; flush() writes everything recorded so far through a temporary file and
+// rename, so an interrupted save leaves the previous file whole. Concurrent flushes are
+// serialised and the newest value always wins.
+class Writer {
+public:
+    explicit Writer(const QString &path) : m_path(path) {}
+    const QString &path() const { return m_path; }
+    void set(const QString &id, const QVariant &value);
+    // False with error set when the file couldn't be read or saved.
+    bool flush(QString *error = nullptr);
+
+private:
+    const QString m_path;
+    QMutex m_pendingMutex;
+    QHash<QString, QVariant> m_pending;
+    QMutex m_fileMutex;
+};
+
+} // namespace chitra::config

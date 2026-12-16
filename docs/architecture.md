@@ -383,9 +383,13 @@ The schema is defined only by the numbered SQL files in `share/migrations/NNN_na
 
 ### Two-Tier Cache Directory Layout
 ```text
+~/.config/chitra/
+└── config.toml                 # The user's settings (F0.4); travels with dotfiles
+
 ~/.local/share/chitra/
 ├── catalog.db                  # SQLite WAL metadata DB (never stores image blobs)
 ├── catalog.db-wal / -shm
+├── settings.ini                # The app's own state: view, info drawer, sync pause, cache bookkeeping
 ├── backups/                    # Newest 3 pre-migration copies of catalog.db (F0.3)
 └── icloud-session/             # 0700 permissions; pyicloud session & trust cookies
 
@@ -401,6 +405,32 @@ The schema is defined only by the numbered SQL files in `share/migrations/NNN_na
 └── originals/                  # Tier 2c: Untouched HEIC/JPEG/MOV originals for Export Original
     └── 3e/7b/3e7b...heic       # Shares Tier 2 LRU budget; atomic write via temp + rename
 ```
+
+### Settings (F0.4)
+
+`src/config.cpp` owns the user's settings in `$XDG_CONFIG_HOME/chitra/config.toml`.
+One schema lists each setting's key, type, default, minimum and environment variable;
+parsing, validation and saving all read it. Precedence is **environment variable >
+`config.toml` > default**.
+
+- **Reading.** The parser understands the TOML the settings need (tables, bare and dotted
+  keys, booleans, numbers, strings). A value it can't use (wrong type, out of range,
+  unsupported TOML, unknown key) is logged to Diagnostics with its line number, the
+  setting falls back to its default, and a notice says so. The app always starts.
+- **Saving.** A setting changed in the app is saved off the GUI thread by changing only
+  that line, or adding one under its table, so comments and order survive; a value equal
+  to the default removes the line. Saves go through a temporary file and rename
+  (`QSaveFile`, which follows a symlinked file), so an interrupted save leaves the old
+  file whole. A file with mistakes is never rewritten because of them.
+- **Live edits.** A watch on the file and its directory (editors save by renaming a new
+  file over the old one) reloads it off the GUI thread. The cache limit and map tiles
+  apply at once; `icloud.writes` and `cache.prepare_previews` apply at the next start,
+  and `map.tile_url` when Places next opens.
+- **Moving from `settings.ini`.** At startup, user settings an older Chitra kept in
+  `settings.ini` move into `config.toml` once: keys the file doesn't set yet are added,
+  and each leaves `settings.ini` only after the file holding it is saved. If the save
+  fails, nothing is removed and the values still apply for that run. `settings.ini`
+  keeps internal state only.
 
 > **Important CloudKit Rule:** Signed asset download URLs from `cvws.icloud-content.com` expire. `MASTERS` stores `recordName` and file checksums, **never** persisted signed URLs. On any `4xx` fetch failure, `chitra-sync` re-queries `records/lookup` for fresh URLs and retries once.
 

@@ -137,8 +137,9 @@ public:
     static constexpr double kClusterCellPx = 74.0;
     static constexpr double kMinPinSeparationPx = 64.0;
 
+    // tilesEnabled: the map.tiles_enabled setting; the owner saves tilesSwitched.
     explicit MapController(const QString &dbPath,
-                           const QString &dataDir,
+                           bool tilesEnabled,
                            QThreadPool *ioPool,
                            bool offline = false,
                            QObject *parent = nullptr);
@@ -217,6 +218,8 @@ signals:
     void dataChanged();
     void clustersChanged();
     void tilesEnabledChanged();
+    // setTilesEnabled changed the tiles: the user's choice, to save as map.tiles_enabled.
+    void tilesSwitched(bool enabled);
     void drawerChanged();
     void openViewerRequested(const QStringList &compositeKeys, int startIndex);
     void mapThumbnailsNeeded(const QStringList &compositeKeys);
@@ -253,7 +256,6 @@ private:
     static QString thumbUrlForAsset(const GeoAsset &asset);
 
     QString m_dbPath;
-    QString m_dataDir;
     QThreadPool *m_ioPool = nullptr;
     MapTileProvider *m_tileProvider = nullptr; // non-owning
     bool m_offline = false;
