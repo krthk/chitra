@@ -314,6 +314,9 @@ erDiagram
         int has_adjustments "1 if edited derivative preferred"
         text edited_checksum "Checksum of adjusted JPEG derivative"
         text local_path "Non-null only for LocalFolderSource"
+        real latitude "NULL when unknown (004)"
+        real longitude "NULL when unknown (004)"
+        int duration_ms "Video runtime, 0 = unknown (005)"
     }
 
     CACHE_ENTRIES {
