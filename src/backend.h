@@ -74,6 +74,8 @@ class Backend : public QObject {
     Q_PROPERTY(int geoCount READ geoCount NOTIFY catalogUpdated)
     // Library-wide count per media type, in MediaKind bit order (catalogsnapshot.h).
     Q_PROPERTY(QVariantList mediaKindCounts READ mediaKindCounts NOTIFY catalogUpdated)
+    Q_PROPERTY(int recentCount READ recentCount NOTIFY catalogUpdated)
+    Q_PROPERTY(int editedCount READ editedCount NOTIFY catalogUpdated)
     // Photos added to iCloud since the newest ones were last looked at in All Photos.
     Q_PROPERTY(int newPhotoCount READ newPhotoCount NOTIFY newPhotosChanged)
     // Some of them have not been on screen yet (see markNewestSeen).
@@ -210,6 +212,8 @@ public:
     int favoritesCount() const { return m_favoritesCount; }
     int geoCount() const { return m_geoCount; }
     QVariantList mediaKindCounts() const;
+    int recentCount() const { return m_recentCount; }
+    int editedCount() const { return m_editedCount; }
     int newPhotoCount() const { return m_newPhotoCount; }
     bool hasUnseenNewPhotos() const { return m_newPhotoCount > 0 && m_newestAddedMs > m_seenAddedMs; }
     bool viewerOpen() const { return m_viewerOpen; }
@@ -570,6 +574,8 @@ private:
     int m_favoritesCount = 0;
     int m_geoCount = 0;
     QVector<int> m_mediaKindCounts;
+    int m_recentCount = 0;
+    int m_editedCount = 0;
     int m_newPhotoCount = 0;
     qint64 m_newestAddedMs = 0; // latest added time among the new photos
     qint64 m_seenAddedMs = 0;   // new photos up to here were seen; their marks go on leaving the view

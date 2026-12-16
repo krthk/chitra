@@ -51,7 +51,7 @@ public:
                                         bool favoritesOnly = false, bool includeLocal = true) const;
     std::optional<LightAsset> getAsset(const QString &sourceId, const QString &assetId) const;
     int countAssets(const QString &sourceFilter = QString(), bool favoritesOnly = false,
-                    bool includeLocal = true, int mediaKinds = 0) const;
+                    bool includeLocal = true) const;
     // Library-wide count of each MediaKind bit, in bit order (kMediaKindCount entries).
     QVector<int> countMediaKinds(bool includeLocal = true) const;
     int countAssetsForFilter(const CatalogFilter &filter) const;
@@ -115,6 +115,7 @@ public:
 private:
     bool execSql(const char *sql, QString *errorOut = nullptr);
     bool hasSharedAlbumsSourceLocked() const;
+    int countAlbumAssets(const CatalogFilter &filter) const;
 
     QString m_dbPath;
     QString m_migrationsDir;

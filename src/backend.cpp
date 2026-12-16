@@ -871,6 +871,9 @@ CatalogFilter Backend::currentFilter() const {
     f.sourceId = m_activeSourceId;
     f.favoritesOnly = (m_activeView == QLatin1String("favorites"));
     f.mediaKinds = mediaKindForView(m_activeView);
+    if (m_activeView == QLatin1String("recent"))
+        f.addedSinceMs = recentlyAddedSinceMs();
+    f.editedOnly = (m_activeView == QLatin1String("edited"));
     f.includeLocal = !m_hideLocalAssets;
     if (m_activeView == QLatin1String("album")) {
         f.albumSourceId = m_activeAlbumSourceId;
@@ -984,11 +987,14 @@ void Backend::applyCounts(const CatalogCounts &counts, bool assetsChanged) {
     const bool countsChanged = (counts.all != m_allCount)
         || (counts.favorites != m_favoritesCount)
         || (counts.geo != m_geoCount)
-        || (counts.mediaKinds != m_mediaKindCounts);
+        || (counts.mediaKinds != m_mediaKindCounts)
+        || (counts.recent != m_recentCount) || (counts.edited != m_editedCount);
     m_allCount = counts.all;
     m_favoritesCount = counts.favorites;
     m_geoCount = counts.geo;
     m_mediaKindCounts = counts.mediaKinds;
+    m_recentCount = counts.recent;
+    m_editedCount = counts.edited;
     // A read started before the cutoff moved still counts photos that were seen since.
     const int newPhotos = counts.newestAddedMs > m_rowModel.newCutoffEpochMs() ? counts.newSince : 0;
     if (newPhotos != m_newPhotoCount || counts.newestAddedMs != m_newestAddedMs) {
@@ -1776,8 +1782,9 @@ void Backend::setView(const QString &view) {
         openMap();
         return;
     }
-    const QString normalized = (view == QLatin1String("favorites") || mediaKindForView(view) != 0)
-        ? view : QStringLiteral("all");
+    const bool known = view == QLatin1String("favorites") || view == QLatin1String("recent")
+        || view == QLatin1String("edited") || mediaKindForView(view) != 0;
+    const QString normalized = known ? view : QStringLiteral("all");
     // Media types span the whole library, like their sidebar counts, so they drop a source.
     const QString sourceId = mediaKindForView(normalized) != 0 ? QString() : m_activeSourceId;
     if (m_activeView == normalized && m_activeAlbumId.isEmpty() && m_activeSourceId == sourceId)
@@ -3908,11 +3915,12 @@ QVariantMap Backend::backTarget() const {
     } else if (prev->view == QLatin1String("album")) {
         t.insert(QStringLiteral("kind"), QStringLiteral("album"));
         t.insert(QStringLiteral("title"), prev->albumTitle);
-    } else if (mediaKindForView(prev->view) != 0) {
-        t.insert(QStringLiteral("kind"), QStringLiteral("media"));
-        t.insert(QStringLiteral("view"), prev->view);
+    } else if (prev->view == QLatin1String("all") || prev->view == QLatin1String("favorites")) {
+        t.insert(QStringLiteral("kind"), prev->view);
     } else {
-        t.insert(QStringLiteral("kind"), prev->view == QLatin1String("favorites") ? QStringLiteral("favorites") : QStringLiteral("all"));
+        // A filtered library view (a media type, Recently Added, Edited): QML names it.
+        t.insert(QStringLiteral("kind"), QStringLiteral("view"));
+        t.insert(QStringLiteral("view"), prev->view);
     }
     return t;
 }

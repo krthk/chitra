@@ -5052,7 +5052,7 @@ private slots:
 
         backend.setView("bursts");
         QTRY_COMPARE(shownIds(), QStringList({"live-burst"}));
-        QCOMPARE(backend.backTarget().value("kind").toString(), QString("media"));
+        QCOMPARE(backend.backTarget().value("kind").toString(), QString("view"));
         QCOMPARE(backend.backTarget().value("view").toString(), QString("panoramas"));
         backend.setView("live");
         QTRY_COMPARE(shownIds(), QStringList({"live-burst"}));
@@ -5087,6 +5087,75 @@ private slots:
         backend.setView("selfies");
         QCOMPARE(backend.activeView(), QString("all"));
         QTRY_COMPARE(backend.totalCount(), 5);
+    }
+
+    // Q28: Recently Added holds library photos added since the start of the day 30 days ago
+    // (in capture order); Edited holds those with adjustments. Hidden, deleted and Shared
+    // Album photos stay out of both.
+    void recentlyAddedAndEditedViews() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir, false);
+        QDir().mkpath(opts.dataDir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            QVERIFY(db.upsertSource({"icloud_shared", "icloud_shared", "Shared Albums", "{}", 0, 0}));
+            auto makeAsset = [](const QString &sid, const QString &aid, int n) {
+                chitra::LightAsset a;
+                a.sourceId = sid;
+                a.assetId = aid;
+                a.filename = aid + ".jpg";
+                a.localDay = 20200100 + n;
+                a.captureEpochMs = 1577836800000LL + n * 86400000LL; // January 2020
+                a.width = 400;
+                a.height = 300;
+                return a;
+            };
+            QVERIFY(db.syncLocalAssets("icloud", {
+                makeAsset("icloud", "old-scan-added-today", 1), makeAsset("icloud", "added-at-cutoff", 2),
+                makeAsset("icloud", "added-before-cutoff", 3), makeAsset("icloud", "edited-long-ago", 4),
+                makeAsset("icloud", "recent-hidden", 5), makeAsset("icloud", "edited-deleted", 6),
+            }));
+            QVERIFY(db.syncLocalAssets("icloud_shared", {makeAsset("icloud_shared", "shared-recent-edited", 7)}));
+        }
+        const qint64 cutoff = chitra::recentlyAddedSinceMs();
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        const auto ms = [](qint64 v) { return QByteArray::number(v); };
+        QVERIFY(execSql(dbPath, "UPDATE assets SET added_epoch_ms = " + ms(cutoff - 86400000LL) + ";"
+                                "UPDATE assets SET added_epoch_ms = " + ms(now) + " WHERE asset_id IN "
+                                "('old-scan-added-today', 'recent-hidden', 'shared-recent-edited');"
+                                "UPDATE assets SET added_epoch_ms = " + ms(cutoff) + " WHERE asset_id = 'added-at-cutoff';"
+                                "UPDATE assets SET added_epoch_ms = " + ms(cutoff - 1) + " WHERE asset_id = 'added-before-cutoff';"
+                                "UPDATE assets SET has_adjustments = 1 WHERE asset_id IN "
+                                "('edited-long-ago', 'edited-deleted', 'shared-recent-edited');"
+                                "UPDATE assets SET is_hidden = 1 WHERE asset_id = 'recent-hidden';"
+                                "UPDATE assets SET is_deleted = 1 WHERE asset_id = 'edited-deleted';"));
+
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QAbstractItemModelTester tester(backend.rowModel(), QAbstractItemModelTester::FailureReportingMode::QtTest);
+        QTRY_COMPARE(backend.allCount(), 4);
+        QCOMPARE(backend.recentCount(), 2);
+        QCOMPARE(backend.editedCount(), 1);
+
+        const auto shownIds = [&] {
+            QStringList ids;
+            for (int i = 0; i < backend.totalCount(); ++i)
+                ids << backend.rowModel()->assetAt(i).value("assetId").toString();
+            return ids;
+        };
+        backend.setView("recent");
+        QCOMPARE(backend.activeView(), QString("recent"));
+        // Capture order, newest first: an old photo added today sits under its old date.
+        QTRY_COMPARE(shownIds(), QStringList({"added-at-cutoff", "old-scan-added-today"}));
+        backend.setView("edited");
+        QTRY_COMPARE(shownIds(), QStringList({"edited-long-ago"}));
+        QCOMPARE(backend.backTarget().value("kind").toString(), QString("view"));
+        QCOMPARE(backend.backTarget().value("view").toString(), QString("recent"));
+        backend.goBack();
+        QCOMPARE(backend.activeView(), QString("recent"));
+        QTRY_COMPARE(backend.totalCount(), 2);
     }
 
     void mapZoomOutStopsAtOneWorldAndStillPans() {
