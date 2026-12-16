@@ -35,7 +35,9 @@ from typing import Any, Callable
 
 import requests
 from pyicloud.common.cloudkit.models import CKZoneIDReq
+from pyicloud.exceptions import PyiCloudAuthRequiredException
 from pyicloud.services.photos.constants import DirectionEnum
+from pyicloud.services.photos.exceptions import PhotosAuthError
 from pyicloud.services.photos.mappers import decode_encrypted_text, record_field_value
 
 from .redact import RedactingTextIO, redact_text
@@ -192,31 +194,52 @@ def _local_offset_sec() -> int:
     return int(dt.datetime.now().astimezone().utcoffset().total_seconds())
 
 
+# The statuses iCloud refuses a session with. pyicloud words 409 and 500 the same way
+# ("Authentication required for Account."), but those are a busy zone and a server failure.
+SESSION_REFUSED_STATUSES = frozenset({401, 403, 421, 450})
+
+
+def _status(exc: BaseException) -> int | None:
+    """The HTTP status of a failed request: on the error, or in its payload's response."""
+    status = getattr(exc, "status", None)
+    if not isinstance(status, int):
+        payload = getattr(exc, "payload", None)
+        response = payload.get("response") if isinstance(payload, dict) else None
+        status = response.get("status") if isinstance(response, dict) else None
+    return status if isinstance(status, int) else None
+
+
+def _signed_out(exc: BaseException) -> bool:
+    """The session was refused: by the status when there is one, never by pyicloud's wording."""
+    from .server import _is_auth_error
+
+    if isinstance(exc, (PyiCloudAuthRequiredException, PhotosAuthError)):
+        return True
+    status = _status(exc)
+    if status is not None:
+        return status in SESSION_REFUSED_STATUSES
+    return isinstance(exc, Exception) and _is_auth_error(exc)
+
+
 def _upload_outcome(exc: Exception) -> str:
     """What an upload that raised says about the file: "refused" (iCloud turned the file down),
     "signed_out" (the session was refused), or "unclear" (it may be stored anyway)."""
-    from .server import _is_auth_error
-
-    if _is_auth_error(exc):
+    if _signed_out(exc):
         return "signed_out"
-    payload = getattr(exc, "payload", None)
-    response = payload.get("response") if isinstance(payload, dict) else None
-    status = response.get("status") if isinstance(response, dict) else None
+    status = _status(exc)
     # A 4xx turns the file down; a 5xx is iCloud failing, which may come after storing it.
-    if isinstance(status, int) and 400 <= status < 500 and status != 409:
+    if status is not None and 400 <= status < 500 and status != 409:
         return "refused"
     return "unclear"
 
 
 def _is_fatal(exc: BaseException) -> bool:
     """Lost the session or the network: nothing after this can work."""
-    from .server import _is_auth_error
-
     if isinstance(exc, (requests.ConnectionError, requests.Timeout)):
         return True
     if isinstance(exc.__cause__, (requests.ConnectionError, requests.Timeout)):
         return True
-    return isinstance(exc, Exception) and _is_auth_error(exc)
+    return _signed_out(exc)
 
 
 class UploadProbe:

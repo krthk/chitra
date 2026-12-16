@@ -464,6 +464,29 @@ class UploadProbeTests(unittest.TestCase):
         self.assertEqual(self.step(report, "upload:mp4")["outcome"], "signed_out")
         self.assertEqual((report["formats"]["png"], report["formats"]["mp4"]), ("unclear", "unclear"))
 
+    def test_an_upload_failure_is_read_by_its_status_before_pyicloud_wording(self):
+        # pyicloud says "Authentication required for Account." for a 409 and a 500 too.
+        wording = "Authentication required for Account. (409)"
+        cases = [
+            (PhotosApiError(wording, status=409), "unclear", False),
+            (PhotosApiError(wording, payload={"response": {"status": 500}}), "unclear", False),
+            (PhotosApiError("putAsset failed", payload={"response": {"status": 401}}), "signed_out", True),
+            (PhotosApiError("putAsset failed", status=421), "signed_out", True),
+            (PhotosApiError("putAsset failed", status=400), "refused", False),
+            (PhotosAuthError("401 Unauthorized"), "signed_out", True),
+            (PhotosApiError("Authentication required for Account."), "signed_out", True),  # no status: the text
+            (PhotosApiError("reply unreadable"), "unclear", False),
+        ]
+        for exc, outcome, fatal in cases:
+            with self.subTest(exc=str(exc), status=probe._status(exc)):
+                self.assertEqual(probe._upload_outcome(exc), outcome)
+                self.assertIs(probe._is_fatal(exc), fatal)
+
+        self.icloud.fail_on[("upload", ".png")] = PhotosApiError(wording, payload={"response": {"status": 500}})
+        report = self.run_probe()
+        self.assertIs(self.step(report, "upload:png")["found_after_error"], False)  # looked for, run went on
+        self.assertIn("upload:mp4", [s["step"] for s in report["steps"]])
+
     def test_a_second_copy_left_behind_is_named_by_its_file(self):
         self.icloud.store_again_then_fail = PhotosApiError("putAsset reply unreadable")
         self.icloud.delete_fails = type("Every", (), {"__contains__": lambda self, name: True})()
