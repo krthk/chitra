@@ -3,7 +3,7 @@
 // when that disk fills up.
 //
 // The limit is min(ceiling, cache + free - reserve), never below kFloorBytes:
-// - ceiling: the user's fixed cache/limit_gb, or Auto = kAutoDiskShare of the disk;
+// - ceiling: the user's fixed cache.limit_gb, or Auto = kAutoDiskShare of the disk;
 // - cache + free - reserve: how big the cache could be while kReserveDiskShare of
 //   the disk stays free. The cache's own size is part of it, so growing the cache
 //   doesn't move the limit; only other files filling the disk do.
@@ -13,6 +13,7 @@
 #pragma once
 
 #include <QString>
+#include <QVariant>
 #include <QtGlobal>
 
 #include <optional>
@@ -36,11 +37,9 @@ constexpr double kReserveDiskShare = 0.10;
 constexpr double kThumbShare = 0.75;
 constexpr int kMaxFixedGb = 1000;
 
-// cache/limit_gb in dataDir/settings.ini: a positive number of GB, or unset (Auto).
-// TODO(F0.4): move to ~/.config/chitra/config.toml as cache.limit_gb.
-std::optional<qint64> readFixedBytes(const QString &dataDir);
-// Saves gb (clamped to 1..kMaxFixedGb), or removes the key for Auto when gb <= 0.
-void writeFixedGb(const QString &dataDir, int gb);
+// The cache.limit_gb setting in bytes (clamped to kMaxFixedGb), or unset for Auto when
+// it is unset or not a positive number.
+std::optional<qint64> fixedBytes(const QVariant &limitGb);
 
 // Off only with CHITRA_CACHE_DISK_GUARD=0, which bin/bench sets: its fixture's catalog
 // records ~13 GB of thumbnails, more than a CI runner's disk has room for, and the

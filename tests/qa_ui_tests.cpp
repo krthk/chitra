@@ -434,7 +434,13 @@ struct UiHarness {
         options.sessionDir = dir.filePath("session");
         options.syncExecutable = syncExecutable;
         options.autoStartICloud = autoStartICloud;
-        options.icloudWrites = icloudWrites;
+        options.configPath = dir.filePath("config/chitra/config.toml");
+        if (icloudWrites) {
+            QDir().mkpath(QFileInfo(options.configPath).absolutePath());
+            QFile config(options.configPath);
+            if (!config.open(QIODevice::WriteOnly) || config.write("[icloud]\nwrites = true\n") < 0)
+                return false;
+        }
         options.sampleLibrary = chitra::demo::findSampleLibrary(QCoreApplication::applicationDirPath());
         options.demo = demo;
         options.openSignIn = openSignIn;
@@ -2693,6 +2699,18 @@ private slots:
         QVERIFY(spinBox->setProperty("value", target));
         QMetaObject::invokeMethod(spinBox, "valueModified");
         QTRY_COMPARE(ui.backend->cacheLimitGb(), target);
+        // An edit to config.toml while Diagnostics is open shows in the spin box (after the
+        // app's own save, which would otherwise land on top of it).
+        const QString configPath = ui.dir.filePath("config/chitra/config.toml");
+        const auto saved = [&] { QFile f(configPath); return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray(); };
+        QTRY_VERIFY(saved().contains("limit_gb = " + QByteArray::number(target)));
+        {
+            QFile config(configPath);
+            QVERIFY(config.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QVERIFY(config.write("[cache]\nlimit_gb = 12\n") > 0);
+        }
+        QTRY_COMPARE(ui.backend->cacheLimitGb(), 12);
+        QTRY_COMPARE(spinBox->property("value").toInt(), 12);
         click(ui.window, autoBox);
         QTRY_COMPARE(ui.backend->cacheLimitGb(), 0);
 
@@ -3096,7 +3114,7 @@ private slots:
         QCoreApplication::sendEvent(ui.window, &drop);
         auto *toast = named(ui.root, "noticeToast");
         QTRY_VERIFY(toast->isVisible());
-        QVERIFY2(ui.backend->errorMessage().contains("writes=true"), qPrintable(ui.backend->errorMessage()));
+        QVERIFY2(ui.backend->errorMessage().contains("writes = true"), qPrintable(ui.backend->errorMessage()));
         pressKey(ui.window, Qt::Key_V, Qt::ControlModifier);
         QTest::qWait(50);
         QVERIFY(!QFile::exists(ui.dir.filePath("upload.commands")));
@@ -3909,7 +3927,6 @@ private slots:
             // This case isolates decode failure, rather than racing a startup
             // cap pass that intentionally removes this newly reintroduced file.
             QSettings settings(QDir(data).filePath("settings.ini"), QSettings::IniFormat);
-            settings.remove("cache/thumbnail_cap_gb");
             settings.remove("cache/limit_gb");
             settings.sync();
             chitra::CatalogDb db(QDir(data).filePath("catalog.db"));
