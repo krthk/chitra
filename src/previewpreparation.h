@@ -1,4 +1,4 @@
-// Bounded, event-driven preparation of persistent previews. Network stays in PhotoSource.
+// Bounded, event-driven preparation of persistent previews. Network stays in ICloudSource.
 #pragma once
 
 #include <QHash>

@@ -123,28 +123,16 @@ All business logic, I/O, and caching live in C++. QML owns layout, transitions, 
 
 ```mermaid
 classDiagram
-    class PhotoSource {
-        <<interface>>
-        +sourceId() QString
-        +displayName() QString
-        +refresh() void
-        +requestThumbnail(assetId, priority) void
-        +requestDisplayImage(assetId) void
-        +requestOriginal(assetId) void
-        +catalogChanged(affectedIds) signal
-        +assetReady(assetId, tier, localPath) signal
-        +authRequired(reason) signal
-        +syncProgress(synced, total, message) signal
-    }
-
     class ICloudSource {
-        -SyncBridge* bridge
+        -QProcess chitra-sync
         +signIn(appleId, password) void
         +submit2FA(code) void
         +refresh() void
-        +requestThumbnail(assetId, priority) void
-        +requestDisplayImage(assetId) void
-        +requestOriginal(assetId) void
+        +requestAsset(assetId, tier, highPriority) void
+        +catalogChanged() signal
+        +assetReady(sourceId, assetId, tier, localPath) signal
+        +authRequired(state, hint) signal
+        +syncProgress(sourceId, synced, total, phase) signal
     }
 
     class Backend {
@@ -213,15 +201,13 @@ classDiagram
         +yearMonthBuckets(filter) QVector~DateBucket~
     }
 
-    PhotoSource <|.. ICloudSource
-    Backend --> PhotoSource
+    Backend --> ICloudSource
     Backend --> PhotoRowModel
     Backend --> CacheManager
     Backend --> CatalogDb
     Backend --> CatalogLoader
     CatalogLoader --> CatalogDb
     ThumbImageProvider --> CacheManager
-    ThumbImageProvider --> PhotoSource
     Backend --> InfoPanel
     InfoPanel --> CatalogDb
     InfoPanel --> CacheManager

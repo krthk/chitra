@@ -30,7 +30,7 @@ CacheTier parseTier(const QString &tierStr) {
 ICloudSource::ICloudSource(CatalogDb *db, CacheManager *cache,
                            const QString &sessionDir, const QString &syncExecutable,
                            bool icloudWrites, QObject *parent)
-    : PhotoSource(parent),
+    : QObject(parent),
       m_db(db),
       m_cache(cache),
       m_sessionDir(sessionDir),

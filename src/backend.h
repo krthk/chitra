@@ -466,8 +466,8 @@ private:
     static constexpr double kShowOnMapZoom = 12.0;
     void scheduleInfoUpdate();
     static QVariantMap lightAssetToViewerMap(const LightAsset &a);
-    void attachSource(PhotoSource *source);
-    PhotoSource *sourceForId(const QString &sourceId) const;
+    void attachSource(ICloudSource *source);
+    ICloudSource *sourceForId(const QString &sourceId) const;
     QString resolveExportableFile(const LightAsset &asset) const;
     QString resolveVideoFile(const LightAsset &asset) const;
     void prepareViewerMedia();

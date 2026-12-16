@@ -1,15 +1,16 @@
-// Out-of-process JSONL client for chitra-sync serve, implementing PhotoSource for iCloud Photos.
+// Out-of-process JSONL client for chitra-sync serve: Chitra's iCloud Photos source.
 
 #pragma once
 
 #include <QByteArray>
 #include <QJsonObject>
+#include <QObject>
 #include <QProcess>
 #include <QString>
 #include <QStringList>
 #include <QTimer>
 
-#include "photosource.h"
+#include "types.h"
 
 namespace chitra {
 
@@ -35,7 +36,7 @@ struct SyncCapabilities {
 class CacheManager;
 class CatalogDb;
 
-class ICloudSource : public PhotoSource {
+class ICloudSource : public QObject {
     Q_OBJECT
 public:
     ICloudSource(CatalogDb *db, CacheManager *cache,
@@ -43,9 +44,7 @@ public:
                  bool icloudWrites = false, QObject *parent = nullptr);
     ~ICloudSource() override;
 
-    QString sourceId() const override { return QStringLiteral("icloud"); }
-    QString kind() const override { return QStringLiteral("icloud"); }
-    QString displayName() const override { return QStringLiteral("iCloud Photos"); }
+    QString sourceId() const { return QStringLiteral("icloud"); }
 
     bool isRunning() const { return m_process.state() == QProcess::Running; }
     QString authState() const { return m_authState; }
@@ -63,20 +62,27 @@ public:
     // Answers `account_mismatch`: replace the other account's library with the new one's.
     void clearLibrary();
 
-    void refresh() override;
+    void refresh();
     // Pause Sync: while paused, refresh() never starts a catalog sync, and pausing stops a
     // running one at its next checkpoint. Downloads (thumbnails, viewer) keep working.
     void setSyncPaused(bool paused);
     bool syncPaused() const { return m_syncPaused; }
-    void requestAsset(const QString &assetId, CacheTier tier, bool highPriority) override;
-    void requestAssets(const QStringList &assetIds, CacheTier tier, bool highPriority) override;
-    void cancelAssetRequests(const QStringList &assetIds, CacheTier tier) override;
+    void requestAsset(const QString &assetId, CacheTier tier, bool highPriority);
+    void requestAssets(const QStringList &assetIds, CacheTier tier, bool highPriority);
+    void cancelAssetRequests(const QStringList &assetIds, CacheTier tier);
     bool requestVideoStream(const QString &assetId);
     void cancelVideoStream();
     bool setFavorite(const QString &assetId, bool favorite);
     bool deleteAsset(const QString &assetId);
 
 signals:
+    void catalogChanged();
+    void assetReady(const QString &sourceId, const QString &assetId, chitra::CacheTier tier, const QString &localPath);
+    void assetProgress(const QString &sourceId, const QString &assetId, chitra::CacheTier tier, qint64 receivedBytes, qint64 totalBytes);
+    void assetFailed(const QString &sourceId, const QString &assetId, chitra::CacheTier tier, const QString &reason);
+    void syncProgress(const QString &sourceId, int synced, int total, const QString &phase);
+    void authRequired(const QString &state, const QString &hint);
+    void errorOccurred(const QString &message);
     void assetRequestsCancelled(const QStringList &assetIds, CacheTier tier);
     void debugLogLine(const QString &line);
     // Nothing requested so far will arrive: the sidecar stopped or the user signed out.

@@ -541,8 +541,8 @@ void Backend::releaseMemory() {
     m_ioPool.start([locker] { memory::releaseFreeMemory(); });
 }
 
-void Backend::attachSource(PhotoSource *source) {
-    connect(source, &PhotoSource::catalogChanged, this, [this] {
+void Backend::attachSource(ICloudSource *source) {
+    connect(source, &ICloudSource::catalogChanged, this, [this] {
         // Show the very first batch immediately; coalesce rapid crawl pages to
         // eliminate UI churn.
         if (!m_hasLoadedFirstBatch || m_rowModel.totalAssets() < 200) {
@@ -554,7 +554,7 @@ void Backend::attachSource(PhotoSource *source) {
         }
     });
 
-    connect(source, &PhotoSource::assetReady, this,
+    connect(source, &ICloudSource::assetReady, this,
             [this](const QString &sourceId, const QString &assetId, CacheTier tier, const QString &localPath) {
                 // Deliver directly to the waiting QQuickImageResponse — do NOT reset or rebuild
                 // the row Repeater, which would flicker sibling tiles!
@@ -628,7 +628,7 @@ void Backend::attachSource(PhotoSource *source) {
                 scheduleCacheLimitEnforce();
             });
 
-    connect(source, &PhotoSource::assetProgress, this,
+    connect(source, &ICloudSource::assetProgress, this,
             [this](const QString &sourceId, const QString &assetId, CacheTier tier,
                    qint64 receivedBytes, qint64 totalBytes) {
                 if (tier != CacheTier::Video || !m_viewerOpen)
@@ -641,7 +641,7 @@ void Backend::attachSource(PhotoSource *source) {
                 emit viewerMediaChanged();
             });
 
-    connect(source, &PhotoSource::assetFailed, this,
+    connect(source, &ICloudSource::assetFailed, this,
             [this](const QString &sourceId, const QString &assetId, CacheTier tier, const QString &reason) {
                 if (m_previews)
                     m_previews->assetFailed(sourceId, assetId, tier);
@@ -695,7 +695,7 @@ void Backend::attachSource(PhotoSource *source) {
                 }
             });
 
-    connect(source, &PhotoSource::syncProgress, this,
+    connect(source, &ICloudSource::syncProgress, this,
             [this](const QString &sourceId, int synced, int total, const QString &phase) {
                 const QString prevPhase = m_syncPhase;
                 const bool changed = (m_syncSynced != synced || m_syncTotal != total || m_syncPhase != phase);
@@ -730,7 +730,7 @@ void Backend::attachSource(PhotoSource *source) {
                 }
             });
 
-    connect(source, &PhotoSource::authRequired, this, [this](const QString &state, const QString &hint) {
+    connect(source, &ICloudSource::authRequired, this, [this](const QString &state, const QString &hint) {
         const bool stateChanged = (m_authState != state);
         m_authState = state;
         if (m_previews) {
@@ -753,7 +753,7 @@ void Backend::attachSource(PhotoSource *source) {
             requestMissingAlbumCovers();
     });
 
-    connect(source, &PhotoSource::errorOccurred, this, [this](const QString &msg) {
+    connect(source, &ICloudSource::errorOccurred, this, [this](const QString &msg) {
         appendDebugLog(QStringLiteral("Source error: %1").arg(msg));
         setError(msg);
     });
@@ -808,7 +808,7 @@ void Backend::failPendingTransfersForSource(const QString &sourceId) {
     }
 }
 
-PhotoSource *Backend::sourceForId(const QString &sourceId) const {
+ICloudSource *Backend::sourceForId(const QString &sourceId) const {
     if (sourceId == QLatin1String("icloud") || sourceId == QLatin1String("icloud_shared"))
         return m_icloudSource.get();
     return nullptr;
@@ -816,12 +816,12 @@ PhotoSource *Backend::sourceForId(const QString &sourceId) const {
 
 void Backend::requestAssetFromSource(const QString &sourceId, const QString &assetId,
                                      CacheTier tier, bool highPriority) {
-    if (PhotoSource *src = sourceForId(sourceId))
+    if (ICloudSource *src = sourceForId(sourceId))
         src->requestAsset(assetId, tier, highPriority);
 }
 
 void Backend::cancelAssetFromSource(const QString &sourceId, const QString &assetId, CacheTier tier) {
-    if (PhotoSource *src = sourceForId(sourceId))
+    if (ICloudSource *src = sourceForId(sourceId))
         src->cancelAssetRequests({assetId}, tier);
 }
 
