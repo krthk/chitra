@@ -27,6 +27,7 @@ import struct
 import sys
 import tempfile
 import time
+import traceback
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,8 +35,10 @@ from typing import Any, Callable
 
 import requests
 from pyicloud.common.cloudkit.models import CKZoneIDReq
+from pyicloud.exceptions import PyiCloudAuthRequiredException
 from pyicloud.services.photos.constants import DirectionEnum
-from pyicloud.services.photos.mappers import record_field_value
+from pyicloud.services.photos.exceptions import PhotosAuthError
+from pyicloud.services.photos.mappers import decode_encrypted_text, record_field_value
 
 from .redact import RedactingTextIO, redact_text
 
@@ -57,6 +60,8 @@ UPLOAD_TIME_WINDOW_MS = 15 * 60 * 1000
 # Past this, the probe uploads nothing more and goes straight to cleanup, well inside
 # bin/qa's step timeout (which kills it without a chance to clean up).
 RUN_BUDGET_SEC = 15 * 60
+# After an upload with an unclear outcome, how far back Recently Added is searched for it.
+RECENT_LOOKUP = 50
 
 
 @dataclass(frozen=True)
@@ -189,15 +194,52 @@ def _local_offset_sec() -> int:
     return int(dt.datetime.now().astimezone().utcoffset().total_seconds())
 
 
-def _is_fatal(exc: BaseException) -> bool:
-    """Lost the session or the network: nothing after this can work."""
+# The statuses iCloud refuses a session with. pyicloud words 409 and 500 the same way
+# ("Authentication required for Account."), but those are a busy zone and a server failure.
+SESSION_REFUSED_STATUSES = frozenset({401, 403, 421, 450})
+
+
+def _status(exc: BaseException) -> int | None:
+    """The HTTP status of a failed request: on the error, or in its payload's response."""
+    status = getattr(exc, "status", None)
+    if not isinstance(status, int):
+        payload = getattr(exc, "payload", None)
+        response = payload.get("response") if isinstance(payload, dict) else None
+        status = response.get("status") if isinstance(response, dict) else None
+    return status if isinstance(status, int) else None
+
+
+def _signed_out(exc: BaseException) -> bool:
+    """The session was refused: by the status when there is one, never by pyicloud's wording."""
     from .server import _is_auth_error
 
+    if isinstance(exc, (PyiCloudAuthRequiredException, PhotosAuthError)):
+        return True
+    status = _status(exc)
+    if status is not None:
+        return status in SESSION_REFUSED_STATUSES
+    return isinstance(exc, Exception) and _is_auth_error(exc)
+
+
+def _upload_outcome(exc: Exception) -> str:
+    """What an upload that raised says about the file: "refused" (iCloud turned the file down),
+    "signed_out" (the session was refused), or "unclear" (it may be stored anyway)."""
+    if _signed_out(exc):
+        return "signed_out"
+    status = _status(exc)
+    # A 4xx turns the file down; a 5xx is iCloud failing, which may come after storing it.
+    if status is not None and 400 <= status < 500 and status != 409:
+        return "refused"
+    return "unclear"
+
+
+def _is_fatal(exc: BaseException) -> bool:
+    """Lost the session or the network: nothing after this can work."""
     if isinstance(exc, (requests.ConnectionError, requests.Timeout)):
         return True
     if isinstance(exc.__cause__, (requests.ConnectionError, requests.Timeout)):
         return True
-    return isinstance(exc, Exception) and _is_auth_error(exc)
+    return _signed_out(exc)
 
 
 class UploadProbe:
@@ -230,12 +272,31 @@ class UploadProbe:
         if record_name:
             self._labels.setdefault(str(record_name), label)
 
-    def scrub(self, exc: BaseException) -> str:
-        """An error, without tokens, emails, URLs or record names, and short."""
-        text = redact_text(f"{type(exc).__name__}: {exc}")
+    def _scrub_text(self, text: str) -> str:
+        text = redact_text(text).replace(os.path.expanduser("~"), "~")
         for name, label in sorted(self._labels.items(), key=lambda kv: -len(kv[0])):
             text = text.replace(name, f"<{label}>")
-        return text[:300]
+        return text
+
+    def scrub(self, exc: BaseException) -> str:
+        """An error, without tokens, emails, URLs or record names, and short."""
+        return self._scrub_text(f"{type(exc).__name__}: {exc}")[:300]
+
+    def trace(self, where: str, exc: BaseException) -> None:
+        """Where it failed, for the log (never the report): each exception's type and frames.
+
+        Messages are left out: they can carry record names and URLs the scrubber doesn't
+        know. A failed step's own error line has its scrubbed message."""
+        chain: list[BaseException] = []
+        current: BaseException | None = exc
+        while current is not None and all(current is not seen for seen in chain):
+            chain.append(current)
+            current = current.__cause__ or (None if current.__suppress_context__ else current.__context__)
+        lines = [f"Traceback in {where} (messages left out):"]
+        for link in reversed(chain):
+            lines.append(f"{type(link).__module__}.{type(link).__qualname__}, raised at:")
+            lines.extend(frame.rstrip() for frame in traceback.format_tb(link.__traceback__))
+        self.log("\n".join(lines).replace(os.path.expanduser("~"), "~"))
 
     def step(self, name: str, started: float, ok: bool, **detail: Any) -> dict[str, Any]:
         entry = {"step": name, "ok": ok, "ms": round((self.clock() - started) * 1000), **detail}
@@ -245,9 +306,21 @@ class UploadProbe:
         return entry
 
     def failed(self, name: str, started: float, exc: BaseException, **detail: Any) -> None:
+        self.trace(name, exc)
         self.step(name, started, False, error=self.scrub(exc), **detail)
         if _is_fatal(exc):
             raise ProbeStop(f"{name}: {self.scrub(exc)}") from exc
+
+    def guarded(self, name: str, fn: Callable[..., Any], *args: Any) -> Any:
+        """Run one step: whatever it didn't expect fails that step, not the whole run."""
+        started = self.clock()
+        try:
+            return fn(*args)
+        except ProbeStop:
+            raise
+        except Exception as exc:
+            self.failed(name, started, exc, unexpected=True)
+            return None
 
     def poll(self, check: Callable[[], bool]) -> bool:
         """Call ``check`` until it holds or the poll timeout passes."""
@@ -292,7 +365,8 @@ class UploadProbe:
         try:
             self.album_id = create_album(self.lib, self.album_title, recovered=gaps.append)
         except Exception as exc:
-            self.failed("album_create", started, exc)
+            # The album may exist anyway: find it before anything else, so cleanup deletes it.
+            self.failed("album_create", started, exc, **self.find_album_after_error())
             return
         self._name(self.album_id, "album")
         # ack_gaps: the fields pyicloud checks that iCloud's reply lacked or had otherwise, the
@@ -306,6 +380,31 @@ class UploadProbe:
             self.failed("album_listed", started, exc)
             return
         self.step("album_listed", started, listed)
+
+    def find_album_after_error(self) -> dict[str, Any]:
+        """Look the album up by its title, unique to this run, waiting as long as for a new
+        album to list. One found is tracked as created; anything else, none included (a listing
+        can lag), goes to ``manual``. Returns the step's details."""
+        manual = f"Look for an album “{self.album_title}” and delete it by hand (in Photos or on icloud.com)."
+        found: list[str] = []
+
+        def listed() -> bool:
+            found[:] = [album_id for album_id, record in self.album_records().items()
+                        if not record_field_value(record, "isDeleted")
+                        and decode_encrypted_text(record, "albumNameEnc") == self.album_title]
+            return bool(found)
+        try:
+            self.poll(listed)
+        except Exception as exc:
+            self.trace("album lookup after error", exc)
+            self.manual.append(manual)
+            return {"found_after_error": None}
+        if len(found) != 1:
+            self.manual.append(manual)
+            return {"found_after_error": len(found)}
+        self.album_id = found[0]
+        self._name(self.album_id, "album")
+        return {"found_after_error": 1}
 
     def _album_live(self, record: Any) -> bool:
         if record is None or record_field_value(record, "isDeleted"):
@@ -322,9 +421,11 @@ class UploadProbe:
             payload = getattr(exc, "payload", None)
             response = payload.get("response") if isinstance(payload, dict) else None
             response = response if isinstance(response, dict) else {}
-            self.failed(f"upload:{sample.label}", started, exc, accepted=False,
+            outcome = _upload_outcome(exc)
+            found = {"found_after_error": self.find_upload_after_error(sample)} if outcome == "unclear" else {}
+            self.failed(f"upload:{sample.label}", started, exc, accepted=False, outcome=outcome,
                         status=response.get("status") or getattr(exc, "status", None),
-                        apple_message=redact_text(str(response.get("errorMessage") or ""))[:200])
+                        apple_message=redact_text(str(response.get("errorMessage") or ""))[:200], **found)
             return None
         duplicate = bool(getattr(result, "is_duplicate", False))
         asset_id = getattr(result, "cplAsset", None)
@@ -341,6 +442,36 @@ class UploadProbe:
                   same_asset_as=same_as, bytes=path.stat().st_size)
         self.results[sample.label] = result
         return result
+
+    def find_upload_after_error(self, sample: Sample, *, label: str | None = None,
+                                known: set[str] = frozenset()) -> bool | None:
+        """Look for the file among the newest added, by its name unique to this run, waiting as
+        long as for a new album to list; ``known`` copies don't count. Found is tracked for
+        cleanup as ``label``; not found (indexing can lag) or a failed lookup goes to ``manual``."""
+        label = label or sample.label
+        name = self.files[sample.label].name
+        manual = (f"Look in Recently Added for {'another copy of ' if known else ''}“{name}” and delete it "
+                  "by hand (in Photos or on icloud.com).")
+
+        def added() -> bool:
+            for i, photo in enumerate(self.lib.recently_added().photos):
+                if i >= RECENT_LOOKUP:
+                    return False
+                photo_id = getattr(photo, "id", None)
+                if getattr(photo, "filename", None) == name and photo_id and photo_id not in known:
+                    self.created[label] = photo_id
+                    self._name(photo_id, f"{label}-asset")
+                    return True
+            return False
+        try:
+            found = self.poll(added)
+        except Exception as exc:
+            self.trace(f"upload lookup after error:{label}", exc)
+            self.manual.append(manual)
+            return None
+        if not found:
+            self.manual.append(manual)
+        return found
 
     def add_to_album(self, label: str) -> None:
         """Straight after putAsset, before the read-back: what the upload queue does."""
@@ -373,9 +504,8 @@ class UploadProbe:
             self.step(name, started, False, indexed=False)
             return None
         row = _asset_to_row(asset, ZONE)
-        master_fields = (getattr(asset, "master_record", None) or {}).get("fields", {})
-        uti = master_fields.get("itemType", {})
-        uti = uti.get("value") if isinstance(uti, dict) else None
+        master = getattr(asset, "master_record", None)  # pyicloud's typed CKRecord
+        uti = record_field_value(master, "itemType") if master is not None else None
         expected_name = self.files[sample.label].name
         self.step(name, started, True, indexed=True,
                   item_type=row.item_type, expected_item_type="video" if sample.video else "image",
@@ -428,7 +558,10 @@ class UploadProbe:
         try:
             again = self.client.upload_file(str(self.files[label]), zone_name=ZONE)
         except Exception as exc:
-            self.failed(f"duplicate:{label}", started, exc)
+            sample = next(s for s in SAMPLES if s.label == label)
+            found = ({"found_after_error": self.find_upload_after_error(
+                sample, label=f"{label}-again", known={first.cplAsset})} if _upload_outcome(exc) == "unclear" else {})
+            self.failed(f"duplicate:{label}", started, exc, **found)
             return
         response = getattr(again, "response", None)
         is_dup = bool(getattr(again, "is_duplicate", False))
@@ -457,7 +590,7 @@ class UploadProbe:
     def album_members(self, label: str) -> None:
         """Does the photo show up in the album, by record and in the album's listing?"""
         asset_id = self.created.get(label)
-        if not self.album_id or not asset_id:
+        if not self.album_id or not asset_id or label not in self.results:  # not added by the probe
             return
         started = self.clock()
         relation = f"{asset_id}-IN-{self.album_id}"
@@ -491,6 +624,12 @@ class UploadProbe:
 
     # --- cleanup -------------------------------------------------------------------------
 
+    def _file_name(self, label: str) -> str:
+        """The uploaded file a tracked label stands for, as the owner finds it in Photos."""
+        base = label.removesuffix("-again")
+        name = self.files[base].name if base in self.files else label
+        return f"{name} (the second copy)" if base != label else name
+
     def cleanup(self) -> dict[str, Any]:
         """Move this run's photos to Recently Deleted and delete its album. Never anything else."""
         from .writes import delete_asset
@@ -509,7 +648,7 @@ class UploadProbe:
                 left.append(label)
                 continue
             self.step(f"cleanup:delete:{label}", started, True)
-        names = ", ".join(self.files[lbl].name if lbl in self.files else lbl for lbl in left)
+        names = ", ".join(self._file_name(lbl) for lbl in left)
         if left:
             self.manual.append(f"Delete these photos by hand (in Photos or on icloud.com): {names}.")
         album_deleted = self.delete_album()
@@ -576,27 +715,28 @@ class UploadProbe:
         cleanup: dict[str, Any] = {}
         try:
             self.preflight()
-            self.create_album()
+            self.guarded("album_create", self.create_album)
             uploaded_at: dict[str, int] = {}
             for sample in SAMPLES:
                 if self.clock() > self.deadline:
                     raise ProbeStop("out of time")
                 uploaded_at[sample.label] = self.wall_ms()
-                result = self.upload(sample)
+                result = self.guarded(f"upload:{sample.label}", self.upload, sample)
                 if result is None or getattr(result, "is_duplicate", False):
                     continue
                 if sample.label == "jpeg":
-                    self.add_to_album("jpeg")
-                self.read_back(sample, result, uploaded_at[sample.label])
+                    self.guarded("album_add:jpeg", self.add_to_album, "jpeg")
+                self.guarded(f"read_back:{sample.label}", self.read_back, sample, result, uploaded_at[sample.label])
                 if sample.label == "jpeg":
-                    self.duplicate("jpeg")
-            self.live_pair(uploaded_at.get("heic", 0))
-            self.album_members("jpeg")
+                    self.guarded("duplicate:jpeg", self.duplicate, "jpeg")
+            self.guarded("live_pair", self.live_pair, uploaded_at.get("heic", 0))
+            self.guarded("album_members:jpeg", self.album_members, "jpeg")
         except ProbeStop as exc:
             stopped = str(exc)
             self.log(f"Stopped: {stopped}")
         except Exception as exc:  # a bug here must still clean up
             stopped = self.scrub(exc)
+            self.trace("run", exc)
             self.log(f"Stopped: {stopped}")
         finally:
             cleanup = self.cleanup()
@@ -614,10 +754,15 @@ class UploadProbe:
                 formats[ext] = "accepted"
             elif entry.get("duplicate"):
                 formats[ext] = "duplicate"
-            else:
+            elif entry.get("found_after_error"):
+                formats[ext] = "accepted"  # stored, though the upload reported an error
+            elif entry.get("outcome") == "refused":
                 formats[ext] = "rejected"
+            else:
+                formats[ext] = "unclear"  # no answer about the file: not a verdict on the format
         formats.update({ext: "not_tested" for ext in NOT_TESTED_FORMATS})
-        clean = cleanup.get("assets_left") == [] and cleanup.get("album_deleted") is not False
+        clean = (cleanup.get("assets_left") == [] and cleanup.get("album_deleted") is not False
+                 and not cleanup.get("manual"))
         return {
             "probe": "uploads",
             "issue": 235,

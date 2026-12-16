@@ -205,7 +205,13 @@ session, uploads the synthetic files in `fixtures/upload-probe/` (made unique pe
 the Personal library, checks duplicates, read-back records, Live Photo pairing and a test
 album, then moves its photos to Recently Deleted and deletes its album. It writes a
 redacted `upload-probe.json` (no Apple ID, record names or real dates) and lists anything
-it could not clean up. It refuses to run in CI or offline.
+it could not clean up. After an album create or upload whose outcome is unclear, it looks
+for the album or file by its run-unique name, for as long as it waits for a new album to
+list, and cleans up what it finds; what it doesn't find, or can't settle, goes under
+`manual`, and a format whose upload got no clear answer is reported `unclear`, not
+`rejected`. A step that hits something unexpected fails on its own; its traceback (frames
+and exception types, no messages) goes to `upload-probe.log`. It refuses to run in CI or
+offline.
 Commands have timeouts; failure stops later checks, which are marked NOT_RUN. No
 automatic retry or interactive login occurs. Existing `bin/test` remains usable.
 
