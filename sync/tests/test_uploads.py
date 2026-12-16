@@ -1,5 +1,6 @@
 """Upload queue (F3.7, #236): production code against a mocked iCloud upload boundary."""
 
+import base64
 import datetime as dt
 import inspect
 import io
@@ -10,8 +11,10 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import requests
+from pyicloud.common.cloudkit.models import CKRecord
 from pyicloud.services.photos.client import PhotosCloudKitClient
 from pyicloud.services.photos.constants import PRIMARY_ZONE
 from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError
@@ -42,16 +45,20 @@ class FakeUploads:
         self.created_albums = []  # titles, in order
         self.create_failures = []
 
-    def create_album_correlated(self, title):
-        if self.create_failures:
-            raise self.create_failures.pop(0)
-        self.created_albums.append(title)
-        return SimpleNamespace(id=f"ALBUM{len(self.created_albums)}", name=title)
+    def next_album_id(self):
+        return f"ALBUM{len(self.created_albums) + 1}"
 
     def modify(self, *, operations, zone_id, atomic):
+        (op,) = operations
+        if op.record.recordType == "CPLAlbum":  # a new album, acknowledged in full
+            if self.create_failures:
+                raise self.create_failures.pop(0)
+            sent = op.record.model_dump(mode="json")
+            self.created_albums.append(base64.b64decode(sent["fields"]["albumNameEnc"]["value"]).decode())
+            return SimpleNamespace(records=[CKRecord(recordName=sent["recordName"], recordType="CPLAlbum",
+                                                     recordChangeTag="1", fields=sent["fields"])])
         if self.modify_failures:
             raise self.modify_failures.pop(0)
-        (op,) = operations
         self.relations.append((op.record.recordType, op.record.recordName, zone_id.zoneName))
         return SimpleNamespace(records=[SimpleNamespace(recordName=op.record.recordName)])
 
@@ -86,6 +93,9 @@ class UploadQueueTests(unittest.TestCase):
         self.files = self.root / "files"
         self.files.mkdir()
         self.icloud = FakeUploads()
+        album_ids = patch("chitra_sync.writes._new_album_id", self.icloud.next_album_id)
+        album_ids.start()
+        self.addCleanup(album_ids.stop)
         self.server = self.start_server()
 
     def tearDown(self):
@@ -490,7 +500,7 @@ class UploadQueueTests(unittest.TestCase):
         for title in ("", "   ", "a\nb", "x" * 4097, 7, None):
             with self.subTest(title=title):
                 self.assertEqual(self.create_album(title)["code"], "invalid_request")
-        self.icloud.create_failures = [PhotosApiError("Album creation outcome is uncertain")]
+        self.icloud.create_failures = [PhotosApiError("CloudKit rejected 1 record(s) -- ALBUM1: BAD_REQUEST")]
         reply = self.create_album("Trip")
         self.assertEqual((reply["ok"], reply["code"]), (False, "album_create_failed"))
         with self.server.db._lock:

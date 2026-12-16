@@ -103,7 +103,11 @@ The `set_favorite` (v5) and `delete_asset` (v7) writes take `source_id: "icloud"
 asset’s actual PrimarySync or SharedSync library zone. Shared Albums (`icloud_shared`), local
 sources, already-deleted records and malformed requests are refused. Only one write request may be
 in flight at a time; a concurrent write is rejected with `write_busy`. A record conflict is
-refetched and retried once; transport errors are never retried. The catalog is updated only after
+refetched and retried once; transport errors are never retried. A write CloudKit turns down as
+busy (`TRY_AGAIN_LATER`, `ZONE_BUSY` or `THROTTLED`, in a 409 or on the record) wrote nothing and
+is sent again after 0.5, 1 and 2 s. No 409 counts as a refused session, although pyicloud words
+every 409 as "Authentication required"; a 409 to a sync's changes request is reported as a
+network error and keeps the sync token, as a 5xx does. The catalog is updated only after
 iCloud acknowledges the change. Confirmed writes override stale records already fetched by an
 in-flight sync; the next sync reads authoritative server state again. `delete_asset` never sets
 `isExpunged` and never removes local cached files (recovery stays in iCloud Recently Deleted until
@@ -130,7 +134,7 @@ requests, and stops requesting further batches while hidden, paused or offline.
 | `hello` | `id`, `protocol` (the sidecar's version), `ok` | Handshake reply |
 | `favorite_result` | `id`, `source_id`, `asset_id`, `favorite`, `ok` (bool), `code` on failure | v5. One terminal result for `set_favorite`; replies echo the request identity and desired state |
 | `delete_result` | `id`, `source_id`, `asset_id`, `ok` (bool), `code` on failure | v7. One terminal result for `delete_asset`; replies echo the request identity |
-| `album_created` | `id`, `title`, `ok`, `album_id` or `code` (`invalid_request`, `writes_unavailable`, `write_busy`, `album_create_failed`) | v8. Reply to `album_create`. On success the album is already in the catalog (`albums_updated` comes first), so an `upload` with this `album_id` is accepted at once. A failed create is never retried by the sidecar: iCloud may have made the album anyway, and the next album sync shows it if so |
+| `album_created` | `id`, `title`, `ok`, `album_id` or `code` (`invalid_request`, `writes_unavailable`, `write_busy`, `album_create_failed`) | v8. Reply to `album_create`. On success the album is already in the catalog (`albums_updated` comes first), so an `upload` with this `album_id` is accepted at once. A failed create is never retried by the sidecar: iCloud may have made the album anyway, and the next album sync shows it if so. The sidecar sends the create pyicloud would send, under a record name it chooses. A reply that lacks something pyicloud checks (iCloud leaves `isDeleted` out of album records) is settled by looking that record up: a live album with the exact title is the new album, and anything else is `album_create_failed` |
 | `upload_queued` | `id`, `ok`, `uploads` (`upload_id`, `path` each, in order) or `code` (`invalid_request`, `writes_unavailable`, `album_unavailable`) | v8. Reply to `upload`. Nothing is queued unless `ok` |
 | `upload_state` | `upload_id`, `path`, `state`, `code` (optional), `asset_id` (with `done` and `duplicate`) | v8. One upload changed state; see [Uploads](#uploads-v8) |
 | `capabilities` | `canFavorite`, `canHide`, `canDelete`, `canUpload`, `canAlbums` (bools) | v2. The writes the UI may offer right now. See below |
@@ -181,11 +185,11 @@ A capability is true only when all of these hold:
    declares the implemented commands.
 4. **For `canAlbums` only: the Personal library can take a new album.** pyicloud answers
    this for the opened `PrimarySync` library (`correlated_album_creation_available`), with
-   no request. Until the sidecar has opened its libraries (the first sync after signing
-   in), `canAlbums` stays false.
+   no request. The sidecar opens its libraries right after signing in, whether or not
+   library updates are paused; until then `canAlbums` stays false.
 
 When it is sent: after every `hello`, right after every `auth_state` event, and whenever
-opening the libraries changes a flag (in practice `canAlbums`, at the first sync). So the UI
+opening the libraries changes a flag (in practice `canAlbums`, just after signing in). So the UI
 always holds the capabilities that match the current session, and losing the session
 (sign-out, expiry, ADP, offline) takes every write away in the same breath.
 
@@ -260,7 +264,8 @@ pending work survives restarts, crashes and lost sessions.
   iCloud (a `CPLContainerRelation`, then an `albums_updated`). The album must be a live user
   album of the Personal library: shared albums, folders and deleted albums refuse the whole
   command with `album_unavailable`. A photo that iCloud stored but that couldn't join the
-  album is still `done` (or `duplicate`), with `code` `album_failed`. A duplicate joins the
+  album is still `done` (or `duplicate`), with `code` `album_failed`. Right after an upload,
+  iCloud can be too busy for the album change; it is sent again as above. A duplicate joins the
   album too. To upload into a new album, the UI first sends `album_create` and then
   `upload` with the returned `album_id`.
 - **Duplicates**: a file iCloud already holds is not stored twice; `duplicate` names the

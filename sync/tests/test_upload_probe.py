@@ -28,6 +28,12 @@ MEDIA = probe.REPO_MEDIA_DIR
 EMBEDDED_SUFFIXES = (".jpg", ".heic", ".mov", ".mp4")  # files that carry the embedded date
 
 
+def busy():
+    """What pyicloud raises for CloudKit's 409 TRY_AGAIN_LATER, reason rewritten (#267)."""
+    return PhotosApiError("Authentication required for Account. (409)", status=409, payload={
+        "serverErrorCode": "TRY_AGAIN_LATER", "reason": "Sync zone CAS Op-Lock failed."})
+
+
 def _record(name, kind, tag, **fields):
     return CKRecord(recordName=name, recordType=kind, recordChangeTag=str(tag),
                     fields={k: {"type": "INT64", "value": v} for k, v in fields.items()})
@@ -70,12 +76,15 @@ class FakeICloud:
         self.relations = set()
         self.log = []  # every write and read-back, in order
         self.reject = {}  # suffix -> Apple's error message
-        self.fail_on = {}  # (call, suffix or record) -> exception
+        self.fail_on = {}  # (call, suffix or record) -> exception, or a list of them raised one per call
         self.duplicate_of = {}  # suffix -> an asset iCloud claims it already holds
         self.pair_live = False
         self.album_listing_lag = 0  # listings that still miss a new album
+        self.album_lookup_errors: list[str] = []  # serverErrorCodes for the album in the next lookups ("": none)
         self.album_delete_fails = False
         self.delete_fails = set()
+        # As on real accounts: album records, in replies and listings, come without isDeleted (#263).
+        self.albums_without_is_deleted = False
 
     # --- pyicloud's PhotosCloudKitClient.upload_file ---
     def upload_file(self, path, *, zone_name, import_group=None):
@@ -143,15 +152,26 @@ class FakeICloud:
                 records.append(_record(name, "CPLAsset", rec["tag"], isDeleted=int(rec["deleted"])))
             elif any(f"{a}-IN-{alb}" == name for a, alb in self.relations):
                 records.append(_record(name, "CPLContainerRelation", 1))
+            elif name in self.albums:
+                error = self.album_lookup_errors.pop(0) if self.album_lookup_errors else ""
+                records.append(SimpleNamespace(recordName=name, serverErrorCode=error) if error
+                               else self._album_record(name))
+            else:
+                records.append(SimpleNamespace(recordName=name, serverErrorCode="NOT_FOUND"))
         return SimpleNamespace(records=records)
 
     def modify(self, *, operations, zone_id, atomic):
         assert zone_id.zoneName == "PrimarySync" and atomic
         (op,) = operations
         record = op.record
+        if record.recordType == "CPLAlbum":
+            return SimpleNamespace(records=[self._create_album(record)])
         key = ("modify", record.recordName.split("-IN-")[0])
-        if key in self.fail_on:
-            raise self.fail_on[key]
+        failure = self.fail_on.get(key)
+        if isinstance(failure, list):
+            failure = failure.pop(0) if failure else None
+        if failure is not None:
+            raise failure
         if record.recordType == "CPLContainerRelation":
             asset_id = record.fields.get_value("itemId")
             album_id = record.fields.get_value("containerId")
@@ -171,11 +191,25 @@ class FakeICloud:
                                                 isDeleted=int(rec["deleted"]))])
 
     # --- albums ---
-    def create_album_correlated(self, title):
-        album_id = f"NEWALBUM{len(self.albums)}"
+    def next_album_id(self):
+        return f"NEWALBUM{len(self.albums)}"
+
+    def _create_album(self, record):
+        sent = record.model_dump(mode="json")
+        album_id, title = sent["recordName"], base64.b64decode(sent["fields"]["albumNameEnc"]["value"]).decode()
+        assert sent["fields"]["albumType"]["value"] == 0 and sent["fields"]["isDeleted"]["value"] == 0
         self.albums[album_id] = {"title": title, "deleted": False, "listed_after": self.album_listing_lag}
         self.log.append(("album_create", album_id))
-        return SimpleNamespace(id=album_id, name=title)
+        return self._album_record(album_id)
+
+    def _album_record(self, album_id):
+        """As iCloud answers and lists it: without isDeleted on real accounts (#263)."""
+        alb = self.albums[album_id]
+        fields = {"albumNameEnc": {"type": "ENCRYPTED_BYTES", "value": base64.b64encode(alb["title"].encode()).decode()},
+                  "albumType": {"type": "INT64", "value": 0}}
+        if alb["deleted"] or not self.albums_without_is_deleted:
+            fields["isDeleted"] = {"type": "INT64", "value": int(alb["deleted"])}
+        return CKRecord(recordName=album_id, recordType="CPLAlbum", recordChangeTag="1", fields=fields)
 
     def _fetch_album_records(self):
         records = []
@@ -183,10 +217,7 @@ class FakeICloud:
             if alb.get("listed_after", 0) > 0:
                 alb["listed_after"] -= 1
                 continue
-            name = base64.b64encode(alb["title"].encode()).decode()
-            records.append(CKRecord(recordName=album_id, recordType="CPLAlbum", recordChangeTag="1", fields={
-                "albumNameEnc": {"type": "ENCRYPTED_BYTES", "value": name},
-                "isDeleted": {"type": "INT64", "value": int(alb["deleted"])}}))
+            records.append(self._album_record(album_id))
         return records
 
     def _convert_record_to_album(self, record):
@@ -222,6 +253,9 @@ class UploadProbeTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.icloud = FakeICloud()
+        album_ids = patch("chitra_sync.writes._new_album_id", self.icloud.next_album_id)
+        album_ids.start()
+        self.addCleanup(album_ids.stop)
         self.clock = Clock()
         self.lines = []
 
@@ -272,10 +306,41 @@ class UploadProbeTests(unittest.TestCase):
                                              "assets_left": [], "album_created": True, "album_deleted": True,
                                              "manual": []})
 
+    def test_an_album_whose_reply_lacks_isdeleted_is_confirmed_used_and_deleted_and_says_what_it_lacked(self):
+        self.icloud.albums_without_is_deleted = True
+        report = self.run_probe()
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(self.step(report, "album_create")["ack_gaps"], ["isDeleted"])
+        self.assertTrue(self.step(report, "album_member_listed")["ok"])
+        self.assertEqual([e for e in self.icloud.log if e[0] == "album_create"], [("album_create", "NEWALBUM1")])
+        self.assertTrue(report["cleanup"]["album_created"] and report["cleanup"]["album_deleted"])
+
     def test_the_photo_joins_the_album_before_it_is_read_back_as_the_upload_queue_does(self):
         self.run_probe()
         first = [entry[0] for entry in self.icloud.log[:4]]
         self.assertEqual(first, ["album_create", "upload", "album_add", "read_back"])
+
+    def test_an_album_add_icloud_was_too_busy_for_is_sent_again(self):
+        self.icloud.fail_on[("modify", "NEWASSET0001")] = [busy()]
+        with patch("chitra_sync.writes.BUSY_BACKOFF_S", (0, 0, 0)):
+            report = self.run_probe()
+        add = self.step(report, "album_add:jpeg")
+        self.assertTrue(add["ok"], add)
+        self.assertEqual(add["busy"], ["TRY_AGAIN_LATER"])
+        self.assertTrue(self.step(report, "album_member_listed")["ok"])
+        self.assertTrue(report["ok"], report)
+
+    def test_an_album_add_icloud_stays_too_busy_for_fails_alone_and_the_run_goes_on(self):
+        self.icloud.fail_on[("modify", "NEWASSET0001")] = [busy() for _ in range(4)]
+        with patch("chitra_sync.writes.BUSY_BACKOFF_S", (0, 0, 0)):
+            report = self.run_probe()
+        add = self.step(report, "album_add:jpeg")
+        self.assertFalse(add["ok"])
+        self.assertEqual(add["busy"], ["TRY_AGAIN_LATER"] * 3)
+        self.assertIsNone(report["stopped"])
+        self.assertTrue(self.step(report, "read_back:mp4")["ok"])
+        self.assertEqual(report["cleanup"]["assets_left"], [])
+        self.assertTrue(report["cleanup"]["album_deleted"])
 
     def test_report_holds_no_record_names_tokens_or_account(self):
         self.icloud.fail_on[("modify", "NEWASSET0001")] = PhotosApiError(
@@ -343,6 +408,19 @@ class UploadProbeTests(unittest.TestCase):
         self.assertIn("Chitra upload probe 0a1b2c3d", cleanup["manual"][1])
         self.assertEqual(self.icloud.deleted(), self.icloud.new_assets() - {"NEWASSET0002"})
 
+    def test_a_busy_album_lookup_at_cleanup_is_never_taken_for_a_deleted_album(self):
+        # Before the delete, and while confirming it.
+        for errors, deleted in ((["THROTTLED"], False), (["", "ZONE_BUSY"], True)):
+            with self.subTest(errors=errors):
+                self.setUp()
+                self.icloud.album_lookup_errors = list(errors)
+                report = self.run_probe()
+                self.assertIs(self.icloud.albums["NEWALBUM1"]["deleted"], deleted)
+                self.assertFalse(report["cleanup"]["album_deleted"])
+                self.assertFalse(report["ok"])
+                self.assertIn(errors[-1], self.step(report, "cleanup:album")["error"])
+                self.assertIn("Chitra upload probe 0a1b2c3d", report["cleanup"]["manual"][-1])
+
     def test_a_slow_album_listing_is_waited_for_and_timed_and_a_missing_one_is_reported(self):
         self.icloud.album_listing_lag = 2
         report = self.run_probe()
@@ -355,6 +433,9 @@ class UploadProbeTests(unittest.TestCase):
         report = self.run_probe()
         self.assertFalse(self.step(report, "album_listed")["ok"])
         self.assertLessEqual(sum(self.clock.sleeps), 200)  # bounded, never waits forever
+        # Never listed, still deleted: cleanup finds the album by its record name.
+        self.assertTrue(self.icloud.albums["NEWALBUM1"]["deleted"])
+        self.assertTrue(report["cleanup"]["album_deleted"])
 
     def test_preflight_stops_before_any_write(self):
         self.icloud.correlated_album_creation_available = False

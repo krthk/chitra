@@ -22,6 +22,7 @@ from fake_cloudkit import FakeTransport, real_session
 from pyicloud.common.cloudkit.models import CKZoneChangesZoneReq, CKZoneID, CKZoneIDReq
 from pyicloud.exceptions import PyiCloudConnectionException
 from pyicloud.services.photos.client import PhotosCloudKitClient
+from pyicloud.services.photos.exceptions import PhotosAuthError
 from pyicloud.services.photos.models import PhotoChangeEvent
 from pyicloud.services.photos.service import BasePhotoAlbum, BasePhotoLibrary, PhotoAsset, PhotoLibrary
 
@@ -297,12 +298,28 @@ class RealPyiCloudContractTests(unittest.TestCase):
             (change,) = BasePhotoLibrary.iter_changes(lib, since="old")
         self.assertEqual((change.record_name, change.record_type, change.deleted), ("photo-IN-album", None, True))
 
+    @staticmethod
+    def _changes_failure(answer: Any) -> Exception:
+        """What pyicloud raises for a changes/zone request that gets ``answer``."""
+        with tempfile.TemporaryDirectory() as tmp:
+            client = PhotosCloudKitClient(
+                base_url="https://cloudkit.invalid", session=real_session(tmp, FakeTransport(answer)), base_params={})
+            req = CKZoneChangesZoneReq(zoneID=CKZoneID(zoneName="PrimarySync"), syncToken="old")
+            try:
+                list(client.iter_changes(zone_req=req))
+            except Exception as exc:
+                return exc
+        raise AssertionError("the request did not fail")
+
     def test_only_a_rejected_change_request_means_a_stale_token(self) -> None:
         stale = {"zones": [{"zoneID": {"zoneName": "PrimarySync"}, "serverErrorCode": "BAD_REQUEST"}]}
         throttled = {"zones": [{"zoneID": {"zoneName": "PrimarySync"}, "serverErrorCode": "THROTTLED"}]}
         for answer, transient in (
             ((503, b""), True),
             ((429, b""), True),
+            # pyicloud calls a 409 "Authentication required"; CloudKit means a busy or conflicting zone.
+            ((409, json.dumps({"serverErrorCode": "TRY_AGAIN_LATER"}).encode()), True),
+            ((409, b""), True),
             (requests.ConnectionError("offline"), True),
             (requests.ReadTimeout("slow"), True),
             ((200, json.dumps(throttled).encode()), True),
@@ -317,6 +334,25 @@ class RealPyiCloudContractTests(unittest.TestCase):
                     list(client.iter_changes(zone_req=req))
                 self.assertFalse(server_mod._is_auth_error(caught.exception))
                 self.assertEqual(server_mod._is_transient_error(caught.exception), transient)
+
+    def test_a_409_on_changes_keeps_the_token_and_the_session(self) -> None:
+        for body in (json.dumps({"serverErrorCode": "TRY_AGAIN_LATER"}).encode(), b""):
+            with self.subTest(body=body), tempfile.TemporaryDirectory() as tmp:
+                root, out = Path(tmp), io.StringIO()
+                srv = SyncServer(db_path=root / "catalog.db", cache_dir=root / "cache", session_dir=root / "session",
+                                 out_stream=out, err_stream=io.StringIO())
+                try:
+                    failure = self._changes_failure((409, body))
+
+                    def changes(**_kwargs: Any) -> Any:
+                        raise failure
+                    ok, _ = srv._sync_zone_incremental("PrimarySync", SimpleNamespace(iter_changes=changes), "old", 0)
+                    events = _parse_events(out)
+                    self.assertTrue(ok)  # not a stale token: no crawl, and the token stays
+                    self.assertFalse([e for e in events if e.get("event") == "auth_state"])
+                    self.assertTrue([e for e in events if e.get("event") == "error" and e.get("code") == "network"])
+                finally:
+                    srv.shutdown()
 
 
 class SyncDbTests(unittest.TestCase):
@@ -1018,6 +1054,8 @@ class SyncServerTests(unittest.TestCase):
             )
             try:
                 srv._do_auth_resume("alice@example.com")
+                srv._discovery_thread.join(timeout=10)  # the libraries open after sign-in; start over
+                srv._libraries.clear()
                 with patch("chitra_sync.server._discover_libraries", side_effect=slow_discover) as mock_disc:
                     threads = [threading.Thread(target=srv._ensure_libraries) for _ in range(6)]
                     for t in threads:
@@ -2656,9 +2694,15 @@ class SyncProtocolV2Tests(unittest.TestCase):
         return {"event": "capabilities", **{k: value for k in self.KEYS}}
 
     def _resume(self) -> None:
-        """Sign in, then open the libraries as the first sync does."""
+        """Sign in, and let the libraries open as they do straight after."""
         self.srv._do_auth_resume("alice@example.com")
-        self.srv._ensure_libraries()
+        self._discovered()
+
+    def _discovered(self) -> None:
+        thread = getattr(self.srv, "_discovery_thread", None)
+        if thread is not None:
+            thread.join(timeout=10)
+            self.assertFalse(thread.is_alive())
 
     def test_hello_announces_v8_and_a_baseline_with_everything_off(self) -> None:
         self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
@@ -2672,19 +2716,248 @@ class SyncProtocolV2Tests(unittest.TestCase):
     def test_capabilities_follow_authentication_after_every_auth_state(self) -> None:
         self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
         self.srv._do_auth_resume("alice@example.com")
+        self._discovered()  # no sync: a paused library never starts one
         events = _parse_events(self.out)
         auth = [i for i, e in enumerate(events) if e.get("event") == "auth_state"]
         self.assertEqual([events[i]["state"] for i in auth], ["authenticated"])
-        self.assertEqual(events[auth[0] + 1]["event"], "capabilities")
         # Favorites, single-asset delete and upload are implemented; hide remains off. Albums
         # wait for the Personal library to open: only it can say whether it takes a new album.
-        self.assertEqual(self._last_caps(), {**self._all(True), "canHide": False, "canAlbums": False})
-        self.srv._ensure_libraries()
+        self.assertEqual(events[auth[0] + 1], {**self._all(True), "canHide": False, "canAlbums": False})
         self.assertEqual(self._last_caps(), {**self._all(True), "canHide": False})
+        self.assertFalse(self.srv._sync_running)
         # Opening them again changes nothing, so says nothing.
         count = len(self._events("capabilities"))
         self.srv._ensure_libraries(force_refresh=True)
         self.assertEqual(len(self._events("capabilities")), count)
+
+    def test_a_discovery_failure_after_sign_in_ends_the_session_as_a_sync_would(self) -> None:
+        from pyicloud.exceptions import PyiCloudPCSTimeoutException
+
+        self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
+        for exc, state in ((PyiCloudPCSTimeoutException("adp"), "adp_blocked"),
+                           (PhotosAuthError("401 Unauthorized"), "session_expired"),
+                           (requests.ConnectionError("offline"), "authenticated")):
+            with self.subTest(state), patch("chitra_sync.server._discover_libraries", side_effect=exc):
+                self._resume()
+                self.assertEqual(self._events("auth_state")[-1]["state"], state)
+                caps = self._last_caps()
+                self.assertFalse(caps["canAlbums"])
+                self.assertEqual(caps["canFavorite"], state == "authenticated")
+
+    def test_a_discovery_outlived_by_its_session_changes_nothing(self) -> None:
+        self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
+        self._resume()
+        old_api, newer = self.srv._api, _FakeService({"root": self.personal})
+        old_personal = _FakeLibrary("PrimarySync", [])
+        searched: list[Any] = []
+
+        def signed_in_again(result):
+            def discover(photos):
+                searched.append(photos)
+                with self.srv._state_lock:  # what _open_session does, minus its own discovery
+                    self.srv._api = newer
+                    self.srv._libraries.clear()
+                if isinstance(result, Exception) and photos is old_api.photos:
+                    raise result
+                return {"root": old_personal if photos is old_api.photos else self.personal}
+            return discover
+
+        # Libraries an old session found are never handed to the new one: they are looked
+        # for again, for the new session, so a sync running meanwhile still syncs it.
+        self.srv._libraries.clear()
+        with patch("chitra_sync.server._discover_libraries", side_effect=signed_in_again(None)):
+            self.assertEqual(self.srv._ensure_libraries(), {"root": self.personal})
+        self.assertEqual(searched, [old_api.photos, newer.photos])
+        self.assertEqual(self.srv._libraries, {"root": self.personal})
+
+        # Nor does the old session's failure end the new one.
+        self.srv._api = old_api
+        self.srv._libraries.clear()
+        with patch("chitra_sync.server._discover_libraries",
+                   side_effect=signed_in_again(PhotosAuthError("401 Unauthorized"))):
+            self.srv._discover_after_sign_in()
+        self.assertIs(self.srv._api, newer)
+        self.assertEqual(self._events("auth_state")[-1]["state"], "authenticated")
+        self.assertTrue(self._last_caps()["canFavorite"])
+
+    def test_a_sync_whose_session_was_replaced_syncs_the_new_one_and_never_ends_it(self) -> None:
+        self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
+        self._resume()
+        newer_library = _FakeLibrary("PrimarySync", [_FakeAsset("A1", "a.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc))])
+        old_api, newer = self.srv._api, _FakeService({"root": newer_library})
+        searched: list[Any] = []
+
+        def discover(photos: Any) -> dict[str, Any]:
+            searched.append(photos)
+            if photos is old_api.photos:  # a sign-in completes while the old session's listing fails
+                self.srv._open_session(newer, self.srv._claim_session(newer))
+                raise PhotosAuthError("401 Unauthorized")
+            return {"root": newer_library}
+
+        with patch("chitra_sync.server._discover_libraries", side_effect=discover), \
+                patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
+            self.srv._run_sync("incremental")
+            self._discovered()
+        self.assertIs(searched[0], old_api.photos)
+        self.assertNotIn("session_expired", [e["state"] for e in self._events("auth_state")])
+        self.assertIs(self.srv._api, newer)
+        self.assertIsNotNone(self.srv.db.lookup_asset_zone("A1"))  # this sync went on, for the new session
+
+    def test_a_refusal_opening_a_library_ends_the_session(self) -> None:
+        # Reading a library's "all" album lists the zone's albums, a request of its own.
+        class Refused(_FakeLibrary):
+            @property
+            def all(self) -> Any:
+                raise PhotosAuthError("401 Unauthorized")
+        self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
+        self._resume()
+        refused = _FakeLibrary("PrimarySync", [])
+        refused.__class__ = Refused  # the property wins over the album the fake sets up
+        with patch("chitra_sync.server._discover_libraries", return_value={"root": refused}):
+            self.srv._run_sync("incremental")
+        self.assertEqual(self._events("auth_state")[-1]["state"], "session_expired")
+
+    def test_a_sync_never_reports_over_a_sign_in_waiting_for_its_code(self) -> None:
+        self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
+        self._resume()
+        self.srv._claim_session(_FakeService({"root": self.personal}))  # signing in again, not open yet
+        with patch("chitra_sync.server._discover_libraries", side_effect=PhotosAuthError("401 Unauthorized")):
+            self.srv._run_sync("incremental")
+        self.assertNotIn("session_expired", [e["state"] for e in self._events("auth_state")])
+
+    def test_a_sign_in_claimed_during_an_older_open_waits_for_it(self) -> None:
+        # The older sign-in checked it is current; a newer one claims the session before the
+        # older one records its account. The catalog's owner and the open session must agree.
+        old_api, newer = _FakeService({"root": self.personal}), _FakeService({"root": self.personal})
+        old_api.data = {"dsInfo": {"dsid": "1"}}
+        old_guard = self.srv._claim_session(old_api)
+        done, waiting = threading.Event(), threading.Event()
+        real_lock, real_claim = self.srv._session_lock, self.srv.db.claim_library
+        claiming: list[threading.Thread] = []
+
+        class TurnLock:
+            def __enter__(self) -> None:
+                if not real_lock.acquire(blocking=False):
+                    waiting.set()
+                    real_lock.acquire()
+
+            def __exit__(self, *exc: Any) -> None:
+                real_lock.release()
+        self.srv._session_lock = TurnLock()
+
+        def claim_newer() -> None:
+            self.srv._claim_session(newer)
+            done.set()
+
+        def claim_library(*args: Any, **kwargs: Any) -> bool:
+            claiming.append(threading.Thread(target=claim_newer))
+            claiming[0].start()
+            deadline = time.monotonic() + 10  # a guard against a hang, not a timing assertion
+            while not (done.is_set() or waiting.is_set()) and time.monotonic() < deadline:
+                time.sleep(0.001)
+            return real_claim(*args, **kwargs)
+
+        with patch.object(self.srv.db, "claim_library", side_effect=claim_library):
+            self.srv._open_session(old_api, old_guard)
+            claiming[0].join(timeout=10)
+        with self.srv.db._lock:
+            owner = self.srv.db._conn.execute("SELECT account_id FROM sources WHERE source_id = 'icloud'").fetchone()
+        self.assertEqual(owner[0], server_mod._account_id(old_api))
+        self.assertEqual([e["state"] for e in self._events("auth_state")], ["authenticated"])  # it opened
+
+    def test_a_login_overtaken_before_its_code_never_asks_for_it(self) -> None:
+        older, newer = _FakeService({"root": self.personal}), _FakeService({"root": self.personal})
+        older.requires_2fa = True
+        older.authenticate = lambda: self.srv._claim_session(newer)  # a newer sign-in starts meanwhile
+        self.srv._factory = lambda *a, **kw: older
+        self.srv._do_auth_login("alice@example.com", "synthetic-password")
+        self.assertIsNone(self.srv._unverified_api)
+        self.assertNotIn("needs_2fa", [e["state"] for e in self._events("auth_state")])
+
+    def test_an_overtaken_sign_in_opens_nothing(self) -> None:
+        # An older resume passed its own check; a newer sign-in claimed the session since.
+        old_api, newer = _FakeService({"root": self.personal}), _FakeService({"root": self.personal})
+        old_guard = self.srv._claim_session(old_api)
+        self.srv._claim_session(newer)
+        self.srv._open_session(old_api, old_guard)
+        self.assertIsNone(self.srv._api)
+        self.assertEqual(self._events("auth_state"), [])
+
+    def _sign_in_while_an_old_discovery_reports(self, old_api: Any, old_guard: Any,
+                                                sign_in: Callable[[], None]) -> None:
+        """Fail ``old_api``'s discovery as a refused session, and run ``sign_in`` just as the
+        failure is about to be reported: it either completes first or waits for the report."""
+        done, waiting = threading.Event(), threading.Event()
+        real_lock = self.srv._session_lock
+        real_report = self.srv._emit_session_expired
+        signing_in: list[threading.Thread] = []
+
+        class TurnLock:
+            """The session lock, saying when someone has to wait for it."""
+            def __enter__(self) -> None:
+                if not real_lock.acquire(blocking=False):
+                    waiting.set()
+                    real_lock.acquire()
+
+            def __exit__(self, *exc: Any) -> None:
+                real_lock.release()
+        self.srv._session_lock = TurnLock()
+
+        def run_sign_in() -> None:
+            sign_in()
+            done.set()
+
+        def sign_in_then_report() -> None:
+            signing_in.append(threading.Thread(target=run_sign_in))
+            signing_in[0].start()
+            deadline = time.monotonic() + 10  # a guard against a hang, not a timing assertion
+            while not (done.is_set() or waiting.is_set()) and time.monotonic() < deadline:
+                time.sleep(0.001)
+            real_report()
+
+        discoveries = iter([PhotosAuthError("401 Unauthorized")])
+
+        def discover(photos: Any) -> dict[str, Any]:
+            failure = next(discoveries, None)
+            if failure is not None:
+                raise failure
+            return {"root": self.personal}
+
+        with patch("chitra_sync.server._discover_libraries", side_effect=discover), \
+                patch.object(self.srv, "_emit_session_expired", side_effect=sign_in_then_report):
+            self.srv._api, self.srv._api_guard = old_api, old_guard
+            self.srv._auth_ready.set()
+            self.srv._discover_after_sign_in()
+            signing_in[0].join(timeout=10)
+
+    def test_a_sign_in_during_a_failed_discovery_ends_up_signed_in(self) -> None:
+        self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
+        old_api, newer = _FakeService({"root": self.personal}), _FakeService({"root": self.personal})
+        old_guard = self.srv._claim_session(old_api)
+        self._sign_in_while_an_old_discovery_reports(
+            old_api, old_guard, lambda: self.srv._open_session(newer, self.srv._claim_session(newer)))
+        self._discovered()
+        self.assertIs(self.srv._api, newer)
+        self.assertEqual([e["state"] for e in self._events("auth_state")], ["session_expired", "authenticated"])
+        self.assertTrue(self.srv._auth_ready.is_set())
+        self.assertTrue(self._last_caps()["canFavorite"])
+
+    def test_a_sign_in_started_during_a_failed_discovery_keeps_its_own_state(self) -> None:
+        # The new sign-in has claimed the session but not opened it (here: offline while it
+        # checks the saved session; equally waiting for a code). The old session's failed
+        # discovery is reported before that state, or not at all, never over it.
+        from pyicloud.exceptions import PyiCloudConnectionException
+        self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
+        old_api = _FakeService({"root": self.personal})
+        old_guard = self.srv._claim_session(old_api)
+        offline = _FakeService({"root": self.personal})
+
+        def unreachable() -> dict:
+            raise PyiCloudConnectionException("no network")
+        offline._validate_token = unreachable
+        self.srv._factory = lambda *a, **kw: offline
+        self._sign_in_while_an_old_discovery_reports(old_api, old_guard, lambda: self.srv._do_auth_resume(""))
+        self.assertEqual([e["state"] for e in self._events("auth_state")][-1], "offline")
 
     def test_albums_are_offered_only_when_the_personal_library_can_take_one(self) -> None:
         self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
