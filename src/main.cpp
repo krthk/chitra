@@ -52,11 +52,16 @@ int main(int argc, char *argv[]) {
     app.setWindowIcon(QIcon::fromTheme("chitra", QIcon(":/chitra.svg")));
 
     // One window per catalog: a later launch hands its files over and exits (F0.5).
-    chitra::SingleInstance instance;
-    if (!instance.claim()
-        && chitra::SingleInstance::forward(
-            chitra::urisFromArguments(app.arguments().mid(1), QDir::currentPath()), activationToken))
-        return 0;
+    // A demo (#178) has a throwaway catalog of its own, so it neither claims the real
+    // library's name nor forwards to it: each demo is its own window.
+    std::unique_ptr<chitra::SingleInstance> instance;
+    if (!app.arguments().contains(QStringLiteral("--demo"))) {
+        instance = std::make_unique<chitra::SingleInstance>();
+        if (!instance->claim()
+            && chitra::SingleInstance::forward(
+                chitra::urisFromArguments(app.arguments().mid(1), QDir::currentPath()), activationToken))
+            return 0;
+    }
 
     QQuickStyle::setStyle("Material");
 
@@ -115,8 +120,8 @@ int main(int argc, char *argv[]) {
         return 1;
 
     // A second launch brings this window forward (on Wayland, with the launcher's token).
-    if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst())) {
-        QObject::connect(&instance, &chitra::SingleInstance::activateRequested, window,
+    if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst()); window && instance) {
+        QObject::connect(instance.get(), &chitra::SingleInstance::activateRequested, window,
                          [window](const QString &token) {
                              if (!token.isEmpty())
                                  qputenv("XDG_ACTIVATION_TOKEN", token.toUtf8());
@@ -201,6 +206,9 @@ int main(int argc, char *argv[]) {
     backend.detachImageProvider();
     backend.detachMapTileProvider();
     if (!relaunchArguments.isEmpty()) {
+        // The successor claims the name itself rather than forwarding to this process.
+        if (instance)
+            instance->release();
         // Leaving the demo starts normal Chitra with the environment it had before the demo.
         QProcess next;
         next.setProgram(QCoreApplication::applicationFilePath());

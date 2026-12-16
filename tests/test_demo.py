@@ -2,6 +2,7 @@
 cache and temporary folders pointed at disposable ones the test can inspect."""
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -10,6 +11,8 @@ import unittest
 import zlib
 
 BINARY = os.environ.get("CHITRA_BINARY", "")
+# ctest runs this under dbus-run-session: a bus of its own, where any Chitra name is ours.
+PRIVATE_BUS = os.environ.get("CHITRA_TEST_PRIVATE_BUS") == "1" and bool(os.environ.get("DBUS_SESSION_BUS_ADDRESS"))
 
 # Stands in for chitra-sync: it only records that something started it.
 SIDECAR = """#!/bin/sh
@@ -65,6 +68,32 @@ def png_colors(path: Path) -> int:
     return len(colors)
 
 
+def chitra_owner():
+    """The process holding a Chitra instance name on this (private, ctest) session bus, or
+    None. Found by prefix, so it doesn't depend on how SingleInstance spells the name."""
+    def call(method, *args):
+        return subprocess.run(["dbus-send", "--session", "--print-reply", "--dest=org.freedesktop.DBus",
+                               "/org/freedesktop/DBus", f"org.freedesktop.DBus.{method}", *args],
+                              capture_output=True, text=True, timeout=10).stdout
+    names = [w.strip('"') for w in call("ListNames").split() if w.startswith('"org.chitra.Chitra')]
+    if not names:
+        return None
+    words = call("GetConnectionUnixProcessID", f"string:{names[0]}").split()
+    return int(words[-1]) if "uint32" in words else None
+
+
+def wait_for(condition, what: str, proc=None, guard: float = 60):
+    """Polls until `condition()`; the guard only catches a hang, it times nothing."""
+    deadline = time.monotonic() + guard
+    while time.monotonic() < deadline:
+        if condition():
+            return
+        if proc is not None and proc.poll() is not None:
+            raise AssertionError(f"{what}: the process exited first ({proc.returncode})")
+        time.sleep(0.05)
+    raise AssertionError(f"{what}: not within {guard} s")
+
+
 @unittest.skipUnless(BINARY and Path(BINARY).is_file(), "CHITRA_BINARY not set (run through ctest)")
 class DemoModeTests(unittest.TestCase):
     def setUp(self):
@@ -84,7 +113,8 @@ class DemoModeTests(unittest.TestCase):
 
     def env(self, shot: Path, delay_ms: int) -> dict[str, str]:
         keep = {k: v for k, v in os.environ.items()
-                if k in ("PATH", "LANG", "LC_ALL") or k.startswith("ASAN_") or k.startswith("UBSAN_")}
+                if k in ("PATH", "LANG", "LC_ALL", "DBUS_SESSION_BUS_ADDRESS")
+                or k.startswith("ASAN_") or k.startswith("UBSAN_")}
         return {**keep,
                 "HOME": str(self.root / "home"),
                 "XDG_DATA_HOME": str(self.root / "data"),
@@ -145,6 +175,62 @@ class DemoModeTests(unittest.TestCase):
         self.assertIn("temporary folder", result.stderr)
         self.assertTrue(shot.exists())
         self.assertTrue((self.root / "data/chitra/catalog.db").exists())
+
+    def stop(self, proc):
+        if proc.poll() is None:
+            proc.terminate()
+        proc.communicate(timeout=60)
+
+    @unittest.skipUnless(PRIVATE_BUS and shutil.which("dbus-monitor"), "needs ctest's private session bus")
+    def test_demo_does_not_forward_to_a_running_chitra(self):
+        """Single instance (#251) is for the real library: `--demo` beside a running Chitra
+        opens its own demo window and leaves the running one alone."""
+        normal = subprocess.Popen([BINARY], env=self.env(self.root / "normal.png", 60000),
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        monitor = None
+        try:
+            wait_for(lambda: chitra_owner() == normal.pid, "normal Chitra owns the name", normal)
+            log = self.root / "monitor.log"
+            with log.open("w") as out:
+                monitor = subprocess.Popen(["dbus-monitor", "--session",
+                                            "type='method_call',interface='org.freedesktop.Application'"],
+                                           stdout=out, stderr=subprocess.STDOUT)
+            wait_for(lambda: log.stat().st_size > 0, "dbus-monitor is listening", monitor)
+            shot = self.root / "demo.png"
+            result = subprocess.run([BINARY, "--demo"], env=self.env(shot, 1000),
+                                    capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(shot.exists(), "the demo forwarded instead of opening its own window")
+            self.assertGreater(png_colors(shot), 3000)
+            self.assertEqual(chitra_owner(), normal.pid)
+        finally:
+            if monitor is not None:
+                monitor.terminate()
+                monitor.wait(timeout=30)
+            self.stop(normal)
+        self.assertNotIn("member=Activate", log.read_text())
+
+    @unittest.skipUnless(PRIVATE_BUS, "needs ctest's private session bus")
+    def test_normal_launch_beside_a_demo_becomes_the_instance(self):
+        """A running demo holds no name, so launching Chitra opens the real library
+        rather than raising the demo window."""
+        demo = subprocess.Popen([BINARY, "--demo"], env=self.env(self.root / "demo.png", 60000),
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        try:
+            wait_for(lambda: list((self.root / "tmp").glob("chitra-demo-*/data/chitra/catalog.db")),
+                     "the demo is up", demo)
+            self.assertIsNone(chitra_owner())
+            shot = self.root / "normal.png"
+            normal = subprocess.Popen([BINARY], env=self.env(shot, 1500),
+                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            wait_for(lambda: chitra_owner() == normal.pid or normal.poll() is not None, "a launch outcome")
+            self.assertEqual(chitra_owner(), normal.pid, "the launch forwarded to the demo")
+            normal.communicate(timeout=120)
+            self.assertEqual(normal.returncode, 0)
+            self.assertTrue(shot.exists())
+            self.assertTrue((self.root / "data/chitra/catalog.db").exists())
+        finally:
+            self.stop(demo)
 
     def test_help_lists_demo(self):
         result = subprocess.run([BINARY, "--help"], capture_output=True, text=True, timeout=30)

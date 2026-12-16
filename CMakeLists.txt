@@ -166,8 +166,12 @@ add_test(NAME chitra_qa_runner_tests
   COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p "test_qa*.py" -v)
 
 # `chitra --demo` as a user runs it: real binary, real folders pointed at temporary ones.
+# Under its own session bus, like the single-instance tests, when there is one.
+if(DBUS_RUN_SESSION)
+  set(chitra_demo_bus "${DBUS_RUN_SESSION}" -- env CHITRA_TEST_PRIVATE_BUS=1)
+endif()
 add_test(NAME chitra_demo_tests
-  COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p "test_demo.py" -v)
+  COMMAND ${chitra_demo_bus} "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p "test_demo.py" -v)
 set_tests_properties(chitra_demo_tests PROPERTIES ENVIRONMENT "CHITRA_BINARY=$<TARGET_FILE:chitra>")
 
 add_test(NAME chitra_installer_tests

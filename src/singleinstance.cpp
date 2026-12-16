@@ -72,11 +72,16 @@ QStringList urisFromArguments(const QStringList &args, const QString &workingDir
 
 SingleInstance::~SingleInstance() {
     // Also frees the name for a successor in this process; exiting does the same.
+    release();
+}
+
+void SingleInstance::release() {
+    if (!m_claimed)
+        return;
+    m_claimed = false;
     QDBusConnection bus = QDBusConnection::sessionBus();
-    if (m_claimed) {
-        bus.unregisterService(serviceName());
-        bus.unregisterObject(objectPath());
-    }
+    bus.unregisterService(serviceName());
+    bus.unregisterObject(objectPath());
 }
 
 bool SingleInstance::claim() {
