@@ -27,6 +27,7 @@ development machine; a local bench verdict is advisory unless the machine is qui
 ./bin/qa sanitizer     # separate Debug ASan/UBSan build (build/qa-sanitizer)
 ./bin/qa desktop       # native Wayland/GPU UI + staged smoke (isolated synthetic catalog)
 ./bin/qa live-probe    # opt-in read-only cached iCloud recheck (never prompts for password)
+./bin/qa live-probe --uploads  # owner only: also upload synthetic files to iCloud, check them, delete them (#235)
 ./bin/qa bench         # 300k-asset bench: this commit vs its base on this machine (both parts; CI runs them as bench-runtime / bench-static)
 ```
 
@@ -192,6 +193,13 @@ first (`cd sync && uv sync --frozen`). Offline profiles use private temporary
 HOME/XDG directories and software rendering; `desktop` preserves the live
 Wayland/GPU display while still isolating HOME/XDG data/cache/config; `live-probe`
 is strictly opt-in and only runs `chitra probe --recheck --json` with redacted output.
+`live-probe --uploads` then runs the upload probe (`sync/src/chitra_sync/upload_probe.py`),
+the only check that writes to iCloud, so only the owner starts it. It reuses the cached
+session, uploads the synthetic files in `fixtures/upload-probe/` (made unique per run) to
+the Personal library, checks duplicates, read-back records, Live Photo pairing and a test
+album, then moves its photos to Recently Deleted and deletes its album. It writes a
+redacted `upload-probe.json` (no Apple ID, record names or real dates) and lists anything
+it could not clean up. It refuses to run in CI or offline.
 Commands have timeouts; failure stops later checks, which are marked NOT_RUN. No
 automatic retry or interactive login occurs. Existing `bin/test` remains usable.
 

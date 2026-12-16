@@ -80,6 +80,21 @@ class QaGateTests(unittest.TestCase):
         self.assertIn("NOT_RUN", checklist)
         self.assertIn("./bin/qa desktop", checklist)
 
+    def test_upload_probe_is_only_offered_with_the_host_live_probe(self):
+        for argv in (["pr", "--uploads"], ["live-probe", "--uploads", "--container"]):
+            result = subprocess.run([sys.executable, str(SCRIPTS_DIR / "qa.py"), *argv],
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 2, argv)
+            self.assertIn("--uploads only goes with the live-probe profile", result.stderr)
+
+    def test_live_probe_scorecard_says_whether_the_upload_probe_ran(self):
+        steps = [{"name": "live-probe", "status": "PASS", "log": "live-probe.log"}]
+        qa.write_report(self.root, {"profile": "live-probe", "commit": "abc", "dirty": False, "steps": steps})
+        self.assertNotIn("upload probe", (self.root / "scorecard.md").read_text())
+        steps.append({"name": "upload-probe", "status": "PASS", "log": "upload-probe.log"})
+        qa.write_report(self.root, {"profile": "live-probe", "commit": "abc", "dirty": False, "steps": steps})
+        self.assertIn("the upload probe (`upload-probe.json`)", (self.root / "scorecard.md").read_text())
+
     def test_bench_scorecard_states_its_base_scope_and_gaps(self):
         report = {"profile": "bench-runtime", "commit": "abc", "dirty": False,
                   "bench_base": {"sha": "f" * 40, "mode": "pr", "reason": "merge-base with origin/master"},
