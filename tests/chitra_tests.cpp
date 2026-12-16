@@ -5556,6 +5556,75 @@ private slots:
     // into it), saved when the app changes a setting, and applied live when edited on disk,
     // including by editors that save by renaming a new file over it. A mistake warns and
     // falls back to the default without touching the file.
+    // Preferences (Q31) is built from backend.settings, and saves through setSetting.
+    void preferencesListTheSchemaAndSaveChanges() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(writeConfig(opts, "# mine\n[cache]\nprepare_previews = false\n"));
+        chitra::Backend backend(opts, new FakeFilePicker);
+        const auto setting = [&](const QString &id) {
+            for (const QVariant &entry : backend.settings())
+                if (entry.toMap().value("id") == id)
+                    return entry.toMap();
+            return QVariantMap();
+        };
+
+        QStringList ids;
+        for (const QVariant &entry : backend.settings())
+            ids << entry.toMap().value("id").toString();
+        QStringList schemaIds;
+        for (const auto &s : chitra::config::schema())
+            schemaIds << s.id;
+        QCOMPARE(ids, schemaIds);
+        QCOMPARE(setting("cache.prepare_previews").value("value"), QVariant(false));
+        QCOMPARE(setting("cache.prepare_previews").value("type"), QVariant("bool"));
+        QCOMPARE(setting("cache.prepare_previews").value("live"), QVariant(false)); // read at startup
+        QCOMPARE(setting("cache.limit_gb").value("live"), QVariant(true));
+        QVERIFY(setting("cache.limit_gb").value("value").isNull()); // Auto
+
+        // Back to the default removes the line; other values are added under their table.
+        QSignalSpy changed(&backend, &chitra::Backend::settingsChanged);
+        backend.setSetting("cache.prepare_previews", true);
+        QCOMPARE(setting("cache.prepare_previews").value("value"), QVariant(true));
+        QVERIFY(changed.count() >= 1);
+        QTRY_COMPARE(chitra::config::readText(opts.configPath), QString("# mine\n[cache]\n"));
+        // A null value restores the default, which for previews is on, not false.
+        backend.setSetting("cache.prepare_previews", false);
+        QTRY_COMPARE(chitra::config::readText(opts.configPath), QString("# mine\n[cache]\nprepare_previews = false\n"));
+        backend.setSetting("cache.prepare_previews", QVariant());
+        QCOMPARE(setting("cache.prepare_previews").value("value"), QVariant(true));
+        QTRY_COMPARE(chitra::config::readText(opts.configPath), QString("# mine\n[cache]\n"));
+        backend.setSetting("icloud.writes", true);
+        QTRY_COMPARE(chitra::config::readText(opts.configPath), QString("# mine\n[cache]\n\n[icloud]\nwrites = true\n"));
+        // The cache limit goes the way Diagnostics took it, so it applies at once.
+        // What the file says, with what the app said about saving it, for a failure message.
+        const auto savedState = [&] {
+            return chitra::config::readText(opts.configPath) + "\n-- error: " + backend.errorMessage()
+                   + "\n-- log:\n" + backend.debugLogs().join('\n');
+        };
+        const QString withoutLimit = "# mine\n[cache]\n\n[icloud]\nwrites = true\n";
+        backend.setSetting("cache.limit_gb", 7);
+        QCOMPARE(backend.cacheLimitGb(), 7);
+        QCOMPARE(setting("cache.limit_gb").value("value").toDouble(), 7.0);
+        // Saved first: the text after the reset is the text from before, so a wait for it
+        // alone could pass before the 7 was even written.
+        QTRY_VERIFY2(chitra::config::readText(opts.configPath).contains("limit_gb = 7"), qPrintable(savedState()));
+        backend.setSetting("cache.limit_gb", QVariant());
+        QCOMPARE(backend.cacheLimitGb(), 0);
+        QTRY_VERIFY2(chitra::config::readText(opts.configPath) == withoutLimit, qPrintable(savedState()));
+        backend.setSetting("cache.no_such_thing", true); // ignored
+
+        // A setting an environment variable overrides says so, and the sheet can't change it.
+        qputenv("CHITRA_ICLOUD_WRITES", "1");
+        const auto unsetEnv = qScopeGuard([] { qunsetenv("CHITRA_ICLOUD_WRITES"); });
+        QCOMPARE(setting("icloud.writes").value("lockedBy"), QVariant("CHITRA_ICLOUD_WRITES"));
+        QCOMPARE(setting("cache.prepare_previews").value("lockedBy"), QVariant(QString()));
+        backend.setSetting("icloud.writes", false);
+        QTest::qWait(200);
+        QVERIFY2(chitra::config::readText(opts.configPath) == withoutLimit, qPrintable(savedState()));
+    }
+
     void configAppliesLiveAndSavesFromTheApp() {
         QTemporaryDir dir;
         auto opts = backendOptions(dir);

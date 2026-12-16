@@ -126,6 +126,10 @@ class Backend : public QObject {
     // Cache limit for every cached photo file: 0 = Auto (sized from the disk) or a fixed
     // number of GB; the limit in force after the low-disk guard, and whether it lowered it.
     Q_PROPERTY(int cacheLimitGb READ cacheLimitGb WRITE setCacheLimitGb NOTIFY cacheChanged)
+    // Every user setting (config::schema(), F0.4) for Preferences: id, type ("bool" or
+    // "number"), value, defaultValue, min, live (applies at once, else at the next start)
+    // and lockedBy (the environment variable overriding it, or empty).
+    Q_PROPERTY(QVariantList settings READ settings NOTIFY settingsChanged)
     Q_PROPERTY(double cacheLimitInForceGb READ cacheLimitInForceGb NOTIFY cacheChanged)
     Q_PROPERTY(bool cacheLowDisk READ cacheLowDisk NOTIFY cacheChanged)
     Q_PROPERTY(double cacheThumbMb READ cacheThumbMb NOTIFY cacheChanged)
@@ -267,6 +271,10 @@ public:
     QStringList debugLogs() const { return m_debugLogs; }
     int cacheLimitGb() const;
     void setCacheLimitGb(int gb);
+    QVariantList settings() const;
+    // Saves a setting changed in Preferences to config.toml. A null value, or the default,
+    // removes it from the file. Ignored for a setting an environment variable overrides.
+    Q_INVOKABLE void setSetting(const QString &id, const QVariant &value);
     double cacheLimitInForceGb() const;
     bool cacheLowDisk() const { return m_cacheLimit.lowDisk; }
     double cacheThumbMb() const;
@@ -419,6 +427,7 @@ signals:
     void noticeChanged();
     void debugLogChanged();
     void cacheChanged();
+    void settingsChanged();
     void activeMonthChanged();
     void gridGranularityChanged();
     void timelineStyleChanged();

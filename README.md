@@ -303,6 +303,7 @@ and double-click to switch between fit and full detail.
 | `I` | Show or hide photo info (hold to peek) |
 | `S` | Toggle sidebar |
 | `D` | Diagnostics and cache usage |
+| `Ctrl+,` | Preferences |
 | `Esc` | Fit a zoomed photo, then close the viewer, or clear selection |
 | `?` | Show or hide shortcuts overlay |
 | `Q` | Quit |
@@ -311,14 +312,16 @@ and double-click to switch between fit and full detail.
 
 ## Configuration
 
-Settings live in `~/.config/chitra/config.toml` (or under `$XDG_CONFIG_HOME`), a
-TOML file you can edit by hand and keep with your dotfiles. An environment variable
+Change settings in **Preferences** (`Ctrl+,`, or the gear at the bottom of the
+sidebar). They live in `~/.config/chitra/config.toml` (or under `$XDG_CONFIG_HOME`), a
+TOML file you can also edit by hand and keep with your dotfiles. An environment variable
 wins over the file, and the file wins over the default. Chitra applies the cache limit
 as soon as you save; the other settings take effect at the next start.
 A setting Chitra can't use is listed in Diagnostics (`D`) and keeps its default; a
 file with a TOML syntax error isn't used until it's fixed, and the settings in force
-stay. Changing the cache limit in Diagnostics saves to the same file, changing only
-that line. Settings from older versions' `settings.ini` move there
+stay. Preferences saves to the same file, changing only the line of the setting you
+changed and keeping your comments. A setting an environment variable sets can't be
+changed in Preferences. Settings from older versions' `settings.ini` move there
 on the first start.
 
 ```toml
