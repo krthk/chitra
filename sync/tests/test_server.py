@@ -2743,12 +2743,34 @@ class SyncProtocolV2Tests(unittest.TestCase):
         self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
         old_api, newer = _FakeService({"root": self.personal}), _FakeService({"root": self.personal})
         signing_in: list[threading.Thread] = []
+        signed_in, waiting = threading.Event(), threading.Event()
+
+        class TurnLock:
+            """The session lock, saying when someone has to wait for it."""
+            def __init__(self) -> None:
+                self._lock = threading.Lock()
+
+            def __enter__(self) -> None:
+                if not self._lock.acquire(blocking=False):
+                    waiting.set()
+                    self._lock.acquire()
+
+            def __exit__(self, *exc: Any) -> None:
+                self._lock.release()
+        self.srv._session_lock = TurnLock()
+
+        def sign_in() -> None:
+            self.srv._open_session(newer)
+            signed_in.set()
 
         def sign_in_again_then_refused(exc: Exception) -> bool:
-            # The old session's discovery has checked it is current; a new sign-in completes now.
-            signing_in.append(threading.Thread(target=self.srv._open_session, args=(newer,)))
+            # The old session's discovery has checked it is current; a new sign-in runs now. It
+            # either completes or waits for this report: whichever, before the report goes on.
+            signing_in.append(threading.Thread(target=sign_in))
             signing_in[0].start()
-            signing_in[0].join(timeout=0.5)  # it waits for the report, if the two take turns
+            deadline = time.monotonic() + 10  # a guard against a hang, not a timing assertion
+            while not (signed_in.is_set() or waiting.is_set()) and time.monotonic() < deadline:
+                time.sleep(0.001)
             return True
 
         discoveries = iter([PhotosAuthError("401 Unauthorized")])

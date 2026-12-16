@@ -15,6 +15,7 @@ import time
 from types import SimpleNamespace
 from typing import Any
 import unittest
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from fake_cloudkit import FakeTransport, real_session
@@ -22,6 +23,7 @@ from pyicloud.services.photos.client import PhotosCloudKitClient
 from pyicloud.services.photos.service import PhotoLibrary
 
 from chitra_sync import server as server_mod
+from chitra_sync import writes as writes_mod
 from chitra_sync.probe import _discover_libraries
 from chitra_sync.server import SyncServer
 from test_server import _FakeAsset, _parse_events
@@ -274,6 +276,18 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
                 lookups = [[r["recordName"] for r in b["records"]] for _, b in self.hosts.sent("/records/lookup")]
                 self.assertEqual(lookups, [[sent]])
                 self.assertEqual(self.hosts.album_listings(), 0)
+
+    def test_the_create_is_the_one_pyicloud_sends(self) -> None:
+        # The sidecar sends it itself, to know the record name (#263); an update to pyicloud's
+        # request must show up here, not as albums a newer iCloud refuses.
+        lib = _discover_libraries(self.hosts.photos)["root"]
+        with patch("os.urandom", return_value=bytes(range(16))), \
+                patch("pyicloud.services.photos.service._new_album_position", return_value=1_900_000_000_000), \
+                patch.object(writes_mod, "_new_album_position", return_value=1_900_000_000_000):
+            lib.create_album_correlated("Trip")
+            writes_mod.create_album(lib, "Trip")
+        pyicloud_sent, chitra_sent = [body for _, body in self.hosts.sent("/records/modify")]
+        self.assertEqual(chitra_sent, pyicloud_sent)
 
     def test_a_rejected_create_is_not_looked_for(self) -> None:
         self.hosts.album_create_error = "BAD_REQUEST"
