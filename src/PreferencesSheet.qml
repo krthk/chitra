@@ -322,6 +322,13 @@ Item {
                                         target: root
                                         function onCurrentChanged() { numberBox.follow() }
                                     }
+                                    // Auto's limit in force is worked out after the setting
+                                    // changes, and arrives with cacheChanged.
+                                    Connections {
+                                        target: root.backendRef
+                                        enabled: row.isAuto
+                                        function onCacheChanged() { numberBox.follow() }
+                                    }
                                 }
                                 Label {
                                     visible: numberBox.visible && !!row.shown.unit

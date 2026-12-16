@@ -2789,13 +2789,14 @@ private slots:
         QMetaObject::invokeMethod(spinBox, "valueModified");
         QTRY_COMPARE(ui.backend->cacheLimitGb(), target);
         QTRY_VERIFY(saved().contains("limit_gb = " + QByteArray::number(target)));
+        const int edited = qMax(inForce, target) + 5; // unlike the app's own value and Auto's
         {
             QFile config(configPath);
             QVERIFY(config.open(QIODevice::WriteOnly | QIODevice::Truncate));
-            QVERIFY(config.write("[cache]\nlimit_gb = 12\n") > 0);
+            QVERIFY(config.write("[cache]\nlimit_gb = " + QByteArray::number(edited) + "\n") > 0);
         }
-        QTRY_COMPARE(ui.backend->cacheLimitGb(), 12);
-        QTRY_COMPARE(spinBox->property("value").toInt(), 12);
+        QTRY_COMPARE(ui.backend->cacheLimitGb(), edited);
+        QTRY_COMPARE(spinBox->property("value").toInt(), edited);
         QTRY_VERIFY(named(ui.root, "settingToggle_cache.prepare_previews")->property("on").toBool()); // the edit dropped it
         // limit_gb = 0 is Auto too: the sheet shows it so, and turning Auto off still works.
         {
@@ -2806,6 +2807,9 @@ private slots:
         QTRY_COMPARE(ui.backend->cacheLimitGb(), 0);
         QTRY_VERIFY(autoBox->property("on").toBool());
         QVERIFY(!spinBox->property("enabled").toBool());
+        // The disabled box shows Auto's limit once it is worked out, not the old fixed one.
+        QTRY_VERIFY(qAbs(ui.backend->cacheLimitInForceGb() - edited) > 1);
+        QTRY_COMPARE(spinBox->property("value").toInt(), qMax(1, qRound(ui.backend->cacheLimitInForceGb())));
         click(ui.window, autoBox);
         QTRY_COMPARE(ui.backend->cacheLimitGb(), inForce);
         QTRY_VERIFY(!autoBox->property("on").toBool());
