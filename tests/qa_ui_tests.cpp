@@ -2487,8 +2487,18 @@ private slots:
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_COMPARE(ui.backend->selectedCount(), 0);
 
+        // Clear Cache emptied the display tier and there is no sidecar, so the photo
+        // about to open is downloaded again first; offline, it would fail to load.
+        const QString focusedKey = ui.backend->rowModel()->compositeKeyAt(ui.backend->focusedIndex());
+        QImage display(96, 72, QImage::Format_RGB32);
+        display.fill(QColor("#208050"));
+        QByteArray displayPng;
+        QBuffer displayBuffer(&displayPng);
+        QVERIFY(displayBuffer.open(QIODevice::WriteOnly) && display.save(&displayBuffer, "PNG"));
+        QVERIFY(!ui.backend->cacheManager()->storeBytes(focusedKey, chitra::CacheTier::Display, "png", displayPng).isEmpty());
         pressKey(ui.window, Qt::Key_Space);
         QTRY_VERIFY(ui.backend->viewerOpen());
+        QTRY_COMPARE(named(ui.root, "viewerImage")->property("status").toInt(), 1); // Image.Ready
         pressKey(ui.window, Qt::Key_Space);
         QTRY_VERIFY(!ui.backend->viewerOpen());
 
