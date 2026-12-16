@@ -9,6 +9,9 @@
 #include <QUrl>
 #include <QStandardPaths>
 
+#include <pwd.h>
+#include <unistd.h>
+
 namespace chitra {
 
 namespace {
@@ -41,10 +44,15 @@ private:
 };
 
 QString SingleInstance::serviceName() {
-    const QString dataDir = QDir(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation))
-                                .filePath(QStringLiteral("chitra"));
-    const QByteArray id = QCryptographicHash::hash(QDir::cleanPath(dataDir).toUtf8(), QCryptographicHash::Sha1)
-                              .toHex().left(12);
+    const QString dataDir = QDir::cleanPath(
+        QDir(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)).filePath(QStringLiteral("chitra")));
+    // The login's home from the password database, not $HOME: QA runs point HOME at a
+    // private directory, and those must not take the installed app's name.
+    const passwd *account = getpwuid(getuid());
+    if (account && account->pw_dir
+        && dataDir == QDir::cleanPath(QString::fromLocal8Bit(account->pw_dir) + QStringLiteral("/.local/share/chitra")))
+        return QStringLiteral("org.chitra.Chitra");
+    const QByteArray id = QCryptographicHash::hash(dataDir.toUtf8(), QCryptographicHash::Sha1).toHex().left(12);
     // Name elements may not start with a digit.
     return QStringLiteral("org.chitra.Chitra.i") + QString::fromLatin1(id);
 }
