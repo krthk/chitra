@@ -2783,7 +2783,8 @@ class SyncProtocolV2Tests(unittest.TestCase):
     def test_a_sync_whose_session_was_replaced_syncs_the_new_one_and_never_ends_it(self) -> None:
         self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
         self._resume()
-        old_api, newer = self.srv._api, _FakeService({"root": self.personal})
+        newer_library = _FakeLibrary("PrimarySync", [_FakeAsset("A1", "a.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc))])
+        old_api, newer = self.srv._api, _FakeService({"root": newer_library})
         searched: list[Any] = []
 
         def discover(photos: Any) -> dict[str, Any]:
@@ -2791,15 +2792,16 @@ class SyncProtocolV2Tests(unittest.TestCase):
             if photos is old_api.photos:  # a sign-in completes while the old session's listing fails
                 self.srv._open_session(newer, self.srv._claim_session(newer))
                 raise PhotosAuthError("401 Unauthorized")
-            return {"root": self.personal}
+            return {"root": newer_library}
 
         with patch("chitra_sync.server._discover_libraries", side_effect=discover), \
                 patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
             self.srv._run_sync("incremental")
+            self._discovered()
         self.assertIs(searched[0], old_api.photos)
-        self.assertIn(newer.photos, searched[1:])
         self.assertNotIn("session_expired", [e["state"] for e in self._events("auth_state")])
         self.assertIs(self.srv._api, newer)
+        self.assertIsNotNone(self.srv.db.lookup_asset_zone("A1"))  # this sync went on, for the new session
 
     def test_a_refusal_opening_a_library_ends_the_session(self) -> None:
         # Reading a library's "all" album lists the zone's albums, a request of its own.
@@ -2862,6 +2864,15 @@ class SyncProtocolV2Tests(unittest.TestCase):
             owner = self.srv.db._conn.execute("SELECT account_id FROM sources WHERE source_id = 'icloud'").fetchone()
         self.assertEqual(owner[0], server_mod._account_id(old_api))
         self.assertEqual([e["state"] for e in self._events("auth_state")], ["authenticated"])  # it opened
+
+    def test_a_login_overtaken_before_its_code_never_asks_for_it(self) -> None:
+        older, newer = _FakeService({"root": self.personal}), _FakeService({"root": self.personal})
+        older.requires_2fa = True
+        older.authenticate = lambda: self.srv._claim_session(newer)  # a newer sign-in starts meanwhile
+        self.srv._factory = lambda *a, **kw: older
+        self.srv._do_auth_login("alice@example.com", "synthetic-password")
+        self.assertIsNone(self.srv._unverified_api)
+        self.assertNotIn("needs_2fa", [e["state"] for e in self._events("auth_state")])
 
     def test_an_overtaken_sign_in_opens_nothing(self) -> None:
         # An older resume passed its own check; a newer sign-in claimed the session since.

@@ -1528,15 +1528,18 @@ class SyncServer:
             return
 
         if getattr(api, "requires_2fa", False):
-            with self._state_lock:
-                self._api = None
-                self._unverified_api = api
-            self._emit_auth_state({
-                "event": "auth_state",
-                "state": "needs_2fa",
-                "apple_id": apple_id,
-                "hint": "Enter the 6-digit code sent to your trusted Apple device.",
-            })
+            with self._session_lock:  # a newer sign-in claims before this, clearing it, or after
+                with self._state_lock:
+                    if self._session_guard is not guard or self._retired:
+                        return
+                    self._api = None
+                    self._unverified_api = api
+                self._emit_auth_state({
+                    "event": "auth_state",
+                    "state": "needs_2fa",
+                    "apple_id": apple_id,
+                    "hint": "Enter the 6-digit code sent to your trusted Apple device.",
+                })
             return
 
         self._open_session(api, guard)
@@ -1662,6 +1665,10 @@ class SyncServer:
                 if type(v).__name__ != "PhotoStreamLibrary" and hasattr(v, "all")
             }
         except Exception as exc:
+            with self._state_lock:
+                replaced = self._api is not api
+            if replaced:  # an old session's failure: discover again, for the session now open
+                return None
             exc.chitra_session = (api, guard)  # type: ignore[attr-defined]  # whose failure it is
             raise
         with self._state_lock:
