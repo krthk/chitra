@@ -153,10 +153,13 @@ class Side:
         copy_tree(self.fixture / "cache", self.run_dir / "xdg-cache" / "chitra")
         # Catalog accounting includes ~13 GB of thumbnails. Pin both builds above
         # that size so Auto on a small tmpfs cannot evict the browsing workload.
-        # settings.ini, not config.toml: a base from before config.toml reads only
-        # settings.ini, and a newer build moves the key into its config.toml.
+        # In both places a build may read it: config.toml, and settings.ini for a base
+        # from before config.toml. (chitra_bench_hotpaths moves the settings.ini copy
+        # into a config.toml beside the fixture; the app reads this one.)
         with (self.run_dir / "xdg-data/chitra/settings.ini").open("a", encoding="utf-8") as settings:
             settings.write("\n[cache]\nlimit_gb=1000\n")
+        (self.run_dir / "xdg-config/chitra").mkdir()
+        (self.run_dir / "xdg-config/chitra/config.toml").write_text("[cache]\nlimit_gb = 1000\n")
 
     def run(self, platform_name: str, mode: str, idle_ms: int, timeout_s: int, keep: bool = True) -> dict:
         out = self.run_dir / f"probe-{mode}-{time.monotonic_ns()}.json"
