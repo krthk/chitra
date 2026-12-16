@@ -245,23 +245,4 @@ QImage CacheManager::decodeImage(const QString &filePath, const QSize &targetSiz
     return img;
 }
 
-QString CacheManager::ensureLocalThumbnail(const QString &cacheKey, const QString &localFilePath, int maxDim) {
-    if (const QString existing = lookupPath(cacheKey, CacheTier::Thumb, false); !existing.isEmpty())
-        return existing;
-
-    QImage img = decodeImage(localFilePath, QSize(maxDim, maxDim));
-    if (img.isNull())
-        return {};
-
-    if (img.width() > maxDim || img.height() > maxDim)
-        img = img.scaled(maxDim, maxDim, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-
-    QByteArray jpegBytes;
-    QBuffer buffer(&jpegBytes);
-    if (!buffer.open(QIODevice::WriteOnly) || !img.save(&buffer, "JPEG", 84))
-        return {};
-
-    return storeBytes(cacheKey, CacheTier::Thumb, QStringLiteral("jpg"), jpegBytes);
-}
-
 } // namespace chitra

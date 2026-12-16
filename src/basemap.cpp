@@ -250,12 +250,6 @@ bool Basemap::ensureLoaded() {
     return m_valid;
 }
 
-void Basemap::clearCache() {
-    QMutexLocker locker(&m_mutex);
-    m_tileCache.clear();
-    m_reliefCache.clear();
-}
-
 void Basemap::unload() {
     QMutexLocker locker(&m_mutex);
     m_tileCache.clear();

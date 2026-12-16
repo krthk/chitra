@@ -1539,13 +1539,6 @@ void Backend::deleteAsset(const QString &sourceId, const QString &assetId) {
     emit favoriteChanged();
 }
 
-void Backend::setDebugLogEnabled(bool enabled) {
-    if (m_debugLogEnabled == enabled)
-        return;
-    m_debugLogEnabled = enabled;
-    emit debugLogChanged();
-}
-
 int Backend::cacheLimitGb() const {
     if (!m_cacheLimitFixedBytes)
         return 0;
@@ -1766,16 +1759,6 @@ void Backend::setView(const QString &view) {
         return;
     const NavEntry leaving = captureNav();
     applyGridView(normalized, sourceId, {}, {}, {});
-    commitNavigation(leaving);
-}
-
-void Backend::setSourceFilter(const QString &sourceId) {
-    if (m_activeSourceId == sourceId && m_activeView != QLatin1String("album") && m_activeView != QLatin1String("map"))
-        return;
-    const bool keepView = m_activeView != QLatin1String("album") && m_activeView != QLatin1String("map")
-        && !isLibraryWideView(m_activeView); // from a library-wide view, show the source's photos
-    const NavEntry leaving = captureNav();
-    applyGridView(keepView ? m_activeView : QStringLiteral("all"), sourceId, {}, {}, {});
     commitNavigation(leaving);
 }
 

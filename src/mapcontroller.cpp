@@ -1110,16 +1110,6 @@ void MapController::openDrawerPhoto(int index) {
     emit openViewerRequested(m_drawerKeys, index);
 }
 
-QStringList MapController::visibleCoverKeys() const {
-    QStringList out;
-    out.reserve(m_clusters.size());
-    for (const Cluster &c : m_clusters) {
-        if (!c.pointIndices.isEmpty())
-            out.push_back(m_points.at(c.pointIndices.first()).asset.compositeKey());
-    }
-    return out;
-}
-
 QVariantList MapController::searchPlaces(const QString &query) const {
     if (Basemap *bm = basemap())
         return bm->searchPlaces(query, 8);

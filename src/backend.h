@@ -112,7 +112,6 @@ class Backend : public QObject {
     Q_PROPERTY(QString appVersion READ appVersion CONSTANT)
     Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY noticeChanged)
     Q_PROPERTY(QString noticeMessage READ noticeMessage NOTIFY noticeChanged)
-    Q_PROPERTY(bool debugLogEnabled READ debugLogEnabled WRITE setDebugLogEnabled NOTIFY debugLogChanged)
     Q_PROPERTY(QStringList debugLogs READ debugLogs NOTIFY debugLogChanged)
     // Cache limit for every cached photo file: 0 = Auto (sized from the disk) or a fixed
     // number of GB; the limit in force after the low-disk guard, and whether it lowered it.
@@ -244,8 +243,6 @@ public:
     QString appVersion() const;
     QString errorMessage() const { return m_errorMessage; }
     QString noticeMessage() const { return m_noticeMessage; }
-    bool debugLogEnabled() const { return m_debugLogEnabled; }
-    void setDebugLogEnabled(bool enabled);
     QStringList debugLogs() const { return m_debugLogs; }
     int cacheLimitGb() const;
     void setCacheLimitGb(int gb);
@@ -273,7 +270,6 @@ public:
 
     // Navigation & views
     Q_INVOKABLE void setView(const QString &view);
-    Q_INVOKABLE void setSourceFilter(const QString &sourceId);
     // The sidebar's library rows: All Photos (empty id) or one source, as one history step.
     Q_INVOKABLE void showSource(const QString &sourceId);
     Q_INVOKABLE void goBack();
@@ -616,7 +612,6 @@ private:
 
     QString m_errorMessage;
     QString m_noticeMessage;
-    bool m_debugLogEnabled = false;
     QStringList m_debugLogs;
 
     PickerPurpose m_pickerPurpose = PickerPurpose::None;

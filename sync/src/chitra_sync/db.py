@@ -606,9 +606,6 @@ class SyncDatabase:
     def mark_asset_deleted(self, asset_id: str, source_id: str = "icloud") -> int:
         return self.apply_tombstones([asset_id], source_id=source_id)
 
-    def mark_master_deleted(self, master_id: str, source_id: str = "icloud") -> int:
-        return self.apply_tombstones((), [master_id], source_id=source_id)
-
     def lookup_asset_zone(self, asset_id: str, source_id: str | None = None) -> dict[str, Any] | None:
         with self._lock:
             if source_id:

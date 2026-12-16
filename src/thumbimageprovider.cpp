@@ -331,11 +331,6 @@ qint64 ThumbImageProvider::thumbnailBudget() const {
     return m_memCache.maxCost();
 }
 
-void ThumbImageProvider::clearThumbnailCache() {
-    QMutexLocker lock(&m_memMutex);
-    m_memCache.clear();
-}
-
 int ThumbImageProvider::dropThumbnailsOfSize(int tilePixels) {
     // Cache keys end in the requested size (see memKey in requestImageResponse).
     const QString suffix = QStringLiteral("|%1x%1").arg(tilePixels);
