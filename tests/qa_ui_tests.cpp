@@ -3673,7 +3673,6 @@ private slots:
             // This case isolates decode failure, rather than racing a startup
             // cap pass that intentionally removes this newly reintroduced file.
             QSettings settings(QDir(data).filePath("settings.ini"), QSettings::IniFormat);
-            settings.remove("cache/thumbnail_cap_gb");
             settings.remove("cache/limit_gb");
             settings.sync();
             chitra::CatalogDb db(QDir(data).filePath("catalog.db"));
