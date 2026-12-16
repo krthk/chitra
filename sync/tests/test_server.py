@@ -298,12 +298,28 @@ class RealPyiCloudContractTests(unittest.TestCase):
             (change,) = BasePhotoLibrary.iter_changes(lib, since="old")
         self.assertEqual((change.record_name, change.record_type, change.deleted), ("photo-IN-album", None, True))
 
+    @staticmethod
+    def _changes_failure(answer: Any) -> Exception:
+        """What pyicloud raises for a changes/zone request that gets ``answer``."""
+        with tempfile.TemporaryDirectory() as tmp:
+            client = PhotosCloudKitClient(
+                base_url="https://cloudkit.invalid", session=real_session(tmp, FakeTransport(answer)), base_params={})
+            req = CKZoneChangesZoneReq(zoneID=CKZoneID(zoneName="PrimarySync"), syncToken="old")
+            try:
+                list(client.iter_changes(zone_req=req))
+            except Exception as exc:
+                return exc
+        raise AssertionError("the request did not fail")
+
     def test_only_a_rejected_change_request_means_a_stale_token(self) -> None:
         stale = {"zones": [{"zoneID": {"zoneName": "PrimarySync"}, "serverErrorCode": "BAD_REQUEST"}]}
         throttled = {"zones": [{"zoneID": {"zoneName": "PrimarySync"}, "serverErrorCode": "THROTTLED"}]}
         for answer, transient in (
             ((503, b""), True),
             ((429, b""), True),
+            # pyicloud calls a 409 "Authentication required"; CloudKit means a busy or conflicting zone.
+            ((409, json.dumps({"serverErrorCode": "TRY_AGAIN_LATER"}).encode()), True),
+            ((409, b""), True),
             (requests.ConnectionError("offline"), True),
             (requests.ReadTimeout("slow"), True),
             ((200, json.dumps(throttled).encode()), True),
@@ -318,6 +334,25 @@ class RealPyiCloudContractTests(unittest.TestCase):
                     list(client.iter_changes(zone_req=req))
                 self.assertFalse(server_mod._is_auth_error(caught.exception))
                 self.assertEqual(server_mod._is_transient_error(caught.exception), transient)
+
+    def test_a_409_on_changes_keeps_the_token_and_the_session(self) -> None:
+        for body in (json.dumps({"serverErrorCode": "TRY_AGAIN_LATER"}).encode(), b""):
+            with self.subTest(body=body), tempfile.TemporaryDirectory() as tmp:
+                root, out = Path(tmp), io.StringIO()
+                srv = SyncServer(db_path=root / "catalog.db", cache_dir=root / "cache", session_dir=root / "session",
+                                 out_stream=out, err_stream=io.StringIO())
+                try:
+                    failure = self._changes_failure((409, body))
+
+                    def changes(**_kwargs: Any) -> Any:
+                        raise failure
+                    ok, _ = srv._sync_zone_incremental("PrimarySync", SimpleNamespace(iter_changes=changes), "old", 0)
+                    events = _parse_events(out)
+                    self.assertTrue(ok)  # not a stale token: no crawl, and the token stays
+                    self.assertFalse([e for e in events if e.get("event") == "auth_state"])
+                    self.assertTrue([e for e in events if e.get("event") == "error" and e.get("code") == "network"])
+                finally:
+                    srv.shutdown()
 
 
 class SyncDbTests(unittest.TestCase):

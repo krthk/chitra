@@ -714,6 +714,8 @@ def _is_transient_error(exc: Exception) -> bool:
     return (
         isinstance(exc, PhotosRateLimited)
         or busy_code(exc) is not None
+        # CloudKit's 409 is a busy or conflicting zone, never a stale token (that is a 400).
+        or status == 409
         or (isinstance(status, int) and status >= 500)
         # pyicloud reports "no answer at all" as a PhotosApiError without a status.
         or isinstance(exc.__cause__, (requests.ConnectionError, requests.Timeout))

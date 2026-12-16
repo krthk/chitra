@@ -105,8 +105,9 @@ sources, already-deleted records and malformed requests are refused. Only one wr
 in flight at a time; a concurrent write is rejected with `write_busy`. A record conflict is
 refetched and retried once; transport errors are never retried. A write CloudKit turns down as
 busy (`TRY_AGAIN_LATER`, `ZONE_BUSY` or `THROTTLED`, in a 409 or on the record) wrote nothing and
-is sent again after 0.5, 1 and 2 s; such an answer never counts as a refused session, although
-pyicloud words every 409 as "Authentication required". The catalog is updated only after
+is sent again after 0.5, 1 and 2 s. No 409 counts as a refused session, although pyicloud words
+every 409 as "Authentication required"; a 409 to a sync's changes request is reported as a
+network error and keeps the sync token, as a 5xx does. The catalog is updated only after
 iCloud acknowledges the change. Confirmed writes override stale records already fetched by an
 in-flight sync; the next sync reads authoritative server state again. `delete_asset` never sets
 `isExpunged` and never removes local cached files (recovery stays in iCloud Recently Deleted until
