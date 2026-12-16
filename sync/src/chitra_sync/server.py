@@ -66,7 +66,7 @@ from .probe import (
 from .redact import redact_email, redact_text
 from .sessionguard import SessionGuard
 from .uploads import Uploader
-from .writes import delete_asset, set_favorite
+from .writes import album_title_ok, create_album, delete_asset, set_favorite
 
 # Immediately prefetch thumbnails for the newest items as the first crawl page arrives
 # so the initial viewport fills right away while older years backfill in the background.
@@ -771,6 +771,7 @@ class SyncServer:
         self._favorite_thread: threading.Thread | None = None
         self._favorite_busy = False
         self._delete_thread: threading.Thread | None = None
+        self._album_create_busy = False  # under _favorite_lock, like the other writes
         self._delete_busy = False
         self._uploader = Uploader(self)
         # Confirmed writes during this sync override records fetched before the write.
@@ -1087,6 +1088,9 @@ class SyncServer:
             return
         if cmd == "delete_asset":
             self._start_delete(msg)
+            return
+        if cmd == "album_create":
+            self._start_album_create(msg)
             return
         if cmd == "upload":
             self._uploader.queue(msg)
@@ -1787,6 +1791,45 @@ class SyncServer:
         finally:
             with self._favorite_lock:
                 self._favorite_busy = False
+            self._emit(result)
+
+    def _start_album_create(self, msg: dict[str, Any]) -> None:
+        reply = {"event": "album_created", "id": msg.get("id"), "title": msg.get("title")}
+        if not album_title_ok(msg.get("title")):
+            self._emit({**reply, "ok": False, "code": "invalid_request"})
+            return
+        if not self.capabilities()["canAlbums"]:
+            self._emit({**reply, "ok": False, "code": "writes_unavailable"})
+            return
+        with self._favorite_lock:
+            if self._album_create_busy or self._stop_event.is_set():
+                self._emit({**reply, "ok": False, "code": "write_busy"})
+                return
+            self._album_create_busy = True
+        threading.Thread(target=self._write_album_create, args=(reply,), daemon=True,
+                         name="chitra-album-create").start()
+
+    def _write_album_create(self, reply: dict[str, Any]) -> None:
+        result = {**reply, "ok": False, "code": "album_create_failed"}
+        try:
+            api = self._api
+            lib = self._uploader._personal_library()
+            if lib is None:
+                raise ValueError("iCloud library unavailable")
+            album_id = create_album(lib, reply["title"], authorize=lambda: self._api is api
+                                    and self.capabilities()["canAlbums"] and not self._stop_event.is_set())
+            if self._retired:  # signed out meanwhile: this catalog is someone else's now
+                return
+            self.db.add_created_album(album_id, reply["title"])
+            self._emit({"event": "albums_updated"})
+            result = {**reply, "ok": True, "album_id": album_id}
+        except Exception as exc:
+            if _is_auth_error(exc):
+                self._emit_session_expired()
+            self._log(f"Album create failed: {exc}")
+        finally:
+            with self._favorite_lock:
+                self._album_create_busy = False
             self._emit(result)
 
     def _start_delete(self, msg: dict[str, Any]) -> None:

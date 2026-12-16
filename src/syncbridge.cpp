@@ -145,6 +145,14 @@ int ICloudSource::upload(const QJsonArray &files, bool hold, const QString &albu
     return id;
 }
 
+int ICloudSource::createAlbum(const QString &title) {
+    if (!m_icloudWrites || !m_capabilities.albums || !isRunning() || title.trimmed().isEmpty())
+        return 0;
+    const int id = m_nextId;
+    sendCommand(QStringLiteral("album_create"), {{QStringLiteral("title"), title}});
+    return id;
+}
+
 void ICloudSource::sendUploadIds(const QString &cmd, const QList<qint64> &uploadIds) {
     if (uploadIds.isEmpty() || !isRunning())
         return;
@@ -434,6 +442,12 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
             && obj.value(QStringLiteral("favorite")).isBool()
             && obj.value(QStringLiteral("favorite")).toBool() == m_favoriteValue;
         finishFavorite(matches && obj.value(QStringLiteral("ok")).toBool(false));
+        return;
+    }
+
+    if (event == QLatin1String("album_created")) {
+        emit albumCreated(obj.value(QStringLiteral("id")).toInt(), obj.value(QStringLiteral("ok")).toBool(false),
+                          obj.value(QStringLiteral("album_id")).toString(), obj.value(QStringLiteral("code")).toString());
         return;
     }
 

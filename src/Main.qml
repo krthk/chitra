@@ -999,6 +999,11 @@ ApplicationWindow {
         readonly property bool openAlbumShared: backend.activeView === "album"
                                                 && backend.sharedAlbums.some(a => a.albumId === backend.activeAlbumId)
         function albumAt(x, y) {
+            if (newAlbumDropRow.visible) {
+                const p = newAlbumDropRow.mapFromItem(uploadDrop, x, y)
+                if (p.x >= 0 && p.y >= 0 && p.x < newAlbumDropRow.width && p.y < newAlbumDropRow.height)
+                    return { albumId: "", title: "", kind: "new", expanded: false }
+            }
             for (const list of [userAlbumsListView, sharedAlbumsListView]) {
                 if (!list.visible)
                     continue
@@ -1015,7 +1020,8 @@ ApplicationWindow {
         }
         function track(x, y) {
             const t = albumAt(x, y)
-            if ((t ? t.albumId : "") !== (sidebarTarget ? sidebarTarget.albumId : ""))
+            const key = a => a ? a.kind + "/" + a.albumId : ""
+            if (key(t) !== key(sidebarTarget))
                 sidebarTarget = t
             // Hovering a closed folder opens it, so its albums can take the drop.
             if (sidebarTarget && sidebarTarget.kind === "folder" && !sidebarTarget.expanded)
@@ -1059,7 +1065,9 @@ ApplicationWindow {
                 return
             drop.accept(Qt.CopyAction)
             // A shared album or a folder says why it can't take the files, and nothing is sent.
-            if (drop.hasUrls)
+            if (drop.hasUrls && target && target.kind === "new")
+                backend.uploads.addUrlsToNewAlbum(drop.urls)
+            else if (drop.hasUrls)
                 backend.uploads.addUrls(drop.urls, target ? target.albumId : win.uploadAlbum())
             else
                 backend.uploads.dropWithoutFiles()
@@ -1097,6 +1105,8 @@ ApplicationWindow {
                             return qsTr("Shared albums can’t take photos from Chitra yet.")
                         if (t && t.kind === "folder")
                             return qsTr("Folders hold albums, not photos. Drop on an album inside it.")
+                        if (t && t.kind === "new")
+                            return qsTr("Drop to add %Ln items to a new album", "", uploadDrop.itemCount)
                         const album = t ? t.title : (win.uploadAlbum() !== "" ? backend.activeAlbumTitle : "")
                         if (album !== "" && !backend.canAlbums)
                             return qsTr("Adding to albums is unavailable")
@@ -1462,7 +1472,7 @@ ApplicationWindow {
                             // My Albums section (iCloud user albums & nested folders)
                             Label {
                                 objectName: "myAlbumsHeading"
-                                visible: backend.userAlbums.length > 0
+                                visible: backend.userAlbums.length > 0 || newAlbumDropRow.visible
                                 Layout.topMargin: 6
                                 text: qsTr("My Albums")
                                 font.pixelSize: 11
@@ -1590,6 +1600,46 @@ ApplicationWindow {
                                                 backend.openAlbum(userAlbumDelegate.modelData.sourceId, userAlbumDelegate.modelData.albumId)
                                             }
                                         }
+                                    }
+                                }
+                            }
+
+                            // Only while files are dragged over the window: a drop here makes an album
+                            // for them, after asking for its name (Q29, #237).
+                            Rectangle {
+                                id: newAlbumDropRow
+                                objectName: "newAlbumDropRow"
+                                visible: uploadDrop.containsDrag && backend.canAlbums
+                                readonly property bool isDropTarget: uploadDrop.sidebarTarget !== null
+                                                                     && uploadDrop.sidebarTarget.kind === "new"
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 34
+                                radius: Math.min(4, theme.radius)
+                                color: "transparent"
+                                border.width: isDropTarget ? 2 : 1
+                                border.color: isDropTarget ? theme.accent : (theme.colors.selection || theme.foreground)
+                                Accessible.role: Accessible.StaticText
+                                Accessible.name: qsTr("New Album")
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 10
+                                    anchors.rightMargin: 8
+                                    spacing: 7
+                                    LayoutMirroring.enabled: win.rightToLeft
+                                    LayoutMirroring.childrenInherit: true
+                                    Label {
+                                        Layout.preferredWidth: 22
+                                        horizontalAlignment: Text.AlignHCenter
+                                        text: "+"
+                                        font.pixelSize: 16
+                                        color: newAlbumDropRow.isDropTarget ? theme.accent : (theme.colors.muted || theme.foreground)
+                                    }
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: qsTr("New Album")
+                                        elide: Text.ElideRight
+                                        font.pixelSize: 13
+                                        color: theme.foreground
                                     }
                                 }
                             }
@@ -4440,8 +4490,20 @@ ApplicationWindow {
                     uploadConfirmDialog.close()
             }
         }
-        onOpened: uploadConfirmAddButton.forceActiveFocus(Qt.TabFocusReason)
+        onOpened: {
+            if (uploadConfirmAlbumName.visible) {
+                uploadConfirmAlbumName.text = backend.uploads.confirmAlbumName
+                uploadConfirmAlbumName.selectAll()
+                uploadConfirmAlbumName.forceActiveFocus(Qt.TabFocusReason)
+            } else {
+                uploadConfirmAddButton.forceActiveFocus(Qt.TabFocusReason)
+            }
+        }
         onRejected: backend.uploads.confirm(false)
+        function add() {
+            if (uploadConfirmAddButton.enabled)
+                backend.uploads.confirm(true, uploadConfirmAlbumName.visible ? uploadConfirmAlbumName.text : "")
+        }
 
         contentItem: ColumnLayout {
             spacing: 12
@@ -4455,6 +4517,18 @@ ApplicationWindow {
                 font.bold: true
                 textFormat: Text.PlainText
                 text: backend.uploads.confirmText
+            }
+            // A new album is named here, before anything is made in iCloud (#237).
+            TextField {
+                id: uploadConfirmAlbumName
+                objectName: "uploadConfirmAlbumName"
+                visible: backend.uploads.confirmAlbumName !== ""
+                Layout.fillWidth: true
+                placeholderText: qsTr("Album name")
+                maximumLength: 255
+                selectByMouse: true
+                Accessible.name: qsTr("Album name")
+                onAccepted: uploadConfirmDialog.add()
             }
             Label {
                 Layout.fillWidth: true
@@ -4481,10 +4555,11 @@ ApplicationWindow {
                     id: uploadConfirmAddButton
                     objectName: "uploadConfirmAddButton"
                     text: qsTr("Add")
+                    enabled: !uploadConfirmAlbumName.visible || uploadConfirmAlbumName.text.trim() !== ""
                     focusPolicy: Qt.StrongFocus
                     Keys.onReturnPressed: clicked()
                     Keys.onEnterPressed: clicked()
-                    onClicked: backend.uploads.confirm(true)
+                    onClicked: uploadConfirmDialog.add()
                 }
             }
         }

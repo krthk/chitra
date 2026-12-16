@@ -4,7 +4,8 @@
 It speaks the v8 upload commands and keeps the queue and placeholders with the real
 sidecar's SyncDatabase methods (CHITRA_TEST_SYNC_SRC names sync/src), so the UI sees the
 rows chitra-sync would write. Nothing reaches iCloud: a released file "uploads" by becoming
-an ordinary iCloud asset, or fails when <script>.mode says "fail" (see sync_start for the rest).
+an ordinary iCloud asset, or fails when <script>.mode says "fail" ("create_fails" fails album_create; see
+sync_start for the rest).
 """
 
 import json
@@ -80,6 +81,19 @@ for line in sys.stdin:
               "uploads": [{"upload_id": r["upload_id"], "path": r["path"]} for r in rows]})
         emit({"event": "catalog_batch", "inserted": len(rows), "updated": 0, "deleted": 0})
         run_queue()
+    elif command == "album_create":
+        # Like the real one: the album is in the catalog (and announced) before the answer.
+        log(message)
+        mode_file = script.with_suffix(".mode")
+        if mode_file.exists() and mode_file.read_text().strip() == "create_fails":
+            emit({"event": "album_created", "id": message["id"], "title": message["title"],
+                  "ok": False, "code": "album_create_failed"})
+            continue
+        album_id = f"NEW{message['id']}"
+        db.add_created_album(album_id, message["title"])
+        emit({"event": "albums_updated"})
+        emit({"event": "album_created", "id": message["id"], "title": message["title"], "ok": True,
+              "album_id": album_id})
     elif command in ("upload_release", "upload_retry"):
         log(message)
         for row in db.requeue_uploads(message["upload_ids"],

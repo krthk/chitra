@@ -70,6 +70,28 @@ def _update_int_field(library: Any, asset_id: str, field_name: str, expected_val
                 raise
 
 
+def album_title_ok(title: Any) -> bool:
+    """A title iCloud takes: not blank, no control characters, at most 4096 bytes."""
+    return (isinstance(title, str) and bool(title.strip()) and len(title.encode("utf-8")) <= 4096
+            and not any(ord(c) < 32 or c == "\x7f" for c in title))
+
+
+def create_album(library: Any, title: str, *, authorize: Callable[[], bool] = lambda: True) -> str:
+    """Create a user album at the top level of the library; returns its id.
+
+    Through pyicloud's correlated create, which checks iCloud's acknowledgement and
+    raises when the outcome is uncertain: never retried blindly, since the album may
+    exist. The next album sync shows it if so.
+    """
+    if not authorize():
+        raise ValueError("iCloud writes unavailable")
+    album = library.create_album_correlated(title)
+    album_id = getattr(album, "id", None)
+    if not album_id:
+        raise ValueError("iCloud did not acknowledge the new album")
+    return str(album_id)
+
+
 def add_to_album(library: Any, asset_id: str, album_id: str,
                  *, authorize: Callable[[], bool] = lambda: True) -> None:
     """Make an asset a member of a user album: one CPLContainerRelation, as Photos writes it.

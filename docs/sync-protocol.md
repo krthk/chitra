@@ -90,6 +90,7 @@ returns; pending lookups are coalesced rather than spawning unbounded workers.
 | `cancel_fetches` | `tier`, `asset_ids` | Drop queued downloads the UI no longer needs |
 | `set_favorite` | `source_id`: `icloud`, `asset_id`, `favorite` (bool) | v5. Favorite/unfavorite one photo or video; see write rules below |
 | `delete_asset` | `source_id`: `icloud`, `asset_id` | v7. Soft-delete one photo or video to iCloud Recently Deleted (`CPLAsset.isDeleted = 1`, never expunged) |
+| `album_create` | `title` (non-blank, no control characters, at most 4096 bytes) | v8. Create a user album at the top of the Personal library (needs `canAlbums`). Replies `album_created` |
 | `upload` | `files` (each: `path`, and optional ints `capture_ms`, `tz_offset_sec`, `width`, `height`), `hold` (bool), optional `album_id` | v8. Queue files for upload to the Personal library, and into a user album with `album_id` (needs `canAlbums`); see [Uploads](#uploads-v8). Replies `upload_queued` |
 | `upload_release` | `upload_ids` | v8. The Undo window closed: held files may upload |
 | `upload_retry` | `upload_ids` | v8. Queue failed uploads again |
@@ -129,6 +130,7 @@ requests, and stops requesting further batches while hidden, paused or offline.
 | `hello` | `id`, `protocol` (the sidecar's version), `ok` | Handshake reply |
 | `favorite_result` | `id`, `source_id`, `asset_id`, `favorite`, `ok` (bool), `code` on failure | v5. One terminal result for `set_favorite`; replies echo the request identity and desired state |
 | `delete_result` | `id`, `source_id`, `asset_id`, `ok` (bool), `code` on failure | v7. One terminal result for `delete_asset`; replies echo the request identity |
+| `album_created` | `id`, `title`, `ok`, `album_id` or `code` (`invalid_request`, `writes_unavailable`, `write_busy`, `album_create_failed`) | v8. Reply to `album_create`. On success the album is already in the catalog (`albums_updated` comes first), so an `upload` with this `album_id` is accepted at once. A failed create is never retried by the sidecar: iCloud may have made the album anyway, and the next album sync shows it if so |
 | `upload_queued` | `id`, `ok`, `uploads` (`upload_id`, `path` each, in order) or `code` (`invalid_request`, `writes_unavailable`, `album_unavailable`) | v8. Reply to `upload`. Nothing is queued unless `ok` |
 | `upload_state` | `upload_id`, `path`, `state`, `code` (optional), `asset_id` (with `done` and `duplicate`) | v8. One upload changed state; see [Uploads](#uploads-v8) |
 | `capabilities` | `canFavorite`, `canHide`, `canDelete`, `canUpload`, `canAlbums` (bools) | v2. The writes the UI may offer right now. See below |
@@ -175,7 +177,7 @@ A capability is true only when all of these hold:
 2. **The session is usable**: signed in, not expired, not offline, not blocked by
    Advanced Data Protection.
 3. **The sidecar implements that write.** `canFavorite`, `canDelete`, `canUpload` and
-   `canAlbums` (adding uploads to a user album) are implemented today. Hide remains false. `WRITE_SUPPORT` in `server.py`
+   `canAlbums` (adding uploads to a user album, and creating one) are implemented today. Hide remains false. `WRITE_SUPPORT` in `server.py`
    declares the implemented commands.
 
 When it is sent: after every `hello`, and right after every `auth_state` event. So the UI
@@ -250,7 +252,8 @@ pending work survives restarts, crashes and lost sessions.
   album of the Personal library: shared albums, folders and deleted albums refuse the whole
   command with `album_unavailable`. A photo that iCloud stored but that couldn't join the
   album is still `done` (or `duplicate`), with `code` `album_failed`. A duplicate joins the
-  album too.
+  album too. To upload into a new album, the UI first sends `album_create` and then
+  `upload` with the returned `album_id`.
 - **Duplicates**: a file iCloud already holds is not stored twice; `duplicate` names the
   existing asset. This is also what makes a retry safe after an unclear outcome (a
   timeout after iCloud stored the file, or a crash): the file comes back as a duplicate.

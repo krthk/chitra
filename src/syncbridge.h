@@ -79,6 +79,9 @@ public:
     // its uploadQueued answer carries, or 0 when nothing was sent.
     // albumId: a user album to add the files to (needs canAlbums), else the Library.
     int upload(const QJsonArray &files, bool hold, const QString &albumId = {});
+    // Creates a user album at the top of the Personal library (needs canAlbums). Returns the
+    // request id its albumCreated answer carries, or 0 when nothing was sent.
+    int createAlbum(const QString &title);
     void releaseUploads(const QList<qint64> &uploadIds);
     void retryUploads(const QList<qint64> &uploadIds);
     void discardUploads(const QList<qint64> &uploadIds);
@@ -103,6 +106,7 @@ signals:
     void deleteFinished(bool ok);
     // Empty URL requests the existing complete-download fallback.
     void uploadQueued(int requestId, bool ok, const QString &code, const QList<qint64> &uploadIds);
+    void albumCreated(int requestId, bool ok, const QString &albumId, const QString &code);
     void uploadStateChanged(qint64 uploadId, const QString &state, const QString &code, const QString &path);
     // The upload's placeholder became this iCloud photo (a new one, or the one iCloud already had).
     void uploadReplaced(qint64 uploadId, const QString &assetId);

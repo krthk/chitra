@@ -52,7 +52,9 @@ including in Shared Libraries, and to move them to Recently Deleted. The same sw
 lets you add photos and videos to iCloud: drop files or folders anywhere on the
 window, paste with `Ctrl+V`, or choose **Import…** (`Ctrl+Shift+I`). They go to the open
 album, otherwise the Library; drop on a sidebar album, or use its right-click menu
-(**Add Photos…**, **Add Folder…**, **Paste into Album**), to add to that album. They appear at
+(**Add Photos…**, **Add Folder…**, **Paste into Album**), to add to that album. Dropping
+on **New Album**, which appears in the sidebar while you drag, asks for a name and creates
+the album first. They appear at
 once at their capture date and upload one at a time; `Ctrl+Z` takes a batch back
 within 5 seconds, and folders or more than 50 files ask first. Progress and failed
 uploads (with Retry and Discard) are in the sidebar's iCloud menu, and the queue

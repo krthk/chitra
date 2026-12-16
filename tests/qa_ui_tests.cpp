@@ -2790,6 +2790,46 @@ private slots:
         QTRY_VERIFY2(ui.backend->errorMessage().contains("Shared albums"), qPrintable(ui.backend->errorMessage()));
         QTest::qWait(50);
         QCOMPARE(uploads().size(), 1);
+
+        // While files are over the window a New Album row appears. A drop on it asks for the
+        // album's name first (#237); what is typed names the album, Return adds.
+        auto *newRow = named(ui.root, "newAlbumDropRow");
+        QVERIFY(newRow && !newRow->isVisible());
+        {
+            QMimeData mime;
+            mime.setUrls({QUrl::fromLocalFile(photo)});
+            const QPointF middle(ui.window->width() / 2.0, ui.window->height() / 2.0);
+            QDragEnterEvent enter(middle, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(ui.window, &enter);
+            QTRY_VERIFY(newRow->isVisible() && newRow->height() > 0);
+            const QPointF at = newRow->mapToScene(QPointF(newRow->width() / 2, newRow->height() / 2));
+            QDragMoveEvent move(at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(ui.window, &move);
+            QTRY_COMPARE(label->property("text").toString(), QString("Drop to add 1 item to a new album"));
+            QVERIFY(newRow->property("isDropTarget").toBool());
+            QVERIFY(ui.snapshot("new-album-drop"));
+            QDropEvent drop(at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(ui.window, &drop);
+        }
+        QTRY_VERIFY(!newRow->isVisible());
+        auto *dialog = ui.window->findChild<QObject *>("uploadConfirmDialog");
+        QTRY_VERIFY(dialog && dialog->property("opened").toBool());
+        auto *name = named(ui.root, "uploadConfirmAlbumName");
+        QVERIFY(name && name->isVisible());
+        QTRY_VERIFY(name->hasActiveFocus());
+        QCOMPARE(name->property("text").toString(), QString("New Album"));
+        QVERIFY(ui.snapshot("new-album-name"));
+        for (const char ch : QByteArray("Peaks")) // replaces the selected suggestion
+            pressChar(ui.window, ch);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QTRY_COMPARE(uploads().size(), 2);
+        QString created;
+        for (const QVariant &a : ui.backend->userAlbums())
+            if (a.toMap().value("title").toString() == "Peaks")
+                created = a.toMap().value("albumId").toString();
+        QVERIFY(!created.isEmpty());
+        QCOMPARE(uploads().last().value("album_id").toString(), created);
     }
 
     void uploadDropWithWritesOffSaysWhyAndSendsNothing() {
