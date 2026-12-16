@@ -59,7 +59,7 @@ QString normalizeKey(QString key) {
 }
 
 bool restIsComment(const QString &line, qsizetype pos) {
-    while (pos < line.size() && (line.at(pos) == u' ' || line.at(pos) == u'\t'))
+    while (pos < line.size() && (line.at(pos) == u' ' || line.at(pos) == u'\t' || line.at(pos) == u'\r'))
         ++pos;
     return pos == line.size() || line.at(pos) == u'#';
 }
@@ -421,6 +421,15 @@ QString withValue(const QString &text, const QString &id, const QVariant &value)
     }
     if (insertAt >= 0) {
         lines.insert(insertAt, entry);
+        return lines.join(u'\n');
+    }
+    // No [table], but dotted keys for it before any table: add another dotted key there,
+    // since TOML forbids a [table] header for a table dotted keys already made.
+    for (qsizetype i = 0; i < scanned.size() && scanned.at(i).kind != Line::Table; ++i)
+        if (scanned.at(i).kind == Line::Value && scanned.at(i).id.startsWith(table + u'.'))
+            insertAt = i + 1;
+    if (insertAt >= 0) {
+        lines.insert(insertAt, id + QStringLiteral(" = ") + serialize(*setting, value));
         return lines.join(u'\n');
     }
     QString out = text;

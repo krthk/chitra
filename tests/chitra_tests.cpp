@@ -2774,6 +2774,11 @@ private slots:
         QCOMPARE(v.value("map.tile_url").toString(), QString::fromUtf8("https://t.example/é/{z}"));
         QCOMPARE(v.value("map.tiles_enabled"), QVariant(false));
         QCOMPARE(chitra::cachelimit::fixedBytes(2.5), std::optional<qint64>(qint64(2.5 * chitra::cachelimit::kGiB)));
+        // Saved on Windows: CRLF line ends read the same.
+        v = config::resolve(QString(good).replace("\n", "\r\n"));
+        QVERIFY2(v.warnings.isEmpty(), qPrintable(v.warnings.join('\n')));
+        QCOMPARE(v.value("map.tiles_enabled"), QVariant(false));
+        QCOMPARE(v.value("cache.limit_gb").toDouble(), 1000.0);
 
         const QString bad =
             "[cache]\n"
@@ -2835,6 +2840,9 @@ private slots:
         out = config::withValue("", "map.tile_url", QString("https://x.example/\"q\"\\"));
         QCOMPARE(out, QString("[map]\ntile_url = \"https://x.example/\\\"q\\\"\\\\\"\n"));
         QCOMPARE(config::resolve(out).value("map.tile_url").toString(), QString("https://x.example/\"q\"\\"));
+        // Dotted keys made the table: another dotted key joins them, not a [cache] header.
+        out = config::withValue("cache.prepare_previews = false\n\n[map]\ntiles_enabled = false\n", "cache.limit_gb", 2.0);
+        QCOMPARE(out, QString("cache.prepare_previews = false\ncache.limit_gb = 2\n\n[map]\ntiles_enabled = false\n"));
         out = config::withValue("# just a comment", "icloud.writes", true);
         QCOMPARE(out, QString("# just a comment\n\n[icloud]\nwrites = true\n"));
         // A line it can't read is replaced only when the app sets that very setting; the
