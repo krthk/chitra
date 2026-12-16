@@ -13,11 +13,9 @@
 // Bench-only: not installed, not linked into chitra.
 
 #include <QCoreApplication>
-#include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
 #include <QGuiApplication>
-#include <QStandardPaths>
 #include <QThreadPool>
 #include <QTimer>
 
@@ -94,11 +92,11 @@ int main(int argc, char *argv[]) {
     opts.dataDir = value("--data-dir");
     opts.cacheDir = value("--cache-dir");
     opts.sessionDir = opts.dataDir + QStringLiteral("/session");
-    // bin/bench gives each run its own XDG_CONFIG_HOME. Without a config path the fixed
-    // cache limit bin/bench sets would be ignored, and a cache pass evicting the fixture's
-    // thumbnails would run on the backend's pool during the measured hot paths.
-    opts.configPath = QDir(QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation))
-                          .filePath(QStringLiteral("chitra/config.toml"));
+    // Without a config path the fixed cache limit bin/bench puts in the fixture's
+    // settings.ini would be ignored, and a cache pass evicting the fixture's thumbnails
+    // would run on the backend's pool during the measured hot paths. Kept beside the
+    // fixture, so running this by hand never touches the user's own config.toml.
+    opts.configPath = opts.dataDir + QStringLiteral("/config.toml");
     opts.autoStartICloud = false;
     if (opts.dataDir.isEmpty() || opts.cacheDir.isEmpty()
         || !QFileInfo::exists(opts.dataDir + QStringLiteral("/catalog.db"))) {
