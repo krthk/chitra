@@ -366,5 +366,10 @@
   "Couldn’t create “%1” in iCloud. Nothing was added.": "Kunne ikke oprette “%1” i iCloud. Intet blev tilføjet.",
   "Drop to add %Ln items to a new album": { "one": "Slip for at føje %Ln emne til et nyt album", "other": "Slip for at føje %Ln emner til et nyt album" },
   "Album name": "Albumnavn",
-  "New Album": "Nyt album"
+  "New Album": "Nyt album",
+  "Sample library": "Eksempelbibliotek",
+  "Closes the sample library and opens Chitra to sign in": "Lukker eksempelbiblioteket og åbner Chitra, så du kan logge ind",
+  "Explore Sample Library": "Udforsk eksempelbibliotek",
+  "Opens a sample library without signing in. Nothing in it is kept.": "Åbner et eksempelbibliotek uden at logge ind. Intet i det gemmes.",
+  "Could not open the sample library: %1": "Kunne ikke åbne eksempelbiblioteket: %1"
 }
