@@ -375,9 +375,6 @@ struct UiHarness {
     QQuickItem *root = nullptr;
     QString artifactPrefix;
     bool initialized = false;
-    // experimental.local_folders (F0.7). On by default here because the workflow fixtures
-    // seed synthetic kind='local' sources; the F0.7 tests set it per row.
-    bool localFolders = true;
     bool icloudWrites = false;
 
     ~UiHarness() {
@@ -422,7 +419,6 @@ struct UiHarness {
         options.sessionDir = dir.filePath("session");
         options.syncExecutable = syncExecutable;
         options.autoStartICloud = autoStartICloud;
-        options.localFolders = localFolders;
         options.icloudWrites = icloudWrites;
         backend = std::make_unique<chitra::Backend>(options, &picker);
         modelTester = std::make_unique<QAbstractItemModelTester>(
@@ -641,13 +637,8 @@ bool seedFewYearsCatalog(const QString &dataDir, const QString &rootDir) {
     return db.syncLocalAssets(source.sourceId, assets);
 }
 
-// F0.7 fixture: 12 iCloud photos (Nov 2026, blue cached thumbnails, no favorites) plus a
-// parked local folder of 4 red photos: 3 in Dec 2026 and 1 in Oct 2026, with a favorite in
-// each of those months. The local source has no rootPath, so the flag-on run shows exactly
-// these rows instead of rescanning a folder. Favorites spans 2 months whenever All does, so
-// switching views never moves the scrubber across its 1-month threshold, which has its own
-// own regression test (scrubberHasNoBindingLoopWhenMonthCountCrossesOne).
-bool seedICloudWithParkedLocalFolder(const QString &dataDir, const QString &rootDir) {
+// 12 iCloud photos from Nov 2026 with blue cached thumbnails and no favorites.
+bool seedCachedICloudPhotos(const QString &dataDir, const QString &rootDir) {
     chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
     if (!db.open())
         return false;
@@ -655,12 +646,7 @@ bool seedICloudWithParkedLocalFolder(const QString &dataDir, const QString &root
     icloud.sourceId = "icloud";
     icloud.kind = "icloud";
     icloud.label = "iCloud Photos";
-    chitra::SourceInfo parked;
-    parked.sourceId = "local:parked";
-    parked.kind = "local";
-    parked.label = "Parked Folder";
-    parked.configJson = "{}";
-    if (!db.upsertSource(icloud) || !db.upsertSource(parked))
+    if (!db.upsertSource(icloud))
         return false;
 
     QImage blue(96, 72, QImage::Format_RGB32);
@@ -686,25 +672,7 @@ bool seedICloudWithParkedLocalFolder(const QString &dataDir, const QString &root
         cloud.push_back(a);
     }
 
-    const QString redPath = QDir(rootDir).filePath("parked-red.png");
-    if (!saveSolidPng(redPath, QColor("#d02040")))
-        return false;
-    QVector<chitra::LightAsset> local;
-    for (int i = 0; i < 4; ++i) {
-        chitra::LightAsset a;
-        a.sourceId = parked.sourceId;
-        a.assetId = QString("parked-%1").arg(i);
-        a.filename = a.assetId + ".png";
-        a.localPath = redPath;
-        const QDate day = i < 3 ? QDate(2026, 12, 5) : QDate(2026, 10, 5);
-        a.localDay = day.year() * 10000 + day.month() * 100 + day.day();
-        a.captureEpochMs = QDateTime(day, QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch() - i * 1000;
-        a.flags = chitra::FlagLocal | (i == 0 || i == 3 ? chitra::FlagFavorite : 0);
-        a.width = 96;
-        a.height = 72;
-        local.push_back(a);
-    }
-    return db.syncLocalAssets(icloud.sourceId, cloud) && db.syncLocalAssets(parked.sourceId, local);
+    return db.syncLocalAssets(icloud.sourceId, cloud);
 }
 
 // F0.8c fixture: 4 iCloud photos from Nov 2026 (green cached thumbnails) and 4 from
@@ -1064,10 +1032,9 @@ private slots:
             QTemporaryDir script;
             QVERIFY(syncStatusState(script.path(), "resuming", "idle"));
             UiHarness ui;
-            ui.localFolders = false;
             QVERIFY(ui.init("auth-startup-" + QString::fromLatin1(QTest::currentDataTag())
                                 + (cachedLibrary ? "-cached" : "-empty"), language, light,
-                            cachedLibrary ? seedICloudWithParkedLocalFolder
+                            cachedLibrary ? seedCachedICloudPhotos
                                           : std::function<bool(const QString &, const QString &)>(),
                             syncStatusSidecar(script.path()), true));
             QTRY_COMPARE(ui.backend->authState(), QString("resuming"));
@@ -2323,7 +2290,7 @@ private slots:
             "    elif msg.get('cmd') == 'shutdown':\n"
             "        break\n"));
         QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        QVERIFY(ui.init("workflow-drag-out-wait", "en", false, seedICloudWithParkedLocalFolder, fakeSync, true));
+        QVERIFY(ui.init("workflow-drag-out-wait", "en", false, seedCachedICloudPhotos, fakeSync, true));
         QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
         int launches = 0;
         ui.backend->setDragLauncher([&](const QList<QUrl> &, const QImage &) { ++launches; });
@@ -2401,7 +2368,7 @@ private slots:
             "    elif msg.get('cmd') == 'shutdown':\n"
             "        break\n"));
         QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        QVERIFY(ui.init("workflow-export-failure", "en", false, seedICloudWithParkedLocalFolder, fakeSync, true));
+        QVERIFY(ui.init("workflow-export-failure", "en", false, seedCachedICloudPhotos, fakeSync, true));
         QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
         for (const char *id : {"icloud|cloud-0", "icloud|cloud-1", "icloud|cloud-2"}) {
             QTRY_VERIFY(ui.visibleTile(id));
@@ -2420,88 +2387,6 @@ private slots:
         QVERIFY(ui.snapshot("toast"));
         click(ui.window, named(ui.root, "toastDismissButton"));
         QTRY_VERIFY(!toast->isVisible());
-        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
-    }
-
-    // 3. Empty state, Add Local Folder (empty & sidebar), source filtering, Refresh, Remove folder (×), cancel.
-    void sidebarSourcesLocalFoldersAndEmptyState() {
-        UiHarness ui;
-        const auto failureShot = qScopeGuard([&] {
-            if (QTest::currentTestFailed())
-                ui.snapshot("failure");
-        });
-        QVERIFY(ui.init("workflow-sources"));
-
-        const QString folderA = ui.dir.filePath("folder-alpha");
-        const QString folderB = ui.dir.filePath("folder-beta");
-        QVERIFY(QDir().mkpath(folderA) && QDir().mkpath(folderB));
-        for (int i = 0; i < 3; ++i)
-            QVERIFY(saveSolidPng(QDir(folderA).filePath(QString("green-%1.png").arg(i)), QColor("#208050")));
-        for (int i = 0; i < 2; ++i)
-            QVERIFY(saveSolidPng(QDir(folderB).filePath(QString("blue-%1.png").arg(i)), QColor("#2050d0")));
-
-        // Verify empty state renders cleanly on empty catalog.
-        auto *emptyState = named(ui.root, "emptyState");
-        QVERIFY(emptyState && emptyState->isVisible());
-        QCOMPARE(ui.backend->totalCount(), 0);
-        QVERIFY(ui.snapshot("empty-state"));
-
-        // Cancel picker from empty state -> remains empty without errors.
-        ui.picker.enqueueCancelDir();
-        click(ui.window, named(ui.root, "emptyAddFolderButton"));
-        QTest::qWait(50);
-        QCOMPARE(ui.backend->totalCount(), 0);
-        QVERIFY(emptyState->isVisible());
-
-        // Add folderA via empty-state button -> scans 3 green photos, hides empty state.
-        ui.picker.enqueueDirectory(folderA);
-        click(ui.window, named(ui.root, "emptyAddFolderButton"));
-        QTRY_COMPARE(ui.backend->totalCount(), 3);
-        QTRY_VERIFY(!emptyState->isVisible());
-
-        // Add folderB via sidebar button -> total grows to 5 across two local sources.
-        ui.picker.enqueueDirectory(folderB);
-        click(ui.window, named(ui.root, "addFolderButton"));
-        QTRY_COMPARE(ui.backend->totalCount(), 5);
-
-        // Click folderB in sourcesList -> filters grid to folderB's 2 blue photos.
-        auto *sourcesList = named(ui.root, "sourcesList");
-        QVERIFY(sourcesList);
-        auto findSourceDelegate = [&](const QString &label) {
-            return findItem(sourcesList, [&](QQuickItem *i) {
-                const auto data = mapProperty(i, "modelData");
-                return data.value("label").toString() == label && i->isVisible() && i->height() > 0;
-            });
-        };
-        QTRY_VERIFY(findSourceDelegate("folder-beta") != nullptr);
-        auto *betaDelegate = findSourceDelegate("folder-beta");
-        click(ui.window, betaDelegate);
-        QTRY_COMPARE(ui.backend->totalCount(), 2);
-        const QString betaSourceId = ui.backend->activeSourceId();
-        QVERIFY(betaSourceId.startsWith("local:"));
-        const QVariantMap firstBeta = ui.backend->rowModel()->assetAt(0);
-        QVERIFY(firstBeta.value("filename").toString().startsWith("blue-"));
-        ui.verifyTileRenderedColor(firstBeta.value("compositeKey").toString(), isBluePixel, "folder-beta blue tile");
-
-        // Click All Photos -> returns to all 5 items.
-        click(ui.window, named(ui.root, "navAll"));
-        QTRY_COMPARE(ui.backend->totalCount(), 5);
-        QCOMPARE(ui.backend->activeSourceId(), QString());
-
-        // Click Refresh button -> runs cleanly with zero errors/warnings.
-        click(ui.window, named(ui.root, "refreshButton"));
-        QTest::qWait(100);
-        QCOMPARE(ui.backend->errorMessage(), QString());
-
-        // Click × removeSourceButton inside folder-beta delegate -> removes folderB cleanly.
-        betaDelegate = findSourceDelegate("folder-beta");
-        QVERIFY(betaDelegate);
-        auto *removeBtn = named(betaDelegate, "removeSourceButton");
-        QVERIFY(removeBtn && removeBtn->isVisible());
-        click(ui.window, removeBtn);
-        QTRY_COMPARE(ui.backend->totalCount(), 3);
-        QTRY_VERIFY(findSourceDelegate("folder-beta") == nullptr);
-        QVERIFY(findSourceDelegate("folder-alpha") != nullptr);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
@@ -3793,194 +3678,7 @@ private slots:
         ui.verifyTileRenderedColor("local:scale|2019-03-0", isRedPixel, "Scale Favorites March 2019 red");
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
-    // 8. F0.7 experimental.local_folders: every local-folder entry point and the parked local
-    //    source's rows are hidden when off and back when on, with real window input, the row
-    //    model under QAbstractItemModelTester, and the dark/light/Danish/Arabic-RTL matrix in
-    //    release mode. Off never deletes the parked rows.
-    void localFoldersFlagEntryPointsAndRows_data() {
-        QTest::addColumn<bool>("localFolders");
-        QTest::addColumn<QString>("language");
-        QTest::addColumn<bool>("light");
-        for (const bool on : {false, true}) {
-            const QString flag = on ? "f07-on" : "f07-off";
-            QTest::newRow(qPrintable(flag + "-dark-en")) << on << QString("en") << false;
-            if (qEnvironmentVariable("CHITRA_QA_MATRIX") == "full") {
-                QTest::newRow(qPrintable(flag + "-light-en")) << on << QString("en") << true;
-                QTest::newRow(qPrintable(flag + "-dark-da")) << on << QString("da") << false;
-                QTest::newRow(qPrintable(flag + "-light-ar-rtl")) << on << QString("ar") << true;
-            }
-        }
-    }
 
-    void localFoldersFlagEntryPointsAndRows() {
-        QFETCH(bool, localFolders);
-        QFETCH(QString, language);
-        QFETCH(bool, light);
-
-        UiHarness ui;
-        const auto failureShot = qScopeGuard([&] {
-            if (QTest::currentTestFailed())
-                ui.snapshot("failure");
-        });
-        ui.localFolders = localFolders;
-        QVERIFY(ui.init(QString::fromLatin1(QTest::currentDataTag()), language, light, seedICloudWithParkedLocalFolder));
-        QCOMPARE(ui.backend->localFoldersEnabled(), localFolders);
-        QCOMPARE(ui.theme->light(), light);
-        QCOMPARE(QGuiApplication::layoutDirection(), language == "ar" ? Qt::RightToLeft : Qt::LeftToRight);
-        auto tr = [&](const char *text) {
-            const QString translated = ui.translator->translate("Main", text);
-            return translated.isEmpty() ? QString::fromUtf8(text) : translated;
-        };
-
-        // Row model: exactly the fixture's iCloud rows when off; the parked rows on top when on.
-        const int expectedAll = localFolders ? 16 : 12;
-        QCOMPARE(ui.backend->totalCount(), expectedAll);
-        QCOMPARE(ui.backend->allCount(), expectedAll);
-        QCOMPARE(ui.backend->favoritesCount(), localFolders ? 2 : 0);
-        int parkedRows = 0;
-        QCOMPARE(ui.backend->rowModel()->loadedCount(), expectedAll);
-        for (int i = 0; i < ui.backend->totalCount(); ++i) {
-            const chitra::LightAsset a = ui.backend->rowModel()->assetDetail(i);
-            if (a.sourceId == QLatin1String("local:parked"))
-                ++parkedRows;
-            else
-                QCOMPARE(a.sourceId, QString("icloud"));
-        }
-        QCOMPARE(parkedRows, localFolders ? 4 : 0);
-        QCOMPARE(ui.backend->rowModel()->assetDetail(0).sourceId,
-                 QString(localFolders ? "local:parked" : "icloud"));
-
-        // What is drawn: blue iCloud tiles always; the red parked tiles only when on.
-        ui.verifyTileRenderedColor("icloud|cloud-0", isBluePixel, "iCloud blue tile");
-        if (localFolders)
-            ui.verifyTileRenderedColor("local:parked|parked-0", isRedPixel, "parked local red tile");
-        else
-            QVERIFY(ui.visibleTile("local:parked|parked-0") == nullptr);
-
-        // Sidebar: the parked source and Add Local Folder only when on; sign-in stays reachable.
-        auto *sourcesList = named(ui.root, "sourcesList");
-        QVERIFY(sourcesList);
-        QTRY_COMPARE(sourcesList->property("count").toInt(), localFolders ? 2 : 1);
-        auto findSourceDelegate = [&](const QString &label) {
-            return findItem(sourcesList, [&](QQuickItem *i) {
-                return mapProperty(i, "modelData").value("label").toString() == label
-                    && i->isVisible() && i->height() > 0;
-            });
-        };
-        QVERIFY(findSourceDelegate("iCloud Photos") != nullptr);
-        QCOMPARE(findSourceDelegate("Parked Folder") != nullptr, localFolders);
-        auto *addFolder = named(ui.root, "addFolderButton");
-        QVERIFY(addFolder);
-        QCOMPARE(addFolder->isVisible(), localFolders);
-        QVERIFY(inViewport(named(ui.root, "sidebarSignInButton"), ui.root));
-        QVERIFY(ui.snapshot("sidebar"));
-
-        // O through the window: opens the folder picker only when on.
-        const int pickerBefore = ui.picker.directoryRequests;
-        ui.picker.enqueueCancelDir();
-        pressChar(ui.window, 'O');
-        QTest::qWait(50);
-        QCOMPARE(ui.picker.directoryRequests - pickerBefore, localFolders ? 1 : 0);
-        QCOMPARE(ui.backend->totalCount(), expectedAll);
-
-        // ? overlay: the O row is listed only when on.
-        pressChar(ui.window, '?');
-        auto *help = ui.window->findChild<QObject *>("help");
-        QVERIFY(help);
-        QTRY_VERIFY(help->property("opened").toBool());
-        auto *helpContent = qvariant_cast<QQuickItem *>(help->property("contentItem"));
-        auto *shortcutRows = named(helpContent, "shortcutRows");
-        QVERIFY(shortcutRows);
-        const QVariant shortcutModel = shortcutRows->property("model");
-        const QVariantList shortcuts = shortcutModel.canConvert<QJSValue>()
-            ? shortcutModel.value<QJSValue>().toVariant().toList() : shortcutModel.toList();
-        QStringList keys;
-        for (const QVariant &shortcut : shortcuts)
-            keys << shortcut.toMap().value("keys").toString();
-        QCOMPARE(keys.contains("O"), localFolders);
-        QVERIFY(keys.contains("F"));
-        const QString addLocalText = tr("Add local folder");
-        auto *addLocalRow = findItem(helpContent, [&](QQuickItem *i) {
-            return i->property("text").toString() == addLocalText && i->isVisible();
-        });
-        QCOMPARE(addLocalRow != nullptr, localFolders);
-        QVERIFY(ui.snapshot("shortcuts"));
-        pressKey(ui.window, Qt::Key_Escape);
-        QTRY_VERIFY(!help->property("visible").toBool());
-
-        // Favorites: the parked favorites are the only ones, so off shows the iCloud-only empty state.
-        click(ui.window, named(ui.root, "navFavorites"));
-        QTRY_COMPARE(ui.backend->activeView(), QString("favorites"));
-        auto *emptyState = named(ui.root, "emptyState");
-        QVERIFY(emptyState);
-        if (localFolders) {
-            QTRY_COMPARE(ui.backend->totalCount(), 2);
-            ui.verifyTileRenderedColor("local:parked|parked-0", isRedPixel, "parked favorite red tile");
-            QVERIFY(!emptyState->isVisible());
-        } else {
-            QTRY_COMPARE(ui.backend->totalCount(), 0);
-            QTRY_VERIFY(emptyState->isVisible());
-            auto *hint = named(ui.root, "emptyHint");
-            QVERIFY(hint);
-            QCOMPARE(hint->property("text").toString(), tr("Sign in to iCloud Photos to start browsing."));
-            if (language == "da")
-                QVERIFY(hint->property("text").toString() != QString("Sign in to iCloud Photos to start browsing."));
-            QVERIFY(!named(ui.root, "emptyAddFolderButton")->isVisible());
-            auto *emptySignIn = named(ui.root, "emptySignInButton");
-            QVERIFY(inViewport(emptySignIn, ui.root));
-            QVERIFY(ui.snapshot("empty-favorites"));
-            click(ui.window, emptySignIn);
-            auto *signIn = ui.window->findChild<QObject *>("signInDialog");
-            QVERIFY(signIn);
-            QTRY_VERIFY(signIn->property("opened").toBool());
-            pressKey(ui.window, Qt::Key_Escape);
-            QTRY_VERIFY(!signIn->property("visible").toBool());
-        }
-        click(ui.window, named(ui.root, "navAll"));
-        QTRY_COMPARE(ui.backend->activeView(), QString("all"));
-        QTRY_COMPARE(ui.backend->totalCount(), expectedAll);
-
-        // Narrow window: same entry points, nothing pushed out of reach.
-        if (isOffscreenPlatform()) {
-            QSignalSpy rendered(ui.window, &QQuickWindow::frameSwapped);
-            ui.window->resize(QSize(760, 540));
-            ui.window->update();
-            QVERIFY(rendered.wait(2000));
-            QTRY_COMPARE(ui.window->size(), QSize(760, 540));
-            QCOMPARE(named(ui.root, "addFolderButton")->isVisible(), localFolders);
-            QVERIFY(inViewport(named(ui.root, "sidebarSignInButton"), ui.root));
-            // Wait for the reflowed tiles' real pixels, so the snapshot isn't of loading placeholders.
-            if (localFolders)
-                ui.verifyTileRenderedColor("local:parked|parked-0", isRedPixel, "narrow parked red tile");
-            else
-                ui.verifyTileRenderedColor("icloud|cloud-0", isBluePixel, "narrow iCloud blue tile");
-            QVERIFY(ui.snapshot("narrow"));
-        }
-
-        if (localFolders) {
-            // On: the parked source filters by click, and Add Local Folder still adds a folder.
-            click(ui.window, findSourceDelegate("Parked Folder"));
-            QTRY_COMPARE(ui.backend->activeSourceId(), QString("local:parked"));
-            QTRY_COMPARE(ui.backend->totalCount(), 4);
-            click(ui.window, named(ui.root, "navAll"));
-            QTRY_COMPARE(ui.backend->totalCount(), 16);
-            const QString folder = ui.dir.filePath("added");
-            QVERIFY(QDir().mkpath(folder));
-            QVERIFY(saveSolidPng(QDir(folder).filePath("green-0.png"), QColor("#208050")));
-            QVERIFY(saveSolidPng(QDir(folder).filePath("green-1.png"), QColor("#208050")));
-            ui.picker.enqueueDirectory(folder);
-            click(ui.window, named(ui.root, "addFolderButton"));
-            QTRY_COMPARE(ui.backend->totalCount(), 18);
-        } else {
-            // Off: the parked source's rows are still in the catalog, untouched.
-            chitra::CatalogDb db(ui.dir.filePath("data/catalog.db"));
-            QVERIFY(db.open());
-            QCOMPARE(db.countAssets("local:parked"), 4);
-            QCOMPARE(db.countAssets("local:parked", true), 2);
-        }
-
-        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
-    }
     // Found during F0.7 QA: when a view switch moved the month count across 1, the scrubber's
     // width changed the column count, setColumns re-emitted the buckets (they carry rows), and
     // the timeline's visibility, which read them, re-triggered the width: QML logged a binding
@@ -4355,7 +4053,6 @@ private slots:
 
     void albumsSidebarFolderToggleAndAlbumFiltering() {
         UiHarness ui;
-        ui.localFolders = false;
         QString kyotoImgPath;
         QString sharedImgPath;
         QVERIFY(ui.init("albums", "en", false, [&](const QString &dataDir, const QString &rootDir) {
@@ -4458,7 +4155,6 @@ private slots:
         };
 
         UiHarness ui;
-        ui.localFolders = false;
         QVERIFY(ui.init("untrusted-names", "en", false, [&](const QString &dataDir, const QString &) {
             chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
             if (!db.open())
@@ -4772,7 +4468,6 @@ private slots:
         QFETCH(QString, language);
         QFETCH(bool, light);
         UiHarness ui;
-        ui.localFolders = false;
         QVERIFY(ui.init("map-filmstrip-" + QString::fromLatin1(QTest::currentDataTag()), language, light,
                         [](const QString &dataDir, const QString &rootDir) {
             chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
@@ -4887,7 +4582,6 @@ private slots:
 
     void mapViewClusterZoomDrawerAndViewerRoundTrip() {
         UiHarness ui;
-        ui.localFolders = false;
         QVERIFY(ui.init("map", "en", false, [&](const QString &dataDir, const QString &rootDir) {
             const QString cacheDir = QDir(rootDir).filePath("cache");
             QDir().mkpath(cacheDir);
@@ -5087,7 +4781,6 @@ private slots:
 
     void mapViewLightThemeBasemap() {
         UiHarness ui;
-        ui.localFolders = false;
         QVERIFY(ui.init("map-light", "en", /*light=*/true, [&](const QString &dataDir, const QString &rootDir) {
             const QString cacheDir = QDir(rootDir).filePath("cache");
             QDir().mkpath(cacheDir);
@@ -5172,7 +4865,6 @@ private slots:
     // to the map, so assert on the chosen place and where the map went.
     void mapPlaceSearchResultsNavigate() {
         UiHarness ui;
-        ui.localFolders = false;
         QVERIFY(ui.init("map-search-navigate", "en", false, [](const QString &dataDir, const QString &) {
             chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
             return db.open() && db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0});
@@ -5248,7 +4940,6 @@ private slots:
         QFETCH(QString, language);
         QFETCH(bool, light);
         UiHarness ui;
-        ui.localFolders = false;
         QVERIFY(ui.init("map-search-" + QString::fromLatin1(QTest::currentDataTag()), language, light,
                         [&](const QString &dataDir, const QString &rootDir) {
                             const QString cacheDir = QDir(rootDir).filePath("cache");
@@ -5967,7 +5658,6 @@ private slots:
         QFETCH(QString, language);
         QFETCH(bool, light);
         UiHarness ui;
-        ui.localFolders = false;
         QString lateCoverPath;
         QString dbPath;
         QVERIFY(ui.init("albums-sort-" + language, language, light, [&](const QString &dataDir, const QString &rootDir) {
@@ -6157,7 +5847,6 @@ private slots:
             if (QTest::currentTestFailed())
                 ui.snapshot("failure");
         });
-        ui.localFolders = false;
         QVERIFY(ui.init(QStringLiteral("info-drawer-%1").arg(QTest::currentDataTag()), language, light,
                         seedInfoCatalog));
         chitra::InfoPanel *info = ui.backend->info();
@@ -6245,7 +5934,6 @@ private slots:
             if (QTest::currentTestFailed())
                 ui.snapshot("failure");
         });
-        ui.localFolders = false;
         QVERIFY(ui.init(QStringLiteral("nav-history-%1").arg(QTest::currentDataTag()), language, light,
                         seedInfoCatalog));
         ui.backend->info()->setPeekHoldMs(60 * 60 * 1000); // I below is a tap, however slow the machine
@@ -6366,7 +6054,6 @@ private slots:
     // Switching photos swaps the drawer in one step: the map never collapses or blanks on the way.
     void infoDrawerSwitchesPhotosWithoutFlicker() {
         UiHarness ui;
-        ui.localFolders = false;
         QVERIFY(ui.init("info-switch", "en", false, [](const QString &dataDir, const QString &rootDir) {
             if (!seedInfoCatalog(dataDir, rootDir))
                 return false;
@@ -6787,7 +6474,6 @@ private slots:
 
     void placesSearchDoesNotTriggerGlobalShortcutsAndKeysOpenDialogs() {
         UiHarness ui;
-        ui.localFolders = false;
         QVERIFY(ui.init("places-search", "en", false, [&](const QString &dataDir, const QString &rootDir) {
             const QString cacheDir = QDir(rootDir).filePath("cache");
             const QString thumbPath = QDir(cacheDir).filePath("thumbs/g1/01/geo1.png");
@@ -7388,7 +7074,6 @@ private slots:
         // Part A: Corrupt & missing local photos + keyboard Retry + focus recovery.
         {
             UiHarness ui;
-            ui.localFolders = true;
             QString corruptPath;
             QString missingPath;
             QVERIFY(ui.init("corner-local-errors", "en", false, [&](const QString &dataDir, const QString &rootDir) {

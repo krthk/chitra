@@ -482,7 +482,6 @@ ApplicationWindow {
         enabled: !win.typing && backend.viewerOpen && !win.viewerIsVideo
         onActivated: viewerZoom.zoomActual()
     }
-    Shortcut { sequence: "O"; enabled: backend.localFoldersEnabled && !win.typing; onActivated: backend.addLocalFolder() }
     Shortcut { sequence: "D"; enabled: !win.typing; onActivated: debugDialog.opened ? debugDialog.close() : debugDialog.open() }
     Shortcut { sequence: "1"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0; onActivated: backend.gridGranularity = "years" }
     Shortcut { sequence: "2"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0; onActivated: backend.gridGranularity = "months" }
@@ -957,7 +956,7 @@ ApplicationWindow {
             anchors.fill: parent
             spacing: 0
 
-            // Left collapsible sidebar: Library views + Sources (iCloud & Local Folders).
+            // Left collapsible sidebar: Library views + Sources.
             Rectangle {
                 id: sidebar
                 objectName: "sidebar"
@@ -1567,47 +1566,10 @@ ApplicationWindow {
                                             font.pixelSize: 12
                                             color: sourceDelegate.isActiveSource ? theme.foreground : (theme.colors.muted || theme.foreground)
                                         }
-                                        Rectangle {
-                                            objectName: "removeSourceButton"
-                                            visible: sourceDelegate.modelData.kind === "local"
-                                            Layout.preferredWidth: 20
-                                            Layout.preferredHeight: 20
-                                            radius: Math.min(4, theme.radius)
-                                            color: removeMouse.containsMouse ? theme.background : "transparent"
-
-                                            Label {
-                                                anchors.centerIn: parent
-                                                text: "×"
-                                                font.pixelSize: 13
-                                                color: removeMouse.containsMouse
-                                                       ? theme.foreground
-                                                       : (sourceDelegate.isActiveSource ? theme.foreground : (theme.colors.muted || theme.foreground))
-                                            }
-
-                                            MouseArea {
-                                                id: removeMouse
-                                                anchors.fill: parent
-                                                hoverEnabled: true
-                                                onClicked: backend.removeLocalFolder(sourceDelegate.modelData.sourceId)
-                                            }
-
-                                            ToolTip.visible: removeMouse.containsMouse
-                                            ToolTip.delay: 400
-                                            ToolTip.text: qsTr("Remove folder")
-                                        }
                                     }
                                 }
                             }
                         }
-                    }
-
-                    SecondaryButton {
-                        id: addFolderBtn
-                        objectName: "addFolderButton"
-                        visible: backend.localFoldersEnabled
-                        Layout.fillWidth: true
-                        text: qsTr("Add Local Folder")
-                        onClicked: backend.addLocalFolder()
                     }
 
                     PrimaryButton {
@@ -2570,7 +2532,7 @@ ApplicationWindow {
 
                                 Label {
                                     objectName: "emptyHint"
-                                    visible: win.signInAvailable || backend.localFoldersEnabled
+                                    visible: win.signInAvailable
                                              || backend.authState === "sidecar_missing"
                                              || (backend.authState === "authenticated" && backend.syncBusy)
                                     Layout.fillWidth: true
@@ -2585,9 +2547,7 @@ ApplicationWindow {
                                             return backend.syncBusy
                                                 ? qsTr("Syncing your library…")
                                                 : qsTr("Photos matching this view will appear here.")
-                                        return backend.localFoldersEnabled
-                                            ? qsTr("Sign in to iCloud Photos or add a local folder to start browsing.")
-                                            : qsTr("Sign in to iCloud Photos to start browsing.")
+                                        return qsTr("Sign in to iCloud Photos to start browsing.")
                                     }
                                 }
 
@@ -2607,13 +2567,6 @@ ApplicationWindow {
                                                     ? qsTr("Choose…")
                                                     : qsTr("Sign in to iCloud")))
                                         onClicked: win.openAuthentication()
-                                    }
-
-                                    SecondaryButton {
-                                        objectName: "emptyAddFolderButton"
-                                        visible: backend.localFoldersEnabled
-                                        text: qsTr("Add Local Folder")
-                                        onClicked: backend.addLocalFolder()
                                     }
                                 }
                             }
@@ -4575,12 +4528,11 @@ ApplicationWindow {
                             { keys: "I", action: qsTr("Show or hide photo info; hold to peek") },
                             { keys: "Menu / Shift+F10", action: qsTr("Open context menu") },
                             { keys: "S", action: qsTr("Toggle sidebar") },
-                            { keys: "O", action: qsTr("Add local folder"), localFolders: true },
                             { keys: "D", action: qsTr("Diagnostics and cache") },
                             { keys: "Esc", action: qsTr("Fit photo, close viewer, or clear selection") },
                             { keys: "?", action: qsTr("Show or hide the shortcuts") },
                             { keys: "Q", action: qsTr("Quit") }
-                        ].filter(row => !row.localFolders || backend.localFoldersEnabled)
+                        ]
                         delegate: RowLayout {
                             required property var modelData
                             spacing: 20

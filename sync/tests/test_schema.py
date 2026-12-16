@@ -157,6 +157,31 @@ class MigrateTests(unittest.TestCase):
                 query(self.db, f"PRAGMA table_xinfo({table})"), query(fresh, f"PRAGMA table_xinfo({table})"), table
             )
 
+    def test_upgrade_removes_only_the_retired_local_folder_rows(self) -> None:
+        schema.migrate(self.db, migrations=migration_set(self.tmp, V01))
+        conn = sqlite3.connect(str(self.db))
+        conn.executescript(
+            SAMPLE_ROWS
+            + """
+            INSERT INTO sources (source_id, kind, label) VALUES
+                ('icloud', 'icloud', 'iCloud Photos'), ('local:abc', 'local', 'Pictures');
+            INSERT INTO masters (source_id, master_id, thumb_checksum) VALUES ('local:abc', 'L_m', 'lt1');
+            INSERT INTO assets (source_id, asset_id, master_id, local_path) VALUES
+                ('local:abc', 'L_a', 'L_m', '/home/u/Pictures/a.jpg'),
+                ('local:abc', 'L_b', '', '/home/u/Pictures/b.jpg');
+            INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES
+                ('lt1', 'thumb', 'thumbs/lt/lt1.jpg'), ('local:abc|L_b', 'thumb', 'thumbs/lb.jpg'),
+                ('t1', 'thumb', 'thumbs/t1.jpg'), ('m1', 'display', 'display/m1.jpg');
+            """
+        )
+        conn.commit()
+        conn.close()
+        schema.migrate(self.db)
+        self.assertEqual(query(self.db, "SELECT source_id FROM sources"), [("icloud",)])
+        self.assertEqual(query(self.db, "SELECT source_id, asset_id FROM assets"), [("icloud", "A_img")])
+        self.assertEqual(query(self.db, "SELECT source_id, master_id FROM masters"), [("icloud", "M_img")])
+        self.assertEqual(query(self.db, "SELECT cache_key FROM cache_entries ORDER BY 1"), [("m1",), ("t1",)])
+
     def test_pre_release_catalog_is_refused_untouched(self) -> None:
         conn = sqlite3.connect(str(self.db))
         conn.execute("CREATE TABLE assets (asset_id TEXT)")

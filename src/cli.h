@@ -16,8 +16,4 @@ QString findSyncExecutable(const QString &appDir);
 // Runs the CLI command and returns its process exit code.
 int run(int argc, char *argv[]);
 
-// Printed to stderr when `chitra /path/to/folder` is used while experimental.local_folders
-// is off; the window then opens the iCloud library as a normal launch (F0.7).
-const char *localFoldersDisabledMessage();
-
 } // namespace cli

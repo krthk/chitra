@@ -399,7 +399,7 @@ void MapController::setTilesEnabled(bool enabled) {
     recomputeViewport();
 }
 
-void MapController::loadFromCatalog(bool includeLocal, bool autoFit) {
+void MapController::loadFromCatalog(bool autoFit) {
     const int gen = m_loadGen.fetch_add(1) + 1;
     if (!m_loading) {
         m_loading = true;
@@ -409,7 +409,7 @@ void MapController::loadFromCatalog(bool includeLocal, bool autoFit) {
         CatalogDb db(m_dbPath);
         QVector<GeoAsset> loaded;
         if (db.open())
-            loaded = db.loadGeoAssets(includeLocal);
+            loaded = db.loadGeoAssets();
         applyLoadedAssets(std::move(loaded), autoFit);
         return;
     }
@@ -417,13 +417,13 @@ void MapController::loadFromCatalog(bool includeLocal, bool autoFit) {
     auto locker = std::make_shared<QEventLoopLocker>();
     QPointer<MapController> self(this);
     const QString dbPath = m_dbPath;
-    m_ioPool->start([self, locker, dbPath, includeLocal, autoFit, gen] {
+    m_ioPool->start([self, locker, dbPath, autoFit, gen] {
         if (!self || self->m_loadGen.load() != gen)
             return;
         CatalogDb db(dbPath);
         QVector<GeoAsset> loaded;
         if (db.open())
-            loaded = db.loadGeoAssets(includeLocal);
+            loaded = db.loadGeoAssets();
         QMetaObject::invokeMethod(
             self.data(),
             [self, locker, loaded = std::move(loaded), autoFit, gen]() mutable {

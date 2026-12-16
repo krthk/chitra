@@ -662,10 +662,10 @@ def showcase_environment(session: Path, inherited: dict[str, str], *, auth: str 
         env.update(QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software", QT_SCALE_FACTOR="1")
     if auth == "offline":
         env.update(CHITRA_OFFLINE="1", CHITRA_SYNC_BIN="/usr/bin/false",
-                   CHITRA_ICLOUD_WRITES="0", CHITRA_EXPERIMENTAL_LOCAL_FOLDERS="0")
+                   CHITRA_ICLOUD_WRITES="0")
     else:
         env.update(CHITRA_OFFLINE="0", CHITRA_SYNC_BIN=str(session / "mock_sidecar.py"),
-                   CHITRA_ICLOUD_WRITES="1", CHITRA_EXPERIMENTAL_LOCAL_FOLDERS="0")
+                   CHITRA_ICLOUD_WRITES="1")
     return env
 
 

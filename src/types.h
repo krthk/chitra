@@ -93,7 +93,7 @@ inline QString videoDurationText(int seconds) {
 
 struct SourceInfo {
     QString sourceId;
-    QString kind; // "icloud" | "local"
+    QString kind; // "icloud" | "icloud_shared" | "local" (test fixtures)
     QString label;
     QString configJson;
     qint64 lastOpenedEpochMs = 0;

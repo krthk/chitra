@@ -117,15 +117,13 @@ inline qint64 recentlyAddedSinceMs(const QDate &today) {
     return today.addDays(-30).startOfDay().toMSecsSinceEpoch();
 }
 
-// The UI read filter (All/Favorites/media type/Recently Added/Edited/Album, source, and
-// whether parked local folders show).
+// The UI read filter (All/Favorites/media type/Recently Added/Edited/Album, and source).
 struct CatalogFilter {
     QString sourceId;
     bool favoritesOnly = false;
     int mediaKinds = 0; // non-zero: only assets with one of these MediaKind bits
     qint64 addedSinceMs = 0; // non-zero: only assets added at or after this time
     bool editedOnly = false;
-    bool includeLocal = true;
     QString albumSourceId;
     QString albumId;
 
@@ -134,7 +132,7 @@ struct CatalogFilter {
     bool operator==(const CatalogFilter &o) const {
         return sourceId == o.sourceId && favoritesOnly == o.favoritesOnly
             && mediaKinds == o.mediaKinds && addedSinceMs == o.addedSinceMs
-            && editedOnly == o.editedOnly && includeLocal == o.includeLocal
+            && editedOnly == o.editedOnly
             && albumSourceId == o.albumSourceId && albumId == o.albumId;
     }
 };

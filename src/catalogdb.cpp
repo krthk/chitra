@@ -17,20 +17,11 @@ QString columnText(sqlite3_stmt *stmt, int col) {
 }
 
 // Leaves out assets of kind='icloud_shared' (only when such a source exists, so normal
-// libraries keep pure covering-index scans) and, when includeLocal is false (F0.7),
-// kind='local' sources.
-QString excludeNonLibrarySql(QLatin1String sourceIdColumn, bool includeLocal, bool hasSharedAlbums) {
-    if (includeLocal && !hasSharedAlbums)
+// libraries keep pure covering-index scans).
+QString excludeNonLibrarySql(QLatin1String sourceIdColumn, bool hasSharedAlbums) {
+    if (!hasSharedAlbums)
         return QString();
-    if (includeLocal) {
-        return QStringLiteral(" AND %1 NOT IN (SELECT s.source_id FROM sources s WHERE s.kind = 'icloud_shared')")
-            .arg(sourceIdColumn);
-    }
-    if (!hasSharedAlbums) {
-        return QStringLiteral(" AND %1 NOT IN (SELECT s.source_id FROM sources s WHERE s.kind = 'local')")
-            .arg(sourceIdColumn);
-    }
-    return QStringLiteral(" AND %1 NOT IN (SELECT s.source_id FROM sources s WHERE s.kind IN ('local', 'icloud_shared'))")
+    return QStringLiteral(" AND %1 NOT IN (SELECT s.source_id FROM sources s WHERE s.kind = 'icloud_shared')")
         .arg(sourceIdColumn);
 }
 
@@ -241,32 +232,6 @@ bool CatalogDb::upsertSource(const SourceInfo &source) {
     return ok;
 }
 
-bool CatalogDb::removeSource(const QString &sourceId) {
-    QMutexLocker locker(&m_mutex);
-    if (!m_db)
-        return false;
-    if (!execSql("BEGIN IMMEDIATE;"))
-        return false;
-
-    const QByteArray id = sourceId.toUtf8();
-    auto del = [&](const char *sql) -> bool {
-        sqlite3_stmt *stmt = nullptr;
-        if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
-            return false;
-        sqlite3_bind_text(stmt, 1, id.constData(), id.size(), SQLITE_TRANSIENT);
-        const bool ok = sqlite3_step(stmt) == SQLITE_DONE;
-        sqlite3_finalize(stmt);
-        return ok;
-    };
-
-    const bool ok = del("DELETE FROM assets WHERE source_id = ?1;")
-        && del("DELETE FROM masters WHERE source_id = ?1;")
-        && del("DELETE FROM sync_zones WHERE source_id = ?1;")
-        && del("DELETE FROM sources WHERE source_id = ?1;");
-    execSql(ok ? "COMMIT;" : "ROLLBACK;");
-    return ok;
-}
-
 bool CatalogDb::setNewPhotosCutoff(const QString &sourceId, qint64 epochMs) {
     QMutexLocker locker(&m_mutex);
     if (!m_db)
@@ -318,7 +283,7 @@ QVector<SourceInfo> CatalogDb::listSources(bool withCounts) const {
     return out;
 }
 
-QVector<LightAsset> CatalogDb::loadLightAssets(const QString &sourceFilter, bool favoritesOnly, bool includeLocal) const {
+QVector<LightAsset> CatalogDb::loadLightAssets(const QString &sourceFilter, bool favoritesOnly) const {
     QMutexLocker locker(&m_mutex);
     QVector<LightAsset> out;
     if (!m_db)
@@ -339,11 +304,9 @@ QVector<LightAsset> CatalogDb::loadLightAssets(const QString &sourceFilter, bool
     if (!sourceFilter.isEmpty())
         sql += QStringLiteral(" AND a.source_id = ?1");
     else
-        sql += excludeNonLibrarySql(QLatin1String("a.source_id"), includeLocal, hasShared);
+        sql += excludeNonLibrarySql(QLatin1String("a.source_id"), hasShared);
     if (favoritesOnly)
         sql += QStringLiteral(" AND a.is_favorite = 1");
-    if (!includeLocal && !sourceFilter.isEmpty())
-        sql += excludeNonLibrarySql(QLatin1String("a.source_id"), false, hasShared);
     sql += QStringLiteral(" ORDER BY a.local_day DESC, a.capture_epoch_ms DESC, a.asset_id DESC;");
 
     const QByteArray sqlUtf8 = sql.toUtf8();
@@ -392,10 +355,8 @@ QVector<QPair<int, int>> CatalogDb::loadDayCounts(const CatalogFilter &filter) c
         if (!filter.sourceId.isEmpty())
             sql += QStringLiteral(" AND source_id = ?1");
         else
-            sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), filter.includeLocal, hasShared);
+            sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), hasShared);
         sql += viewFilterSql(filter, QLatin1String(""));
-        if (!filter.includeLocal && !filter.sourceId.isEmpty())
-            sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), false, hasShared);
         sql += QStringLiteral(" GROUP BY local_day ORDER BY local_day DESC;");
     }
 
@@ -473,10 +434,8 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
         if (!filter.sourceId.isEmpty())
             sql += QStringLiteral(" AND a.source_id = ?1");
         else
-            sql += excludeNonLibrarySql(QLatin1String("a.source_id"), filter.includeLocal, hasShared);
+            sql += excludeNonLibrarySql(QLatin1String("a.source_id"), hasShared);
         sql += viewFilterSql(filter, QLatin1String("a."));
-        if (!filter.includeLocal && !filter.sourceId.isEmpty())
-            sql += excludeNonLibrarySql(QLatin1String("a.source_id"), false, hasShared);
     }
     sql += QStringLiteral(" ORDER BY a.local_day DESC, a.capture_epoch_ms DESC, a.asset_id DESC;");
 
@@ -563,11 +522,10 @@ std::optional<LightAsset> CatalogDb::getAsset(const QString &sourceId, const QSt
     return result;
 }
 
-int CatalogDb::countAssets(const QString &sourceFilter, bool favoritesOnly, bool includeLocal) const {
+int CatalogDb::countAssets(const QString &sourceFilter, bool favoritesOnly) const {
     CatalogFilter filter;
     filter.sourceId = sourceFilter;
     filter.favoritesOnly = favoritesOnly;
-    filter.includeLocal = includeLocal;
     return countAssetsForFilter(filter);
 }
 
@@ -579,7 +537,6 @@ int CatalogDb::countAssetsForFilter(const CatalogFilter &filter) const {
         return 0;
 
     const QString &sourceFilter = filter.sourceId;
-    const bool includeLocal = filter.includeLocal;
     const bool hasShared = hasSharedAlbumsSourceLocked();
     // The sidebar counts Recently Added and Edited on every catalog update; their partial
     // indexes (migration 009) read only matching rows, but the planner prefers the
@@ -593,10 +550,8 @@ int CatalogDb::countAssetsForFilter(const CatalogFilter &filter) const {
     if (!sourceFilter.isEmpty())
         sql += QStringLiteral(" AND source_id = ?1");
     else
-        sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), includeLocal, hasShared);
+        sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), hasShared);
     sql += viewFilterSql(filter, QLatin1String(""));
-    if (!includeLocal && !sourceFilter.isEmpty())
-        sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), false, hasShared);
     sql += QLatin1Char(';');
 
     const QByteArray sqlUtf8 = sql.toUtf8();
@@ -637,8 +592,7 @@ int CatalogDb::countAlbumAssets(const CatalogFilter &filter) const {
     return count;
 }
 
-int CatalogDb::countNewSince(const QString &sourceFilter, qint64 sinceEpochMs, bool includeLocal,
-                             qint64 *newestAddedMs) const {
+int CatalogDb::countNewSince(const QString &sourceFilter, qint64 sinceEpochMs, qint64 *newestAddedMs) const {
     if (newestAddedMs)
         *newestAddedMs = 0;
     if (sinceEpochMs <= 0)
@@ -655,9 +609,7 @@ int CatalogDb::countNewSince(const QString &sourceFilter, qint64 sinceEpochMs, b
     if (!sourceFilter.isEmpty())
         sql += QStringLiteral(" AND source_id = ?2");
     else
-        sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), includeLocal, hasShared);
-    if (!includeLocal && !sourceFilter.isEmpty())
-        sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), false, hasShared);
+        sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), hasShared);
     sql += QLatin1Char(';');
 
     const QByteArray sqlUtf8 = sql.toUtf8();
@@ -846,7 +798,7 @@ bool CatalogDb::replaceAlbumAssets(const QString &sourceId, const QString &album
     return ok;
 }
 
-QVector<int> CatalogDb::countMediaKinds(bool includeLocal) const {
+QVector<int> CatalogDb::countMediaKinds() const {
     QMutexLocker locker(&m_mutex);
     QVector<int> out(kMediaKindCount, 0);
     if (!m_db)
@@ -857,7 +809,7 @@ QVector<int> CatalogDb::countMediaKinds(bool includeLocal) const {
     QString sql = QStringLiteral(
         "SELECT media_kinds, COUNT(*) FROM assets INDEXED BY idx_assets_media_kinds "
         "WHERE media_kinds != 0 AND is_deleted = 0 AND is_hidden = 0");
-    sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), includeLocal, hasSharedAlbumsSourceLocked());
+    sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), hasSharedAlbumsSourceLocked());
     sql += QStringLiteral(" GROUP BY media_kinds;");
     const QByteArray sqlUtf8 = sql.toUtf8();
     sqlite3_stmt *stmt = nullptr;
@@ -875,7 +827,7 @@ QVector<int> CatalogDb::countMediaKinds(bool includeLocal) const {
     return out;
 }
 
-int CatalogDb::countGeoAssets(bool includeLocal) const {
+int CatalogDb::countGeoAssets() const {
     QMutexLocker locker(&m_mutex);
     if (!m_db)
         return 0;
@@ -883,7 +835,7 @@ int CatalogDb::countGeoAssets(bool includeLocal) const {
     QString sql = QStringLiteral(
         "SELECT COUNT(*) FROM assets "
         "WHERE is_deleted = 0 AND is_hidden = 0 AND latitude IS NOT NULL AND longitude IS NOT NULL");
-    sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), includeLocal, hasShared);
+    sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), hasShared);
     sql += QLatin1Char(';');
     const QByteArray sqlUtf8 = sql.toUtf8();
     sqlite3_stmt *stmt = nullptr;
@@ -940,7 +892,7 @@ CatalogDb::AssetExtras CatalogDb::loadAssetExtras(const QString &sourceId, const
     return out;
 }
 
-QVector<GeoAsset> CatalogDb::loadGeoAssets(bool includeLocal) const {
+QVector<GeoAsset> CatalogDb::loadGeoAssets() const {
     QMutexLocker locker(&m_mutex);
     QVector<GeoAsset> out;
     if (!m_db)
@@ -955,7 +907,7 @@ QVector<GeoAsset> CatalogDb::loadGeoAssets(bool includeLocal) const {
         "LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id "
         "WHERE a.is_deleted = 0 AND a.is_hidden = 0 "
         "  AND a.latitude IS NOT NULL AND a.longitude IS NOT NULL");
-    sql += excludeNonLibrarySql(QLatin1String("a.source_id"), includeLocal, hasShared);
+    sql += excludeNonLibrarySql(QLatin1String("a.source_id"), hasShared);
     sql += QStringLiteral(" ORDER BY a.capture_epoch_ms DESC, a.asset_id DESC;");
 
     const QByteArray sqlUtf8 = sql.toUtf8();

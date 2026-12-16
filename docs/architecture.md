@@ -15,7 +15,7 @@ Chitra is a lightweight, native Apple Photos viewer for Linux. Its primary daily
 1. **Native UI, isolated sync:** C++ / Qt Quick owns 100% of rendering, SQLite reads, image decoding, color management, and desktop integration. Unofficial Apple web auth & CloudKit sync live in an isolated out-of-process sidecar (`chitra-sync`).
 2. **Optimize Storage model:** Sync metadata + small JPEG thumbnails newest-first into a local cache (~1–2 GB for 50k items). Fetch full-resolution originals on demand inside a bounded LRU cache.
 3. **Never block the GUI thread:** All network I/O, disk hashing, thumbnail decoding, and SQLite writes happen off the GUI thread (in `chitra-sync` or a bounded `QThreadPool`).
-4. **Offline & fallback first:** The UI renders directly from local SQLite + disk cache, and ships a day-1 `LocalFolderSource` so Chitra remains useful with no network or if Apple temporarily breaks web auth.
+4. **Offline first:** The UI renders directly from local SQLite + disk cache, so Chitra stays useful read-only with no network or if Apple temporarily breaks web auth.
 5. **Guarded iCloud writes:** Favorite/unfavorite updates `CPLAsset.isFavorite` and single-item delete moves a photo or video to iCloud Recently Deleted via `CPLAsset.isDeleted = 1` (never permanently expunged); hide, upload and album edits remain unavailable. Every write sits behind the `icloud.writes` switch and the sidecar's capability flags ([sync-protocol.md](sync-protocol.md#capabilities-v2)).
 6. **Event-driven, Omarchy-native:** Refresh on window focus and manual `R` (no background timer polling), live Omarchy theme/rounding/language following, `xdg-desktop-portal` file pickers, keyboard-first navigation.
 
@@ -39,7 +39,7 @@ Running `chitra probe` and `chitra probe --recheck` against a real iCloud accoun
 | **HEIC & Color Handling** | **Apple edited JPEG derivatives first; `kimageformats`/`libheif` in-process; Display P3 → sRGB via `QColorSpace`** | Spawning `ffmpeg` per image | Apple serves edited JPEG derivatives directly for viewer/clipboard; "Export Original" is a raw byte copy. `ffmpeg` subprocesses add spawn latency and drop ICC/Display P3 profiles. |
 | **CloudKit Sync Strategy** | **Capture `syncToken` before newest-first crawl, then `changes/zone` incremental sync + tombstones** | Periodic `records/query` polling | `startRank` pagination drifts when new photos arrive and cannot detect deletions. `changes/zone` handles additions, edits, favorites, and tombstones cleanly (with stale-token full resync fallback). |
 | **Refresh Trigger** | **Window activation (focus) + manual `R`** | Periodic timer polling | Matches "I just took a photo on my phone and opened Chitra", avoids rate-limiting Apple auth, and follows Omarchy's event-driven rule. |
-| **Sidebar Scope (v0.1)** | **`All Photos` + `Favorites` + `Local Folder` source** | Full user iCloud Albums (`CPLContainerRelation`) in v0.1 | User albums require separate per-album relation queries and nested folder trees; deferring to v0.2 accelerates shipping the core recent-photos workflow. |
+| **Sidebar Scope (v0.1)** | **`All Photos` + `Favorites` + iCloud source** | Full user iCloud Albums (`CPLContainerRelation`) in v0.1 | User albums require separate per-album relation queries and nested folder trees; deferring to v0.2 accelerates shipping the core recent-photos workflow. |
 
 ---
 
@@ -47,7 +47,7 @@ Running `chitra probe` and `chitra probe --recheck` against a real iCloud accoun
 
 Chitra is split across **two OS processes** communicating over two strict contracts:
 1. **Control plane:** newline-delimited JSON (`JSONL`) over `stdin`/`stdout` between `SyncBridge` (C++) and `chitra-sync` (Python).
-2. **Data plane:** shared **SQLite database in WAL mode** (single writer: `chitra-sync` or `LocalFolderSource`; concurrent readers: C++ UI) + atomic files in the two-tier disk cache.
+2. **Data plane:** shared **SQLite database in WAL mode** (bulk writer: `chitra-sync`; the C++ UI reads and makes short writes off the GUI thread) + atomic files in the two-tier disk cache.
 
 ```mermaid
 flowchart LR
@@ -57,7 +57,6 @@ flowchart LR
         RowModel["PhotoRowModel (Flattened Header + Tile Rows)"]
         ImgProv["ThumbImageProvider (QQuickAsyncImageProvider + QCache)"]
         CacheMgr["CacheManager (Thumb Lookup + Originals LRU)"]
-        LocalSrc["LocalFolderSource (Day-1 Offline Fallback)"]
         SyncBridge["SyncBridge (QProcess JSONL Client)"]
         Theme["Theme & Translator (Omarchy Live)"]
         Portal["PortalFilePicker (xdg-desktop-portal)"]
@@ -68,7 +67,6 @@ flowchart LR
         QML --> Theme
         Backend --> RowModel
         Backend --> CacheMgr
-        Backend --> LocalSrc
         Backend --> SyncBridge
         Backend --> Portal
         ImgProv --> CacheMgr
@@ -149,16 +147,6 @@ classDiagram
         +requestOriginal(assetId) void
     }
 
-    class LocalFolderSource {
-        -QString rootPath
-        -QFileSystemWatcher watcher
-        +setRootPath(path) void
-        +refresh() void
-        +requestThumbnail(assetId, priority) void
-        +requestDisplayImage(assetId) void
-        +requestOriginal(assetId) void
-    }
-
     class Backend {
         +Q_PROPERTY activeView
         +Q_PROPERTY activeSource
@@ -223,11 +211,9 @@ classDiagram
         +loadLightAssets(filter) QVector~LightAsset~
         +getAssetDetail(assetId) AssetDetail
         +yearMonthBuckets(filter) QVector~DateBucket~
-        +upsertLocalAssets(batch) void
     }
 
     PhotoSource <|.. ICloudSource
-    PhotoSource <|.. LocalFolderSource
     Backend --> PhotoSource
     Backend --> PhotoRowModel
     Backend --> CacheManager
@@ -313,7 +299,7 @@ erDiagram
         int is_live_photo "0 or 1"
         int has_adjustments "1 if edited derivative preferred"
         text edited_checksum "Checksum of adjusted JPEG derivative"
-        text local_path "Non-null only for LocalFolderSource"
+        text local_path "A file the UI reads directly (test fixtures); empty for iCloud"
         real latitude "NULL when unknown"
         real longitude "NULL when unknown"
         int duration_ms "Video runtime, 0 = unknown"
@@ -620,7 +606,6 @@ stateDiagram-v2
     [*] --> OfflineBrowsing : "App launch (loads SQLite + local cache)"
 
     OfflineBrowsing --> ResumingAuth : "iCloud source enabled"
-    OfflineBrowsing --> LocalOnly : "LocalFolderSource selected"
 
     ResumingAuth --> Syncing : "Cached session valid"
     ResumingAuth --> NeedsLogin : "No session or expired"
@@ -634,7 +619,6 @@ stateDiagram-v2
     Needs2FA --> NeedsLogin : "Invalid code / cancelled"
 
     AdpBlocked --> ResumingAuth : "User enables web access & retries"
-    AdpBlocked --> LocalOnly : "Fallback to local folder"
 
     Syncing --> IdleOnline : "Crawl or changes/zone complete"
     Syncing --> RateLimited : "HTTP 429 / 503 backoff"
@@ -645,8 +629,6 @@ stateDiagram-v2
     IdleOnline --> Syncing : "Window focus or manual R"
     IdleOnline --> OfflineBrowsing : "Network lost"
 ```
-
-`LocalOnly` is only reachable with the experimental `local_folders` flag on (F0.7, off by default). With it off, `LocalFolderSource` stays compiled but isn't started, and existing local sources stay in the catalog but are left out of every view and count.
 
 ---
 

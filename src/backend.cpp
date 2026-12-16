@@ -31,7 +31,6 @@
 
 #include "cli.h"
 #include "dragout.h"
-#include "localfoldersource.h"
 #include "memorytuning.h"
 #include "thumbnailcap.h"
 #include "portalfilepicker.h"
@@ -85,7 +84,6 @@ Backend::Options Backend::defaultOptions() {
     opts.sessionDir = QDir(opts.dataDir).filePath(QStringLiteral("icloud-session"));
     opts.syncExecutable = cli::findSyncExecutable(QCoreApplication::applicationDirPath());
     opts.autoStartICloud = qEnvironmentVariable("CHITRA_OFFLINE") != QLatin1String("1");
-    opts.localFolders = readLocalFoldersFlag(opts.dataDir);
     opts.icloudWrites = readICloudWritesFlag(opts.dataDir);
     // The bench harness must never start the sidecar, so never touches the network.
     if (qEnvironmentVariableIsSet("CHITRA_BENCH")) {
@@ -110,10 +108,6 @@ bool readStartupFlag(const char *envVar, const QString &key, const QString &data
 }
 
 } // namespace
-
-bool Backend::readLocalFoldersFlag(const QString &dataDir) {
-    return readStartupFlag("CHITRA_EXPERIMENTAL_LOCAL_FOLDERS", QStringLiteral("experimental/local_folders"), dataDir);
-}
 
 bool Backend::readICloudWritesFlag(const QString &dataDir) {
     return readStartupFlag("CHITRA_ICLOUD_WRITES", QStringLiteral("icloud/writes"), dataDir);
@@ -147,12 +141,6 @@ Backend::~Backend() {
         m_icloudSource->stop();
         m_icloudSource.reset();
     }
-    // Destroy LocalFolderSource children before m_cache and m_db so their
-    // background scan/thumbnail threads finish while storage is still alive.
-    const auto locals = m_localSources.values();
-    m_localSources.clear();
-    for (LocalFolderSource *local : locals)
-        delete local;
     m_ioPool.waitForDone();
 }
 
@@ -254,20 +242,6 @@ void Backend::initialize(bool autoStartICloud) {
     for (const SourceInfo &src : existingSources) {
         if (src.lastOpenedEpochMs > cutoffMs)
             cutoffMs = src.lastOpenedEpochMs;
-        if (src.kind == QLatin1String("local") && !m_opts.localFolders) {
-            // Parked (F0.7): keep the source's rows and cached files, but don't scan,
-            // watch or show it until experimental.local_folders is turned on again.
-            m_hideLocalAssets = true;
-        } else if (src.kind == QLatin1String("local")) {
-            const QJsonObject cfg = QJsonDocument::fromJson(src.configJson.toUtf8()).object();
-            const QString rootPath = cfg.value(QStringLiteral("rootPath")).toString();
-            if (!rootPath.isEmpty() && QDir(rootPath).exists()) {
-                auto *local = new LocalFolderSource(&m_db, &m_cache, rootPath, this);
-                m_localSources.insert(local->sourceId(), local);
-                attachSource(local);
-                local->refresh();
-            }
-        }
     }
     m_rowModel.setNewCutoffEpochMs(cutoffMs);
     // First launch: the library being synced for the first time isn't news. From then on
@@ -278,9 +252,7 @@ void Backend::initialize(bool autoStartICloud) {
     connect(m_filePicker, &FilePicker::directoryPicked, this, [this](const QString &path) {
         const PickerPurpose purpose = m_pickerPurpose;
         m_pickerPurpose = PickerPurpose::None;
-        if (purpose == PickerPurpose::AddLocalFolder) {
-            addLocalFolderPath(path);
-        } else if (purpose == PickerPurpose::ExportBatchDirectory) {
+        if (purpose == PickerPurpose::ExportBatchDirectory) {
             performBatchExport(m_pendingExportAssets, path);
             m_pendingExportAssets.clear();
         }
@@ -421,7 +393,7 @@ void Backend::initialize(bool autoStartICloud) {
             if (m_mapController) {
                 m_mapController->pruneDrawerAsset(deletedKey);
                 if (m_activeView == QLatin1String("map"))
-                    m_mapController->loadFromCatalog(!m_hideLocalAssets, false);
+                    m_mapController->loadFromCatalog(false);
             }
             setNotice(wasVideo ? tr("Moved video to Recently Deleted") : tr("Moved photo to Recently Deleted"));
             if (m_loader)
@@ -570,14 +542,10 @@ void Backend::releaseMemory() {
 }
 
 void Backend::attachSource(PhotoSource *source) {
-    connect(source, &PhotoSource::catalogChanged, this, [this, source] {
-        // Show the very first batch immediately (and local folder scans immediately);
-        // coalesce rapid iCloud crawl pages to eliminate UI churn.
-        if (source->kind() == QLatin1String("local")) {
-            // A rescan can update or remove rows, which a rowid delta can't see.
-            m_reloadCoalesceTimer.stop();
-            reloadCatalog(ReloadKind::Verify);
-        } else if (!m_hasLoadedFirstBatch || m_rowModel.totalAssets() < 200) {
+    connect(source, &PhotoSource::catalogChanged, this, [this] {
+        // Show the very first batch immediately; coalesce rapid crawl pages to
+        // eliminate UI churn.
+        if (!m_hasLoadedFirstBatch || m_rowModel.totalAssets() < 200) {
             m_hasLoadedFirstBatch = true;
             m_reloadCoalesceTimer.stop();
             reloadCatalog(ReloadKind::Delta);
@@ -728,12 +696,7 @@ void Backend::attachSource(PhotoSource *source) {
             });
 
     connect(source, &PhotoSource::syncProgress, this,
-            [this, source](const QString &sourceId, int synced, int total, const QString &phase) {
-                // Keep iCloud crawl progress intact when a local folder finishes scanning.
-                if (source->kind() == QLatin1String("local")
-                    && (m_syncPhase == QLatin1String("crawl") || m_syncPhase == QLatin1String("changes"))) {
-                    return;
-                }
+            [this](const QString &sourceId, int synced, int total, const QString &phase) {
                 const QString prevPhase = m_syncPhase;
                 const bool changed = (m_syncSynced != synced || m_syncTotal != total || m_syncPhase != phase);
                 m_syncSynced = synced;
@@ -754,7 +717,7 @@ void Backend::attachSource(PhotoSource *source) {
                 // When a sync finishes, flush any coalesced batch and read every row once:
                 // updates and tombstones (favorites, deletes on the iPhone) keep their rowid,
                 // so only this verify pass shows them.
-                if (phase == QLatin1String("idle") && m_previews && source->kind() != QLatin1String("local"))
+                if (phase == QLatin1String("idle") && m_previews)
                     m_previews->refresh();
                 if (phase == QLatin1String("idle") && (m_reloadCoalesceTimer.isActive() || isBusyPhase(prevPhase))) {
                     m_reloadCoalesceTimer.stop();
@@ -763,7 +726,7 @@ void Backend::attachSource(PhotoSource *source) {
                         m_loader->startAlbumsRead();
                     reloadCatalog(ReloadKind::Verify);
                     if (m_activeView == QLatin1String("map") && m_mapController)
-                        m_mapController->loadFromCatalog(!m_hideLocalAssets, false);
+                        m_mapController->loadFromCatalog(false);
                 }
             });
 
@@ -848,7 +811,7 @@ void Backend::failPendingTransfersForSource(const QString &sourceId) {
 PhotoSource *Backend::sourceForId(const QString &sourceId) const {
     if (sourceId == QLatin1String("icloud") || sourceId == QLatin1String("icloud_shared"))
         return m_icloudSource.get();
-    return m_localSources.value(sourceId, nullptr);
+    return nullptr;
 }
 
 void Backend::requestAssetFromSource(const QString &sourceId, const QString &assetId,
@@ -875,7 +838,6 @@ CatalogFilter Backend::currentFilter() const {
     if (m_activeView == QLatin1String("recent"))
         f.addedSinceMs = m_recentSinceMs;
     f.editedOnly = (m_activeView == QLatin1String("edited"));
-    f.includeLocal = !m_hideLocalAssets;
     if (m_activeView == QLatin1String("album")) {
         f.albumSourceId = m_activeAlbumSourceId;
         f.albumId = m_activeAlbumId;
@@ -1122,8 +1084,6 @@ Backend::RemapResult Backend::remapKeysAfterReload(bool assetsChanged) {
 void Backend::rebuildSourcesList(const QVector<SourceInfo> &sources) {
     QVariantList list;
     for (const SourceInfo &s : sources) {
-        if (!m_opts.localFolders && s.kind == QLatin1String("local"))
-            continue;
         list.push_back(QVariantMap{
             {QStringLiteral("sourceId"), s.sourceId},
             {QStringLiteral("kind"), s.kind},
@@ -1812,8 +1772,6 @@ void Backend::setView(const QString &view) {
 void Backend::setSourceFilter(const QString &sourceId) {
     if (m_activeSourceId == sourceId && m_activeView != QLatin1String("album") && m_activeView != QLatin1String("map"))
         return;
-    if (!m_opts.localFolders && sourceId.startsWith(QLatin1String("local:")))
-        return;
     const bool keepView = m_activeView != QLatin1String("album") && m_activeView != QLatin1String("map")
         && !isLibraryWideView(m_activeView); // from a library-wide view, show the source's photos
     const NavEntry leaving = captureNav();
@@ -1822,8 +1780,6 @@ void Backend::setSourceFilter(const QString &sourceId) {
 }
 
 void Backend::showSource(const QString &sourceId) {
-    if (!m_opts.localFolders && sourceId.startsWith(QLatin1String("local:")))
-        return;
     if (m_activeView == QLatin1String("all") && m_activeSourceId == sourceId)
         return;
     const NavEntry leaving = captureNav();
@@ -1921,7 +1877,7 @@ void Backend::openMapView(bool autoFit) {
     clearSelection();
     closeViewer();
     if (m_mapController)
-        m_mapController->loadFromCatalog(!m_hideLocalAssets, autoFit);
+        m_mapController->loadFromCatalog(autoFit);
     emit viewChanged();
 }
 
@@ -3382,54 +3338,6 @@ void Backend::launchSystemDrag(const QList<QUrl> &urls, const QImage &preview) {
     drag->exec(Qt::CopyAction, Qt::CopyAction);
 }
 
-void Backend::addLocalFolder() {
-    if (!m_opts.localFolders)
-        return;
-    m_pickerPurpose = PickerPurpose::AddLocalFolder;
-    m_filePicker->pickDirectory(tr("Choose Local Photo Folder"));
-}
-
-QString Backend::addLocalFolderPath(const QString &folderPath) {
-    if (!m_opts.localFolders) {
-        appendDebugLog(QStringLiteral("Ignored local folder: experimental.local_folders is off."));
-        return {};
-    }
-    const QString cleaned = QDir::cleanPath(QFileInfo(folderPath).absoluteFilePath());
-    if (cleaned.isEmpty() || !QDir(cleaned).exists()) {
-        setError(tr("Folder not found: %1").arg(folderPath));
-        return {};
-    }
-
-    const QString sid = LocalFolderSource::makeSourceId(cleaned);
-    if (!m_localSources.contains(sid)) {
-        auto *local = new LocalFolderSource(&m_db, &m_cache, cleaned, this);
-        m_localSources.insert(sid, local);
-        attachSource(local);
-        local->refresh();
-    } else {
-        m_localSources.value(sid)->refresh();
-    }
-    // Rare and flag-gated (F0.7): show the new folder at once rather than after its scan.
-    rebuildSourcesList(m_db.listSources());
-    return sid;
-}
-
-void Backend::removeLocalFolder(const QString &sourceId) {
-    // Hidden local sources are never deleted (F0.7); only the flag-on sidebar removes one.
-    if (!m_opts.localFolders)
-        return;
-    // Synchronously stop and destroy LocalFolderSource BEFORE removing DB rows so
-    // an active scan cannot re-insert orphaned assets after removeSource().
-    if (auto *local = m_localSources.take(sourceId))
-        delete local;
-    m_db.removeSource(sourceId);
-    if (m_activeSourceId == sourceId)
-        m_activeSourceId.clear();
-    // Its rows were deleted, not tombstoned: read the view again from scratch.
-    reloadCatalog(ReloadKind::Full);
-    emit viewChanged();
-}
-
 void Backend::refreshNow() {
     clearNotice();
     updateRecentCutoff();
@@ -3439,10 +3347,6 @@ void Backend::refreshNow() {
             m_icloudSource->refresh();
         if (m_syncPaused && m_authState == QLatin1String("authenticated"))
             setNotice(tr("Library updates are paused. Press Shift+R to resume."));
-    }
-    for (auto *local : m_localSources) {
-        if (m_activeSourceId.isEmpty() || m_activeSourceId == local->sourceId())
-            local->refresh();
     }
 }
 

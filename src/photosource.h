@@ -1,4 +1,4 @@
-// Abstract PhotoSource interface implemented by ICloudSource and LocalFolderSource.
+// The source interface Backend talks to; ICloudSource implements it.
 
 #pragma once
 

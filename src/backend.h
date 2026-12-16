@@ -1,4 +1,4 @@
-// Application backend exposed to QML: coordinates CatalogDb, CacheManager, PhotoSources, and export.
+// Application backend exposed to QML: coordinates CatalogDb, CacheManager, the iCloud source, and export.
 
 #pragma once
 
@@ -41,7 +41,6 @@
 
 namespace chitra {
 
-class LocalFolderSource;
 
 class Backend : public QObject {
     Q_OBJECT
@@ -56,7 +55,6 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList userAlbums READ userAlbums NOTIFY albumsChanged)
     Q_PROPERTY(QVariantList sharedAlbums READ sharedAlbums NOTIFY albumsChanged)
     Q_PROPERTY(QString albumSortOrder READ albumSortOrder WRITE setAlbumSortOrder NOTIFY albumSortOrderChanged)
-    Q_PROPERTY(bool localFoldersEnabled READ localFoldersEnabled CONSTANT)
     // Sync Protocol v2 capabilities (F0.6): which iCloud writes the UI may offer right now.
     // Bind write actions to these instead of hard-coding them; all false until the sidecar
     // says otherwise, and whenever it is signed out, offline or stopped.
@@ -150,10 +148,6 @@ public:
         QString sessionDir;
         QString syncExecutable;
         bool autoStartICloud = true;
-        // experimental.local_folders (F0.7): local-folder browsing is parked. Off hides every
-        // local-folder entry point and leaves existing local sources out of views and counts,
-        // without touching their catalog rows or cached files.
-        bool localFolders = false;
         // icloud.writes (F0.6): the switch every iCloud write sits behind. The sidecar
         // combines it with session health into the capabilities the UI offers.
         bool icloudWrites = false;
@@ -161,10 +155,6 @@ public:
         std::function<QDate()> today;
     };
 
-    // Reads experimental.local_folders once at startup: CHITRA_EXPERIMENTAL_LOCAL_FOLDERS
-    // (1/true/yes/on or 0/false/no/off) wins over the [experimental] local_folders key in
-    // dataDir/settings.ini. Defaults to off.
-    static bool readLocalFoldersFlag(const QString &dataDir);
     // Reads icloud.writes once at startup: CHITRA_ICLOUD_WRITES wins over the [icloud] writes
     // key in dataDir/settings.ini. Defaults to off.
     static bool readICloudWritesFlag(const QString &dataDir);
@@ -198,7 +188,6 @@ public:
     QVariantList sharedAlbums() const { return m_sharedAlbumsList; }
     QString albumSortOrder() const { return m_albumSortOrder; }
     Q_INVOKABLE void setAlbumSortOrder(const QString &order);
-    bool localFoldersEnabled() const { return m_opts.localFolders; }
     bool canFavorite() const { return syncCapabilities().favorite; }
     QVariantMap favoriteTarget() const;
     Q_INVOKABLE void toggleFavorite();
@@ -364,9 +353,6 @@ public:
     QString dragStagingRoot() const;
 
     // Sources & sync
-    Q_INVOKABLE void addLocalFolder();
-    Q_INVOKABLE QString addLocalFolderPath(const QString &folderPath);
-    Q_INVOKABLE void removeLocalFolder(const QString &sourceId);
     Q_INVOKABLE void refreshNow();
     // Pause Sync (Shift+R): saved in settings.ini, so a paused library stays paused.
     Q_INVOKABLE void setSyncPaused(bool paused);
@@ -431,7 +417,6 @@ private:
 
     enum class PickerPurpose {
         None,
-        AddLocalFolder,
         ExportSingleFile,
         ExportBatchDirectory,
     };
@@ -558,8 +543,6 @@ private:
     std::unique_ptr<PreviewPreparation> m_previews;
     bool m_previewWindowHidden = false;
     bool m_previewStorageAvailable = true;
-    QHash<QString, LocalFolderSource *> m_localSources;
-    bool m_hideLocalAssets = false; // flag off and the catalog holds local sources
 
     QString m_activeView = QStringLiteral("all");
     QString m_activeSourceId;

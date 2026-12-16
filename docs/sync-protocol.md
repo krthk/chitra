@@ -148,7 +148,7 @@ written. A library without an owner adopts the account; another owner gives
 - `clear_library`: `auth_state` `clearing_library`, then the sidecar deletes the rows of
   `icloud` and `icloud_shared` in short transactions and every cached file the catalog no
   longer lists, sends `library_cleared`, records the new owner and sends `authenticated`.
-  Local folders and iCloud are never touched.
+  iCloud is never touched.
 
 The owner changes last and the sync positions go first. So after a crash, `sign_out` or an
 `error` halfway, the library still belongs to the old account: the question is asked again,
