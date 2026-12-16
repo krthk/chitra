@@ -189,6 +189,32 @@ class MigrateTests(unittest.TestCase):
         self.assertIsNotNone(result.backup_path)
         self.assertEqual(query(self.db, "SELECT item_type FROM masters"), [("video",)])
 
+    def test_media_kinds_step_marks_existing_videos_and_live_photos(self) -> None:
+        schema.migrate(self.db, migrations=migration_set(self.tmp, 7))
+        conn = sqlite3.connect(str(self.db))
+        conn.executescript(
+            """
+            INSERT INTO masters (source_id, master_id, item_type) VALUES
+                ('icloud', 'M_img', 'image'), ('icloud', 'M_live', 'image'), ('icloud', 'M_vid', 'video');
+            INSERT INTO assets (source_id, asset_id, master_id, is_live_photo) VALUES
+                ('icloud', 'A_img', 'M_img', 0), ('icloud', 'A_live', 'M_live', 1),
+                ('icloud', 'A_vid', 'M_vid', 0), ('icloud', 'A_orphan', 'M_gone', 0);
+            INSERT INTO sync_zones (source_id, zone_name, initial_crawl_done) VALUES ('icloud', 'PrimarySync', 1);
+            """
+        )
+        conn.commit()
+        conn.close()
+        result = schema.migrate(self.db)
+        self.assertIn(8, result.applied)
+        self.assertEqual(
+            query(self.db, "SELECT asset_id, media_kinds FROM assets ORDER BY asset_id"),
+            [("A_img", 0), ("A_live", 2), ("A_orphan", 0), ("A_vid", 1)],
+        )
+        # Every zone synced before the step still owes the backfill of the other kinds.
+        self.assertEqual(
+            query(self.db, "SELECT media_kinds_backfilled, media_kinds_backfill_rowid FROM sync_zones"), [(0, 0)]
+        )
+
     def test_failing_migration_rolls_back_and_keeps_bounded_backups(self) -> None:
         make_v01_db(self.db)
         schema.migrate(self.db)

@@ -1,0 +1,1 @@
+../../../../share/migrations/008_media_kinds.sql

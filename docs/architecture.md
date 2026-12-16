@@ -314,6 +314,10 @@ erDiagram
         int has_adjustments "1 if edited derivative preferred"
         text edited_checksum "Checksum of adjusted JPEG derivative"
         text local_path "Non-null only for LocalFolderSource"
+        real latitude "NULL when unknown (004)"
+        real longitude "NULL when unknown (004)"
+        int duration_ms "Video runtime, 0 = unknown (005)"
+        int media_kinds "Bitmask of media types (008)"
     }
 
     CACHE_ENTRIES {
@@ -324,6 +328,41 @@ erDiagram
         int last_access_epoch_ms "Used by originals LRU evictor"
     }
 ```
+
+### Media types (migration 008)
+
+`assets.media_kinds` holds one bit per sidebar media type. The sidecar derives it from
+the CPLAsset and CPLMaster records it already downloads, so it costs no extra requests.
+The encodings come from a read-only probe of iCloud's own smart albums: each album's
+members carry the value below. Bits are never renumbered; new ones go on top.
+
+| Bit | Media type | Source |
+|---|---|---|
+| `1 << 0` | Videos | master `itemType` is a movie |
+| `1 << 1` | Live Photos | the Live Photo detection sync already does |
+| `1 << 2` | Portrait | `adjustmentRenderType & 0x2` (iCloud's `DEPTH` smart album; see below) |
+| `1 << 3` | Panoramas | `assetSubtypeV2` (or `assetSubtype`) = 1 |
+| `1 << 4` | Time-lapse | `assetSubtypeV2` = 101 |
+| `1 << 5` | Slo-mo | `assetSubtypeV2` = 100 |
+| `1 << 6` | Bursts | `burstFlags` is non-zero |
+| `1 << 7` | Screenshots | `assetSubtypeV2` = 3 |
+| `1 << 8` | Animated | master `itemType` = `com.compuserve.gif` (GIFs) |
+
+Portrait has no subtype or documented field. In probes of two libraries, every sampled
+member of the `DEPTH` smart album had bit `0x2` of `adjustmentRenderType` set and no
+non-member did, so sync uses that bit (owner decision Q28). If Apple changes it, the
+Portrait row shows the wrong photos until sync follows.
+
+iCloud's Animated album also holds Live Photos with a Loop or Bounce effect; no record
+field marks those exactly, so Chitra's Animated shows GIFs only. Selfies are not
+offered: iCloud accepts a `SELFIE` smart album key but never returns members, so the
+classification doesn't reach the web.
+
+Migration 008 sets the video and Live Photo bits from columns the catalog already has.
+Zones synced before it get the rest from a one-off, resumable `records/lookup` pass
+over their assets (plus the masters of `.gif` files), tracked in
+`sync_zones.media_kinds_backfilled` / `media_kinds_backfill_rowid`; the pass keeps the
+video and Live Photo bits. Fresh crawls store every bit directly and skip it.
 
 ### Schema Migrations (F0.3)
 

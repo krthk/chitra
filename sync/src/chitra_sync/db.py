@@ -67,6 +67,7 @@ class AssetRow:
     latitude: float | None = None
     longitude: float | None = None
     duration_ms: int = 0  # videos only; 0 = unknown
+    media_kinds: int = 0  # bitmask of MEDIA_* in server.py
 
 
 @dataclass
@@ -106,6 +107,8 @@ class ZoneState:
     location_backfill_rowid: int = 0
     durations_backfilled: bool = False
     duration_backfill_rowid: int = 0
+    media_kinds_backfilled: bool = False
+    media_kinds_backfill_rowid: int = 0
 
 
 # Rows per tombstone write transaction. Marking a row deleted rewrites it in the four
@@ -283,7 +286,8 @@ class SyncDatabase:
                 """
                 SELECT zone_name, sync_token, total_remote_count, initial_crawl_done,
                        last_sync_epoch_ms, crawl_offset, locations_backfilled, location_backfill_rowid,
-                       durations_backfilled, duration_backfill_rowid
+                       durations_backfilled, duration_backfill_rowid,
+                       media_kinds_backfilled, media_kinds_backfill_rowid
                 FROM sync_zones WHERE source_id = ? AND zone_name = ?
                 """,
                 (source_id, zone_name),
@@ -301,6 +305,8 @@ class SyncDatabase:
             location_backfill_rowid=int(row["location_backfill_rowid"] or 0),
             durations_backfilled=bool(row["durations_backfilled"]),
             duration_backfill_rowid=int(row["duration_backfill_rowid"] or 0),
+            media_kinds_backfilled=bool(row["media_kinds_backfilled"]),
+            media_kinds_backfill_rowid=int(row["media_kinds_backfill_rowid"] or 0),
         )
 
     def upsert_zone_state(
@@ -314,6 +320,7 @@ class SyncDatabase:
         preserve_sync_token: bool = False,
         locations_backfilled: bool | None = None,
         durations_backfilled: bool | None = None,
+        media_kinds_backfilled: bool | None = None,
         source_id: str = "icloud",
     ) -> None:
         now_ms = int(time.time() * 1000)
@@ -333,15 +340,20 @@ class SyncDatabase:
             if durations_backfilled is not None
             else "sync_zones.durations_backfilled"
         )
+        kinds_expr = (
+            "excluded.media_kinds_backfilled"
+            if media_kinds_backfilled is not None
+            else "sync_zones.media_kinds_backfilled"
+        )
         with self._write() as cur:
             cur.execute(
                 f"""
                 INSERT INTO sync_zones (
                     source_id, zone_name, sync_token, total_remote_count,
                     initial_crawl_done, last_sync_epoch_ms, crawl_offset, locations_backfilled,
-                    durations_backfilled
+                    durations_backfilled, media_kinds_backfilled
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(source_id, zone_name) DO UPDATE SET
                     sync_token = {token_expr},
                     total_remote_count = excluded.total_remote_count,
@@ -349,7 +361,8 @@ class SyncDatabase:
                     last_sync_epoch_ms = excluded.last_sync_epoch_ms,
                     crawl_offset = {offset_expr},
                     locations_backfilled = {loc_expr},
-                    durations_backfilled = {dur_expr}
+                    durations_backfilled = {dur_expr},
+                    media_kinds_backfilled = {kinds_expr}
                 """,
                 (
                     source_id,
@@ -361,6 +374,9 @@ class SyncDatabase:
                     int(crawl_offset or 0),
                     1 if locations_backfilled else 0,
                     1 if durations_backfilled else 0,
+                    # A zone first written by this code stores every asset's kinds as it
+                    # crawls; only rows migration 008 found need the backfill.
+                    0 if media_kinds_backfilled is False else 1,
                 ),
             )
 
@@ -456,6 +472,7 @@ class SyncDatabase:
                 r.latitude,
                 r.longitude,
                 max(0, int(r.duration_ms or 0)),
+                max(0, int(r.media_kinds or 0)),
             )
             for r in batch
         ]
@@ -499,8 +516,9 @@ class SyncDatabase:
                     source_id, asset_id, zone_name, master_id,
                     capture_epoch_ms, tz_offset_sec, local_day, added_epoch_ms,
                     is_favorite, is_hidden, is_deleted, is_live_photo,
-                    has_adjustments, edited_checksum, local_path, latitude, longitude, duration_ms
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)
+                    has_adjustments, edited_checksum, local_path, latitude, longitude, duration_ms,
+                    media_kinds
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?)
                 ON CONFLICT(source_id, asset_id) DO UPDATE SET
                     zone_name = excluded.zone_name,
                     master_id = excluded.master_id,
@@ -515,7 +533,8 @@ class SyncDatabase:
                     edited_checksum = excluded.edited_checksum,
                     latitude = COALESCE(excluded.latitude, assets.latitude),
                     longitude = COALESCE(excluded.longitude, assets.longitude),
-                    duration_ms = CASE WHEN excluded.duration_ms > 0 THEN excluded.duration_ms ELSE assets.duration_ms END
+                    duration_ms = CASE WHEN excluded.duration_ms > 0 THEN excluded.duration_ms ELSE assets.duration_ms END,
+                    media_kinds = excluded.media_kinds
                 WHERE
                     excluded.zone_name IS NOT assets.zone_name
                     OR excluded.master_id IS NOT assets.master_id
@@ -531,6 +550,7 @@ class SyncDatabase:
                     OR (excluded.latitude IS NOT NULL AND excluded.latitude IS NOT assets.latitude)
                     OR (excluded.longitude IS NOT NULL AND excluded.longitude IS NOT assets.longitude)
                     OR (excluded.duration_ms > 0 AND excluded.duration_ms IS NOT assets.duration_ms)
+                    OR excluded.media_kinds IS NOT assets.media_kinds
                 """,
                 asset_params,
             )
@@ -1144,7 +1164,7 @@ class SyncDatabase:
             rows = self._conn.execute(
                 """
                 SELECT a.rowid AS rowid, a.asset_id AS asset_id
-                FROM assets a
+                FROM assets a NOT INDEXED  -- seek the rowid cursor, as list_assets_for_media_kinds
                 JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id
                 WHERE a.source_id = ? AND a.zone_name = ? AND a.is_deleted = 0
                   AND a.duration_ms = 0 AND m.item_type = 'video' AND a.rowid > ?
@@ -1182,6 +1202,72 @@ class SyncDatabase:
                 UPDATE sync_zones
                 SET duration_backfill_rowid = MAX(duration_backfill_rowid, ?),
                     durations_backfilled = CASE WHEN ? THEN 1 ELSE durations_backfilled END
+                WHERE source_id = ? AND zone_name = ?
+                """,
+                (int(last_rowid), 1 if done else 0, source_id, zone_name),
+            )
+        return updated
+
+    def list_assets_for_media_kinds(
+        self,
+        zone_name: str,
+        after_rowid: int,
+        limit: int,
+        source_id: str = "icloud",
+    ) -> list[tuple[int, str, str, str]]:
+        """``(rowid, asset_id, master_id, filename)`` of the zone's live assets after ``after_rowid``.
+
+        NOT INDEXED makes SQLite seek the rowid cursor; left to itself it picks
+        idx_assets_source_sort and sorts the whole source for every batch (about
+        100 ms a batch at 300k assets, twelve thousand batches).
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT a.rowid AS rowid, a.asset_id AS asset_id, a.master_id AS master_id,
+                       COALESCE(m.filename, '') AS filename
+                FROM assets a NOT INDEXED
+                LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id
+                WHERE a.source_id = ? AND a.zone_name = ? AND a.is_deleted = 0 AND a.rowid > ?
+                ORDER BY a.rowid ASC
+                LIMIT ?
+                """,
+                (source_id, zone_name, int(after_rowid), max(1, int(limit))),
+            ).fetchall()
+        return [
+            (int(r["rowid"]), str(r["asset_id"]), str(r["master_id"]), str(r["filename"])) for r in rows
+        ]
+
+    def update_asset_media_kinds(
+        self,
+        updates: Iterable[tuple[int, int, str, str]],
+        *,
+        zone_name: str,
+        last_rowid: int,
+        done: bool = False,
+        source_id: str = "icloud",
+    ) -> int:
+        """Store ``(kinds, keep_mask, source_id, asset_id)`` and advance the zone's cursor.
+
+        Bits in an update's ``keep_mask`` weren't looked up, so the stored ones are kept.
+        """
+        batch = [(int(k) & ~int(keep), int(keep), sid, aid) for k, keep, sid, aid in updates]
+        with self._write() as cur:
+            before = self._conn.total_changes
+            if batch:
+                cur.executemany(
+                    """
+                    UPDATE assets SET media_kinds = (media_kinds & ?) | ?
+                    WHERE source_id = ? AND asset_id = ? AND media_kinds IS NOT ((media_kinds & ?) | ?)
+                    """,
+                    [(keep, k, sid, aid, keep, k) for k, keep, sid, aid in batch],
+                )
+            updated = self._conn.total_changes - before
+            cur.execute(
+                """
+                UPDATE sync_zones
+                SET media_kinds_backfill_rowid = MAX(media_kinds_backfill_rowid, ?),
+                    media_kinds_backfilled = CASE WHEN ? THEN 1 ELSE media_kinds_backfilled END
                 WHERE source_id = ? AND zone_name = ?
                 """,
                 (int(last_rowid), 1 if done else 0, source_id, zone_name),
