@@ -425,7 +425,7 @@ private:
 
     // How much a catalog reload has to read (F0.8). Delta: rows inserted since the current
     // snapshot (a crawl page). Verify: every row, diffed against the snapshot (updates,
-    // tombstones, local rescans). Full: a new snapshot from scratch (other view or filter).
+    // tombstones). Full: a new snapshot from scratch (other view or filter).
     enum class ReloadKind { None, Delta, Verify, Full };
 
     static Options defaultOptions();

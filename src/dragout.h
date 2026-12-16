@@ -31,7 +31,6 @@ struct Source {
 bool isWebFriendlyImage(const QString &suffix);
 
 // Picks the file for an asset from what is cached (lookups only, never downloads):
-//  - local-folder files go out as they are;
 //  - videos: the cached original, else the playback copy (fetching the playback copy);
 //  - unedited JPEG/PNG/GIF/WebP photos: the original;
 //  - everything else (HEIC, RAW, edited photos, Live Photo stills): iCloud's display JPEG,

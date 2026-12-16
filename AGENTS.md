@@ -34,10 +34,10 @@ Agents that don't auto-discover `.agents/skills` must open the skill file direct
 - **Local data survives broken sync.** Only an explicit iCloud deletion or expiry
   removes local data. Expired sessions, API breakage, outages, sign-out or bugs
   never wipe the cache; Chitra keeps working read-only offline.
-- **Scope is an iCloud Photos client.** Local folders are parked behind
-  `experimental.local_folders` (F0.7). Never build anything parked, dropped or listed as a
-  non-goal in `docs/product.md` (non-goals: editor, default image viewer, background daemon/polling,
-  Electron/WebView, social features…). Push back if asked, and ask the owner.
+- **Scope is an iCloud Photos client.** Local folder support is parked. Never build
+  anything parked, dropped or listed as a non-goal in `docs/product.md` (non-goals:
+  editor, default image viewer, background daemon/polling, Electron/WebView, social
+  features…). Push back if asked, and ask the owner.
 - Issues labelled `needs-decision` wait for the owner. Don't guess.
 - Writes to iCloud (favorite, hide, delete, albums, upload) are approved but must
   be tested against a mocked CloudKit and guarded (F2.14 mass-delete guard).
@@ -148,7 +148,7 @@ PR pass. Invariants:
 | Path | What |
 |---|---|
 | `src/*.cpp, *.h` | C++ core (`chitra_core` static lib, globbed by CMake; new files need no CMake edit). `backend.*` is the QML-facing facade; `catalogdb`/`catalogloader`/`catalogsnapshot` read SQLite; `photorowmodel` is the virtualized grid model; `thumbimageprovider`/`cachemanager`/`thumbnailcap` handle images and cache; `syncbridge` talks to the sidecar; `basemap`/`mapcontroller`/`maptileprovider` drive Places |
-| `src/*.qml` | UI: `Main.qml`, `TimelineRail.qml`, `CompressedViews.qml`, `MapView.qml`, `VideoPlayerView.qml` (listed in `src/resources.qrc`) |
+| `src/*.qml` | UI: `Main.qml` and its components (`TimelineRail.qml`, `CompressedViews.qml`, `MapView.qml`, `VideoPlayerView.qml`, `InfoPanel.qml`, …), all listed in `src/resources.qrc` |
 | `src/i18n/{en,da}.json` | Translations (keys are the English `qsTr` source; plurals via `%Ln` objects) |
 | `share/migrations/NNN_name.sql` | The **only** schema definition, shared by C++ and the sidecar |
 | `share/basemap/world.cbm` | Offline map, built by `tools/basemap/build_basemap.py` |
@@ -163,12 +163,16 @@ PR pass. Invariants:
 ## Build and test
 
 ```bash
-cd sync && uv sync --frozen && cd ..   # once; the QA runner never installs deps
+cd sync && uv sync --frozen && cd ..   # once per checkout or worktree, before the first build
 ./bin/build                            # Release build into build/
 ./bin/test                             # full ctest suite (C++, QML UI, sidecar, migrations, runner)
 ./bin/qa --container pr                # optional: CI's `pr` job in its pinned container, to debug a CI failure
 ./bin/qa ci                            # optional: reproduce everything PR CI runs (pr + sanitizer + bench)
 ```
+
+CMake picks the sidecar's Python when it configures `build/`. If `sync/.venv` didn't
+exist then, the sidecar tests fail with `No module named 'pyicloud'`: run `uv sync`,
+then `cmake -S . -B build` again. The QA runner never installs dependencies.
 
 ## Testing pyramid: what to run when
 
@@ -218,8 +222,8 @@ Rules that keep this cheap and honest:
 - **No wall-clock assertions in correctness tests**, beyond generous guards against
   algorithmic blowups in Release builds. Performance is the bench's job, where load is
   controlled. Counts that depend on thread scheduling need a bound between the healthy
-  and the broken regime, not at the typical value. Never add automatic retries: they
-  hide real races.
+  and the broken regime, not at the typical value. Never add automatic retries to
+  tests or QA checks: they hide real races.
 - **Report what a failed check observed, not a guess at its cause.** "Terminated by
   SIGTERM" or "timed out during setup" is an observation; calling it an infrastructure
   problem needs supporting evidence (e.g. the log of whatever sent the signal). A crash
@@ -276,10 +280,12 @@ handed to you by another agent):
 1. **Plan.** Write an acceptance-criteria table from the change-risk routing:
    user-observable outcome, fixture/state, automated check, and any desktop/live
    evidence needed. Include failure and recovery paths. Keep scope proportional.
-   When there are real design choices or trade-offs (UX, binary size,
-   performance, new dependencies), **present options and a recommendation and
-   wait for the owner** before writing code. For visual/UX choices, a quick web
-   prototype of 2–3 options in a separate worktree has worked well.
+   **Present options and a recommendation and wait for the owner** before writing
+   code when the change adds a new view or interaction pattern, changes how an
+   existing feature works for the user (beyond fixing a bug), adds a dependency or
+   binary growth, or trades away performance. Choices that follow existing patterns
+   go ahead without asking. For visual/UX choices, a quick web prototype of 2–3
+   options in a separate worktree has worked well.
 2. **Implement** with regression tests at the lowest useful layer
    (model/DB/sidecar first; real window events for input/layout/focus). For bugs,
    show the test fails without the fix and close the gap it escaped through
@@ -313,6 +319,16 @@ handed to you by another agent):
    remaining FAIL / NOT_RUN / desktop or live-account gaps. List the cleanups you
    made and the issues you filed for ones you left. Close an issue only with
    evidence.
+
+**Finishing work.** Don't stop while you still owe work the task asked for. Carry on
+with whatever doesn't depend on the owner's answer; if you notice yourself offering
+to wait or inviting the owner to redirect you, do the next part instead. Ordinary
+obstacles (a failing build, a timeout, a locked file, an empty result, a flaky tool)
+get diagnosed first and, within the testing rules above, worked through. Deliberate
+blockers (a `needs-decision` issue, another agent's uncommitted work, an approval
+rule in this file, a step that needs root) are left alone: say plainly what you
+found and finish what you safely can. This doesn't replace the confirmations above
+for destructive or outward-facing actions.
 
 **Offer an optional owner preview early.** For changes whose interaction, layout,
 keyboard/mouse feel or native behavior would benefit from human input, prepare
