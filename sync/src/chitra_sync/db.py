@@ -1223,17 +1223,14 @@ class SyncDatabase:
 
     def requeue_uploads(self, upload_ids: Iterable[int] | None, *, from_state: str) -> list[dict[str, Any]]:
         """Move held or failed uploads (all of them when upload_ids is None) into the queue."""
-        where, args = "state = ?", [from_state]
-        if upload_ids is not None:
-            ids = [int(i) for i in upload_ids]
-            if not ids:
-                return []
-            where += f" AND upload_id IN ({','.join('?' * len(ids))})"
-            args += ids
+        wanted = None if upload_ids is None else {int(i) for i in upload_ids}
+        if wanted is not None and not wanted:
+            return []
         with self._write() as cur:
+            # Filtered here rather than by a list of ids in the SQL, which has a length limit.
             moved = [dict(r) for r in cur.execute(
-                f"SELECT upload_id, path, album_id FROM upload_queue WHERE {where} ORDER BY upload_id",
-                args).fetchall()]
+                "SELECT upload_id, path, album_id FROM upload_queue WHERE state = ? ORDER BY upload_id",
+                (from_state,)).fetchall() if wanted is None or r["upload_id"] in wanted]
             cur.executemany("UPDATE upload_queue SET state = 'queued', error_code = '' WHERE upload_id = ?",
                             [(r["upload_id"],) for r in moved])
         return [{**r, "state": "queued", "error_code": ""} for r in moved]
@@ -1244,9 +1241,9 @@ class SyncDatabase:
         if not ids:
             return []
         with self._write() as cur:
-            gone = [dict(r) for r in cur.execute(
-                f"SELECT upload_id, path, album_id FROM upload_queue"
-                f" WHERE upload_id IN ({','.join('?' * len(ids))})", ids).fetchall()]
+            found = (cur.execute("SELECT upload_id, path, album_id FROM upload_queue WHERE upload_id = ?",
+                                 (i,)).fetchone() for i in dict.fromkeys(ids))
+            gone = [dict(r) for r in found if r is not None]
             keys = [(r["upload_id"],) for r in gone]
             cur.executemany("DELETE FROM upload_queue WHERE upload_id = ?", keys)
             for table, column in (("album_assets", "asset_id"), ("assets", "asset_id"), ("masters", "master_id")):

@@ -219,7 +219,8 @@ pending work survives restarts, crashes and lost sessions.
   (a crash or a quit) is released by the next `hello`: the user never undid it.
 - **Accepted files**: absolute paths to existing files ending in `.jpg`, `.jpeg`, `.png`,
   `.gif`, `.heic`, `.heif`, `.tif`, `.tiff`, `.dng`, `.webp`, `.mov`, `.mp4` or `.m4v`
-  (`.mov`, `.mp4` and `.m4v` are videos). One unusable file or field refuses the whole
+  (`.mov`, `.mp4` and `.m4v` are videos). The optional numbers must be in range
+  (`tz_offset_sec` within ±18 h, `capture_ms` within ±10¹³, sizes within 0…2³¹−1). One unusable file or field refuses the whole
   command (`invalid_request`); the UI filters first. Without `canUpload` the reply is
   `writes_unavailable`.
 - **Order and pace**: one file at a time, oldest first, into the Personal library
@@ -228,17 +229,22 @@ pending work survives restarts, crashes and lost sessions.
   `asset_id` iCloud holds; the row and placeholder are gone); `failed` (with `code`
   `upload_failed` or `file_missing`; waits for `upload_retry` or `upload_discard`);
   `queued` (after a release or retry, or when the queue stops: `code` `network` or
-  `unavailable`, or no code when the session expired); `discarded`.
+  `unavailable`, or no code when the session expired); `discarded`. A file that can't be
+  read when its turn comes fails as `file_missing`. `upload_discard` never takes the file
+  already uploading: it is reported `done` or `duplicate` instead.
 - **Waiting, not failing**: losing the session, going offline or turning writes off stops
   the queue with every file still queued. Nothing retries on a timer: the queue moves
   again on `hello` with writes on, `authenticated`, `sync_start` (window focus and `R`),
   `upload`, `upload_release` and `upload_retry`. After `hello` the sidecar sends one
   `upload_state` per row still waiting, so a reconnected UI can show it.
 - **After upload**: the sidecar reads the new records back (bounded wait), writes them to
-  the catalog in place of the placeholder, and keeps the uploaded bytes as the cached
-  `original` (`video` for a video), so nothing downloads again. If the read-back times
-  out, `done` comes without the records and the next sync brings the photo in.
+  the catalog in place of the placeholder (keeping any favorite or delete confirmed
+  meanwhile), and keeps the uploaded bytes as the cached `original`, videos included,
+  with an `asset_ready` like any download, so nothing downloads again. A file changed
+  since it was sent isn't kept. If the read-back fails, `done` comes without the records
+  and the sidecar starts an incremental sync to bring the photo in.
 - **Duplicates**: a file iCloud already holds is not stored twice; `duplicate` names the
-  existing asset.
+  existing asset. This is also what makes a retry safe after an unclear outcome (a
+  timeout after iCloud stored the file, or a crash): the file comes back as a duplicate.
 - **Account switch**: `clear_library` empties the queue and its placeholders, so nothing
   meant for the old account goes to the new one. The files themselves are never touched.
