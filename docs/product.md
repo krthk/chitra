@@ -322,7 +322,10 @@ in the first release.
 - **Ways in.** Drop files or folders anywhere on the window: they go to the open
   album, otherwise the Library. Drop on a sidebar album to add to it; hovering a
   folder opens it. Drop on a *New Album* row, shown only while dragging, to create
-  an album named after a dropped folder, otherwise renamed inline. *Import…* (a
+  an album: it always asks first, with a name field filled with the dropped
+  folder's name or "New Album" (decided 2026-12-16, #237). *Add* creates the album
+  and queues the files; *Cancel* sends nothing. There is no Undo window here, since
+  an album made in iCloud can't be taken back before Q15's album deletion. *Import…* (a
   toolbar button, `Ctrl+Shift+I` as in Apple Photos, and the grid's context menu)
   opens the system file picker for files or a folder. An album's context menu offers
   *Add Photos…*, *Add Folder…* and *Paste into Album*. `Ctrl+V` pastes image data
