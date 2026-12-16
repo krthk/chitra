@@ -1164,7 +1164,7 @@ class SyncDatabase:
             rows = self._conn.execute(
                 """
                 SELECT a.rowid AS rowid, a.asset_id AS asset_id
-                FROM assets a
+                FROM assets a NOT INDEXED  -- seek the rowid cursor, as list_assets_for_media_kinds
                 JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id
                 WHERE a.source_id = ? AND a.zone_name = ? AND a.is_deleted = 0
                   AND a.duration_ms = 0 AND m.item_type = 'video' AND a.rowid > ?
