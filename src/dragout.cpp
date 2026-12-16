@@ -90,13 +90,6 @@ bool isWebFriendlyImage(const QString &suffix) {
 
 Source resolveSource(const LightAsset &asset, const CacheManager &cache) {
     Source s;
-    if (asset.isLocal()) {
-        s.path = asset.localPath;
-        s.fileName = QFileInfo(asset.localPath).fileName();
-        s.stage = false;
-        return s;
-    }
-
     const QString name = sanitizeExportFilename(asset.filename, asset.assetId);
     if (asset.isVideo()) {
         s.fileName = name;

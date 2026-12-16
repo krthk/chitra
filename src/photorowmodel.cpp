@@ -940,9 +940,7 @@ QVariantMap PhotoRowModel::lightAssetToMap(const CatalogSnapshot &snap, int flat
         {QStringLiteral("durationText"), a.isVideo() ? videoDurationText(a.durationSec) : QString()},
         {QStringLiteral("isEdited"), a.isEdited()},
         {QStringLiteral("isShared"), a.isShared()},
-        {QStringLiteral("isLocal"), a.isLocal()},
         {QStringLiteral("isNew"), isNew},
-        {QStringLiteral("localPath"), a.string(GridAsset::LocalPath)},
         {QStringLiteral("thumbUrl"), thumbUrl},
         {QStringLiteral("displayUrl"), displayUrl},
     };

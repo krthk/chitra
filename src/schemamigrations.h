@@ -6,8 +6,6 @@
 // records the last step applied. Pending steps run in one BEGIN IMMEDIATE
 // transaction after a WAL-consistent backup, and the version is read again once
 // the lock is held, so whichever process loses the race waits and then skips.
-// A "-- skip-if: <query>" line skips a step's body when the query returns a row
-// (for steps that must also apply to pre-versioning v0.1 databases).
 
 #pragma once
 
@@ -22,9 +20,8 @@ namespace chitra {
 
 struct MigrationStep {
     int version = 0;
-    QString fileName; // "001_initial_schema.sql"
+    QString fileName; // "007_baseline.sql"
     QByteArray sql;
-    QStringList skipIf;
 };
 
 struct MigrationOutcome {
@@ -33,7 +30,6 @@ struct MigrationOutcome {
     int fromVersion = 0;
     int toVersion = 0;
     QVector<int> applied;
-    QVector<int> skipped;
     QString backupPath; // Copy taken before changing anything; kept on failure.
     QString error;      // English detail (SQLite message) when status is Failed.
 };
@@ -46,12 +42,12 @@ public:
 
     static QString defaultDirectory() { return QStringLiteral(":/migrations"); }
 
-    // Reads NNN_name.sql files ordered by version; they must be numbered 1..N without gaps.
+    // Reads NNN_name.sql files ordered by version. The first is the baseline a new database
+    // starts from; the rest must follow it without gaps.
     static QVector<MigrationStep> load(const QString &directory, QString *errorOut = nullptr);
-    static QStringList parseSkipIf(const QByteArray &sql);
 
     // Brings db (opened on dbPath) up to steps.last().version. Never writes to a
-    // database whose user_version is newer than that. Restores busyTimeoutMs before returning.
+    // database whose user_version is newer than that, or older than the baseline. Restores busyTimeoutMs before returning.
     static MigrationOutcome migrate(sqlite3 *db, const QString &dbPath, const QVector<MigrationStep> &steps,
                                     int maxBackups = kMaxBackups, int busyTimeoutMs = 5000);
 

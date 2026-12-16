@@ -64,8 +64,6 @@ public:
     QString ensurePreview(const QString &cacheKey, const QString &thumbnailPath);
     bool discardPreviewSource(const QString &cacheKey);
 
-    // Saves a scaled JPEG thumbnail for a local image file into Tier 1.
-    QString ensureLocalThumbnail(const QString &cacheKey, const QString &localFilePath, int maxDim = 480);
 
 private:
     // Resolves a relative path strictly inside m_cacheRoot (rejects absolute paths and escapes).

@@ -3,7 +3,6 @@
 -- bits are listed in docs/architecture.md. Videos and Live Photos are already known, so
 -- this step sets their bits. Catalogs synced before this step get the other bits from
 -- a one-off, resumable backfill that the sidecar tracks per zone, like 005's runtimes.
--- skip-if: SELECT 1 FROM pragma_table_info('assets') WHERE name = 'media_kinds'
 
 ALTER TABLE assets ADD COLUMN media_kinds INTEGER NOT NULL DEFAULT 0;
 

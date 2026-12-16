@@ -16,8 +16,6 @@ namespace chitra {
 
 namespace {
 
-const QLatin1String kSkipIfPrefix("-- skip-if:");
-
 QString exec(sqlite3 *db, const QByteArray &sql) {
     char *errmsg = nullptr;
     if (sqlite3_exec(db, sql.constData(), nullptr, nullptr, &errmsg) == SQLITE_OK)
@@ -140,36 +138,23 @@ QVector<MigrationStep> SchemaMigrations::load(const QString &directory, QString 
         step.version = match.captured(1).toInt();
         step.fileName = name;
         step.sql = file.readAll();
-        step.skipIf = parseSkipIf(step.sql);
         steps.push_back(step);
     }
     std::sort(steps.begin(), steps.end(),
               [](const MigrationStep &a, const MigrationStep &b) { return a.version < b.version; });
+    // The first file is the baseline (007, the v0.1 schema); the rest follow it without gaps.
     for (qsizetype i = 0; i < steps.size(); ++i) {
-        if (steps.at(i).version != i + 1) {
+        if (steps.at(i).version != steps.first().version + i) {
             QStringList names;
             for (const MigrationStep &s : steps)
                 names << s.fileName;
             if (errorOut)
-                *errorOut = QStringLiteral("Migrations must be numbered 001, 002, … without gaps or duplicates; found %1")
+                *errorOut = QStringLiteral("Migrations must be numbered consecutively without gaps or duplicates; found %1")
                                 .arg(names.join(QStringLiteral(", ")));
             return {};
         }
     }
     return steps;
-}
-
-QStringList SchemaMigrations::parseSkipIf(const QByteArray &sql) {
-    QStringList guards;
-    for (const QString &line : QString::fromUtf8(sql).split(QLatin1Char('\n'))) {
-        const QString text = line.trimmed();
-        if (text.startsWith(kSkipIfPrefix)) {
-            const QString query = text.mid(kSkipIfPrefix.size()).trimmed();
-            if (!query.isEmpty())
-                guards << query;
-        }
-    }
-    return guards;
 }
 
 QString SchemaMigrations::backupDirectory(const QString &dbPath) {
@@ -225,6 +210,14 @@ MigrationOutcome SchemaMigrations::migrate(sqlite3 *db, const QString &dbPath, c
         out.status = MigrationOutcome::Status::UpToDate;
         return out;
     }
+    // Schemas below the baseline come from builds older than the first release.
+    if (out.fromVersion > 0 && !steps.isEmpty() && out.fromVersion < steps.first().version) {
+        out.status = MigrationOutcome::Status::Failed;
+        out.error = QStringLiteral("it was made by a pre-release build of Chitra (schema %1); open it once with "
+                                   "Chitra 0.1.1 to upgrade it")
+                        .arg(out.fromVersion);
+        return out;
+    }
 
     // The backup reader must not block on the migrating writer, so switch to WAL
     // first; journal_mode can't change inside a transaction.
@@ -240,7 +233,6 @@ MigrationOutcome SchemaMigrations::migrate(sqlite3 *db, const QString &dbPath, c
         out.status = MigrationOutcome::Status::Failed;
         out.error = err;
         out.applied.clear();
-        out.skipped.clear();
         if (!sqlite3_get_autocommit(db))
             exec(db, "ROLLBACK;");
         return out;
@@ -270,23 +262,12 @@ MigrationOutcome SchemaMigrations::migrate(sqlite3 *db, const QString &dbPath, c
     for (const MigrationStep &step : steps) {
         if (step.version <= out.fromVersion)
             continue;
-        bool skip = false;
-        for (const QString &guard : step.skipIf) {
-            skip = returnsRow(db, guard.toUtf8(), &err);
-            if (!err.isEmpty())
-                return fail(QStringLiteral("%1 failed (%2)").arg(step.fileName, err));
-            if (skip)
-                break;
-        }
-        if (!skip) {
-            err = exec(db, step.sql);
-            if (!err.isEmpty())
-                return fail(QStringLiteral("%1 failed (%2)").arg(step.fileName, err));
-        }
-        err = exec(db, QByteArray("PRAGMA user_version = ") + QByteArray::number(step.version) + ';');
+        err = exec(db, step.sql);
+        if (err.isEmpty())
+            err = exec(db, QByteArray("PRAGMA user_version = ") + QByteArray::number(step.version) + ';');
         if (!err.isEmpty())
             return fail(QStringLiteral("%1 failed (%2)").arg(step.fileName, err));
-        (skip ? out.skipped : out.applied).push_back(step.version);
+        out.applied.push_back(step.version);
     }
     err = exec(db, "COMMIT;");
     if (!err.isEmpty())

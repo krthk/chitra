@@ -17,20 +17,11 @@ QString columnText(sqlite3_stmt *stmt, int col) {
 }
 
 // Leaves out assets of kind='icloud_shared' (only when such a source exists, so normal
-// libraries keep pure covering-index scans) and, when includeLocal is false (F0.7),
-// kind='local' sources.
-QString excludeNonLibrarySql(QLatin1String sourceIdColumn, bool includeLocal, bool hasSharedAlbums) {
-    if (includeLocal && !hasSharedAlbums)
+// libraries keep pure covering-index scans).
+QString excludeNonLibrarySql(QLatin1String sourceIdColumn, bool hasSharedAlbums) {
+    if (!hasSharedAlbums)
         return QString();
-    if (includeLocal) {
-        return QStringLiteral(" AND %1 NOT IN (SELECT s.source_id FROM sources s WHERE s.kind = 'icloud_shared')")
-            .arg(sourceIdColumn);
-    }
-    if (!hasSharedAlbums) {
-        return QStringLiteral(" AND %1 NOT IN (SELECT s.source_id FROM sources s WHERE s.kind = 'local')")
-            .arg(sourceIdColumn);
-    }
-    return QStringLiteral(" AND %1 NOT IN (SELECT s.source_id FROM sources s WHERE s.kind IN ('local', 'icloud_shared'))")
+    return QStringLiteral(" AND %1 NOT IN (SELECT s.source_id FROM sources s WHERE s.kind = 'icloud_shared')")
         .arg(sourceIdColumn);
 }
 
@@ -80,19 +71,17 @@ LightAsset rowToLightAsset(sqlite3_stmt *stmt) {
     a.thumbChecksum = columnText(stmt, 10);
     a.editedChecksum = columnText(stmt, 11);
     a.originalChecksum = columnText(stmt, 12);
-    a.localPath = columnText(stmt, 13);
 
     quint8 flags = FlagNone;
-    if (sqlite3_column_int(stmt, 14) != 0) flags |= FlagFavorite;
-    const QString itemType = columnText(stmt, 15);
-    if (itemType == QLatin1String("video") || itemType == QLatin1String("movie")) flags |= FlagVideo;
-    if (sqlite3_column_int(stmt, 16) != 0) flags |= FlagLivePhoto;
-    if (sqlite3_column_int(stmt, 17) != 0) flags |= FlagEdited;
+    if (sqlite3_column_int(stmt, 13) != 0) flags |= FlagFavorite;
+    const QString itemType = columnText(stmt, 14);
+    if (itemType == QLatin1String("video")) flags |= FlagVideo;
+    if (sqlite3_column_int(stmt, 15) != 0) flags |= FlagLivePhoto;
+    if (sqlite3_column_int(stmt, 16) != 0) flags |= FlagEdited;
     if (a.zoneName.startsWith(QLatin1String("SharedSync"))) flags |= FlagShared;
-    if (!a.localPath.isEmpty()) flags |= FlagLocal;
     a.flags = flags;
     if (flags & FlagVideo)
-        a.durationSec = durationSecFromMs(sqlite3_column_int64(stmt, 18));
+        a.durationSec = durationSecFromMs(sqlite3_column_int64(stmt, 17));
     return a;
 }
 
@@ -241,32 +230,6 @@ bool CatalogDb::upsertSource(const SourceInfo &source) {
     return ok;
 }
 
-bool CatalogDb::removeSource(const QString &sourceId) {
-    QMutexLocker locker(&m_mutex);
-    if (!m_db)
-        return false;
-    if (!execSql("BEGIN IMMEDIATE;"))
-        return false;
-
-    const QByteArray id = sourceId.toUtf8();
-    auto del = [&](const char *sql) -> bool {
-        sqlite3_stmt *stmt = nullptr;
-        if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
-            return false;
-        sqlite3_bind_text(stmt, 1, id.constData(), id.size(), SQLITE_TRANSIENT);
-        const bool ok = sqlite3_step(stmt) == SQLITE_DONE;
-        sqlite3_finalize(stmt);
-        return ok;
-    };
-
-    const bool ok = del("DELETE FROM assets WHERE source_id = ?1;")
-        && del("DELETE FROM masters WHERE source_id = ?1;")
-        && del("DELETE FROM sync_zones WHERE source_id = ?1;")
-        && del("DELETE FROM sources WHERE source_id = ?1;");
-    execSql(ok ? "COMMIT;" : "ROLLBACK;");
-    return ok;
-}
-
 bool CatalogDb::setNewPhotosCutoff(const QString &sourceId, qint64 epochMs) {
     QMutexLocker locker(&m_mutex);
     if (!m_db)
@@ -318,7 +281,7 @@ QVector<SourceInfo> CatalogDb::listSources(bool withCounts) const {
     return out;
 }
 
-QVector<LightAsset> CatalogDb::loadLightAssets(const QString &sourceFilter, bool favoritesOnly, bool includeLocal) const {
+QVector<LightAsset> CatalogDb::loadLightAssets(const QString &sourceFilter, bool favoritesOnly) const {
     QMutexLocker locker(&m_mutex);
     QVector<LightAsset> out;
     if (!m_db)
@@ -329,7 +292,7 @@ QVector<LightAsset> CatalogDb::loadLightAssets(const QString &sourceFilter, bool
         "       a.capture_epoch_ms, a.tz_offset_sec, a.local_day, a.added_epoch_ms, "
         "       COALESCE(m.width, 0), COALESCE(m.height, 0), "
         "       COALESCE(m.thumb_checksum, ''), a.edited_checksum, COALESCE(m.original_checksum, ''), "
-        "       a.local_path, a.is_favorite, COALESCE(m.item_type, 'image'), a.is_live_photo, a.has_adjustments, "
+        "       a.is_favorite, COALESCE(m.item_type, 'image'), a.is_live_photo, a.has_adjustments, "
         "       a.duration_ms "
         "FROM assets a "
         "LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id "
@@ -339,11 +302,9 @@ QVector<LightAsset> CatalogDb::loadLightAssets(const QString &sourceFilter, bool
     if (!sourceFilter.isEmpty())
         sql += QStringLiteral(" AND a.source_id = ?1");
     else
-        sql += excludeNonLibrarySql(QLatin1String("a.source_id"), includeLocal, hasShared);
+        sql += excludeNonLibrarySql(QLatin1String("a.source_id"), hasShared);
     if (favoritesOnly)
         sql += QStringLiteral(" AND a.is_favorite = 1");
-    if (!includeLocal && !sourceFilter.isEmpty())
-        sql += excludeNonLibrarySql(QLatin1String("a.source_id"), false, hasShared);
     sql += QStringLiteral(" ORDER BY a.local_day DESC, a.capture_epoch_ms DESC, a.asset_id DESC;");
 
     const QByteArray sqlUtf8 = sql.toUtf8();
@@ -392,10 +353,8 @@ QVector<QPair<int, int>> CatalogDb::loadDayCounts(const CatalogFilter &filter) c
         if (!filter.sourceId.isEmpty())
             sql += QStringLiteral(" AND source_id = ?1");
         else
-            sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), filter.includeLocal, hasShared);
+            sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), hasShared);
         sql += viewFilterSql(filter, QLatin1String(""));
-        if (!filter.includeLocal && !filter.sourceId.isEmpty())
-            sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), false, hasShared);
         sql += QStringLiteral(" GROUP BY local_day ORDER BY local_day DESC;");
     }
 
@@ -441,7 +400,7 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
     // Text columns first, in GridAsset::Field order, so they pack straight into one buffer.
     QString sql = QStringLiteral(
         "SELECT a.source_id, a.asset_id, COALESCE(m.filename, ''), COALESCE(m.thumb_checksum, ''), "
-        "       a.edited_checksum, COALESCE(m.original_checksum, ''), a.local_path, "
+        "       a.edited_checksum, COALESCE(m.original_checksum, ''), "
         "       a.capture_epoch_ms, a.added_epoch_ms, a.local_day, COALESCE(m.width, 0), COALESCE(m.height, 0), "
         "       a.is_favorite, COALESCE(m.item_type, 'image'), a.is_live_photo, a.has_adjustments, a.zone_name, "
             "       a.duration_ms "
@@ -452,7 +411,7 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
         // keeps SQLite from walking the whole library index instead (see listAlbums).
         sql = QStringLiteral(
             "SELECT a.source_id, a.asset_id, COALESCE(m.filename, ''), COALESCE(m.thumb_checksum, ''), "
-            "       a.edited_checksum, COALESCE(m.original_checksum, ''), a.local_path, "
+            "       a.edited_checksum, COALESCE(m.original_checksum, ''), "
             "       a.capture_epoch_ms, a.added_epoch_ms, a.local_day, COALESCE(m.width, 0), COALESCE(m.height, 0), "
             "       a.is_favorite, COALESCE(m.item_type, 'image'), a.is_live_photo, a.has_adjustments, a.zone_name, "
             "       a.duration_ms "
@@ -473,10 +432,8 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
         if (!filter.sourceId.isEmpty())
             sql += QStringLiteral(" AND a.source_id = ?1");
         else
-            sql += excludeNonLibrarySql(QLatin1String("a.source_id"), filter.includeLocal, hasShared);
+            sql += excludeNonLibrarySql(QLatin1String("a.source_id"), hasShared);
         sql += viewFilterSql(filter, QLatin1String("a."));
-        if (!filter.includeLocal && !filter.sourceId.isEmpty())
-            sql += excludeNonLibrarySql(QLatin1String("a.source_id"), false, hasShared);
     }
     sql += QStringLiteral(" ORDER BY a.local_day DESC, a.capture_epoch_ms DESC, a.asset_id DESC;");
 
@@ -503,25 +460,23 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
     int rc = SQLITE_ROW;
     while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
         GridAsset g;
-        const std::string_view localPath = text(6);
-        g.text = GridAsset::packText(text(0), text(1), text(2), text(3), text(4), text(5), localPath);
-        g.captureEpochMs = sqlite3_column_int64(stmt, 7);
-        g.addedEpochMs = sqlite3_column_int64(stmt, 8);
-        g.localDay = sqlite3_column_int(stmt, 9);
-        g.width = sqlite3_column_int(stmt, 10);
-        g.height = sqlite3_column_int(stmt, 11);
+        g.text = GridAsset::packText(text(0), text(1), text(2), text(3), text(4), text(5));
+        g.captureEpochMs = sqlite3_column_int64(stmt, 6);
+        g.addedEpochMs = sqlite3_column_int64(stmt, 7);
+        g.localDay = sqlite3_column_int(stmt, 8);
+        g.width = sqlite3_column_int(stmt, 9);
+        g.height = sqlite3_column_int(stmt, 10);
         // Same flag rules as rowToLightAsset.
         quint8 flags = FlagNone;
-        if (sqlite3_column_int(stmt, 12) != 0) flags |= FlagFavorite;
-        const std::string_view itemType = text(13);
-        if (itemType == "video" || itemType == "movie") flags |= FlagVideo;
-        if (sqlite3_column_int(stmt, 14) != 0) flags |= FlagLivePhoto;
-        if (sqlite3_column_int(stmt, 15) != 0) flags |= FlagEdited;
-        if (text(16).substr(0, 10) == "SharedSync") flags |= FlagShared;
-        if (!localPath.empty()) flags |= FlagLocal;
+        if (sqlite3_column_int(stmt, 11) != 0) flags |= FlagFavorite;
+        const std::string_view itemType = text(12);
+        if (itemType == "video") flags |= FlagVideo;
+        if (sqlite3_column_int(stmt, 13) != 0) flags |= FlagLivePhoto;
+        if (sqlite3_column_int(stmt, 14) != 0) flags |= FlagEdited;
+        if (text(15).substr(0, 10) == "SharedSync") flags |= FlagShared;
         g.flags = flags;
         if (flags & FlagVideo)
-            g.durationSec = durationSecFromMs(sqlite3_column_int64(stmt, 17));
+            g.durationSec = durationSecFromMs(sqlite3_column_int64(stmt, 16));
         if (!sink(std::move(g))) {
             rc = SQLITE_DONE;
             break;
@@ -541,7 +496,7 @@ std::optional<LightAsset> CatalogDb::getAsset(const QString &sourceId, const QSt
         "       a.capture_epoch_ms, a.tz_offset_sec, a.local_day, a.added_epoch_ms, "
         "       COALESCE(m.width, 0), COALESCE(m.height, 0), "
         "       COALESCE(m.thumb_checksum, ''), a.edited_checksum, COALESCE(m.original_checksum, ''), "
-        "       a.local_path, a.is_favorite, COALESCE(m.item_type, 'image'), a.is_live_photo, a.has_adjustments, "
+        "       a.is_favorite, COALESCE(m.item_type, 'image'), a.is_live_photo, a.has_adjustments, "
         "       a.duration_ms "
         "FROM assets a "
         "LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id "
@@ -563,11 +518,10 @@ std::optional<LightAsset> CatalogDb::getAsset(const QString &sourceId, const QSt
     return result;
 }
 
-int CatalogDb::countAssets(const QString &sourceFilter, bool favoritesOnly, bool includeLocal) const {
+int CatalogDb::countAssets(const QString &sourceFilter, bool favoritesOnly) const {
     CatalogFilter filter;
     filter.sourceId = sourceFilter;
     filter.favoritesOnly = favoritesOnly;
-    filter.includeLocal = includeLocal;
     return countAssetsForFilter(filter);
 }
 
@@ -579,7 +533,6 @@ int CatalogDb::countAssetsForFilter(const CatalogFilter &filter) const {
         return 0;
 
     const QString &sourceFilter = filter.sourceId;
-    const bool includeLocal = filter.includeLocal;
     const bool hasShared = hasSharedAlbumsSourceLocked();
     // The sidebar counts Recently Added and Edited on every catalog update; their partial
     // indexes (migration 009) read only matching rows, but the planner prefers the
@@ -593,10 +546,8 @@ int CatalogDb::countAssetsForFilter(const CatalogFilter &filter) const {
     if (!sourceFilter.isEmpty())
         sql += QStringLiteral(" AND source_id = ?1");
     else
-        sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), includeLocal, hasShared);
+        sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), hasShared);
     sql += viewFilterSql(filter, QLatin1String(""));
-    if (!includeLocal && !sourceFilter.isEmpty())
-        sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), false, hasShared);
     sql += QLatin1Char(';');
 
     const QByteArray sqlUtf8 = sql.toUtf8();
@@ -637,8 +588,7 @@ int CatalogDb::countAlbumAssets(const CatalogFilter &filter) const {
     return count;
 }
 
-int CatalogDb::countNewSince(const QString &sourceFilter, qint64 sinceEpochMs, bool includeLocal,
-                             qint64 *newestAddedMs) const {
+int CatalogDb::countNewSince(const QString &sourceFilter, qint64 sinceEpochMs, qint64 *newestAddedMs) const {
     if (newestAddedMs)
         *newestAddedMs = 0;
     if (sinceEpochMs <= 0)
@@ -655,9 +605,7 @@ int CatalogDb::countNewSince(const QString &sourceFilter, qint64 sinceEpochMs, b
     if (!sourceFilter.isEmpty())
         sql += QStringLiteral(" AND source_id = ?2");
     else
-        sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), includeLocal, hasShared);
-    if (!includeLocal && !sourceFilter.isEmpty())
-        sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), false, hasShared);
+        sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), hasShared);
     sql += QLatin1Char(';');
 
     const QByteArray sqlUtf8 = sql.toUtf8();
@@ -846,7 +794,7 @@ bool CatalogDb::replaceAlbumAssets(const QString &sourceId, const QString &album
     return ok;
 }
 
-QVector<int> CatalogDb::countMediaKinds(bool includeLocal) const {
+QVector<int> CatalogDb::countMediaKinds() const {
     QMutexLocker locker(&m_mutex);
     QVector<int> out(kMediaKindCount, 0);
     if (!m_db)
@@ -857,7 +805,7 @@ QVector<int> CatalogDb::countMediaKinds(bool includeLocal) const {
     QString sql = QStringLiteral(
         "SELECT media_kinds, COUNT(*) FROM assets INDEXED BY idx_assets_media_kinds "
         "WHERE media_kinds != 0 AND is_deleted = 0 AND is_hidden = 0");
-    sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), includeLocal, hasSharedAlbumsSourceLocked());
+    sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), hasSharedAlbumsSourceLocked());
     sql += QStringLiteral(" GROUP BY media_kinds;");
     const QByteArray sqlUtf8 = sql.toUtf8();
     sqlite3_stmt *stmt = nullptr;
@@ -875,7 +823,7 @@ QVector<int> CatalogDb::countMediaKinds(bool includeLocal) const {
     return out;
 }
 
-int CatalogDb::countGeoAssets(bool includeLocal) const {
+int CatalogDb::countGeoAssets() const {
     QMutexLocker locker(&m_mutex);
     if (!m_db)
         return 0;
@@ -883,7 +831,7 @@ int CatalogDb::countGeoAssets(bool includeLocal) const {
     QString sql = QStringLiteral(
         "SELECT COUNT(*) FROM assets "
         "WHERE is_deleted = 0 AND is_hidden = 0 AND latitude IS NOT NULL AND longitude IS NOT NULL");
-    sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), includeLocal, hasShared);
+    sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), hasShared);
     sql += QLatin1Char(';');
     const QByteArray sqlUtf8 = sql.toUtf8();
     sqlite3_stmt *stmt = nullptr;
@@ -940,7 +888,7 @@ CatalogDb::AssetExtras CatalogDb::loadAssetExtras(const QString &sourceId, const
     return out;
 }
 
-QVector<GeoAsset> CatalogDb::loadGeoAssets(bool includeLocal) const {
+QVector<GeoAsset> CatalogDb::loadGeoAssets() const {
     QMutexLocker locker(&m_mutex);
     QVector<GeoAsset> out;
     if (!m_db)
@@ -950,12 +898,12 @@ QVector<GeoAsset> CatalogDb::loadGeoAssets(bool includeLocal) const {
         "SELECT a.source_id, a.asset_id, COALESCE(m.filename, ''), COALESCE(m.thumb_checksum, ''), "
         "       a.capture_epoch_ms, a.latitude, a.longitude, "
         "       a.is_favorite, COALESCE(m.item_type, 'image'), a.is_live_photo, a.has_adjustments, "
-        "       a.zone_name, a.local_path "
+        "       a.zone_name "
         "FROM assets a "
         "LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id "
         "WHERE a.is_deleted = 0 AND a.is_hidden = 0 "
         "  AND a.latitude IS NOT NULL AND a.longitude IS NOT NULL");
-    sql += excludeNonLibrarySql(QLatin1String("a.source_id"), includeLocal, hasShared);
+    sql += excludeNonLibrarySql(QLatin1String("a.source_id"), hasShared);
     sql += QStringLiteral(" ORDER BY a.capture_epoch_ms DESC, a.asset_id DESC;");
 
     const QByteArray sqlUtf8 = sql.toUtf8();
@@ -975,11 +923,10 @@ QVector<GeoAsset> CatalogDb::loadGeoAssets(bool includeLocal) const {
         quint8 flags = FlagNone;
         if (sqlite3_column_int(stmt, 7) != 0) flags |= FlagFavorite;
         const QString itemType = columnText(stmt, 8);
-        if (itemType == QLatin1String("video") || itemType == QLatin1String("movie")) flags |= FlagVideo;
+        if (itemType == QLatin1String("video")) flags |= FlagVideo;
         if (sqlite3_column_int(stmt, 9) != 0) flags |= FlagLivePhoto;
         if (sqlite3_column_int(stmt, 10) != 0) flags |= FlagEdited;
         if (columnText(stmt, 11).startsWith(QLatin1String("SharedSync"))) flags |= FlagShared;
-        if (!columnText(stmt, 12).isEmpty()) flags |= FlagLocal;
         g.flags = flags;
         out.push_back(std::move(g));
     }
@@ -1003,130 +950,6 @@ bool CatalogDb::setAssetLocation(const QString &sourceId, const QString &assetId
     sqlite3_bind_text(stmt, 4, a.constData(), a.size(), SQLITE_TRANSIENT);
     const bool ok = sqlite3_step(stmt) == SQLITE_DONE;
     sqlite3_finalize(stmt);
-    return ok;
-}
-
-bool CatalogDb::syncLocalAssets(const QString &sourceId, const QVector<LightAsset> &assets) {
-    QMutexLocker locker(&m_mutex);
-    if (!m_db)
-        return false;
-    if (!execSql("BEGIN IMMEDIATE;"))
-        return false;
-
-    const QByteArray srcUtf8 = sourceId.toUtf8();
-
-    // Mark existing local assets as deleted first; active ones will be unmarked below.
-    {
-        sqlite3_stmt *stmt = nullptr;
-        if (sqlite3_prepare_v2(m_db, "UPDATE assets SET is_deleted = 1 WHERE source_id = ?1;", -1, &stmt, nullptr) != SQLITE_OK) {
-            execSql("ROLLBACK;");
-            return false;
-        }
-        sqlite3_bind_text(stmt, 1, srcUtf8.constData(), srcUtf8.size(), SQLITE_TRANSIENT);
-        const bool ok = sqlite3_step(stmt) == SQLITE_DONE;
-        sqlite3_finalize(stmt);
-        if (!ok) {
-            execSql("ROLLBACK;");
-            return false;
-        }
-    }
-
-    const char *masterSql =
-        "INSERT INTO masters (source_id, master_id, filename, item_type, width, height, original_checksum, thumb_checksum, is_deleted) "
-        "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0) "
-        "ON CONFLICT(source_id, master_id) DO UPDATE SET "
-        "filename = excluded.filename, item_type = excluded.item_type, width = excluded.width, height = excluded.height, "
-        "original_checksum = excluded.original_checksum, thumb_checksum = excluded.thumb_checksum, is_deleted = 0;";
-
-    const char *assetSql =
-        "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, tz_offset_sec, local_day, "
-        "                    added_epoch_ms, is_favorite, is_hidden, is_deleted, is_live_photo, has_adjustments, local_path) "
-        "VALUES (?1, ?2, 'local', ?2, ?3, ?4, ?5, ?6, ?7, 0, 0, 0, 0, ?8) "
-        "ON CONFLICT(source_id, asset_id) DO UPDATE SET "
-        "capture_epoch_ms = excluded.capture_epoch_ms, tz_offset_sec = excluded.tz_offset_sec, local_day = excluded.local_day, "
-        "is_deleted = 0, local_path = excluded.local_path;";
-
-    sqlite3_stmt *mStmt = nullptr;
-    sqlite3_stmt *aStmt = nullptr;
-    if (sqlite3_prepare_v2(m_db, masterSql, -1, &mStmt, nullptr) != SQLITE_OK
-        || sqlite3_prepare_v2(m_db, assetSql, -1, &aStmt, nullptr) != SQLITE_OK) {
-        sqlite3_finalize(mStmt);
-        sqlite3_finalize(aStmt);
-        execSql("ROLLBACK;");
-        return false;
-    }
-
-    bool ok = true;
-    for (const LightAsset &item : assets) {
-        const QByteArray aid = item.assetId.toUtf8();
-        const QByteArray fname = item.filename.toUtf8();
-        const QByteArray itype = item.isVideo() ? QByteArray("video") : QByteArray("image");
-        const QByteArray origCs = item.originalChecksum.toUtf8();
-        const QByteArray thumbCs = item.thumbChecksum.toUtf8();
-        const QByteArray path = item.localPath.toUtf8();
-
-        sqlite3_reset(mStmt);
-        sqlite3_bind_text(mStmt, 1, srcUtf8.constData(), srcUtf8.size(), SQLITE_TRANSIENT);
-        sqlite3_bind_text(mStmt, 2, aid.constData(), aid.size(), SQLITE_TRANSIENT);
-        sqlite3_bind_text(mStmt, 3, fname.constData(), fname.size(), SQLITE_TRANSIENT);
-        sqlite3_bind_text(mStmt, 4, itype.constData(), itype.size(), SQLITE_TRANSIENT);
-        sqlite3_bind_int(mStmt, 5, item.width);
-        sqlite3_bind_int(mStmt, 6, item.height);
-        sqlite3_bind_text(mStmt, 7, origCs.constData(), origCs.size(), SQLITE_TRANSIENT);
-        sqlite3_bind_text(mStmt, 8, thumbCs.constData(), thumbCs.size(), SQLITE_TRANSIENT);
-        if (sqlite3_step(mStmt) != SQLITE_DONE) {
-            ok = false;
-            break;
-        }
-
-        sqlite3_reset(aStmt);
-        sqlite3_bind_text(aStmt, 1, srcUtf8.constData(), srcUtf8.size(), SQLITE_TRANSIENT);
-        sqlite3_bind_text(aStmt, 2, aid.constData(), aid.size(), SQLITE_TRANSIENT);
-        sqlite3_bind_int64(aStmt, 3, item.captureEpochMs);
-        sqlite3_bind_int(aStmt, 4, item.tzOffsetSec);
-        sqlite3_bind_int(aStmt, 5, item.localDay);
-        sqlite3_bind_int64(aStmt, 6, item.addedEpochMs);
-        sqlite3_bind_int(aStmt, 7, item.isFavorite() ? 1 : 0);
-        sqlite3_bind_text(aStmt, 8, path.constData(), path.size(), SQLITE_TRANSIENT);
-        if (sqlite3_step(aStmt) != SQLITE_DONE) {
-            ok = false;
-            break;
-        }
-    }
-
-    sqlite3_finalize(mStmt);
-    sqlite3_finalize(aStmt);
-
-    if (ok) {
-        sqlite3_stmt *clean = nullptr;
-        if (sqlite3_prepare_v2(m_db, "DELETE FROM assets WHERE source_id = ?1 AND is_deleted = 1;", -1, &clean, nullptr) == SQLITE_OK) {
-            sqlite3_bind_text(clean, 1, srcUtf8.constData(), srcUtf8.size(), SQLITE_TRANSIENT);
-            ok = (sqlite3_step(clean) == SQLITE_DONE);
-            sqlite3_finalize(clean);
-        } else {
-            ok = false;
-        }
-    }
-
-    if (ok) {
-        // assets has no index on master_id: a lookup per master would scan the whole source.
-        const char *pruneMastersSql =
-            "DELETE FROM masters "
-            "WHERE source_id = ?1 "
-            "  AND master_id NOT IN ("
-            "      SELECT a.master_id FROM assets a WHERE a.source_id = ?1 AND a.is_deleted = 0"
-            "  );";
-        sqlite3_stmt *prune = nullptr;
-        if (sqlite3_prepare_v2(m_db, pruneMastersSql, -1, &prune, nullptr) == SQLITE_OK) {
-            sqlite3_bind_text(prune, 1, srcUtf8.constData(), srcUtf8.size(), SQLITE_TRANSIENT);
-            ok = (sqlite3_step(prune) == SQLITE_DONE);
-            sqlite3_finalize(prune);
-        } else {
-            ok = false;
-        }
-    }
-
-    execSql(ok ? "COMMIT;" : "ROLLBACK;");
     return ok;
 }
 

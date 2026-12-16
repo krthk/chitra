@@ -1,7 +1,6 @@
 // chitra — Unofficial iCloud Photos client for Linux.
 
 #include <QDir>
-#include <QFileInfo>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QKeySequence>
@@ -12,7 +11,6 @@
 #include <QTimer>
 #include <QUrl>
 
-#include <cstdio>
 
 #include "backend.h"
 #include "benchprobe.h"
@@ -53,21 +51,6 @@ int main(int argc, char *argv[]) {
 
     Theme theme;
     chitra::Backend backend;
-
-    // Optional folder argument lets `chitra /path/to/photos` (or `omarchy agent look app`)
-    // open straight into a local folder alongside or instead of iCloud. Local folders are
-    // parked behind experimental.local_folders (F0.7): with it off, say so on stderr and
-    // carry on as a normal launch, so the window still opens on the iCloud library.
-    const QStringList args = app.arguments();
-    if (args.size() >= 2 && QFileInfo(args.at(1)).isDir()) {
-        if (!backend.localFoldersEnabled()) {
-            std::fputs(cli::localFoldersDisabledMessage(), stderr);
-        } else {
-            const QString sid = backend.addLocalFolderPath(args.at(1));
-            if (!sid.isEmpty())
-                backend.setSourceFilter(sid);
-        }
-    }
 
     QQmlApplicationEngine engine;
     engine.addImageProvider(QStringLiteral("chitra"), backend.createImageProvider());

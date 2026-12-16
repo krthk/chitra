@@ -15,7 +15,7 @@ Chitra is a lightweight, native Apple Photos viewer for Linux. Its primary daily
 1. **Native UI, isolated sync:** C++ / Qt Quick owns 100% of rendering, SQLite reads, image decoding, color management, and desktop integration. Unofficial Apple web auth & CloudKit sync live in an isolated out-of-process sidecar (`chitra-sync`).
 2. **Optimize Storage model:** Sync metadata + small JPEG thumbnails newest-first into a local cache (~1–2 GB for 50k items). Fetch full-resolution originals on demand inside a bounded LRU cache.
 3. **Never block the GUI thread:** All network I/O, disk hashing, thumbnail decoding, and SQLite writes happen off the GUI thread (in `chitra-sync` or a bounded `QThreadPool`).
-4. **Offline & fallback first:** The UI renders directly from local SQLite + disk cache, and ships a day-1 `LocalFolderSource` so Chitra remains useful with no network or if Apple temporarily breaks web auth.
+4. **Offline first:** The UI renders directly from local SQLite + disk cache, so Chitra stays useful read-only with no network or if Apple temporarily breaks web auth.
 5. **Guarded iCloud writes:** Favorite/unfavorite updates `CPLAsset.isFavorite` and single-item delete moves a photo or video to iCloud Recently Deleted via `CPLAsset.isDeleted = 1` (never permanently expunged); hide, upload and album edits remain unavailable. Every write sits behind the `icloud.writes` switch and the sidecar's capability flags ([sync-protocol.md](sync-protocol.md#capabilities-v2)).
 6. **Event-driven, Omarchy-native:** Refresh on window focus and manual `R` (no background timer polling), live Omarchy theme/rounding/language following, `xdg-desktop-portal` file pickers, keyboard-first navigation.
 
@@ -39,7 +39,7 @@ Running `chitra probe` and `chitra probe --recheck` against a real iCloud accoun
 | **HEIC & Color Handling** | **Apple edited JPEG derivatives first; `kimageformats`/`libheif` in-process; Display P3 → sRGB via `QColorSpace`** | Spawning `ffmpeg` per image | Apple serves edited JPEG derivatives directly for viewer/clipboard; "Export Original" is a raw byte copy. `ffmpeg` subprocesses add spawn latency and drop ICC/Display P3 profiles. |
 | **CloudKit Sync Strategy** | **Capture `syncToken` before newest-first crawl, then `changes/zone` incremental sync + tombstones** | Periodic `records/query` polling | `startRank` pagination drifts when new photos arrive and cannot detect deletions. `changes/zone` handles additions, edits, favorites, and tombstones cleanly (with stale-token full resync fallback). |
 | **Refresh Trigger** | **Window activation (focus) + manual `R`** | Periodic timer polling | Matches "I just took a photo on my phone and opened Chitra", avoids rate-limiting Apple auth, and follows Omarchy's event-driven rule. |
-| **Sidebar Scope (v0.1)** | **`All Photos` + `Favorites` + `Local Folder` source** | Full user iCloud Albums (`CPLContainerRelation`) in v0.1 | User albums require separate per-album relation queries and nested folder trees; deferring to v0.2 accelerates shipping the core recent-photos workflow. |
+| **Sidebar Scope (v0.1)** | **`All Photos` + `Favorites` + iCloud source** | Full user iCloud Albums (`CPLContainerRelation`) in v0.1 | User albums require separate per-album relation queries and nested folder trees; deferring to v0.2 accelerates shipping the core recent-photos workflow. |
 
 ---
 
@@ -47,7 +47,7 @@ Running `chitra probe` and `chitra probe --recheck` against a real iCloud accoun
 
 Chitra is split across **two OS processes** communicating over two strict contracts:
 1. **Control plane:** newline-delimited JSON (`JSONL`) over `stdin`/`stdout` between `SyncBridge` (C++) and `chitra-sync` (Python).
-2. **Data plane:** shared **SQLite database in WAL mode** (single writer: `chitra-sync` or `LocalFolderSource`; concurrent readers: C++ UI) + atomic files in the two-tier disk cache.
+2. **Data plane:** shared **SQLite database in WAL mode** (bulk writer: `chitra-sync`; the C++ UI reads and makes short writes off the GUI thread) + atomic files in the two-tier disk cache.
 
 ```mermaid
 flowchart LR
@@ -57,7 +57,6 @@ flowchart LR
         RowModel["PhotoRowModel (Flattened Header + Tile Rows)"]
         ImgProv["ThumbImageProvider (QQuickAsyncImageProvider + QCache)"]
         CacheMgr["CacheManager (Thumb Lookup + Originals LRU)"]
-        LocalSrc["LocalFolderSource (Day-1 Offline Fallback)"]
         SyncBridge["SyncBridge (QProcess JSONL Client)"]
         Theme["Theme & Translator (Omarchy Live)"]
         Portal["PortalFilePicker (xdg-desktop-portal)"]
@@ -68,7 +67,6 @@ flowchart LR
         QML --> Theme
         Backend --> RowModel
         Backend --> CacheMgr
-        Backend --> LocalSrc
         Backend --> SyncBridge
         Backend --> Portal
         ImgProv --> CacheMgr
@@ -125,38 +123,16 @@ All business logic, I/O, and caching live in C++. QML owns layout, transitions, 
 
 ```mermaid
 classDiagram
-    class PhotoSource {
-        <<interface>>
-        +sourceId() QString
-        +displayName() QString
-        +refresh() void
-        +requestThumbnail(assetId, priority) void
-        +requestDisplayImage(assetId) void
-        +requestOriginal(assetId) void
-        +catalogChanged(affectedIds) signal
-        +assetReady(assetId, tier, localPath) signal
-        +authRequired(reason) signal
-        +syncProgress(synced, total, message) signal
-    }
-
     class ICloudSource {
-        -SyncBridge* bridge
+        -QProcess chitra-sync
         +signIn(appleId, password) void
         +submit2FA(code) void
         +refresh() void
-        +requestThumbnail(assetId, priority) void
-        +requestDisplayImage(assetId) void
-        +requestOriginal(assetId) void
-    }
-
-    class LocalFolderSource {
-        -QString rootPath
-        -QFileSystemWatcher watcher
-        +setRootPath(path) void
-        +refresh() void
-        +requestThumbnail(assetId, priority) void
-        +requestDisplayImage(assetId) void
-        +requestOriginal(assetId) void
+        +requestAsset(assetId, tier, highPriority) void
+        +catalogChanged() signal
+        +assetReady(sourceId, assetId, tier, localPath) signal
+        +authRequired(state, hint) signal
+        +syncProgress(sourceId, synced, total, phase) signal
     }
 
     class Backend {
@@ -223,19 +199,15 @@ classDiagram
         +loadLightAssets(filter) QVector~LightAsset~
         +getAssetDetail(assetId) AssetDetail
         +yearMonthBuckets(filter) QVector~DateBucket~
-        +upsertLocalAssets(batch) void
     }
 
-    PhotoSource <|.. ICloudSource
-    PhotoSource <|.. LocalFolderSource
-    Backend --> PhotoSource
+    Backend --> ICloudSource
     Backend --> PhotoRowModel
     Backend --> CacheManager
     Backend --> CatalogDb
     Backend --> CatalogLoader
     CatalogLoader --> CatalogDb
     ThumbImageProvider --> CacheManager
-    ThumbImageProvider --> PhotoSource
     Backend --> InfoPanel
     InfoPanel --> CatalogDb
     InfoPanel --> CacheManager
@@ -313,10 +285,9 @@ erDiagram
         int is_live_photo "0 or 1"
         int has_adjustments "1 if edited derivative preferred"
         text edited_checksum "Checksum of adjusted JPEG derivative"
-        text local_path "Non-null only for LocalFolderSource"
-        real latitude "NULL when unknown (004)"
-        real longitude "NULL when unknown (004)"
-        int duration_ms "Video runtime, 0 = unknown (005)"
+        real latitude "NULL when unknown"
+        real longitude "NULL when unknown"
+        int duration_ms "Video runtime, 0 = unknown"
         int media_kinds "Bitmask of media types (008)"
     }
 
@@ -406,7 +377,7 @@ The schema is defined only by the numbered SQL files in `share/migrations/NNN_na
 - **Shipping the SQL:** CMake embeds `share/migrations/*.sql` into `chitra_core` as `:/migrations/*` through a glob, so the binary needs no installed data files. `sync/src/chitra_sync/migrations/` holds one relative symlink per file. The wheel that `uv sync --no-editable` builds (CI and PKGBUILD) stores them as regular files. The release tarball copies them with `cp -rL`. A new migration needs its symlink. `chitra_migration_tests` and `test_schema.py` fail if the embedded files, the packaged files and `share/migrations` disagree, or if the two runners produce different schemas or data.
 - **Who migrates:** normally the UI. `Backend::initialize` opens the catalog before it starts `chitra-sync`, so the sidecar finds the schema current and only reads the version. The sidecar migrates when it is started on its own or races with the UI.
 - **Concurrency:** if a migration is pending, the runner switches to WAL and takes `BEGIN IMMEDIATE`, waiting up to 60 s for the lock. It then reads `user_version` again: a process that lost the race finds the work done and skips. All pending steps and the version bumps commit in that one transaction.
-- **Pre-versioning databases:** v0.1 databases sit at `user_version 0` and are upgraded in place. `001_initial_schema.sql` is all `IF NOT EXISTS`. A `-- skip-if: <query>` line skips a step whose change is already there, for example `002` when `crawl_offset` exists. `003` (legacy `movie` rows) is idempotent.
+- **Baseline:** `007_baseline.sql` is the schema every v0.1 release shipped; migrations 001–007 were squashed into it in December 2026. A new database runs it and lands at version 7, and a v0.1 catalog, already at 7, skips it. The files after it must follow without gaps. A database at 1–6 comes from a build older than the first release: it is refused untouched, with a "could not upgrade" error that says to open it once with Chitra 0.1.1.
 - **Backups:** before it changes a database that already has tables, the runner copies the last committed state, WAL included. A second connection runs `VACUUM INTO` while the migrating connection holds the write lock. The copy goes to `backups/catalog-<UTC yyyyMMdd-HHmmss-zzz>-v<from>.db` (0600, in a 0700 folder), and only the newest 3 copies are kept. A new, empty database is not backed up.
 - **Failure:** the transaction rolls back, so no step is partly applied, and the backup is kept. The UI shows a persistent error naming the step and the backup, and does not start the sidecar. `chitra-sync serve` emits `{"event":"error","code":"schema_migration_failed"}` and exits with status 3.
 - **Newer schema than this build knows (downgrade):** the runner checks the version before any write or `PRAGMA`. The database is not modified and no backup is made. The UI shows "made by a newer version of Chitra". The sidecar emits `code: "schema_too_new"` and exits with status 3.
@@ -445,7 +416,7 @@ The full contract, **Sync Protocol v7**, with every command, event, field and th
 - Commands: `hello`, `auth_resume`, `auth_login`, `auth_2fa`, `sign_out`, `clear_library`, `sync_start`, `sync_stop`, `fetch_assets`, `cancel_fetches`, `set_favorite`, `delete_asset`, `shutdown`. Writes use a fresh CloudKit change tag, retry one record conflict, and persist only acknowledged changes.
 - **Favorite (v5) & Delete (v7).** Favorite overlays one pending heart without mutating the shared snapshot or writing SQLite; failure, auth loss, sidecar exit or timeout rolls it back. Delete asks for confirmation first, updates `CPLAsset.isDeleted = 1` (moving to iCloud Recently Deleted, never expunging), and triggers a verify reload after CloudKit confirms. The sidecar preserves confirmed writes against stale reads within an active sync; the next sync reads server state anew. Shared Libraries support both writes; Shared Albums remain read-only.
 - **Pause Sync (v3).** The UI keeps the pause (`icloud/sync_paused` in `settings.ini`): while paused it sends no `sync_start` (sign-in, focus, `R`), and pausing sends `sync_stop`, which ends the running sync at its next checkpoint. On-demand downloads keep working, so the grid still fills in.
-- Events: `hello`, `capabilities`, `auth_state`, `sync_progress`, `catalog_batch`, `albums_updated`, `locations_updated`, `favorite_result`, `delete_result`, `asset_ready`, `asset_progress`, `asset_failed`, `shutdown`, `error`.
+- Events: `hello`, `capabilities`, `auth_state`, `sync_progress`, `catalog_batch`, `albums_updated`, `favorite_result`, `delete_result`, `asset_ready`, `asset_progress`, `asset_failed`, `shutdown`, `error`.
 - Prototype video playback adds `open_video`/`close_video` and
   `video_stream_ready`/`video_stream_failed`, gated by `hello.video_streaming`.
   An ephemeral loopback range endpoint stays inside the sidecar's network/auth
@@ -620,7 +591,6 @@ stateDiagram-v2
     [*] --> OfflineBrowsing : "App launch (loads SQLite + local cache)"
 
     OfflineBrowsing --> ResumingAuth : "iCloud source enabled"
-    OfflineBrowsing --> LocalOnly : "LocalFolderSource selected"
 
     ResumingAuth --> Syncing : "Cached session valid"
     ResumingAuth --> NeedsLogin : "No session or expired"
@@ -634,7 +604,6 @@ stateDiagram-v2
     Needs2FA --> NeedsLogin : "Invalid code / cancelled"
 
     AdpBlocked --> ResumingAuth : "User enables web access & retries"
-    AdpBlocked --> LocalOnly : "Fallback to local folder"
 
     Syncing --> IdleOnline : "Crawl or changes/zone complete"
     Syncing --> RateLimited : "HTTP 429 / 503 backoff"
@@ -646,8 +615,6 @@ stateDiagram-v2
     IdleOnline --> OfflineBrowsing : "Network lost"
 ```
 
-`LocalOnly` is only reachable with the experimental `local_folders` flag on (F0.7, off by default). With it off, `LocalFolderSource` stays compiled but isn't started, and existing local sources stay in the catalog but are left out of every view and count.
-
 ---
 
 ## 8. UI Layout, Shortcuts & Visual Rules
@@ -656,7 +623,7 @@ Following `omarchy-make-app` conventions:
 - **Window layout:** Two-pane split (`Sidebar` 220px collapsible, with a button in the page header to bring it back while hidden + `Content Area` with header bar, virtualized chronological grid, and right-edge year/month scrubber rail). Viewer overlays the content pane cleanly on `Enter`/click and returns to the exact scroll position on `Esc`.
 - **Visual details:**
   - Opens scrolled to **newest** with an "N new" badge and a dot on photos added since the newest ones were last seen. Two seconds at the top of All Photos in the focused window counts as seen (saved in `sources.last_opened_epoch_ms`); the marks clear on the next view change or window focus. Clicking the badge jumps to the newest photos.
-  - Shows a photo/video glyph on every grid tile, with an additional `LIVE` label on Live Photos and a runtime (`1:23`, `1:02:05`) beside video glyphs when known. CPLAsset `duration` is already milliseconds and is stored directly in `assets.duration_ms` (migration 005). Migration 006 repairs the earlier 1,000× conversion error offline and restarts the one-off, resumable, video-only `records/lookup` backfill for unknown runtimes (including longer clips the old parser rejected). Existing tokens, crawl progress, local video metadata and media cache files are preserved. Backfill progress uses `sync_zones.durations_backfilled` / `duration_backfill_rowid`.
+  - Shows a photo/video glyph on every grid tile, with an additional `LIVE` label on Live Photos and a runtime (`1:23`, `1:02:05`) beside video glyphs when known. CPLAsset `duration` is already milliseconds and is stored directly in `assets.duration_ms` (0 = unknown).
   - Follows Omarchy live palette (`theme.background`, `theme.foreground`, `theme.accent`, `theme.accentForeground`, `theme.light`), `theme.radius` rounding, desktop font size, and Omarchy translations (`src/i18n/en.json` + `da.json`, RTL-ready).
 - **Keyboard shortcuts (all disabled while a text field has focus):**
   - `Arrow keys` / `H J K L`: navigate grid tiles; `←`/`→` step in viewer

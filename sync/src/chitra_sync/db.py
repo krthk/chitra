@@ -106,10 +106,6 @@ class ZoneState:
     initial_crawl_done: bool
     last_sync_epoch_ms: int
     crawl_offset: int = 0
-    locations_backfilled: bool = False
-    location_backfill_rowid: int = 0
-    durations_backfilled: bool = False
-    duration_backfill_rowid: int = 0
     media_kinds_backfilled: bool = False
     media_kinds_backfill_rowid: int = 0
 
@@ -288,9 +284,7 @@ class SyncDatabase:
             row = self._conn.execute(
                 """
                 SELECT zone_name, sync_token, total_remote_count, initial_crawl_done,
-                       last_sync_epoch_ms, crawl_offset, locations_backfilled, location_backfill_rowid,
-                       durations_backfilled, duration_backfill_rowid,
-                       media_kinds_backfilled, media_kinds_backfill_rowid
+                       last_sync_epoch_ms, crawl_offset, media_kinds_backfilled, media_kinds_backfill_rowid
                 FROM sync_zones WHERE source_id = ? AND zone_name = ?
                 """,
                 (source_id, zone_name),
@@ -304,10 +298,6 @@ class SyncDatabase:
             initial_crawl_done=bool(row["initial_crawl_done"]),
             last_sync_epoch_ms=int(row["last_sync_epoch_ms"]),
             crawl_offset=int(row["crawl_offset"] or 0),
-            locations_backfilled=bool(row["locations_backfilled"]),
-            location_backfill_rowid=int(row["location_backfill_rowid"] or 0),
-            durations_backfilled=bool(row["durations_backfilled"]),
-            duration_backfill_rowid=int(row["duration_backfill_rowid"] or 0),
             media_kinds_backfilled=bool(row["media_kinds_backfilled"]),
             media_kinds_backfill_rowid=int(row["media_kinds_backfill_rowid"] or 0),
         )
@@ -321,8 +311,6 @@ class SyncDatabase:
         initial_crawl_done: bool,
         crawl_offset: int | None = None,
         preserve_sync_token: bool = False,
-        locations_backfilled: bool | None = None,
-        durations_backfilled: bool | None = None,
         media_kinds_backfilled: bool | None = None,
         source_id: str = "icloud",
     ) -> None:
@@ -333,16 +321,6 @@ class SyncDatabase:
             else "COALESCE(excluded.sync_token, sync_zones.sync_token)"
         )
         offset_expr = "excluded.crawl_offset" if crawl_offset is not None else "sync_zones.crawl_offset"
-        loc_expr = (
-            "excluded.locations_backfilled"
-            if locations_backfilled is not None
-            else "sync_zones.locations_backfilled"
-        )
-        dur_expr = (
-            "excluded.durations_backfilled"
-            if durations_backfilled is not None
-            else "sync_zones.durations_backfilled"
-        )
         kinds_expr = (
             "excluded.media_kinds_backfilled"
             if media_kinds_backfilled is not None
@@ -353,18 +331,15 @@ class SyncDatabase:
                 f"""
                 INSERT INTO sync_zones (
                     source_id, zone_name, sync_token, total_remote_count,
-                    initial_crawl_done, last_sync_epoch_ms, crawl_offset, locations_backfilled,
-                    durations_backfilled, media_kinds_backfilled
+                    initial_crawl_done, last_sync_epoch_ms, crawl_offset, media_kinds_backfilled
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(source_id, zone_name) DO UPDATE SET
                     sync_token = {token_expr},
                     total_remote_count = excluded.total_remote_count,
                     initial_crawl_done = excluded.initial_crawl_done,
                     last_sync_epoch_ms = excluded.last_sync_epoch_ms,
                     crawl_offset = {offset_expr},
-                    locations_backfilled = {loc_expr},
-                    durations_backfilled = {dur_expr},
                     media_kinds_backfilled = {kinds_expr}
                 """,
                 (
@@ -375,8 +350,6 @@ class SyncDatabase:
                     1 if initial_crawl_done else 0,
                     now_ms,
                     int(crawl_offset or 0),
-                    1 if locations_backfilled else 0,
-                    1 if durations_backfilled else 0,
                     # A zone first written by this code stores every asset's kinds as it
                     # crawls; only rows migration 008 found need the backfill.
                     0 if media_kinds_backfilled is False else 1,
@@ -519,9 +492,9 @@ class SyncDatabase:
                     source_id, asset_id, zone_name, master_id,
                     capture_epoch_ms, tz_offset_sec, local_day, added_epoch_ms,
                     is_favorite, is_hidden, is_deleted, is_live_photo,
-                    has_adjustments, edited_checksum, local_path, latitude, longitude, duration_ms,
+                    has_adjustments, edited_checksum, latitude, longitude, duration_ms,
                     media_kinds
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(source_id, asset_id) DO UPDATE SET
                     zone_name = excluded.zone_name,
                     master_id = excluded.master_id,
@@ -632,9 +605,6 @@ class SyncDatabase:
 
     def mark_asset_deleted(self, asset_id: str, source_id: str = "icloud") -> int:
         return self.apply_tombstones([asset_id], source_id=source_id)
-
-    def mark_master_deleted(self, master_id: str, source_id: str = "icloud") -> int:
-        return self.apply_tombstones((), [master_id], source_id=source_id)
 
     def lookup_asset_zone(self, asset_id: str, source_id: str | None = None) -> dict[str, Any] | None:
         with self._lock:
@@ -1108,121 +1078,8 @@ class SyncDatabase:
         return changed, covers
 
     # ------------------------------------------------------------------
-    # Location backfill (upgraded catalogs whose assets lack lat/lon)
+    # Media types backfill (v0.1 catalogs synced before migration 008)
     # ------------------------------------------------------------------
-    def list_assets_needing_location(
-        self,
-        zone_name: str,
-        after_rowid: int,
-        limit: int,
-        source_id: str = "icloud",
-    ) -> list[tuple[int, str, str]]:
-        with self._lock:
-            rows = self._conn.execute(
-                """
-                SELECT rowid, asset_id, master_id
-                FROM assets
-                WHERE source_id = ? AND zone_name = ? AND is_deleted = 0
-                  AND latitude IS NULL AND rowid > ?
-                ORDER BY rowid ASC
-                LIMIT ?
-                """,
-                (source_id, zone_name, int(after_rowid), max(1, int(limit))),
-            ).fetchall()
-        return [(int(r["rowid"]), str(r["asset_id"]), str(r["master_id"] or "")) for r in rows]
-
-    def update_asset_locations(
-        self,
-        updates: Iterable[tuple[float, float, str, str]],
-        *,
-        zone_name: str,
-        last_rowid: int,
-        done: bool = False,
-        source_id: str = "icloud",
-    ) -> int:
-        batch = list(updates)
-        with self._write() as cur:
-            before = self._conn.total_changes
-            if batch:
-                cur.executemany(
-                    """
-                    UPDATE assets
-                    SET latitude = ?, longitude = ?
-                    WHERE source_id = ? AND asset_id = ?
-                      AND (latitude IS NOT ? OR longitude IS NOT ?)
-                    """,
-                    [(lat, lon, sid, aid, lat, lon) for lat, lon, sid, aid in batch],
-                )
-            updated = self._conn.total_changes - before
-            cur.execute(
-                """
-                UPDATE sync_zones
-                SET location_backfill_rowid = MAX(location_backfill_rowid, ?),
-                    locations_backfilled = CASE WHEN ? THEN 1 ELSE locations_backfilled END
-                WHERE source_id = ? AND zone_name = ?
-                """,
-                (int(last_rowid), 1 if done else 0, source_id, zone_name),
-            )
-        return updated
-
-    # ------------------------------------------------------------------
-    # Video runtime backfill (upgraded catalogs whose videos lack duration_ms)
-    # ------------------------------------------------------------------
-    def list_videos_needing_duration(
-        self,
-        zone_name: str,
-        after_rowid: int,
-        limit: int,
-        source_id: str = "icloud",
-    ) -> list[tuple[int, str]]:
-        with self._lock:
-            rows = self._conn.execute(
-                """
-                SELECT a.rowid AS rowid, a.asset_id AS asset_id
-                FROM assets a NOT INDEXED  -- seek the rowid cursor, as list_assets_for_media_kinds
-                JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id
-                WHERE a.source_id = ? AND a.zone_name = ? AND a.is_deleted = 0
-                  AND a.duration_ms = 0 AND m.item_type = 'video' AND a.rowid > ?
-                ORDER BY a.rowid ASC
-                LIMIT ?
-                """,
-                (source_id, zone_name, int(after_rowid), max(1, int(limit))),
-            ).fetchall()
-        return [(int(r["rowid"]), str(r["asset_id"])) for r in rows]
-
-    def update_asset_durations(
-        self,
-        updates: Iterable[tuple[int, str, str]],
-        *,
-        zone_name: str,
-        last_rowid: int,
-        done: bool = False,
-        source_id: str = "icloud",
-    ) -> int:
-        """Store ``(duration_ms, source_id, asset_id)`` runtimes and advance the zone's cursor."""
-        batch = list(updates)
-        with self._write() as cur:
-            before = self._conn.total_changes
-            if batch:
-                cur.executemany(
-                    """
-                    UPDATE assets SET duration_ms = ?
-                    WHERE source_id = ? AND asset_id = ? AND duration_ms IS NOT ?
-                    """,
-                    [(ms, sid, aid, ms) for ms, sid, aid in batch],
-                )
-            updated = self._conn.total_changes - before
-            cur.execute(
-                """
-                UPDATE sync_zones
-                SET duration_backfill_rowid = MAX(duration_backfill_rowid, ?),
-                    durations_backfilled = CASE WHEN ? THEN 1 ELSE durations_backfilled END
-                WHERE source_id = ? AND zone_name = ?
-                """,
-                (int(last_rowid), 1 if done else 0, source_id, zone_name),
-            )
-        return updated
-
     def list_assets_for_media_kinds(
         self,
         zone_name: str,
@@ -1288,30 +1145,6 @@ class SyncDatabase:
                 (int(last_rowid), 1 if done else 0, source_id, zone_name),
             )
         return updated
-
-    def list_cache_entries_for_tiers(self, tiers: tuple[str, ...]) -> list[tuple[str, str, str]]:
-        if not tiers:
-            return []
-        placeholders = ",".join("?" for _ in tiers)
-        with self._lock:
-            rows = self._conn.execute(
-                f"SELECT cache_key, tier, rel_path FROM cache_entries WHERE tier IN ({placeholders})",
-                list(tiers),
-            ).fetchall()
-        return [(str(r["cache_key"]), str(r["tier"]), str(r["rel_path"])) for r in rows]
-
-    def delete_cache_entries(self, keys: Iterable[tuple[str, str]]) -> int:
-        batch = list(keys)
-        if not batch:
-            return 0
-        with self._write() as cur:
-            before = self._conn.total_changes
-            cur.executemany(
-                "DELETE FROM cache_entries WHERE cache_key = ? AND tier = ?",
-                batch,
-            )
-            deleted = self._conn.total_changes - before
-        return deleted
 
     def record_cache_entry(self, cache_key: str, tier: str, rel_path: str, size_bytes: int) -> None:
         now_ms = int(time.time() * 1000)

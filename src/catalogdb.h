@@ -39,25 +39,20 @@ public:
 
     // Source registry
     bool upsertSource(const SourceInfo &source);
-    bool removeSource(const QString &sourceId);
     // Photos added to iCloud after this are marked new. Stored as sources.last_opened_epoch_ms.
     bool setNewPhotosCutoff(const QString &sourceId, qint64 epochMs);
     // withCounts=false leaves itemCount at 0 and skips counting every photo per source.
     QVector<SourceInfo> listSources(bool withCounts = true) const;
 
-    // Asset queries (indexed, ordered capture_epoch_ms DESC). With includeLocal false, assets of
-    // kind='local' sources are left out (read-only filter; rows stay in the catalog).
-    QVector<LightAsset> loadLightAssets(const QString &sourceFilter = QString(),
-                                        bool favoritesOnly = false, bool includeLocal = true) const;
+    // Asset queries (indexed, ordered capture_epoch_ms DESC).
+    QVector<LightAsset> loadLightAssets(const QString &sourceFilter = QString(), bool favoritesOnly = false) const;
     std::optional<LightAsset> getAsset(const QString &sourceId, const QString &assetId) const;
-    int countAssets(const QString &sourceFilter = QString(), bool favoritesOnly = false,
-                    bool includeLocal = true) const;
+    int countAssets(const QString &sourceFilter = QString(), bool favoritesOnly = false) const;
     // Library-wide count of each MediaKind bit, in bit order (kMediaKindCount entries).
-    QVector<int> countMediaKinds(bool includeLocal = true) const;
+    QVector<int> countMediaKinds() const;
     int countAssetsForFilter(const CatalogFilter &filter) const;
     // newestAddedMs: the latest added time among the counted photos, 0 when there are none.
-    int countNewSince(const QString &sourceFilter, qint64 sinceEpochMs, bool includeLocal = true,
-                      qint64 *newestAddedMs = nullptr) const;
+    int countNewSince(const QString &sourceFilter, qint64 sinceEpochMs, qint64 *newestAddedMs = nullptr) const;
 
     // Albums & Shared Albums (F2.1 / F4.7)
     QVector<AlbumInfo> listAlbums(const QString &sourceFilter = QString()) const;
@@ -65,8 +60,8 @@ public:
     bool replaceAlbumAssets(const QString &sourceId, const QString &albumId, const QStringList &assetIds);
 
     // Geospatial index (Map view)
-    int countGeoAssets(bool includeLocal = true) const;
-    QVector<GeoAsset> loadGeoAssets(bool includeLocal = true) const;
+    int countGeoAssets() const;
+    QVector<GeoAsset> loadGeoAssets() const;
     bool setAssetLocation(const QString &sourceId, const QString &assetId, double latitude, double longitude);
 
     // Info panel (F1.4): what the in-RAM LightAsset leaves out. Read on demand, off the GUI thread.
@@ -90,9 +85,6 @@ public:
     // after that rowid (a rowid range scan). The sink returns false to stop early.
     bool streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
                           const std::function<bool(GridAsset &&)> &sink) const;
-
-    // Local source batch sync (replaces assets for sourceId atomically)
-    bool syncLocalAssets(const QString &sourceId, const QVector<LightAsset> &assets);
 
     // Two-tier cache bookkeeping
     bool recordCacheEntry(const QString &cacheKey, CacheTier tier,

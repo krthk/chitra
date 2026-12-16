@@ -129,7 +129,6 @@ requests, and stops requesting further batches while hidden, paused or offline.
 | `catalog_batch` | `inserted`, `updated`, `deleted` | Committed catalog changes: a reload signal, coalesced to at most one per second (architecture.md §6) |
 | `library_cleared` | — | v6. Every iCloud row and cached file of the old account is gone; drop what is in memory and reload. Sent before `authenticated` |
 | `albums_updated` | — | Album metadata or membership changed. Initial/full sync publishes user album/folder and Shared Album titles before photo crawling; counts, members and covers may still be incomplete |
-| `locations_updated` | `updated` | Coordinates were backfilled; the map reloads |
 | `asset_ready` | `source_id`, `asset_id`, `tier`, `cache_key`, `rel_path` | A download is in the cache at `rel_path` (relative to the cache root; the UI rejects paths that escape it) |
 | `asset_progress` | `asset_id`, `tier`, `received`, `total` | Byte progress of a large download, throttled |
 | `asset_failed` | `source_id`, `asset_id`, `tier`, `reason` | A download gave up; `reason` is redacted, user-readable text |
@@ -149,7 +148,7 @@ written. A library without an owner adopts the account; another owner gives
 - `clear_library`: `auth_state` `clearing_library`, then the sidecar deletes the rows of
   `icloud` and `icloud_shared` in short transactions and every cached file the catalog no
   longer lists, sends `library_cleared`, records the new owner and sends `authenticated`.
-  Local folders and iCloud are never touched.
+  iCloud is never touched.
 
 The owner changes last and the sync positions go first. So after a crash, `sign_out` or an
 `error` halfway, the library still belongs to the old account: the question is asked again,
