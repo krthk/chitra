@@ -179,22 +179,29 @@ class Uploader:
         except Exception as exc:
             self._s._log(f"Uploaded, but could not read it back yet: {exc}")
             asset = None
+        seeded = None
         if asset is not None:
             catalog_row = _asset_to_row(asset, PERSONAL_ZONE)
             asset_id = catalog_row.asset_id
+            if not duplicate:
+                # Before the photo is published, so opening it never starts a download.
+                seeded = self._seed_cache(catalog_row, path, sent)
             # Through the server, so a favorite or delete confirmed meanwhile isn't undone.
             self._s._upsert_asset_batch([catalog_row])
         album_code = self._add_to_album(row, lib, asset_id if asset is not None else "", api)
         self._s.db.remove_uploads([row["upload_id"]])
         self._catalog_changed(inserted=int(asset is not None), deleted=1)
         self._state(row, "duplicate" if duplicate else "done", album_code, asset_id=asset_id)
-        if asset is None:
-            # Without the records the placeholder would leave a gap until the next sync: run it now.
-            if self._s._api is api:
-                self._s._start_sync(mode="incremental")
-        elif not duplicate:
-            self._seed_cache(asset_id, path, sent)
+        if seeded is not None:
+            # Lets the UI keep the cache within its budget, as after any download.
+            cache_key, rel_path = seeded
+            self._s._emit({"event": "asset_ready", "source_id": "icloud", "asset_id": asset_id,
+                           "tier": "original", "cache_key": cache_key, "rel_path": rel_path})
+        if asset is None and self._s._api is api:
+            # Without the records the placeholder would leave a gap until the next sync: ask for one.
+            self._s._sync_after_upload()
         return True
+
 
     def _add_to_album(self, row: dict[str, Any], lib: Any, asset_id: str, api: Any) -> str:
         """Put the photo (new, or the one iCloud already had) in the upload's album.
@@ -224,6 +231,8 @@ class Uploader:
         """A request failed: wait for sign-in or the network, or (otherwise=None) fail the file."""
         from .server import _is_auth_error, _is_transient_error
 
+        if isinstance(exc, (requests.ConnectionError, requests.Timeout)) and not _is_auth_error(exc):
+            return self._wait(row, "network")
         if _is_auth_error(exc):
             self._wait(row, "")
             # An upload begun under a session that has since been replaced says nothing about the new one.
@@ -243,7 +252,7 @@ class Uploader:
         return next((lib for lib in libs.values()
                      if (getattr(lib, "zone_id", None) or {}).get("zoneName") == PERSONAL_ZONE), None)
 
-    def _seed_cache(self, asset_id: str, path: Path, sent: os.stat_result) -> None:
+    def _seed_cache(self, catalog_row: Any, path: Path, sent: os.stat_result) -> tuple[str, str] | None:
         """Keep the bytes just uploaded as the cached original, so nothing downloads again.
 
         Videos too: playback and export both find an original. A file changed since it was
@@ -251,22 +260,27 @@ class Uploader:
         """
         from .server import _cache_plan_for_info
 
-        info = self._s.db.lookup_asset_zone(asset_id, "icloud") or {}
-        cache_key, ext, _ = _cache_plan_for_info(asset_id, "original", info)
+        info = {"source_id": "icloud", "filename": catalog_row.filename, "item_type": catalog_row.item_type,
+                "original_checksum": catalog_row.original_checksum}
+        cache_key, ext, _ = _cache_plan_for_info(catalog_row.asset_id, "original", info)
         rel_path = sharded_rel_path("original", cache_key, ext)
         target = self._s.cache_dir / rel_path
         tmp: str | None = None
-        try:
+        def unchanged() -> bool:
             now = path.stat()
-            if (now.st_size, now.st_mtime_ns) != (sent.st_size, sent.st_mtime_ns):
-                return
+            return (now.st_size, now.st_mtime_ns, now.st_ino) == (sent.st_size, sent.st_mtime_ns, sent.st_ino)
+
+        try:
+            if not unchanged():
+                return None
             target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             # A ".chitra_" name: if this is interrupted, the next start sweeps it away.
             fd, tmp = tempfile.mkstemp(prefix=".chitra_", dir=str(target.parent))
             os.close(fd)
             shutil.copyfile(path, tmp)
-            if self._s._retired:  # signed out meanwhile: this cache belongs to someone else now
-                return
+            # Edited during the copy, or signed out meanwhile (the cache is someone else's now).
+            if not unchanged() or self._s._retired:
+                return None
             os.replace(tmp, target)
             tmp = None
             try:
@@ -276,26 +290,31 @@ class Uploader:
                 raise
         except Exception as exc:
             self._s._log(f"Upload: could not keep a cached copy: {exc}")
-            return
+            return None
         finally:
             if tmp is not None:
                 Path(tmp).unlink(missing_ok=True)
-        # Lets the UI keep the cache within its budget, as after any download.
-        self._s._emit({"event": "asset_ready", "source_id": "icloud", "asset_id": asset_id,
-                       "tier": "original", "cache_key": cache_key, "rel_path": rel_path})
+        return cache_key, rel_path
 
     def _catalog_changed(self, *, inserted: int = 0, deleted: int = 0) -> None:
         self._s._note_catalog_change(inserted, 0, deleted)
         self._s._flush_catalog_batch()
 
     def _wait(self, row: dict[str, Any], code: str) -> bool:
+        self._settle()
         self._state(row, "queued", code)
         return False
 
     def _fail(self, row: dict[str, Any], code: str) -> bool:
         self._s.db.set_upload_state(row["upload_id"], "failed", code)
+        self._settle()
         self._state(row, "failed", code)
         return True
+
+    def _settle(self) -> None:
+        """The file is no longer uploading: a Discard answering the state about to be sent must work."""
+        with self._lock:
+            self.current = None
 
     def _state(self, row: dict[str, Any], state: str, code: str = "", *, asset_id: str = "") -> None:
         event = {"event": "upload_state", "upload_id": row["upload_id"], "path": row["path"], "state": state}
@@ -334,4 +353,4 @@ def _uploadable(path: str) -> bool:
 
 def _ids(msg: dict[str, Any]) -> list[int]:
     ids = msg.get("upload_ids")
-    return [i for i in ids if type(i) is int] if isinstance(ids, list) else []
+    return [i for i in ids if type(i) is int and 0 < i < 2**63] if isinstance(ids, list) else []

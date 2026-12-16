@@ -16,6 +16,7 @@ from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError
 from pyicloud.services.photos.models import PhotosPutAssetResult
 from pyicloud.services.photos.service import PhotoLibrary
 
+from chitra_sync import uploads as uploads_mod
 from chitra_sync.server import SyncServer
 from test_server import _FakeAsset, _parse_events
 
@@ -312,10 +313,23 @@ class UploadQueueTests(unittest.TestCase):
         self.icloud.read_back_fails = True
         syncs = []
         self.server._start_sync = lambda *, mode: syncs.append(mode)
+        self.server._api = object()
         self.upload(self.file("a.jpg"))
         self.assertEqual(self.states()[-1], ("a.jpg", "done", ""))
         self.assertEqual(syncs, ["incremental"])
         self.assertEqual(self.placeholders(), [])
+
+        # A sync already running gets an incremental pass queued after it, not dropped.
+        self.server._sync_running = True
+        self.upload(self.file("b.jpg"))
+        self.assertEqual(self.server._sync_next_mode, "incremental")
+        self.server._sync_running, self.server._sync_next_mode = False, None
+
+        # Paused library updates stay paused.
+        self.server.handle_command({"cmd": "sync_stop"})
+        self.upload(self.file("c.jpg"))
+        self.assertEqual(syncs, ["incremental"])
+        self.server._api = None
 
     def test_a_duplicate_keeps_a_delete_confirmed_meanwhile(self):
         self.icloud.duplicates = {"dup"}
@@ -332,6 +346,51 @@ class UploadQueueTests(unittest.TestCase):
         self.assertEqual(self.states()[-1], ("a.jpg", "done", ""))
         with self.server.db._lock:
             self.assertEqual(self.server.db._conn.execute("SELECT COUNT(*) FROM cache_entries").fetchone()[0], 0)
+
+    def test_ids_sqlite_cant_hold_are_ignored(self):
+        self.upload(self.file("a.jpg"), hold=True)
+        for cmd in ("upload_discard", "upload_release", "upload_retry"):
+            self.server.handle_command({"cmd": cmd, "upload_ids": [2**63, -1, 0]})
+        self.assertEqual(len(self.server.db.pending_uploads()), 1)
+
+    def test_a_dropped_connection_leaves_the_file_queued(self):
+        for exc in (requests.ConnectionError("reset"), requests.Timeout("slow")):
+            with self.subTest(exc=exc):
+                self.icloud.failures = [exc]
+                self.upload(self.file("a.jpg"))
+                self.assertEqual(self.states()[-1], ("a.jpg", "queued", "network"))
+                self.server.handle_command({"cmd": "upload_discard",
+                                            "upload_ids": [r["upload_id"] for r in self.server.db.pending_uploads()]})
+
+    def test_a_failed_file_can_be_discarded_as_soon_as_it_is_reported(self):
+        self.icloud.failures = [PhotosApiError("rejected")]
+        seen = []
+        emit = self.server._emit
+
+        def discard_on_failure(event):
+            emit(event)
+            if event.get("event") == "upload_state" and event["state"] == "failed":
+                seen.append(self.server._uploader.current)
+        self.server._emit = discard_on_failure
+        self.upload(self.file("a.jpg"))
+        self.assertEqual(seen, [None])
+
+    def test_signing_out_during_the_cache_copy_leaves_nothing_behind(self):
+        real_copy = uploads_mod.shutil.copyfile
+
+        def copy_then_retire(src, dst):
+            real_copy(src, dst)
+            self.server._retired = True
+        uploads_mod.shutil.copyfile = copy_then_retire
+        try:
+            self.upload(self.file("a.jpg"))
+        finally:
+            uploads_mod.shutil.copyfile = real_copy
+            self.server._retired = False
+        self.assertEqual([p for p in (self.root / "cache").rglob("*") if p.is_file()], [])
+        with self.server.db._lock:
+            self.assertEqual(self.server.db._conn.execute("SELECT COUNT(*) FROM cache_entries").fetchone()[0], 0)
+        self.assertEqual(self.events("asset_ready"), [])
 
     def test_more_ids_than_sqlite_takes_in_one_statement(self):
         reply = self.upload(self.file("a.jpg"), hold=True)
