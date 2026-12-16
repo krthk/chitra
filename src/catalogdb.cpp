@@ -648,8 +648,10 @@ int CatalogDb::countNewSince(const QString &sourceFilter, qint64 sinceEpochMs, b
         return 0;
 
     const bool hasShared = hasSharedAlbumsSourceLocked();
+    // Runs on every catalog update: idx_assets_added (migration 009) reads only the new rows.
     QString sql = QStringLiteral(
-        "SELECT COUNT(*), MAX(added_epoch_ms) FROM assets WHERE is_deleted = 0 AND is_hidden = 0 AND added_epoch_ms > ?1");
+        "SELECT COUNT(*), MAX(added_epoch_ms) FROM assets INDEXED BY idx_assets_added "
+        "WHERE is_deleted = 0 AND is_hidden = 0 AND added_epoch_ms > ?1");
     if (!sourceFilter.isEmpty())
         sql += QStringLiteral(" AND source_id = ?2");
     else

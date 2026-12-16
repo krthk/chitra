@@ -369,8 +369,8 @@ The UI reads the bits only in SQL: a media-type view (`Backend::activeView` keys
 Favorites, and the sidebar counts come from one pass on the loader thread
 (`CatalogDb::countMediaKinds`). `LightAsset` doesn't carry them. Recently Added
 (`recent`: `added_epoch_ms` since the start of the day 30 days ago) and Edited
-(`edited`: `has_adjustments`) are filtered views the same way. Their sidebar counts
-read partial indexes from migration 009 with `INDEXED BY`,
+(`edited`: `has_adjustments`) are filtered views the same way. Their sidebar counts,
+and the new-photos count, read partial indexes from migration 009 with `INDEXED BY`,
 because SQLite's planner otherwise picks the `is_deleted`/`is_hidden` sort index and
 scans every row.
 
