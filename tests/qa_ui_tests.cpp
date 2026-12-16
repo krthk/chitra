@@ -2457,6 +2457,18 @@ private slots:
         QVERIFY(spinBox->setProperty("value", target));
         QMetaObject::invokeMethod(spinBox, "valueModified");
         QTRY_COMPARE(ui.backend->cacheLimitGb(), target);
+        // An edit to config.toml while Diagnostics is open shows in the spin box (after the
+        // app's own save, which would otherwise land on top of it).
+        const QString configPath = ui.dir.filePath("config/chitra/config.toml");
+        const auto saved = [&] { QFile f(configPath); return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray(); };
+        QTRY_VERIFY(saved().contains("limit_gb = " + QByteArray::number(target)));
+        {
+            QFile config(configPath);
+            QVERIFY(config.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QVERIFY(config.write("[cache]\nlimit_gb = 12\n") > 0);
+        }
+        QTRY_COMPARE(ui.backend->cacheLimitGb(), 12);
+        QTRY_COMPARE(spinBox->property("value").toInt(), 12);
         click(ui.window, autoBox);
         QTRY_COMPARE(ui.backend->cacheLimitGb(), 0);
 

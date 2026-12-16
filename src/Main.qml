@@ -4689,6 +4689,15 @@ ApplicationWindow {
                                                                : Math.max(1, Math.round(backend.cacheLimitInForceGb))
             backend.refreshCacheStats()
         }
+        // A limit edited in config.toml while this is open shows here, so the next step of
+        // the spin box starts from it rather than the old number.
+        Connections {
+            target: backend
+            function onCacheChanged() {
+                if (backend.cacheLimitGb > 0 && cacheLimitSpinBox.value !== backend.cacheLimitGb)
+                    cacheLimitSpinBox.value = backend.cacheLimitGb
+            }
+        }
 
         ColumnLayout {
             implicitWidth: 520
