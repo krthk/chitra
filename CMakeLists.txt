@@ -99,6 +99,18 @@ target_link_libraries(chitra_ui_tests PRIVATE chitra_core Qt6::Test Qt6::QuickTe
 chitra_qt_test(chitra_ui_tests)
 set_tests_properties(chitra_ui_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
+# Single instance (F0.5): real second processes on a private session bus.
+add_executable(chitra_single_instance_tests tests/single_instance_tests.cpp)
+target_link_libraries(chitra_single_instance_tests PRIVATE chitra_core Qt6::Test)
+find_program(DBUS_RUN_SESSION dbus-run-session)
+if(DBUS_RUN_SESSION)
+  add_test(NAME chitra_single_instance_tests
+    COMMAND "${DBUS_RUN_SESSION}" -- $<TARGET_FILE:chitra_single_instance_tests>)
+else()
+  chitra_qt_test(chitra_single_instance_tests)
+endif()
+set_tests_properties(chitra_single_instance_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+
 # Bench harness (F0.1): the synthetic-library generator, the callgrind hot paths and tests. Not installed.
 add_library(chitra_bench_fixture_lib STATIC bench/fixture.cpp bench/fixture.h)
 target_include_directories(chitra_bench_fixture_lib PUBLIC bench)

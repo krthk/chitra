@@ -94,7 +94,8 @@ installs Chitra in `~/.local`. Add `~/.local/bin` to your `PATH` to use `chitra`
 from a terminal.
 
 Open **Chitra** from your app launcher or run `chitra`, then choose **Sign in to
-iCloud**. The installer leaves sign-in to you.
+iCloud**. The installer leaves sign-in to you. Launching Chitra while it is already
+running brings the open window forward instead of starting a second copy.
 
 Other distributions and CPU architectures: [build from source](#build-from-source).
 The prebuilt packages target Arch Linux x86_64.

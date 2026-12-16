@@ -49,6 +49,8 @@ Chitra is split across **two OS processes** communicating over two strict contra
 1. **Control plane:** newline-delimited JSON (`JSONL`) over `stdin`/`stdout` between `SyncBridge` (C++) and `chitra-sync` (Python).
 2. **Data plane:** shared **SQLite database in WAL mode** (bulk writer: `chitra-sync`; the C++ UI reads and makes short writes off the GUI thread) + atomic files in the two-tier disk cache.
 
+**Single instance (F0.5).** A third contract keeps one UI process per catalog: the first `chitra` owns the session-bus name `org.chitra.Chitra.i<hash of the data directory>` and exports the freedesktop.org `Application` interface (`Activate`, `Open`) at the matching path (`SingleInstance`). A later launch calls `Open(uris, platform_data)` (or `Activate` without arguments), carrying `XDG_ACTIVATION_TOKEN` as `activation-token`, and exits before it builds a window or opens the catalog. The running instance raises its window with that token and emits `openRequested(uris)`, the hook for the CLI (#18) and the file-manager entry (#238). Scoping the name to the data directory means a sandboxed or test run never reaches the installed app. No session bus, or a name holder that does not answer, means the app simply starts alone.
+
 ```mermaid
 flowchart LR
     subgraph UIProc["Process 1: chitra (C++ / Qt Quick — Wayland)"]
