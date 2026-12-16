@@ -56,6 +56,10 @@ def _while_busy(write: Callable[[], _T], on_busy: Callable[[str], None]) -> _T:
 def _record(client: Any, asset_id: str, zone: CKZoneIDReq, *, allow_deleted: bool = False) -> Any:
     response = client.lookup(record_names=[asset_id], zone_id=zone)
     for record in response.records:
+        code = getattr(record, "serverErrorCode", None)
+        if code in RETRYABLE_RECORD_ERRORS:  # busy for this record, in a 200 reply: tried again like a 409
+            raise PhotosApiError(f"records/lookup: {code}",
+                                 payload={"records": [{"recordName": asset_id, "serverErrorCode": code}]})
         if (getattr(record, "recordName", None) == asset_id
                 and getattr(record, "recordType", None) == "CPLAsset"):
             if not allow_deleted and (record_field_value(record, "isDeleted") or record_field_value(record, "isExpunged")):

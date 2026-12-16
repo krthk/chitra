@@ -58,6 +58,9 @@ class CloudKitHosts:
         self.album_create_error = ""  # a serverErrorCode for the create
         self.modify_answers: list[tuple[int, dict[str, Any]]] = []  # for the next modifies, instead of taking them
         self.assets: dict[str, dict[str, Any]] = {}  # CPLAsset records, by name
+        self.lookup_errors: list[str] = []  # serverErrorCodes for the records of the next lookups
+        self.asset_reply_omits_fields = False  # an accepted asset change comes back without its fields
+        self.after_asset_change = lambda: None
         session = real_session(cookie_dir, FakeTransport(self.answer))
         self.photos = SimpleNamespace(
             session=session, service_endpoint="https://ck.invalid/private", params={}, _shared_library=None,
@@ -78,8 +81,10 @@ class CloudKitHosts:
         elif endpoint == "records/lookup":
             # By name, as stored: never behind, unlike the album listing's index.
             stored = {**self.assets, **self.albums}
-            reply = {"records": [stored.get(r["recordName"]) or {"recordName": r["recordName"],
-                                                                  "serverErrorCode": "NOT_FOUND"}
+            error = self.lookup_errors.pop(0) if self.lookup_errors else None
+            reply = {"records": [{"recordName": r["recordName"], "serverErrorCode": error} if error else
+                                 stored.get(r["recordName"]) or {"recordName": r["recordName"],
+                                                                 "serverErrorCode": "NOT_FOUND"}
                                  for r in body["records"]]}
         elif endpoint == "records/modify":
             # Accepted as sent, with the change tag CloudKit gives a saved record.
@@ -98,6 +103,9 @@ class CloudKitHosts:
                     stored = self.assets[record["recordName"]]
                     record = stored | {"recordChangeTag": "tag-1", "fields": stored["fields"] | record["fields"]}
                     self.assets[record["recordName"]] = record
+                    self.after_asset_change()
+                    if self.asset_reply_omits_fields:
+                        record = {**record, "fields": {}}
                 records.append(record)
             reply = {"records": records}
         elif endpoint == "changes/zone":
@@ -314,6 +322,27 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
                     self.assertEqual(self.hosts.modify_answers, [])
                     self.assertEqual(self.events("auth_state"), [])
                     self.assertTrue(self.srv._auth_ready.is_set())
+
+    def test_a_lookup_busy_for_its_record_is_sent_again(self) -> None:
+        self.srv._ensure_libraries()
+        self.srv._upsert_asset_batch([server_mod._asset_to_row(
+            _FakeAsset("A1", "a.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)), "PrimarySync")])
+        self.hosts.asset("A1")
+        self.hosts.requests.clear()
+        # Busy (in a 200 reply) before the delete; then the reply leaves isDeleted out, and the
+        # read confirming it is busy too.
+        self.hosts.lookup_errors = ["ZONE_BUSY"]
+        self.hosts.asset_reply_omits_fields = True
+        self.hosts.after_asset_change = lambda: self.hosts.lookup_errors.append("THROTTLED")
+        with patch.object(writes_mod, "BUSY_BACKOFF_S", (0, 0, 0)):
+            self.srv.handle_command({"cmd": "delete_asset", "id": 5, "asset_id": "A1", "source_id": "icloud"})
+            result = self.wait_for("delete_result")
+        self.assertTrue(result["ok"], result)
+        self.assertEqual([ep for _, ep, _ in self.hosts.requests],
+                         ["/records/lookup", "/records/lookup", "/records/modify", "/records/lookup", "/records/lookup"])
+        with self.srv.db._lock:
+            deleted = self.srv.db._conn.execute("SELECT is_deleted FROM assets WHERE asset_id = 'A1'").fetchone()[0]
+        self.assertEqual(deleted, 1)
 
     def test_pyicloud_calls_a_busy_zone_an_authentication_error_and_the_sidecar_does_not(self) -> None:
         self.srv._ensure_libraries()
