@@ -1391,7 +1391,7 @@ private slots:
         model.setColumns(6);
         const chitra::CatalogFilter all;
 
-        loader.startFullLoad(1, all, 0);
+        loader.startFullLoad(1, all, 0, 0);
         QVERIFY(loader.waitAndDeliver(10000));
         QCOMPARE(messages.first().kind, chitra::CatalogLoader::Message::Kind::FirstPart);
         chitra::SnapshotPtr snap = messages.first().snapshot;
@@ -1429,7 +1429,7 @@ private slots:
 
         auto update = [&](bool verify) {
             messages.clear();
-            loader.startUpdate(1, all, 0, model.snapshot(), verify);
+            loader.startUpdate(1, all, 0, 0, model.snapshot(), verify);
             if (!loader.waitAndDeliver(10000) || messages.isEmpty())
                 return chitra::CatalogLoader::Message();
             chitra::CatalogLoader::Message m = std::move(messages.first());
@@ -5120,8 +5120,12 @@ private slots:
             }));
             QVERIFY(db.syncLocalAssets("icloud_shared", {makeAsset("icloud_shared", "shared-recent-edited", 7)}));
         }
-        const qint64 cutoff = chitra::recentlyAddedSinceMs();
-        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        // A fixed "today", and the 30-day cutoff worked out by hand rather than by the
+        // helper the filter uses, so a change to the window fails here.
+        QDate today(2026, 6, 15);
+        opts.today = [&today] { return today; };
+        const qint64 cutoff = QDateTime(QDate(2026, 5, 16), QTime(0, 0)).toMSecsSinceEpoch();
+        const qint64 now = QDateTime(today, QTime(12, 0)).toMSecsSinceEpoch();
         const auto ms = [](qint64 v) { return QByteArray::number(v); };
         QVERIFY(execSql(dbPath, "UPDATE assets SET added_epoch_ms = " + ms(cutoff - 86400000LL) + ";"
                                 "UPDATE assets SET added_epoch_ms = " + ms(now) + " WHERE asset_id IN "
@@ -5156,6 +5160,37 @@ private slots:
         backend.goBack();
         QCOMPARE(backend.activeView(), QString("recent"));
         QTRY_COMPARE(backend.totalCount(), 2);
+
+        // Both views span the library, like their counts: opened from Shared Albums they
+        // drop the source instead of showing its photos.
+        backend.setSourceFilter("icloud_shared");
+        QTRY_COMPARE(shownIds(), QStringList({"shared-recent-edited"}));
+        backend.setView("recent");
+        QCOMPARE(backend.activeSourceId(), QString());
+        QTRY_COMPARE(shownIds(), QStringList({"added-at-cutoff", "old-scan-added-today"}));
+        backend.setSourceFilter("icloud_shared");
+        backend.setView("edited");
+        QCOMPARE(backend.activeSourceId(), QString());
+        QTRY_COMPARE(shownIds(), QStringList({"edited-long-ago"}));
+
+        // Left open past midnight: coming back to the window moves the window on a day.
+        backend.setView("recent");
+        QTRY_COMPARE(backend.totalCount(), 2);
+        today = today.addDays(1);
+        backend.onWindowActivated();
+        QTRY_COMPARE(shownIds(), QStringList({"old-scan-added-today"}));
+        QTRY_COMPARE(backend.recentCount(), 1);
+        // Elsewhere only the count moves, on R as well. One photo falls out of the moved
+        // window and one stays in it: 2 only if R recounted with the new cutoff (no
+        // recount leaves 1, a recount with the old cutoff gives 3).
+        backend.setView("all");
+        QTRY_COMPARE(backend.totalCount(), 4);
+        const auto at = [&](int day) { return ms(QDateTime(QDate(2026, 5, day), QTime(1, 0)).toMSecsSinceEpoch()); };
+        QVERIFY(execSql(dbPath, "UPDATE assets SET added_epoch_ms = " + at(17) + " WHERE asset_id = 'added-before-cutoff';"
+                                "UPDATE assets SET added_epoch_ms = " + at(18) + " WHERE asset_id = 'edited-long-ago';"));
+        today = today.addDays(1);
+        backend.refreshNow();
+        QTRY_COMPARE(backend.recentCount(), 2);
     }
 
     void mapZoomOutStopsAtOneWorldAndStillPans() {

@@ -56,9 +56,11 @@ public:
 
     void setHandler(Handler handler) { m_handler = std::move(handler); }
 
-    void startFullLoad(int generation, const CatalogFilter &filter, qint64 newCutoffMs);
+    // recentSinceMs: Recently Added's cutoff, for its sidebar count.
+    void startFullLoad(int generation, const CatalogFilter &filter, qint64 newCutoffMs, qint64 recentSinceMs);
     // base must be fully loaded; it is only read.
-    void startUpdate(int generation, const CatalogFilter &filter, qint64 newCutoffMs, SnapshotPtr base, bool verify);
+    void startUpdate(int generation, const CatalogFilter &filter, qint64 newCutoffMs, qint64 recentSinceMs,
+                     SnapshotPtr base, bool verify);
     // Reads the album list on its own thread and connection, so a full load's first
     // screen never waits for it (~115 ms at 300k photos and 100k album entries) and
     // grid updates during sync don't pay for it. Posts Albums; not tied to a view.
@@ -73,7 +75,7 @@ public:
 private:
     bool ensureOpen(QString *error);
     bool cancelled(int generation) const { return generation < m_minGeneration.load(); }
-    CatalogCounts readCounts(const CatalogFilter &filter, int total, qint64 newCutoffMs) const;
+    CatalogCounts readCounts(const CatalogFilter &filter, int total, qint64 newCutoffMs, qint64 recentSinceMs) const;
     void post(Message &&msg);
     void deliver();
 

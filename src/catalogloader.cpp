@@ -54,7 +54,8 @@ bool CatalogLoader::ensureOpen(QString *error) {
     return m_db->open(error);
 }
 
-CatalogCounts CatalogLoader::readCounts(const CatalogFilter &filter, int total, qint64 newCutoffMs) const {
+CatalogCounts CatalogLoader::readCounts(const CatalogFilter &filter, int total, qint64 newCutoffMs,
+                                        qint64 recentSinceMs) const {
     CatalogCounts c;
     if (filter.isAlbum()) {
         c.all = m_db->countAssets(QString(), false, filter.includeLocal);
@@ -73,7 +74,7 @@ CatalogCounts CatalogLoader::readCounts(const CatalogFilter &filter, int total, 
     c.mediaKinds = m_db->countMediaKinds(filter.includeLocal);
     CatalogFilter recent;
     recent.includeLocal = filter.includeLocal;
-    recent.addedSinceMs = recentlyAddedSinceMs();
+    recent.addedSinceMs = recentSinceMs;
     c.recent = m_db->countAssetsForFilter(recent);
     CatalogFilter edited;
     edited.includeLocal = filter.includeLocal;
@@ -83,8 +84,9 @@ CatalogCounts CatalogLoader::readCounts(const CatalogFilter &filter, int total, 
     return c;
 }
 
-void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, qint64 newCutoffMs) {
-    m_pool.start([this, generation, filter, newCutoffMs] {
+void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, qint64 newCutoffMs,
+                                  qint64 recentSinceMs) {
+    m_pool.start([this, generation, filter, newCutoffMs, recentSinceMs] {
         if (cancelled(generation))
             return;
         QString err;
@@ -101,7 +103,7 @@ void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, q
         snap->setSkeleton(m_db->loadDayCounts(filter));
         snap->maxRowid = m_db->maxAssetRowid();
         const int total = snap->size();
-        const CatalogCounts counts = readCounts(filter, total, newCutoffMs);
+        const CatalogCounts counts = readCounts(filter, total, newCutoffMs, recentSinceMs);
 
         int idx = 0;
         bool firstSent = false;
@@ -165,8 +167,8 @@ void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, q
 }
 
 void CatalogLoader::startUpdate(int generation, const CatalogFilter &filter, qint64 newCutoffMs,
-                                SnapshotPtr base, bool verify) {
-    m_pool.start([this, generation, filter, newCutoffMs, base, verify]() mutable {
+                                qint64 recentSinceMs, SnapshotPtr base, bool verify) {
+    m_pool.start([this, generation, filter, newCutoffMs, recentSinceMs, base, verify]() mutable {
         if (cancelled(generation) || !base)
             return;
         QString err;
@@ -217,7 +219,7 @@ void CatalogLoader::startUpdate(int generation, const CatalogFilter &filter, qin
         }
         next->loaded = next->size();
         next->maxRowid = maxRowid;
-        const CatalogCounts counts = readCounts(filter, next->size(), newCutoffMs);
+        const CatalogCounts counts = readCounts(filter, next->size(), newCutoffMs, recentSinceMs);
         m_db->endRead();
         if (cancelled(generation))
             return;

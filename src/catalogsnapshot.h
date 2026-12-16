@@ -113,8 +113,8 @@ inline int mediaKindForView(const QString &view) {
 
 // Recently Added holds photos added since the start of the day 30 days ago (Q28). A day
 // boundary keeps the filter the same all day, so reloads stay incremental.
-inline qint64 recentlyAddedSinceMs() {
-    return QDate::currentDate().addDays(-30).startOfDay().toMSecsSinceEpoch();
+inline qint64 recentlyAddedSinceMs(const QDate &today) {
+    return today.addDays(-30).startOfDay().toMSecsSinceEpoch();
 }
 
 // The UI read filter (All/Favorites/media type/Recently Added/Edited/Album, source, and

@@ -157,6 +157,8 @@ public:
         // icloud.writes (F0.6): the switch every iCloud write sits behind. The sidecar
         // combines it with session health into the capabilities the UI offers.
         bool icloudWrites = false;
+        // Today's date; tests set it to move Recently Added's window. Empty: the system clock.
+        std::function<QDate()> today;
     };
 
     // Reads experimental.local_folders once at startup: CHITRA_EXPERIMENTAL_LOCAL_FOLDERS
@@ -450,6 +452,7 @@ private:
     void scheduleCatalogReload();
     void onLibraryCleared();
     void reloadCatalog(ReloadKind kind = ReloadKind::Verify);
+    void updateRecentCutoff();
     void startNextReload();
     void onLoaderMessage(CatalogLoader::Message &&msg);
     void applyCounts(const CatalogCounts &counts, bool assetsChanged);
@@ -575,6 +578,7 @@ private:
     int m_geoCount = 0;
     QVector<int> m_mediaKindCounts;
     int m_recentCount = 0;
+    qint64 m_recentSinceMs = 0; // Recently Added's cutoff, moved on by updateRecentCutoff()
     int m_editedCount = 0;
     int m_newPhotoCount = 0;
     qint64 m_newestAddedMs = 0; // latest added time among the new photos
