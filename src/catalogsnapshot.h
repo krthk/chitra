@@ -8,6 +8,8 @@
 #pragma once
 
 #include <QByteArray>
+#include <QDate>
+#include <QDateTime>
 #include <QSet>
 #include <QString>
 #include <QVector>
@@ -109,12 +111,20 @@ inline int mediaKindForView(const QString &view) {
     return 0;
 }
 
-// The UI read filter (All/Favorites/media type/Album, source, and whether parked local
-// folders show).
+// Recently Added holds photos added since the start of the day 30 days ago (Q28). A day
+// boundary keeps the filter the same all day, so reloads stay incremental.
+inline qint64 recentlyAddedSinceMs(const QDate &today) {
+    return today.addDays(-30).startOfDay().toMSecsSinceEpoch();
+}
+
+// The UI read filter (All/Favorites/media type/Recently Added/Edited/Album, source, and
+// whether parked local folders show).
 struct CatalogFilter {
     QString sourceId;
     bool favoritesOnly = false;
     int mediaKinds = 0; // non-zero: only assets with one of these MediaKind bits
+    qint64 addedSinceMs = 0; // non-zero: only assets added at or after this time
+    bool editedOnly = false;
     bool includeLocal = true;
     QString albumSourceId;
     QString albumId;
@@ -123,7 +133,8 @@ struct CatalogFilter {
 
     bool operator==(const CatalogFilter &o) const {
         return sourceId == o.sourceId && favoritesOnly == o.favoritesOnly
-            && mediaKinds == o.mediaKinds && includeLocal == o.includeLocal
+            && mediaKinds == o.mediaKinds && addedSinceMs == o.addedSinceMs
+            && editedOnly == o.editedOnly && includeLocal == o.includeLocal
             && albumSourceId == o.albumSourceId && albumId == o.albumId;
     }
 };
@@ -137,6 +148,8 @@ struct CatalogCounts {
     qint64 newestAddedMs = 0; // latest added time among the newSince photos
     int geo = 0;
     QVector<int> mediaKinds; // library-wide count per MediaKind bit, in bit order
+    int recent = 0;          // Recently Added
+    int edited = 0;
     QVector<SourceInfo> sources; // sidebar sources with live item counts
 };
 

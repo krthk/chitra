@@ -34,9 +34,19 @@ QString excludeNonLibrarySql(QLatin1String sourceIdColumn, bool includeLocal, bo
         .arg(sourceIdColumn);
 }
 
-// Keeps assets with any of the MediaKind bits in mediaKinds (an int, so inlined, not bound).
-QString mediaKindsSql(QLatin1String mediaKindsColumn, int mediaKinds) {
-    return QStringLiteral(" AND (%1 & %2) != 0").arg(mediaKindsColumn).arg(mediaKinds);
+// The view's own conditions on assets (Favorites, a media type, Recently Added, Edited);
+// prefix is the assets table alias ("a." or empty). Values are integers, so inlined.
+QString viewFilterSql(const CatalogFilter &filter, QLatin1String prefix) {
+    QString sql;
+    if (filter.favoritesOnly)
+        sql += QStringLiteral(" AND %1is_favorite = 1").arg(prefix);
+    if (filter.mediaKinds != 0)
+        sql += QStringLiteral(" AND (%1media_kinds & %2) != 0").arg(prefix).arg(filter.mediaKinds);
+    if (filter.addedSinceMs > 0)
+        sql += QStringLiteral(" AND %1added_epoch_ms >= %2").arg(prefix).arg(filter.addedSinceMs);
+    if (filter.editedOnly)
+        sql += QStringLiteral(" AND %1has_adjustments != 0").arg(prefix);
+    return sql;
 }
 
 // How long a statement waits for chitra-sync's write lock. Reads never wait (WAL); a
@@ -383,10 +393,7 @@ QVector<QPair<int, int>> CatalogDb::loadDayCounts(const CatalogFilter &filter) c
             sql += QStringLiteral(" AND source_id = ?1");
         else
             sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), filter.includeLocal, hasShared);
-        if (filter.favoritesOnly)
-            sql += QStringLiteral(" AND is_favorite = 1");
-        if (filter.mediaKinds != 0)
-            sql += mediaKindsSql(QLatin1String("media_kinds"), filter.mediaKinds);
+        sql += viewFilterSql(filter, QLatin1String(""));
         if (!filter.includeLocal && !filter.sourceId.isEmpty())
             sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), false, hasShared);
         sql += QStringLiteral(" GROUP BY local_day ORDER BY local_day DESC;");
@@ -467,10 +474,7 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
             sql += QStringLiteral(" AND a.source_id = ?1");
         else
             sql += excludeNonLibrarySql(QLatin1String("a.source_id"), filter.includeLocal, hasShared);
-        if (filter.favoritesOnly)
-            sql += QStringLiteral(" AND a.is_favorite = 1");
-        if (filter.mediaKinds != 0)
-            sql += mediaKindsSql(QLatin1String("a.media_kinds"), filter.mediaKinds);
+        sql += viewFilterSql(filter, QLatin1String("a."));
         if (!filter.includeLocal && !filter.sourceId.isEmpty())
             sql += excludeNonLibrarySql(QLatin1String("a.source_id"), false, hasShared);
     }
@@ -559,22 +563,38 @@ std::optional<LightAsset> CatalogDb::getAsset(const QString &sourceId, const QSt
     return result;
 }
 
-int CatalogDb::countAssets(const QString &sourceFilter, bool favoritesOnly, bool includeLocal,
-                           int mediaKinds) const {
+int CatalogDb::countAssets(const QString &sourceFilter, bool favoritesOnly, bool includeLocal) const {
+    CatalogFilter filter;
+    filter.sourceId = sourceFilter;
+    filter.favoritesOnly = favoritesOnly;
+    filter.includeLocal = includeLocal;
+    return countAssetsForFilter(filter);
+}
+
+int CatalogDb::countAssetsForFilter(const CatalogFilter &filter) const {
+    if (filter.isAlbum())
+        return countAlbumAssets(filter);
     QMutexLocker locker(&m_mutex);
     if (!m_db)
         return 0;
 
+    const QString &sourceFilter = filter.sourceId;
+    const bool includeLocal = filter.includeLocal;
     const bool hasShared = hasSharedAlbumsSourceLocked();
-    QString sql = QStringLiteral("SELECT COUNT(*) FROM assets WHERE is_deleted = 0 AND is_hidden = 0");
+    // The sidebar counts Recently Added and Edited on every catalog update; their partial
+    // indexes (migration 009) read only matching rows, but the planner prefers the
+    // is_deleted/is_hidden equality on idx_assets_active_sort unless told.
+    QString sql = QStringLiteral("SELECT COUNT(*) FROM assets");
+    if (filter.addedSinceMs > 0)
+        sql += QStringLiteral(" INDEXED BY idx_assets_added");
+    else if (filter.editedOnly)
+        sql += QStringLiteral(" INDEXED BY idx_assets_edited");
+    sql += QStringLiteral(" WHERE is_deleted = 0 AND is_hidden = 0");
     if (!sourceFilter.isEmpty())
         sql += QStringLiteral(" AND source_id = ?1");
     else
         sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), includeLocal, hasShared);
-    if (favoritesOnly)
-        sql += QStringLiteral(" AND is_favorite = 1");
-    if (mediaKinds != 0)
-        sql += mediaKindsSql(QLatin1String("media_kinds"), mediaKinds);
+    sql += viewFilterSql(filter, QLatin1String(""));
     if (!includeLocal && !sourceFilter.isEmpty())
         sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), false, hasShared);
     sql += QLatin1Char(';');
@@ -595,10 +615,7 @@ int CatalogDb::countAssets(const QString &sourceFilter, bool favoritesOnly, bool
     return count;
 }
 
-int CatalogDb::countAssetsForFilter(const CatalogFilter &filter) const {
-    if (!filter.isAlbum())
-        return countAssets(filter.sourceId, filter.favoritesOnly, filter.includeLocal, filter.mediaKinds);
-
+int CatalogDb::countAlbumAssets(const CatalogFilter &filter) const {
     QMutexLocker locker(&m_mutex);
     if (!m_db)
         return 0;
@@ -631,8 +648,10 @@ int CatalogDb::countNewSince(const QString &sourceFilter, qint64 sinceEpochMs, b
         return 0;
 
     const bool hasShared = hasSharedAlbumsSourceLocked();
+    // Runs on every catalog update: idx_assets_added (migration 009) reads only the new rows.
     QString sql = QStringLiteral(
-        "SELECT COUNT(*), MAX(added_epoch_ms) FROM assets WHERE is_deleted = 0 AND is_hidden = 0 AND added_epoch_ms > ?1");
+        "SELECT COUNT(*), MAX(added_epoch_ms) FROM assets INDEXED BY idx_assets_added "
+        "WHERE is_deleted = 0 AND is_hidden = 0 AND added_epoch_ms > ?1");
     if (!sourceFilter.isEmpty())
         sql += QStringLiteral(" AND source_id = ?2");
     else

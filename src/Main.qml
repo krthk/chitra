@@ -41,7 +41,7 @@ ApplicationWindow {
                                          || accountDialog.opened || deleteDialog.opened
     // Return and Space press the focused header control or sidebar row instead of opening a photo.
     readonly property bool headerControlFocused: syncHeaderControl.controlFocused || bannerActionBtn.activeFocus || newPhotosBadge.activeFocus
-                                                 || Boolean(activeFocusItem && activeFocusItem.objectName.startsWith("mediaType_"))
+                                                 || activeFocusItem instanceof SidebarViewRow
     readonly property bool typing: dialogTyping || help.opened || photoContextMenu.opened
                                    || (albumSortCombo.popup && albumSortCombo.popup.visible)
                                    || Boolean(activeMapView && activeMapView.searchInputFocused)
@@ -93,11 +93,18 @@ ApplicationWindow {
             sidebarScroll.contentY = Math.min(y + item.height - sidebarScroll.height,
                                               Math.max(0, sidebarScroll.contentHeight - sidebarScroll.height))
     }
-    function mediaTypeTitle(view) {
+    // The title of a filtered library view, or "" for All Photos, albums and Places.
+    function viewTitle(view) {
+        const _lang = translator.language
+        if (view === "favorites")
+            return qsTr("Favorites")
+        if (view === "recent")
+            return qsTr("Recently Added")
+        if (view === "edited")
+            return qsTr("Edited")
         const t = mediaTypes.find(m => m.view === view)
         return t ? t.label : ""
     }
-    readonly property bool inMediaType: mediaTypeTitle(backend.activeView) !== ""
 
     function backText(target) {
         const _lang = translator.language
@@ -105,7 +112,7 @@ ApplicationWindow {
         case "photo": return qsTr("Back to photo")
         case "places": return qsTr("Back to Places")
         case "favorites": return qsTr("Back to Favorites")
-        case "media": return qsTr("Back to %1").arg(mediaTypeTitle(target.view))
+        case "view": return qsTr("Back to %1").arg(viewTitle(target.view))
         case "album": return qsTr("Back to %1").arg(target.title)
         case "all": return qsTr("Back to All Photos")
         default: return qsTr("Back")
@@ -149,6 +156,74 @@ ApplicationWindow {
                 active: !previewPixels.hasPreview && !previewPixels.host.previewIsVideo
                 sourceComponent: gridPhotoCue
             }
+        }
+    }
+
+    // A sidebar row that opens a filtered library view (a media type, Recently Added,
+    // Edited). Tab reaches it and Return opens it; arrows stay with the grid's shortcuts.
+    component SidebarViewRow: Rectangle {
+        id: viewRow
+        required property string view
+        required property string label
+        property string glyph: ""
+        property int count: 0
+        readonly property bool isActive: backend.activeView === view
+        Layout.fillWidth: true
+        Layout.preferredHeight: 34
+        radius: Math.min(4, theme.radius)
+        color: isActive ? theme.colors.selection : "transparent"
+        border.width: activeFocus ? 1 : 0
+        border.color: theme.accent
+        activeFocusOnTab: true
+
+        Accessible.role: Accessible.Button
+        Accessible.name: label
+        Accessible.onPressAction: open()
+
+        // Tab reaches each row; arrows stay with the grid (window shortcuts), so
+        // opening a view hands focus to the grid, where Return opens a photo.
+        function open() {
+            backend.setView(view)
+            gridArea.forceActiveFocus(Qt.OtherFocusReason)
+        }
+        Keys.onReturnPressed: open()
+        Keys.onEnterPressed: open()
+        onActiveFocusChanged: if (activeFocus) win.revealSidebarItem(viewRow)
+        // A row emptied by sync hides; it must not keep focus (and Return) while hidden.
+        onVisibleChanged: if (!visible && activeFocus) gridArea.forceActiveFocus(Qt.OtherFocusReason)
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 10
+            anchors.rightMargin: 10
+            spacing: 8
+            Text {
+                objectName: "mediaTypeIcon"
+                visible: viewRow.glyph !== ""
+                text: viewRow.glyph
+                font.family: mediaGlyphFont.name
+                font.pixelSize: 15
+                color: viewRow.isActive ? theme.foreground : (theme.colors.muted || theme.foreground)
+                Layout.preferredWidth: 15
+                Accessible.ignored: true
+            }
+            Label {
+                text: viewRow.label
+                Layout.fillWidth: true
+                elide: Text.ElideRight
+            }
+            Label {
+                text: {
+                    const _lang = translator.language
+                    return viewRow.count.toLocaleString(Qt.locale(), 'f', 0)
+                }
+                font.pixelSize: 12
+                color: viewRow.isActive ? theme.foreground : (theme.colors.muted || theme.foreground)
+            }
+        }
+        MouseArea {
+            anchors.fill: parent
+            onClicked: viewRow.open()
         }
     }
 
@@ -373,7 +448,7 @@ ApplicationWindow {
         onActivated: {
             if (backend.activeView !== "map")
                 backend.openMap()
-            else if (["all", "favorites", "media", "album"].includes(backend.backTarget.kind))
+            else if (["all", "favorites", "view", "album"].includes(backend.backTarget.kind))
                 backend.goBack() // back to where you were in the grid
             else
                 backend.setView("all")
@@ -995,6 +1070,14 @@ ApplicationWindow {
                                 }
                             }
 
+                            // Recently Added (Q28): photos added in the last 30 days, by capture date.
+                            SidebarViewRow {
+                                objectName: "navRecent"
+                                view: "recent"
+                                label: qsTr("Recently Added")
+                                count: backend.recentCount
+                            }
+
                             // Places (Map) item
                             Rectangle {
                                 id: navMapItem
@@ -1048,71 +1131,35 @@ ApplicationWindow {
                             // a kind the library doesn't have hides its row.
                             Repeater {
                                 model: win.mediaTypes
-                                delegate: Rectangle {
-                                    id: mediaTypeRow
+                                delegate: SidebarViewRow {
                                     required property var modelData
                                     required property int index
-                                    readonly property int count: backend.mediaKindCounts[index] || 0
                                     objectName: "mediaType_" + modelData.view
+                                    view: modelData.view
+                                    label: modelData.label
+                                    glyph: modelData.glyph
+                                    count: backend.mediaKindCounts[index] || 0
                                     visible: count > 0
-                                    readonly property bool isActive: backend.activeView === modelData.view
-                                    Layout.fillWidth: true
-                                    Layout.preferredHeight: 34
-                                    radius: Math.min(4, theme.radius)
-                                    color: isActive ? theme.colors.selection : "transparent"
-                                    border.width: activeFocus ? 1 : 0
-                                    border.color: theme.accent
-                                    activeFocusOnTab: true
-
-                                    Accessible.role: Accessible.Button
-                                    Accessible.name: modelData.label
-                                    Accessible.onPressAction: open()
-
-                                    // Tab reaches each row; arrows stay with the grid (window shortcuts), so
-                                    // opening a view hands focus to the grid, where Return opens a photo.
-                                    function open() {
-                                        backend.setView(modelData.view)
-                                        gridArea.forceActiveFocus(Qt.OtherFocusReason)
-                                    }
-                                    Keys.onReturnPressed: open()
-                                    Keys.onEnterPressed: open()
-                                    onActiveFocusChanged: if (activeFocus) win.revealSidebarItem(mediaTypeRow)
-                                    // A row emptied by sync hides; it must not keep focus (and Return) while hidden.
-                                    onVisibleChanged: if (!visible && activeFocus) gridArea.forceActiveFocus(Qt.OtherFocusReason)
-
-                                    RowLayout {
-                                        anchors.fill: parent
-                                        anchors.leftMargin: 10
-                                        anchors.rightMargin: 10
-                                        spacing: 8
-                                        Text {
-                                            objectName: "mediaTypeIcon"
-                                            text: mediaTypeRow.modelData.glyph
-                                            font.family: mediaGlyphFont.name
-                                            font.pixelSize: 15
-                                            color: mediaTypeRow.isActive ? theme.foreground : (theme.colors.muted || theme.foreground)
-                                            Layout.preferredWidth: 15
-                                            Accessible.ignored: true
-                                        }
-                                        Label {
-                                            text: mediaTypeRow.modelData.label
-                                            Layout.fillWidth: true
-                                            elide: Text.ElideRight
-                                        }
-                                        Label {
-                                            text: {
-                                                const _lang = translator.language
-                                                return mediaTypeRow.count.toLocaleString(Qt.locale(), 'f', 0)
-                                            }
-                                            font.pixelSize: 12
-                                            color: mediaTypeRow.isActive ? theme.foreground : (theme.colors.muted || theme.foreground)
-                                        }
-                                    }
-                                    MouseArea {
-                                        anchors.fill: parent
-                                        onClicked: mediaTypeRow.open()
-                                    }
                                 }
+                            }
+
+                            // Utilities (Q28): Edited now; Hidden, Recently Deleted and others join later.
+                            Label {
+                                objectName: "utilitiesHeading"
+                                visible: navEdited.visible
+                                Layout.topMargin: 10
+                                text: qsTr("Utilities")
+                                font.pixelSize: 11
+                                font.bold: true
+                                color: theme.colors.muted || theme.foreground
+                            }
+                            SidebarViewRow {
+                                id: navEdited
+                                objectName: "navEdited"
+                                view: "edited"
+                                label: qsTr("Edited")
+                                count: backend.editedCount
+                                visible: count > 0
                             }
 
                             // Album sort dropdown (applies to My Albums & Shared Albums)
@@ -1700,9 +1747,7 @@ ApplicationWindow {
                                     textFormat: Text.PlainText
                                     text: backend.activeView === "album"
                                           ? backend.activeAlbumTitle
-                                          : backend.activeView === "favorites" ? qsTr("Favorites")
-                                          : win.inMediaType ? win.mediaTypeTitle(backend.activeView)
-                                          : qsTr("All Photos")
+                                          : (win.viewTitle(backend.activeView) || qsTr("All Photos"))
                                     font.pixelSize: 16
                                     font.bold: true
                                     elide: Text.ElideRight
@@ -2515,11 +2560,10 @@ ApplicationWindow {
                                 Label {
                                     Layout.fillWidth: true
                                     horizontalAlignment: Text.AlignHCenter
-                                    text: backend.activeView === "album"
-                                          ? qsTr("No photos in this album")
-                                          : (backend.activeView === "favorites"
-                                             ? qsTr("No favorite photos yet")
-                                             : qsTr("No photos yet"))
+                                    text: backend.activeView === "album" ? qsTr("No photos in this album")
+                                          : backend.activeView === "favorites" ? qsTr("No favorite photos yet")
+                                          : backend.activeView === "recent" ? qsTr("No photos added in the last 30 days")
+                                          : qsTr("No photos yet")
                                     font.pixelSize: 20
                                     font.bold: true
                                 }

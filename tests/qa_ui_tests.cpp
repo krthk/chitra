@@ -1434,6 +1434,45 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // Q28: Recently Added (Library) and Edited (Utilities) open their photos, by click and by
+    // keyboard; Utilities only shows once something is edited.
+    void recentlyAddedAndEditedRowsOpenTheirPhotos() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("recent-edited", "en", false, [](const QString &dataDir, const QString &rootDir) {
+            return seedMultiYearCatalog(dataDir, rootDir)
+                && execCatalog(dataDir, "UPDATE assets SET added_epoch_ms = "
+                                            + QByteArray::number(QDateTime::currentMSecsSinceEpoch())
+                                            + " WHERE asset_id IN ('2019-03-0', '2019-03-1', '2019-03-2');"
+                                              "UPDATE assets SET has_adjustments = 1 WHERE asset_id = '2020-01-0';");
+        }));
+        auto *recent = named(ui.root, "navRecent");
+        auto *edited = named(ui.root, "navEdited");
+        QVERIFY(recent && edited);
+        QTRY_COMPARE(recent->property("count").toInt(), 3);
+        QVERIFY(edited->isVisible() && named(ui.root, "utilitiesHeading")->isVisible());
+
+        click(ui.window, recent);
+        QCOMPARE(ui.backend->activeView(), QString("recent"));
+        QTRY_COMPARE(ui.backend->totalCount(), 3);
+        QCOMPARE(named(ui.root, "viewHeading")->property("text").toString(), QString("Recently Added"));
+        ui.verifyTileRenderedColor("local:qa|2019-03-0", isRedPixel, "recently added tile red");
+        QVERIFY(ui.snapshot("recent"));
+
+        // Edited by keyboard: a focused row owns Return, not the grid's open-photo shortcut.
+        edited->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Return);
+        QCOMPARE(ui.backend->activeView(), QString("edited"));
+        QVERIFY(!ui.backend->viewerOpen());
+        QTRY_COMPARE(ui.backend->totalCount(), 1);
+        QCOMPARE(ui.backend->rowModel()->assetAt(0).value("assetId").toString(), QString("2020-01-0"));
+        QCOMPARE(named(ui.root, "viewHeading")->property("text").toString(), QString("Edited"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void newPhotosBadgeJumpsFromAnyView() {
         UiHarness ui;
         QVERIFY(ui.init("new-photos-jump", "en", false, seedOneNewPhoto));

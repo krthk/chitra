@@ -367,7 +367,15 @@ video and Live Photo bits. Fresh crawls store every bit directly and skip it.
 The UI reads the bits only in SQL: a media-type view (`Backend::activeView` keys in
 `kMediaKindViews`, `src/catalogsnapshot.h`) is a `CatalogFilter.mediaKinds` load like
 Favorites, and the sidebar counts come from one pass on the loader thread
-(`CatalogDb::countMediaKinds`). `LightAsset` doesn't carry them.
+(`CatalogDb::countMediaKinds`). `LightAsset` doesn't carry them. Recently Added
+(`recent`: `added_epoch_ms` since the start of the day 30 days ago) and Edited
+(`edited`: `has_adjustments`) are filtered views the same way. All three cover the
+whole library, like their counts, so opening one drops an active source. The backend
+owns Recently Added's cutoff and moves it on when the day has changed by the time the
+window is focused, `R` is pressed or the row is picked (no timer). Their sidebar counts,
+and the new-photos count, read partial indexes from migration 009 with `INDEXED BY`,
+because SQLite's planner otherwise picks the `is_deleted`/`is_hidden` sort index and
+scans every row.
 
 ### Schema Migrations (F0.3)
 

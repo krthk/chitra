@@ -54,7 +54,8 @@ bool CatalogLoader::ensureOpen(QString *error) {
     return m_db->open(error);
 }
 
-CatalogCounts CatalogLoader::readCounts(const CatalogFilter &filter, int total, qint64 newCutoffMs) const {
+CatalogCounts CatalogLoader::readCounts(const CatalogFilter &filter, int total, qint64 newCutoffMs,
+                                        qint64 recentSinceMs) const {
     CatalogCounts c;
     if (filter.isAlbum()) {
         c.all = m_db->countAssets(QString(), false, filter.includeLocal);
@@ -62,20 +63,30 @@ CatalogCounts CatalogLoader::readCounts(const CatalogFilter &filter, int total, 
         c.newSince = m_db->countNewSince(QString(), newCutoffMs, filter.includeLocal, &c.newestAddedMs);
     } else {
         // The view's own total stands in for the count it is; the others are read.
-        const bool favoritesView = filter.favoritesOnly && filter.mediaKinds == 0;
-        const bool allView = !filter.favoritesOnly && filter.mediaKinds == 0;
+        const bool narrowed = filter.mediaKinds != 0 || filter.addedSinceMs > 0 || filter.editedOnly;
+        const bool favoritesView = filter.favoritesOnly && !narrowed;
+        const bool allView = !filter.favoritesOnly && !narrowed;
         c.all = allView ? total : m_db->countAssets(filter.sourceId, false, filter.includeLocal);
         c.favorites = favoritesView ? total : m_db->countAssets(filter.sourceId, true, filter.includeLocal);
         c.newSince = m_db->countNewSince(filter.sourceId, newCutoffMs, filter.includeLocal, &c.newestAddedMs);
     }
     c.geo = m_db->countGeoAssets(filter.includeLocal);
     c.mediaKinds = m_db->countMediaKinds(filter.includeLocal);
+    CatalogFilter recent;
+    recent.includeLocal = filter.includeLocal;
+    recent.addedSinceMs = recentSinceMs;
+    c.recent = m_db->countAssetsForFilter(recent);
+    CatalogFilter edited;
+    edited.includeLocal = filter.includeLocal;
+    edited.editedOnly = true;
+    c.edited = m_db->countAssetsForFilter(edited);
     c.sources = m_db->listSources();
     return c;
 }
 
-void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, qint64 newCutoffMs) {
-    m_pool.start([this, generation, filter, newCutoffMs] {
+void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, qint64 newCutoffMs,
+                                  qint64 recentSinceMs) {
+    m_pool.start([this, generation, filter, newCutoffMs, recentSinceMs] {
         if (cancelled(generation))
             return;
         QString err;
@@ -92,7 +103,7 @@ void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, q
         snap->setSkeleton(m_db->loadDayCounts(filter));
         snap->maxRowid = m_db->maxAssetRowid();
         const int total = snap->size();
-        const CatalogCounts counts = readCounts(filter, total, newCutoffMs);
+        const CatalogCounts counts = readCounts(filter, total, newCutoffMs, recentSinceMs);
 
         int idx = 0;
         bool firstSent = false;
@@ -156,8 +167,8 @@ void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, q
 }
 
 void CatalogLoader::startUpdate(int generation, const CatalogFilter &filter, qint64 newCutoffMs,
-                                SnapshotPtr base, bool verify) {
-    m_pool.start([this, generation, filter, newCutoffMs, base, verify]() mutable {
+                                qint64 recentSinceMs, SnapshotPtr base, bool verify) {
+    m_pool.start([this, generation, filter, newCutoffMs, recentSinceMs, base, verify]() mutable {
         if (cancelled(generation) || !base)
             return;
         QString err;
@@ -208,7 +219,7 @@ void CatalogLoader::startUpdate(int generation, const CatalogFilter &filter, qin
         }
         next->loaded = next->size();
         next->maxRowid = maxRowid;
-        const CatalogCounts counts = readCounts(filter, next->size(), newCutoffMs);
+        const CatalogCounts counts = readCounts(filter, next->size(), newCutoffMs, recentSinceMs);
         m_db->endRead();
         if (cancelled(generation))
             return;

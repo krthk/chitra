@@ -41,6 +41,11 @@ namespace chitra {
 
 namespace {
 
+// Views whose sidebar counts cover the whole library rather than the active source.
+bool isLibraryWideView(const QString &view) {
+    return mediaKindForView(view) != 0 || view == QLatin1String("recent") || view == QLatin1String("edited");
+}
+
 QString redactLogLine(QString line) {
     const QString home = QDir::homePath();
     if (!home.isEmpty() && home != QLatin1String("/")) {
@@ -123,6 +128,7 @@ Backend::Backend(const Options &opts, FilePicker *filePicker, QObject *parent)
       m_db(QDir(opts.dataDir).filePath(QStringLiteral("catalog.db"))),
       m_cache(&m_db, opts.cacheDir),
       m_filePicker(filePicker ? filePicker : new PortalFilePicker(this)) {
+    m_recentSinceMs = recentlyAddedSinceMs(m_opts.today ? m_opts.today() : QDate::currentDate());
     initialize(opts.autoStartICloud);
 }
 
@@ -871,6 +877,9 @@ CatalogFilter Backend::currentFilter() const {
     f.sourceId = m_activeSourceId;
     f.favoritesOnly = (m_activeView == QLatin1String("favorites"));
     f.mediaKinds = mediaKindForView(m_activeView);
+    if (m_activeView == QLatin1String("recent"))
+        f.addedSinceMs = m_recentSinceMs;
+    f.editedOnly = (m_activeView == QLatin1String("edited"));
     f.includeLocal = !m_hideLocalAssets;
     if (m_activeView == QLatin1String("album")) {
         f.albumSourceId = m_activeAlbumSourceId;
@@ -889,7 +898,7 @@ void Backend::reloadCatalog(ReloadKind kind) {
         m_pendingReload = ReloadKind::None;
         m_loadInFlight = true;
         m_snapshotComplete = false;
-        m_loader->startFullLoad(m_loadGeneration, currentFilter(), m_rowModel.newCutoffEpochMs());
+        m_loader->startFullLoad(m_loadGeneration, currentFilter(), m_rowModel.newCutoffEpochMs(), m_recentSinceMs);
         return;
     }
     m_pendingReload = std::max(m_pendingReload, kind);
@@ -903,8 +912,19 @@ void Backend::startNextReload() {
     const bool verify = m_pendingReload == ReloadKind::Verify;
     m_pendingReload = ReloadKind::None;
     m_loadInFlight = true;
-    m_loader->startUpdate(m_loadGeneration, currentFilter(), m_rowModel.newCutoffEpochMs(),
+    m_loader->startUpdate(m_loadGeneration, currentFilter(), m_rowModel.newCutoffEpochMs(), m_recentSinceMs,
                           m_rowModel.snapshot(), verify);
+}
+
+void Backend::updateRecentCutoff() {
+    // Recently Added's window moves at midnight. Checked when the user comes back (focus,
+    // R, picking the row) rather than on a timer: Chitra does nothing while idle.
+    const qint64 since = recentlyAddedSinceMs(m_opts.today ? m_opts.today() : QDate::currentDate());
+    if (since == m_recentSinceMs)
+        return;
+    m_recentSinceMs = since;
+    // The Recently Added grid itself needs a new filter; elsewhere only its count changes.
+    reloadCatalog(m_activeView == QLatin1String("recent") ? ReloadKind::Full : ReloadKind::Verify);
 }
 
 void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
@@ -984,11 +1004,14 @@ void Backend::applyCounts(const CatalogCounts &counts, bool assetsChanged) {
     const bool countsChanged = (counts.all != m_allCount)
         || (counts.favorites != m_favoritesCount)
         || (counts.geo != m_geoCount)
-        || (counts.mediaKinds != m_mediaKindCounts);
+        || (counts.mediaKinds != m_mediaKindCounts)
+        || (counts.recent != m_recentCount) || (counts.edited != m_editedCount);
     m_allCount = counts.all;
     m_favoritesCount = counts.favorites;
     m_geoCount = counts.geo;
     m_mediaKindCounts = counts.mediaKinds;
+    m_recentCount = counts.recent;
+    m_editedCount = counts.edited;
     // A read started before the cutoff moved still counts photos that were seen since.
     const int newPhotos = counts.newestAddedMs > m_rowModel.newCutoffEpochMs() ? counts.newSince : 0;
     if (newPhotos != m_newPhotoCount || counts.newestAddedMs != m_newestAddedMs) {
@@ -1776,10 +1799,14 @@ void Backend::setView(const QString &view) {
         openMap();
         return;
     }
-    const QString normalized = (view == QLatin1String("favorites") || mediaKindForView(view) != 0)
-        ? view : QStringLiteral("all");
-    // Media types span the whole library, like their sidebar counts, so they drop a source.
-    const QString sourceId = mediaKindForView(normalized) != 0 ? QString() : m_activeSourceId;
+    const bool known = view == QLatin1String("favorites") || view == QLatin1String("recent")
+        || view == QLatin1String("edited") || mediaKindForView(view) != 0;
+    const QString normalized = known ? view : QStringLiteral("all");
+    // Media types, Recently Added and Edited span the whole library, like their sidebar
+    // counts, so they drop a source.
+    const QString sourceId = isLibraryWideView(normalized) ? QString() : m_activeSourceId;
+    if (normalized == QLatin1String("recent"))
+        updateRecentCutoff();
     if (m_activeView == normalized && m_activeAlbumId.isEmpty() && m_activeSourceId == sourceId)
         return;
     const NavEntry leaving = captureNav();
@@ -1793,7 +1820,7 @@ void Backend::setSourceFilter(const QString &sourceId) {
     if (!m_opts.localFolders && sourceId.startsWith(QLatin1String("local:")))
         return;
     const bool keepView = m_activeView != QLatin1String("album") && m_activeView != QLatin1String("map")
-        && mediaKindForView(m_activeView) == 0; // a media type is library-wide: show the source's photos
+        && !isLibraryWideView(m_activeView); // from a library-wide view, show the source's photos
     const NavEntry leaving = captureNav();
     applyGridView(keepView ? m_activeView : QStringLiteral("all"), sourceId, {}, {}, {});
     commitNavigation(leaving);
@@ -3410,6 +3437,7 @@ void Backend::removeLocalFolder(const QString &sourceId) {
 
 void Backend::refreshNow() {
     clearNotice();
+    updateRecentCutoff();
     appendDebugLog(QStringLiteral("Manual library refresh requested."));
     if (m_icloudSource && (m_activeSourceId.isEmpty() || m_activeSourceId == QLatin1String("icloud"))) {
         if (m_icloudSource->isRunning() || m_opts.autoStartICloud)
@@ -3463,6 +3491,7 @@ void Backend::retireSeenPhotos() {
 
 void Backend::onWindowActivated() {
     retireSeenPhotos();
+    updateRecentCutoff();
     m_previewWindowHidden = false;
     if (m_previews)
         m_previews->setEnabled(!m_syncPaused && m_previewStorageAvailable && m_authState == QLatin1String("authenticated"));
@@ -3908,11 +3937,12 @@ QVariantMap Backend::backTarget() const {
     } else if (prev->view == QLatin1String("album")) {
         t.insert(QStringLiteral("kind"), QStringLiteral("album"));
         t.insert(QStringLiteral("title"), prev->albumTitle);
-    } else if (mediaKindForView(prev->view) != 0) {
-        t.insert(QStringLiteral("kind"), QStringLiteral("media"));
-        t.insert(QStringLiteral("view"), prev->view);
+    } else if (prev->view == QLatin1String("all") || prev->view == QLatin1String("favorites")) {
+        t.insert(QStringLiteral("kind"), prev->view);
     } else {
-        t.insert(QStringLiteral("kind"), prev->view == QLatin1String("favorites") ? QStringLiteral("favorites") : QStringLiteral("all"));
+        // A filtered library view (a media type, Recently Added, Edited): QML names it.
+        t.insert(QStringLiteral("kind"), QStringLiteral("view"));
+        t.insert(QStringLiteral("view"), prev->view);
     }
     return t;
 }

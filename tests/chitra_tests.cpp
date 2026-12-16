@@ -1391,7 +1391,7 @@ private slots:
         model.setColumns(6);
         const chitra::CatalogFilter all;
 
-        loader.startFullLoad(1, all, 0);
+        loader.startFullLoad(1, all, 0, 0);
         QVERIFY(loader.waitAndDeliver(10000));
         QCOMPARE(messages.first().kind, chitra::CatalogLoader::Message::Kind::FirstPart);
         chitra::SnapshotPtr snap = messages.first().snapshot;
@@ -1429,7 +1429,7 @@ private slots:
 
         auto update = [&](bool verify) {
             messages.clear();
-            loader.startUpdate(1, all, 0, model.snapshot(), verify);
+            loader.startUpdate(1, all, 0, 0, model.snapshot(), verify);
             if (!loader.waitAndDeliver(10000) || messages.isEmpty())
                 return chitra::CatalogLoader::Message();
             chitra::CatalogLoader::Message m = std::move(messages.first());
@@ -5052,7 +5052,7 @@ private slots:
 
         backend.setView("bursts");
         QTRY_COMPARE(shownIds(), QStringList({"live-burst"}));
-        QCOMPARE(backend.backTarget().value("kind").toString(), QString("media"));
+        QCOMPARE(backend.backTarget().value("kind").toString(), QString("view"));
         QCOMPARE(backend.backTarget().value("view").toString(), QString("panoramas"));
         backend.setView("live");
         QTRY_COMPARE(shownIds(), QStringList({"live-burst"}));
@@ -5087,6 +5087,110 @@ private slots:
         backend.setView("selfies");
         QCOMPARE(backend.activeView(), QString("all"));
         QTRY_COMPARE(backend.totalCount(), 5);
+    }
+
+    // Q28: Recently Added holds library photos added since the start of the day 30 days ago
+    // (in capture order); Edited holds those with adjustments. Hidden, deleted and Shared
+    // Album photos stay out of both.
+    void recentlyAddedAndEditedViews() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir, false);
+        QDir().mkpath(opts.dataDir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            QVERIFY(db.upsertSource({"icloud_shared", "icloud_shared", "Shared Albums", "{}", 0, 0}));
+            auto makeAsset = [](const QString &sid, const QString &aid, int n) {
+                chitra::LightAsset a;
+                a.sourceId = sid;
+                a.assetId = aid;
+                a.filename = aid + ".jpg";
+                a.localDay = 20200100 + n;
+                a.captureEpochMs = 1577836800000LL + n * 86400000LL; // January 2020
+                a.width = 400;
+                a.height = 300;
+                return a;
+            };
+            QVERIFY(db.syncLocalAssets("icloud", {
+                makeAsset("icloud", "old-scan-added-today", 1), makeAsset("icloud", "added-at-cutoff", 2),
+                makeAsset("icloud", "added-before-cutoff", 3), makeAsset("icloud", "edited-long-ago", 4),
+                makeAsset("icloud", "recent-hidden", 5), makeAsset("icloud", "edited-deleted", 6),
+            }));
+            QVERIFY(db.syncLocalAssets("icloud_shared", {makeAsset("icloud_shared", "shared-recent-edited", 7)}));
+        }
+        // A fixed "today", and the 30-day cutoff worked out by hand rather than by the
+        // helper the filter uses, so a change to the window fails here.
+        QDate today(2026, 6, 15);
+        opts.today = [&today] { return today; };
+        const qint64 cutoff = QDateTime(QDate(2026, 5, 16), QTime(0, 0)).toMSecsSinceEpoch();
+        const qint64 now = QDateTime(today, QTime(12, 0)).toMSecsSinceEpoch();
+        const auto ms = [](qint64 v) { return QByteArray::number(v); };
+        QVERIFY(execSql(dbPath, "UPDATE assets SET added_epoch_ms = " + ms(cutoff - 86400000LL) + ";"
+                                "UPDATE assets SET added_epoch_ms = " + ms(now) + " WHERE asset_id IN "
+                                "('old-scan-added-today', 'recent-hidden', 'shared-recent-edited');"
+                                "UPDATE assets SET added_epoch_ms = " + ms(cutoff) + " WHERE asset_id = 'added-at-cutoff';"
+                                "UPDATE assets SET added_epoch_ms = " + ms(cutoff - 1) + " WHERE asset_id = 'added-before-cutoff';"
+                                "UPDATE assets SET has_adjustments = 1 WHERE asset_id IN "
+                                "('edited-long-ago', 'edited-deleted', 'shared-recent-edited');"
+                                "UPDATE assets SET is_hidden = 1 WHERE asset_id = 'recent-hidden';"
+                                "UPDATE assets SET is_deleted = 1 WHERE asset_id = 'edited-deleted';"));
+
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QAbstractItemModelTester tester(backend.rowModel(), QAbstractItemModelTester::FailureReportingMode::QtTest);
+        QTRY_COMPARE(backend.allCount(), 4);
+        QCOMPARE(backend.recentCount(), 2);
+        QCOMPARE(backend.editedCount(), 1);
+
+        const auto shownIds = [&] {
+            QStringList ids;
+            for (int i = 0; i < backend.totalCount(); ++i)
+                ids << backend.rowModel()->assetAt(i).value("assetId").toString();
+            return ids;
+        };
+        backend.setView("recent");
+        QCOMPARE(backend.activeView(), QString("recent"));
+        // Capture order, newest first: an old photo added today sits under its old date.
+        QTRY_COMPARE(shownIds(), QStringList({"added-at-cutoff", "old-scan-added-today"}));
+        backend.setView("edited");
+        QTRY_COMPARE(shownIds(), QStringList({"edited-long-ago"}));
+        QCOMPARE(backend.backTarget().value("kind").toString(), QString("view"));
+        QCOMPARE(backend.backTarget().value("view").toString(), QString("recent"));
+        backend.goBack();
+        QCOMPARE(backend.activeView(), QString("recent"));
+        QTRY_COMPARE(backend.totalCount(), 2);
+
+        // Both views span the library, like their counts: opened from Shared Albums they
+        // drop the source instead of showing its photos.
+        backend.setSourceFilter("icloud_shared");
+        QTRY_COMPARE(shownIds(), QStringList({"shared-recent-edited"}));
+        backend.setView("recent");
+        QCOMPARE(backend.activeSourceId(), QString());
+        QTRY_COMPARE(shownIds(), QStringList({"added-at-cutoff", "old-scan-added-today"}));
+        backend.setSourceFilter("icloud_shared");
+        backend.setView("edited");
+        QCOMPARE(backend.activeSourceId(), QString());
+        QTRY_COMPARE(shownIds(), QStringList({"edited-long-ago"}));
+
+        // Left open past midnight: coming back to the window moves the window on a day.
+        backend.setView("recent");
+        QTRY_COMPARE(backend.totalCount(), 2);
+        today = today.addDays(1);
+        backend.onWindowActivated();
+        QTRY_COMPARE(shownIds(), QStringList({"old-scan-added-today"}));
+        QTRY_COMPARE(backend.recentCount(), 1);
+        // Elsewhere only the count moves, on R as well. One photo falls out of the moved
+        // window and one stays in it: 2 only if R recounted with the new cutoff (no
+        // recount leaves 1, a recount with the old cutoff gives 3).
+        backend.setView("all");
+        QTRY_COMPARE(backend.totalCount(), 4);
+        const auto at = [&](int day) { return ms(QDateTime(QDate(2026, 5, day), QTime(1, 0)).toMSecsSinceEpoch()); };
+        QVERIFY(execSql(dbPath, "UPDATE assets SET added_epoch_ms = " + at(17) + " WHERE asset_id = 'added-before-cutoff';"
+                                "UPDATE assets SET added_epoch_ms = " + at(18) + " WHERE asset_id = 'edited-long-ago';"));
+        today = today.addDays(1);
+        backend.refreshNow();
+        QTRY_COMPARE(backend.recentCount(), 2);
     }
 
     void mapZoomOutStopsAtOneWorldAndStillPans() {
