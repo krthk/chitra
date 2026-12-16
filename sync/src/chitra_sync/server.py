@@ -1228,7 +1228,9 @@ class SyncServer:
     def _claim_session(self, api: Any) -> SessionGuard | None:
         """Make ``api`` the only session that may save itself; None once signed out."""
         guard = SessionGuard(api)
-        with self._state_lock:
+        # Under the session lock: an older session's discovery reports its failure before
+        # anything this sign-in reports (needs_2fa, offline...), never after.
+        with self._session_lock, self._state_lock:
             previous, self._session_guard = self._session_guard, guard
             self._unverified_api = self._mismatched_api = None
         if previous is not None:
@@ -1281,6 +1283,7 @@ class SyncServer:
         mine = self.db.claim_library(_account_id(api), redact_email(self._apple_id), replace=replace_library)
         with self._session_lock:
             with self._state_lock:
+                guard = self._session_guard
                 self._api = api if mine else None
                 self._mismatched_api = None if mine else api
                 self._unverified_api = None
@@ -1298,20 +1301,20 @@ class SyncServer:
         if mine:
             self._uploader.kick()
             # canAlbums waits for the libraries, which a paused library never syncs to open.
-            discovery = threading.Thread(target=self._discover_after_sign_in, args=(api,), daemon=True,
+            discovery = threading.Thread(target=self._discover_after_sign_in, args=(api, guard), daemon=True,
                                          name="chitra-discovery")
             self._discovery_thread = discovery
             discovery.start()
 
-    def _discover_after_sign_in(self, api: Any) -> None:
+    def _discover_after_sign_in(self, api: Any, guard: SessionGuard | None) -> None:
         """Open the libraries; a failure that ends the session ends it as a sync's would."""
         try:
             self._ensure_libraries()
         except Exception as exc:
-            with self._session_lock:  # no new session opens between this check and the report
+            with self._session_lock:  # no sign-in starts or opens between this check and the report
                 with self._state_lock:
-                    current = self._api is api and not self._retired
-                if not current:  # signed in again or out meanwhile: not this session's to report
+                    current = self._api is api and self._session_guard is guard and not self._retired
+                if not current:  # a sign-in started, or signed out, meanwhile: not this session's to report
                     return
                 if isinstance(exc, PyiCloudPCSTimeoutException):
                     self._emit_adp_blocked()

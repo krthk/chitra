@@ -80,6 +80,7 @@ class FakeICloud:
         self.duplicate_of = {}  # suffix -> an asset iCloud claims it already holds
         self.pair_live = False
         self.album_listing_lag = 0  # listings that still miss a new album
+        self.album_lookup_errors: list[str] = []  # serverErrorCodes for the album in the next lookups
         self.album_delete_fails = False
         self.delete_fails = set()
         # As on real accounts: album records, in replies and listings, come without isDeleted (#263).
@@ -175,8 +176,12 @@ class FakeICloud:
                 records.append(_record(name, "CPLAsset", rec["tag"], isDeleted=int(rec["deleted"])))
             elif any(f"{a}-IN-{alb}" == name for a, alb in self.relations):
                 records.append(_record(name, "CPLContainerRelation", 1))
+            elif name in self.albums and self.album_lookup_errors:
+                records.append(SimpleNamespace(recordName=name, serverErrorCode=self.album_lookup_errors.pop(0)))
             elif name in self.albums:
                 records.append(self._album_record(name))
+            else:
+                records.append(SimpleNamespace(recordName=name, serverErrorCode="NOT_FOUND"))
         return SimpleNamespace(records=records)
 
     def modify(self, *, operations, zone_id, atomic):
@@ -574,6 +579,15 @@ class UploadProbeTests(unittest.TestCase):
         self.assertIn("chitra-probe-0a1b2c3d-no-exif.png", cleanup["manual"][0])
         self.assertIn("Chitra upload probe 0a1b2c3d", cleanup["manual"][1])
         self.assertEqual(self.icloud.deleted(), self.icloud.new_assets() - {"NEWASSET0002"})
+
+    def test_a_busy_album_lookup_at_cleanup_is_never_taken_for_a_deleted_album(self):
+        self.icloud.album_lookup_errors = ["THROTTLED"]
+        report = self.run_probe()
+        self.assertFalse(self.icloud.albums["NEWALBUM1"]["deleted"])
+        self.assertFalse(report["cleanup"]["album_deleted"])
+        self.assertFalse(report["ok"])
+        self.assertIn("THROTTLED", self.step(report, "cleanup:album")["error"])
+        self.assertIn("Chitra upload probe 0a1b2c3d", report["cleanup"]["manual"][-1])
 
     def test_a_slow_album_listing_is_waited_for_and_timed_and_a_missing_one_is_reported(self):
         self.icloud.album_listing_lag = 2
