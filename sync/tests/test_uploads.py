@@ -3,8 +3,10 @@
 import datetime as dt
 import inspect
 import io
+import json
 from pathlib import Path
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 
@@ -14,6 +16,7 @@ from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError
 from pyicloud.services.photos.models import PhotosPutAssetResult
 from pyicloud.services.photos.service import PhotoLibrary
 
+from chitra_sync import uploads as uploads_mod
 from chitra_sync.server import SyncServer
 from test_server import _FakeAsset, _parse_events
 
@@ -27,9 +30,13 @@ class FakeUploads:
         self.duplicates = set()  # file stems iCloud already holds
         self.zone_id = {"zoneName": "PrimarySync", "ownerRecordName": "owner"}
         self._client = self
+        self.during_upload = None  # called while a file uploads
+        self.read_back_fails = False
 
     def upload_file(self, path, *, zone_name, import_group=None):
         self.calls.append((path, zone_name))
+        if self.during_upload:
+            self.during_upload(path)
         if self.failures:
             raise self.failures.pop(0)
         stem = Path(path).stem
@@ -37,6 +44,8 @@ class FakeUploads:
                                filename=Path(path).name)
 
     def _hydrate_uploaded_asset(self, result):
+        if self.read_back_fails:
+            raise PhotosApiError("not indexed yet")
         video = result.filename.lower().endswith((".mov", ".mp4"))
         return _FakeAsset(result.cplAsset, result.filename, dt.datetime(2025, 9, 12, tzinfo=dt.timezone.utc),
                           item_type="movie" if video else "image")
@@ -124,20 +133,26 @@ class UploadQueueTests(unittest.TestCase):
         self.assertEqual(self.catalog_ids(), {"A_DSC04812", "A_IMG_2231", "A_MVI_0098"})
         self.assertEqual(self.server.db.pending_uploads(), [])
         self.assertTrue(self.events("catalog_batch"))
-        # The bytes just uploaded become the cached original (the video's playback copy),
-        # so nothing downloads again.
+        # The bytes just uploaded become the cached original (for a video too: playback and
+        # export both find it there), so nothing downloads again.
         with self.server.db._lock:
             cached = {(r[0], r[1]) for r in self.server.db._conn.execute("SELECT tier, rel_path FROM cache_entries")}
-        self.assertEqual({tier for tier, _ in cached}, {"original", "video"})
+        self.assertEqual({tier for tier, _ in cached}, {"original"})
+        self.assertEqual(len(cached), 3)
         jpeg = next(rel for tier, rel in cached if rel.endswith(".jpg"))
         self.assertEqual((self.root / "cache" / jpeg).read_bytes(), b"jpeg bytes")
         self.assertEqual(Path(paths[0]).read_bytes(), b"jpeg bytes")  # the user's file is untouched
+        # Each copy is announced like a download, so the UI keeps the cache within its budget,
+        # and no temporary file is left behind.
+        self.assertEqual({e["rel_path"] for e in self.events("asset_ready")}, {rel for _, rel in cached})
+        self.assertEqual([p.name for p in (self.root / "cache").rglob("*") if p.name.startswith(".")], [])
 
     def test_nothing_is_queued_without_the_capability_or_for_bad_paths(self):
         good = self.file("a.jpg")
         for files in ([], [{"path": "relative.jpg"}], [{"path": str(self.files / "missing.jpg")}],
                       [{"path": self.file("notes.txt")}], [{"path": good}, {"path": str(self.files)}],
-                      [{"path": good, "capture_ms": "2025"}], [good], "a.jpg"):
+                      [{"path": good, "capture_ms": "2025"}], [{"path": good, "tz_offset_sec": 86400}],
+                      [{"path": good, "width": 2**63}], [{"path": good, "capture_ms": 10**18}], [good], "a.jpg"):
             with self.subTest(files=files):
                 self.server.handle_command({"cmd": "upload", "id": 3, "files": files})
                 self.assertEqual(self.events("upload_queued")[-1]["code"], "invalid_request")
@@ -232,6 +247,149 @@ class UploadQueueTests(unittest.TestCase):
         self.assertFalse(self.events("capabilities")[-1]["canUpload"])
         self.assertEqual(len(self.server.db.pending_uploads()), 1)
 
+    def test_a_discard_that_lands_as_the_worker_picks_the_file_is_never_ignored(self):
+        a = self.file("a.jpg")
+        reply = self.upload(a, hold=True)
+        upload_id = reply["uploads"][0]["upload_id"]
+        pick = self.server.db.next_queued_upload
+
+        def pick_then_discard():
+            row = pick()
+            # The user's Discard arrives just after the worker read the queue.
+            racer = threading.Thread(target=self.server.handle_command,
+                                     args=({"cmd": "upload_discard", "upload_ids": [upload_id]},))
+            racer.start()
+            racer.join(timeout=0.5)
+            return row
+
+        self.server.db.next_queued_upload = pick_then_discard
+        self.server.handle_command({"cmd": "upload_release", "upload_ids": [upload_id]})
+        self.drain()
+        del self.server.db.next_queued_upload
+        uploaded = bool(self.icloud.calls)
+        discarded = ("a.jpg", "discarded", "") in self.states()
+        self.assertNotEqual(uploaded, discarded, self.states())
+
+    def test_an_expired_session_while_finding_the_library_takes_the_capability_away(self):
+        def expired(**_):
+            raise PhotosAuthError("401")
+        self.server._ensure_libraries = expired
+        self.upload(self.file("a.jpg"))
+        self.assertEqual(self.states()[-1], ("a.jpg", "queued", ""))
+        self.assertEqual(self.events("auth_state")[-1]["state"], "session_expired")
+
+    def test_an_auth_error_from_a_replaced_session_leaves_the_new_one_alone(self):
+        new_session = object()
+
+        def sign_in_meanwhile(_path):
+            self.server._api = new_session
+        self.icloud.during_upload = sign_in_meanwhile
+        self.icloud.failures = [PhotosAuthError("401")]
+        self.upload(self.file("a.jpg"))
+        self.server._api = None
+        self.assertEqual(self.states()[-1], ("a.jpg", "queued", ""))
+        self.assertEqual(self.events("auth_state"), [])
+        self.assertTrue(self.server._auth_ready.is_set())
+
+    def test_a_file_that_cannot_be_read_fails_without_blaming_the_session(self):
+        self.icloud.failures = [FileNotFoundError(2, "No such file", "/x/IMG_401.jpg")]
+        self.upload(self.file("IMG_401.jpg"), self.file("b.jpg"))
+        self.assertIn(("IMG_401.jpg", "failed", "file_missing"), self.states())
+        self.assertEqual(self.events("auth_state"), [])
+        self.assertIn("A_b", self.catalog_ids())  # the queue carries on
+
+    def test_a_photo_that_cannot_be_read_back_yet_is_fetched_by_a_sync(self):
+        self.icloud.read_back_fails = True
+        syncs = []
+        self.server._start_sync = lambda *, mode: syncs.append(mode)
+        self.server._api = object()
+        self.upload(self.file("a.jpg"))
+        self.assertEqual(self.states()[-1], ("a.jpg", "done", ""))
+        self.assertEqual(syncs, ["incremental"])
+        self.assertEqual(self.placeholders(), [])
+
+        # A sync already running gets an incremental pass queued after it, not dropped.
+        self.server._sync_running = True
+        self.upload(self.file("b.jpg"))
+        self.assertEqual(self.server._sync_next_mode, "incremental")
+        self.server._sync_running, self.server._sync_next_mode = False, None
+
+        # Paused library updates stay paused.
+        self.server.handle_command({"cmd": "sync_stop"})
+        self.upload(self.file("c.jpg"))
+        self.assertEqual(syncs, ["incremental"])
+        self.server._api = None
+
+    def test_a_duplicate_keeps_a_delete_confirmed_meanwhile(self):
+        self.icloud.duplicates = {"dup"}
+        self.server._deleted_overrides.add(("PrimarySync", "A_dup"))
+        self.upload(self.file("dup.jpg"))
+        with self.server.db._lock:
+            deleted = self.server.db._conn.execute(
+                "SELECT is_deleted FROM assets WHERE asset_id = 'A_dup'").fetchone()[0]
+        self.assertEqual(deleted, 1)
+
+    def test_a_file_changed_while_uploading_is_not_cached_as_the_uploaded_photo(self):
+        self.icloud.during_upload = lambda path: Path(path).write_bytes(b"edited, and longer")
+        self.upload(self.file("a.jpg", b"sent"))
+        self.assertEqual(self.states()[-1], ("a.jpg", "done", ""))
+        with self.server.db._lock:
+            self.assertEqual(self.server.db._conn.execute("SELECT COUNT(*) FROM cache_entries").fetchone()[0], 0)
+
+    def test_ids_sqlite_cant_hold_are_ignored(self):
+        self.upload(self.file("a.jpg"), hold=True)
+        for cmd in ("upload_discard", "upload_release", "upload_retry"):
+            self.server.handle_command({"cmd": cmd, "upload_ids": [2**63, -1, 0]})
+        self.assertEqual(len(self.server.db.pending_uploads()), 1)
+
+    def test_a_dropped_connection_leaves_the_file_queued(self):
+        for exc in (requests.ConnectionError("reset"), requests.Timeout("slow")):
+            with self.subTest(exc=exc):
+                self.icloud.failures = [exc]
+                self.upload(self.file("a.jpg"))
+                self.assertEqual(self.states()[-1], ("a.jpg", "queued", "network"))
+                self.server.handle_command({"cmd": "upload_discard",
+                                            "upload_ids": [r["upload_id"] for r in self.server.db.pending_uploads()]})
+
+    def test_a_failed_file_can_be_discarded_as_soon_as_it_is_reported(self):
+        self.icloud.failures = [PhotosApiError("rejected")]
+        seen = []
+        emit = self.server._emit
+
+        def discard_on_failure(event):
+            emit(event)
+            if event.get("event") == "upload_state" and event["state"] == "failed":
+                seen.append(self.server._uploader.current)
+        self.server._emit = discard_on_failure
+        self.upload(self.file("a.jpg"))
+        self.assertEqual(seen, [None])
+
+    def test_signing_out_during_the_cache_copy_leaves_nothing_behind(self):
+        real_copy = uploads_mod.shutil.copyfile
+
+        def copy_then_retire(src, dst):
+            real_copy(src, dst)
+            self.server._retired = True
+        uploads_mod.shutil.copyfile = copy_then_retire
+        try:
+            self.upload(self.file("a.jpg"))
+        finally:
+            uploads_mod.shutil.copyfile = real_copy
+            self.server._retired = False
+        self.assertEqual([p for p in (self.root / "cache").rglob("*") if p.is_file()], [])
+        with self.server.db._lock:
+            self.assertEqual(self.server.db._conn.execute("SELECT COUNT(*) FROM cache_entries").fetchone()[0], 0)
+        self.assertEqual(self.events("asset_ready"), [])
+
+    def test_more_ids_than_sqlite_takes_in_one_statement(self):
+        reply = self.upload(self.file("a.jpg"), hold=True)
+        # Past 250k, the most any SQLite build takes in one statement by default.
+        ids = list(range(100_000, 360_000)) + [reply["uploads"][0]["upload_id"]]
+        self.server.handle_command({"cmd": "upload_retry", "upload_ids": ids})
+        self.server.handle_command({"cmd": "upload_discard", "upload_ids": ids})
+        self.assertEqual(self.states()[-1], ("a.jpg", "discarded", ""))
+        self.assertEqual(self.server.db.pending_uploads(), [])
+
     def test_a_file_gone_before_its_turn_fails_without_calling_icloud(self):
         path = self.file("a.jpg")
         self.server._auth_ready.clear()  # hold the queue
@@ -255,6 +413,38 @@ class UploadQueueTests(unittest.TestCase):
         self.assertFalse(self.server.capabilities()["canUpload"])
 
 
+class FakeUploadHosts:
+    """Apple's upload hosts at the HTTP level, under pyicloud's real upload client."""
+
+    def __init__(self, *, duplicate=False):
+        self.duplicate = duplicate
+        self.sent = []  # bytes that reached the content host
+        self.registered = []  # putAsset bodies
+
+    def post(self, url, json=None, data=None, timeout=None, **_):
+        if "createUploadUrl" in url:
+            (client_uuid,) = json["assets"]
+            return _Response({"uploadUrls": {client_uuid: "https://content.example/slot"}})
+        if url.startswith("https://content.example/"):
+            self.sent.append(data.read())
+            return _Response({"singleFile": {"fileChecksum": "c", "size": len(self.sent[-1]), "receipt": "r"}})
+        if "putAsset" in url:
+            self.registered.append(json)
+            status = {"status": 409, "errorMessage": "duplicate"} if self.duplicate else {"status": 200}
+            return _Response([{"cplAsset": "A_real", "cplMaster": "M_real", "response": status}])
+        raise AssertionError(f"unexpected request to {url}")
+
+
+class _Response:
+    def __init__(self, body, status=200):
+        self.status_code = status
+        self._body = body
+        self.text = json.dumps(body)
+
+    def json(self):
+        return self._body
+
+
 class PyiCloudUploadContractTests(unittest.TestCase):
     """The uploader calls pyicloud internals; pin them so a pyicloud update can't silently break it."""
 
@@ -264,6 +454,38 @@ class PyiCloudUploadContractTests(unittest.TestCase):
         self.assertTrue(callable(getattr(PhotoLibrary, "_hydrate_uploaded_asset", None)))
         result = PhotosPutAssetResult(cplAsset="A", cplMaster="M")
         self.assertFalse(result.is_duplicate)
+
+    def test_the_queue_uploads_through_pyiclouds_real_client(self):
+        for duplicate in (False, True):
+            with self.subTest(duplicate=duplicate), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                hosts = FakeUploadHosts(duplicate=duplicate)
+                library = FakeUploads()
+                library._client = PhotosCloudKitClient(base_url="https://ck.example", session=hosts,
+                                                       base_params={}, photos_upload_url="https://upload.example")
+                out = io.StringIO()
+                server = SyncServer(db_path=root / "catalog.db", cache_dir=root / "cache",
+                                    session_dir=root / "session", out_stream=out, err_stream=io.StringIO())
+                try:
+                    server.db.claim_library("", "synthetic")
+                    server._libraries = {"primary": library}
+                    server._auth_ready.set()
+                    server.handle_command({"cmd": "hello", "id": 1, "icloud_writes": True})
+                    photo = root / "DSC04812.JPG"
+                    photo.write_bytes(b"synthetic jpeg bytes")
+                    server.handle_command({"cmd": "upload", "id": 2, "files": [{"path": str(photo)}]})
+                    thread = server._uploader._thread
+                    if thread is not None:
+                        thread.join(timeout=5)
+                    states = [e for e in _parse_events(out) if e.get("event") == "upload_state"]
+                    self.assertEqual(states[-1]["state"], "duplicate" if duplicate else "done")
+                    self.assertEqual(states[-1]["asset_id"], "A_real")
+                    self.assertEqual(hosts.sent, [b"synthetic jpeg bytes"])
+                    (body,) = hosts.registered
+                    self.assertEqual(body["zoneName"], "PrimarySync")
+                    self.assertEqual([f["fileName"] for f in body["files"]], ["DSC04812.JPG"])
+                finally:
+                    server.shutdown()
 
 
 if __name__ == "__main__":

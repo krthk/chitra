@@ -784,6 +784,7 @@ class SyncServer:
         self._sync_cancel = threading.Event()
         self._sync_running = False
         self._sync_next_mode: str | None = None
+        self._sync_paused = False  # the user paused library updates (sync_stop until sync_start)
 
         self._api: Any = None  # the open session; set only by _open_session
         self._unverified_api: Any = None  # signed in, waiting for the 2FA code
@@ -1100,10 +1101,12 @@ class SyncServer:
             return
         if cmd == "sync_start":
             mode = str(msg.get("mode") or "incremental")
+            self._sync_paused = False
             self._start_sync(mode=mode)
             self._uploader.kick()  # window focus and R also move a queue that waited
             return
         if cmd == "sync_stop":
+            self._sync_paused = True  # until the UI starts a sync again (Pause Sync)
             self._stop_sync()
             return
         if cmd == "fetch_assets":
@@ -1507,6 +1510,17 @@ class SyncServer:
             self._sync_cancel.clear()
             self._sync_thread = threading.Thread(target=self._sync_loop, args=(mode,), daemon=True)
             self._sync_thread.start()
+
+    def _sync_after_upload(self) -> None:
+        """An uploaded photo couldn't be read back: fetch it with an incremental pass, after
+        the one running if any, unless the user paused library updates."""
+        with self._state_lock:
+            if self._sync_paused or self._api is None:
+                return
+            if self._sync_running and not self._sync_cancel.is_set():
+                self._sync_next_mode = self._sync_next_mode or "incremental"
+                return
+        self._start_sync(mode="incremental")
 
     def _stop_sync(self) -> None:
         with self._state_lock:
