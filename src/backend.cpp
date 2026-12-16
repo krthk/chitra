@@ -3640,8 +3640,9 @@ void Backend::setSetting(const QString &id, const QVariant &value) {
         setCacheLimitGb(value.isNull() ? 0 : qRound(value.toDouble()));
         return;
     }
-    const QVariant wanted = setting->type == config::Type::Bool ? QVariant(value.toBool())
-                                                                 : QVariant(value.toDouble());
+    const QVariant requested = value.isNull() ? setting->defaultValue : value;
+    const QVariant wanted = setting->type == config::Type::Bool ? QVariant(requested.toBool())
+                                                                 : QVariant(requested.toDouble());
     if (wanted == m_config.value(id))
         return;
     saveSetting(id, wanted == setting->defaultValue ? QVariant() : wanted);

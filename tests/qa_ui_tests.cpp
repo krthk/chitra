@@ -2753,6 +2753,14 @@ private slots:
 
         // Storage, by mouse: prepare_previews applies at the next start and says so; the
         // cache limit applies at once.
+        // A screen reader's press action selects a section, like a click.
+        auto *storageTab = QAccessible::queryAccessibleInterface(named(ui.root, "preferencesSection_storage"));
+        QVERIFY(storageTab && storageTab->actionInterface());
+        QCOMPARE(storageTab->role(), QAccessible::PageTab);
+        storageTab->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
+        QTRY_COMPARE(sheet->property("sectionIndex").toInt(), 0);
+        QVERIFY(sections->hasActiveFocus());
+        QVERIFY(sheet->setProperty("sectionIndex", 1));
         click(ui.window, named(ui.root, "preferencesSection_storage"));
         QTRY_COMPARE(sheet->property("sectionIndex").toInt(), 0);
         QVERIFY(named(ui.root, "settingRestartNote_cache.prepare_previews")->isVisible());
@@ -2789,6 +2797,18 @@ private slots:
         QTRY_COMPARE(ui.backend->cacheLimitGb(), 12);
         QTRY_COMPARE(spinBox->property("value").toInt(), 12);
         QTRY_VERIFY(named(ui.root, "settingToggle_cache.prepare_previews")->property("on").toBool()); // the edit dropped it
+        // limit_gb = 0 is Auto too: the sheet shows it so, and turning Auto off still works.
+        {
+            QFile config(configPath);
+            QVERIFY(config.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QVERIFY(config.write("[cache]\nlimit_gb = 0\n") > 0);
+        }
+        QTRY_COMPARE(ui.backend->cacheLimitGb(), 0);
+        QTRY_VERIFY(autoBox->property("on").toBool());
+        QVERIFY(!spinBox->property("enabled").toBool());
+        click(ui.window, autoBox);
+        QTRY_COMPARE(ui.backend->cacheLimitGb(), inForce);
+        QTRY_VERIFY(!autoBox->property("on").toBool());
         click(ui.window, autoBox);
         QTRY_COMPARE(ui.backend->cacheLimitGb(), 0);
 
@@ -2797,12 +2817,23 @@ private slots:
         QTRY_VERIFY(!dialog->property("visible").toBool());
         pressKey(ui.window, Qt::Key_End);
         QTRY_COMPARE(ui.backend->focusedIndex(), ui.backend->totalCount() - 1);
-        click(ui.window, named(ui.root, "preferencesButton"));
+        auto *gear = named(ui.root, "preferencesButton");
+        click(ui.window, gear);
         QTRY_VERIFY(dialog->property("opened").toBool());
         QCOMPARE(named(ui.root, "preferencesSheet"), sheet); // loaded once
         QTRY_VERIFY(sections->hasActiveFocus());
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(!dialog->property("visible").toBool());
+        // With the gear focused, Return and Space press it instead of opening a photo.
+        for (const auto key : {Qt::Key_Return, Qt::Key_Space}) {
+            gear->forceActiveFocus(Qt::TabFocusReason);
+            QTRY_VERIFY(gear->hasActiveFocus());
+            pressKey(ui.window, key);
+            QTRY_VERIFY(dialog->property("opened").toBool());
+            QVERIFY(!ui.backend->viewerOpen());
+            pressKey(ui.window, Qt::Key_Escape);
+            QTRY_VERIFY(!dialog->property("visible").toBool());
+        }
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

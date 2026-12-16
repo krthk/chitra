@@ -44,7 +44,7 @@ ApplicationWindow {
                                          || accountDialog.opened || deleteDialog.opened || uploadConfirmDialog.opened
     // Return and Space press the focused header control or sidebar row instead of opening a photo.
     readonly property bool headerControlFocused: syncHeaderControl.controlFocused || bannerActionBtn.activeFocus || newPhotosBadge.activeFocus
-                                                 || demoSignInBtn.activeFocus
+                                                 || demoSignInBtn.activeFocus || preferencesButton.activeFocus
                                                  || activeFocusItem instanceof SidebarViewRow
     readonly property bool typing: dialogTyping || help.opened || photoContextMenu.opened
                                    || (albumSortCombo.popup && albumSortCombo.popup.visible)
@@ -1893,6 +1893,8 @@ ApplicationWindow {
                         ToolTip.visible: hovered
                         ToolTip.delay: 600
                         ToolTip.text: qsTr("Preferences (Ctrl+,)")
+                        Keys.onReturnPressed: clicked()
+                        Keys.onEnterPressed: clicked()
                         onClicked: preferencesDialog.open()
                     }
                 }

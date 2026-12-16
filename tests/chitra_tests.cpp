@@ -5536,6 +5536,12 @@ private slots:
         QCOMPARE(setting("cache.prepare_previews").value("value"), QVariant(true));
         QVERIFY(changed.count() >= 1);
         QTRY_COMPARE(chitra::config::readText(opts.configPath), QString("# mine\n[cache]\n"));
+        // A null value restores the default, which for previews is on, not false.
+        backend.setSetting("cache.prepare_previews", false);
+        QTRY_COMPARE(chitra::config::readText(opts.configPath), QString("# mine\n[cache]\nprepare_previews = false\n"));
+        backend.setSetting("cache.prepare_previews", QVariant());
+        QCOMPARE(setting("cache.prepare_previews").value("value"), QVariant(true));
+        QTRY_COMPARE(chitra::config::readText(opts.configPath), QString("# mine\n[cache]\n"));
         backend.setSetting("icloud.writes", true);
         QTRY_COMPARE(chitra::config::readText(opts.configPath), QString("# mine\n[cache]\n\n[icloud]\nwrites = true\n"));
         // The cache limit goes the way Diagnostics took it, so it applies at once.

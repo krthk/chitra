@@ -172,6 +172,12 @@ Item {
                     Accessible.role: Accessible.PageTab
                     Accessible.name: modelData.title
                     Accessible.selected: isCurrent
+                    Accessible.onPressAction: select()
+
+                    function select() {
+                        root.sectionIndex = sectionRow.index
+                        sectionList.forceActiveFocus()
+                    }
 
                     Label {
                         anchors.fill: parent
@@ -186,10 +192,7 @@ Item {
                     }
                     MouseArea {
                         anchors.fill: parent
-                        onClicked: {
-                            root.sectionIndex = sectionRow.index
-                            sectionList.forceActiveFocus()
-                        }
+                        onClicked: sectionRow.select()
                     }
                 }
             }
@@ -209,6 +212,11 @@ Item {
                 contentHeight: settingsCol.implicitHeight
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
+
+                WheelScroller {
+                    objectName: "preferencesWheelScroller"
+                    flickable: settingsScroll
+                }
 
                 ColumnLayout {
                     id: settingsCol
@@ -232,8 +240,9 @@ Item {
                             readonly property var shown: root.presentation[modelData] || ({ section: "", title: modelData, help: "" })
                             readonly property var setting: root.current[modelData] || ({})
                             readonly property bool locked: !!setting.lockedBy
+                            // Unset, or not a positive number (limit_gb = 0), means Auto.
                             readonly property bool isAuto: setting.type === "number" && setting.defaultValue === undefined
-                                                           && (setting.value === undefined || setting.value === null)
+                                                           && !(setting.value > 0)
                             objectName: "setting_" + modelData
                             visible: shown.section === root.currentSection
                             Layout.fillWidth: true
@@ -303,7 +312,7 @@ Item {
                                     // limit while Auto is on) without breaking under the user's edits.
                                     function follow() {
                                         const v = row.setting.value
-                                        const shownValue = (v === undefined || v === null)
+                                        const shownValue = (row.isAuto || v === undefined || v === null)
                                                            ? (row.shown.startValue ? row.shown.startValue() : from) : Math.round(v)
                                         if (value !== shownValue)
                                             value = shownValue
