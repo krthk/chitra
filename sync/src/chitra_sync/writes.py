@@ -53,13 +53,21 @@ def _while_busy(write: Callable[[], _T], on_busy: Callable[[str], None]) -> _T:
     return write()
 
 
-def _record(client: Any, asset_id: str, zone: CKZoneIDReq, *, allow_deleted: bool = False) -> Any:
-    response = client.lookup(record_names=[asset_id], zone_id=zone)
+def _lookup(client: Any, name: str, zone: CKZoneIDReq) -> Any:
+    """Look one record up. iCloud can answer 200 and mark the record itself busy: that raises
+    as busy, to be sent again like a busy 409."""
+    response = client.lookup(record_names=[name], zone_id=zone)
     for record in response.records:
         code = getattr(record, "serverErrorCode", None)
-        if code in RETRYABLE_RECORD_ERRORS:  # busy for this record, in a 200 reply: tried again like a 409
+        if code in RETRYABLE_RECORD_ERRORS:
             raise PhotosApiError(f"records/lookup: {code}",
-                                 payload={"records": [{"recordName": asset_id, "serverErrorCode": code}]})
+                                 payload={"records": [{"recordName": name, "serverErrorCode": code}]})
+    return response
+
+
+def _record(client: Any, asset_id: str, zone: CKZoneIDReq, *, allow_deleted: bool = False) -> Any:
+    response = _lookup(client, asset_id, zone)
+    for record in response.records:
         if (getattr(record, "recordName", None) == asset_id
                 and getattr(record, "recordType", None) == "CPLAsset"):
             if not allow_deleted and (record_field_value(record, "isDeleted") or record_field_value(record, "isExpunged")):
@@ -154,7 +162,8 @@ def create_album(library: Any, title: str, *, authorize: Callable[[], bool] = la
     out (isDeleted, #263), and then can't say which album it made. A reply with everything
     pyicloud checks is the album. Otherwise the record is looked up by that name and must be
     a live album with this title (``recovered`` hears what the reply lacked, by field name);
-    anything else fails. Never retried, since the album may exist.
+    anything else fails. The create is never sent again, since the album may exist; the
+    lookup is, while iCloud is too busy for it.
     """
     if not library.correlated_album_creation_available:
         raise ValueError("This library can't take a new album")
@@ -181,8 +190,8 @@ def create_album(library: Any, title: str, *, authorize: Callable[[], bool] = la
                   and getattr(r, "recordType", None) == "CPLAlbum"), None)
     gaps = _album_ack_gaps(reply, title) if reply is not None else ["recordName"]
     if gaps:
-        stored = next((r for r in library._client.lookup(record_names=[album_id], zone_id=zone).records
-                       if getattr(r, "recordName", None) == album_id
+        found = _while_busy(lambda: _lookup(library._client, album_id, zone), _ignore)
+        stored = next((r for r in found.records if getattr(r, "recordName", None) == album_id
                        and getattr(r, "recordType", None) == "CPLAlbum"), None)
         if (stored is None or decode_encrypted_text(stored, "albumNameEnc") != title
                 or record_field_value(stored, "albumType") not in (None, AlbumTypeEnum.ALBUM.value)

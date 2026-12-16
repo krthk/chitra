@@ -421,6 +421,23 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
                 self.assertEqual(lookups, [[sent]])
                 self.assertEqual(self.hosts.album_listings(), 0)
 
+    def test_a_busy_lookup_settling_an_unclear_create_is_sent_again(self) -> None:
+        # The album is stored; the reply lacks isDeleted, and the lookup settling it is busy.
+        for busy, created in ((["ZONE_BUSY"], True), (["THROTTLED"] * 4, False)):
+            with self.subTest(busy=busy):
+                self.hosts.albums.clear()
+                self.hosts.album_fields_omitted = {"isDeleted"}
+                self.srv._ensure_libraries()
+                self.hosts.requests.clear()
+                self.out.seek(0)
+                self.out.truncate()
+                self.hosts.lookup_errors = list(busy)
+                with patch.object(writes_mod, "BUSY_BACKOFF_S", (0, 0, 0)):
+                    reply = self.create_album("Trip")
+                self.assertEqual(reply["ok"], created, reply)
+                self.assertEqual(len(self.hosts.sent("/records/modify")), 1)  # the create, once
+                self.assertEqual(len(self.hosts.sent("/records/lookup")), 2 if created else 4)  # busy, then found; or every try
+
     def test_the_create_is_the_one_pyicloud_sends(self) -> None:
         # The sidecar sends it itself, to know the record name (#263); an update to pyicloud's
         # request must show up here, not as albums a newer iCloud refuses.
