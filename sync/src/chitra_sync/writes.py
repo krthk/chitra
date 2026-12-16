@@ -161,7 +161,6 @@ def create_album(library: Any, title: str, *, authorize: Callable[[], bool] = la
         record=CKWriteRecord(
             recordName=album_id,
             recordType="CPLAlbum",
-            zoneID=CKZoneID(**library.zone_id),
             fields={"albumNameEnc": {"type": "ENCRYPTED_BYTES", "value": base64.b64encode(title.encode()).decode()},
                     "albumType": {"type": "INT64", "value": AlbumTypeEnum.ALBUM.value},
                     "isDeleted": {"type": "INT64", "value": 0},

@@ -379,6 +379,18 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
                 self.assertEqual(lookups, [[sent]])
                 self.assertEqual(self.hosts.album_listings(), 0)
 
+    def test_the_create_is_the_one_pyicloud_sends(self) -> None:
+        # The sidecar sends it itself, to know the record name (#263); an update to pyicloud's
+        # request must show up here, not as albums a newer iCloud refuses.
+        lib = _discover_libraries(self.hosts.photos)["root"]
+        with patch("os.urandom", return_value=bytes(range(16))), \
+                patch("pyicloud.services.photos.service._new_album_position", return_value=1_900_000_000_000), \
+                patch.object(writes_mod, "_new_album_position", return_value=1_900_000_000_000):
+            lib.create_album_correlated("Trip")
+            writes_mod.create_album(lib, "Trip")
+        pyicloud_sent, chitra_sent = [body for _, body in self.hosts.sent("/records/modify")]
+        self.assertEqual(chitra_sent, pyicloud_sent)
+
     def test_a_rejected_create_is_not_looked_for(self) -> None:
         self.hosts.album_create_error = "BAD_REQUEST"
         self.srv._ensure_libraries()
