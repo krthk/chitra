@@ -13,7 +13,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, os.environ["CHITRA_TEST_SYNC_SRC"])
-from chitra_sync.db import SyncDatabase  # noqa: E402
+from chitra_sync.db import SyncDatabase, compute_local_day  # noqa: E402
 
 script = Path(sys.argv[0])
 db = SyncDatabase(Path(sys.argv[sys.argv.index("--db") + 1]))
@@ -46,9 +46,12 @@ def run_queue():
         # Placeholder out before the photo goes in (the real sidecar does the reverse): the
         # photo can then reuse the placeholder's rowid, which a delta read alone would miss.
         db.remove_uploads([row["upload_id"]])
+        # Each photo has its own day in September 2025, a day earlier per letter of its name.
+        capture_ms = 1757678400000 - (ord(asset_id[2].lower()) - ord("a")) * 86_400_000
         with db._write() as cur:
             cur.execute("INSERT OR REPLACE INTO assets (source_id, asset_id, master_id, capture_epoch_ms, local_day)"
-                        " SELECT 'icloud', ?, ?, 1757678400000, 20250912", (asset_id, asset_id))
+                        " VALUES ('icloud', ?, ?, ?, ?)",
+                        (asset_id, asset_id, capture_ms, compute_local_day(capture_ms, 0)))
         emit({"event": "catalog_batch", "inserted": 1, "updated": 0, "deleted": 1})
         state(row, "done", asset_id=asset_id)
 
@@ -64,7 +67,9 @@ for line in sys.stdin:
         emit({"event": "capabilities", "canUpload": enabled})
     elif command == "upload":
         log(message)
-        rows = db.enqueue_uploads(message["files"], hold=message.get("hold", False))
+        # As uploads._files() marks them: a video by its extension.
+        files = [{**f, "video": Path(f["path"]).suffix.lower() in (".mov", ".mp4", ".m4v")} for f in message["files"]]
+        rows = db.enqueue_uploads(files, hold=message.get("hold", False))
         emit({"event": "upload_queued", "id": message["id"], "ok": True,
               "uploads": [{"upload_id": r["upload_id"], "path": r["path"]} for r in rows]})
         emit({"event": "catalog_batch", "inserted": len(rows), "updated": 0, "deleted": 0})

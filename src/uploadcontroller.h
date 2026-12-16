@@ -108,6 +108,8 @@ public:
     Q_INVOKABLE void discard(const QVariantList &uploadIds = {});
     // The upload a placeholder asset ("u<upload_id>") stands for, or 0.
     Q_INVOKABLE qint64 uploadIdForAsset(const QString &assetId) const;
+    // The file a placeholder stands for, or "" if it isn't one this UI knows.
+    QString pathForAsset(const QString &assetId) const;
 
 signals:
     void changed();

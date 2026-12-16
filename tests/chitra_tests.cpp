@@ -4800,11 +4800,27 @@ private slots:
         const QString placeholder = "u" + failed.value("uploadId").toString();
         QCOMPARE(uploads->tileStates().value(placeholder).toString(), QString("failed"));
         QTRY_VERIFY(shownIds(backend).contains(placeholder));
+        // Focused and selected, the placeholder stays so as the photo that replaces it, even
+        // though that photo lands elsewhere in the grid (older than A_a, unlike the placeholder).
+        const auto indexOf = [&](const QString &assetId) {
+            for (int i = 0; i < backend.totalCount(); ++i) {
+                if (backend.rowModel()->assetAt(i).value("assetId").toString() == assetId)
+                    return i;
+            }
+            return -1;
+        };
+        QCOMPARE(indexOf(placeholder), 0);
+        backend.setFocusedIndex(0);
+        backend.toggleSelected(0);
         QVERIFY(QFile::remove(script.left(script.size() - 3) + ".mode"));
         uploads->retry({});
         QTRY_VERIFY(shownIds(backend).contains("A_d"));
         QTRY_COMPARE(uploads->failedCount(), 0);
         QVERIFY(!shownIds(backend).contains(placeholder));
+        QTRY_COMPARE(backend.focusedIndex(), indexOf("A_d"));
+        QCOMPARE(indexOf("A_d"), 1);
+        QCOMPARE(backend.selectedCount(), 1);
+        QVERIFY(backend.isSelected(1));
 
         // Cancelling the question sends nothing.
         uploads->addPaths({files + "/Album"});
@@ -4826,6 +4842,21 @@ private slots:
         QTRY_COMPARE(commands("upload").size(), 4);
         QVERIFY(uploads->confirmText().isEmpty());
         QCOMPARE(commands("upload").last().value("files").toArray().size(), 50);
+        QVERIFY(uploads->undo());
+
+        // A video still waiting to upload plays from the file itself.
+        QVERIFY(write(files + "/clip.mov", "synthetic movie"));
+        uploads->addPaths({files + "/clip.mov"});
+        int clip = -1;
+        QTRY_VERIFY([&] {
+            for (int i = 0; i < backend.totalCount(); ++i) {
+                if (backend.rowModel()->assetAt(i).value("filename").toString() == "clip.mov")
+                    return (clip = i) >= 0;
+            }
+            return false;
+        }());
+        backend.openViewer(clip);
+        QTRY_COMPARE(backend.viewerMediaUrl(), QUrl::fromLocalFile(files + "/clip.mov").toString());
     }
 
     void uploadsAreRefusedWithTheReasonWhileWritesAreOff() {

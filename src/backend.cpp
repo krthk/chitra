@@ -302,6 +302,7 @@ void Backend::initialize(bool autoStartICloud) {
             },
         });
     m_uploads->setSource(m_icloudSource.get());
+    connect(m_icloudSource.get(), &ICloudSource::uploadReplaced, this, &Backend::followUploadedPhoto);
     if (settings.value(QStringLiteral("cache/prepare_previews"), true).toBool()) {
         m_previews = std::make_unique<PreviewPreparation>(m_db.dbPath(), m_opts.cacheDir);
         connect(m_previews.get(), &PreviewPreparation::thumbnailsNeeded, this,
@@ -2219,6 +2220,8 @@ void Backend::stepViewer(int delta) {
 }
 
 QString Backend::resolveVideoFile(const LightAsset &asset) const {
+    if (asset.sourceId == QLatin1String("upload")) // still waiting to upload: play the file itself
+        return m_uploads->pathForAsset(asset.assetId);
     if (const QString cached = m_cache.lookupPath(asset.compositeKey(), CacheTier::Video, true); !cached.isEmpty())
         return cached;
     if (asset.isVideo()) {
@@ -2724,6 +2727,25 @@ void Backend::prioritizeViewport(int firstRow, int lastRow) {
 
     if (!missingICloudIds.isEmpty())
         m_icloudSource->requestAssets(missingICloudIds, CacheTier::Thumb, true);
+}
+
+// A focused, open or selected placeholder stays so as the photo that replaces it: the next
+// reload finds the new key (by date, else by a scan), wherever iCloud put the photo.
+void Backend::followUploadedPhoto(qint64 uploadId, const QString &assetId) {
+    const QString from = QStringLiteral("upload|u%1").arg(uploadId);
+    const QString to = QStringLiteral("icloud|") + assetId;
+    if (m_focused.key == from)
+        m_focused.key = to;
+    if (m_viewer.key == from)
+        m_viewer.key = to;
+    if (m_lastSelectedAnchor.key == from)
+        m_lastSelectedAnchor.key = to;
+    if (const auto it = m_selectedKeys.constFind(from); it != m_selectedKeys.cend()) {
+        AssetLocator moved = *it;
+        moved.key = to;
+        m_selectedKeys.erase(it);
+        m_selectedKeys.insert(to, moved);
+    }
 }
 
 // Files still waiting to upload have nothing in iCloud or the cache to copy, export or drag

@@ -444,10 +444,14 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
 
     if (event == QLatin1String("upload_state")) {
         const qint64 id = obj.value(QStringLiteral("upload_id")).toInteger();
-        if (id > 0)
-            emit uploadStateChanged(id, obj.value(QStringLiteral("state")).toString(),
-                                    obj.value(QStringLiteral("code")).toString(),
-                                    obj.value(QStringLiteral("path")).toString());
+        if (id <= 0)
+            return;
+        const QString state = obj.value(QStringLiteral("state")).toString();
+        const QString assetId = obj.value(QStringLiteral("asset_id")).toString();
+        if (!assetId.isEmpty() && (state == QLatin1String("done") || state == QLatin1String("duplicate")))
+            emit uploadReplaced(id, assetId);
+        emit uploadStateChanged(id, state, obj.value(QStringLiteral("code")).toString(),
+                                obj.value(QStringLiteral("path")).toString());
         return;
     }
 

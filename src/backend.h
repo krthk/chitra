@@ -524,6 +524,7 @@ private:
     void reconcileFavoriteWrite();
     void setError(const QString &msg);
     bool dropUploadPlaceholders(QVector<LightAsset> &assets);
+    void followUploadedPhoto(qint64 uploadId, const QString &assetId);
     void onDragAssetReady(const QString &key, CacheTier tier, const QString &localPath);
     void onDragAssetFailed(const QString &key, CacheTier tier, const QString &reason);
     void stageDragOut();

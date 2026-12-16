@@ -103,6 +103,8 @@ signals:
     // Empty URL requests the existing complete-download fallback.
     void uploadQueued(int requestId, bool ok, const QString &code, const QList<qint64> &uploadIds);
     void uploadStateChanged(qint64 uploadId, const QString &state, const QString &code, const QString &path);
+    // The upload's placeholder became this iCloud photo (a new one, or the one iCloud already had).
+    void uploadReplaced(qint64 uploadId, const QString &assetId);
     void videoStreamReady(const QString &sourceId, const QString &assetId, const QString &url);
 
 private slots:

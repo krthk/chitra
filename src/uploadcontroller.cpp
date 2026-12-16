@@ -229,6 +229,11 @@ qint64 UploadController::uploadIdForAsset(const QString &assetId) const {
     return ok && m_items.contains(id) ? id : 0;
 }
 
+QString UploadController::pathForAsset(const QString &assetId) const {
+    const qint64 id = uploadIdForAsset(assetId);
+    return id ? m_items.value(id).path : QString();
+}
+
 bool UploadController::refuse() {
     if (m_source && m_hooks.canUpload())
         return false;
