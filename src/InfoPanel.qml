@@ -156,6 +156,7 @@ Rectangle {
 
     Flickable {
         id: flick
+        objectName: "infoPanelScroll"
         visible: root.hasSubject
         anchors.fill: parent
         anchors.leftMargin: 17
@@ -165,6 +166,12 @@ Rectangle {
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+        WheelScroller {
+            id: infoWheelScroller
+            objectName: "infoPanelWheelScroller"
+            flickable: flick
+        }
 
         ColumnLayout {
             id: body

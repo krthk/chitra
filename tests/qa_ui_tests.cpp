@@ -5403,6 +5403,364 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // 13d. Two-finger touchpad and mouse-wheel scrolling in the left sidebar must match
+    //      the main grid's responsiveness: unrounded sub-pixel steps, acceleration, coasting
+    //      after lift, slow-touch stop, clean bounds clamping, and clickable scrolled albums.
+    void sidebarTouchpadAndWheelScroll() {
+        UiHarness ui;
+        QVERIFY(ui.init("sidebar-scroll", "en", false, [](const QString &dataDir, const QString &rootDir) {
+            const QString cacheDir = QDir(rootDir).filePath("cache");
+            QDir().mkpath(cacheDir);
+            const QString bluePath = QDir(cacheDir).filePath("thumbs/bl/ue/blue.png");
+            const QString redPath = QDir(cacheDir).filePath("thumbs/re/dd/red.png");
+            QDir().mkpath(QFileInfo(bluePath).absolutePath());
+            QDir().mkpath(QFileInfo(redPath).absolutePath());
+            if (!saveSolidPng(bluePath, QColor("#1971c2"), 120, 90)
+                || !saveSolidPng(redPath, QColor("#d9480f"), 120, 90)) {
+                return false;
+            }
+
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0});
+            db.upsertSource({"icloud_shared", "icloud_shared", "Shared Albums", "{}", 0, 0});
+
+            QVector<chitra::LightAsset> assets;
+            // Seed enough library photos that gridList itself overflows vertically, so
+            // asserting gridList.contentY stays put during sidebar scroll is meaningful.
+            for (int i = 0; i < 80; ++i) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = QString("lib-%1").arg(i, 3, 10, QChar('0'));
+                a.filename = a.assetId + ".jpg";
+                a.thumbChecksum = (i == 35) ? "cs-red" : "cs-blue";
+                a.editedChecksum = a.thumbChecksum;
+                a.localDay = 20260701 - (i / 10);
+                a.captureEpochMs = 1782864000000LL - i * 60000LL;
+                a.width = 120;
+                a.height = 90;
+                assets.push_back(a);
+            }
+            if (!fixtures::seedAssets(db, "icloud", assets))
+                return false;
+            db.recordCacheEntry("cs-blue", chitra::CacheTier::Thumb, "thumbs/bl/ue/blue.png", 1024, 1000);
+            db.recordCacheEntry("cs-red", chitra::CacheTier::Thumb, "thumbs/re/dd/red.png", 1024, 1000);
+
+            // Seed 45 user albums so sidebarScroll has several screens of content.
+            for (int i = 0; i < 45; ++i) {
+                const QString albumId = QString("alb-%1").arg(i, 2, 10, QChar('0'));
+                const QString assetId = QString("lib-%1").arg(i, 3, 10, QChar('0'));
+                const qint64 updatedMs = 1782864000000LL - i * 3600000LL;
+                db.upsertAlbum({"icloud", albumId, "PrimarySync", "album",
+                                QString("Album %1").arg(i, 2, 10, QChar('0')),
+                                "", i, true, assetId, 1, updatedMs});
+                db.replaceAlbumAssets("icloud", albumId, {assetId});
+            }
+            return true;
+        }));
+
+        auto *scroll = named(ui.root, "sidebarScroll");
+        auto *grid = named(ui.root, "gridList");
+        QVERIFY(scroll && grid);
+        QTRY_VERIFY(ui.backend->userAlbums().size() == 45);
+        QTRY_VERIFY(scroll->property("contentHeight").toReal() > scroll->height() * 2.0);
+        QTRY_VERIFY(grid->property("contentHeight").toReal() > grid->height());
+        auto *firstAlbum = named(ui.root, "userAlbum_0");
+        QVERIFY(firstAlbum);
+        QTRY_VERIFY(inViewport(firstAlbum, scroll));
+        settle(ui.window);
+
+        const qreal initialGridY = grid->property("contentY").toReal();
+        const auto y = [scroll] { return scroll->property("contentY").toReal(); };
+        const auto maxY = [scroll] {
+            return qMax<qreal>(0.0, scroll->property("contentHeight").toReal() - scroll->height());
+        };
+        const auto settled = [&] {
+            qreal last = -1e9;
+            for (int i = 0; i < 200 && qAbs(y() - last) > 0.01; ++i) {
+                last = y();
+                QTest::qWait(30);
+            }
+            return y();
+        };
+
+        // Send events directly over an album row inside userAlbumsList.
+        const QPointF atAlbum = firstAlbum->mapToScene(QPointF(firstAlbum->width() / 2, firstAlbum->height() / 2));
+
+        // 1. Slow quarter-pixel steps: pixelDelta rounds to 0, so only unrounded angleDelta
+        //    moves the sidebar smoothly without coasting.
+        const qreal y0 = y();
+        touchpadScroll(ui.window, atAlbum, -3, 20, 8);
+        const qreal slowEnd = y();
+        QVERIFY2(qAbs((slowEnd - y0) - 15.0) <= 2.0,
+                 qPrintable(QStringLiteral("sidebar 20 quarter-pixel steps moved %1 px, expected 15")
+                                .arg(slowEnd - y0)));
+        QCOMPARE(settled(), slowEnd);
+
+        // 2. Fast flick accelerates and keeps coasting after fingers lift, then settles.
+        const qreal flickStart = y();
+        touchpadScroll(ui.window, atAlbum, -180, 10, 8);
+        const qreal atLift = y();
+        QVERIFY2(atLift - flickStart > 350.0,
+                 qPrintable(QStringLiteral("sidebar fast flick moved only %1 px at lift").arg(atLift - flickStart)));
+        QTest::qWait(60);
+        QVERIFY2(y() > atLift + 1.0, "sidebar stopped dead when the fingers lifted");
+        const qreal flickEnd = settled();
+        QVERIFY2(flickEnd <= maxY() + 0.5 && flickEnd >= 0.0,
+                 qPrintable(QStringLiteral("sidebar settled out of bounds: %1 (max %2)").arg(flickEnd).arg(maxY())));
+
+        // 3. Slow same-direction touch mid-coast stops it immediately without relaunching.
+        scroll->setProperty("contentY", 0);
+        touchpadScroll(ui.window, atAlbum, -180, 10, 8);
+        QTest::qWait(40);
+        touchpadScroll(ui.window, atAlbum, -6, 4, 8);
+        const qreal caught = y();
+        QTest::qWait(150);
+        QVERIFY2(qAbs(y() - caught) < 0.5,
+                 qPrintable(QStringLiteral("sidebar coast continued %1 px after slow touch").arg(y() - caught)));
+
+        // 4. Mouse-wheel notch eases smoothly without changing touchpad behavior.
+        auto *scroller = scroll->findChild<QObject *>("sidebarWheelScroller");
+        QVERIFY(scroller);
+        scroll->setProperty("contentY", 0);
+        waylandWheel(ui.window, firstAlbum, -1);
+        QTRY_VERIFY(y() > 50.0);
+        QTRY_VERIFY(!scroller->property("easing").toBool());
+        QVERIFY2(y() >= 100.0 && y() <= 180.0,
+                 qPrintable(QStringLiteral("sidebar wheel notch settled at %1 px").arg(y())));
+
+        // 5. Bottom and top bounds clamp cleanly and recover on reversal.
+        for (int i = 0; i < 6; ++i)
+            touchpadScroll(ui.window, atAlbum, -12000, 1, 0);
+        QTRY_VERIFY(!scroller->property("coasting").toBool());
+        QVERIFY2(qAbs(y() - maxY()) <= 0.5,
+                 qPrintable(QStringLiteral("sidebar bottom clamp %1 != max %2").arg(y()).arg(maxY())));
+        touchpadScroll(ui.window, atAlbum, 3, 20, 8);
+        QVERIFY2(y() < maxY() - 10.0, "sidebar failed to scroll up from bottom bound");
+
+        for (int i = 0; i < 6; ++i)
+            touchpadScroll(ui.window, atAlbum, 12000, 1, 0);
+        QTRY_VERIFY(!scroller->property("coasting").toBool());
+        QVERIFY2(qAbs(y()) <= 0.5,
+                 qPrintable(QStringLiteral("sidebar top clamp left contentY=%1").arg(y())));
+
+        // 6. Scrolling the sidebar never moves the photo grid.
+        QCOMPARE(grid->property("contentY").toReal(), initialGridY);
+
+        // 7. Scrolling down to a deep album and clicking it opens that exact album and pixels.
+        auto *targetAlbum = named(ui.root, "userAlbum_35");
+        QVERIFY(targetAlbum);
+        QVERIFY(!inViewport(targetAlbum, scroll));
+        for (int i = 0; i < 6 && !inViewport(targetAlbum, scroll); ++i) {
+            touchpadScroll(ui.window, atAlbum, -120, 8, 8);
+            settled();
+        }
+        QVERIFY2(inViewport(targetAlbum, scroll), "scrolled album row never entered sidebar viewport");
+        click(ui.window, targetAlbum);
+        QTRY_COMPARE(ui.backend->activeView(), QString("album"));
+        QTRY_COMPARE(ui.backend->activeAlbumId(), QString("alb-35"));
+        ui.verifyTileRenderedColor("icloud|lib-035", isRedPixel, "scrolled album photo rendered red");
+
+        // 8. Scrolling over the album sort ComboBox scrolls the sidebar without changing sort order.
+        scroll->setProperty("contentY", 0);
+        auto *sortCombo = named(ui.root, "albumSortCombo");
+        QVERIFY(sortCombo && inViewport(sortCombo, scroll));
+        const QString sortBefore = ui.backend->albumSortOrder();
+        const QPointF atCombo = sortCombo->mapToScene(QPointF(sortCombo->width() / 2, sortCombo->height() / 2));
+        touchpadScroll(ui.window, atCombo, -3, 20, 8);
+        QVERIFY2(qAbs(y() - 15.0) <= 2.0,
+                 qPrintable(QStringLiteral("scrolling over albumSortCombo moved %1 px, expected 15").arg(y())));
+        QCOMPARE(ui.backend->albumSortOrder(), sortBefore);
+
+        // 9. Collapsing the sidebar mid-coast stops coasting and keeps contentY put.
+        scroll->setProperty("contentY", 0);
+        touchpadScroll(ui.window, atAlbum, -180, 10, 8);
+        QVERIFY(scroller->property("coasting").toBool());
+        pressKey(ui.window, Qt::Key_S);
+        QTRY_VERIFY(!scroll->isVisible());
+        QTRY_VERIFY(!scroller->property("coasting").toBool());
+        const qreal hiddenY = y();
+        QTest::qWait(150);
+        QVERIFY2(qAbs(y() - hiddenY) < 0.5, "sidebar moved while collapsed");
+        pressKey(ui.window, Qt::Key_S);
+        QTRY_VERIFY(scroll->isVisible());
+
+        // 10. Keyboard focus reveal (revealSidebarItem) cancels any active scrolling,
+        //     both when the focused row is already visible and when it is off-screen.
+        auto *recentRow = named(ui.root, "navRecent");
+        QVERIFY(recentRow);
+
+        // 10a. Already-visible row focused mid-ease must stop the ease immediately.
+        grid->forceActiveFocus();
+        scroll->setProperty("contentY", 0);
+        settle(ui.window);
+        QVERIFY(inViewport(recentRow, scroll));
+        for (int i = 0; i < 4; ++i)
+            waylandWheel(ui.window, firstAlbum, -1);
+        QVERIFY2(scroller->property("easing").toBool(),
+                 qPrintable(QStringLiteral("easing=false enabled=%1 scrollVis=%2 y=%3 maxY=%4 firstAlbumScene=(%5,%6)")
+                                .arg(scroller->property("enabled").toBool())
+                                .arg(scroll->isVisible())
+                                .arg(y())
+                                .arg(maxY())
+                                .arg(firstAlbum->mapToScene(QPointF(firstAlbum->width() / 2, firstAlbum->height() / 2)).x())
+                                .arg(firstAlbum->mapToScene(QPointF(firstAlbum->width() / 2, firstAlbum->height() / 2)).y())));
+        QVERIFY(inViewport(recentRow, scroll));
+        recentRow->forceActiveFocus(Qt::TabFocusReason);
+        QVERIFY2(!scroller->property("easing").toBool(),
+                 "focusing an already-visible sidebar row left wheel ease running");
+        const qreal stoppedEaseY = y();
+        QTest::qWait(150);
+        QVERIFY2(qAbs(y() - stoppedEaseY) < 0.5,
+                 qPrintable(QStringLiteral("sidebar drifted %1 px after focusing visible row mid-ease")
+                                .arg(y() - stoppedEaseY)));
+        QVERIFY(inViewport(recentRow, scroll));
+
+        // 10b. Already-visible row focused mid-coast must stop the coast before it scrolls away.
+        grid->forceActiveFocus();
+        scroll->setProperty("contentY", 0);
+        touchpadScroll(ui.window, atAlbum, -60, 4, 8);
+        QVERIFY(scroller->property("coasting").toBool());
+        QVERIFY2(inViewport(recentRow, scroll), "navRecent should still be visible at coast start");
+        recentRow->forceActiveFocus(Qt::TabFocusReason);
+        QVERIFY2(!scroller->property("coasting").toBool(),
+                 "focusing an already-visible sidebar row left touchpad coast running");
+        const qreal stoppedCoastY = y();
+        QTest::qWait(150);
+        QVERIFY2(qAbs(y() - stoppedCoastY) < 0.5,
+                 qPrintable(QStringLiteral("sidebar drifted %1 px after focusing visible row mid-coast")
+                                .arg(y() - stoppedCoastY)));
+        QVERIFY(inViewport(recentRow, scroll));
+
+        // 10c. Off-screen row focused mid-coast stops coasting and scrolls into view.
+        grid->forceActiveFocus();
+        scroll->setProperty("contentY", 0);
+        touchpadScroll(ui.window, atAlbum, -180, 10, 8);
+        QVERIFY(scroller->property("coasting").toBool());
+        QVERIFY(!inViewport(recentRow, scroll));
+        recentRow->forceActiveFocus(Qt::TabFocusReason);
+        QVERIFY(!scroller->property("coasting").toBool());
+        QTRY_VERIFY(inViewport(recentRow, scroll));
+
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // 13e. Sibling scrollable pane (InfoPanel) uses the same WheelScroller so touchpad
+    //      swipes track sub-pixel steps and coast smoothly there too.
+    void infoPanelTouchpadScroll() {
+        UiHarness ui;
+        QVERIFY(ui.init("info-scroll", "en", false, [](const QString &dataDir, const QString &rootDir) {
+            if (!seedInfoCatalog(dataDir, rootDir))
+                return false;
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            // Put info-0 into many albums so the Albums row wraps and overflows a short drawer.
+            for (int i = 0; i < 12; ++i) {
+                const QString id = QString("info-alb-%1").arg(i, 2, 10, QChar('0'));
+                db.upsertAlbum({"icloud", id, "PrimarySync", "album",
+                                QString("Long Vacation Album Name %1").arg(i, 2, 10, QChar('0')),
+                                "", i, true, "info-0", 1, 1782864000000LL - i * 1000});
+                db.replaceAlbumAssets("icloud", id, {"info-0"});
+            }
+            return true;
+        }));
+        ui.window->resize(QSize(900, 480));
+        QTRY_COMPARE(ui.window->size(), QSize(900, 480));
+        ui.backend->info()->setPeekHoldMs(60 * 60 * 1000);
+
+        auto *first = ui.visibleTile("icloud|info-0");
+        QVERIFY(first);
+        click(ui.window, first);
+        QTRY_COMPARE(ui.backend->focusedIndex(), 0);
+        QTest::keyClick(ui.window, Qt::Key_I);
+        QTRY_VERIFY(named(ui.root, "infoPanel") && named(ui.root, "infoPanel")->isVisible());
+        auto *drawer = named(ui.root, "infoPanel");
+        QTRY_COMPARE(named(drawer, "infoTitle")->property("text").toString(), QString("Lisbon"));
+        auto *scroll = named(drawer, "infoPanelScroll");
+        QVERIFY(scroll);
+        QTRY_VERIFY(scroll->property("contentHeight").toReal() > scroll->height() + 40.0);
+        settle(ui.window);
+
+        const QPointF at = scroll->mapToScene(QPointF(scroll->width() / 2, scroll->height() / 2));
+        const auto y = [scroll] { return scroll->property("contentY").toReal(); };
+        const qreal y0 = y();
+        touchpadScroll(ui.window, at, -3, 20, 8);
+        const qreal slowEnd = y();
+        QVERIFY2(qAbs((slowEnd - y0) - 15.0) <= 2.0,
+                 qPrintable(QStringLiteral("info panel 20 quarter-pixel steps moved %1 px, expected 15")
+                                .arg(slowEnd - y0)));
+
+        auto *scroller = scroll->findChild<QObject *>("infoPanelWheelScroller");
+        QVERIFY(scroller);
+        waylandWheel(ui.window, scroll, -1);
+        QTRY_VERIFY(y() > slowEnd + 30.0);
+        QTRY_VERIFY(!scroller->property("easing").toBool());
+        const qreal maxY = qMax<qreal>(0.0, scroll->property("contentHeight").toReal() - scroll->height());
+        QVERIFY(y() >= 0.0 && y() <= maxY + 0.5);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // 13f. Keyboard shortcuts overlay (?) also uses WheelScroller inside its Popup:
+    //      touchpad sub-pixel swipes and mouse-wheel notches scroll it smoothly, leave
+    //      the photo grid behind it untouched, and stop active motion when closed.
+    void helpOverlayTouchpadAndWheelScroll() {
+        UiHarness ui;
+        QVERIFY(ui.init("help-scroll", "en", false, seedMultiYearCatalog));
+        ui.window->resize(QSize(900, 400));
+        QTRY_COMPARE(ui.window->size(), QSize(900, 400));
+        auto *grid = named(ui.root, "gridList");
+        QVERIFY(grid);
+        QTRY_VERIFY(grid->property("contentHeight").toReal() > grid->height());
+        settle(ui.window);
+        const qreal initialGridY = grid->property("contentY").toReal();
+
+        pressChar(ui.window, '?');
+        auto *help = ui.window->findChild<QObject *>("help");
+        QVERIFY(help);
+        QTRY_VERIFY(help->property("opened").toBool());
+        auto *scroll = ui.window->findChild<QQuickItem *>("helpScroll");
+        QVERIFY(scroll);
+        QTRY_VERIFY(scroll->property("contentHeight").toReal() > scroll->height() + 80.0);
+        auto *scroller = scroll->findChild<QObject *>("helpWheelScroller");
+        QVERIFY(scroller);
+        settle(ui.window);
+
+        const QPointF at = scroll->mapToScene(QPointF(scroll->width() / 2, scroll->height() / 2));
+        const auto y = [scroll] { return scroll->property("contentY").toReal(); };
+        const qreal maxY = qMax<qreal>(0.0, scroll->property("contentHeight").toReal() - scroll->height());
+
+        // Slow quarter-pixel touchpad swipe tracks unrounded angleDelta smoothly.
+        const qreal y0 = y();
+        touchpadScroll(ui.window, at, -3, 20, 8);
+        const qreal slowEnd = y();
+        QVERIFY2(qAbs((slowEnd - y0) - 15.0) <= 2.0,
+                 qPrintable(QStringLiteral("help popup 20 quarter-pixel steps moved %1 px, expected 15")
+                                .arg(slowEnd - y0)));
+
+        // Mouse-wheel notch eases smoothly within bounds.
+        waylandWheel(ui.window, scroll, -1);
+        QTRY_VERIFY(y() > slowEnd + 30.0);
+        QTRY_VERIFY(!scroller->property("easing").toBool());
+        QVERIFY(y() >= 0.0 && y() <= maxY + 0.5);
+
+        // Closing the popup mid-coast cancels coasting and keeps contentY put.
+        scroll->setProperty("contentY", 0);
+        touchpadScroll(ui.window, at, -120, 6, 8);
+        QVERIFY(scroller->property("coasting").toBool());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!help->property("visible").toBool());
+        QTRY_VERIFY(!scroller->property("coasting").toBool());
+        const qreal closedY = y();
+        QTest::qWait(150);
+        QVERIFY2(qAbs(y() - closedY) < 0.5, "help popup scrolled after closing");
+
+        // Scrolling the popup never moves the photo grid behind it.
+        QCOMPARE(grid->property("contentY").toReal(), initialGridY);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void wheelAfterNavigationKeepsJump_data() {
         QTest::addColumn<bool>("railJump");
         QTest::newRow("end-key") << false;

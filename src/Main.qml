@@ -86,6 +86,7 @@ ApplicationWindow {
     readonly property bool hasMediaTypes: backend.mediaKindCounts.some(n => n > 0)
     // Scrolls the sidebar so a row that got keyboard focus is on screen.
     function revealSidebarItem(item) {
+        sidebarWheelScroller.stop()
         const y = item.mapToItem(sidebarNavCol, 0, 0).y
         if (y < sidebarScroll.contentY)
             sidebarScroll.contentY = y
@@ -987,6 +988,12 @@ ApplicationWindow {
                         contentWidth: width
                         contentHeight: sidebarNavCol.implicitHeight
                         boundsBehavior: Flickable.StopAtBounds
+
+                        WheelScroller {
+                            id: sidebarWheelScroller
+                            objectName: "sidebarWheelScroller"
+                            flickable: sidebarScroll
+                        }
 
                         ColumnLayout {
                             id: sidebarNavCol
@@ -4491,6 +4498,8 @@ ApplicationWindow {
             }
 
             Flickable {
+                id: helpScroll
+                objectName: "helpScroll"
                 Layout.fillWidth: true
                 Layout.preferredHeight: Math.min(shortcutListCol.implicitHeight, Math.max(180, win.height - 170))
                 implicitWidth: shortcutListCol.implicitWidth
@@ -4498,6 +4507,12 @@ ApplicationWindow {
                 contentHeight: shortcutListCol.implicitHeight
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
+
+                WheelScroller {
+                    id: helpWheelScroller
+                    objectName: "helpWheelScroller"
+                    flickable: helpScroll
+                }
 
                 ColumnLayout {
                     id: shortcutListCol

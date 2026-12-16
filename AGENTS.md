@@ -294,6 +294,12 @@ handed to you by another agent):
 4. **Ship.** When the work is complete and the full suite passes, check the diff for
    private details, commit, push your branch and open a PR (following the template)
    without waiting to be asked, then see its CI through to green.
+   While CI runs and before handing off, watch for PR review comments (human or
+   automated, e.g. `gh pr view <pr> --json reviews,comments` and
+   `gh api repos/{owner}/{repo}/pulls/<pr>/comments`) and address any that are
+   relevant: fix valid bugs or gaps with regression coverage, reply on the thread,
+   push, and re-verify CI; skip comments that don't apply and note why in the
+   reply or handoff.
    For any visible UI change, generate PR screenshots with `./bin/qa shot --view ... --theme both`
    (using the curated CC0 pack in `fixtures/cc0/`, or use the `showcase-*.png` captured
    automatically by `./bin/qa pr` / `release`) rather than solid-color `qa_ui_tests` squares;
