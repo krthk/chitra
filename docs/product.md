@@ -208,7 +208,8 @@ not decide the priority semantics in #196.
 
 **Q15. Album editing synced with iCloud (create, rename, delete, add/remove photos)?** ✅ Photos on a Mac does this, and it fits the "everything in iCloud" rule, but it's another write path through the unofficial API.
 *Recommendation:* Yes, after F2.3 and F2.4 have run reliably for a few weeks.
-✅ **Decided (2026-12-09):** Recommendation accepted.
+✅ **Decided (2026-12-09):** Recommendation accepted. Q29 brings forward creating
+albums and adding uploads to them.
 
 **Q16. Where should Download Originals store files?** ✅
 *Recommendation:* Default to `~/.local/share/chitra/originals/`, not `~/.cache`, because cache cleaners may wipe `~/.cache` and these files are your safety copy. You can pick another location, such as an external disk. If that location isn't mounted, Chitra keeps working in Optimize Storage behavior and says so, and never treats the missing files as deleted.
@@ -314,5 +315,40 @@ Follow-ups decided the same day: Portrait comes from bit `0x2` of
 `adjustmentRenderType` (it matched `DEPTH` membership exactly in samples of two
 libraries); upgraded catalogs keep the one-off `records/lookup` backfill rather than a
 re-crawl; Recently Added keeps the grid's capture-date order.
+
+**Q29. How do photos get into iCloud (F3.7, #3, #235–#238)?** ✅ **Decided (2026-12-15):** The
+recommended design, explored in a web prototype, with album targets and clipboard paste
+in the first release.
+- **Ways in.** Drop files or folders anywhere on the window: they go to the open
+  album, otherwise the Library. Drop on a sidebar album to add to it; hovering a
+  folder opens it. Drop on a *New Album* row, shown only while dragging, to create
+  an album named after a dropped folder, otherwise renamed inline. *Import…* (a
+  toolbar button, `Ctrl+Shift+I` as in Apple Photos, and the grid's context menu)
+  opens the system file picker for files or a folder. An album's context menu offers
+  *Add Photos…*, *Add Folder…* and *Paste into Album*. `Ctrl+V` pastes image data
+  (named "Pasted image" and dated now) or copied files.
+- **Not offered.** Watched folders (they need a background daemon), camera import
+  (F2.5) and images dragged out of a web page (for now). The file-manager entry (Q8)
+  and `chitra import` follow single instance (#8) and the CLI (#18).
+- **Albums.** Adding uploads to an album and creating an album from a drop come
+  forward from Q15 for this feature. Renaming, deleting and removing photos from
+  albums keep Q15's timing. Shared albums and album folders refuse drops and say why.
+- **Instant, with undo.** Photos appear at once at their capture date with an
+  upload badge, using thumbnails made from the local file. After upload, the local
+  bytes fill the cache under the new record, so nothing downloads again. Ordinary
+  batches get a 5-second Undo (`Ctrl+Z`) before anything is sent, in place of a
+  confirmation. Folders (subfolders included) and batches over 50 ask first, with
+  the count.
+- **Progress and failure.** Progress, pause reasons and failures live in the iCloud
+  status popup, never in a panel over the photos. The queue persists across restarts.
+  Going offline, turning writes off or signing out pauses it and never clears it.
+  Failed files stay in the grid with Retry and Discard.
+- **Duplicates and scope.** Files iCloud already holds are not uploaded again; with
+  an album target, the existing photo is added to the album. Uploads go to the
+  Personal library, even for Shared Library users. Files that aren't photos or
+  videos are skipped and named. With `icloud.writes` off, every way in is refused
+  with the reason.
+- **Still open.** Live Photo pairing, the date iCloud gives files without EXIF, and
+  the accepted formats wait on a read-write live probe (#235) before implementation.
 
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.
