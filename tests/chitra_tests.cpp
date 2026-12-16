@@ -66,6 +66,7 @@
 #include <libheif/heif.h>
 #endif
 #include "thumbimageprovider.h"
+#include "uploadcontroller.h"
 #include "thumbnailcap.h"
 #include "previewpreparation.h"
 #include "theme.h"
@@ -218,6 +219,13 @@ public:
         ++saveRequests;
         if (!nextSavePath.isEmpty())
             emit savePathPicked(nextSavePath);
+        else
+            emit cancelled();
+    }
+    QStringList nextFiles;
+    void openFiles(const QString &) override {
+        if (!nextFiles.isEmpty())
+            emit filesPicked(nextFiles);
         else
             emit cancelled();
     }
@@ -2790,11 +2798,11 @@ private slots:
             QCOMPARE(backend.authState(), QString("authenticated"));
             QVERIFY(changed.count() >= 1);
 
-            // The handshake names the current version (v7) and carries the switch.
+            // The handshake names the current version (v8) and carries the switch.
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
             QCOMPARE(sent.first().value("cmd").toString(), QString("hello"));
-            QCOMPARE(sent.first().value("protocol").toInt(), 7);
+            QCOMPARE(sent.first().value("protocol").toInt(), 8);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(true));
 
             backend.signOut();
@@ -2816,7 +2824,7 @@ private slots:
             QTRY_COMPARE(backend.authState(), QString("authenticated"));
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
-            QCOMPARE(sent.first().value("protocol").toInt(), 7);
+            QCOMPARE(sent.first().value("protocol").toInt(), 8);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(false));
         }
 
@@ -4675,6 +4683,204 @@ private slots:
     // Q28: Recently Added holds library photos added since the start of the day 30 days ago
     // (in capture order); Edited holds those with adjustments. Hidden, deleted and Shared
     // Album photos stay out of both.
+    // What a drop or Import hands to the sidecar (Q29): photos and videos only, the others
+    // named; folders with their subfolders, hidden entries left out; and the capture time and
+    // size the placeholder shows, from the file's EXIF.
+    void uploadScanReadsCaptureTimeAndSkipsOtherFiles() {
+        QTemporaryDir dir;
+        const QString root = dir.filePath("Trip");
+        QVERIFY(QDir().mkpath(root + "/day 2"));
+        QVERIFY(QDir().mkpath(root + "/.thumbnails"));
+        TiffWriter w{true};
+        const QByteArray exif = w.build({}, {w.ascii(0x9003, "2025:09:12 14:30:05"), w.ascii(0x9011, "+02:00")});
+        QVERIFY(write(root + "/IMG_1.JPG", jpegWithApp1(tinyJpeg(), exif)));
+        QVERIFY(write(root + "/day 2/IMG_2.jpg", tinyJpeg()));
+        QVERIFY(write(root + "/day 2/clip.MOV", "not really a video"));
+        QVERIFY(write(root + "/notes.txt", "hello"));
+        QVERIFY(write(root + "/.thumbnails/t.jpg", tinyJpeg()));
+        QVERIFY(write(root + "/.hidden.jpg", tinyJpeg()));
+
+        const chitra::uploads::Scan scan = chitra::uploads::scan({root, root + "/IMG_1.JPG"});
+        QCOMPARE(scan.folderName, QString("Trip"));
+        QStringList names;
+        for (const auto &f : scan.files)
+            names << QDir(root).relativeFilePath(f.path);
+        QCOMPARE(names, QStringList({"IMG_1.JPG", "day 2/IMG_2.jpg", "day 2/clip.MOV"})); // each once
+        QCOMPARE(scan.skipped, QStringList({"notes.txt"}));
+
+        const chitra::uploads::File &shot = scan.files.at(0);
+        QCOMPARE(shot.captureMs, QDateTime(QDate(2025, 9, 12), QTime(12, 30, 5), QTimeZone::UTC).toMSecsSinceEpoch());
+        QCOMPARE(shot.tzOffsetSec, 7200);
+        QCOMPARE(QSize(shot.width, shot.height), QSize(16, 12));
+        // Without EXIF, the file's own date, as iCloud would use.
+        const QFileInfo plain(root + "/day 2/IMG_2.jpg");
+        QCOMPARE(scan.files.at(1).captureMs, plain.lastModified().toMSecsSinceEpoch());
+    }
+
+    // The ways in end-to-end against a sidecar keeping its queue with chitra-sync's own
+    // SyncDatabase: a batch shows at once as placeholders and waits out its Undo window;
+    // the next batch closes it; Undo takes a batch back before anything is sent; a folder
+    // asks first; a failure waits for Retry; and with writes off nothing is sent.
+    void uploadsShowAtOnceWaitForUndoAndRetryFailures() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString script = dir.filePath("upload.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        opts.autoStartICloud = true;
+        opts.syncExecutable = script;
+        opts.icloudWrites = true;
+        const QString files = dir.filePath("files");
+        QVERIFY(QDir().mkpath(files + "/Album"));
+        for (const char *name : {"a.jpg", "b.jpg", "c.jpg", "notes.txt", "Album/d.jpg"})
+            QVERIFY(write(files + "/" + name, QString(name).endsWith(".txt") ? QByteArray("x") : tinyJpeg()));
+        const auto commands = [&](const QString &cmd) {
+            QList<QJsonObject> out;
+            for (const QByteArray &line : readFile(script.left(script.size() - 3) + ".commands").split('\n')) {
+                const QJsonObject o = QJsonDocument::fromJson(line).object();
+                if (o.value("cmd").toString() == cmd)
+                    out << o;
+            }
+            return out;
+        };
+        const auto shownIds = [](chitra::Backend &b) {
+            QStringList ids;
+            for (int i = 0; i < b.totalCount(); ++i)
+                ids << b.rowModel()->assetAt(i).value("assetId").toString();
+            ids.sort();
+            return ids;
+        };
+
+        chitra::Backend backend(opts, new FakeFilePicker);
+        chitra::UploadController *uploads = backend.uploads();
+        QTRY_VERIFY(backend.canUpload());
+
+        // A batch: its placeholder shows straight away, nothing is released, and the file
+        // that isn't a photo is named.
+        uploads->addPaths({files + "/a.jpg", files + "/notes.txt"});
+        QTRY_VERIFY(!uploads->undoText().isEmpty());
+        QTRY_COMPARE(shownIds(backend).size(), 1);
+        QVERIFY(shownIds(backend).first().startsWith('u'));
+        QCOMPARE(backend.rowModel()->assetAt(0).value("sourceId").toString(), QString("upload"));
+        QVERIFY2(backend.noticeMessage().contains("notes.txt"), qPrintable(backend.noticeMessage()));
+        QCOMPARE(commands("upload").size(), 1);
+        QCOMPARE(commands("upload").first().value("hold").toBool(), true);
+        QCOMPARE(commands("upload").first().value("files").toArray().size(), 1);
+        QVERIFY(commands("upload_release").isEmpty());
+        QCOMPARE(uploads->pendingCount(), 1);
+
+        // The next batch closes the first one's window: a.jpg goes to iCloud and replaces its
+        // placeholder. Undo then takes back only the newest batch, which is never sent.
+        uploads->addPaths({files + "/b.jpg"});
+        QTRY_COMPARE(commands("upload_release").size(), 1);
+        QTRY_VERIFY(shownIds(backend).contains("A_a"));
+        QVERIFY(uploads->undo());
+        QVERIFY(uploads->undoText().isEmpty());
+        QTRY_COMPARE(shownIds(backend), QStringList({"A_a"}));
+        QCOMPARE(commands("upload_discard").size(), 1);
+        QCOMPARE(commands("upload_release").size(), 1);
+        QVERIFY(!uploads->undo());
+        QTRY_COMPARE(uploads->pendingCount(), 0);
+        QVERIFY(QFile::exists(files + "/b.jpg")); // Undo never touches the file
+
+        // A folder asks first and, once confirmed, goes without an Undo window. It fails
+        // here and waits, badge and all, for Retry.
+        QVERIFY(write(script.left(script.size() - 3) + ".mode", "fail"));
+        uploads->addPaths({files + "/Album"});
+        QTRY_VERIFY(uploads->confirmText().contains("Album"));
+        QCOMPARE(commands("upload").size(), 2);
+        uploads->confirm(true);
+        QTRY_COMPARE(uploads->failedCount(), 1);
+        QVERIFY(uploads->undoText().isEmpty());
+        QCOMPARE(commands("upload").last().value("hold").toBool(), false);
+        const QVariantMap failed = uploads->failed().first().toMap();
+        QCOMPARE(failed.value("name").toString(), QString("d.jpg"));
+        const QString placeholder = "u" + failed.value("uploadId").toString();
+        QCOMPARE(uploads->tileStates().value(placeholder).toString(), QString("failed"));
+        QTRY_VERIFY(shownIds(backend).contains(placeholder));
+        QVERIFY(QFile::remove(script.left(script.size() - 3) + ".mode"));
+        uploads->retry({});
+        QTRY_VERIFY(shownIds(backend).contains("A_d"));
+        QTRY_COMPARE(uploads->failedCount(), 0);
+        QVERIFY(!shownIds(backend).contains(placeholder));
+
+        // Cancelling the question sends nothing.
+        uploads->addPaths({files + "/Album"});
+        QTRY_VERIFY(!uploads->confirmText().isEmpty());
+        uploads->confirm(false);
+        QVERIFY(uploads->confirmText().isEmpty());
+        QCOMPARE(commands("upload").size(), 3);
+
+        // More than 50 loose files ask too; 50 don't.
+        QStringList many;
+        for (int i = 0; i < 51; ++i) {
+            many << files + QStringLiteral("/many-%1.jpg").arg(i);
+            QVERIFY(write(many.last(), tinyJpeg()));
+        }
+        uploads->addPaths(many);
+        QTRY_COMPARE(uploads->confirmText(), QString("Add 51 files to iCloud?"));
+        uploads->confirm(false);
+        uploads->addPaths(many.mid(0, 50));
+        QTRY_COMPARE(commands("upload").size(), 4);
+        QVERIFY(uploads->confirmText().isEmpty());
+        QCOMPARE(commands("upload").last().value("files").toArray().size(), 50);
+    }
+
+    void uploadsAreRefusedWithTheReasonWhileWritesAreOff() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString script = dir.filePath("upload.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        opts.autoStartICloud = true;
+        opts.syncExecutable = script;
+        opts.icloudWrites = false;
+        QVERIFY(write(dir.filePath("a.jpg"), tinyJpeg()));
+
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        QVERIFY(!backend.canUpload());
+        backend.uploads()->addPaths({dir.filePath("a.jpg")});
+        QVERIFY2(backend.errorMessage().contains("writes=true"), qPrintable(backend.errorMessage()));
+        backend.uploads()->addUrls({QUrl("https://example.com/cat.jpg")});
+        backend.uploads()->importFiles();
+        QTest::qWait(50);
+        QVERIFY(!QFile::exists(dir.filePath("upload.commands")));
+        QCOMPARE(backend.totalCount(), 0);
+    }
+
+    // A placeholder is drawn from the file waiting to upload, never from (or into) the cache.
+    void uploadPlaceholderThumbnailComesFromTheFile() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QImage red(40, 30, QImage::Format_RGB32);
+        red.fill(Qt::red);
+        QVERIFY(red.save(dir.filePath("red.png")));
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+        }
+        QVERIFY(execSql(dbPath, ("INSERT INTO sources (source_id, kind, label) VALUES ('upload', 'upload', 'Uploads');"
+                                 "INSERT INTO upload_queue (upload_id, path, state, created_ms) VALUES (3, '"
+                                 + dir.filePath("red.png") + "', 'queued', 1);"
+                                 "INSERT INTO masters (source_id, master_id, filename) VALUES ('upload', 'u3', 'red.png');"
+                                 "INSERT INTO assets (source_id, asset_id, master_id, local_day) VALUES ('upload', 'u3', 'u3', 20250912);").toUtf8()));
+        chitra::Backend backend(opts, new FakeFilePicker);
+        std::unique_ptr<chitra::ThumbImageProvider> provider(backend.createImageProvider());
+        const auto detach = qScopeGuard([&] { backend.detachImageProvider(); });
+        auto response = requestImage(provider.get(), "thumb/upload%7Cu3", QSize(64, 64));
+        const QImage img = response->textureFactory() ? response->textureFactory()->image() : QImage();
+        QCOMPARE(img.size(), QSize(40, 30));
+        QCOMPARE(img.pixelColor(20, 15), QColor(Qt::red));
+        QCOMPARE(catalogRows(dbPath, "cache_entries"), 0);
+    }
+
     // A file waiting to upload is a placeholder asset of the 'upload' source (migration 011,
     // written by the sidecar): the grid shows it at its capture date among the library's
     // photos, and the sidebar never lists the source itself.

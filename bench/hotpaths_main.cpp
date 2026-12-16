@@ -44,6 +44,7 @@ public:
     using chitra::FilePicker::FilePicker;
     void pickDirectory(const QString &) override { emit cancelled(); }
     void saveFile(const QString &, const QString &) override { emit cancelled(); }
+    void openFiles(const QString &) override { emit cancelled(); }
 };
 
 bool waitFor(const std::function<bool()> &done, int timeoutMs) {

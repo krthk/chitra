@@ -2,6 +2,8 @@
 #include <QAbstractItemModelTester>
 #include <QAccessible>
 #include <QBuffer>
+#include <QDropEvent>
+#include <QMimeData>
 #include <QClipboard>
 #include <QDate>
 #include <QDateTime>
@@ -320,6 +322,14 @@ public:
             emit cancelled();
         else
             emit savePathPicked(next);
+    }
+
+    QStringList nextFiles;
+    void openFiles(const QString &) override {
+        if (nextFiles.isEmpty())
+            emit cancelled();
+        else
+            emit filesPicked(nextFiles);
     }
 
 private:
@@ -2623,6 +2633,126 @@ private slots:
     // 6. End-to-end iCloud UI states via mock JSONL sidecar:
     //    needs_login -> Sign In dialog -> needs_2fa auto-open -> 2FA submit -> authenticated + sync progress
     //    -> adp_blocked Retry -> Sign Out in Diagnostics, plus media glyphs and LIVE badges.
+    // Adding to iCloud from the window (F3.7, Q29): a drop shows the hint, then the file as a
+    // placeholder drawn from the file itself, with its badge and an Undo toast; Ctrl+Z, the
+    // toast's Undo, a paste of image data and Ctrl+Shift+I all work from the keyboard. The
+    // sidecar keeps the queue with chitra-sync's own SyncDatabase.
+    void uploadDropPasteImportAndUndoInTheWindow() {
+        UiHarness ui;
+        ui.icloudWrites = true;
+        const QString script = ui.dir.filePath("upload.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        QVERIFY(ui.init("upload", "en", false, {}, script, true));
+        QTRY_VERIFY(ui.backend->canUpload());
+        QVERIFY(named(ui.root, "importButton")->isVisible());
+        QImage red(64, 48, QImage::Format_RGB32);
+        red.fill(QColor(220, 30, 30));
+        const QString photo = ui.dir.filePath("red.png");
+        QVERIFY(red.save(photo));
+
+        QMimeData mime;
+        mime.setUrls({QUrl::fromLocalFile(photo)});
+        const QPointF middle(ui.window->width() / 2.0, ui.window->height() / 2.0);
+        QDragEnterEvent enter(middle, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(ui.window, &enter);
+        QDragMoveEvent move(middle, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(ui.window, &move);
+        QTRY_VERIFY(named(ui.root, "uploadDropHint")->isVisible());
+        QVERIFY(ui.snapshot("drop-hint"));
+        QDropEvent drop(middle, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(ui.window, &drop);
+        QTRY_VERIFY(!named(ui.root, "uploadDropHint")->isVisible());
+
+        QTRY_COMPARE(ui.backend->totalCount(), 1);
+        QCOMPARE(ui.backend->rowModel()->assetAt(0).value("sourceId").toString(), QString("upload"));
+        auto *toast = named(ui.root, "uploadUndoToast");
+        QTRY_VERIFY(toast->isVisible());
+        QTRY_VERIFY(named(ui.root, "tileUploadBadge") && named(ui.root, "tileUploadBadge")->isVisible());
+        // The tile shows the dropped file's pixels.
+        QQuickItem *thumb = nullptr;
+        QTRY_VERIFY((thumb = findItem(ui.root, [](QQuickItem *i) {
+            return i->objectName() == "tileThumbnail" && i->isVisible() && i->property("status").toInt() == 1;
+        })));
+        settle(ui.window);
+        const QPoint centre = thumb->mapToScene(QPointF(thumb->width() / 2, thumb->height() / 2)).toPoint();
+        const QImage frame = ui.window->grabWindow();
+        const QColor seen = frame.pixelColor(qRound(centre.x() * frame.devicePixelRatio()), qRound(centre.y() * frame.devicePixelRatio()));
+        QVERIFY2(seen.red() > 180 && seen.green() < 80 && seen.blue() < 80, qPrintable(seen.name()));
+
+        pressKey(ui.window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(ui.backend->totalCount(), 0);
+        QVERIFY(!toast->isVisible());
+        QVERIFY(QFile::exists(photo));
+
+        // Image data on the clipboard becomes a "Pasted image" file; the toast's Undo takes it
+        // back and the file, which only existed to be uploaded, goes too.
+        QByteArray png;
+        QBuffer buffer(&png);
+        QVERIFY(buffer.open(QIODevice::WriteOnly));
+        QVERIFY(red.save(&buffer, "PNG"));
+        auto *clip = new QMimeData;
+        clip->setData("image/png", png);
+        QGuiApplication::clipboard()->setMimeData(clip);
+        pressKey(ui.window, Qt::Key_V, Qt::ControlModifier);
+        QTRY_COMPARE(ui.backend->totalCount(), 1);
+        QVERIFY(ui.backend->rowModel()->assetAt(0).value("filename").toString().startsWith("Pasted image "));
+        const QDir pasted(ui.dir.filePath("data/pasted"));
+        QCOMPARE(pasted.entryList(QDir::Files).size(), 1);
+        QTRY_VERIFY(toast->isVisible());
+        click(ui.window, named(ui.root, "uploadUndoButton"));
+        QTRY_COMPARE(ui.backend->totalCount(), 0);
+        QTRY_COMPARE(pasted.entryList(QDir::Files).size(), 0);
+
+        // Ctrl+Shift+I opens the picker; its files are added.
+        ui.picker.nextFiles = {QFINDTESTDATA("../fixtures/cc0/001-matterhorn-sunset.jpg"),
+                               QFINDTESTDATA("../fixtures/cc0/002-copenhagen-nyhavn.jpg"),
+                               QFINDTESTDATA("../fixtures/cc0/004-emerald-alpine-lake.jpg")};
+        pressKey(ui.window, Qt::Key_I, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_COMPARE(ui.backend->totalCount(), 3);
+        QTRY_VERIFY(toast->isVisible());
+        QTRY_VERIFY(findItem(ui.root, [](QQuickItem *i) {
+            return i->objectName() == "tileThumbnail" && i->isVisible() && i->property("status").toInt() == 1;
+        }));
+        settle(ui.window);
+        QVERIFY(ui.snapshot("import-undo"));
+        // A placeholder has nothing to copy yet: it says so instead of waiting on a download.
+        pressKey(ui.window, Qt::Key_C, Qt::ControlModifier);
+        QTRY_VERIFY2(ui.backend->noticeMessage().contains("on its way"), qPrintable(ui.backend->noticeMessage()));
+        QVERIFY(!ui.backend->info()->property("open").toBool());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void uploadDropWithWritesOffSaysWhyAndSendsNothing() {
+        UiHarness ui;
+        const QString script = ui.dir.filePath("upload.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        QVERIFY(ui.init("upload-off", "en", false, {}, script, true));
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        QVERIFY(!named(ui.root, "importButton")->isVisible());
+        const QString photo = ui.dir.filePath("a.png");
+        QImage img(8, 8, QImage::Format_RGB32);
+        img.fill(Qt::green);
+        QVERIFY(img.save(photo));
+        QMimeData mime;
+        mime.setUrls({QUrl::fromLocalFile(photo)});
+        const QPointF middle(ui.window->width() / 2.0, ui.window->height() / 2.0);
+        QDragEnterEvent enter(middle, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(ui.window, &enter);
+        QDropEvent drop(middle, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(ui.window, &drop);
+        auto *toast = named(ui.root, "noticeToast");
+        QTRY_VERIFY(toast->isVisible());
+        QVERIFY2(ui.backend->errorMessage().contains("writes=true"), qPrintable(ui.backend->errorMessage()));
+        pressKey(ui.window, Qt::Key_V, Qt::ControlModifier);
+        QTest::qWait(50);
+        QVERIFY(!QFile::exists(ui.dir.filePath("upload.commands")));
+        QCOMPARE(ui.backend->totalCount(), 0);
+    }
+
     void favoriteSwitchOffHidesActionAndIgnoresShortcut() {
         UiHarness ui;
         const QString script = ui.dir.filePath("favorite.py");

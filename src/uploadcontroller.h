@@ -1,0 +1,151 @@
+// Adding photos to iCloud (F3.7, Q29): the UI half of the sidecar's upload queue.
+// Files come in by drop, Import, or paste; each batch is read off the GUI thread (what to
+// skip, capture date, size), then handed to the sidecar, which shows every file as a
+// placeholder in the grid at once. Ordinary batches wait out a 5-second Undo window before
+// anything is sent; folders and big batches ask first instead. Progress and failures live
+// in the iCloud status popup and on the placeholders. See docs/sync-protocol.md#uploads-v8.
+
+#pragma once
+
+#include <QDateTime>
+#include <QList>
+#include <QMap>
+#include <QObject>
+#include <QStringList>
+#include <QTimer>
+#include <QUrl>
+#include <QVariant>
+#include <QVector>
+
+#include <functional>
+
+class QThreadPool;
+
+namespace chitra {
+
+class ICloudSource;
+
+namespace uploads {
+
+inline constexpr int kUndoMs = 5000;
+inline constexpr int kConfirmOver = 50; // more files than this ask first (Q29)
+
+struct File {
+    QString path;
+    qint64 captureMs = 0;
+    int tzOffsetSec = 0;
+    int width = 0;
+    int height = 0;
+};
+
+struct Scan {
+    QVector<File> files;
+    QStringList skipped; // names of files that aren't photos or videos
+    QString folderName;  // set when a folder was added: it asks first
+};
+
+// Whether the sidecar takes this file, by extension (sync/src/chitra_sync/uploads.py).
+bool isUploadable(const QString &path);
+// The capture time and size the placeholder shows: EXIF DateTimeOriginal (JPEG) or else the
+// file's modification time. Reads the file: worker threads only.
+File describe(const QString &path);
+// Files and folders (subfolders included, hidden entries skipped) to what will be uploaded,
+// in name order. Reads the disk: worker threads only.
+Scan scan(const QStringList &paths);
+
+} // namespace uploads
+
+class UploadController : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(int pendingCount READ pendingCount NOTIFY changed)
+    Q_PROPERTY(int failedCount READ failedCount NOTIFY changed)
+    Q_PROPERTY(bool uploading READ uploading NOTIFY changed)
+    Q_PROPERTY(QString statusText READ statusText NOTIFY changed)
+    Q_PROPERTY(QVariantList failed READ failed NOTIFY changed)
+    // Placeholder asset id ("u<upload_id>") -> "waiting", "paused" (nothing can upload now),
+    // "uploading" or "failed", for tile badges.
+    Q_PROPERTY(QVariantMap tileStates READ tileStates NOTIFY changed)
+    Q_PROPERTY(QString undoText READ undoText NOTIFY undoChanged)
+    Q_PROPERTY(QString confirmText READ confirmText NOTIFY confirmChanged)
+public:
+    struct Hooks {
+        std::function<bool()> canUpload;     // the sidecar's canUpload, right now
+        std::function<bool()> writesEnabled; // the icloud.writes switch
+        std::function<void(const QString &)> notice;
+        std::function<void(const QString &)> error;
+        std::function<void()> pickFiles;
+        std::function<void()> pickFolder;
+    };
+
+    UploadController(QThreadPool *pool, const QString &pasteDir, Hooks hooks, QObject *parent = nullptr);
+
+    void setSource(ICloudSource *source);
+
+    int pendingCount() const;
+    int failedCount() const;
+    bool uploading() const;
+    QString statusText() const;
+    QVariantList failed() const;
+    QVariantMap tileStates() const;
+    QString undoText() const { return m_undoText; }
+    QString confirmText() const { return m_confirmText; }
+
+    // Ways in. Each refuses with the reason, and sends nothing, while uploads are unavailable.
+    Q_INVOKABLE void addUrls(const QList<QUrl> &urls); // a drop
+    Q_INVOKABLE void addPaths(const QStringList &paths);
+    Q_INVOKABLE void importFiles();
+    Q_INVOKABLE void importFolder();
+    Q_INVOKABLE void paste();
+
+    // Takes back the batch still in its Undo window; false when there is none.
+    Q_INVOKABLE bool undo();
+    // While the pointer rests on the Undo toast its time stands still; leaving restarts it.
+    Q_INVOKABLE void holdUndo(bool held);
+    // Answers the question a folder or big batch asked.
+    Q_INVOKABLE void confirm(bool accepted);
+    // Failed uploads by id; every failed one when ids is empty.
+    Q_INVOKABLE void retry(const QVariantList &uploadIds = {});
+    Q_INVOKABLE void discard(const QVariantList &uploadIds = {});
+    // The upload a placeholder asset ("u<upload_id>") stands for, or 0.
+    Q_INVOKABLE qint64 uploadIdForAsset(const QString &assetId) const;
+
+signals:
+    void changed();
+    void undoChanged();
+    void confirmChanged();
+
+private:
+    struct Item {
+        QString path;
+        QString state; // held, queued, uploading, failed
+        QString code;
+    };
+
+    bool refuse();
+    void scanned(const uploads::Scan &scan);
+    void send(const QVector<uploads::File> &files, bool hold);
+    void releaseHeld();
+    void setUndo(const QString &text);
+    void setConfirm(const QString &text);
+    void onQueued(int requestId, bool ok, const QString &code, const QList<qint64> &ids);
+    void onState(qint64 id, const QString &state, const QString &code, const QString &path);
+    void forget(const QList<qint64> &ids);
+    QList<qint64> idsOrFailed(const QVariantList &uploadIds) const;
+
+    QThreadPool *m_pool = nullptr;
+    QString m_pasteDir;
+    Hooks m_hooks;
+    ICloudSource *m_source = nullptr;
+    QMap<qint64, Item> m_items;
+
+    int m_request = 0;                   // the upload command awaiting upload_queued
+    QVector<uploads::File> m_requestFiles;
+    bool m_requestHold = false;
+    QList<qint64> m_held;                // the batch in its Undo window
+    QTimer m_undoTimer;
+    QString m_undoText;
+    QVector<uploads::File> m_confirmFiles; // the batch waiting for confirm()
+    QString m_confirmText;
+};
+
+} // namespace chitra

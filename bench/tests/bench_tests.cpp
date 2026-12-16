@@ -26,6 +26,7 @@ public:
     using chitra::FilePicker::FilePicker;
     void pickDirectory(const QString &) override { emit cancelled(); }
     void saveFile(const QString &, const QString &) override { emit cancelled(); }
+    void openFiles(const QString &) override { emit cancelled(); }
 };
 
 chitra::bench::FixtureStats generate(const QTemporaryDir &dir, int count, quint64 seed = chitra::bench::kDefaultSeed) {

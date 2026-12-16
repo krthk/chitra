@@ -47,6 +47,9 @@ public:
     // Asset queries (indexed, ordered capture_epoch_ms DESC).
     QVector<LightAsset> loadLightAssets(const QString &sourceFilter = QString(), bool favoritesOnly = false) const;
     std::optional<LightAsset> getAsset(const QString &sourceId, const QString &assetId) const;
+    // The file an upload placeholder (source 'upload', asset id 'u<upload_id>') stands for;
+    // empty once the upload has landed or was discarded.
+    QString uploadPath(const QString &placeholderId) const;
     int countAssets(const QString &sourceFilter = QString(), bool favoritesOnly = false) const;
     // Library-wide count of each MediaKind bit, in bit order (kMediaKindCount entries).
     QVector<int> countMediaKinds() const;

@@ -10,7 +10,7 @@ Item {
     implicitHeight: body.implicitHeight
 
     readonly property bool needsAttention: ["needs_login", "session_expired", "needs_2fa", "adp_blocked", "account_mismatch", "sidecar_missing"].includes(backend.authState)
-    readonly property bool working: backend.syncBusy && backend.syncPhase !== "scanning"
+    readonly property bool working: (backend.syncBusy && backend.syncPhase !== "scanning") || backend.uploads.uploading
     readonly property string coreState: needsAttention ? "attention"
         : backend.authState === "offline" ? "unreachable"
         : backend.authState === "resuming" || backend.authState === "signing_in" || backend.authState === "verifying_2fa" || backend.authState === "clearing_library" ? "syncing"
@@ -41,6 +41,7 @@ Item {
                 : qsTr("Syncing library…")
         if (backend.syncPhase === "changes") return qsTr("Checking for new photos…")
         if (backend.syncPhase === "albums") return qsTr("Syncing albums…")
+        if (backend.uploads.uploading) return backend.uploads.statusText
         return qsTr("iCloud connected")
     }
     readonly property string detailText: needsAttention ? authMessage
@@ -225,7 +226,8 @@ Item {
         property bool fromKeyboard: false
         property bool authenticateOnClose: false
         function actions() {
-            return [attentionAction, refreshAction, updatesAction].filter(action => action.visible && action.enabled)
+            return [attentionAction, uploadRetryAction, uploadDiscardAction, refreshAction, updatesAction]
+                .filter(action => action.visible && action.enabled)
         }
         function focusAction(index) {
             const items = actions()
@@ -310,6 +312,62 @@ Item {
                 color: theme.foreground
                 font.pixelSize: 12
                 wrapMode: Text.Wrap
+            }
+            // Files on their way to iCloud (F3.7): why they wait, and what failed (Q29).
+            Label {
+                objectName: "uploadStatusLabel"
+                visible: text !== "" && text !== status.statusText
+                textFormat: Text.PlainText
+                text: backend.uploads.statusText
+                Layout.fillWidth: true
+                color: theme.foreground
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+            }
+            Label {
+                objectName: "uploadFailedLabel"
+                visible: backend.uploads.failedCount > 0
+                textFormat: Text.PlainText
+                text: qsTr("%Ln files couldn’t be uploaded", "", backend.uploads.failedCount)
+                Layout.fillWidth: true
+                color: theme.colors.red || theme.foreground
+                font.pixelSize: 12
+                font.bold: true
+                wrapMode: Text.Wrap
+            }
+            Repeater {
+                model: backend.uploads.failed.slice(0, 5)
+                delegate: Label {
+                    required property var modelData
+                    objectName: "uploadFailedItem"
+                    textFormat: Text.PlainText
+                    text: modelData.name + " — " + modelData.reason
+                    Layout.fillWidth: true
+                    color: theme.foreground
+                    font.pixelSize: 11
+                    elide: Text.ElideMiddle
+                }
+            }
+            MenuAction {
+                id: uploadRetryAction
+                objectName: "uploadRetryAction"
+                visible: backend.uploads.failedCount > 0
+                enabled: backend.canUpload
+                text: qsTr("Retry failed uploads")
+                onClicked: {
+                    details.close()
+                    backend.uploads.retry([])
+                }
+            }
+            MenuAction {
+                id: uploadDiscardAction
+                objectName: "uploadDiscardAction"
+                visible: backend.uploads.failedCount > 0
+                text: qsTr("Discard failed uploads")
+                onClicked: {
+                    details.close()
+                    backend.uploads.discard([])
+                }
             }
             MenuAction {
                 id: attentionAction

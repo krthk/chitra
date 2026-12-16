@@ -518,6 +518,23 @@ std::optional<LightAsset> CatalogDb::getAsset(const QString &sourceId, const QSt
     return result;
 }
 
+QString CatalogDb::uploadPath(const QString &placeholderId) const {
+    QMutexLocker locker(&m_mutex);
+    bool ok = false;
+    const qint64 uploadId = placeholderId.startsWith(QLatin1Char('u')) ? placeholderId.mid(1).toLongLong(&ok) : 0;
+    if (!m_db || !ok)
+        return {};
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "SELECT path FROM upload_queue WHERE upload_id = ?1;", -1, &stmt, nullptr) != SQLITE_OK)
+        return {};
+    sqlite3_bind_int64(stmt, 1, uploadId);
+    QString path;
+    if (sqlite3_step(stmt) == SQLITE_ROW)
+        path = QString::fromUtf8(reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0)));
+    sqlite3_finalize(stmt);
+    return path;
+}
+
 int CatalogDb::countAssets(const QString &sourceFilter, bool favoritesOnly) const {
     CatalogFilter filter;
     filter.sourceId = sourceFilter;

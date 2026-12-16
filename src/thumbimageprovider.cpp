@@ -472,6 +472,21 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
 
     const LightAsset asset = *assetOpt;
 
+    // A file waiting to upload is drawn from the file itself: nothing to fetch, nothing cached
+    // on disk. A video, or a file that can't be read, shows the usual placeholder.
+    if (asset.sourceId == QLatin1String("upload")) {
+        const QString path = asset.isVideo() ? QString() : m_db->uploadPath(asset.assetId);
+        if (path.isEmpty()) {
+            postToResponse(state, [size = state->requestedSize, video = asset.isVideo()](AsyncPhotoResponse *resp) {
+                resp->deliver(makePlaceholder(size, video));
+            });
+        } else {
+            m_pool.start(new DecodeRunnable(state, path, memKey, &m_memMutex, memCache, false),
+                         tier == CacheTier::Display ? 2 : 0);
+        }
+        return response;
+    }
+
     const QString diskPath = resolveDiskPath(asset, tier);
 
     if (!diskPath.isEmpty() && QFileInfo::exists(diskPath)) {

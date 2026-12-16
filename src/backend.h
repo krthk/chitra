@@ -30,6 +30,7 @@
 #include "dragout.h"
 #include "filepicker.h"
 #include "infopanel.h"
+#include "uploadcontroller.h"
 #include "mapcontroller.h"
 #include "maptileprovider.h"
 #include "navhistory.h"
@@ -47,6 +48,8 @@ class Backend : public QObject {
     Q_PROPERTY(QObject *rowModel READ rowModelObject CONSTANT)
     Q_PROPERTY(QObject *mapController READ mapControllerObject CONSTANT)
     Q_PROPERTY(QObject *info READ infoObject CONSTANT)
+    // Adding photos to iCloud (F3.7): drop, Import, paste, Undo, and the upload queue's state.
+    Q_PROPERTY(QObject *uploads READ uploadsObject CONSTANT)
     Q_PROPERTY(QString activeView READ activeView NOTIFY viewChanged)
     Q_PROPERTY(QString activeSourceId READ activeSourceId NOTIFY viewChanged)
     Q_PROPERTY(QString activeAlbumId READ activeAlbumId NOTIFY viewChanged)
@@ -175,6 +178,8 @@ public:
     QObject *mapControllerObject() { return m_mapController.get(); }
     InfoPanel *info() { return m_info.get(); }
     QObject *infoObject() { return m_info.get(); }
+    UploadController *uploads() { return m_uploads.get(); }
+    QObject *uploadsObject() { return m_uploads.get(); }
     CatalogDb *database() { return &m_db; }
     CacheManager *cacheManager() { return &m_cache; }
 
@@ -415,6 +420,7 @@ private:
         None,
         ExportSingleFile,
         ExportBatchDirectory,
+        ImportFolder,
     };
 
     struct RemapResult {
@@ -517,6 +523,7 @@ private:
     void clearFavoriteWrite();
     void reconcileFavoriteWrite();
     void setError(const QString &msg);
+    bool dropUploadPlaceholders(QVector<LightAsset> &assets);
     void onDragAssetReady(const QString &key, CacheTier tier, const QString &localPath);
     void onDragAssetFailed(const QString &key, CacheTier tier, const QString &reason);
     void stageDragOut();
@@ -533,6 +540,7 @@ private:
     MapTileProvider *m_mapTileProvider = nullptr;  // non-owning; owned by QQmlEngine
     std::unique_ptr<MapController> m_mapController;
     std::unique_ptr<InfoPanel> m_info;
+    std::unique_ptr<UploadController> m_uploads;
     bool m_infoUpdatePending = false;
 
     std::unique_ptr<ICloudSource> m_icloudSource;

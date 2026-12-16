@@ -185,7 +185,8 @@ void CatalogLoader::startUpdate(int generation, const CatalogFilter &filter, qin
         if (filter.isAlbum())
             verify = true;
         if (!verify) {
-            // New rows only: rowids only grow, and the sidecar updates rows in place.
+            // New rows only: the sidecar updates rows in place, and new rows get higher rowids
+            // unless a deleted row's rowid is reused; a batch that deletes asks for verify.
             QVector<GridAsset> inserted;
             m_db->streamGridAssets(filter, base->maxRowid, [&](GridAsset &&g) {
                 inserted.push_back(std::move(g));

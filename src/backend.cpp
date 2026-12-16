@@ -138,6 +138,7 @@ Backend::~Backend() {
     if (m_icloudSource) {
         // Stopping resets its capabilities; nothing here should react to that any more.
         disconnect(m_icloudSource.get(), nullptr, this, nullptr);
+        disconnect(m_icloudSource.get(), nullptr, m_uploads.get(), nullptr);
         m_icloudSource->stop();
         m_icloudSource.reset();
     }
@@ -255,7 +256,13 @@ void Backend::initialize(bool autoStartICloud) {
         if (purpose == PickerPurpose::ExportBatchDirectory) {
             performBatchExport(m_pendingExportAssets, path);
             m_pendingExportAssets.clear();
+        } else if (purpose == PickerPurpose::ImportFolder) {
+            m_uploads->addPaths({path});
         }
+    });
+    connect(m_filePicker, &FilePicker::filesPicked, this, [this](const QStringList &paths) {
+        m_pickerPurpose = PickerPurpose::None;
+        m_uploads->addPaths(paths);
     });
     connect(m_filePicker, &FilePicker::savePathPicked, this, [this](const QString &path) {
         const PickerPurpose purpose = m_pickerPurpose;
@@ -278,6 +285,23 @@ void Backend::initialize(bool autoStartICloud) {
     m_icloudSource = std::make_unique<ICloudSource>(&m_db, &m_cache, m_opts.sessionDir, m_opts.syncExecutable,
                                                     m_opts.icloudWrites);
     m_icloudSource->setSyncPaused(m_syncPaused);
+    m_uploads = std::make_unique<UploadController>(
+        &m_ioPool, QDir(m_opts.dataDir).filePath(QStringLiteral("pasted")),
+        UploadController::Hooks{
+            [this] { return canUpload(); },
+            [this] { return m_opts.icloudWrites; },
+            [this](const QString &msg) { setNotice(msg); },
+            [this](const QString &msg) { setError(msg); },
+            [this] {
+                m_pickerPurpose = PickerPurpose::None;
+                m_filePicker->openFiles(tr("Add to iCloud"));
+            },
+            [this] {
+                m_pickerPurpose = PickerPurpose::ImportFolder;
+                m_filePicker->pickDirectory(tr("Add Folder to iCloud"));
+            },
+        });
+    m_uploads->setSource(m_icloudSource.get());
     if (settings.value(QStringLiteral("cache/prepare_previews"), true).toBool()) {
         m_previews = std::make_unique<PreviewPreparation>(m_db.dbPath(), m_opts.cacheDir);
         connect(m_previews.get(), &PreviewPreparation::thumbnailsNeeded, this,
@@ -542,7 +566,12 @@ void Backend::releaseMemory() {
 }
 
 void Backend::attachSource(ICloudSource *source) {
-    connect(source, &ICloudSource::catalogChanged, this, [this] {
+    connect(source, &ICloudSource::catalogChanged, this, [this](bool rowsDeleted) {
+        // A delta read finds new rows by rowid. Once a row is gone, SQLite can give its rowid
+        // to the next insert (an upload placeholder replaced by its photo, then another), so
+        // the new row hides below the last rowid read: read the whole view instead.
+        if (rowsDeleted)
+            m_pendingReload = std::max(m_pendingReload, ReloadKind::Verify);
         // Show the very first batch immediately; coalesce rapid crawl pages to
         // eliminate UI churn.
         if (!m_hasLoadedFirstBatch || m_rowModel.totalAssets() < 200) {
@@ -2697,6 +2726,16 @@ void Backend::prioritizeViewport(int firstRow, int lastRow) {
         m_icloudSource->requestAssets(missingICloudIds, CacheTier::Thumb, true);
 }
 
+// Files still waiting to upload have nothing in iCloud or the cache to copy, export or drag
+// (the file itself is already on this computer). Drops them; says so when none are left.
+bool Backend::dropUploadPlaceholders(QVector<LightAsset> &assets) {
+    const auto before = assets.size();
+    assets.removeIf([](const LightAsset &a) { return a.sourceId == QLatin1String("upload"); });
+    if (assets.isEmpty() && before > 0)
+        setNotice(tr("This file is still on its way to iCloud."));
+    return assets.isEmpty();
+}
+
 void Backend::copyAssetToClipboard(int flatIndex) {
     std::optional<LightAsset> maybeAsset;
     if (flatIndex < 0 && m_viewerOpen && !m_mapViewerAssets.isEmpty()) {
@@ -2707,6 +2746,8 @@ void Backend::copyAssetToClipboard(int flatIndex) {
             maybeAsset = m_rowModel.assetDetail(idx);
     }
     if (!maybeAsset)
+        return;
+    if (QVector<LightAsset> one{*maybeAsset}; dropUploadPlaceholders(one))
         return;
 
     const LightAsset &a = *maybeAsset;
@@ -2934,6 +2975,8 @@ void Backend::exportViewerAsset() {
     }
     if (!target)
         return;
+    if (QVector<LightAsset> one{*target}; dropUploadPlaceholders(one))
+        return;
     m_exportFailures.clear();
     m_pendingExportAssets = {*target};
     m_pickerPurpose = PickerPurpose::ExportSingleFile;
@@ -2962,7 +3005,7 @@ void Backend::exportCurrentOrSelected() {
             targets.push_back(m_rowModel.assetDetail(idx));
     }
 
-    if (targets.isEmpty())
+    if (targets.isEmpty() || dropUploadPlaceholders(targets))
         return;
 
     m_exportFailures.clear(); // the user has moved on from earlier results
@@ -3088,7 +3131,7 @@ void Backend::beginDragOut(int flatIndex, const QColor &accent, const QColor &ac
             assets.push_back(*pressed);
         }
     }
-    if (assets.isEmpty() || !pressed)
+    if (assets.isEmpty() || !pressed || dropUploadPlaceholders(assets))
         return;
 
     QVector<dragout::Source> sources;

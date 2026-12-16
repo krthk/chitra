@@ -20,7 +20,7 @@ for line in sys.stdin:
     command = message.get("cmd")
     if command == "hello":
         enabled = message.get("icloud_writes") is True
-        emit({"event": "hello", "id": message["id"], "protocol": 7, "ok": True})
+        emit({"event": "hello", "id": message["id"], "protocol": 8, "ok": True})
     elif command == "auth_resume":
         emit({"event": "auth_state", "state": "authenticated"})
         emit({"event": "capabilities", "canFavorite": enabled, "canDelete": enabled})

@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Disposable test sidecar for uploads (F3.7). Only ever point it at a synthetic catalog.
+
+It speaks the v8 upload commands and keeps the queue and placeholders with the real
+sidecar's SyncDatabase methods (CHITRA_TEST_SYNC_SRC names sync/src), so the UI sees the
+rows chitra-sync would write. Nothing reaches iCloud: a released file "uploads" by becoming
+an ordinary iCloud asset, or fails when <script>.mode says "fail".
+"""
+
+import json
+import os
+from pathlib import Path
+import sys
+
+sys.path.insert(0, os.environ["CHITRA_TEST_SYNC_SRC"])
+from chitra_sync.db import SyncDatabase  # noqa: E402
+
+script = Path(sys.argv[0])
+db = SyncDatabase(Path(sys.argv[sys.argv.index("--db") + 1]))
+enabled = False
+
+
+def emit(event):
+    print(json.dumps(event), flush=True)
+
+
+def log(message):
+    with script.with_suffix(".commands").open("a") as f:
+        f.write(json.dumps(message) + "\n")
+
+
+def state(row, value, **extra):
+    emit({"event": "upload_state", "upload_id": row["upload_id"], "path": row["path"], "state": value, **extra})
+
+
+def run_queue():
+    mode_file = script.with_suffix(".mode")
+    mode = mode_file.read_text().strip() if mode_file.exists() else "success"
+    while (row := db.next_queued_upload()) is not None:
+        state(row, "uploading")
+        if mode == "fail":
+            db.set_upload_state(row["upload_id"], "failed", "upload_failed")
+            state(row, "failed", code="upload_failed")
+            continue
+        asset_id = f"A_{Path(row['path']).stem}"
+        # Placeholder out before the photo goes in (the real sidecar does the reverse): the
+        # photo can then reuse the placeholder's rowid, which a delta read alone would miss.
+        db.remove_uploads([row["upload_id"]])
+        with db._write() as cur:
+            cur.execute("INSERT OR REPLACE INTO assets (source_id, asset_id, master_id, capture_epoch_ms, local_day)"
+                        " SELECT 'icloud', ?, ?, 1757678400000, 20250912", (asset_id, asset_id))
+        emit({"event": "catalog_batch", "inserted": 1, "updated": 0, "deleted": 1})
+        state(row, "done", asset_id=asset_id)
+
+
+for line in sys.stdin:
+    message = json.loads(line)
+    command = message.get("cmd")
+    if command == "hello":
+        enabled = message.get("icloud_writes") is True
+        emit({"event": "hello", "id": message["id"], "protocol": 8, "ok": True})
+    elif command == "auth_resume":
+        emit({"event": "auth_state", "state": "authenticated"})
+        emit({"event": "capabilities", "canUpload": enabled})
+    elif command == "upload":
+        log(message)
+        rows = db.enqueue_uploads(message["files"], hold=message.get("hold", False))
+        emit({"event": "upload_queued", "id": message["id"], "ok": True,
+              "uploads": [{"upload_id": r["upload_id"], "path": r["path"]} for r in rows]})
+        emit({"event": "catalog_batch", "inserted": len(rows), "updated": 0, "deleted": 0})
+        run_queue()
+    elif command in ("upload_release", "upload_retry"):
+        log(message)
+        for row in db.requeue_uploads(message["upload_ids"],
+                                      from_state="held" if command == "upload_release" else "failed"):
+            state(row, "queued")
+        run_queue()
+    elif command == "upload_discard":
+        log(message)
+        gone = db.remove_uploads(message["upload_ids"])
+        for row in gone:
+            state(row, "discarded")
+        emit({"event": "catalog_batch", "inserted": 0, "updated": 0, "deleted": len(gone)})
+    elif command == "shutdown":
+        break

@@ -3,6 +3,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QObject>
 #include <QProcess>
@@ -15,7 +16,7 @@
 namespace chitra {
 
 // Sync Protocol version this UI speaks (docs/sync-protocol.md).
-inline constexpr int kSyncProtocolVersion = 7;
+inline constexpr int kSyncProtocolVersion = 8;
 
 // The iCloud writes the sidecar says the UI may offer right now (`capabilities` event).
 // Everything is off until a v2 sidecar says otherwise, and again whenever it stops.
@@ -74,9 +75,16 @@ public:
     void cancelVideoStream();
     bool setFavorite(const QString &assetId, bool favorite);
     bool deleteAsset(const QString &assetId);
+    // Uploads (v8, docs/sync-protocol.md#uploads-v8). upload() returns the request id that
+    // its uploadQueued answer carries, or 0 when nothing was sent.
+    int upload(const QJsonArray &files, bool hold);
+    void releaseUploads(const QList<qint64> &uploadIds);
+    void retryUploads(const QList<qint64> &uploadIds);
+    void discardUploads(const QList<qint64> &uploadIds);
 
 signals:
-    void catalogChanged();
+    // rowsDeleted: the batch removed rows, so new ones may reuse their rowids.
+    void catalogChanged(bool rowsDeleted);
     void assetReady(const QString &sourceId, const QString &assetId, chitra::CacheTier tier, const QString &localPath);
     void assetProgress(const QString &sourceId, const QString &assetId, chitra::CacheTier tier, qint64 receivedBytes, qint64 totalBytes);
     void assetFailed(const QString &sourceId, const QString &assetId, chitra::CacheTier tier, const QString &reason);
@@ -93,6 +101,8 @@ signals:
     void favoriteFinished(bool ok);
     void deleteFinished(bool ok);
     // Empty URL requests the existing complete-download fallback.
+    void uploadQueued(int requestId, bool ok, const QString &code, const QList<qint64> &uploadIds);
+    void uploadStateChanged(qint64 uploadId, const QString &state, const QString &code, const QString &path);
     void videoStreamReady(const QString &sourceId, const QString &assetId, const QString &url);
 
 private slots:
@@ -103,6 +113,7 @@ private slots:
 
 private:
     void sendCommand(const QString &cmd, const QJsonObject &extra = {});
+    void sendUploadIds(const QString &cmd, const QList<qint64> &uploadIds);
     void handleMessage(const QJsonObject &obj);
     void setCapabilities(const SyncCapabilities &caps);
     void finishFavorite(bool ok);
