@@ -163,12 +163,16 @@ PR pass. Invariants:
 ## Build and test
 
 ```bash
-cd sync && uv sync --frozen && cd ..   # once; the QA runner never installs deps
+cd sync && uv sync --frozen && cd ..   # once per checkout or worktree, before the first build
 ./bin/build                            # Release build into build/
 ./bin/test                             # full ctest suite (C++, QML UI, sidecar, migrations, runner)
 ./bin/qa --container pr                # optional: CI's `pr` job in its pinned container, to debug a CI failure
 ./bin/qa ci                            # optional: reproduce everything PR CI runs (pr + sanitizer + bench)
 ```
+
+CMake picks the sidecar's Python when it configures `build/`. If `sync/.venv` didn't
+exist then, the sidecar tests fail with `No module named 'pyicloud'`: run `uv sync`,
+then `cmake -S . -B build` again. The QA runner never installs dependencies.
 
 ## Testing pyramid: what to run when
 
