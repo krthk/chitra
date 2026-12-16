@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def preview_environment(session: Path, inherited: dict[str, str]) -> dict[str, str]:
     # Keep the actual desktop/display, but discard settings that could redirect
-    # this app to real sync, custom tile servers, or automated benchmark scenarios.
+    # this app to real sync or automated benchmark scenarios.
     env = {key: value for key, value in inherited.items()
            if not key.startswith(('CHITRA_', 'OMARCHY_LOOK_'))}
     for key, directory in {'HOME': 'home', 'XDG_DATA_HOME': 'data', 'XDG_CACHE_HOME': 'cache',
