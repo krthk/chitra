@@ -5408,7 +5408,6 @@ private slots:
     //      after lift, slow-touch stop, clean bounds clamping, and clickable scrolled albums.
     void sidebarTouchpadAndWheelScroll() {
         UiHarness ui;
-        ui.localFolders = false;
         QVERIFY(ui.init("sidebar-scroll", "en", false, [](const QString &dataDir, const QString &rootDir) {
             const QString cacheDir = QDir(rootDir).filePath("cache");
             QDir().mkpath(cacheDir);
@@ -5443,7 +5442,7 @@ private slots:
                 a.height = 90;
                 assets.push_back(a);
             }
-            if (!db.syncLocalAssets("icloud", assets))
+            if (!fixtures::seedAssets(db, "icloud", assets))
                 return false;
             db.recordCacheEntry("cs-blue", chitra::CacheTier::Thumb, "thumbs/bl/ue/blue.png", 1024, 1000);
             db.recordCacheEntry("cs-red", chitra::CacheTier::Thumb, "thumbs/re/dd/red.png", 1024, 1000);
@@ -5651,7 +5650,6 @@ private slots:
     //      swipes track sub-pixel steps and coast smoothly there too.
     void infoPanelTouchpadScroll() {
         UiHarness ui;
-        ui.localFolders = false;
         QVERIFY(ui.init("info-scroll", "en", false, [](const QString &dataDir, const QString &rootDir) {
             if (!seedInfoCatalog(dataDir, rootDir))
                 return false;
