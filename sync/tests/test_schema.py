@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import sqlite3
@@ -80,6 +81,26 @@ def migration_set(tmp: Path, up_to: int | None = None, extra: dict[str, str] | N
     return schema.load_migrations(folder)
 
 
+# The normalized schema of a catalog v0.1.1 created (see test_the_baseline_is_the_v01_schema).
+V01_SCHEMA_DIGEST = "3bd9e622f28481a6276a289a9c0ceeca380e107c0a3b6022b45128e3abb1b3a4"
+
+
+def normalized_schema(conn: sqlite3.Connection) -> dict:
+    """Columns, indexes, triggers and views, independent of how their DDL was written."""
+    out: dict = {}
+    for name, kind, table, sql in conn.execute(
+            "SELECT name, type, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name"):
+        if kind == "table":
+            out[name] = ["table", [list(r[1:6]) for r in conn.execute(f"PRAGMA table_xinfo('{name}')")]]
+        elif kind == "index":
+            info = next(r for r in conn.execute(f"PRAGMA index_list('{table}')") if r[1] == name)
+            columns = [list(r[1:]) for r in conn.execute(f"PRAGMA index_xinfo('{name}')") if r[5]]
+            out[name] = ["index", list(info[2:]), columns, " ".join((sql or "").split())]
+        else:
+            out[name] = [kind, " ".join(sql.split())]
+    return out
+
+
 class SharedSqlTests(unittest.TestCase):
     def test_packaged_migrations_are_the_share_directory_files(self) -> None:
         # chitra_sync/migrations/ holds one symlink per share/migrations file. A new
@@ -102,7 +123,16 @@ class SharedSqlTests(unittest.TestCase):
                 migration_set(Path(tmp), V01, {"2_Bad.sql": "SELECT 1;"})
 
     def test_the_baseline_is_the_v01_schema(self) -> None:
-        self.assertEqual(schema.load_migrations()[0].filename, f"{V01:03d}_baseline.sql")
+        # Every v0.1.0/v0.1.1 catalog was built by migrations 001-007, squashed into this
+        # baseline; the digest was taken from a catalog v0.1.1's own runner created. If this
+        # fails, the baseline was edited: v0.1 catalogs no longer match it, so put it back
+        # and make the change a new migration step.
+        first = schema.load_migrations()[0]
+        self.assertEqual(first.filename, f"{V01:03d}_baseline.sql")
+        conn = sqlite3.connect(":memory:")
+        conn.executescript(first.sql)
+        digest = hashlib.sha256(json.dumps(normalized_schema(conn), sort_keys=True).encode()).hexdigest()
+        self.assertEqual(digest, V01_SCHEMA_DIGEST)
 
 
 class MigrateTests(unittest.TestCase):

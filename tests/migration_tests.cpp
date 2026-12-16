@@ -141,6 +141,19 @@ int runPythonMigrate(const QString &dbPath, QString *output = nullptr) {
 
 } // namespace
 
+// A v0.1 release catalog (schema kV01) holding kSampleRows, built in path's directory.
+bool makeV01Catalog(const QString &path) {
+    const QString v01Dir = QFileInfo(path).absolutePath() + QStringLiteral("/v01");
+    if (!writeMigrationSet(v01Dir, kV01))
+        return false;
+    {
+        CatalogDb db(path, v01Dir);
+        if (!db.open())
+            return false;
+    }
+    return userVersion(path) == kV01 && execRaw(path, kSampleRows);
+}
+
 class MigrationTests : public QObject {
     Q_OBJECT
 
@@ -203,15 +216,8 @@ private slots:
 
     void v01CatalogUpgradesToTheSchemaANewCatalogGets() {
         QTemporaryDir dir;
-        const QString v01Dir = dir.filePath("v01");
-        QVERIFY(writeMigrationSet(v01Dir, kV01));
         const QString path = dir.filePath("catalog.db");
-        {
-            CatalogDb db(path, v01Dir);
-            QVERIFY(db.open());
-        }
-        QCOMPARE(userVersion(path), kV01);
-        QVERIFY(execRaw(path, kSampleRows));
+        QVERIFY(makeV01Catalog(path));
         const QStringList dataBefore = dataDump(path);
 
         CatalogDb db(path);
@@ -406,9 +412,12 @@ private slots:
         QCOMPARE(schemaDump(py), schemaDump(cpp));
     }
 
+    // Both processes open a v0.1 catalog at once: one upgrades it, after one backup.
     void pythonAndCppRaceOnTheSameFile() {
         QTemporaryDir dir;
         const QString path = dir.filePath("catalog.db");
+        QVERIFY(makeV01Catalog(path));
+        const QStringList dataBefore = dataDump(path);
         QFuture<int> python = QtConcurrent::run([path] { return runPythonMigrate(path); });
         CatalogDb db(path);
         QString err;
@@ -417,8 +426,10 @@ private slots:
         if (rc == -2)
             QSKIP("chitra-sync's Python interpreter is not available");
         QCOMPARE(rc, 0);
+        db.close();
         QCOMPARE(userVersion(path), latestVersion());
-        QCOMPARE(SchemaMigrations::listBackups(path).size(), 0);
+        QCOMPARE(SchemaMigrations::listBackups(path).size(), 1);
+        QCOMPARE(dataDump(path), dataBefore);
     }
 };
 
