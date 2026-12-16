@@ -45,6 +45,7 @@ from pyicloud.services.photos.constants import AlbumTypeEnum, DirectionEnum
 from pyicloud.services.photos.exceptions import PhotosAuthError, PhotosRateLimited
 
 from .db import (
+    ALBUM_RELATIONS_ZONE_KEY,
     CACHE_TIER_DIRS,
     AlbumMemberRow,
     AlbumRow,
@@ -78,7 +79,6 @@ MAX_LIVE_ASSET_CACHE = 200
 MAX_SHARED_STREAM_URL_CACHE = 12000
 SHARED_STREAM_CRAWL_PAGE_SIZE = 50  # _get_photos_at multiplies by 2 -> 100 items/request
 SHARED_STREAM_RESOLVE_WINDOW = 50   # 100 items per targeted webgetassets window
-ALBUM_RELATIONS_ZONE_KEY = "PrimarySync:AlbumRelations"
 USER_ALBUMS_SYNC_SENTINEL = "PrimarySync:AlbumMembers"
 ALBUM_RELATIONS_FLUSH_PAGES = 5
 SHARED_STREAM_SYNC_SENTINEL = "SharedStream:v2"
@@ -1868,17 +1868,45 @@ class SyncServer:
             zones_for_duration_backfill: list[tuple[str, Any, ZoneState]] = []
             zones_for_kinds_backfill: list[tuple[str, Any, ZoneState]] = []
 
+            zones: list[tuple[str, Any, ZoneState | None]] = []
             for lib_key, lib in libs.items():
                 if self._sync_stopping():
                     return
                 zone_id = getattr(lib, "zone_id", None)
                 zone_name = str(zone_id["zoneName"]) if isinstance(zone_id, dict) and "zoneName" in zone_id else str(lib_key)
-                if zone_name.startswith("SharedSync") or getattr(lib, "scope", "") == "shared-library":
-                    has_shared_library = True
-                if primary_zone_lib is None and (zone_name == "PrimarySync" or getattr(lib, "scope", "private") == "private"):
+                is_shared = zone_name.startswith("SharedSync") or getattr(lib, "scope", "") == "shared-library"
+                has_shared_library = has_shared_library or is_shared
+                if primary_zone_lib is None and not is_shared:
                     primary_zone_lib = (zone_name, lib)
-                state = self.db.get_zone_state(zone_name)
+                zones.append((zone_name, lib, self.db.get_zone_state(zone_name)))
 
+            # On first/full/interrupted sync, publish navigation before the first
+            # photo request. Reuse the listing unless a zone delta invalidates it.
+            members_state = self.db.get_zone_state(USER_ALBUMS_SYNC_SENTINEL)
+            initial_sync = mode == "full" or any(
+                state is None or not state.initial_crawl_done for _, _, state in zones
+            )
+            discover_user_first = (
+                initial_sync or members_state is None or not members_state.initial_crawl_done
+                or self.db.count_active_albums("icloud") == 0
+            )
+            user_albums = None
+            if discover_user_first and primary_zone_lib is not None:
+                user_albums = self._discover_user_albums(*primary_zone_lib)
+            if self._sync_stopping() or not self._auth_ready.is_set():
+                return
+            shared_lib = self._get_shared_stream_library()
+            shared_state = self.db.get_zone_state(SHARED_STREAM_SYNC_SENTINEL, source_id="icloud_shared")
+            discover_shared_first = initial_sync or shared_state is None or not shared_state.initial_crawl_done
+            shared_albums = None
+            if discover_shared_first and shared_lib is not None:
+                shared_albums = self._discover_shared_albums(shared_lib)
+            if self._sync_stopping() or not self._auth_ready.is_set():
+                return
+
+            for zone_name, lib, state in zones:
+                if self._sync_stopping():
+                    return
                 if mode != "full" and state and state.initial_crawl_done and state.sync_token:
                     ok, inc_albums_dirty = self._sync_zone_incremental(
                         zone_name, lib, state.sync_token, state.total_remote_count
@@ -1886,6 +1914,10 @@ class SyncServer:
                     if ok:
                         if inc_albums_dirty:
                             albums_need_sync = True
+                            # Album records can change after early discovery. Do
+                            # not complete membership using that older snapshot.
+                            discover_user_first = False
+                            user_albums = None
                         refreshed = self.db.get_zone_state(zone_name)
                         if refreshed and refreshed.initial_crawl_done and not refreshed.locations_backfilled:
                             zones_for_loc_backfill.append((zone_name, lib, refreshed))
@@ -1919,16 +1951,22 @@ class SyncServer:
                 )
                 members_state = self.db.get_zone_state(USER_ALBUMS_SYNC_SENTINEL)
                 members_pending = members_state is None or not members_state.initial_crawl_done
-                if albums_need_sync or relations_pending or members_pending or self.db.count_active_albums("icloud") == 0:
+                if discover_user_first:
+                    if user_albums is not None:
+                        self._sync_user_albums(
+                            p_zone, p_lib, has_shared_library=has_shared_library, mode=mode,
+                            discovered=user_albums,
+                        )
+                elif albums_need_sync or relations_pending or members_pending:
                     self._sync_user_albums(
                         p_zone, p_lib, has_shared_library=has_shared_library, mode=mode
                     )
 
-            # Sync iCloud Shared Albums (PhotoStreamLibrary, cheap via album_ctag skip).
-            if not self._sync_stopping():
-                shared_lib = self._get_shared_stream_library()
-                if shared_lib is not None:
+            if not self._sync_stopping() and shared_lib is not None:
+                if not discover_shared_first:
                     self._sync_shared_albums(shared_lib, mode=mode)
+                elif shared_albums is not None:
+                    self._sync_shared_albums(shared_lib, mode=mode, discovered=shared_albums)
 
             # Recover any missing album cover thumbnails (user + shared) not yet on disk.
             if not self._sync_stopping():
@@ -2424,24 +2462,19 @@ class SyncServer:
     # ------------------------------------------------------------------
     # iCloud User Albums & Folders (CPLAlbum + CPLContainerRelation)
     # ------------------------------------------------------------------
-    def _sync_user_albums(
-        self,
-        zone_name: str,
-        lib: Any,
-        *,
-        has_shared_library: bool = False,
-        mode: str = "incremental",
-    ) -> None:
-        """Sync user-created iCloud albums and folder hierarchy from PrimarySync."""
+    def _discover_user_albums(
+        self, zone_name: str, lib: Any,
+    ) -> tuple[set[str], list[tuple[str, Any]]] | None:
+        """Publish album/folder titles without waiting for photos or memberships."""
         if self._sync_stopping():
-            return
-        # The library token can advance before album membership finishes. Keep a
-        # separate durable checkpoint so cancellation/errors retry on next refresh,
-        # including after a sidecar restart with no further remote changes.
+            return None
+        # Discovery is not a completed membership sync. Keep interrupted/failed
+        # work retryable even when the library's changes token has advanced.
         self.db.upsert_zone_state(
             USER_ALBUMS_SYNC_SENTINEL, sync_token=None, total_remote_count=0,
             initial_crawl_done=False,
         )
+        self._emit_sync_progress(zone_name, 0, 0, "albums", force=True)
         root_sentinel = "----Root-Folder----"
         album_rows: list[AlbumRow] = []
         albums_to_populate: list[tuple[str, Any]] = []
@@ -2454,7 +2487,7 @@ class SyncServer:
                 seen_ids: set[str] = set()
                 for idx, rec in enumerate(raw_records):
                     if self._sync_stopping():
-                        return
+                        return None
                     rec_id = str(
                         getattr(rec, "recordName", None)
                         or (rec.get("recordName") if isinstance(rec, dict) else "")
@@ -2517,11 +2550,11 @@ class SyncServer:
                 # Fallback for simplified libraries/mocks exposing lib.albums directly.
                 raw_albums = getattr(lib, "albums", None)
                 if raw_albums is None:
-                    return
+                    return None
                 iter_vals = raw_albums.values() if isinstance(raw_albums, dict) else raw_albums
                 for idx, alb in enumerate(iter_vals):
                     if self._sync_stopping():
-                        return
+                        return None
                     cls_name = type(alb).__name__
                     if cls_name == "SmartPhotoAlbum":
                         continue
@@ -2551,12 +2584,36 @@ class SyncServer:
         except Exception as exc:
             if _is_auth_error(exc):
                 self._emit_session_expired()
-                return
+                return None
             self._log(f"Album listing failed in {zone_name}: {exc}")
-            return
+            return None
 
+        if self._sync_stopping():
+            return None
         changed = self.db.sync_albums_metadata("icloud", album_rows)
+        if changed > 0:
+            self._emit({"event": "albums_updated"})
         active_album_ids = {a.album_id for a in album_rows if a.kind == "album" and not a.is_deleted}
+        return active_album_ids, albums_to_populate
+
+    def _sync_user_albums(
+        self,
+        zone_name: str,
+        lib: Any,
+        *,
+        has_shared_library: bool = False,
+        mode: str = "incremental",
+        discovered: tuple[set[str], list[tuple[str, Any]]] | None = None,
+    ) -> None:
+        """Populate memberships after the top-level album structure is visible."""
+        if self._sync_stopping():
+            return
+        if discovered is None:
+            discovered = self._discover_user_albums(zone_name, lib)
+        if discovered is None or self._sync_stopping():
+            return
+        active_album_ids, albums_to_populate = discovered
+        changed = 0
         cover_ids: list[str] = []
 
         if albums_to_populate:
@@ -2861,27 +2918,22 @@ class SyncServer:
     # ------------------------------------------------------------------
     # iCloud Shared Albums (PhotoStreamLibrary)
     # ------------------------------------------------------------------
-    def _sync_shared_albums(self, shared_lib: Any, *, mode: str = "incremental") -> None:
+    def _discover_shared_albums(self, shared_lib: Any) -> dict[str, Any] | None:
         if self._sync_stopping():
-            return
+            return None
+        self._emit_sync_progress("SharedStream", 0, 0, "albums", force=True)
         try:
             refresh_fn = getattr(shared_lib, "refresh_albums", None)
             albums_container = refresh_fn() if callable(refresh_fn) else getattr(shared_lib, "albums", None)
             if albums_container is None:
-                return
+                return None
             shared_albums = list(albums_container.values() if isinstance(albums_container, dict) else albums_container)
         except Exception as exc:
             if _is_auth_error(exc):
                 self._emit_session_expired()
-                return
+                return None
             self._log(f"Shared Albums listing failed: {exc}")
-            return
-
-        self.db.ensure_shared_albums_source()
-        existing_tags = self.db.get_album_sync_tags("icloud_shared")
-        v2_state = self.db.get_zone_state(SHARED_STREAM_SYNC_SENTINEL, source_id="icloud_shared")
-        need_count_verify = mode == "full" or v2_state is None or not v2_state.initial_crawl_done
-        existing_counts = self.db.get_album_counts("icloud_shared") if need_count_verify else {}
+            return None
 
         album_rows: list[AlbumRow] = []
         album_map: dict[str, Any] = {}
@@ -2905,12 +2957,33 @@ class SyncServer:
                 )
             )
 
+        if self._sync_stopping():
+            return None
+        self.db.ensure_shared_albums_source()
         with self._state_lock:
             self._shared_stream_albums = album_map
 
         meta_changed = self.db.sync_albums_metadata("icloud_shared", album_rows)
         if meta_changed > 0:
             self._emit({"event": "albums_updated"})
+
+        return album_map
+
+    def _sync_shared_albums(
+        self, shared_lib: Any, *, mode: str = "incremental",
+        discovered: dict[str, Any] | None = None,
+    ) -> None:
+        if self._sync_stopping():
+            return
+        if discovered is None:
+            discovered = self._discover_shared_albums(shared_lib)
+        if discovered is None or self._sync_stopping():
+            return
+        album_map = discovered
+        existing_tags = self.db.get_album_sync_tags("icloud_shared")
+        v2_state = self.db.get_zone_state(SHARED_STREAM_SYNC_SENTINEL, source_id="icloud_shared")
+        need_count_verify = mode == "full" or v2_state is None or not v2_state.initial_crawl_done
+        existing_counts = self.db.get_album_counts("icloud_shared") if need_count_verify else {}
 
         all_ok = True
         for aid, alb in album_map.items():

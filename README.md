@@ -32,6 +32,7 @@ Cached photos remain available offline.
 - Explore photo locations and search places using a bundled offline map.
 - Inspect camera, exposure, location and file information.
 - Copy photos, drag media into other apps, or export originals.
+- Show album and folder titles first on initial sync, then fill in photos and memberships.
 - Cache thumbnails and download full-size media on demand. Automatic cache limits
   adapt to disk space; adjust them in Diagnostics (`D`).
 - Follow the live Omarchy theme in light or dark mode (and your desktop's

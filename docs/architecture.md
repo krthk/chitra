@@ -377,6 +377,28 @@ and the new-photos count, read partial indexes from migration 009 with `INDEXED 
 because SQLite's planner otherwise picks the `is_deleted`/`is_hidden` sort index and
 scans every row.
 
+### First-sync discovery order
+
+After library discovery, initial/full or interrupted sync lists user albums and
+folders and Shared Albums, commits their metadata, and emits `albums_updated`
+before crawling photo zones. The existing background album reader can show the
+sidebar titles even with an empty photo catalog. Discovery results are reused
+for later membership sync; they do not mark membership checkpoints complete.
+Photo metadata still crawls newest-first, followed by album membership and
+backfills, while the bounded download workers serve thumbnails independently.
+Failed or cancelled listings leave cached album metadata and membership intact.
+Discovery emits the existing `albums` busy phase before network requests. A zone
+delta that changes albums invalidates an early listing and triggers rediscovery
+before completing membership. Discovering a new or restored user album atomically
+invalidates the cross-zone relation cursor, so relations skipped before that album
+was known can be replayed even after interruption/restart. Unchanged albums and
+renames retain the cursor. This recovery may require a full relation scan for the
+newly discovered album set; ordinary incremental refreshes keep their cursor.
+Steady incremental sync still lists user albums only when dirty or unfinished and
+processes photo-zone deltas before listing Shared Albums. Shared Albums retain
+their change-tag skip, but a reactivated album clears its stored tag atomically so
+its deleted memberships are fetched again even if the remote tag is unchanged.
+
 ### Schema Migrations (F0.3)
 
 The schema is defined only by the numbered SQL files in `share/migrations/NNN_name.sql`. `PRAGMA user_version` records the last one applied. Both processes run the same files with the same rules: C++ `SchemaMigrations` (`src/schemamigrations.*`, called from `CatalogDb::open`) and Python `chitra_sync.schema` (called from `SyncDatabase.__init__`).

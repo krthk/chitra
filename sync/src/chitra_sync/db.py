@@ -17,6 +17,9 @@ from typing import Any, Iterable, Iterator
 from . import schema
 
 
+ALBUM_RELATIONS_ZONE_KEY = "PrimarySync:AlbumRelations"
+
+
 CACHE_TIER_DIRS = {
     "thumb": "thumbs", "preview": "previews", "preview_source": "preview-sources",
     "display": "display", "original": "originals", "video": "videos",
@@ -822,6 +825,17 @@ class SyncDatabase:
         ]
         with self._write() as cur:
             before = self._conn.total_changes
+            if source_id == "icloud":
+                known = {str(r[0]) for r in cur.execute(
+                    "SELECT album_id FROM albums WHERE source_id = ? AND kind = 'album' AND is_deleted = 0",
+                    (source_id,),
+                )}
+                if any(a.kind == "album" and not a.is_deleted and a.album_id not in known for a in batch):
+                    # Relations for an album absent from an earlier listing may
+                    # already be behind the cursor. Rewind atomically with its
+                    # discovery so interruption/restart cannot lose that history.
+                    cur.execute("DELETE FROM sync_zones WHERE source_id = ? AND zone_name = ?",
+                                (source_id, ALBUM_RELATIONS_ZONE_KEY))
             if params:
                 cur.executemany(
                     """
@@ -839,7 +853,8 @@ class SyncDatabase:
                         sort_ascending = excluded.sort_ascending,
                         cover_asset_id = CASE WHEN excluded.cover_asset_id != '' THEN excluded.cover_asset_id ELSE albums.cover_asset_id END,
                         item_count = CASE WHEN excluded.item_count > 0 THEN excluded.item_count ELSE albums.item_count END,
-                        sync_tag = CASE WHEN excluded.sync_tag != '' THEN excluded.sync_tag ELSE albums.sync_tag END,
+                        sync_tag = CASE WHEN albums.is_deleted != 0 THEN excluded.sync_tag
+                                        WHEN excluded.sync_tag != '' THEN excluded.sync_tag ELSE albums.sync_tag END,
                         is_deleted = excluded.is_deleted,
                         updated_epoch_ms = CASE WHEN excluded.updated_epoch_ms > 0 THEN excluded.updated_epoch_ms ELSE albums.updated_epoch_ms END
                     WHERE
