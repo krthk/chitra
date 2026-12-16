@@ -11,6 +11,9 @@
 
 #include "singleinstance.h"
 
+#include <pwd.h>
+#include <unistd.h>
+
 using chitra::SingleInstance;
 
 namespace {
@@ -65,6 +68,31 @@ private slots:
         QVERIFY(here.startsWith(QLatin1String("org.chitra.Chitra.")));
         QVERIFY(here != other);
         QCOMPARE(SingleInstance::serviceName(), here);
+    }
+
+    void onlyTheAccountsOwnCatalogGetsThePlainName() {
+        // serviceName() only reads paths: nothing here touches the real catalog.
+        const QByteArray savedHome = qgetenv("HOME");
+        const QByteArray savedData = qgetenv("XDG_DATA_HOME");
+        const QByteArray accountHome = getpwuid(getuid())->pw_dir;
+
+        // The installed app: the login's home, XDG_DATA_HOME unset or pointing at the default.
+        qputenv("HOME", accountHome);
+        qunsetenv("XDG_DATA_HOME");
+        const QString installed = SingleInstance::serviceName();
+        qputenv("XDG_DATA_HOME", accountHome + "/.local/share/");
+        const QString installedExplicit = SingleInstance::serviceName();
+        // A QA run: a private HOME, so the same relative path names another catalog.
+        qputenv("HOME", m_dataHome.path().toUtf8());
+        qunsetenv("XDG_DATA_HOME");
+        const QString privateHome = SingleInstance::serviceName();
+
+        qputenv("HOME", savedHome);
+        qputenv("XDG_DATA_HOME", savedData);
+        QCOMPARE(installed, QStringLiteral("org.chitra.Chitra"));
+        QCOMPARE(installedExplicit, QStringLiteral("org.chitra.Chitra"));
+        QVERIFY(privateHome.startsWith(QLatin1String("org.chitra.Chitra.i")));
+        QVERIFY(SingleInstance::serviceName().startsWith(QLatin1String("org.chitra.Chitra.i")));
     }
 
     void launchWithNobodyRunningHasNothingToForwardTo() {
