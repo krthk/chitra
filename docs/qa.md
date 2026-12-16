@@ -119,6 +119,12 @@ as a PR that bumps `ci/arch-snapshot`, never as a surprise on an unrelated PR. E
 scorecard names the snapshot and a hash of the installed package list
 (`packages.txt` in the evidence); host runs say "unpinned".
 
+CI caches the downloaded packages (`/var/cache/pacman/pkg`) so a job rarely needs
+archive.archlinux.org. The floating `archlinux:base` image moves, so which packages must
+be downgraded to the snapshot moves too; the setup step logs how many packages the
+cache lacked, and a push to `master` saves a new cache whenever it was missing any.
+If setup fails, the next step probes the archive and logs the HTTP status and timings.
+
 Locally the image is built with podman (docker works too) from `ci/Containerfile` and
 tagged by the contents of `ci/`. The checkout is mounted at its own path, so
 container builds live in `build/container/` with their own sidecar venv and ccache,
