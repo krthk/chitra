@@ -4987,6 +4987,108 @@ private slots:
         QCOMPARE(backend.allCount(), 3);
     }
 
+    // Q28: a media-type row shows exactly the library photos with that media_kinds bit,
+    // newest first; hidden, deleted and Shared Album photos stay out of views and counts.
+    void mediaTypeViewsFilterByKindAndCount() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir, false);
+        QDir().mkpath(opts.dataDir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            QVERIFY(db.upsertSource({"icloud_shared", "icloud_shared", "Shared Albums", "{}", 0, 0}));
+            auto makeAsset = [](const QString &sid, const QString &aid, int n) {
+                chitra::LightAsset a;
+                a.sourceId = sid;
+                a.assetId = aid;
+                a.filename = aid + ".jpg";
+                a.localDay = 20260600 + n;
+                a.captureEpochMs = 1780272000000LL + n * 86400000LL;
+                a.width = 400;
+                a.height = 300;
+                return a;
+            };
+            QVERIFY(db.syncLocalAssets("icloud", {
+                makeAsset("icloud", "plain", 1), makeAsset("icloud", "pano", 2), makeAsset("icloud", "live-burst", 3),
+                makeAsset("icloud", "slomo", 4), makeAsset("icloud", "pano-hidden", 5),
+                makeAsset("icloud", "pano-deleted", 6), makeAsset("icloud", "gif", 7),
+            }));
+            QVERIFY(db.syncLocalAssets("icloud_shared", {makeAsset("icloud_shared", "shared-pano", 8)}));
+        }
+        using namespace chitra;
+        QVERIFY(execSql(dbPath, QByteArray(
+            "UPDATE assets SET media_kinds = CASE asset_id"
+            " WHEN 'pano' THEN ") + QByteArray::number(MediaPanorama)
+            + " WHEN 'live-burst' THEN " + QByteArray::number(MediaLive | MediaBurst)
+            + " WHEN 'slomo' THEN " + QByteArray::number(MediaVideo | MediaSlomo)
+            + " WHEN 'pano-hidden' THEN " + QByteArray::number(MediaPanorama)
+            + " WHEN 'pano-deleted' THEN " + QByteArray::number(MediaPanorama)
+            + " WHEN 'gif' THEN " + QByteArray::number(MediaAnimated)
+            + " WHEN 'shared-pano' THEN " + QByteArray::number(MediaPanorama) + " ELSE 0 END;"
+            "UPDATE assets SET is_hidden = 1 WHERE asset_id = 'pano-hidden';"
+            "UPDATE assets SET is_deleted = 1 WHERE asset_id = 'pano-deleted';"));
+
+        Backend backend(opts, new FakeFilePicker);
+        QAbstractItemModelTester tester(backend.rowModel(), QAbstractItemModelTester::FailureReportingMode::QtTest);
+        QTRY_COMPARE(backend.allCount(), 5);
+        // Counts per kind, in bit order: video, live, portrait, panorama, time-lapse, slo-mo,
+        // burst, screenshot, animated.
+        QTRY_COMPARE(backend.mediaKindCounts(), QVariantList({1, 1, 0, 1, 0, 1, 1, 0, 1}));
+
+        const auto shownIds = [&] {
+            QStringList ids;
+            for (int i = 0; i < backend.totalCount(); ++i)
+                ids << backend.rowModel()->assetAt(i).value("assetId").toString();
+            return ids;
+        };
+        backend.setView("panoramas");
+        QCOMPARE(backend.activeView(), QString("panoramas"));
+        QTRY_COMPARE(backend.totalCount(), 1);
+        QCOMPARE(shownIds(), QStringList({"pano"}));
+        QCOMPARE(backend.allCount(), 5);
+        QCOMPARE(backend.backTarget().value("kind").toString(), QString("all"));
+
+        backend.setView("bursts");
+        QTRY_COMPARE(shownIds(), QStringList({"live-burst"}));
+        QCOMPARE(backend.backTarget().value("kind").toString(), QString("media"));
+        QCOMPARE(backend.backTarget().value("view").toString(), QString("panoramas"));
+        backend.setView("live");
+        QTRY_COMPARE(shownIds(), QStringList({"live-burst"}));
+        backend.setView("slomo");
+        QTRY_COMPARE(shownIds(), QStringList({"slomo"}));
+        backend.setView("videos");
+        QTRY_COMPARE(shownIds(), QStringList({"slomo"}));
+        backend.setView("animated");
+        QTRY_COMPARE(shownIds(), QStringList({"gif"}));
+        backend.setView("portrait");
+        QTRY_COMPARE(backend.totalCount(), 0);
+
+        backend.goBack();
+        QCOMPARE(backend.activeView(), QString("animated"));
+        QTRY_COMPARE(shownIds(), QStringList({"gif"}));
+
+        // Media types are library-wide like their counts: opened from a source, they drop
+        // it rather than show that source's panoramas (here a Shared Album one) under a
+        // count that excludes them. Picking a source from a media type shows its photos.
+        backend.setSourceFilter("icloud_shared");
+        QTRY_COMPARE(shownIds(), QStringList({"shared-pano"}));
+        backend.setView("panoramas");
+        QCOMPARE(backend.activeSourceId(), QString());
+        QTRY_COMPARE(shownIds(), QStringList({"pano"}));
+        backend.setSourceFilter("icloud_shared");
+        QCOMPARE(backend.activeView(), QString("all"));
+        QTRY_COMPARE(shownIds(), QStringList({"shared-pano"}));
+        backend.setView("panoramas");
+        QTRY_COMPARE(shownIds(), QStringList({"pano"}));
+
+        // An unknown view still falls back to All Photos.
+        backend.setView("selfies");
+        QCOMPARE(backend.activeView(), QString("all"));
+        QTRY_COMPARE(backend.totalCount(), 5);
+    }
+
     void mapZoomOutStopsAtOneWorldAndStillPans() {
         QTemporaryDir dir;
         chitra::MapController map(dir.filePath("catalog.db"), dir.path(), nullptr, true);

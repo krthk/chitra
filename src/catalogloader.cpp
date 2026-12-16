@@ -61,11 +61,15 @@ CatalogCounts CatalogLoader::readCounts(const CatalogFilter &filter, int total, 
         c.favorites = m_db->countAssets(QString(), true, filter.includeLocal);
         c.newSince = m_db->countNewSince(QString(), newCutoffMs, filter.includeLocal, &c.newestAddedMs);
     } else {
-        c.all = filter.favoritesOnly ? m_db->countAssets(filter.sourceId, false, filter.includeLocal) : total;
-        c.favorites = filter.favoritesOnly ? total : m_db->countAssets(filter.sourceId, true, filter.includeLocal);
+        // The view's own total stands in for the count it is; the others are read.
+        const bool favoritesView = filter.favoritesOnly && filter.mediaKinds == 0;
+        const bool allView = !filter.favoritesOnly && filter.mediaKinds == 0;
+        c.all = allView ? total : m_db->countAssets(filter.sourceId, false, filter.includeLocal);
+        c.favorites = favoritesView ? total : m_db->countAssets(filter.sourceId, true, filter.includeLocal);
         c.newSince = m_db->countNewSince(filter.sourceId, newCutoffMs, filter.includeLocal, &c.newestAddedMs);
     }
     c.geo = m_db->countGeoAssets(filter.includeLocal);
+    c.mediaKinds = m_db->countMediaKinds(filter.includeLocal);
     c.sources = m_db->listSources();
     return c;
 }

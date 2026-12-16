@@ -364,6 +364,11 @@ over their assets (plus the masters of `.gif` files), tracked in
 `sync_zones.media_kinds_backfilled` / `media_kinds_backfill_rowid`; the pass keeps the
 video and Live Photo bits. Fresh crawls store every bit directly and skip it.
 
+The UI reads the bits only in SQL: a media-type view (`Backend::activeView` keys in
+`kMediaKindViews`, `src/catalogsnapshot.h`) is a `CatalogFilter.mediaKinds` load like
+Favorites, and the sidebar counts come from one pass on the loader thread
+(`CatalogDb::countMediaKinds`). `LightAsset` doesn't carry them.
+
 ### Schema Migrations (F0.3)
 
 The schema is defined only by the numbered SQL files in `share/migrations/NNN_name.sql`. `PRAGMA user_version` records the last one applied. Both processes run the same files with the same rules: C++ `SchemaMigrations` (`src/schemamigrations.*`, called from `CatalogDb::open`) and Python `chitra_sync.schema` (called from `SyncDatabase.__init__`).

@@ -80,10 +80,41 @@ struct DayGroup {
     int count = 0;
 };
 
-// The UI read filter (All/Favorites/Album, source, and whether parked local folders show).
+// assets.media_kinds bits, one per sidebar media type (docs/architecture.md). The sidecar
+// writes them (MEDIA_* in sync/src/chitra_sync/server.py); never renumber one.
+enum MediaKind : int {
+    MediaVideo = 1 << 0,
+    MediaLive = 1 << 1,
+    MediaPortrait = 1 << 2,
+    MediaPanorama = 1 << 3,
+    MediaTimelapse = 1 << 4,
+    MediaSlomo = 1 << 5,
+    MediaBurst = 1 << 6,
+    MediaScreenshot = 1 << 7,
+    MediaAnimated = 1 << 8,
+};
+constexpr int kMediaKindCount = 9;
+
+// The view key of each media kind, in bit order; Backend::activeView uses these.
+inline constexpr const char *kMediaKindViews[kMediaKindCount] = {
+    "videos", "live", "portrait", "panoramas", "timelapse", "slomo", "bursts", "screenshots", "animated",
+};
+
+// The media_kinds bit a view shows, or 0 when the view isn't a media type.
+inline int mediaKindForView(const QString &view) {
+    for (int i = 0; i < kMediaKindCount; ++i) {
+        if (view == QLatin1String(kMediaKindViews[i]))
+            return 1 << i;
+    }
+    return 0;
+}
+
+// The UI read filter (All/Favorites/media type/Album, source, and whether parked local
+// folders show).
 struct CatalogFilter {
     QString sourceId;
     bool favoritesOnly = false;
+    int mediaKinds = 0; // non-zero: only assets with one of these MediaKind bits
     bool includeLocal = true;
     QString albumSourceId;
     QString albumId;
@@ -92,7 +123,7 @@ struct CatalogFilter {
 
     bool operator==(const CatalogFilter &o) const {
         return sourceId == o.sourceId && favoritesOnly == o.favoritesOnly
-            && includeLocal == o.includeLocal
+            && mediaKinds == o.mediaKinds && includeLocal == o.includeLocal
             && albumSourceId == o.albumSourceId && albumId == o.albumId;
     }
 };
@@ -105,6 +136,7 @@ struct CatalogCounts {
     int newSince = 0;
     qint64 newestAddedMs = 0; // latest added time among the newSince photos
     int geo = 0;
+    QVector<int> mediaKinds; // library-wide count per MediaKind bit, in bit order
     QVector<SourceInfo> sources; // sidebar sources with live item counts
 };
 

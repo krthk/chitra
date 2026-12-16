@@ -397,6 +397,14 @@ def _write_language(session: Path, lang: str) -> None:
     target.write_text(lang + "\n")
 
 
+def _media_kinds(entry: dict) -> int:
+    """assets.media_kinds as sync would store it (bits in docs/architecture.md): the pack's
+    videos and Live Photos, and its one wide panorama."""
+    kind = entry["kind"]
+    wide = kind == "photo" and entry["width"] >= 2 * entry["height"]
+    return (1 if kind == "video" else 0) | (2 if kind == "live" else 0) | (8 if wide else 0)
+
+
 def _asset_filename(idx: int, entry: dict) -> str:
     cam_make = entry.get("camera", {}).get("make", "")
     kind = entry.get("kind", "photo")
@@ -508,11 +516,12 @@ def build_showcase_profile(
             db.execute(
                 "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, "
                 "tz_offset_sec, local_day, added_epoch_ms, is_favorite, is_hidden, is_deleted, "
-                "is_live_photo, has_adjustments, edited_checksum, local_path, latitude, longitude, duration_ms) "
-                "VALUES ('icloud', ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 0, '', '', ?, ?, ?)",
+                "is_live_photo, has_adjustments, edited_checksum, local_path, latitude, longitude, duration_ms, "
+                "media_kinds) "
+                "VALUES ('icloud', ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 0, '', '', ?, ?, ?, ?)",
                 (asset_id, zone, master_id, capture_ms, tz_sec, local_day, capture_ms,
                  int(bool(entry.get("favorite"))), int(is_live),
-                 entry.get("latitude"), entry.get("longitude"), duration_ms),
+                 entry.get("latitude"), entry.get("longitude"), duration_ms, _media_kinds(entry)),
             )
             db.execute(
                 "INSERT OR REPLACE INTO cache_entries (cache_key, tier, rel_path, size_bytes, last_access_epoch_ms) "
