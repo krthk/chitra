@@ -153,6 +153,8 @@ class Side:
         copy_tree(self.fixture / "cache", self.run_dir / "xdg-cache" / "chitra")
         # Catalog accounting includes ~13 GB of thumbnails. Pin both builds above
         # that size so Auto on a small tmpfs cannot evict the browsing workload.
+        # settings.ini, not config.toml: a base from before config.toml reads only
+        # settings.ini, and a newer build moves the key into its config.toml.
         with (self.run_dir / "xdg-data/chitra/settings.ini").open("a", encoding="utf-8") as settings:
             settings.write("\n[cache]\nlimit_gb=1000\n")
 
