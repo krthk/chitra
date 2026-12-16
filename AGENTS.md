@@ -196,6 +196,7 @@ only after the change has landed):
 | Sidecar crawl, `changes/zone`, download queue, catalog writes | `bin/sync-scale` | a few minutes |
 | Schema migration | Tier 4 covers it (`chitra_migration_tests`, `test_schema.py`, installed-migrations); also open an old synthetic catalog | — |
 | Docs only | No tests; review content and links | — |
+| Any change with new or edited files | `python scripts/publication_check.py files` (CI's *Publication & dependencies* job; `./bin/test` doesn't run it). It rejects home-directory-shaped paths even in synthetic fixtures | < 1 s |
 
 Rules that keep this cheap and honest:
 
