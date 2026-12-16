@@ -2789,7 +2789,20 @@ private slots:
         QMetaObject::invokeMethod(spinBox, "valueModified");
         QTRY_COMPARE(ui.backend->cacheLimitGb(), target);
         QTRY_VERIFY(saved().contains("limit_gb = " + QByteArray::number(target)));
-        const int edited = qMax(inForce, target) + 5; // unlike the app's own value and Auto's
+        // By keyboard: Tab from Auto into the number, type a new one, Return commits it.
+        const int typed = 17;
+        autoBox->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Tab);
+        QTRY_VERIFY(spinBox->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_A, Qt::ControlModifier);
+        for (const QChar digit : QString::number(typed))
+            pressChar(ui.window, char(digit.unicode()));
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE(ui.backend->cacheLimitGb(), typed);
+        QTRY_VERIFY(saved().contains("limit_gb = " + QByteArray::number(typed)));
+        QVERIFY(spinBox->hasActiveFocus());
+        QVERIFY(dialog->property("opened").toBool()); // Return didn't close the sheet
+        const int edited = qMax(inForce, typed) + 5; // unlike the app's own value and Auto's
         {
             QFile config(configPath);
             QVERIFY(config.open(QIODevice::WriteOnly | QIODevice::Truncate));
