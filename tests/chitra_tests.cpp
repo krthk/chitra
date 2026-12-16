@@ -4934,6 +4934,101 @@ private slots:
         QCOMPARE(uploadCommands().size(), sent);
     }
 
+    // What review of #242 found: pastes in the same second, pasted image data keeping an old
+    // EXIF date, an Undo offered after the sidecar stopped, and an old account's queue
+    // surviving a library switch.
+    void uploadsKeepTheirPromisesWhenThingsGoWrong() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString script = dir.filePath("upload.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        opts.autoStartICloud = true;
+        opts.syncExecutable = script;
+        opts.icloudWrites = true;
+        const QString mode = script.left(script.size() - 3) + ".mode";
+        chitra::Backend backend(opts, new FakeFilePicker);
+        chitra::UploadController *uploads = backend.uploads();
+        QTRY_VERIFY(backend.canUpload());
+
+        // Camera JPEG data, pasted twice within a second: two files, both dated now.
+        TiffWriter w{true};
+        const QByteArray jpeg = jpegWithApp1(tinyJpeg(), w.build({}, {w.ascii(0x9003, "2015:01:02 03:04:05")}));
+        const auto pasteJpeg = [&] {
+            auto *mime = new QMimeData;
+            mime->setData("image/jpeg", jpeg);
+            QGuiApplication::clipboard()->setMimeData(mime);
+            uploads->paste();
+        };
+        const qint64 before = QDateTime::currentMSecsSinceEpoch();
+        const auto sentFiles = [&] {
+            QJsonArray out;
+            for (const QByteArray &line : readFile(script.left(script.size() - 3) + ".commands").split('\n')) {
+                const QJsonObject o = QJsonDocument::fromJson(line).object();
+                if (o.value("cmd").toString() == "upload")
+                    for (const QJsonValue &f : o.value("files").toArray())
+                        out.append(f);
+            }
+            return out;
+        };
+        pasteJpeg();
+        QTRY_COMPARE(sentFiles().size(), 1);
+        pasteJpeg();
+        QTRY_COMPARE(sentFiles().size(), 2);
+        const QJsonArray sent = sentFiles();
+        QVERIFY(sent[0]["path"].toString() != sent[1]["path"].toString());
+        for (const QJsonValue &f : sent)
+            QVERIFY2(qint64(f["capture_ms"].toDouble()) >= before - 1000, "pasted data keeps its EXIF date");
+
+        // Another account's library: nothing waiting belongs to it any more.
+        QVERIFY(write(mode, "clear"));
+        backend.refreshNow();
+        QTRY_COMPARE(uploads->pendingCount(), 0);
+        QVERIFY(uploads->undoText().isEmpty());
+
+        // The sidecar stops with a batch in its Undo window: Undo can't reach it, so it isn't offered.
+        pasteJpeg();
+        QTRY_VERIFY(!uploads->undoText().isEmpty());
+        QVERIFY(write(mode, "exit"));
+        backend.refreshNow();
+        QTRY_VERIFY(uploads->undoText().isEmpty());
+        QVERIFY(!uploads->undo());
+    }
+
+    // Without a sidecar (offline, or before it starts) the queue still shows from the catalog:
+    // failures, paused badges and a queued video that plays from its file.
+    void uploadsWaitingInTheCatalogShowWithoutASidecar() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+        }
+        const QString clip = dir.filePath("clip.mov");
+        QVERIFY(write(clip, "synthetic movie"));
+        QVERIFY(execSql(dbPath, ("INSERT INTO sources (source_id, kind, label) VALUES ('upload', 'upload', 'Uploads');"
+                                 "INSERT INTO upload_queue (upload_id, path, state, error_code, created_ms) VALUES"
+                                 " (4, '" + clip + "', 'queued', '', 1), (5, '/gone.jpg', 'failed', 'file_missing', 1);"
+                                 "INSERT INTO masters (source_id, master_id, filename, item_type) VALUES"
+                                 " ('upload', 'u4', 'clip.mov', 'video'), ('upload', 'u5', 'gone.jpg', 'image');"
+                                 "INSERT INTO assets (source_id, asset_id, master_id, capture_epoch_ms, local_day, media_kinds) VALUES"
+                                 " ('upload', 'u4', 'u4', 1757678400000, 20250912, 1),"
+                                 " ('upload', 'u5', 'u5', 1757592000000, 20250911, 0);").toUtf8()));
+        chitra::Backend backend(opts, new FakeFilePicker);
+        chitra::UploadController *uploads = backend.uploads();
+        QTRY_COMPARE(uploads->pendingCount(), 1);
+        QCOMPARE(uploads->failedCount(), 1);
+        QCOMPARE(uploads->tileStates().value("u4").toString(), QString("paused"));
+        QCOMPARE(uploads->tileStates().value("u5").toString(), QString("failed"));
+        QTRY_COMPARE(backend.totalCount(), 2);
+        backend.openViewer(0); // the newest: the video
+        QTRY_COMPARE(backend.viewerMediaUrl(), QUrl::fromLocalFile(clip).toString());
+    }
+
     void uploadsAreRefusedWithTheReasonWhileWritesAreOff() {
         QTemporaryDir dir;
         auto opts = backendOptions(dir);

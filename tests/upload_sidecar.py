@@ -4,7 +4,7 @@
 It speaks the v8 upload commands and keeps the queue and placeholders with the real
 sidecar's SyncDatabase methods (CHITRA_TEST_SYNC_SRC names sync/src), so the UI sees the
 rows chitra-sync would write. Nothing reaches iCloud: a released file "uploads" by becoming
-an ordinary iCloud asset, or fails when <script>.mode says "fail".
+an ordinary iCloud asset, or fails when <script>.mode says "fail" (see sync_start for the rest).
 """
 
 import json
@@ -92,5 +92,17 @@ for line in sys.stdin:
         for row in gone:
             state(row, "discarded")
         emit({"event": "catalog_batch", "inserted": 0, "updated": 0, "deleted": len(gone)})
+    elif command == "sync_start":
+        # <script>.mode can stand in for what a real sidecar does on its own: "clear" replaces
+        # the library (another account), "exit" crashes.
+        mode_file = script.with_suffix(".mode")
+        mode = mode_file.read_text().strip() if mode_file.exists() else ""
+        if mode == "clear":
+            mode_file.unlink()
+            db.clear_icloud_library()
+            emit({"event": "library_cleared"})
+        elif mode == "exit":
+            mode_file.unlink()
+            sys.exit(3)
     elif command == "shutdown":
         break

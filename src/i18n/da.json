@@ -361,5 +361,7 @@
   "Add %Ln files to “%1”?": { "one": "Vil du tilføje %Ln fil til “%1”?", "other": "Vil du tilføje %Ln filer til “%1”?" },
   "Add %Ln files from “%1” to “%2”?": { "one": "Vil du tilføje %Ln fil fra “%1” til “%2”?", "other": "Vil du tilføje %Ln filer fra “%1” til “%2”?" },
   "Adding %Ln files to “%1”": { "one": "Tilføjer %Ln fil til “%1”", "other": "Tilføjer %Ln filer til “%1”" },
-  "Drop to add %Ln items to “%1”": { "one": "Slip for at føje %Ln element til “%1”", "other": "Slip for at føje %Ln elementer til “%1”" }
+  "Drop to add %Ln items to “%1”": { "one": "Slip for at føje %Ln element til “%1”", "other": "Slip for at føje %Ln elementer til “%1”" },
+  "Answer the open question first, then add these files again.": "Besvar det åbne spørgsmål først, og tilføj så filerne igen.",
+  "Left out %Ln files still on their way to iCloud.": { "one": "Udelod %Ln fil, der stadig er på vej til iCloud.", "other": "Udelod %Ln filer, der stadig er på vej til iCloud." }
 }

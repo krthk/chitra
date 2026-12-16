@@ -421,6 +421,7 @@ private:
         ExportSingleFile,
         ExportBatchDirectory,
         ImportFolder,
+        ImportFiles,
     };
 
     struct RemapResult {
@@ -525,6 +526,7 @@ private:
     void setError(const QString &msg);
     bool dropUploadPlaceholders(QVector<LightAsset> &assets);
     void followUploadedPhoto(qint64 uploadId, const QString &assetId);
+    QString m_viewerReplacedKey; // the placeholder the open viewer showed, until the next reload
     void onDragAssetReady(const QString &key, CacheTier tier, const QString &localPath);
     void onDragAssetFailed(const QString &key, CacheTier tier, const QString &reason);
     void stageDragOut();

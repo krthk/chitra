@@ -261,8 +261,8 @@ void Backend::initialize(bool autoStartICloud) {
         }
     });
     connect(m_filePicker, &FilePicker::filesPicked, this, [this](const QStringList &paths) {
-        m_pickerPurpose = PickerPurpose::None;
-        m_uploads->addPicked(paths);
+        if (std::exchange(m_pickerPurpose, PickerPurpose::None) == PickerPurpose::ImportFiles)
+            m_uploads->addPicked(paths);
     });
     connect(m_filePicker, &FilePicker::savePathPicked, this, [this](const QString &path) {
         const PickerPurpose purpose = m_pickerPurpose;
@@ -293,12 +293,18 @@ void Backend::initialize(bool autoStartICloud) {
             [this](const QString &msg) { setNotice(msg); },
             [this](const QString &msg) { setError(msg); },
             [this] {
-                m_pickerPurpose = PickerPurpose::None;
+                if (m_pickerPurpose != PickerPurpose::None)
+                    return false; // a file dialog is already open
+                m_pickerPurpose = PickerPurpose::ImportFiles;
                 m_filePicker->openFiles(tr("Add to iCloud"));
+                return true;
             },
             [this] {
+                if (m_pickerPurpose != PickerPurpose::None)
+                    return false;
                 m_pickerPurpose = PickerPurpose::ImportFolder;
                 m_filePicker->pickDirectory(tr("Add Folder to iCloud"));
+                return true;
             },
             [this](const QString &albumId, QString *why) -> QString {
                 const QString cannot = tr("This album can’t take photos. Choose an album of your own.");
@@ -320,6 +326,16 @@ void Backend::initialize(bool autoStartICloud) {
             },
         });
     m_uploads->setSource(m_icloudSource.get());
+    // What the catalog says is waiting, for badges and the status popup before (or without) a sidecar.
+    m_ioPool.start([db = &m_db, uploads = QPointer<UploadController>(m_uploads.get())] {
+        QVector<UploadController::PendingUpload> rows;
+        for (const auto &[id, path, state, code] : db->pendingUploads())
+            rows.push_back({id, path, state, code});
+        QMetaObject::invokeMethod(qApp, [uploads, rows] {
+            if (uploads)
+                uploads->restore(rows);
+        }, Qt::QueuedConnection);
+    });
     connect(m_icloudSource.get(), &ICloudSource::uploadReplaced, this, &Backend::followUploadedPhoto);
     if (settings.value(QStringLiteral("cache/prepare_previews"), true).toBool()) {
         m_previews = std::make_unique<PreviewPreparation>(m_db.dbPath(), m_opts.cacheDir);
@@ -1026,7 +1042,7 @@ void Backend::applyCounts(const CatalogCounts &counts, bool assetsChanged) {
     }
 
     rebuildSourcesList(counts.sources);
-    const QString prevViewerKey = m_viewer.key;
+    const QString prevViewerKey = m_viewerReplacedKey.isEmpty() ? m_viewer.key : std::exchange(m_viewerReplacedKey, {});
     const bool prevViewerOpen = m_viewerOpen;
     const RemapResult remap = remapKeysAfterReload(assetsChanged);
 
@@ -2150,7 +2166,8 @@ void Backend::scheduleViewerContentProbe() {
 
 void Backend::requestViewerOriginal() {
     const auto asset = currentViewerLightAsset();
-    if (!asset || asset->isEdited() || asset->isVideo())
+    // A file waiting to upload has no original in iCloud yet; the viewer shows the file itself.
+    if (!asset || asset->isEdited() || asset->isVideo() || asset->sourceId == QLatin1String("upload"))
         return;
     const QString key = asset->compositeKey();
     if (m_viewerOriginalKey == key
@@ -2754,8 +2771,10 @@ void Backend::followUploadedPhoto(qint64 uploadId, const QString &assetId) {
     const QString to = QStringLiteral("icloud|") + assetId;
     if (m_focused.key == from)
         m_focused.key = to;
-    if (m_viewer.key == from)
+    if (m_viewer.key == from) {
         m_viewer.key = to;
+        m_viewerReplacedKey = from; // so the next reload sets the viewer up for the new photo
+    }
     if (m_lastSelectedAnchor.key == from)
         m_lastSelectedAnchor.key = to;
     if (const auto it = m_selectedKeys.constFind(from); it != m_selectedKeys.cend()) {
@@ -2773,6 +2792,8 @@ bool Backend::dropUploadPlaceholders(QVector<LightAsset> &assets) {
     assets.removeIf([](const LightAsset &a) { return a.sourceId == QLatin1String("upload"); });
     if (assets.isEmpty() && before > 0)
         setNotice(tr("This file is still on its way to iCloud."));
+    else if (assets.size() < before)
+        setNotice(tr("Left out %Ln files still on their way to iCloud.", "", int(before - assets.size())));
     return assets.isEmpty();
 }
 

@@ -73,8 +73,9 @@ public:
         std::function<bool()> writesEnabled; // the icloud.writes switch
         std::function<void(const QString &)> notice;
         std::function<void(const QString &)> error;
-        std::function<void()> pickFiles;
-        std::function<void()> pickFolder;
+        // Open a file dialog; false when one is already open.
+        std::function<bool()> pickFiles;
+        std::function<bool()> pickFolder;
         // An album's title if uploads can go into it, else "" with *why set (shared albums,
         // folders, albums that are gone, or album writes unavailable).
         std::function<QString(const QString &albumId, QString *why)> albumTitle;
@@ -89,7 +90,7 @@ public:
     bool uploading() const;
     QString statusText() const;
     QVariantList failed() const;
-    QVariantMap tileStates() const;
+    QVariantMap tileStates() const { return m_tileStates; }
     QString undoText() const { return m_undoText; }
     QString confirmText() const { return m_confirmText; }
 
@@ -103,7 +104,19 @@ public:
     // What the file picker returned, for the album Import was asked for.
     void addPicked(const QStringList &paths) { addPaths(paths, m_pickAlbum); }
 
+    // A drop that carried no files (an image dragged out of a web page): says why.
+    Q_INVOKABLE void dropWithoutFiles();
+    // Uploads the catalog still holds, for when no sidecar has said (offline, or before it starts).
+    struct PendingUpload {
+        qint64 uploadId = 0;
+        QString path;
+        QString state;
+        QString errorCode;
+    };
+    void restore(const QVector<PendingUpload> &rows);
+
     // Takes back the batch still in its Undo window; false when there is none.
+    // Only while the sidecar runs: a stopped one couldn't hear it.
     Q_INVOKABLE bool undo();
     // While the pointer rests on the Undo toast its time stands still; leaving restarts it.
     Q_INVOKABLE void holdUndo(bool held);
@@ -130,6 +143,10 @@ private:
     };
 
     bool refuse(const QString &albumId = {});
+    void update();
+    void reset();
+    bool isPasted(const QString &path) const;
+    void dropPasted(const QVector<uploads::File> &files);
     void scanned(const uploads::Scan &scan, const QString &albumId);
     void send(const QVector<uploads::File> &files, bool hold, const QString &albumId);
     void releaseHeld();
@@ -145,6 +162,8 @@ private:
     Hooks m_hooks;
     ICloudSource *m_source = nullptr;
     QMap<qint64, Item> m_items;
+    QVariantMap m_tileStates;
+    int m_generation = 0; // bumped when the library is replaced
 
     int m_request = 0;                   // the upload command awaiting upload_queued
     QVector<uploads::File> m_requestFiles;

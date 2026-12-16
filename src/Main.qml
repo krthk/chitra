@@ -1034,12 +1034,16 @@ ApplicationWindow {
                 }
             }
         }
+        // Files are always copied, never moved: the source keeps its originals. An image
+        // dragged out of a web page (no file) is taken only to say why it can't be added.
         onEntered: drag => {
-            if (drag.source || !drag.hasUrls) {
+            const image = drag.formats.some(f => f.startsWith("image/"))
+            if (drag.source || !(drag.supportedActions & Qt.CopyAction) || !(drag.hasUrls || image)) {
                 drag.accepted = false
                 return
             }
-            itemCount = drag.urls.length
+            itemCount = drag.hasUrls ? drag.urls.length : 1
+            drag.accept(Qt.CopyAction)
             track(drag.x, drag.y)
         }
         onPositionChanged: drag => track(drag.x, drag.y)
@@ -1051,11 +1055,14 @@ ApplicationWindow {
             const target = sidebarTarget
             sidebarTarget = null
             folderOpenTimer.stop()
-            if (drop.source || !drop.hasUrls)
+            if (drop.source || !(drop.supportedActions & Qt.CopyAction))
                 return
-            drop.acceptProposedAction()
+            drop.accept(Qt.CopyAction)
             // A shared album or a folder says why it can't take the files, and nothing is sent.
-            backend.uploads.addUrls(drop.urls, target ? target.albumId : win.uploadAlbum())
+            if (drop.hasUrls)
+                backend.uploads.addUrls(drop.urls, target ? target.albumId : win.uploadAlbum())
+            else
+                backend.uploads.dropWithoutFiles()
         }
         Rectangle {
             objectName: "uploadDropHint"

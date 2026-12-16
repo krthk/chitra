@@ -10,12 +10,13 @@ Item {
     implicitHeight: body.implicitHeight
 
     readonly property bool needsAttention: ["needs_login", "session_expired", "needs_2fa", "adp_blocked", "account_mismatch", "sidecar_missing"].includes(backend.authState)
-    readonly property bool working: (backend.syncBusy && backend.syncPhase !== "scanning") || backend.uploads.uploading
+    // Library updates only: uploads run beside them and never hold up Check now or a pause.
+    readonly property bool working: backend.syncBusy && backend.syncPhase !== "scanning"
     readonly property string coreState: needsAttention ? "attention"
         : backend.authState === "offline" ? "unreachable"
         : backend.authState === "resuming" || backend.authState === "signing_in" || backend.authState === "verifying_2fa" || backend.authState === "clearing_library" ? "syncing"
-        : backend.syncPaused ? (working ? "syncing" : "paused")
-        : working ? "syncing" : "connected"
+        : backend.syncPaused ? (working || backend.uploads.uploading ? "syncing" : "paused")
+        : working || backend.uploads.uploading ? "syncing" : "connected"
     readonly property color stateColor: coreState === "attention"
         ? (theme.light ? Qt.darker(theme.colors.yellow || theme.accent, 1.7) : theme.colors.yellow || theme.accent)
         : coreState === "syncing" ? theme.accent : theme.foreground
@@ -226,7 +227,8 @@ Item {
         property bool fromKeyboard: false
         property bool authenticateOnClose: false
         function actions() {
-            return [attentionAction, uploadRetryAction, uploadDiscardAction, refreshAction, updatesAction]
+            // In the order the popup shows them.
+            return [uploadRetryAction, uploadDiscardAction, attentionAction, refreshAction, updatesAction]
                 .filter(action => action.visible && action.enabled)
         }
         function focusAction(index) {

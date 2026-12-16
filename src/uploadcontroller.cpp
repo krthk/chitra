@@ -146,7 +146,9 @@ void UploadController::setSource(ICloudSource *source) {
         return;
     connect(source, &ICloudSource::uploadQueued, this, &UploadController::onQueued);
     connect(source, &ICloudSource::uploadStateChanged, this, &UploadController::onState);
-    connect(source, &ICloudSource::capabilitiesChanged, this, &UploadController::changed);
+    connect(source, &ICloudSource::capabilitiesChanged, this, &UploadController::update);
+    // A new account's library: nothing waiting belongs to it.
+    connect(source, &ICloudSource::libraryCleared, this, &UploadController::reset);
     // A stopped sidecar finishes nothing; the next one says where each file stands.
     connect(source, &ICloudSource::workStopped, this, [this] {
         bool any = false;
@@ -159,9 +161,16 @@ void UploadController::setSource(ICloudSource *source) {
         if (m_request) {
             m_request = 0;
             m_requestFiles.clear();
+            m_requestAlbum.clear();
+        }
+        // Undo can't reach a stopped sidecar, and the next one lets held files go: stop offering it.
+        if (!m_held.isEmpty()) {
+            m_undoTimer.stop();
+            m_held.clear();
+            setUndo({});
         }
         if (any)
-            emit changed();
+            update();
     });
 }
 
@@ -211,16 +220,67 @@ QVariantList UploadController::failed() const {
     return out;
 }
 
-QVariantMap UploadController::tileStates() const {
-    QVariantMap out;
-    const bool canUpload = m_hooks.canUpload();
+// Built once per change, not per tile: every visible placeholder reads it.
+void UploadController::update() {
+    // One file waiting for the network or the library stops the whole queue: all of it is paused.
+    const bool paused = !m_hooks.canUpload() || std::any_of(m_items.cbegin(), m_items.cend(), [](const Item &i) {
+        return i.state == QLatin1String("queued") && !i.code.isEmpty();
+    });
+    QVariantMap states;
     for (auto it = m_items.cbegin(); it != m_items.cend(); ++it) {
         QString state = it->state;
         if (state == QLatin1String("held") || state == QLatin1String("queued"))
-            state = !canUpload || !it->code.isEmpty() ? QStringLiteral("paused") : QStringLiteral("waiting");
-        out.insert(QStringLiteral("u%1").arg(it.key()), state);
+            state = paused ? QStringLiteral("paused") : QStringLiteral("waiting");
+        states.insert(QStringLiteral("u%1").arg(it.key()), state);
     }
-    return out;
+    m_tileStates = states;
+    emit changed();
+}
+
+void UploadController::restore(const QVector<PendingUpload> &rows) {
+    bool any = false;
+    for (const PendingUpload &row : rows) {
+        if (m_items.contains(row.uploadId))
+            continue; // the sidecar already said where it stands
+        m_items.insert(row.uploadId, {row.path, row.state == QLatin1String("failed") ? row.state : QStringLiteral("queued"),
+                                      row.errorCode});
+        any = true;
+    }
+    if (any)
+        update();
+}
+
+void UploadController::reset() {
+    ++m_generation; // scans and pastes still running were for the old library
+    m_undoTimer.stop();
+    m_held.clear();
+    setUndo({});
+    m_confirmFiles.clear();
+    m_confirmAlbum.clear();
+    setConfirm({});
+    m_request = 0;
+    m_requestFiles.clear();
+    m_requestAlbum.clear();
+    m_items.clear();
+    update();
+}
+
+bool UploadController::isPasted(const QString &path) const {
+    return path.startsWith(QDir(m_pasteDir).absolutePath() + QLatin1Char('/'));
+}
+
+// A batch that never reached the queue: a pasted image existed only to be uploaded.
+void UploadController::dropPasted(const QVector<uploads::File> &files) {
+    QStringList gone;
+    for (const uploads::File &f : files) {
+        if (isPasted(f.path))
+            gone << f.path;
+    }
+    if (!gone.isEmpty())
+        m_pool->start([gone] {
+            for (const QString &path : gone)
+                QFile::remove(path);
+        });
 }
 
 qint64 UploadController::uploadIdForAsset(const QString &assetId) const {
@@ -248,6 +308,10 @@ bool UploadController::refuse(const QString &albumId) {
     return true;
 }
 
+void UploadController::dropWithoutFiles() {
+    m_hooks.error(tr("Only files on this computer can be added. Save the image first, then add the file."));
+}
+
 void UploadController::addUrls(const QList<QUrl> &urls, const QString &albumId) {
     QStringList paths;
     for (const QUrl &url : urls) {
@@ -255,7 +319,7 @@ void UploadController::addUrls(const QList<QUrl> &urls, const QString &albumId) 
             paths << url.toLocalFile();
     }
     if (paths.isEmpty() && !urls.isEmpty()) {
-        m_hooks.error(tr("Only files on this computer can be added. Save the image first, then add the file."));
+        dropWithoutFiles();
         return;
     }
     addPaths(paths, albumId);
@@ -265,10 +329,15 @@ void UploadController::addPaths(const QStringList &paths, const QString &albumId
     if (paths.isEmpty() || refuse(albumId))
         return;
     QPointer<UploadController> self(this);
-    m_pool->start([self, paths, albumId] {
+    const int generation = m_generation;
+    m_pool->start([self, paths, albumId, generation] {
         uploads::Scan result = uploads::scan(paths);
-        QMetaObject::invokeMethod(qApp, [self, albumId, result = std::move(result)] {
-            if (self)
+        QMetaObject::invokeMethod(qApp, [self, albumId, generation, result = std::move(result)] {
+            if (!self)
+                return;
+            if (generation != self->m_generation) // the library changed meanwhile
+                self->dropPasted(result.files);
+            else
                 self->scanned(result, albumId);
         }, Qt::QueuedConnection);
     });
@@ -277,15 +346,17 @@ void UploadController::addPaths(const QStringList &paths, const QString &albumId
 void UploadController::importFiles(const QString &albumId) {
     if (refuse(albumId))
         return;
-    m_pickAlbum = albumId;
-    m_hooks.pickFiles();
+    const QString open = std::exchange(m_pickAlbum, albumId);
+    if (!m_hooks.pickFiles())
+        m_pickAlbum = open; // a dialog already open keeps its album
 }
 
 void UploadController::importFolder(const QString &albumId) {
     if (refuse(albumId))
         return;
-    m_pickAlbum = albumId;
-    m_hooks.pickFolder();
+    const QString open = std::exchange(m_pickAlbum, albumId);
+    if (!m_hooks.pickFolder())
+        m_pickAlbum = open; // a dialog already open keeps its album
 }
 
 void UploadController::paste(const QString &albumId) {
@@ -330,19 +401,26 @@ void UploadController::paste(const QString &albumId) {
         m_hooks.notice(tr("Nothing to paste. Copy a photo or a photo file first."));
         return;
     }
-    const QString name = tr("Pasted image") + QLatin1Char(' ')
-        + QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH.mm.ss")) + QLatin1Char('.') + suffix;
-    const QString path = QDir(m_pasteDir).filePath(name);
+    const QString stem = tr("Pasted image") + QLatin1Char(' ')
+        + QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH.mm.ss"));
+    const QString dir = m_pasteDir;
     QPointer<UploadController> self(this);
-    m_pool->start([self, path, bytes, image, albumId] {
-        QDir().mkpath(QFileInfo(path).absolutePath());
-        bool ok = false;
-        if (!bytes.isEmpty()) {
-            QFile file(path);
-            ok = file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
-        } else {
-            ok = image.save(path, "PNG");
+    m_pool->start([self, dir, stem, suffix, bytes, image, albumId] {
+        QDir().mkpath(dir);
+        // A file of its own, even for two pastes in the same second.
+        QFile file;
+        for (int n = 1; n < 1000 && !file.isOpen(); ++n) {
+            file.setFileName(QDir(dir).filePath(stem + (n > 1 ? QStringLiteral(" (%1)").arg(n) : QString())
+                                                + QLatin1Char('.') + suffix));
+            if (file.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+                break;
         }
+        const bool created = file.isOpen();
+        const bool ok = created && (bytes.isEmpty() ? image.save(&file, "PNG") : file.write(bytes) == bytes.size());
+        file.close();
+        const QString path = file.fileName();
+        if (created && !ok)
+            QFile::remove(path);
         QMetaObject::invokeMethod(qApp, [self, path, ok, albumId] {
             if (!self)
                 return;
@@ -366,12 +444,28 @@ void UploadController::scanned(const uploads::Scan &scan, const QString &albumId
             m_hooks.notice(tr("No photos or videos to add."));
         return;
     }
-    if (refuse(albumId))
+    // Image data pasted from another app is dated now, whatever its own EXIF says (Q29).
+    QVector<uploads::File> files = scan.files;
+    for (uploads::File &f : files) {
+        if (isPasted(f.path)) {
+            const QDateTime now = QDateTime::currentDateTime();
+            f.captureMs = now.toMSecsSinceEpoch();
+            f.tzOffsetSec = now.offsetFromUtc();
+        }
+    }
+    if (refuse(albumId)) {
+        dropPasted(files);
         return;
-    if (!scan.folderName.isEmpty() || scan.files.size() > uploads::kConfirmOver) {
-        m_confirmFiles = scan.files;
+    }
+    if (!scan.folderName.isEmpty() || files.size() > uploads::kConfirmOver) {
+        if (!m_confirmFiles.isEmpty()) { // one question at a time
+            m_hooks.notice(tr("Answer the open question first, then add these files again."));
+            dropPasted(files);
+            return;
+        }
+        m_confirmFiles = files;
         m_confirmAlbum = albumId;
-        const int n = int(scan.files.size());
+        const int n = int(files.size());
         QString unused;
         const QString album = albumId.isEmpty() ? QString() : m_hooks.albumTitle(albumId, &unused);
         if (album.isEmpty()) {
@@ -384,7 +478,7 @@ void UploadController::scanned(const uploads::Scan &scan, const QString &albumId
         }
         return;
     }
-    send(scan.files, true, albumId);
+    send(files, true, albumId);
 }
 
 void UploadController::confirm(bool accepted) {
@@ -393,11 +487,14 @@ void UploadController::confirm(bool accepted) {
     setConfirm({});
     if (accepted && !files.isEmpty() && !refuse(albumId))
         send(files, false, albumId); // asked first, so no Undo window as well
+    else
+        dropPasted(files);
 }
 
 void UploadController::send(const QVector<uploads::File> &files, bool hold, const QString &albumId) {
     if (m_request) {
         m_hooks.notice(tr("Still adding the last files. Try again in a moment."));
+        dropPasted(files);
         return;
     }
     QJsonArray json;
@@ -414,6 +511,7 @@ void UploadController::send(const QVector<uploads::File> &files, bool hold, cons
     m_request = m_source ? m_source->upload(json, hold, albumId) : 0;
     if (!m_request) {
         refuse();
+        dropPasted(files);
         return;
     }
     m_requestFiles = files;
@@ -429,6 +527,7 @@ void UploadController::onQueued(int requestId, bool ok, const QString &code, con
     m_request = 0;
     const QVector<uploads::File> files = std::exchange(m_requestFiles, {});
     if (!ok) {
+        dropPasted(files);
         if (code == QLatin1String("writes_unavailable"))
             refuse();
         else if (code == QLatin1String("album_unavailable"))
@@ -442,7 +541,7 @@ void UploadController::onQueued(int requestId, bool ok, const QString &code, con
     // The sidecar answers in the order it was asked, so ids line up with the files.
     for (int i = 0; i < ids.size() && i < files.size(); ++i)
         m_items.insert(ids.at(i), {files.at(i).path, hold ? QStringLiteral("held") : QStringLiteral("queued"), {}});
-    emit changed();
+    update();
     if (hold) {
         m_held = ids;
         QString unused;
@@ -463,9 +562,9 @@ void UploadController::onState(qint64 id, const QString &state, const QString &c
         else if (state == QLatin1String("duplicate"))
             m_hooks.notice(tr("%1 is already in iCloud.").arg(QFileInfo(file).fileName()));
         // A pasted image only existed to be uploaded.
-        if (!file.isEmpty() && file.startsWith(QDir(m_pasteDir).absolutePath() + QLatin1Char('/')))
+        if (!file.isEmpty() && isPasted(file))
             m_pool->start([file] { QFile::remove(file); });
-        emit changed();
+        update();
         return;
     }
     Item &item = m_items[id];
@@ -473,7 +572,7 @@ void UploadController::onState(qint64 id, const QString &state, const QString &c
         item.path = path;
     item.state = state;
     item.code = code;
-    emit changed();
+    update();
 }
 
 void UploadController::releaseHeld() {
@@ -488,11 +587,11 @@ void UploadController::releaseHeld() {
     }
     if (m_source)
         m_source->releaseUploads(ids);
-    emit changed();
+    update();
 }
 
 bool UploadController::undo() {
-    if (m_held.isEmpty())
+    if (m_held.isEmpty() || !m_source || !m_source->isRunning())
         return false;
     m_undoTimer.stop();
     const QList<qint64> ids = std::exchange(m_held, {});
@@ -545,7 +644,7 @@ void UploadController::discard(const QVariantList &uploadIds) {
 void UploadController::forget(const QList<qint64> &ids) {
     for (qint64 id : ids)
         m_items.remove(id);
-    emit changed();
+    update();
 }
 
 void UploadController::setUndo(const QString &text) {

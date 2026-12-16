@@ -536,6 +536,20 @@ QString CatalogDb::uploadPath(const QString &placeholderId) const {
     return path;
 }
 
+QVector<std::tuple<qint64, QString, QString, QString>> CatalogDb::pendingUploads() const {
+    QMutexLocker locker(&m_mutex);
+    QVector<std::tuple<qint64, QString, QString, QString>> out;
+    sqlite3_stmt *stmt = nullptr;
+    if (!m_db || sqlite3_prepare_v2(m_db, "SELECT upload_id, path, state, error_code FROM upload_queue ORDER BY upload_id;",
+                                    -1, &stmt, nullptr) != SQLITE_OK)
+        return out;
+    const auto text = [stmt](int col) { return QString::fromUtf8(reinterpret_cast<const char *>(sqlite3_column_text(stmt, col))); };
+    while (sqlite3_step(stmt) == SQLITE_ROW)
+        out.push_back({sqlite3_column_int64(stmt, 0), text(1), text(2), text(3)});
+    sqlite3_finalize(stmt);
+    return out;
+}
+
 int CatalogDb::countAssets(const QString &sourceFilter, bool favoritesOnly) const {
     CatalogFilter filter;
     filter.sourceId = sourceFilter;
