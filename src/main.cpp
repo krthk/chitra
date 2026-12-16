@@ -4,6 +4,7 @@
 #include <QGuiApplication>
 #include <QIcon>
 #include <QKeySequence>
+#include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
@@ -11,10 +12,14 @@
 #include <QTimer>
 #include <QUrl>
 
+#include <cstdio>
+#include <memory>
+
 
 #include "backend.h"
 #include "benchprobe.h"
 #include "cli.h"
+#include "demo.h"
 #include "guiwatchdog.h"
 #include "memorytuning.h"
 #include "theme.h"
@@ -50,7 +55,36 @@ int main(int argc, char *argv[]) {
     app.installTranslator(&translator);
 
     Theme theme;
-    chitra::Backend backend;
+
+    // Demo mode (#178) lives in a temporary folder of its own; declared before Backend so
+    // it outlives everything that writes there, and goes (with the folder) last.
+    const QStringList arguments = app.arguments();
+    chitra::Backend::Options options = chitra::Backend::defaultOptions();
+    options.openSignIn = arguments.contains(QStringLiteral("--sign-in"));
+    std::unique_ptr<chitra::demo::Session> demo;
+    if (arguments.contains(QStringLiteral("--demo"))) {
+        demo = std::make_unique<chitra::demo::Session>();
+        QString error;
+        if (!demo->start(options.sampleLibrary, &error)) {
+            std::fprintf(stderr, "chitra: %s\n", qPrintable(error));
+            return 1;
+        }
+        options.demo = true;
+        options.openSignIn = false;
+        options.dataDir = demo->dataDir();
+        options.cacheDir = demo->cacheDir();
+        options.sessionDir.clear();
+        // No sidecar, so no Apple and no iCloud writes; the map stays on its offline basemap.
+        options.syncExecutable.clear();
+        options.autoStartICloud = false;
+        options.icloudWrites = false;
+    }
+    chitra::Backend backend(options);
+    QStringList relaunchArguments;
+    QObject::connect(&backend, &chitra::Backend::relaunchRequested, &app, [&relaunchArguments](const QStringList &args) {
+        relaunchArguments = args;
+        QCoreApplication::quit();
+    });
 
     QQmlApplicationEngine engine;
     engine.addImageProvider(QStringLiteral("chitra"), backend.createImageProvider());
@@ -135,5 +169,14 @@ int main(int argc, char *argv[]) {
     chitra::GuiWatchdog::uninstall();
     backend.detachImageProvider();
     backend.detachMapTileProvider();
+    if (!relaunchArguments.isEmpty()) {
+        // Leaving the demo starts normal Chitra with the environment it had before the demo.
+        QProcess next;
+        next.setProgram(QCoreApplication::applicationFilePath());
+        next.setArguments(relaunchArguments);
+        next.setProcessEnvironment(demo ? demo->normalEnvironment() : QProcessEnvironment::systemEnvironment());
+        if (!next.startDetached())
+            std::fprintf(stderr, "chitra: could not start %s\n", qPrintable(next.program()));
+    }
     return rc;
 }

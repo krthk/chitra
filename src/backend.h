@@ -50,6 +50,11 @@ class Backend : public QObject {
     Q_PROPERTY(QObject *info READ infoObject CONSTANT)
     // Adding photos to iCloud (F3.7): drop, Import, paste, Undo, and the upload queue's state.
     Q_PROPERTY(QObject *uploads READ uploadsObject CONSTANT)
+    // Demo mode (#178): a sample library in its own process, read-only and never signed in.
+    Q_PROPERTY(bool demoMode READ demoMode CONSTANT)
+    Q_PROPERTY(bool sampleLibraryAvailable READ sampleLibraryAvailable CONSTANT)
+    // Started by Sign in to iCloud in demo mode: open the sign-in dialog once auth allows it.
+    Q_PROPERTY(bool signInOnStart READ signInOnStart CONSTANT)
     Q_PROPERTY(QString activeView READ activeView NOTIFY viewChanged)
     Q_PROPERTY(QString activeSourceId READ activeSourceId NOTIFY viewChanged)
     Q_PROPERTY(QString activeAlbumId READ activeAlbumId NOTIFY viewChanged)
@@ -155,11 +160,18 @@ public:
         bool icloudWrites = false;
         // Today's date; tests set it to move Recently Added's window. Empty: the system clock.
         std::function<QDate()> today;
+        // The sample library `chitra --demo` opens (demo::findSampleLibrary); empty if missing.
+        QString sampleLibrary;
+        // This process is the demo: dataDir and cacheDir are its temporary folder.
+        bool demo = false;
+        bool openSignIn = false;
     };
 
     // Reads icloud.writes once at startup: CHITRA_ICLOUD_WRITES wins over the [icloud] writes
     // key in dataDir/settings.ini. Defaults to off.
     static bool readICloudWritesFlag(const QString &dataDir);
+    // The real data, cache and session folders, the installed sidecar and sample library.
+    static Options defaultOptions();
 
     explicit Backend(QObject *parent = nullptr);
     explicit Backend(const Options &opts, FilePicker *filePicker = nullptr, QObject *parent = nullptr);
@@ -233,6 +245,9 @@ public:
     int selectedCount() const { return int(m_selectedKeys.size()); }
     int selectionRevision() const { return m_selectionRevision; }
     QString authState() const { return m_authState; }
+    bool demoMode() const { return m_opts.demo; }
+    bool sampleLibraryAvailable() const { return !m_opts.sampleLibrary.isEmpty(); }
+    bool signInOnStart() const { return m_opts.openSignIn; }
     QString authHint() const { return m_authHint; }
     QString appleId() const { return m_appleId; }
     QString syncPhase() const { return m_syncPhase; }
@@ -366,6 +381,9 @@ public:
     Q_INVOKABLE void submit2FA(const QString &code);
     Q_INVOKABLE void retryAuth();
     Q_INVOKABLE void signOut();
+    // Quit and start `chitra --demo`, or (from the demo) normal Chitra at its sign-in dialog.
+    Q_INVOKABLE void exploreSampleLibrary();
+    Q_INVOKABLE void leaveSampleLibrary();
     // authState "account_mismatch": the user gives up the old account's library.
     Q_INVOKABLE void clearLibrary();
     Q_INVOKABLE void clearOriginalsCache();
@@ -391,6 +409,8 @@ signals:
     void focusChanged();
     void selectionChanged();
     void authChanged();
+    // main() quits, then starts Chitra again with these arguments.
+    void relaunchRequested(const QStringList &arguments);
     void capabilitiesChanged();
     void favoriteChanged();
     void deleteChanged();
@@ -435,7 +455,6 @@ private:
     // tombstones). Full: a new snapshot from scratch (other view or filter).
     enum class ReloadKind { None, Delta, Verify, Full };
 
-    static Options defaultOptions();
     void initialize(bool autoStartICloud);
     void scheduleCatalogReload();
     void onLibraryCleared();

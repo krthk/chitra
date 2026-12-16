@@ -152,9 +152,10 @@ PR pass. Invariants:
 | `src/i18n/{en,da}.json` | Translations (keys are the English `qsTr` source; plurals via `%Ln` objects) |
 | `share/migrations/NNN_name.sql` | The **only** schema definition, shared by C++ and the sidecar |
 | `share/basemap/world.cbm` | Offline map, built by `tools/basemap/build_basemap.py` |
+| `tools/demo/build_demo.py` | Builds `build/demo/`, the sample library `chitra --demo` opens (51 CC0 items with synthetic EXIF and a ready catalog), installed to `share/chitra/demo` |
 | `sync/` | `chitra-sync` sidecar (uv project): `server.py` (protocol + sync), `db.py`, `schema.py`, `probe.py`; tests in `sync/tests` with a fake CloudKit |
 | `tests/` | `chitra_tests.cpp` (backend/model), `qa_ui_tests.cpp` (real window input against `Main.qml`), `migration_tests.cpp`, `test_qa.py` |
-| `fixtures/cc0/` | Curated 100-item CC0 1.0 media pack (92 photos, 4 Live Photos, 4 videos + `manifest.json`) used by `./bin/qa shot`, `./bin/qa try`, `./bin/qa pr`/`release` showcase PNGs, and docs; excluded from release tarballs via `.gitattributes` |
+| `fixtures/cc0/` | Curated 100-item CC0 1.0 media pack (92 photos, 4 Live Photos, 4 videos + `manifest.json`) used by `./bin/qa shot`, `./bin/qa try`, `./bin/qa pr`/`release` showcase PNGs, docs, and the build's demo sample library |
 | `bench/` | 300k synthetic fixture generator, callgrind hot paths, bench lib (base-vs-head gate), `noise.json` (A/A noise), `calibrate.py` |
 | `bin/` | `build`, `test`, `qa`, `bench`, `sync-scale` entry points |
 | `scripts/` | QA runner implementation (`qa.py`, smoke, lint, migrations, live probe) |

@@ -7,6 +7,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QImage>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJSValue>
@@ -25,6 +26,7 @@
 #include <QRegularExpression>
 #include <QScopeGuard>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimeZone>
@@ -53,6 +55,7 @@
 #include "catalogdb.h"
 #include "dragout.h"
 #include "cli.h"
+#include "demo.h"
 #include "filepicker.h"
 #include "guiwatchdog.h"
 #include <QResource>
@@ -871,6 +874,14 @@ private slots:
 
         char *verArgs[] = {prog, ver};
         QVERIFY(cli::isCliInvocation(2, verArgs));
+
+        // Window flags (#178), not unknown options.
+        char demo[] = "--demo";
+        char signIn[] = "--sign-in";
+        char *demoArgs[] = {prog, demo};
+        QVERIFY(!cli::isCliInvocation(2, demoArgs));
+        char *signInArgs[] = {prog, signIn};
+        QVERIFY(!cli::isCliInvocation(2, signInArgs));
     }
 
     void cliFindsSyncExecutable() {
@@ -6689,6 +6700,129 @@ private slots:
         QTRY_VERIFY(backend.viewerOriginalFailed());
         QVERIFY(!backend.viewerOriginalLoading());
         backend.closeViewer();
+    }
+
+    // #178: the sample library is the curated CC0 pack, opened offline and read-only.
+    void demoSampleLibraryOpensReadOnly() {
+        const QString sample = chitra::demo::findSampleLibrary(QCoreApplication::applicationDirPath());
+        QVERIFY2(!sample.isEmpty(), "build/demo is missing: build the chitra_demo target");
+        QFile manifestFile(QDir(sample).filePath("manifest.json"));
+        QVERIFY(manifestFile.open(QIODevice::ReadOnly));
+        const QJsonArray entries = QJsonDocument::fromJson(manifestFile.readAll()).object().value("assets").toArray();
+        QVERIFY(entries.size() >= 40);
+
+        QTemporaryDir dir;
+        QString error;
+        QVERIFY2(chitra::demo::installSampleLibrary(sample, dir.filePath("data"), dir.filePath("cache"), &error),
+                 qPrintable(error));
+
+        // Every photo is its CC0 original, pixel for pixel, with synthetic EXIF added for the
+        // info panel; Live Photos and the video bring their clips.
+        int clips = 0;
+        for (const QJsonValue &value : entries) {
+            const QJsonObject entry = value.toObject();
+            const QString file = entry.value("file").toString();
+            const QString copied = dir.filePath("cache/demo/" + file);
+            const QImage demoImage(copied);
+            const QImage original(QStringLiteral(CHITRA_SOURCE_DIR "/fixtures/cc0/") + file);
+            QVERIFY2(!demoImage.isNull() && demoImage == original, qPrintable(file));
+            QVERIFY2(chitra::ExifReader::readFile(copied).hasCamera(), qPrintable(file));
+            if (entry.contains("video_file")) {
+                QVERIFY(QFileInfo(dir.filePath("cache/demo/" + entry.value("video_file").toString())).size() > 0);
+                ++clips;
+            }
+        }
+        QCOMPARE(clips, 3);
+
+        chitra::Backend::Options opts;
+        opts.dataDir = dir.filePath("data");
+        opts.cacheDir = dir.filePath("cache");
+        opts.autoStartICloud = false;
+        opts.demo = true;
+        opts.sampleLibrary = sample;
+        chitra::Backend backend(opts);
+        QCOMPARE(backend.totalCount(), entries.size());
+        QVERIFY(backend.favoritesCount() > 0);
+        QCOMPARE(backend.geoCount(), entries.size());
+        QTRY_COMPARE(backend.userAlbums().size(), 9); // Trips and eight albums
+        QCOMPARE(backend.authState(), QString("offline"));
+        QVERIFY(backend.demoMode());
+        // Writes stay off: no sidecar ever reports a capability.
+        QVERIFY(!backend.canFavorite() && !backend.canHide() && !backend.canDelete()
+                && !backend.canUpload() && !backend.canAlbums());
+
+        // The only way out is normal Chitra at its sign-in dialog, never the demo again.
+        QSignalSpy relaunch(&backend, &chitra::Backend::relaunchRequested);
+        backend.exploreSampleLibrary();
+        QCOMPARE(relaunch.count(), 0);
+        backend.leaveSampleLibrary();
+        QCOMPARE(relaunch.count(), 1);
+        QCOMPARE(relaunch.takeFirst().at(0).toStringList(), QStringList{"--sign-in"});
+    }
+
+    void demoOfferedOnlyOutsideTheDemo() {
+        QTemporaryDir dir;
+        chitra::Backend::Options opts;
+        opts.dataDir = dir.filePath("data");
+        opts.cacheDir = dir.filePath("cache");
+        opts.autoStartICloud = false;
+        chitra::Backend missing(opts);
+        QSignalSpy none(&missing, &chitra::Backend::relaunchRequested);
+        missing.exploreSampleLibrary();
+        missing.leaveSampleLibrary();
+        QCOMPARE(none.count(), 0);
+        QVERIFY(!missing.sampleLibraryAvailable());
+
+        opts.dataDir = dir.filePath("data2");
+        opts.sampleLibrary = chitra::demo::findSampleLibrary(QCoreApplication::applicationDirPath());
+        chitra::Backend normal(opts);
+        QVERIFY(normal.sampleLibraryAvailable());
+        QSignalSpy relaunch(&normal, &chitra::Backend::relaunchRequested);
+        normal.exploreSampleLibrary();
+        QCOMPARE(relaunch.count(), 1);
+        QCOMPARE(relaunch.takeFirst().at(0).toStringList(), QStringList{"--demo"});
+    }
+
+    // The demo's caches (Qt's own included) live in its temporary folder, which goes when it
+    // quits; the environment normal Chitra is relaunched with is the one from before.
+    void demoSessionRedirectsCacheAndCleansUp() {
+        const QString sample = chitra::demo::findSampleLibrary(QCoreApplication::applicationDirPath());
+        QVERIFY(!sample.isEmpty());
+        const bool hadCacheHome = qEnvironmentVariableIsSet("XDG_CACHE_HOME");
+        const QByteArray savedCacheHome = qgetenv("XDG_CACHE_HOME");
+        const auto restore = qScopeGuard([&] {
+            if (hadCacheHome)
+                qputenv("XDG_CACHE_HOME", savedCacheHome);
+            else
+                qunsetenv("XDG_CACHE_HOME");
+        });
+        QTemporaryDir outer;
+        const QString realCache = outer.filePath("real-cache");
+        for (const bool set : {true, false}) {
+            if (set)
+                qputenv("XDG_CACHE_HOME", realCache.toUtf8());
+            else
+                qunsetenv("XDG_CACHE_HOME");
+            QString root;
+            {
+                chitra::demo::Session session;
+                QString error;
+                QVERIFY2(session.start(sample, &error), qPrintable(error));
+                root = session.root();
+                QVERIFY(QFileInfo::exists(QDir(session.dataDir()).filePath("catalog.db")));
+                QVERIFY(session.dataDir().startsWith(root + '/') && session.cacheDir().startsWith(root + '/'));
+                QCOMPARE(QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation),
+                         QDir(root).filePath("cache"));
+                QCOMPARE(session.normalEnvironment().contains("XDG_CACHE_HOME"), set);
+                if (set)
+                    QCOMPARE(session.normalEnvironment().value("XDG_CACHE_HOME"), realCache);
+            }
+            QVERIFY(!root.isEmpty() && !QFileInfo::exists(root));
+            QCOMPARE(qEnvironmentVariableIsSet("XDG_CACHE_HOME"), set);
+            if (set)
+                QCOMPARE(qEnvironmentVariable("XDG_CACHE_HOME"), realCache);
+        }
+        QVERIFY(!QFileInfo::exists(realCache));
     }
 
 };

@@ -63,6 +63,12 @@ See the [roadmap and scope](docs/product.md) for non-goals.
 
 ## Getting started
 
+To look around before signing in, choose **Explore Sample Library** on the start
+screen or run `chitra --demo`. It opens a sample library of 51 CC0 photos, Live
+Photos and a video in a temporary folder, with no Apple Account and no network.
+Nothing in it can be changed, and nothing is kept: closing the window removes it,
+and **Sign in to iCloud** in its banner closes it and opens Chitra's sign-in.
+
 You need an Apple Account with iCloud Photos enabled. If you use Advanced Data
 Protection, enable **Access iCloud Data on the Web** in your iCloud settings.
 
@@ -320,6 +326,7 @@ Settings live in `~/.local/share/chitra/settings.ini`. They will move to `~/.con
 
 Useful CLI commands:
 - `chitra --version` — print app version and build commit
+- `chitra --demo` — explore the sample library without signing in (nothing is kept)
 - `chitra --help` — list CLI commands and probe options
 - `chitra probe` (`--apple-id`, `--recheck`, `--samples`, `--json`) — verify authentication, two-factor codes, and CloudKit Photos access in a terminal. Probe output can contain recent filenames; review it before sharing.
 
@@ -347,8 +354,8 @@ For technical context, read the [architecture](docs/architecture.md),
 Chitra's code is licensed under [MIT](LICENSE). Bundled GeoNames data is licensed
 under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); Natural Earth data
 is public domain. Showcase screenshots use verified [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)
-photographs and videos recorded in [fixtures/cc0/manifest.json](fixtures/cc0/manifest.json)
-(excluded from release source tarballs). Qt, `libheif`, and other dependencies retain their own licenses.
+photographs and videos recorded in [fixtures/cc0/manifest.json](fixtures/cc0/manifest.json);
+the demo's sample library (`share/chitra/demo`) is a subset of them. Qt, `libheif`, and other dependencies retain their own licenses.
 See [third-party notices](THIRD_PARTY_NOTICES.md) for attribution and distribution
 information.
 

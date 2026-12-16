@@ -189,7 +189,7 @@ print(json.dumps({'assets': a.count}))
             shutil.copy2(ROOT / 'scripts/qa_showcase.py', root / 'scripts/qa_showcase.py')
             (root / 'share').symlink_to(ROOT / 'share')
             (root / 'sync').symlink_to(ROOT / 'sync')
-            # Use a tiny hermetic CC0 fixture so release source tarballs (which exclude fixtures/cc0) pass CTest.
+            # A tiny hermetic CC0 fixture keeps this test independent of the real pack.
             cc0 = root / 'fixtures/cc0'
             cc0.mkdir(parents=True)
             jpg = b'\xff\xd8\xff\xe0\x00\x06TEST\x00\x00\xff\xd9'

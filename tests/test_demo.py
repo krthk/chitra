@@ -1,0 +1,141 @@
+"""`chitra --demo` as a user runs it (#178): the real binary, offscreen, with its real data,
+cache and temporary folders pointed at disposable ones the test can inspect."""
+import os
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+import time
+import unittest
+import zlib
+
+BINARY = os.environ.get("CHITRA_BINARY", "")
+
+# Stands in for chitra-sync: it only records that something started it.
+SIDECAR = """#!/bin/sh
+touch "$(dirname "$0")/sidecar-started"
+exit 1
+"""
+
+
+def tree(root: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(root)): (p.read_bytes() if p.is_file() else b"")
+            for p in sorted(root.rglob("*"))}
+
+
+def png_colors(path: Path) -> int:
+    """Distinct RGB colours in an 8-bit RGB/RGBA PNG (what QImage::save writes), stdlib only."""
+    data = path.read_bytes()
+    pos, chunks, header = 8, [], None
+    while pos < len(data):
+        length, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        body = data[pos + 8:pos + 8 + length]
+        if kind == b"IHDR":
+            header = struct.unpack(">IIBBBBB", body)
+        elif kind == b"IDAT":
+            chunks.append(body)
+        pos += 12 + length
+    width, height, depth, color_type = header[:4]
+    assert depth == 8 and color_type in (2, 6), header
+    channels = 3 if color_type == 2 else 4
+    raw = zlib.decompress(b"".join(chunks))
+    stride = width * channels
+    prev = bytearray(stride)
+    colors = set()
+    for y in range(height):
+        row_start = y * (stride + 1)
+        kind, row = raw[row_start], bytearray(raw[row_start + 1:row_start + 1 + stride])
+        for i in range(stride):
+            left = row[i - channels] if i >= channels else 0
+            up = prev[i]
+            corner = prev[i - channels] if i >= channels else 0
+            if kind == 1:
+                row[i] = (row[i] + left) & 0xFF
+            elif kind == 2:
+                row[i] = (row[i] + up) & 0xFF
+            elif kind == 3:
+                row[i] = (row[i] + (left + up) // 2) & 0xFF
+            elif kind == 4:
+                p = left + up - corner
+                pa, pb, pc = abs(p - left), abs(p - up), abs(p - corner)
+                row[i] = (row[i] + (left if pa <= pb and pa <= pc else up if pb <= pc else corner)) & 0xFF
+        for x in range(0, stride, channels * 4):  # every 4th pixel is plenty
+            colors.add(bytes(row[x:x + 3]))
+        prev = row
+    return len(colors)
+
+
+@unittest.skipUnless(BINARY and Path(BINARY).is_file(), "CHITRA_BINARY not set (run through ctest)")
+class DemoModeTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="chitra-demo-test-")
+        self.root = Path(self.temp.name)
+        for name in ("home", "data", "cache", "config", "tmp"):
+            (self.root / name).mkdir()
+        # Sentinels: anything the app adds, changes or removes here shows in tree().
+        (self.root / "data/keep.txt").write_text("real data\n")
+        (self.root / "cache/keep.txt").write_text("real cache\n")
+        sidecar = self.root / "sidecar.sh"
+        sidecar.write_text(SIDECAR)
+        sidecar.chmod(0o755)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def env(self, shot: Path, delay_ms: int) -> dict[str, str]:
+        keep = {k: v for k, v in os.environ.items()
+                if k in ("PATH", "LANG", "LC_ALL") or k.startswith("ASAN_") or k.startswith("UBSAN_")}
+        return {**keep,
+                "HOME": str(self.root / "home"),
+                "XDG_DATA_HOME": str(self.root / "data"),
+                "XDG_CACHE_HOME": str(self.root / "cache"),
+                "XDG_CONFIG_HOME": str(self.root / "config"),
+                "TMPDIR": str(self.root / "tmp"),
+                "CHITRA_SYNC_BIN": str(self.root / "sidecar.sh"),
+                "QT_QPA_PLATFORM": "offscreen",
+                "QT_QUICK_BACKEND": "software",
+                "OMARCHY_LOOK_SCREENSHOT": str(shot),
+                "OMARCHY_LOOK_SIZE": "1120x740",
+                "OMARCHY_LOOK_DELAY_MS": str(delay_ms)}
+
+    def test_demo_keeps_out_of_real_folders_and_cleans_up(self):
+        data_before, cache_before = tree(self.root / "data"), tree(self.root / "cache")
+        shot = self.root / "demo.png"
+        proc = subprocess.Popen([BINARY, "--demo"], env=self.env(shot, 2500),
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        # While it runs, the demo lives in one temporary folder holding the sample catalog.
+        catalog = None
+        deadline = time.monotonic() + 60
+        while catalog is None and proc.poll() is None and time.monotonic() < deadline:
+            found = list((self.root / "tmp").glob("chitra-demo-*/data/chitra/catalog.db"))
+            catalog = found[0] if found else None
+            time.sleep(0.05)
+        output = proc.communicate(timeout=60)[0]
+        self.assertEqual(proc.returncode, 0, output)
+        self.assertIsNotNone(catalog, "the demo never made its temporary folder")
+
+        self.assertEqual(list((self.root / "tmp").iterdir()), [], "the demo left its temporary folder behind")
+        self.assertEqual(tree(self.root / "data"), data_before)
+        self.assertEqual(tree(self.root / "cache"), cache_before)
+        self.assertFalse((self.root / "sidecar-started").exists(), "the demo started chitra-sync")
+        # It drew the sample photos, not an empty start screen.
+        self.assertGreater(png_colors(shot), 3000)
+
+    def test_normal_launch_uses_the_same_folders(self):
+        """Control: without --demo, the same environment does reach the real folders and the
+        sidecar, so the test above would see a demo that did."""
+        shot = self.root / "normal.png"
+        result = subprocess.run([BINARY], env=self.env(shot, 500), capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.root / "data/chitra/catalog.db").exists())
+        self.assertTrue((self.root / "sidecar-started").exists())
+        self.assertLess(png_colors(shot), 3000)
+
+    def test_help_lists_demo(self):
+        result = subprocess.run([BINARY, "--help"], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("--demo", result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

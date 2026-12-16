@@ -59,6 +59,14 @@ Chitra's map format with `tools/basemap/build_basemap.py`.
 Coastlines, borders, roads, relief and other map data come from
 [Natural Earth](https://www.naturalearthdata.com/), which is in the public domain.
 
+## Sample library
+
+The photos, Live Photos and video in the demo's sample library (`share/chitra/demo`,
+opened by `chitra --demo`) are dedicated to the public domain under
+[CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). Their sources and authors
+are listed in `share/chitra/demo/manifest.json`. Chitra added synthetic camera details
+(EXIF) to the photos; their places and dates are illustrative.
+
 ## Omarchy app templates
 
 Chitra started from files in the Omarchy app templates (Omacut, Monologue and the

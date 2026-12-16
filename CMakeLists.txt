@@ -69,6 +69,20 @@ qt_add_resources(chitra_core chitra_basemap PREFIX /basemap BASE share/basemap
 
 add_executable(chitra src/main.cpp src/resources.qrc)
 target_link_libraries(chitra PRIVATE chitra_core)
+
+# The sample library `chitra --demo` opens (#178): a trimmed copy of the CC0 pack with
+# synthetic EXIF and a ready catalog, installed as data files (about 5 MB), never in the binary.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+file(GLOB chitra_demo_inputs CONFIGURE_DEPENDS fixtures/cc0/*)
+set(CHITRA_DEMO_DIR "${CMAKE_BINARY_DIR}/demo")
+add_custom_command(
+  OUTPUT "${CHITRA_DEMO_DIR}/catalog.db"
+  COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/tools/demo/build_demo.py" "${CHITRA_DEMO_DIR}"
+  DEPENDS tools/demo/build_demo.py scripts/qa_showcase.py sync/src/chitra_sync/schema.py
+          ${chitra_demo_inputs} ${chitra_migrations}
+  COMMENT "Building the demo sample library"
+  VERBATIM)
+add_custom_target(chitra_demo ALL DEPENDS "${CHITRA_DEMO_DIR}/catalog.db")
 target_link_options(chitra PRIVATE $<$<CONFIG:Debug>:-rdynamic>)
 
 if(BUILD_TESTING)
@@ -90,12 +104,15 @@ if(LIBHEIF_FOUND)
   target_link_libraries(chitra_tests PRIVATE PkgConfig::LIBHEIF)
 endif()
 target_link_options(chitra_tests PRIVATE $<$<CONFIG:Debug>:-rdynamic>)
+target_compile_definitions(chitra_tests PRIVATE CHITRA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+add_dependencies(chitra_tests chitra_demo)
 chitra_qt_test(chitra_tests)
 set_tests_properties(chitra_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
 add_executable(chitra_ui_tests tests/qa_ui_tests.cpp src/resources.qrc)
 # QuickTest only for qWaitForPolish; the app doesn't link it.
 target_link_libraries(chitra_ui_tests PRIVATE chitra_core Qt6::Test Qt6::QuickTest)
+add_dependencies(chitra_ui_tests chitra_demo)
 chitra_qt_test(chitra_ui_tests)
 set_tests_properties(chitra_ui_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
@@ -134,6 +151,11 @@ add_test(
 add_test(NAME chitra_qa_runner_tests
   COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p "test_qa*.py" -v)
 
+# `chitra --demo` as a user runs it: real binary, real folders pointed at temporary ones.
+add_test(NAME chitra_demo_tests
+  COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p "test_demo.py" -v)
+set_tests_properties(chitra_demo_tests PROPERTIES ENVIRONMENT "CHITRA_BINARY=$<TARGET_FILE:chitra>")
+
 add_test(NAME chitra_installer_tests
   COMMAND "${CHITRA_SYNC_PYTHON}" "${CMAKE_SOURCE_DIR}/tests/test_install.py" -v)
 
@@ -154,3 +176,4 @@ install(FILES share/chitra.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolo
 install(FILES LICENSE THIRD_PARTY_NOTICES.md DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/chitra)
 install(FILES LICENSES/LGPL-3.0-only.txt LICENSES/GPL-3.0-only.txt
   DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/chitra)
+install(DIRECTORY "${CHITRA_DEMO_DIR}/" DESTINATION ${CMAKE_INSTALL_DATADIR}/chitra/demo)

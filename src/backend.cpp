@@ -30,6 +30,7 @@
 #include <limits>
 
 #include "cli.h"
+#include "demo.h"
 #include "dragout.h"
 #include "memorytuning.h"
 #include "thumbnailcap.h"
@@ -85,6 +86,7 @@ Backend::Options Backend::defaultOptions() {
     opts.syncExecutable = cli::findSyncExecutable(QCoreApplication::applicationDirPath());
     opts.autoStartICloud = qEnvironmentVariable("CHITRA_OFFLINE") != QLatin1String("1");
     opts.icloudWrites = readICloudWritesFlag(opts.dataDir);
+    opts.sampleLibrary = demo::findSampleLibrary(QCoreApplication::applicationDirPath());
     // The bench harness must never start the sidecar, so never touches the network.
     if (qEnvironmentVariableIsSet("CHITRA_BENCH")) {
         opts.syncExecutable.clear();
@@ -3483,6 +3485,16 @@ void Backend::signOut() {
         m_authState = QStringLiteral("needs_login");
         emit authChanged();
     }
+}
+
+void Backend::exploreSampleLibrary() {
+    if (!m_opts.demo && sampleLibraryAvailable())
+        emit relaunchRequested({QStringLiteral("--demo")});
+}
+
+void Backend::leaveSampleLibrary() {
+    if (m_opts.demo)
+        emit relaunchRequested({QStringLiteral("--sign-in")});
 }
 
 void Backend::clearLibrary() {
