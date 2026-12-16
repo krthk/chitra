@@ -357,4 +357,20 @@ in the first release.
 - **Still open.** Live Photo pairing, the date iCloud gives files without EXIF, and
   the accepted formats wait on a read-write live probe (#235) before implementation.
 
+**Q30. Demo mode: trying Chitra without an Apple Account (#178)?** ✅ **Decided (2026-12-16):**
+A sample library shipped with the app, opened in a process of its own.
+- **Media.** A trimmed set from the CC0 pack: about 48 photos, 2 Live Photos and 1 video,
+  with synthetic EXIF added at package build time, installed as data files in
+  `/usr/share/chitra/demo`. The package grows by about 4–5 MB; the binary doesn't grow.
+- **Separate process.** `chitra --demo` keeps its data and caches in a temporary folder
+  that is deleted when it quits. It follows the live theme, starts no sidecar and can
+  never touch the real catalog, cache, settings or session.
+- **Ways in and out.** *Explore Sample Library* appears only on the signed-out start
+  screen, not in the iCloud menu. In the demo a slim banner reads "Sample library" with
+  *Sign in to iCloud*, which quits the demo and relaunches normal Chitra at its sign-in
+  dialog. Closing the window just quits.
+- **Read-only.** Favorite, delete, upload and album actions stay hidden through the
+  existing capability flags; the demo doesn't pretend to write.
+- **No Flatpak.** There is no Flatpak package, so it isn't a target for this.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.
