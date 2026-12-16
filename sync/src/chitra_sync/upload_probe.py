@@ -637,6 +637,12 @@ class UploadProbe:
             "manual": self.manual,
         }
 
+    def album_record(self) -> Any | None:
+        """The probe's album by its record name: a lookup, never behind like the listing."""
+        lookup = self.client.lookup(record_names=[self.album_id], zone_id=CKZoneIDReq(**self.lib.zone_id))
+        return next((r for r in lookup.records if getattr(r, "recordName", None) == self.album_id
+                     and getattr(r, "recordType", None) == "CPLAlbum"), None)
+
     def delete_album(self) -> bool | None:
         """Delete the probe's own album, found by its id and title. pyicloud can; Chitra can't yet."""
         if self.album_id is None:
@@ -644,7 +650,7 @@ class UploadProbe:
         started = self.clock()
         manual = f"Delete the album “{self.album_title}” by hand (in Photos or on icloud.com)."
         try:
-            record = self.album_records().get(self.album_id)
+            record = self.album_record()
             album = self.lib._convert_record_to_album(record) if record is not None else None
             if album is None or getattr(album, "name", None) != self.album_title:
                 # Already gone, or not the album the probe made: never delete anything else.
@@ -655,12 +661,12 @@ class UploadProbe:
                 return gone
             if not album.delete():
                 raise RuntimeError("iCloud did not acknowledge the album deletion")
-            gone = self.poll(lambda: not self._album_live(self.album_records().get(self.album_id)))
+            gone = self.poll(lambda: not self._album_live(self.album_record()))
         except Exception as exc:
             self.step("cleanup:album", started, False, error=self.scrub(exc))
             self.manual.append(manual)
             return False
-        self.step("cleanup:album", started, gone, unlisted=gone)
+        self.step("cleanup:album", started, gone)
         if not gone:
             self.manual.append(manual)
         return gone

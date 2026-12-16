@@ -564,6 +564,9 @@ class UploadProbeTests(unittest.TestCase):
         report = self.run_probe()
         self.assertFalse(self.step(report, "album_listed")["ok"])
         self.assertLessEqual(sum(self.clock.sleeps), 200)  # bounded, never waits forever
+        # Never listed, still deleted: cleanup finds the album by its record name.
+        self.assertTrue(self.icloud.albums["NEWALBUM1"]["deleted"])
+        self.assertTrue(report["cleanup"]["album_deleted"])
 
     def test_preflight_stops_before_any_write(self):
         self.icloud.correlated_album_creation_available = False

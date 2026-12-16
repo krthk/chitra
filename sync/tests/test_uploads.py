@@ -48,12 +48,6 @@ class FakeUploads:
     def next_album_id(self):
         return f"ALBUM{len(self.created_albums) + 1}"
 
-    def _fetch_album_records(self):
-        """The album listing: what this fake created (pyicloud's real one is in test_libraries.py)."""
-        return [CKRecord(recordName=f"ALBUM{i}", recordType="CPLAlbum", fields={
-            "albumNameEnc": {"type": "ENCRYPTED_BYTES", "value": base64.b64encode(title.encode()).decode()}})
-            for i, title in enumerate(self.created_albums, 1)]
-
     def modify(self, *, operations, zone_id, atomic):
         (op,) = operations
         if op.record.recordType == "CPLAlbum":  # a new album, acknowledged in full
