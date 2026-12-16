@@ -423,14 +423,15 @@ parsing, validation and saving all read it. Precedence is **environment variable
   (`QSaveFile`, which follows a symlinked file), so an interrupted save leaves the old
   file whole. A file with mistakes is never rewritten because of them.
 - **Live edits.** A watch on the file and its directory (editors save by renaming a new
-  file over the old one) reloads it off the GUI thread. The cache limit and map tiles
-  apply at once; `icloud.writes` and `cache.prepare_previews` apply at the next start,
-  and `map.tile_url` when Places next opens.
+  file over the old one) reloads it off the GUI thread; only the newest read is applied,
+  and none that started before a change made in the app. The cache limit and map tiles
+  apply at once; the other settings at the next start.
 - **Moving from `settings.ini`.** At startup, user settings an older Chitra kept in
   `settings.ini` move into `config.toml` once: keys the file doesn't set yet are added,
-  and each leaves `settings.ini` only after the file holding it is saved. If the save
-  fails, nothing is removed and the values still apply for that run. `settings.ini`
-  keeps internal state only.
+  and each leaves `settings.ini` only after the file holding it is saved (a line the user
+  already wrote for it, even a broken one, decides). If the save fails, or the file
+  exists but can't be read, nothing is removed and the old values still apply; the move
+  is tried again whenever the file changes. `settings.ini` keeps internal state only.
 
 > **Important CloudKit Rule:** Signed asset download URLs from `cvws.icloud-content.com` expire. `MASTERS` stores `recordName` and file checksums, **never** persisted signed URLs. On any `4xx` fetch failure, `chitra-sync` re-queries `records/lookup` for fresh URLs and retries once.
 

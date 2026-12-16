@@ -49,6 +49,11 @@ struct Line {
     qsizetype valueStart = -1, valueEnd = -1; // Value: where the value is in the line
     QVariant value; // Value: null when it couldn't be read (error says why)
     QString error;
+    // A value that goes on past this line (a multi-line string or array): the text that
+    // ends it. The lines up to there are part of the value, not settings.
+    QString continuesUntil;
+    bool unknownTable = false; // a [table] header Chitra can't read; its keys are skipped
+    bool continuation = false; // inside the value an earlier line started
 };
 
 const QString kKey = QStringLiteral(R"([A-Za-z0-9_-]+(?:\s*\.\s*[A-Za-z0-9_-]+)*)");
@@ -113,6 +118,9 @@ void readValue(const QString &line, qsizetype pos, Line *out) {
     const QStringView rest = QStringView(line).mid(pos);
     qsizetype end = -1;
     if (rest.startsWith(u"\"\"\"") || rest.startsWith(u"'''")) {
+        const QString delimiter = rest.left(3).toString();
+        if (!rest.mid(3).contains(delimiter))
+            out->continuesUntil = delimiter;
         out->error = QStringLiteral("multi-line strings aren't supported here");
         return;
     }
@@ -132,14 +140,17 @@ void readValue(const QString &line, qsizetype pos, Line *out) {
         out->value = line.mid(pos + 1, close - pos - 1);
         end = close + 1;
     } else if (rest.startsWith(u'[') || rest.startsWith(u'{')) {
+        if (rest.startsWith(u'[') && !rest.contains(u']'))
+            out->continuesUntil = QStringLiteral("]");
         out->error = QStringLiteral("arrays and inline tables aren't supported here");
         return;
     } else {
         static const QRegularExpression token(QStringLiteral(R"(^[^\s#]+)"));
-        const QString word = token.matchView(rest).captured(0);
+        const QString word = token.match(rest.toString()).captured(0); // matchView needs Qt 6.5
         end = pos + word.size();
+        // TOML's grammar: an underscore sits between two digits.
         static const QRegularExpression number(
-            QStringLiteral(R"(^[+-]?\d[\d_]*(\.\d[\d_]*)?([eE][+-]?\d[\d_]*)?$)"));
+            QStringLiteral(R"(^[+-]?\d+(_\d+)*(\.\d+(_\d+)*)?([eE][+-]?\d+(_\d+)*)?$)"));
         if (word == u"true" || word == u"false") {
             out->value = word == u"true";
         } else if (number.match(word).hasMatch()) {
@@ -156,11 +167,12 @@ void readValue(const QString &line, qsizetype pos, Line *out) {
             return;
         }
     }
-    out->valueEnd = end;
     if (!restIsComment(line, end)) {
         out->value = QVariant();
         out->error = QStringLiteral("unexpected text after the value");
+        return; // saving over it replaces the rest of the line too
     }
+    out->valueEnd = end;
 }
 
 Line scanLine(const QString &line, const QString &table) {
@@ -171,15 +183,17 @@ Line scanLine(const QString &line, const QString &table) {
         return out;
     static const QRegularExpression header(QStringLiteral(R"(^\s*\[\s*(%1)\s*\]\s*(#.*)?$)").arg(kKey));
     static const QRegularExpression keyValue(QStringLiteral(R"(^\s*(%1)\s*=\s*)").arg(kKey));
-    if (trimmed.startsWith(QStringLiteral("[["))) {
-        out.kind = Line::Bad;
-        out.table = QString(); // keys below belong to no setting
-        out.error = QStringLiteral("arrays of tables aren't supported here");
-        return out;
-    }
     if (const auto m = header.match(line); m.hasMatch()) {
         out.kind = Line::Table;
         out.table = normalizeKey(m.captured(1));
+        return out;
+    }
+    if (trimmed.startsWith(u'[')) {
+        out.kind = Line::Bad;
+        out.unknownTable = true;
+        out.error = trimmed.startsWith(QStringLiteral("[["))
+            ? QStringLiteral("arrays of tables aren't supported here")
+            : QStringLiteral("not a table name Chitra reads (use [name] without quotes)");
         return out;
     }
     if (const auto m = keyValue.match(line); m.hasMatch()) {
@@ -194,22 +208,32 @@ Line scanLine(const QString &line, const QString &table) {
     return out;
 }
 
-// Each line of text with its scan, tracking the table it sits in. A table Chitra can't
-// read (an array of tables) is marked so the keys under it are skipped.
+// Each line of text with its scan, tracking the table it sits in. Lines inside a value
+// that spans lines, or under a table header Chitra can't read, are never settings: they
+// come back blank, since the line that started them is already reported.
 QVector<Line> scan(const QStringList &lines) {
     QVector<Line> out;
     out.reserve(lines.size());
-    QString table;
+    QString table, until;
     bool skipping = false;
     for (const QString &text : lines) {
+        if (!until.isEmpty()) {
+            if (text.contains(until))
+                until.clear();
+            Line inside;
+            inside.continuation = true;
+            out.push_back(inside);
+            continue;
+        }
         Line line = scanLine(text, table);
+        until = line.continuesUntil;
         if (line.kind == Line::Table) {
             table = line.table;
             skipping = false;
-        } else if (line.kind == Line::Bad && text.trimmed().startsWith(QStringLiteral("[["))) {
+        } else if (line.unknownTable) {
             skipping = true;
         } else if (skipping && line.kind != Line::Blank) {
-            line = Line(); // part of something Chitra doesn't read, already reported
+            line = Line(); // under a table Chitra can't read, already reported
         }
         out.push_back(line);
     }
@@ -388,20 +412,30 @@ QString withValue(const QString &text, const QString &id, const QVariant &value)
     QStringList lines = text.split(u'\n');
     const QVector<Line> scanned = scan(lines);
 
-    for (qsizetype i = 0; i < scanned.size(); ++i) {
+    // The first line that sets id takes the value; any later ones (TOML forbids them, and
+    // they'd count once the first is gone) are removed, each with the lines its value spans.
+    QVector<qsizetype> matches;
+    for (qsizetype i = 0; i < scanned.size(); ++i)
+        if (scanned.at(i).kind == Line::Value && scanned.at(i).id == id)
+            matches.push_back(i);
+    for (qsizetype m = matches.size() - 1; m >= 0; --m) {
+        const qsizetype i = matches.at(m);
+        qsizetype end = i + 1;
+        while (end < scanned.size() && scanned.at(end).continuation)
+            ++end;
         const Line &line = scanned.at(i);
-        if (line.kind != Line::Value || line.id != id)
-            continue;
-        if (remove) {
-            lines.removeAt(i);
-        } else if (line.valueEnd >= 0) {
-            lines[i].replace(line.valueStart, line.valueEnd - line.valueStart, serialize(*setting, value));
+        if (m > 0 || remove) {
+            lines.remove(i, end - i);
         } else {
-            // The value there couldn't be read; replace it and whatever followed it.
-            lines[i] = lines[i].left(line.valueStart) + serialize(*setting, value);
+            lines.remove(i + 1, end - i - 1);
+            if (line.valueEnd >= 0)
+                lines[i].replace(line.valueStart, line.valueEnd - line.valueStart, serialize(*setting, value));
+            else // the value there couldn't be read; replace it and whatever followed it
+                lines[i] = lines[i].left(line.valueStart) + serialize(*setting, value);
         }
-        return lines.join(u'\n');
     }
+    if (!matches.isEmpty())
+        return lines.join(u'\n');
     if (remove)
         return text;
 
@@ -416,6 +450,8 @@ QString withValue(const QString &text, const QString &id, const QVariant &value)
             insertAt = i + 1;
         else if (insertAt >= 0 && line.kind == Line::Value && line.table == table)
             insertAt = i + 1;
+        else if (insertAt == i && line.continuation) // not inside that setting's value
+            insertAt = i + 1;
         else if (insertAt >= 0 && line.kind == Line::Table)
             break;
     }
@@ -426,7 +462,8 @@ QString withValue(const QString &text, const QString &id, const QVariant &value)
     // No [table], but dotted keys for it before any table: add another dotted key there,
     // since TOML forbids a [table] header for a table dotted keys already made.
     for (qsizetype i = 0; i < scanned.size() && scanned.at(i).kind != Line::Table; ++i)
-        if (scanned.at(i).kind == Line::Value && scanned.at(i).id.startsWith(table + u'.'))
+        if ((scanned.at(i).kind == Line::Value && scanned.at(i).id.startsWith(table + u'.'))
+            || (insertAt == i && scanned.at(i).continuation))
             insertAt = i + 1;
     if (insertAt >= 0) {
         lines.insert(insertAt, id + QStringLiteral(" = ") + serialize(*setting, value));
@@ -455,16 +492,15 @@ QString readText(const QString &path, QString *error) {
 Values load(const QString &path, const QString &iniPath) {
     QString readError;
     QString text = readText(path, &readError);
-    if (!readError.isEmpty()) {
-        // Never write over a file that couldn't be read; settings.ini keeps its keys.
-        Values out = resolve(QString());
-        out.warnings.prepend(readError + QStringLiteral("; using the defaults"));
-        return out;
-    }
-
+    // A file that exists but can't be read is never written over. The settings an older
+    // Chitra kept still apply from settings.ini meanwhile, so a fixed cache limit doesn't
+    // fall back to Auto (and evict) just because of a permission problem.
+    const bool canSave = readError.isEmpty();
     const QString original = text;
-    QStringList moved; // settings.ini keys config.toml now holds
+    QStringList moved; // settings.ini keys config.toml now decides
     QStringList log, warnings;
+    if (!canSave)
+        warnings << readError + QStringLiteral("; using the defaults");
     if (!iniPath.isEmpty() && QFileInfo::exists(iniPath)) {
         QSettings ini(iniPath, QSettings::IniFormat);
         const FileValues file = parseFile(text);
@@ -472,19 +508,15 @@ Values load(const QString &path, const QString &iniPath) {
             const QString key = QString(setting.id).replace(u'.', u'/');
             if (!ini.contains(key))
                 continue;
-            if (file.present.contains(setting.id)) {
-                // config.toml already decides this one. If its value can't be used, the old
-                // one stays in settings.ini until the line is fixed.
-                if (file.valid.contains(setting.id))
-                    moved << key;
+            moved << key;
+            // A line the user wrote for it decides, even one with a mistake in it.
+            if (file.present.contains(setting.id))
                 continue;
-            }
             const QVariant value = fromIni(setting, ini.value(key));
             if (!isDefault(setting, value))
                 text = withValue(text, setting.id, value);
-            moved << key;
         }
-        if (!moved.isEmpty()) {
+        if (!moved.isEmpty() && canSave) {
             QString saveError;
             if (text == original || saveText(path, text, &saveError)) {
                 for (const QString &key : std::as_const(moved))
@@ -519,17 +551,19 @@ bool Writer::flush(QString *error) {
         return true;
     QString readError;
     const QString before = readText(m_path, &readError);
-    if (!readError.isEmpty()) {
-        if (error)
-            *error = readError;
-        return false;
-    }
     QString text = before;
     for (auto it = pending.cbegin(); it != pending.cend(); ++it)
         text = withValue(text, it.key(), it.value());
-    if (text == before)
+    if (readError.isEmpty() && (text == before || saveText(m_path, text, error)))
         return true;
-    return saveText(m_path, text, error);
+    if (error && !readError.isEmpty())
+        *error = readError;
+    // Kept for the next save, unless a newer value for the same setting came meanwhile.
+    QMutexLocker lock(&m_pendingMutex);
+    for (auto it = pending.cbegin(); it != pending.cend(); ++it)
+        if (!m_pending.contains(it.key()))
+            m_pending.insert(it.key(), it.value());
+    return false;
 }
 
 } // namespace chitra::config

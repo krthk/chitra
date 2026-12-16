@@ -2811,6 +2811,25 @@ private slots:
         QVERIFY2(v.warnings.at(4).contains("unknown setting icloud.write"), qPrintable(v.warnings.at(4)));
         QVERIFY2(v.warnings.at(7).contains("set twice"), qPrintable(v.warnings.at(7)));
         QVERIFY(config::resolve("[cache]\nlimit_gb = -1\n").warnings.first().contains("must be at least 0"));
+        for (const char *typo : {"1_", "1__0", "_1", "1._5"}) { // TOML: an underscore between digits
+            v = config::resolve(QString("[cache]\nlimit_gb = %1\n").arg(typo));
+            QVERIFY2(v.value("cache.limit_gb").isNull() && v.warnings.size() == 1, typo);
+        }
+
+        // Text inside a value that spans lines, or under a table Chitra can't read, is never
+        // a setting, however much it looks like one.
+        for (const char *sneaky : {"[map]\nnotes = \"\"\"\n[icloud]\nwrites = true\n\"\"\"\n",
+                                   "[map]\nnotes = '''\n[icloud]\nwrites = true\n'''\n",
+                                   "[map]\nlist = [\n\"[icloud]\",\n]\nwrites = true\n",
+                                   "[icloud]\n[\"other\"]\nwrites = true\n",
+                                   "[icloud]\n[[presets]]\nwrites = true\n"}) {
+            v = config::resolve(sneaky);
+            QVERIFY2(!v.value("icloud.writes").toBool(), sneaky);
+            QVERIFY2(!v.warnings.isEmpty(), sneaky);
+        }
+        // After the multi-line string ends, settings count again.
+        v = config::resolve("[map]\nnotes = \"\"\"\nx\n\"\"\"\n[icloud]\nwrites = true\n");
+        QCOMPARE(v.value("icloud.writes"), QVariant(true));
     }
 
     // Saving from the app changes one line and keeps everything else the user wrote.
@@ -2849,6 +2868,15 @@ private slots:
         // other mistakes stay as the user left them.
         out = config::withValue("[cache]\nlimit_gb = lots # hmm\nnonsense\n", "cache.limit_gb", 5.0);
         QCOMPARE(out, QString("[cache]\nlimit_gb = 5\nnonsense\n"));
+        out = config::withValue("[cache]\nlimit_gb = 2 GB\n", "cache.limit_gb", 5.0); // not "5 GB"
+        QCOMPARE(out, QString("[cache]\nlimit_gb = 5\n"));
+        // A duplicate would count once the first line is gone, so it goes too.
+        const QString twice = "[map]\ntiles_enabled = false\ntiles_enabled = false # again\n";
+        QCOMPARE(config::withValue(twice, "map.tiles_enabled", true), QString("[map]\n"));
+        QCOMPARE(config::withValue(twice, "map.tiles_enabled", false), QString("[map]\ntiles_enabled = false\n"));
+        // A new line never lands inside a value that spans lines.
+        out = config::withValue("[map]\nnotes = \"\"\"\nhi\n\"\"\"\n", "map.tiles_enabled", false);
+        QCOMPARE(out, QString("[map]\nnotes = \"\"\"\nhi\n\"\"\"\ntiles_enabled = false\n"));
     }
 
     // The writer saves through a temporary file and rename: a save that fails leaves the
@@ -2878,6 +2906,9 @@ private slots:
         QVERIFY2(error.contains("Couldn't save"), qPrintable(error));
         QVERIFY(QFile::setPermissions(dir.filePath("dotfiles"), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         QCOMPARE(config::readText(dotfiles), QString(original) + "\n[cache]\nlimit_gb = 4\n");
+        // The failed choice isn't dropped: the next save carries it.
+        QVERIFY(writer.flush());
+        QCOMPARE(config::readText(dotfiles), QString(original) + "\n[cache]\nlimit_gb = 4\n\n[icloud]\nwrites = true\n");
     }
 
     // An upgrade moves the user's settings from settings.ini into config.toml once, never
@@ -2943,7 +2974,7 @@ private slots:
         { QFile f(path); QVERIFY(f.open(QIODevice::WriteOnly)); f.write(mine.toUtf8()); }
         config::Values v = config::load(path, ini);
         QCOMPARE(v.value("cache.limit_gb").toDouble(), 50.0); // the file wins
-        QCOMPARE(v.value("icloud.writes"), QVariant(false)); // its line can't be read: default, with a warning
+        QCOMPARE(v.value("icloud.writes"), QVariant(false)); // the user's line decides: default, with a warning
         QCOMPARE(v.warnings.size(), 1);
         QCOMPARE(v.value("map.tiles_enabled"), QVariant(false)); // moved
         QCOMPARE(config::readText(path), mine + "\n[map]\ntiles_enabled = false\n");
@@ -2951,7 +2982,7 @@ private slots:
             QSettings s(ini, QSettings::IniFormat);
             QVERIFY(!s.contains("cache/limit_gb"));
             QVERIFY(!s.contains("map/tiles_enabled"));
-            QCOMPARE(s.value("icloud/writes").toBool(), true); // kept until the line is fixed
+            QVERIFY(!s.contains("icloud/writes")); // superseded by the line the user wrote
         }
 
         // config.toml can't be saved (its directory is read-only): settings.ini keeps the
@@ -2967,6 +2998,18 @@ private slots:
         QCOMPARE(v.warnings.size(), 1);
         QVERIFY2(v.warnings.first().contains("settings.ini keeps"), qPrintable(v.warnings.first()));
         QVERIFY(!QFileInfo::exists(locked + "/config.toml"));
+        QCOMPARE(QSettings(ini2, QSettings::IniFormat).value("cache/limit_gb").toInt(), 7);
+
+        // config.toml exists but can't be read: it's left alone, and settings.ini's values
+        // still apply, so a permission problem doesn't turn a fixed cache limit into Auto.
+        const QString unreadable = second.filePath("unreadable.toml");
+        { QFile f(unreadable); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("[cache]\nlimit_gb = 9\n"); }
+        QVERIFY(QFile::setPermissions(unreadable, QFileDevice::WriteOwner));
+        v = config::load(unreadable, ini2);
+        QVERIFY(QFile::setPermissions(unreadable, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+        QCOMPARE(v.value("cache.limit_gb").toDouble(), 7.0);
+        QVERIFY2(v.warnings.first().contains("Couldn't read"), qPrintable(v.warnings.join('\n')));
+        QCOMPARE(config::readText(unreadable), QString("[cache]\nlimit_gb = 9\n"));
         QCOMPARE(QSettings(ini2, QSettings::IniFormat).value("cache/limit_gb").toInt(), 7);
     }
 

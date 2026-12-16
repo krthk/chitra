@@ -701,6 +701,7 @@ private:
     QFileSystemWatcher m_configWatcher;
     QTimer m_configDebounce;
     QStringList m_configWarnings; // shown once per distinct set
+    quint64 m_configGeneration = 0; // the newest read or in-app change of config.toml
     CacheLimit m_cacheLimit;                      // from the last pass; 0 until then
     std::atomic<bool> m_stopping{false};
     qint64 m_thumbBudgetBytes = ThumbImageProvider::kDefaultThumbBudgetBytes;

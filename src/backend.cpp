@@ -3603,6 +3603,7 @@ void Backend::appendDebugLog(const QString &line) {
 }
 
 void Backend::saveSetting(const QString &id, const QVariant &value) {
+    ++m_configGeneration; // a read already under way predates this change
     m_config.values.insert(id, value.isNull() ? config::find(id)->defaultValue : value);
     if (!m_configWriter)
         return;
@@ -3611,11 +3612,17 @@ void Backend::saveSetting(const QString &id, const QVariant &value) {
     config::Writer *writer = m_configWriter.get(); // ~Backend waits for m_ioPool
     m_ioPool.start([self, writer] {
         QString error;
-        if (writer->flush(&error))
-            return;
-        QMetaObject::invokeMethod(qApp, [self, error] {
-            if (self)
+        const bool saved = writer->flush(&error);
+        QMetaObject::invokeMethod(qApp, [self, saved, error] {
+            if (!self)
+                return;
+            if (!saved) {
                 self->setError(error);
+                return;
+            }
+            // Read the file again once saved: a read this change discarded may have carried
+            // an edit made on disk meanwhile, and an unchanged file sends no new event.
+            self->m_configDebounce.start();
         }, Qt::QueuedConnection);
     });
 }
@@ -3633,22 +3640,23 @@ void Backend::watchConfig() {
 
 void Backend::reloadConfig() {
     watchConfig(); // a rename drops the file from the watch
+    // Reads run on a pool of two, so they can finish out of order, and one that started
+    // before a change made in the app may not have seen it: only the newest is applied.
+    const quint64 generation = ++m_configGeneration;
     QPointer<Backend> self(this);
-    m_ioPool.start([self, path = m_opts.configPath] {
-        QString error;
-        const QString text = config::readText(path, &error);
-        if (!error.isEmpty())
-            return; // keep the settings in force; a later change reads it again
-        config::Values values = config::resolve(text);
-        QMetaObject::invokeMethod(qApp, [self, values = std::move(values)] {
-            if (self)
+    m_ioPool.start([self, generation, path = m_opts.configPath,
+                    ini = QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini"))] {
+        // load() again, not just a read: settings a failed startup move left in
+        // settings.ini keep applying, and move once the file can be saved.
+        config::Values values = config::load(path, ini);
+        QMetaObject::invokeMethod(qApp, [self, generation, values = std::move(values)] {
+            if (self && self->m_configGeneration == generation)
                 self->applyConfig(values);
         }, Qt::QueuedConnection);
     });
 }
 
-// The cache limit and map tiles apply at once. icloud.writes and cache.prepare_previews
-// are read at startup, and map.tile_url when Places first opens, so those wait.
+// The cache limit and map tiles apply at once; the rest are read at startup.
 void Backend::applyConfig(const config::Values &values) {
     const QVariant limit = values.value(QStringLiteral("cache.limit_gb"));
     const bool limitChanged = limit != m_config.value(QStringLiteral("cache.limit_gb"));
