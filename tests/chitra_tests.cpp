@@ -2822,7 +2822,9 @@ private slots:
                                    "[map]\nnotes = '''\n[icloud]\nwrites = true\n'''\n",
                                    "[map]\nlist = [\n\"[icloud]\",\n]\nwrites = true\n",
                                    "[icloud]\n[\"other\"]\nwrites = true\n",
-                                   "[icloud]\n[[presets]]\nwrites = true\n"}) {
+                                   "[icloud]\n[[presets]]\nwrites = true\n",
+                                   "[map]\nlist = [\n  [\"x\"],\n  '''\n[icloud]\nwrites = true\n''', \"]\", # ]\n]\n",
+                                   "[map]\nlist = [ \"\"\"\n]\n[icloud]\nwrites = true\n\"\"\" ]\n"}) {
             v = config::resolve(sneaky);
             QVERIFY2(!v.value("icloud.writes").toBool(), sneaky);
             QVERIFY2(!v.warnings.isEmpty(), sneaky);
@@ -2880,6 +2882,10 @@ private slots:
         const QString twice = "[map]\ntiles_enabled = false\ntiles_enabled = false # again\n";
         QCOMPARE(config::withValue(twice, "map.tiles_enabled", true), QString("[map]\n"));
         QCOMPARE(config::withValue(twice, "map.tiles_enabled", false), QString("[map]\ntiles_enabled = false\n"));
+        // A value that runs to the end of the file is never edited around: the text comes back
+        // unchanged, and the writer refuses rather than save an edit that wouldn't count.
+        const QString unfinished = "[map]\ntiles_enabled = false\nnotes = \"\"\"\nunfinished\n";
+        QCOMPARE(config::withValue(unfinished, "map.notes", QVariant()), unfinished);
         // A new line never lands inside a value that spans lines.
         out = config::withValue("[map]\nnotes = \"\"\"\nhi\n\"\"\"\n", "map.tiles_enabled", false);
         QCOMPARE(out, QString("[map]\nnotes = \"\"\"\nhi\n\"\"\"\ntiles_enabled = false\n"));
@@ -2915,6 +2921,14 @@ private slots:
         // The failed choice isn't dropped: the next save carries it.
         QVERIFY(writer.flush());
         QCOMPARE(config::readText(dotfiles), QString(original) + "\n[cache]\nlimit_gb = 4\n\n[icloud]\nwrites = true\n");
+
+        // An edit that would land inside an unfinished value is refused, not saved.
+        const QByteArray unfinished = "[map]\nnotes = \"\"\"\nnot closed\n";
+        { QFile f(path); QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate)); f.write(unfinished); }
+        writer.set("cache.limit_gb", 8.0);
+        QVERIFY(!writer.flush(&error));
+        QVERIFY2(error.contains("can't safely edit"), qPrintable(error));
+        QCOMPARE(config::readText(path), QString(unfinished));
     }
 
     // An upgrade moves the user's settings from settings.ini into config.toml once, never
@@ -2990,6 +3004,18 @@ private slots:
             QVERIFY(!s.contains("map/tiles_enabled"));
             QVERIFY(!s.contains("icloud/writes")); // superseded by the line the user wrote
         }
+
+        // A move that would land inside an unfinished value isn't made: the file stays as it
+        // is, settings.ini keeps the key, and its value still applies.
+        QTemporaryDir open;
+        const QString ini4 = open.filePath("settings.ini"), path4 = open.filePath("config.toml");
+        { QSettings s(ini4, QSettings::IniFormat); s.setValue("cache/limit_gb", 20); }
+        { QFile f(path4); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("[map]\nnotes = \"\"\"\nunfinished\n"); }
+        v = config::load(path4, ini4);
+        QCOMPARE(v.value("cache.limit_gb").toDouble(), 20.0);
+        QVERIFY2(v.warnings.join('\n').contains("safely"), qPrintable(v.warnings.join('\n')));
+        QCOMPARE(config::readText(path4), QString("[map]\nnotes = \"\"\"\nunfinished\n"));
+        QCOMPARE(QSettings(ini4, QSettings::IniFormat).value("cache/limit_gb").toInt(), 20);
 
         // The user's choice written with a quoted key is still the user's choice.
         QTemporaryDir quoted;
@@ -5491,6 +5517,12 @@ private slots:
         QVERIFY(writeConfig(opts, "[cache]\nlimit_gb = 6\n"));
         QTRY_COMPARE(backend.cacheLimitGb(), 6);
         QVERIFY(map->tilesEnabled()); // no line: the default, on
+
+        // A file that turns unreadable keeps the settings in force, with a warning.
+        QVERIFY(QFile::setPermissions(opts.configPath, QFileDevice::WriteOwner));
+        QTRY_VERIFY(backend.debugLogs().join('\n').contains("Couldn't read"));
+        QCOMPARE(backend.cacheLimitGb(), 6);
+        QVERIFY(QFile::setPermissions(opts.configPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
 
         // A mistake: a warning naming the line, the default for that setting, the file as is.
         const QByteArray broken = "[cache]\nlimit_gb = six\n";

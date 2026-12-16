@@ -3644,11 +3644,11 @@ void Backend::reloadConfig() {
     // before a change made in the app may not have seen it: only the newest is applied.
     const quint64 generation = ++m_configGeneration;
     QPointer<Backend> self(this);
-    m_ioPool.start([self, generation, path = m_opts.configPath,
-                    ini = QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini"))] {
+    config::Writer *writer = m_configWriter.get(); // ~Backend waits for m_ioPool
+    m_ioPool.start([self, generation, writer, ini = QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini"))] {
         // load() again, not just a read: settings a failed startup move left in
         // settings.ini keep applying, and move once the file can be saved.
-        config::Values values = config::load(path, ini);
+        config::Values values = writer->reload(ini);
         QMetaObject::invokeMethod(qApp, [self, generation, values = std::move(values)] {
             if (self && self->m_configGeneration == generation)
                 self->applyConfig(values);
@@ -3658,6 +3658,10 @@ void Backend::reloadConfig() {
 
 // The cache limit and map tiles apply at once; the rest are read at startup.
 void Backend::applyConfig(const config::Values &values) {
+    if (values.readFailed) { // keep what is in force until the file can be read again
+        reportConfigWarnings(values.warnings);
+        return;
+    }
     const QVariant limit = values.value(QStringLiteral("cache.limit_gb"));
     const bool limitChanged = limit != m_config.value(QStringLiteral("cache.limit_gb"));
     m_config.values = values.values;

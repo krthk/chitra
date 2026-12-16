@@ -39,6 +39,7 @@ struct Values {
     QHash<QString, QVariant> values; // effective value of every schema id
     QStringList warnings; // one line per problem, e.g. "config.toml line 3: …"
     QStringList log; // what load() did, for Diagnostics
+    bool readFailed = false; // config.toml exists but couldn't be read
     QVariant value(const QString &id) const { return values.value(id); }
 };
 
@@ -68,10 +69,15 @@ public:
     explicit Writer(const QString &path) : m_path(path) {}
     const QString &path() const { return m_path; }
     void set(const QString &id, const QVariant &value);
-    // False with error set when the file couldn't be read or saved.
+    // False with error set when the file couldn't be read or saved, or an edit wouldn't
+    // count as written (it would land inside an unfinished value); the values wait.
     bool flush(QString *error = nullptr);
+    // load(path, iniPath) after saving what is pending, serialised with saves.
+    Values reload(const QString &iniPath);
 
 private:
+    bool flushLocked(QString *error);
+
     const QString m_path;
     QMutex m_pendingMutex;
     QHash<QString, QVariant> m_pending;

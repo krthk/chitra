@@ -421,16 +421,20 @@ parsing, validation and saving all read it. Precedence is **environment variable
   that line, or adding one under its table, so comments and order survive; a value equal
   to the default removes the line. Saves go through a temporary file and rename
   (`QSaveFile`, which follows a symlinked file), so an interrupted save leaves the old
-  file whole. A file with mistakes is never rewritten because of them.
+  file whole. A file with mistakes is never rewritten because of them, and an edit is
+  saved only if reading the result back gives the setting its new value (never inside a
+  value left unfinished at the end of the file). Saves and reloads take turns.
 - **Live edits.** A watch on the file and its directory (editors save by renaming a new
   file over the old one) reloads it off the GUI thread; only the newest read is applied,
-  and none that started before a change made in the app. The cache limit and map tiles
-  apply at once; the other settings at the next start.
+  and none that started before a change made in the app. A file that can't be read keeps
+  the settings in force. The cache limit and map tiles apply at once; the other settings
+  at the next start.
 - **Moving from `settings.ini`.** At startup, user settings an older Chitra kept in
   `settings.ini` move into `config.toml` once: keys the file doesn't set yet are added,
   and each leaves `settings.ini` only after the file holding it is saved (a line the user
-  already wrote for it, even a broken one, decides). If the save fails, or the file
-  exists but can't be read, nothing is removed and the old values still apply; the move
+  already wrote for it, even a broken one, decides). If the save fails, the result
+  wouldn't read back as those values, or the file exists but can't be read, nothing is
+  removed and the old values still apply; the move
   is tried again whenever the file changes. `settings.ini` keeps internal state only.
 
 > **Important CloudKit Rule:** Signed asset download URLs from `cvws.icloud-content.com` expire. `MASTERS` stores `recordName` and file checksums, **never** persisted signed URLs. On any `4xx` fetch failure, `chitra-sync` re-queries `records/lookup` for fresh URLs and retries once.
