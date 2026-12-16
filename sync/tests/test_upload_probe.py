@@ -40,6 +40,14 @@ def busy():
         "serverErrorCode": "TRY_AGAIN_LATER", "reason": "Sync zone CAS Op-Lock failed."})
 
 
+def atomic_error(record_name):
+    """What pyicloud raises for the album add of the third live run (#274): a 200 whose only
+    record failed with ATOMIC_ERROR."""
+    return PhotosApiError(f"CloudKit rejected 1 record(s) -- {record_name}: ATOMIC_ERROR (atomic batch failed)",
+                          payload={"records": [{"recordName": record_name, "serverErrorCode": "ATOMIC_ERROR",
+                                                "reason": "atomic batch failed"}]})
+
+
 def _record(name, kind, tag, **fields):
     return CKRecord(recordName=name, recordType=kind, recordChangeTag=str(tag),
                     fields={k: {"type": "INT64", "value": v} for k, v in fields.items()})
@@ -96,6 +104,8 @@ class FakeICloud:
         self.lookups_fail = None  # raised by the album listing and Recently Added, once something was written
         self.written = False
         self.malformed_read_back = set()  # suffixes whose read-back the probe can't parse
+        self.relation_rule = None  # (record, atomic) -> an exception to refuse the album add with, or None
+        self.relation_requests = []  # (zoneID in the record, atomic) of each album add that reached the rule
 
     # --- pyicloud's PhotosCloudKitClient.upload_file ---
     def upload_file(self, path, *, zone_name, import_group=None):
@@ -191,7 +201,8 @@ class FakeICloud:
         return SimpleNamespace(records=records)
 
     def modify(self, *, operations, zone_id, atomic):
-        assert zone_id.zoneName == "PrimarySync" and atomic
+        assert zone_id.zoneName == "PrimarySync"
+        assert atomic or operations[0].record.recordType == "CPLContainerRelation"
         (op,) = operations
         record = op.record
         if record.recordType == "CPLAlbum":
@@ -205,6 +216,13 @@ class FakeICloud:
         if record.recordType == "CPLContainerRelation":
             asset_id = record.fields.get_value("itemId")
             album_id = record.fields.get_value("containerId")
+            self.relation_requests.append((record.zoneID is not None, atomic))
+            if (asset_id, album_id) in self.relations:
+                raise PhotosApiError("CloudKit rejected 1 record(s)", payload={"records": [
+                    {"recordName": record.recordName, "serverErrorCode": "CONFLICT", "reason": "record exists"}]})
+            refused = self.relation_rule(record, atomic) if self.relation_rule else None
+            if refused is not None:
+                raise refused
             self.log.append(("album_add", asset_id, album_id))
             self.relations.add((asset_id, album_id))
             return SimpleNamespace(records=[SimpleNamespace(recordName=record.recordName)])
@@ -523,15 +541,23 @@ class UploadProbeTests(unittest.TestCase):
         first = [entry[0] for entry in self.icloud.log[:4]]
         self.assertEqual(first, ["album_create", "upload", "album_add", "read_back"])
 
+    def album_adds(self, report):
+        return [e for e in report["steps"] if e["step"].startswith("album_add:")]
+
     def test_an_album_add_icloud_was_too_busy_for_is_sent_again(self):
-        self.icloud.fail_on[("modify", "NEWASSET0001")] = [busy()]
-        with patch("chitra_sync.writes.BUSY_BACKOFF_S", (0, 0, 0)):
-            report = self.run_probe()
-        add = self.step(report, "album_add:jpeg")
-        self.assertTrue(add["ok"], add)
-        self.assertEqual(add["busy"], ["TRY_AGAIN_LATER"])
-        self.assertTrue(self.step(report, "album_member_listed")["ok"])
-        self.assertTrue(report["ok"], report)
+        for refusal in (busy(), atomic_error("NEWASSET0001-IN-NEWALBUM1")):  # #267, #274
+            with self.subTest(refusal=str(refusal)):
+                self.setUp()
+                self.icloud.fail_on[("modify", "NEWASSET0001")] = [refusal]
+                with patch("chitra_sync.writes.BUSY_BACKOFF_S", (0, 0, 0)):
+                    report = self.run_probe()
+                (add,) = self.album_adds(report)  # nothing else sent
+                self.assertTrue(add["ok"], add)
+                self.assertEqual([b["code"] for b in add["busy"]], [refusal.payload.get("serverErrorCode")
+                                                                    or "ATOMIC_ERROR"])
+                self.assertEqual(report["album_add"]["joined_by"], "album_add:jpeg")
+                self.assertTrue(self.step(report, "album_member_listed")["ok"])
+                self.assertTrue(report["ok"], report)
 
     def test_an_album_add_icloud_stays_too_busy_for_fails_alone_and_the_run_goes_on(self):
         self.icloud.fail_on[("modify", "NEWASSET0001")] = [busy() for _ in range(4)]
@@ -539,11 +565,83 @@ class UploadProbeTests(unittest.TestCase):
             report = self.run_probe()
         add = self.step(report, "album_add:jpeg")
         self.assertFalse(add["ok"])
-        self.assertEqual(add["busy"], ["TRY_AGAIN_LATER"] * 3)
+        self.assertEqual([b["code"] for b in add["busy"]], ["TRY_AGAIN_LATER"] * 3)
+        self.assertEqual((add["code"], add["status"]), ("TRY_AGAIN_LATER", 409))
         self.assertIsNone(report["stopped"])
         self.assertTrue(self.step(report, "read_back:mp4")["ok"])
         self.assertEqual(report["cleanup"]["assets_left"], [])
         self.assertTrue(report["cleanup"]["album_deleted"])
+
+    def test_an_album_add_that_works_only_later_is_recorded_with_its_timing(self):
+        # As the third live run saw (#274), for longer than the upload queue resends.
+        self.icloud.fail_on[("modify", "NEWASSET0001")] = [atomic_error("NEWASSET0001-IN-NEWALBUM1")] * 4
+        with patch("chitra_sync.writes.BUSY_BACKOFF_S", (0, 0, 0)):
+            report = self.run_probe()
+        first, again = self.album_adds(report)
+        self.assertEqual((first["step"], first["ok"], first["code"], first["reason"]),
+                         ("album_add:jpeg", False, "ATOMIC_ERROR", "atomic batch failed"))
+        self.assertEqual(first["since_upload_ms"], 0)
+        self.assertEqual([b["code"] for b in first["busy"]], ["ATOMIC_ERROR"] * 3)
+        self.assertEqual((again["step"], again["ok"], again["zone_id_in_record"], again["atomic"]),
+                         ("album_add:jpeg:after_read_back", True, True, True))
+        self.assertIsInstance(again["since_upload_ms"], int)
+        self.assertEqual(report["album_add"]["joined_by"], "album_add:jpeg:after_read_back")
+        self.assertEqual([a["code"] for a in report["album_add"]["attempts"]], ["ATOMIC_ERROR", None])
+        self.assertTrue(self.step(report, "album_member_listed")["ok"])
+        self.assertFalse(report["expectations_met"])  # a finding
+        self.assertTrue(report["ok"], report["cleanup"])
+        self.assertNotIn("NEWASSET", json.dumps(report))
+
+    def test_the_first_change_that_lets_the_photo_join_is_the_one_recorded(self):
+        def refuse_with_zone_id(record, atomic):
+            return atomic_error(record.recordName) if record.zoneID is not None else None
+        self.icloud.relation_rule = refuse_with_zone_id
+        with patch("chitra_sync.writes.BUSY_BACKOFF_S", (0, 0, 0)):
+            report = self.run_probe()
+        self.assertEqual([(e["step"], e["ok"]) for e in self.album_adds(report)],
+                         [("album_add:jpeg", False), ("album_add:jpeg:after_read_back", False),
+                          ("album_add:jpeg:after_read_back:without_zone_id", True)])
+        self.assertEqual(report["album_add"]["joined_by"], "album_add:jpeg:after_read_back:without_zone_id")
+        self.assertTrue(self.step(report, "album_member_listed")["ok"])
+
+    def test_an_album_add_that_never_works_says_why_without_atomic_and_stays_bounded(self):
+        def refuse(record, atomic):
+            if atomic:
+                return atomic_error(record.recordName)
+            return PhotosApiError("CloudKit rejected 1 record(s)", payload={"records": [
+                {"recordName": record.recordName, "serverErrorCode": "BAD_REQUEST",
+                 "reason": f"invalid containerId for {record.recordName}"}]})
+        self.icloud.relation_rule = refuse
+        with patch("chitra_sync.writes.BUSY_BACKOFF_S", (0, 0, 0)):
+            report = self.run_probe()
+        adds = self.album_adds(report)
+        self.assertEqual([e["step"] for e in adds],
+                         ["album_add:jpeg", "album_add:jpeg:after_read_back",
+                          "album_add:jpeg:after_read_back:without_zone_id", "album_add:jpeg:after_read_back:non_atomic",
+                          "album_add:jpeg:end_of_run"])
+        self.assertFalse(any(e["ok"] for e in adds))
+        non_atomic = adds[3]
+        self.assertEqual((non_atomic["code"], non_atomic["reason"]),
+                         ("BAD_REQUEST", "invalid containerId for <jpeg-asset>-IN-<album>"))
+        self.assertIsNone(report["album_add"]["joined_by"])
+        self.assertEqual(len(self.icloud.relation_requests), 4 + 3 + 1)  # the queue's four tries, then one each
+        self.assertEqual(self.icloud.relations, set())
+        self.assertFalse(self.step(report, "album_member_listed")["ok"])
+        self.assertIsNone(report["stopped"])
+        self.assertEqual(report["cleanup"]["manual"], [])
+        self.assertTrue(report["ok"], report["cleanup"])
+
+    def test_an_album_add_refused_but_stored_anyway_is_found_already_there(self):
+        def store_then_refuse(record, atomic):
+            self.icloud.relations.add((record.fields.get_value("itemId"), record.fields.get_value("containerId")))
+            return atomic_error(record.recordName)
+        self.icloud.relation_rule = store_then_refuse
+        with patch("chitra_sync.writes.BUSY_BACKOFF_S", ()):  # the queue sends once
+            report = self.run_probe()
+        first, again = self.album_adds(report)
+        self.assertFalse(first["ok"])
+        self.assertEqual((again["ok"], again["code"], again["already_there"]), (True, "CONFLICT", True))
+        self.assertTrue(self.step(report, "album_member_listed")["ok"])
 
     def test_report_holds_no_record_names_tokens_or_account(self):
         self.icloud.fail_on[("modify", "NEWASSET0001")] = PhotosApiError(
@@ -765,7 +863,10 @@ class OptInTests(unittest.TestCase):
             report = json.loads(report_path.read_text())
             self.assertTrue(report["ok"])
             summary = json.loads(out.getvalue())
-            self.assertEqual(set(summary), {"ok", "stopped", "formats", "expectations_met", "failed_steps", "cleanup"})
+            self.assertEqual(set(summary), {"ok", "stopped", "formats", "expectations_met", "failed_steps", "cleanup",
+                                            "album_add"})
+            self.assertEqual(summary["album_add"]["joined_by"], "album_add:jpeg")
+            self.assertEqual([a["step"] for a in summary["album_add"]["attempts"]], ["album_add:jpeg"])
             self.assertEqual(icloud.deleted(), icloud.new_assets())
             # Refuses to overwrite evidence from an earlier run.
             with patch("sys.stdout", io.StringIO()), patch("sys.stderr", io.StringIO()):

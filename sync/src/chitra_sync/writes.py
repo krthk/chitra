@@ -209,20 +209,13 @@ def create_album(library: Any, title: str, *, authorize: Callable[[], bool] = la
     return album_id
 
 
-def add_to_album(library: Any, asset_id: str, album_id: str, *, authorize: Callable[[], bool] = lambda: True,
-                 on_busy: Callable[[str], None] = lambda code: None) -> None:
-    """Make an asset a member of a user album: one CPLContainerRelation, as Photos writes it.
-
-    A relation that already exists (the photo was in the album) counts as done. ``on_busy``
-    hears each time CloudKit was too busy to take it, before it is sent again.
-    """
-    zone = CKZoneIDReq(**library.zone_id)
-    client = library.all._client
-    name = f"{asset_id}-IN-{album_id}"
-    operation = CKModifyOperation(
+def album_relation(library: Any, asset_id: str, album_id: str) -> CKModifyOperation:
+    """The create that makes an asset a member of a user album: one CPLContainerRelation, as
+    Photos writes it."""
+    return CKModifyOperation(
         operationType="create",
         record=CKWriteRecord(
-            recordName=name,
+            recordName=f"{asset_id}-IN-{album_id}",
             recordType="CPLContainerRelation",
             zoneID=CKZoneID(**library.zone_id),
             fields={"itemId": {"type": "STRING", "value": asset_id},
@@ -230,6 +223,19 @@ def add_to_album(library: Any, asset_id: str, album_id: str, *, authorize: Calla
                     "position": {"type": "INT64", "value": 1024}},
         ),
     )
+
+
+def add_to_album(library: Any, asset_id: str, album_id: str, *, authorize: Callable[[], bool] = lambda: True,
+                 on_busy: Callable[[str], None] = lambda code: None) -> None:
+    """Make an asset a member of a user album (``album_relation``).
+
+    A relation that already exists (the photo was in the album) counts as done. ``on_busy``
+    hears each time CloudKit was too busy to take it, before it is sent again.
+    """
+    zone = CKZoneIDReq(**library.zone_id)
+    client = library.all._client
+    operation = album_relation(library, asset_id, album_id)
+    name = operation.record.recordName
 
     def write() -> None:
         if not authorize():
