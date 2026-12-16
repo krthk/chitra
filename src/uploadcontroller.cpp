@@ -146,6 +146,7 @@ void UploadController::setSource(ICloudSource *source) {
         return;
     connect(source, &ICloudSource::uploadQueued, this, &UploadController::onQueued);
     connect(source, &ICloudSource::uploadStateChanged, this, &UploadController::onState);
+    connect(source, &ICloudSource::albumCreated, this, &UploadController::onAlbumCreated);
     connect(source, &ICloudSource::capabilitiesChanged, this, &UploadController::update);
     // A new account's library: nothing waiting belongs to it.
     connect(source, &ICloudSource::libraryCleared, this, &UploadController::reset);
@@ -163,6 +164,7 @@ void UploadController::setSource(ICloudSource *source) {
             m_requestFiles.clear();
             m_requestAlbum.clear();
         }
+        dropCreate();
         // Undo can't reach a stopped sidecar, and the next one lets held files go: stop offering it.
         if (!m_held.isEmpty()) {
             m_undoTimer.stop();
@@ -257,7 +259,13 @@ void UploadController::reset() {
     setUndo({});
     m_confirmFiles.clear();
     m_confirmAlbum.clear();
+    m_confirmAlbumName.clear();
     setConfirm({});
+    if (m_create) { // its album, if made, belongs to the old account
+        m_create = 0;
+        m_createFiles.clear();
+        m_createTitle.clear();
+    }
     m_request = 0;
     m_requestFiles.clear();
     m_requestAlbum.clear();
@@ -296,6 +304,12 @@ QString UploadController::pathForAsset(const QString &assetId) const {
 
 bool UploadController::refuse(const QString &albumId) {
     if (m_source && m_hooks.canUpload()) {
+        if (albumId == uploads::kNewAlbum) {
+            if (m_hooks.canAlbums())
+                return false;
+            m_hooks.error(tr("iCloud can’t take new albums from Chitra right now."));
+            return true;
+        }
         QString why;
         if (albumId.isEmpty() || !m_hooks.albumTitle(albumId, &why).isEmpty())
             return false;
@@ -457,7 +471,7 @@ void UploadController::scanned(const uploads::Scan &scan, const QString &albumId
         dropPasted(files);
         return;
     }
-    if (!scan.folderName.isEmpty() || files.size() > uploads::kConfirmOver) {
+    if (albumId == uploads::kNewAlbum || !scan.folderName.isEmpty() || files.size() > uploads::kConfirmOver) {
         if (!m_confirmFiles.isEmpty()) { // one question at a time
             m_hooks.notice(tr("Answer the open question first, then add these files again."));
             dropPasted(files);
@@ -466,6 +480,11 @@ void UploadController::scanned(const uploads::Scan &scan, const QString &albumId
         m_confirmFiles = files;
         m_confirmAlbum = albumId;
         const int n = int(files.size());
+        if (albumId == uploads::kNewAlbum) {
+            m_confirmAlbumName = scan.folderName.isEmpty() ? tr("New Album") : scan.folderName;
+            setConfirm(tr("Add %Ln files to a new album?", "", n));
+            return;
+        }
         QString unused;
         const QString album = albumId.isEmpty() ? QString() : m_hooks.albumTitle(albumId, &unused);
         if (album.isEmpty()) {
@@ -481,14 +500,62 @@ void UploadController::scanned(const uploads::Scan &scan, const QString &albumId
     send(files, true, albumId);
 }
 
-void UploadController::confirm(bool accepted) {
+void UploadController::confirm(bool accepted, const QString &albumName) {
     const QVector<uploads::File> files = std::exchange(m_confirmFiles, {});
     const QString albumId = std::exchange(m_confirmAlbum, {});
+    m_confirmAlbumName.clear();
     setConfirm({});
-    if (accepted && !files.isEmpty() && !refuse(albumId))
-        send(files, false, albumId); // asked first, so no Undo window as well
-    else
+    if (!accepted || files.isEmpty() || refuse(albumId))
         dropPasted(files);
+    else if (albumId == uploads::kNewAlbum)
+        createAlbumFor(files, albumName.trimmed().isEmpty() ? tr("New Album") : albumName.trimmed());
+    else
+        send(files, false, albumId); // asked first, so no Undo window as well
+}
+
+void UploadController::createAlbumFor(const QVector<uploads::File> &files, const QString &title) {
+    if (m_create || m_request) {
+        m_hooks.notice(tr("Still adding the last files. Try again in a moment."));
+        dropPasted(files);
+        return;
+    }
+    m_create = m_source ? m_source->createAlbum(title) : 0;
+    if (!m_create) {
+        refuse(uploads::kNewAlbum);
+        dropPasted(files);
+        return;
+    }
+    m_createFiles = files;
+    m_createTitle = title;
+    m_hooks.notice(tr("Creating “%1” in iCloud…").arg(title));
+}
+
+void UploadController::onAlbumCreated(int requestId, bool ok, const QString &albumId, const QString &code) {
+    if (!m_create || requestId != m_create)
+        return;
+    m_create = 0;
+    const QVector<uploads::File> files = std::exchange(m_createFiles, {});
+    const QString title = std::exchange(m_createTitle, {});
+    if (!ok || albumId.isEmpty()) {
+        dropPasted(files);
+        if (code == QLatin1String("writes_unavailable"))
+            refuse(uploads::kNewAlbum);
+        else
+            m_hooks.error(tr("Couldn’t create “%1” in iCloud. Nothing was added.").arg(title));
+        return;
+    }
+    send(files, false, albumId); // confirmed already: no Undo window
+    if (m_request)
+        m_hooks.notice(tr("Adding %Ln files to “%1”", "", int(files.size())).arg(title));
+}
+
+// The answer to an album_create can't come any more (the sidecar stopped, or the library changed).
+void UploadController::dropCreate() {
+    if (!m_create)
+        return;
+    m_create = 0;
+    dropPasted(std::exchange(m_createFiles, {}));
+    m_hooks.error(tr("Couldn’t create “%1” in iCloud. Nothing was added.").arg(std::exchange(m_createTitle, {})));
 }
 
 void UploadController::send(const QVector<uploads::File> &files, bool hold, const QString &albumId) {

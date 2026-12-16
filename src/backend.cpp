@@ -324,6 +324,7 @@ void Backend::initialize(bool autoStartICloud) {
                 *why = cannot;
                 return {};
             },
+            [this] { return canAlbums(); },
         });
     m_uploads->setSource(m_icloudSource.get());
     // What the catalog says is waiting, for badges and the status popup before (or without) a sidecar.

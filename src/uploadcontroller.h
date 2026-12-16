@@ -29,6 +29,8 @@ namespace uploads {
 
 inline constexpr int kUndoMs = 5000;
 inline constexpr int kConfirmOver = 50; // more files than this ask first (Q29)
+// Stands for "an album to create" where an album id goes; never an iCloud record name.
+inline const QString kNewAlbum = QStringLiteral("\x01new-album");
 
 struct File {
     QString path;
@@ -67,6 +69,8 @@ class UploadController : public QObject {
     Q_PROPERTY(QVariantMap tileStates READ tileStates NOTIFY changed)
     Q_PROPERTY(QString undoText READ undoText NOTIFY undoChanged)
     Q_PROPERTY(QString confirmText READ confirmText NOTIFY confirmChanged)
+    // Set when the question creates an album: the name to suggest in its name field.
+    Q_PROPERTY(QString confirmAlbumName READ confirmAlbumName NOTIFY confirmChanged)
 public:
     struct Hooks {
         std::function<bool()> canUpload;     // the sidecar's canUpload, right now
@@ -79,6 +83,7 @@ public:
         // An album's title if uploads can go into it, else "" with *why set (shared albums,
         // folders, albums that are gone, or album writes unavailable).
         std::function<QString(const QString &albumId, QString *why)> albumTitle;
+        std::function<bool()> canAlbums; // the sidecar's canAlbums: adding to and creating albums
     };
 
     UploadController(QThreadPool *pool, const QString &pasteDir, Hooks hooks, QObject *parent = nullptr);
@@ -93,10 +98,14 @@ public:
     QVariantMap tileStates() const { return m_tileStates; }
     QString undoText() const { return m_undoText; }
     QString confirmText() const { return m_confirmText; }
+    QString confirmAlbumName() const { return m_confirmAlbumName; }
 
     // Ways in, into the Library or (albumId) a user album. Each refuses with the reason, and
     // sends nothing, while uploads (or that album) are unavailable.
     Q_INVOKABLE void addUrls(const QList<QUrl> &urls, const QString &albumId = {}); // a drop
+    // A drop on New Album: always asks first, with a name field (Q29, #237). Add creates the
+    // album in iCloud, then queues the files into it; Cancel sends nothing.
+    Q_INVOKABLE void addUrlsToNewAlbum(const QList<QUrl> &urls) { addUrls(urls, uploads::kNewAlbum); }
     Q_INVOKABLE void addPaths(const QStringList &paths, const QString &albumId = {});
     Q_INVOKABLE void importFiles(const QString &albumId = {});
     Q_INVOKABLE void importFolder(const QString &albumId = {});
@@ -120,8 +129,8 @@ public:
     Q_INVOKABLE bool undo();
     // While the pointer rests on the Undo toast its time stands still; leaving restarts it.
     Q_INVOKABLE void holdUndo(bool held);
-    // Answers the question a folder or big batch asked.
-    Q_INVOKABLE void confirm(bool accepted);
+    // Answers the question a folder, a big batch or a new album asked; albumName names the new album.
+    Q_INVOKABLE void confirm(bool accepted, const QString &albumName = {});
     // Failed uploads by id; every failed one when ids is empty.
     Q_INVOKABLE void retry(const QVariantList &uploadIds = {});
     Q_INVOKABLE void discard(const QVariantList &uploadIds = {});
@@ -153,6 +162,9 @@ private:
     void setUndo(const QString &text);
     void setConfirm(const QString &text);
     void onQueued(int requestId, bool ok, const QString &code, const QList<qint64> &ids);
+    void createAlbumFor(const QVector<uploads::File> &files, const QString &title);
+    void onAlbumCreated(int requestId, bool ok, const QString &albumId, const QString &code);
+    void dropCreate();
     void onState(qint64 id, const QString &state, const QString &code, const QString &path);
     void forget(const QList<qint64> &ids);
     QList<qint64> idsOrFailed(const QVariantList &uploadIds) const;
@@ -175,6 +187,10 @@ private:
     QVector<uploads::File> m_confirmFiles; // the batch waiting for confirm()
     QString m_confirmAlbum;
     QString m_confirmText;
+    QString m_confirmAlbumName;
+    int m_create = 0;                     // the album_create awaiting albumCreated
+    QVector<uploads::File> m_createFiles; // what goes into it once it exists
+    QString m_createTitle;
     QString m_pickAlbum; // the album the open file picker adds to
 };
 

@@ -363,5 +363,12 @@
   "Adding %Ln files to “%1”": { "one": "Tilføjer %Ln fil til “%1”", "other": "Tilføjer %Ln filer til “%1”" },
   "Drop to add %Ln items to “%1”": { "one": "Slip for at føje %Ln element til “%1”", "other": "Slip for at føje %Ln elementer til “%1”" },
   "Answer the open question first, then add these files again.": "Besvar det åbne spørgsmål først, og tilføj så filerne igen.",
-  "Left out %Ln files still on their way to iCloud.": { "one": "Udelod %Ln fil, der stadig er på vej til iCloud.", "other": "Udelod %Ln filer, der stadig er på vej til iCloud." }
+  "Left out %Ln files still on their way to iCloud.": { "one": "Udelod %Ln fil, der stadig er på vej til iCloud.", "other": "Udelod %Ln filer, der stadig er på vej til iCloud." },
+  "iCloud can’t take new albums from Chitra right now.": "iCloud kan ikke tage imod nye albummer fra Chitra lige nu.",
+  "Add %Ln files to a new album?": { "one": "Vil du føje %Ln fil til et nyt album?", "other": "Vil du føje %Ln filer til et nyt album?" },
+  "Creating “%1” in iCloud…": "Opretter “%1” i iCloud…",
+  "Couldn’t create “%1” in iCloud. Nothing was added.": "Kunne ikke oprette “%1” i iCloud. Intet blev tilføjet.",
+  "Drop to add %Ln items to a new album": { "one": "Slip for at føje %Ln emne til et nyt album", "other": "Slip for at føje %Ln emner til et nyt album" },
+  "Album name": "Albumnavn",
+  "New Album": "Nyt album"
 }

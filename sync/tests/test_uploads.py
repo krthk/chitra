@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import tempfile
 import threading
+import time
 from types import SimpleNamespace
 import unittest
 
@@ -35,6 +36,14 @@ class FakeUploads:
         self.all = SimpleNamespace(_client=self)  # CloudKit writes (album relations) go here
         self.relations = []
         self.modify_failures = []
+        self.created_albums = []  # titles, in order
+        self.create_failures = []
+
+    def create_album_correlated(self, title):
+        if self.create_failures:
+            raise self.create_failures.pop(0)
+        self.created_albums.append(title)
+        return SimpleNamespace(id=f"ALBUM{len(self.created_albums)}", name=title)
 
     def modify(self, *, operations, zone_id, atomic):
         if self.modify_failures:
@@ -445,6 +454,50 @@ class UploadQueueTests(unittest.TestCase):
         self.assertEqual(self.upload(self.file("a.jpg"), album_id=3)["code"], "invalid_request")
         self.assertEqual(self.server.db.pending_uploads(), [])
         self.assertEqual(self.icloud.calls, [])
+
+    def create_album(self, title):
+        self.server.handle_command({"cmd": "album_create", "id": 9, "title": title})
+        deadline = time.monotonic() + 5
+        while not self.events("album_created") and time.monotonic() < deadline:
+            time.sleep(0.01)
+        (reply,) = self.events("album_created")
+        self.out.seek(0)
+        self.out.truncate()
+        return reply
+
+    def test_a_new_album_is_created_in_icloud_and_takes_the_files_at_once(self):
+        reply = self.create_album("Trip to the coast")
+        self.assertEqual(reply, {"event": "album_created", "id": 9, "title": "Trip to the coast",
+                                 "ok": True, "album_id": "ALBUM1"})
+        self.assertEqual(self.icloud.created_albums, ["Trip to the coast"])
+        with self.server.db._lock:
+            row = self.server.db._conn.execute(
+                "SELECT source_id, zone_name, kind, title, is_deleted FROM albums WHERE album_id = 'ALBUM1'").fetchone()
+            relations_cursor = self.server.db._conn.execute("SELECT COUNT(*) FROM sync_zones").fetchone()[0]
+        self.assertEqual(tuple(row), ("icloud", "PrimarySync", "album", "Trip to the coast", 0))
+        self.upload(self.file("a.jpg"), album_id="ALBUM1")
+        self.assertEqual(self.states()[-1], ("a.jpg", "done", ""))
+        self.assertEqual(self.members("ALBUM1"), [("icloud", "A_a")])
+        # Nothing a sync had fetched is fetched again for it.
+        with self.server.db._lock:
+            self.assertEqual(self.server.db._conn.execute("SELECT COUNT(*) FROM sync_zones").fetchone()[0],
+                             relations_cursor)
+
+    def test_an_album_that_cant_be_created_says_so_and_leaves_nothing(self):
+        for title in ("", "   ", "a\nb", "x" * 4097, 7, None):
+            with self.subTest(title=title):
+                self.assertEqual(self.create_album(title)["code"], "invalid_request")
+        self.icloud.create_failures = [PhotosApiError("Album creation outcome is uncertain")]
+        reply = self.create_album("Trip")
+        self.assertEqual((reply["ok"], reply["code"]), (False, "album_create_failed"))
+        with self.server.db._lock:
+            self.assertEqual(self.server.db._conn.execute("SELECT COUNT(*) FROM albums").fetchone()[0], 0)
+        self.assertEqual(self.icloud.created_albums, [])
+
+        self.server.handle_command({"cmd": "hello", "id": 2, "icloud_writes": False})
+        self.drain()
+        self.assertEqual(self.create_album("Trip")["code"], "writes_unavailable")
+        self.assertEqual(self.icloud.created_albums, [])
 
     def test_a_photo_that_cant_join_its_album_is_still_uploaded(self):
         self.album("TRIP")

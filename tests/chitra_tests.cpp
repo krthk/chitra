@@ -4860,6 +4860,92 @@ private slots:
     }
 
     // Q29 album targets (#237): files added to a user album show in it at once and join it in
+    // A drop on New Album always asks first, with the album's name (Q29, #237): Cancel makes
+    // nothing; Add creates the album in iCloud, then the files go into it, with no Undo window.
+    void uploadsIntoANewAlbumAskForItsNameFirst() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString script = dir.filePath("upload.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        opts.autoStartICloud = true;
+        opts.syncExecutable = script;
+        opts.icloudWrites = true;
+        const QString files = dir.filePath("files");
+        QVERIFY(QDir().mkpath(files + "/Beach"));
+        for (const char *name : {"Beach/a.jpg", "Beach/b.jpg", "c.jpg"})
+            QVERIFY(write(files + "/" + name, tinyJpeg()));
+        const auto commands = [&](const QString &cmd) {
+            QList<QJsonObject> out;
+            for (const QByteArray &line : readFile(script.left(script.size() - 3) + ".commands").split('\n')) {
+                const QJsonObject o = QJsonDocument::fromJson(line).object();
+                if (o.value("cmd").toString() == cmd)
+                    out << o;
+            }
+            return out;
+        };
+        const auto albumNamed = [](chitra::Backend &b, const QString &title) {
+            for (const QVariant &a : b.userAlbums())
+                if (a.toMap().value("title").toString() == title)
+                    return a.toMap().value("albumId").toString();
+            return QString();
+        };
+
+        chitra::Backend backend(opts, new FakeFilePicker);
+        chitra::UploadController *uploads = backend.uploads();
+        QTRY_VERIFY(backend.canUpload() && backend.canAlbums());
+
+        // A folder suggests its own name; Cancel makes nothing and sends nothing.
+        uploads->addPaths({files + "/Beach"}, chitra::uploads::kNewAlbum);
+        QTRY_COMPARE(uploads->confirmText(), QString("Add 2 files to a new album?"));
+        QCOMPARE(uploads->confirmAlbumName(), QString("Beach"));
+        uploads->confirm(false);
+        QVERIFY(uploads->confirmAlbumName().isEmpty());
+        QTest::qWait(100);
+        QVERIFY(commands("album_create").isEmpty());
+        QVERIFY(commands("upload").isEmpty());
+
+        // Add with the name as typed: the album is made first, then the files go into it.
+        uploads->addPaths({files + "/Beach"}, chitra::uploads::kNewAlbum);
+        QTRY_VERIFY(!uploads->confirmText().isEmpty());
+        uploads->confirm(true, "  Beach 2026 ");
+        QTRY_COMPARE(commands("upload").size(), 1);
+        QCOMPARE(commands("album_create").size(), 1);
+        QCOMPARE(commands("album_create").first().value("title").toString(), QString("Beach 2026"));
+        QTRY_VERIFY(!albumNamed(backend, "Beach 2026").isEmpty());
+        const QString albumId = albumNamed(backend, "Beach 2026");
+        QCOMPARE(commands("upload").first().value("album_id").toString(), albumId);
+        QCOMPARE(commands("upload").first().value("files").toArray().size(), 2);
+        QVERIFY(!commands("upload").first().value("hold").toBool()); // asked already: no Undo
+        QVERIFY(uploads->undoText().isEmpty());
+        backend.openAlbum("icloud", albumId);
+        QTRY_COMPARE(backend.totalCount(), 2);
+        QStringList shown;
+        for (int i = 0; i < backend.totalCount(); ++i)
+            shown << backend.rowModel()->assetAt(i).value("assetId").toString();
+        shown.sort();
+        QCOMPARE(shown, QStringList({"A_a", "A_b"}));
+
+        // Loose files suggest "New Album", which a blank name falls back to.
+        uploads->addPaths({files + "/c.jpg"}, chitra::uploads::kNewAlbum);
+        QTRY_COMPARE(uploads->confirmAlbumName(), QString("New Album"));
+        uploads->confirm(true, "   ");
+        QTRY_COMPARE(commands("album_create").size(), 2);
+        QCOMPARE(commands("album_create").last().value("title").toString(), QString("New Album"));
+        QTRY_COMPARE(commands("upload").size(), 2);
+
+        // iCloud refuses the album: it says so, and no file is sent.
+        QVERIFY(write(script.left(script.size() - 3) + ".mode", "create_fails"));
+        uploads->addPaths({files + "/c.jpg"}, chitra::uploads::kNewAlbum);
+        QTRY_VERIFY(!uploads->confirmText().isEmpty());
+        uploads->confirm(true, "Gone");
+        QTRY_COMPARE(backend.errorMessage(), QString("Couldn’t create “Gone” in iCloud. Nothing was added."));
+        QCOMPARE(commands("album_create").size(), 3);
+        QCOMPARE(commands("upload").size(), 2);
+    }
+
     // iCloud; shared albums and folders say why they can't take photos, and nothing is sent.
     void uploadsGoIntoAnAlbumAndSharedAlbumsSayWhy() {
         QTemporaryDir dir;

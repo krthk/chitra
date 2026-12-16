@@ -363,5 +363,12 @@
   "Adding %Ln files to “%1”": { "one": "Adding %Ln file to “%1”", "other": "Adding %Ln files to “%1”" },
   "Drop to add %Ln items to “%1”": { "one": "Drop to add %Ln item to “%1”", "other": "Drop to add %Ln items to “%1”" },
   "Answer the open question first, then add these files again.": "Answer the open question first, then add these files again.",
-  "Left out %Ln files still on their way to iCloud.": { "one": "Left out %Ln file still on its way to iCloud.", "other": "Left out %Ln files still on their way to iCloud." }
+  "Left out %Ln files still on their way to iCloud.": { "one": "Left out %Ln file still on its way to iCloud.", "other": "Left out %Ln files still on their way to iCloud." },
+  "iCloud can’t take new albums from Chitra right now.": "iCloud can’t take new albums from Chitra right now.",
+  "Add %Ln files to a new album?": { "one": "Add %Ln file to a new album?", "other": "Add %Ln files to a new album?" },
+  "Creating “%1” in iCloud…": "Creating “%1” in iCloud…",
+  "Couldn’t create “%1” in iCloud. Nothing was added.": "Couldn’t create “%1” in iCloud. Nothing was added.",
+  "Drop to add %Ln items to a new album": { "one": "Drop to add %Ln item to a new album", "other": "Drop to add %Ln items to a new album" },
+  "Album name": "Album name",
+  "New Album": "New Album"
 }

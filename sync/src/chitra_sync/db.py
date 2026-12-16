@@ -1210,6 +1210,18 @@ class SyncDatabase:
                 " AND is_deleted = 0 AND zone_name = 'PrimarySync'", (album_id,)).fetchone()
         return row is not None
 
+    def add_created_album(self, album_id: str, title: str) -> None:
+        """A user album Chitra just created in iCloud, so it shows (and takes uploads) at once.
+
+        Not through upsert_albums: a new album has no relations behind the sync cursor, so
+        there is nothing to rewind. The next album listing brings the same record.
+        """
+        now_ms = int(time.time() * 1000)
+        with self._write() as cur:
+            cur.execute("INSERT OR IGNORE INTO albums (source_id, album_id, zone_name, kind, title, position,"
+                        " updated_epoch_ms) VALUES ('icloud', ?, 'PrimarySync', 'album', ?, ?, ?)",
+                        (album_id, title, now_ms, now_ms))
+
     def add_album_member(self, album_id: str, asset_id: str) -> None:
         now_ms = int(time.time() * 1000)
         with self._write() as cur:
