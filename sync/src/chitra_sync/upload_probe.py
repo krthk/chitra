@@ -335,14 +335,17 @@ class UploadProbe:
         from .writes import create_album
 
         started = self.clock()
+        gaps: list[list[str]] = []
         try:
-            self.album_id = create_album(self.lib, self.album_title)
+            self.album_id = create_album(self.lib, self.album_title, recovered=gaps.append)
         except Exception as exc:
             # The album may exist anyway: find it before anything else, so cleanup deletes it.
             self.failed("album_create", started, exc, **self.find_album_after_error())
             return
         self._name(self.album_id, "album")
-        self.step("album_create", started, True)
+        # ack_gaps: found in the listing after pyicloud doubted iCloud's reply, and the fields
+        # the listed album lacks or has otherwise (#263). Names only.
+        self.step("album_create", started, True, **({"ack_gaps": gaps[0]} if gaps else {}))
 
         started = self.clock()
         try:
@@ -357,10 +360,10 @@ class UploadProbe:
         album to list. One found is tracked as created; anything else, none included (a listing
         can lag), goes to ``manual``. Returns the step's details."""
         manual = f"Look for an album “{self.album_title}” and delete it by hand (in Photos or on icloud.com)."
-        found: list[tuple[str, Any]] = []
+        found: list[str] = []
 
         def listed() -> bool:
-            found[:] = [(album_id, record) for album_id, record in self.album_records().items()
+            found[:] = [album_id for album_id, record in self.album_records().items()
                         if not record_field_value(record, "isDeleted")
                         and decode_encrypted_text(record, "albumNameEnc") == self.album_title]
             return bool(found)
@@ -373,20 +376,9 @@ class UploadProbe:
         if len(found) != 1:
             self.manual.append(manual)
             return {"found_after_error": len(found)}
-        self.album_id, record = found[0]
+        self.album_id = found[0]
         self._name(self.album_id, "album")
-        return {"found_after_error": 1, "ack_gaps": self.album_ack_gaps(record)}
-
-    def album_ack_gaps(self, record: Any) -> list[str]:
-        """What pyicloud checks in a new album's acknowledgement that the listed album lacks or
-        has otherwise: field names, never values."""
-        gaps = [] if decode_encrypted_text(record, "albumNameEnc") == self.album_title else ["albumNameEnc"]
-        gaps += [name for name, value in (("albumType", 0), ("isDeleted", 0))
-                 if record_field_value(record, name) != value]
-        tag = getattr(record, "recordChangeTag", None)
-        if not isinstance(tag, str) or not tag.strip():
-            gaps.append("recordChangeTag")
-        return gaps
+        return {"found_after_error": 1}
 
     def _album_live(self, record: Any) -> bool:
         if record is None or record_field_value(record, "isDeleted"):

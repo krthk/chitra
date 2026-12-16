@@ -130,7 +130,7 @@ requests, and stops requesting further batches while hidden, paused or offline.
 | `hello` | `id`, `protocol` (the sidecar's version), `ok` | Handshake reply |
 | `favorite_result` | `id`, `source_id`, `asset_id`, `favorite`, `ok` (bool), `code` on failure | v5. One terminal result for `set_favorite`; replies echo the request identity and desired state |
 | `delete_result` | `id`, `source_id`, `asset_id`, `ok` (bool), `code` on failure | v7. One terminal result for `delete_asset`; replies echo the request identity |
-| `album_created` | `id`, `title`, `ok`, `album_id` or `code` (`invalid_request`, `writes_unavailable`, `write_busy`, `album_create_failed`) | v8. Reply to `album_create`. On success the album is already in the catalog (`albums_updated` comes first), so an `upload` with this `album_id` is accepted at once. A failed create is never retried by the sidecar: iCloud may have made the album anyway, and the next album sync shows it if so |
+| `album_created` | `id`, `title`, `ok`, `album_id` or `code` (`invalid_request`, `writes_unavailable`, `write_busy`, `album_create_failed`) | v8. Reply to `album_create`. On success the album is already in the catalog (`albums_updated` comes first), so an `upload` with this `album_id` is accepted at once. A failed create is never retried by the sidecar: iCloud may have made the album anyway, and the next album sync shows it if so. When pyicloud can't match iCloud's reply to the album it asked for, the sidecar compares the album listing with the one taken just before: exactly one new album with the exact title is the new album, and anything else is `album_create_failed` |
 | `upload_queued` | `id`, `ok`, `uploads` (`upload_id`, `path` each, in order) or `code` (`invalid_request`, `writes_unavailable`, `album_unavailable`) | v8. Reply to `upload`. Nothing is queued unless `ok` |
 | `upload_state` | `upload_id`, `path`, `state`, `code` (optional), `asset_id` (with `done` and `duplicate`) | v8. One upload changed state; see [Uploads](#uploads-v8) |
 | `capabilities` | `canFavorite`, `canHide`, `canDelete`, `canUpload`, `canAlbums` (bools) | v2. The writes the UI may offer right now. See below |
@@ -179,8 +179,13 @@ A capability is true only when all of these hold:
 3. **The sidecar implements that write.** `canFavorite`, `canDelete`, `canUpload` and
    `canAlbums` (adding uploads to a user album, and creating one) are implemented today. Hide remains false. `WRITE_SUPPORT` in `server.py`
    declares the implemented commands.
+4. **For `canAlbums` only: the Personal library can take a new album.** pyicloud answers
+   this for the opened `PrimarySync` library (`correlated_album_creation_available`), with
+   no request. The sidecar opens its libraries right after signing in, whether or not
+   library updates are paused; until then `canAlbums` stays false.
 
-When it is sent: after every `hello`, and right after every `auth_state` event. So the UI
+When it is sent: after every `hello`, right after every `auth_state` event, and whenever
+opening the libraries changes a flag (in practice `canAlbums`, just after signing in). So the UI
 always holds the capabilities that match the current session, and losing the session
 (sign-out, expiry, ADP, offline) takes every write away in the same breath.
 

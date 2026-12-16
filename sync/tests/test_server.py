@@ -22,6 +22,7 @@ from fake_cloudkit import FakeTransport, real_session
 from pyicloud.common.cloudkit.models import CKZoneChangesZoneReq, CKZoneID, CKZoneIDReq
 from pyicloud.exceptions import PyiCloudConnectionException
 from pyicloud.services.photos.client import PhotosCloudKitClient
+from pyicloud.services.photos.exceptions import PhotosAuthError
 from pyicloud.services.photos.models import PhotoChangeEvent
 from pyicloud.services.photos.service import BasePhotoAlbum, BasePhotoLibrary, PhotoAsset, PhotoLibrary
 
@@ -1018,6 +1019,8 @@ class SyncServerTests(unittest.TestCase):
             )
             try:
                 srv._do_auth_resume("alice@example.com")
+                srv._discovery_thread.join(timeout=10)  # the libraries open after sign-in; start over
+                srv._libraries.clear()
                 with patch("chitra_sync.server._discover_libraries", side_effect=slow_discover) as mock_disc:
                     threads = [threading.Thread(target=srv._ensure_libraries) for _ in range(6)]
                     for t in threads:
@@ -2625,13 +2628,16 @@ class SyncProtocolV2Tests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         root = Path(self._tmp.name)
         self.out = io.StringIO()
+        # pyicloud's PhotoLibrary answers this for the real library (test_libraries.py).
+        self.personal = _FakeLibrary("PrimarySync", [])
+        self.personal.correlated_album_creation_available = True
         self.srv = SyncServer(
             db_path=root / "catalog.db",
             cache_dir=root / "cache",
             session_dir=root / "sess",
             out_stream=self.out,
             err_stream=io.StringIO(),
-            service_factory=lambda *a, **kw: _FakeService({}),
+            service_factory=lambda *a, **kw: _FakeService({"root": self.personal}),
             load_apple_id_fn=lambda: "alice@example.com",
             save_apple_id_fn=lambda _: True,
             clear_apple_id_fn=lambda: True,
@@ -2652,6 +2658,17 @@ class SyncProtocolV2Tests(unittest.TestCase):
     def _all(self, value: bool) -> dict:
         return {"event": "capabilities", **{k: value for k in self.KEYS}}
 
+    def _resume(self) -> None:
+        """Sign in, and let the libraries open as they do straight after."""
+        self.srv._do_auth_resume("alice@example.com")
+        self._discovered()
+
+    def _discovered(self) -> None:
+        thread = getattr(self.srv, "_discovery_thread", None)
+        if thread is not None:
+            thread.join(timeout=10)
+            self.assertFalse(thread.is_alive())
+
     def test_hello_announces_v8_and_a_baseline_with_everything_off(self) -> None:
         self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
         events = _parse_events(self.out)
@@ -2664,18 +2681,96 @@ class SyncProtocolV2Tests(unittest.TestCase):
     def test_capabilities_follow_authentication_after_every_auth_state(self) -> None:
         self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
         self.srv._do_auth_resume("alice@example.com")
+        self._discovered()  # no sync: a paused library never starts one
         events = _parse_events(self.out)
         auth = [i for i, e in enumerate(events) if e.get("event") == "auth_state"]
         self.assertEqual([events[i]["state"] for i in auth], ["authenticated"])
-        self.assertEqual(events[auth[0] + 1]["event"], "capabilities")
-        # Favorites, single-asset delete, upload and adding uploads to albums are implemented; hide remains off.
+        # Favorites, single-asset delete and upload are implemented; hide remains off. Albums
+        # wait for the Personal library to open: only it can say whether it takes a new album.
+        self.assertEqual(events[auth[0] + 1], {**self._all(True), "canHide": False, "canAlbums": False})
         self.assertEqual(self._last_caps(), {**self._all(True), "canHide": False})
+        self.assertFalse(self.srv._sync_running)
+        # Opening them again changes nothing, so says nothing.
+        count = len(self._events("capabilities"))
+        self.srv._ensure_libraries(force_refresh=True)
+        self.assertEqual(len(self._events("capabilities")), count)
+
+    def test_a_discovery_failure_after_sign_in_ends_the_session_as_a_sync_would(self) -> None:
+        from pyicloud.exceptions import PyiCloudPCSTimeoutException
+
+        self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
+        for exc, state in ((PyiCloudPCSTimeoutException("adp"), "adp_blocked"),
+                           (PhotosAuthError("401 Unauthorized"), "session_expired"),
+                           (requests.ConnectionError("offline"), "authenticated")):
+            with self.subTest(state), patch("chitra_sync.server._discover_libraries", side_effect=exc):
+                self._resume()
+                self.assertEqual(self._events("auth_state")[-1]["state"], state)
+                caps = self._last_caps()
+                self.assertFalse(caps["canAlbums"])
+                self.assertEqual(caps["canFavorite"], state == "authenticated")
+
+    def test_a_discovery_outlived_by_its_session_changes_nothing(self) -> None:
+        self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
+        self._resume()
+        old_api, newer = self.srv._api, _FakeService({"root": self.personal})
+
+        def signed_in_again(result):
+            def discover(photos):
+                with self.srv._state_lock:  # what _open_session does, minus its own discovery
+                    self.srv._api = newer
+                    self.srv._libraries.clear()
+                if isinstance(result, Exception):
+                    raise result
+                return result
+            return discover
+
+        # Libraries an old session found are never handed to the new one.
+        self.srv._libraries.clear()
+        with patch("chitra_sync.server._discover_libraries", side_effect=signed_in_again({"root": self.personal})):
+            self.assertEqual(self.srv._ensure_libraries(), {})
+        self.assertEqual(self.srv._libraries, {})
+
+        # Nor does the old session's failure end the new one.
+        self.srv._api = old_api
+        with patch("chitra_sync.server._discover_libraries",
+                   side_effect=signed_in_again(PhotosAuthError("401 Unauthorized"))):
+            self.srv._discover_after_sign_in(old_api)
+        self.assertIs(self.srv._api, newer)
+        self.assertEqual(self._events("auth_state")[-1]["state"], "authenticated")
+        self.assertTrue(self._last_caps()["canFavorite"])
+
+    def test_albums_are_offered_only_when_the_personal_library_can_take_one(self) -> None:
+        self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
+        self.personal.correlated_album_creation_available = False
+        shared = _FakeLibrary("SharedSync-synthetic", [])
+        shared.correlated_album_creation_available = True  # not the Personal library: never enough
+        photo = Path(self._tmp.name) / "a.jpg"
+        photo.write_bytes(b"synthetic")
+        for name, libs in (("pyicloud refuses", {"root": self.personal}),
+                           ("only a shared library", {"shared:SharedSync-synthetic": shared}),
+                           ("a library that can't say", {"root": _FakeLibrary("PrimarySync", [])})):
+            with self.subTest(name):
+                self.srv._factory = lambda *a, libs=libs, **kw: _FakeService(libs)
+                self._resume()
+                caps = self._last_caps()
+                self.assertFalse(caps["canAlbums"])
+                self.assertTrue(caps["canUpload"])
+                self.out.seek(0)
+                self.out.truncate()
+                self.srv.handle_command({"id": 2, "cmd": "album_create", "title": "Trip"})
+                self.assertEqual(self._events("album_created"),
+                                 [{"event": "album_created", "id": 2, "title": "Trip", "ok": False,
+                                   "code": "writes_unavailable"}])
+                # Uploading into an album needs the same.
+                self.srv.handle_command({"id": 3, "cmd": "upload", "album_id": "A", "files": [{"path": str(photo)}]})
+                self.assertEqual(self._events("upload_queued"),
+                                 [{"event": "upload_queued", "id": 3, "ok": False, "code": "writes_unavailable"}])
 
     def test_writes_switch_session_and_support_all_gate_a_capability(self) -> None:
         with patch.dict(server_mod.WRITE_SUPPORT, {"canFavorite": True, "canHide": True, "canDelete": True,
                                                    "canUpload": False, "canAlbums": False}):
             self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
-            self.srv._do_auth_resume("alice@example.com")
+            self._resume()
             caps = self._last_caps()
             self.assertEqual({k for k in self.KEYS if caps[k]}, {"canFavorite", "canHide", "canDelete"})
 
@@ -2693,7 +2788,7 @@ class SyncProtocolV2Tests(unittest.TestCase):
         with patch.dict(server_mod.WRITE_SUPPORT, {k: True for k in self.KEYS}):
             for hello in ({"icloud_writes": False}, {}, {"icloud_writes": "yes"}):
                 self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 1, **hello})
-                self.srv._do_auth_resume("alice@example.com")
+                self._resume()
                 self.assertEqual(self._last_caps(), self._all(False), hello)
             # Turning the switch on with a fresh hello re-evaluates at once.
             self.srv.handle_command({"id": 3, "cmd": "hello", "protocol": 2, "icloud_writes": True})
@@ -2704,7 +2799,7 @@ class SyncProtocolV2Tests(unittest.TestCase):
 
         with patch.dict(server_mod.WRITE_SUPPORT, {k: True for k in self.KEYS}):
             self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
-            self.srv._do_auth_resume("alice@example.com")
+            self._resume()
             self.assertEqual(self._last_caps(), self._all(True))
             for exc in (PyiCloudConnectionException("down"), PyiCloudPCSTimeoutException("adp")):
                 def _raise(*a, exc=exc, **kw):

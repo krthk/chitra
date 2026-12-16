@@ -65,7 +65,7 @@ from .probe import (
 )
 from .redact import redact_email, redact_text
 from .sessionguard import SessionGuard
-from .uploads import Uploader
+from .uploads import PERSONAL_ZONE, Uploader
 from .writes import album_title_ok, create_album, delete_asset, set_favorite
 
 # Immediately prefetch thumbnails for the newest items as the first crawl page arrives
@@ -769,6 +769,7 @@ class SyncServer:
         self._icloud_writes = previous._icloud_writes if previous else False
         self._favorite_lock = threading.Lock()
         self._favorite_thread: threading.Thread | None = None
+        self._discovery_thread: threading.Thread | None = None
         self._favorite_busy = False
         self._delete_thread: threading.Thread | None = None
         self._album_create_busy = False  # under _favorite_lock, like the other writes
@@ -936,12 +937,27 @@ class SyncServer:
     def capabilities(self) -> dict[str, bool]:
         """What the UI may offer right now: the `icloud.writes` switch, combined with a
         usable session (signed in, not expired, offline or ADP-blocked) and a write
-        command this sidecar implements."""
+        command this sidecar implements. Albums also need the opened Personal library to
+        take a new album, so the UI never offers one that can only fail."""
         usable = self._icloud_writes and self._auth_ready.is_set()
-        return {key: bool(usable and WRITE_SUPPORT.get(key, False)) for key in CAPABILITY_KEYS}
+        caps = {key: bool(usable and WRITE_SUPPORT.get(key, False)) for key in CAPABILITY_KEYS}
+        caps["canAlbums"] = caps["canAlbums"] and self._albums_creatable()
+        return caps
+
+    def _albums_creatable(self) -> bool:
+        """pyicloud's own check on the Personal library, once opened: makes no request."""
+        with self._state_lock:
+            libs = list(self._libraries.values())
+        return any((getattr(lib, "zone_id", None) or {}).get("zoneName") == PERSONAL_ZONE
+                   and getattr(lib, "correlated_album_creation_available", False) is True for lib in libs)
 
     def _emit_capabilities(self) -> None:
         self._emit({"event": "capabilities", **self.capabilities()})
+
+    def _emit_adp_blocked(self) -> None:
+        self._auth_ready.clear()
+        self._emit_auth_state({"event": "auth_state", "state": "adp_blocked", "apple_id": self._apple_id,
+                               "hint": "Advanced Data Protection blocked Photos web access."})
 
     def _emit_session_expired(self) -> None:
         self._auth_ready.clear()
@@ -1277,6 +1293,26 @@ class SyncServer:
                                "apple_id": self._apple_id, "hint": ""})
         if mine:
             self._uploader.kick()
+            # canAlbums waits for the libraries, which a paused library never syncs to open.
+            self._discovery_thread = threading.Thread(target=self._discover_after_sign_in, args=(api,),
+                                                      daemon=True, name="chitra-discovery")
+            self._discovery_thread.start()
+
+    def _discover_after_sign_in(self, api: Any) -> None:
+        """Open the libraries; a failure that ends the session ends it as a sync's would."""
+        try:
+            self._ensure_libraries()
+        except Exception as exc:
+            with self._state_lock:
+                current = self._api is api and not self._retired
+            if not current:  # signed in again or out meanwhile: not this session's to report
+                return
+            if isinstance(exc, PyiCloudPCSTimeoutException):
+                self._emit_adp_blocked()
+            elif _is_auth_error(exc):
+                self._emit_session_expired()
+            else:  # offline or a glitch: the next sync or write tries again, and reports it
+                self._log(f"Library discovery after sign-in failed: {exc}")
 
     def _do_clear_library(self) -> SyncServer | None:
         """The user chose to replace the other account's library with the new one's."""
@@ -1567,6 +1603,7 @@ class SyncServer:
             if api is None:
                 return {}
             photos = api.photos
+            before = self.capabilities()
             libs = _discover_libraries(photos)
             shared_stream = getattr(photos, "_shared_library", None)
             if shared_stream is None:
@@ -1580,8 +1617,12 @@ class SyncServer:
                 if type(v).__name__ != "PhotoStreamLibrary" and hasattr(v, "all")
             }
             with self._state_lock:
+                if self._api is not api:  # signed in again meanwhile: these are the old session's
+                    return {}
                 self._libraries = cloudkit_libs
                 self._shared_stream_lib = shared_stream
+            if self.capabilities() != before:  # the libraries decide canAlbums
+                self._emit_capabilities()
             return dict(cloudkit_libs)
 
     def _get_shared_stream_library(self) -> Any | None:
@@ -1816,8 +1857,13 @@ class SyncServer:
             lib = self._uploader._personal_library()
             if lib is None:
                 raise ValueError("iCloud library unavailable")
-            album_id = create_album(lib, reply["title"], authorize=lambda: self._api is api
-                                    and self.capabilities()["canAlbums"] and not self._stop_event.is_set())
+            album_id = create_album(
+                lib, reply["title"],
+                authorize=lambda: self._api is api and self.capabilities()["canAlbums"]
+                and not self._stop_event.is_set(),
+                recovered=lambda gaps: self._log("Album create: pyicloud doubted iCloud's reply; found the new "
+                                                 f"album in the listing (it lacks or differs in: "
+                                                 f"{', '.join(gaps) or 'nothing'})"))
             if self._retired:  # signed out meanwhile: this catalog is someone else's now
                 return
             self.db.add_created_album(album_id, reply["title"])
@@ -1894,13 +1940,7 @@ class SyncServer:
             try:
                 libs = self._ensure_libraries(force_refresh=True)
             except PyiCloudPCSTimeoutException:
-                self._auth_ready.clear()
-                self._emit_auth_state({
-                    "event": "auth_state",
-                    "state": "adp_blocked",
-                    "apple_id": self._apple_id,
-                    "hint": "Advanced Data Protection blocked Photos web access.",
-                })
+                self._emit_adp_blocked()
                 return
             except PyiCloudAuthRequiredException:
                 self._emit_session_expired()
