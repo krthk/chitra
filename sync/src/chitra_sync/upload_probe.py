@@ -328,20 +328,25 @@ class UploadProbe:
         self.step("album_listed", started, listed)
 
     def find_album_after_error(self) -> dict[str, Any]:
-        """Look the album up by its title, unique to this run. One found is tracked as created;
-        what can't be settled goes to ``manual``. Returns the step's details."""
+        """Look the album up by its title, unique to this run, waiting as long as for a new
+        album to list. One found is tracked as created; anything else, none included (a listing
+        can lag), goes to ``manual``. Returns the step's details."""
         manual = f"Look for an album “{self.album_title}” and delete it by hand (in Photos or on icloud.com)."
+        found: list[tuple[str, Any]] = []
+
+        def listed() -> bool:
+            found[:] = [(album_id, record) for album_id, record in self.album_records().items()
+                        if not record_field_value(record, "isDeleted")
+                        and decode_encrypted_text(record, "albumNameEnc") == self.album_title]
+            return bool(found)
         try:
-            found = [(album_id, record) for album_id, record in self.album_records().items()
-                     if not record_field_value(record, "isDeleted")
-                     and decode_encrypted_text(record, "albumNameEnc") == self.album_title]
+            self.poll(listed)
         except Exception as exc:
             self.trace("album lookup after error", exc)
             self.manual.append(manual)
             return {"found_after_error": None}
         if len(found) != 1:
-            if found:
-                self.manual.append(manual)
+            self.manual.append(manual)
             return {"found_after_error": len(found)}
         self.album_id, record = found[0]
         self._name(self.album_id, "album")
@@ -399,23 +404,30 @@ class UploadProbe:
         return result
 
     def find_upload_after_error(self, sample: Sample) -> bool | None:
-        """Look for the file among the newest added, by its name unique to this run. Found is
-        tracked for cleanup; a failed lookup goes to ``manual``."""
+        """Look for the file among the newest added, by its name unique to this run, waiting as
+        long as for a new album to list. Found is tracked for cleanup; not found (indexing can
+        lag) or a failed lookup goes to ``manual``."""
         name = self.files[sample.label].name
-        try:
+        manual = f"Look for “{name}” in Recently Added and delete it by hand (in Photos or on icloud.com)."
+
+        def added() -> bool:
             for i, photo in enumerate(self.lib.recently_added().photos):
                 if i >= RECENT_LOOKUP:
-                    break
+                    return False
                 if getattr(photo, "filename", None) == name and getattr(photo, "id", None):
                     self.created[sample.label] = photo.id
                     self._name(photo.id, f"{sample.label}-asset")
                     return True
+            return False
+        try:
+            found = self.poll(added)
         except Exception as exc:
             self.trace(f"upload lookup after error:{sample.label}", exc)
-            self.manual.append(f"Look for “{name}” in Recently Added and delete it by hand "
-                               "(in Photos or on icloud.com).")
+            self.manual.append(manual)
             return None
-        return False
+        if not found:
+            self.manual.append(manual)
+        return found
 
     def add_to_album(self, label: str) -> None:
         """Straight after putAsset, before the read-back: what the upload queue does."""

@@ -323,6 +323,30 @@ class UploadProbeTests(unittest.TestCase):
         self.assertEqual(report["cleanup"]["manual"], [])
         self.assertIn("Traceback in album_create", "\n".join(self.lines))
 
+    def test_an_album_listed_late_after_an_error_is_waited_for_and_one_never_listed_left_to_the_owner(self):
+        self.icloud.fail_after_storing["album"] = PhotosServiceException("Album creation outcome is uncertain")
+        self.icloud.album_listing_lag = 2
+        report = self.run_probe()
+        self.assertEqual(self.step(report, "album_create")["found_after_error"], 1)
+        self.assertTrue(report["cleanup"]["album_deleted"])
+        self.assertEqual(report["cleanup"]["manual"], [])
+
+        self.setUp()
+        self.icloud.fail_after_storing["album"] = PhotosServiceException("Album creation outcome is uncertain")
+        self.icloud.album_listing_lag = 99
+        report = self.run_probe()
+        self.assertEqual(self.step(report, "album_create")["found_after_error"], 0)
+        self.assertIn("Look for an album “Chitra upload probe 0a1b2c3d”", " ".join(report["cleanup"]["manual"]))
+        self.assertFalse(report["ok"])
+        self.assertLessEqual(sum(self.clock.sleeps), 200)  # bounded
+
+    def test_an_upload_not_found_after_an_unclear_error_is_left_to_the_owner(self):
+        self.icloud.fail_on[("upload", ".png")] = PhotosApiError("putAsset reply unreadable")  # nothing stored
+        report = self.run_probe()
+        self.assertIs(self.step(report, "upload:png")["found_after_error"], False)
+        self.assertIn("“chitra-probe-0a1b2c3d-no-exif.png”", " ".join(report["cleanup"]["manual"]))
+        self.assertFalse(report["ok"])
+
     def test_what_a_doubted_reply_lacked_is_named_without_values(self):
         self.icloud.fail_after_storing["album"] = PhotosServiceException("Album creation outcome is uncertain")
         listing = self.icloud._fetch_album_records
