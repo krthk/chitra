@@ -49,6 +49,7 @@
 #include "backend.h"
 #include "cachemanager.h"
 #include "catalogdb.h"
+#include "demo.h"
 #include "infopanel.h"
 #include "maptileprovider.h"
 #include "filepicker.h"
@@ -388,6 +389,8 @@ struct UiHarness {
     QString artifactPrefix;
     bool initialized = false;
     bool icloudWrites = false;
+    bool demo = false;
+    bool openSignIn = false;
 
     ~UiHarness() {
         if (backend) {
@@ -432,6 +435,9 @@ struct UiHarness {
         options.syncExecutable = syncExecutable;
         options.autoStartICloud = autoStartICloud;
         options.icloudWrites = icloudWrites;
+        options.sampleLibrary = chitra::demo::findSampleLibrary(QCoreApplication::applicationDirPath());
+        options.demo = demo;
+        options.openSignIn = openSignIn;
         backend = std::make_unique<chitra::Backend>(options, &picker);
         modelTester = std::make_unique<QAbstractItemModelTester>(
             backend->rowModel(), QAbstractItemModelTester::FailureReportingMode::QtTest);
@@ -1055,11 +1061,14 @@ private slots:
             auto *sidebar = named(ui.root, "sidebarSignInButton");
             auto *empty = named(ui.root, "emptySignInButton");
             auto *hint = named(ui.root, "emptyHint");
-            QVERIFY(sidebar && empty && hint);
+            auto *demo = named(ui.root, "emptyDemoButton");
+            QVERIFY(sidebar && empty && hint && demo);
             settle(ui.window);
             QVERIFY(!sidebar->isVisible());
             QVERIFY(!empty->isVisible());
             QVERIFY(!hint->isVisible());
+            QVERIFY(!demo->isVisible());
+            QVERIFY(!named(ui.root, "demoBanner")->isVisible());
             QVERIFY(ui.snapshot("resuming"));
             if (cachedLibrary) {
                 QTRY_VERIFY(ui.visibleTile("icloud|cloud-0"));
@@ -1078,6 +1087,15 @@ private slots:
                 QCOMPARE(sidebar->isVisible(), needsInput);
                 QCOMPARE(empty->isVisible(), needsInput && !cachedLibrary);
                 QCOMPARE(hint->isVisible(), needsInput && !cachedLibrary);
+                // The sample library is offered only on the signed-out start screen (#178).
+                QCOMPARE(demo->isVisible(), state == "needs_login" && !cachedLibrary);
+                if (state == "needs_login" && !cachedLibrary) {
+                    QSignalSpy relaunch(ui.backend.get(), &chitra::Backend::relaunchRequested);
+                    demo->forceActiveFocus(Qt::TabFocusReason);
+                    pressKey(ui.window, Qt::Key_Return);
+                    QTRY_COMPARE(relaunch.count(), 1);
+                    QCOMPARE(relaunch.takeFirst().at(0).toStringList(), QStringList{"--demo"});
+                }
                 if (state == "needs_login") {
                     click(ui.window, sidebar);
                     auto *dialog = ui.window->findChild<QObject *>("signInDialog");
@@ -1096,6 +1114,230 @@ private slots:
             }
             QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
         }
+    }
+
+    void demoModeShowsSamplesReadOnly_data() { scrubberViewportAndReflow_data(); }
+
+    // #178: the sample library opens with its photos, offers no iCloud writes and no sign-in
+    // inside the demo, and its one way out relaunches normal Chitra, never the demo again.
+    void demoModeShowsSamplesReadOnly() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        const QString sample = chitra::demo::findSampleLibrary(QCoreApplication::applicationDirPath());
+        QVERIFY2(!sample.isEmpty(), "build/demo is missing: build the chitra_demo target");
+        UiHarness ui;
+        ui.demo = true;
+        QVERIFY(ui.init("demo-" + QString::fromLatin1(QTest::currentDataTag()), language, light,
+                        [&](const QString &dataDir, const QString &rootDir) {
+                            return chitra::demo::installSampleLibrary(sample, dataDir,
+                                                                      QDir(rootDir).filePath("cache"), nullptr);
+                        }));
+
+        // The two newest photos and their files, straight from the sample catalog.
+        QVector<QPair<QString, QString>> newest;
+        {
+            sqlite3 *db = nullptr;
+            QCOMPARE(sqlite3_open_v2(QDir(ui.dir.filePath("data")).filePath("catalog.db").toUtf8().constData(),
+                                     &db, SQLITE_OPEN_READONLY, nullptr), SQLITE_OK);
+            sqlite3_stmt *stmt = nullptr;
+            QCOMPARE(sqlite3_prepare_v2(db, "SELECT a.asset_id, c.rel_path FROM assets a JOIN cache_entries c "
+                                            "ON c.cache_key = 'icloud|' || a.asset_id AND c.tier = 'display' "
+                                            "ORDER BY a.capture_epoch_ms DESC LIMIT 2", -1, &stmt, nullptr), SQLITE_OK);
+            while (sqlite3_step(stmt) == SQLITE_ROW)
+                newest.append({QString::fromUtf8(reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0))),
+                               ui.dir.filePath("cache/" + QString::fromUtf8(reinterpret_cast<const char *>(sqlite3_column_text(stmt, 1))))});
+            sqlite3_finalize(stmt);
+            sqlite3_close(db);
+        }
+        QCOMPARE(newest.size(), 2);
+
+        auto *banner = named(ui.root, "demoBanner");
+        auto *leave = named(ui.root, "demoSignInButton");
+        QVERIFY(banner && leave);
+        settle(ui.window);
+        QVERIFY(banner->isVisible() && leave->isVisible());
+        QVERIFY(!named(ui.root, "sidebarSignInButton")->isVisible());
+        QVERIFY(!named(ui.root, "syncHeader")->isVisible());
+        QVERIFY(!named(ui.root, "emptyState")->isVisible());
+        // The banner pushes the grid down; it never covers photos.
+        auto *grid = named(ui.root, "gridList");
+        QVERIFY(grid->mapToScene(QPointF(0, 0)).y() >= banner->height());
+
+        // Pixels: the newest tile shows its sample photo, not another one or a placeholder.
+        const QString key = "icloud|" + newest.at(0).first;
+        ui.verifyTileRenderedColor(key, [](const QColor &) { return true; }, "sample photo loaded");
+        const auto tileDifference = [&](const QString &file) {
+            QQuickItem *tile = ui.visibleTile(key);
+            const QImage frame = ui.window->grabWindow();
+            const QRect area = tile->mapRectToScene(QRectF(0, 0, tile->width(), tile->height())).toAlignedRect();
+            const QImage rendered = frame.copy(QRect(area.topLeft() * frame.devicePixelRatio(),
+                                                     area.size() * frame.devicePixelRatio()))
+                                        .scaled(8, 8, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                                        .convertToFormat(QImage::Format_RGB32);
+            QImage source(file);
+            const QSize crop = QSizeF(area.size()).scaled(source.size(), Qt::KeepAspectRatio).toSize();
+            source = source.copy(QRect(QPoint((source.width() - crop.width()) / 2, (source.height() - crop.height()) / 2), crop))
+                         .scaled(8, 8, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                         .convertToFormat(QImage::Format_RGB32);
+            double sum = 0;
+            for (int y = 0; y < 8; ++y)
+                for (int x = 0; x < 8; ++x) {
+                    const QColor a = rendered.pixelColor(x, y), b = source.pixelColor(x, y);
+                    sum += std::abs(a.red() - b.red()) + std::abs(a.green() - b.green()) + std::abs(a.blue() - b.blue());
+                }
+            return sum / (64 * 3);
+        };
+        const double own = tileDifference(newest.at(0).second);
+        const double other = tileDifference(newest.at(1).second);
+        QVERIFY2(own < 30 && own < other,
+                 qPrintable(QStringLiteral("tile vs its photo %1, vs another photo %2").arg(own).arg(other)));
+        QVERIFY(ui.snapshot("grid"));
+
+        // Read-only: no favorite, delete or import anywhere, in the grid or the viewer.
+        QVERIFY(!ui.backend->canFavorite() && !ui.backend->canDelete() && !ui.backend->canHide()
+                && !ui.backend->canUpload() && !ui.backend->canAlbums());
+        click(ui.window, ui.visibleTile(key));
+        QVERIFY(!ui.backend->favoriteTarget().value("available").toBool());
+        QVERIFY(!ui.backend->deleteTarget().value("available").toBool());
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), newest.at(0).first);
+        settle(ui.window);
+        QVERIFY(!named(ui.root, "viewerFavoriteButton")->isVisible());
+        QVERIFY(banner->isVisible());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+
+        // Export Original hands out the bundled file, byte for byte, without a network.
+        const QString exported = ui.dir.filePath("exported.jpg");
+        ui.picker.enqueueSaveFile(exported);
+        QTest::keyClick(ui.window, Qt::Key_S, Qt::ControlModifier);
+        QTRY_VERIFY(QFileInfo(exported).size() > 0);
+        {
+            QFile a(exported), b(newest.at(0).second);
+            QVERIFY(a.open(QIODevice::ReadOnly) && b.open(QIODevice::ReadOnly));
+            QCOMPARE(a.readAll(), b.readAll());
+        }
+
+        // The video and a Live Photo play their bundled clips.
+        const auto keyWhere = [&](const char *where) {
+            sqlite3 *db = nullptr;
+            sqlite3_open_v2(QDir(ui.dir.filePath("data")).filePath("catalog.db").toUtf8().constData(),
+                            &db, SQLITE_OPEN_READONLY, nullptr);
+            sqlite3_stmt *stmt = nullptr;
+            sqlite3_prepare_v2(db, QByteArray("SELECT asset_id FROM assets WHERE ") + where + " LIMIT 1", -1, &stmt, nullptr);
+            const QString id = sqlite3_step(stmt) == SQLITE_ROW
+                ? QString::fromUtf8(reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0))) : QString();
+            sqlite3_finalize(stmt);
+            sqlite3_close(db);
+            return "icloud|" + id;
+        };
+        ui.backend->openViewerForKeys({keyWhere("media_kinds & 1")});
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QTRY_VERIFY(ui.backend->viewerMediaUrl().contains("/cache/demo/"));
+        QQuickItem *player = nullptr;
+        QTRY_VERIFY((player = named(ui.root, "videoPlayerView")) != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(player->property("durationMs").toInt() > 0, 5000);
+        QVERIFY(!player->property("hasError").toBool());
+        QVERIFY(ui.backend->viewerMediaError().isEmpty());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+        ui.backend->openViewerForKeys({keyWhere("is_live_photo = 1")});
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QTest::keyClick(ui.window, Qt::Key_Space, Qt::ShiftModifier);
+        QTRY_VERIFY(ui.backend->viewerLivePlaying());
+        QTRY_VERIFY((player = named(ui.root, "videoPlayerView")) != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(player->property("durationMs").toInt() > 0, 5000);
+        QVERIFY(!player->property("hasError").toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->viewerLivePlaying(), 8000);
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+
+        // The sample media can't be downloaded again, so nothing clears it.
+        pressKey(ui.window, Qt::Key_D);
+        auto *diagnostics = ui.window->findChild<QObject *>("debugDialog");
+        QTRY_VERIFY(diagnostics && diagnostics->property("opened").toBool());
+        settle(ui.window);
+        QVERIFY(!named(ui.root, "clearCacheButton")->isVisible());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!diagnostics->property("opened").toBool());
+        ui.backend->clearOriginalsCache();
+        QTest::qWait(200);
+        QVERIFY(QFileInfo::exists(newest.at(0).second));
+        QCOMPARE(QDir(ui.dir.filePath("cache/demo")).entryList(QDir::Files).size(), 54);
+
+        // Nothing to refresh or pause: no Refresh button, R and Shift+R start nothing, and the
+        // shortcuts overlay doesn't list them.
+        settle(ui.window);
+        QVERIFY(!named(ui.root, "refreshButton")->isVisible());
+        const QStringList logBefore = ui.backend->debugLogs();
+        pressKey(ui.window, Qt::Key_R);
+        pressKey(ui.window, Qt::Key_R, Qt::ShiftModifier);
+        QTest::qWait(100);
+        QCOMPARE(ui.backend->debugLogs(), logBefore);
+        QVERIFY(!ui.backend->syncPaused());
+        ui.backend->refreshNow();
+        ui.backend->toggleSyncPaused();
+        QCOMPARE(ui.backend->debugLogs(), logBefore);
+        QVERIFY(!ui.backend->syncPaused());
+        auto *help = ui.window->findChild<QObject *>("help");
+        QVERIFY(help);
+        QTest::keyClick(ui.window, '?');
+        QTRY_VERIFY(help->property("opened").toBool());
+        auto *rows = named(qvariant_cast<QQuickItem *>(help->property("contentItem")), "shortcutRows");
+        QVERIFY(rows);
+        const QVariant model = rows->property("model");
+        QStringList keys;
+        for (const QVariant &row : model.canConvert<QJSValue>() ? model.value<QJSValue>().toVariant().toList()
+                                                                 : model.toList())
+            keys << row.toMap().value("keys").toString();
+        QVERIFY2(keys.contains("P") && !keys.contains("R") && !keys.contains("Shift+R"), qPrintable(keys.join(", ")));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!help->property("visible").toBool());
+
+        // With the sidebar hidden, its button sits below the banner, level with the headers.
+        ui.window->setProperty("sidebarOpen", false);
+        auto *showSidebar = named(ui.root, "showSidebarButton");
+        QTRY_VERIFY(showSidebar->isVisible());
+        settle(ui.window);
+        QVERIFY(showSidebar->mapToScene(QPointF(0, 0)).y() >= banner->mapToScene(QPointF(0, banner->height())).y());
+        ui.window->setProperty("sidebarOpen", true);
+        QTRY_VERIFY(!showSidebar->isVisible());
+
+        // The way out, by keyboard: normal Chitra at its sign-in dialog, without --demo.
+        QSignalSpy relaunch(ui.backend.get(), &chitra::Backend::relaunchRequested);
+        leave->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE(relaunch.count(), 1);
+        const QStringList args = relaunch.takeFirst().at(0).toStringList();
+        QCOMPARE(args, QStringList{"--sign-in"});
+        QVERIFY(!args.contains("--demo"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Relaunched from the demo's Sign in to iCloud: the dialog opens once the saved-session
+    // check says sign-in is needed, and only that once.
+    void signInOnStartOpensTheDialogOnce() {
+        QTemporaryDir script;
+        QVERIFY(syncStatusState(script.path(), "resuming", "idle"));
+        UiHarness ui;
+        ui.openSignIn = true;
+        QVERIFY(ui.init("sign-in-on-start", "en", false, {}, syncStatusSidecar(script.path()), true));
+        auto *dialog = ui.window->findChild<QObject *>("signInDialog");
+        QVERIFY(dialog);
+        QTRY_COMPARE(ui.backend->authState(), QString("resuming"));
+        QVERIFY(!dialog->property("opened").toBool());
+        QVERIFY(syncStatusState(script.path(), "needs_login", "idle"));
+        ui.backend->retryAuth();
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!dialog->property("opened").toBool());
+        QVERIFY(syncStatusState(script.path(), "session_expired", "idle"));
+        ui.backend->retryAuth();
+        QTRY_COMPARE(ui.backend->authState(), QString("session_expired"));
+        settle(ui.window);
+        QVERIFY(!dialog->property("opened").toBool());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
     void otherAccountKeepsOrClearsTheLibrary_data() { scrubberViewportAndReflow_data(); }

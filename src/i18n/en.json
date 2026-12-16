@@ -366,5 +366,10 @@
   "Couldn’t create “%1” in iCloud. Nothing was added.": "Couldn’t create “%1” in iCloud. Nothing was added.",
   "Drop to add %Ln items to a new album": { "one": "Drop to add %Ln item to a new album", "other": "Drop to add %Ln items to a new album" },
   "Album name": "Album name",
-  "New Album": "New Album"
+  "New Album": "New Album",
+  "Sample library": "Sample library",
+  "Closes the sample library and opens Chitra to sign in": "Closes the sample library and opens Chitra to sign in",
+  "Explore Sample Library": "Explore Sample Library",
+  "Opens a sample library without signing in. Nothing in it is kept.": "Opens a sample library without signing in. Nothing in it is kept.",
+  "Could not open the sample library: %1": "Could not open the sample library: %1"
 }

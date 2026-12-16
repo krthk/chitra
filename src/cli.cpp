@@ -35,6 +35,8 @@ bool isCliInvocation(int argc, char *argv[]) {
         || std::strcmp(cmd, "-v") == 0) {
         return true;
     }
+    if (std::strcmp(cmd, "--demo") == 0 || std::strcmp(cmd, "--sign-in") == 0)
+        return false;
     // Reject unknown flags on stderr rather than silently ignoring them and opening the GUI.
     return cmd[0] == '-' && !isQtGuiFlag(cmd);
 }
@@ -68,6 +70,8 @@ static void printUsage() {
         "\n"
         "Usage:\n"
         "  chitra                     Open the Chitra window\n"
+        "  chitra --demo              Explore a sample library without signing in (nothing is kept)\n"
+        "  chitra --sign-in           Open the window at the iCloud sign-in dialog\n"
         "  chitra probe [options]     Verify Apple ID login, 2FA, ADP status, and CloudKit Photos access\n"
         "  chitra --help              Show this help\n"
         "  chitra --version           Show version\n"
