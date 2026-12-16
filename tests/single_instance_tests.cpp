@@ -121,20 +121,6 @@ private slots:
         QCOMPARE(finish(*next), 0);
     }
 
-    // Chitra relaunching itself (#178: Explore Sample Library, the demo's Sign in to iCloud)
-    // releases the name before starting the successor, which then claims it instead of
-    // forwarding to a process on its way out.
-    void releaseLetsASuccessorStartedNowClaim() {
-        SingleInstance running;
-        QVERIFY(running.claim());
-        running.release();
-        auto forwarded = launch({QStringLiteral("--forward"), QString()});
-        QCOMPARE(finish(*forwarded), 1); // nobody holds the name to forward to
-        auto next = launch({QStringLiteral("--claim")});
-        QCOMPARE(finish(*next), 0);
-        running.release(); // and again, or the destructor after it: harmless
-    }
-
     void argumentsBecomeAbsoluteUris() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

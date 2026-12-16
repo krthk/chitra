@@ -74,6 +74,24 @@ int main(int argc, char *argv[]) {
             demo.reset();
         }
     }
+    // Leaving or entering the demo starts the next Chitra once this one has stopped. Declared
+    // before SingleInstance, Backend and the engine, so it runs after the window, Backend and
+    // its sidecar are gone and the name is free; before the demo, which still owns the folder.
+    struct Relaunch {
+        QStringList arguments;
+        QProcessEnvironment environment;
+        ~Relaunch() {
+            if (arguments.isEmpty())
+                return;
+            QProcess next;
+            next.setProgram(QCoreApplication::applicationFilePath());
+            next.setArguments(arguments);
+            next.setProcessEnvironment(environment);
+            if (!next.startDetached())
+                std::fprintf(stderr, "chitra: could not start %s\n", qPrintable(next.program()));
+        }
+    } relaunch;
+
     // One window per catalog: a later launch hands its files over and exits (F0.5).
     // A demo (#178) has a throwaway catalog of its own, so it neither claims the real
     // library's name nor forwards to it: each demo is its own window. A demo that could
@@ -102,9 +120,10 @@ int main(int argc, char *argv[]) {
         options.demoFailure = demoFailure;
     }
     chitra::Backend backend(options);
-    QStringList relaunchArguments;
-    QObject::connect(&backend, &chitra::Backend::relaunchRequested, &app, [&relaunchArguments](const QStringList &args) {
-        relaunchArguments = args;
+    QObject::connect(&backend, &chitra::Backend::relaunchRequested, &app, [&relaunch, &demo](const QStringList &args) {
+        relaunch.arguments = args;
+        // Leaving the demo starts normal Chitra with the environment it had before the demo.
+        relaunch.environment = demo ? demo->normalEnvironment() : QProcessEnvironment::systemEnvironment();
         QCoreApplication::quit();
     });
 
@@ -206,17 +225,5 @@ int main(int argc, char *argv[]) {
     chitra::GuiWatchdog::uninstall();
     backend.detachImageProvider();
     backend.detachMapTileProvider();
-    if (!relaunchArguments.isEmpty()) {
-        // The successor claims the name itself rather than forwarding to this process.
-        if (instance)
-            instance->release();
-        // Leaving the demo starts normal Chitra with the environment it had before the demo.
-        QProcess next;
-        next.setProgram(QCoreApplication::applicationFilePath());
-        next.setArguments(relaunchArguments);
-        next.setProcessEnvironment(demo ? demo->normalEnvironment() : QProcessEnvironment::systemEnvironment());
-        if (!next.startDetached())
-            std::fprintf(stderr, "chitra: could not start %s\n", qPrintable(next.program()));
-    }
     return rc;
 }

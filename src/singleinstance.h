@@ -28,10 +28,6 @@ public:
     // still starts (and forward() then has nobody to talk to).
     bool claim();
 
-    // Gives the name up now, as the destructor would: a successor this process starts
-    // (Chitra relaunching itself, #178) then claims it instead of forwarding to us.
-    void release();
-
     // Hands `uris` (empty: just bring the window forward) and the activation token
     // to the running instance, and returns true once it has accepted them.
     // `token` is typically XDG_ACTIVATION_TOKEN. Blocking: call before the window exists.
