@@ -1575,19 +1575,22 @@ class SyncServerTests(unittest.TestCase):
         shared = _FakeAsset("shared-photo", "SHARED.JPG", now)
         stream = _FakeAsset("stream-photo", "STREAM.JPG", now)
         calls: list[str] = []
+        discovery_phases: list[str | None] = []
         snapshots: list[tuple[list, int]] = []
 
         class UserLibrary(_FakeLibrary):
             def _fetch_album_records(self):
                 calls.append("user-list")
+                progress = [e for e in _parse_events(out) if e.get("event") == "sync_progress"]
+                discovery_phases.append(progress[-1]["phase"] if progress else None)
                 return [
                     {"recordName": aid, "fields": {
                         "albumNameEnc": {"value": base64.b64encode(title.encode()).decode()},
                         "albumType": {"value": kind}, "parentId": {"value": parent},
                     }}
                     for aid, title, kind, parent in (
-                        ("folder", "Trips", 1, "----Root-Folder----"),
-                        ("album", "Winter", 0, "folder"),
+                        ("folder", "Trips", server_mod.AlbumTypeEnum.FOLDER.value, "----Root-Folder----"),
+                        ("album", "Winter", server_mod.AlbumTypeEnum.ALBUM.value, "folder"),
                     )
                 ]
 
@@ -1615,6 +1618,8 @@ class SyncServerTests(unittest.TestCase):
         class PhotoStreamLibrary:
             def refresh_albums(self):
                 calls.append("shared-list")
+                progress = [e for e in _parse_events(out) if e.get("event") == "sync_progress"]
+                discovery_phases.append(progress[-1]["phase"] if progress else None)
                 return [StreamAlbum()]
 
         primary = UserLibrary("PrimarySync", [personal])
@@ -1635,7 +1640,7 @@ class SyncServerTests(unittest.TestCase):
             def record_album_state():
                 # Record intermediate state outside the sidecar's exception handlers.
                 snapshots.append((conn.execute(
-                    "SELECT source_id, album_id, title, parent_id FROM albums "
+                    "SELECT source_id, album_id, title, parent_id, kind FROM albums "
                     "WHERE is_deleted = 0 ORDER BY source_id, album_id").fetchall(),
                     sum(e.get("event") == "albums_updated" for e in _parse_events(out))))
 
@@ -1652,12 +1657,13 @@ class SyncServerTests(unittest.TestCase):
                      patch.object(shared_lib.all, "_get_photos_at", page_callback(shared_lib.all._get_photos_at)), \
                      patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
                     srv._run_sync("incremental")
+                self.assertEqual(discovery_phases, ["albums", "albums"])
                 self.assertTrue(snapshots)
                 for titles, notifications in snapshots:
                     self.assertEqual(titles, [
-                        ("icloud", "album", "Winter", "folder"),
-                        ("icloud", "folder", "Trips", ""),
-                        ("icloud_shared", "stream", "Friends", ""),
+                        ("icloud", "album", "Winter", "folder", "album"),
+                        ("icloud", "folder", "Trips", "", "folder"),
+                        ("icloud_shared", "stream", "Friends", "", "shared"),
                     ])
                     self.assertGreaterEqual(notifications, 2)
                 self.assertEqual(calls.count("user-list"), 1)
@@ -2443,6 +2449,8 @@ class SyncServerTests(unittest.TestCase):
                     srv.shutdown()
 
     def test_cancelled_cross_zone_album_scan_stays_pending(self) -> None:
+        from chitra_sync.db import AlbumRow
+
         photo = _FakeAsset("primary-photo", "p.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc))
         with tempfile.TemporaryDirectory() as tmp:
             srv = SyncServer(
@@ -2468,6 +2476,12 @@ class SyncServerTests(unittest.TestCase):
             )
             try:
                 srv.db.claim_library("", "alice@example.com")
+                # This cursor belongs to an already known album. Discovering a
+                # new album deliberately rewinds its previously unseen relations.
+                srv.db.sync_albums_metadata("icloud", [AlbumRow(
+                    source_id="icloud", album_id="album", zone_name="PrimarySync",
+                    kind="album", title="Album",
+                )])
                 srv.db.upsert_zone_state(
                     server_mod.ALBUM_RELATIONS_ZONE_KEY, sync_token="relation-old",
                     total_remote_count=1, initial_crawl_done=True,

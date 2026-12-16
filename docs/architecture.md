@@ -387,8 +387,17 @@ for later membership sync; they do not mark membership checkpoints complete.
 Photo metadata still crawls newest-first, followed by album membership and
 backfills, while the bounded download workers serve thumbnails independently.
 Failed or cancelled listings leave cached album metadata and membership intact.
-Steady incremental sync still lists user albums only when dirty or unfinished;
-Shared Albums retain their change-tag skip.
+Discovery emits the existing `albums` busy phase before network requests. A zone
+delta that changes albums invalidates an early listing and triggers rediscovery
+before completing membership. Discovering a new or restored user album atomically
+invalidates the cross-zone relation cursor, so relations skipped before that album
+was known can be replayed even after interruption/restart. Unchanged albums and
+renames retain the cursor. This recovery may require a full relation scan for the
+newly discovered album set; ordinary incremental refreshes keep their cursor.
+Steady incremental sync still lists user albums only when dirty or unfinished and
+processes photo-zone deltas before listing Shared Albums. Shared Albums retain
+their change-tag skip, but a reactivated album clears its stored tag atomically so
+its deleted memberships are fetched again even if the remote tag is unchanged.
 
 ### Schema Migrations (F0.3)
 

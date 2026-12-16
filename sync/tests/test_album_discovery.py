@@ -1,0 +1,216 @@
+"""Album discovery races and recovery across durable checkpoints (offline only)."""
+from __future__ import annotations
+
+import contextlib
+import datetime as dt
+import io
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from chitra_sync import server as server_mod
+from chitra_sync.db import AlbumRow
+from chitra_sync.server import SyncServer
+from test_server import _FakeAsset, _FakeLibrary, _FakeService
+
+
+class AlbumDiscoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        now = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
+        self.photo = _FakeAsset("photo", "PHOTO.JPG", now)
+        self.primary = _FakeLibrary("PrimarySync", [self.photo])
+        self.primary.albums = {"old": SimpleNamespace(id="old", name="Old", photos=[self.photo])}
+        self.api = _FakeService({"primary": self.primary})
+        self.out = io.StringIO()
+        self.srv = self.new_server()
+        self.addCleanup(lambda: self.srv.shutdown())
+        p = patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def new_server(self):
+        srv = SyncServer(db_path=self.root / "catalog.db", cache_dir=self.root / "cache",
+                         session_dir=self.root / "session", out_stream=self.out, err_stream=io.StringIO(),
+                         service_factory=lambda *a, **kw: self.api,
+                         load_apple_id_fn=lambda: "fixture@example.com", save_apple_id_fn=lambda _: True)
+        srv._do_auth_resume("fixture@example.com")
+        return srv
+
+    def rows(self, query):
+        with contextlib.closing(sqlite3.connect(self.root / "catalog.db")) as conn:
+            return conn.execute(query).fetchall()
+
+    def test_relation_cursor_rewinds_atomically_only_for_new_or_restored_user_albums(self):
+        old = AlbumRow(source_id="icloud", album_id="old", zone_name="PrimarySync", kind="album", title="Old")
+        new = AlbumRow(source_id="icloud", album_id="new", zone_name="PrimarySync", kind="album", title="New")
+        db = self.srv.db
+        db.sync_albums_metadata("icloud", [old])
+
+        def checkpoint():
+            db.upsert_zone_state(server_mod.ALBUM_RELATIONS_ZONE_KEY, sync_token="known",
+                                 total_remote_count=1, initial_crawl_done=True)
+
+        checkpoint()
+        old.title = "Renamed"
+        db.sync_albums_metadata("icloud", [old])
+        self.assertEqual(db.get_zone_state(server_mod.ALBUM_RELATIONS_ZONE_KEY).sync_token, "known")
+        with contextlib.closing(sqlite3.connect(self.root / "catalog.db")) as conn:
+            conn.execute("CREATE TRIGGER reject_new BEFORE INSERT ON albums WHEN NEW.album_id='new' "
+                         "BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END")
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.sync_albums_metadata("icloud", [old, new])
+            # The rewind rolls back with the failed metadata transaction.
+            self.assertEqual(db.get_zone_state(server_mod.ALBUM_RELATIONS_ZONE_KEY).sync_token, "known")
+            self.assertEqual(self.rows("SELECT album_id FROM albums"), [("old",)])
+            conn.execute("DROP TRIGGER reject_new")
+        db.sync_albums_metadata("icloud", [old, new])
+        self.assertIsNone(db.get_zone_state(server_mod.ALBUM_RELATIONS_ZONE_KEY))
+        checkpoint()
+        db.sync_albums_metadata("icloud", [old])
+        self.assertEqual(db.get_zone_state(server_mod.ALBUM_RELATIONS_ZONE_KEY).sync_token, "known")
+        db.sync_albums_metadata("icloud", [old, new])
+        self.assertIsNone(db.get_zone_state(server_mod.ALBUM_RELATIONS_ZONE_KEY))
+
+    def test_early_listing_is_refreshed_when_zone_delta_changes_albums(self):
+        self.srv.db.sync_albums_metadata("icloud", [AlbumRow(
+            source_id="icloud", album_id="old", zone_name="PrimarySync", kind="album", title="Old")])
+        self.srv.db.upsert_zone_state("PrimarySync", sync_token="before", total_remote_count=1,
+                                      initial_crawl_done=True, locations_backfilled=True, durations_backfilled=True)
+        self.srv.db.upsert_zone_state(server_mod.USER_ALBUMS_SYNC_SENTINEL, sync_token=None,
+                                      total_remote_count=0, initial_crawl_done=False)
+        original = self.primary.iter_changes
+
+        def changes(*, since=None):
+            self.primary.albums["old"].name = "Renamed"
+            self.primary.albums["new"] = SimpleNamespace(id="new", name="New", photos=[self.photo])
+            self.primary._changes = [SimpleNamespace(record_name=aid, record_type="CPLAlbum", deleted=False)
+                                     for aid in ("old", "new")]
+            yield from original(since=since)
+
+        with patch.object(self.primary, "iter_changes", changes):
+            self.srv._run_sync("incremental")
+        # No more remote album records: an advanced zone token must not hide the change.
+        self.primary._changes = []
+        self.srv._run_sync("incremental")
+        self.assertEqual(self.rows("SELECT album_id, title FROM albums WHERE is_deleted=0 ORDER BY album_id"),
+                         [("new", "New"), ("old", "Renamed")])
+        self.assertEqual(self.rows("SELECT album_id, asset_id FROM album_assets ORDER BY album_id"),
+                         [("new", "photo"), ("old", "photo")])
+
+    def test_ordinary_refresh_applies_photo_delta_before_shared_listing(self):
+        calls = []
+
+        class PhotoStreamLibrary:
+            def refresh_albums(self):
+                calls.append("shared-list")
+                return []
+
+        self.api.photos._shared_library = PhotoStreamLibrary()
+        self.srv._run_sync("incremental")
+        calls.clear()
+        original = self.primary.iter_changes
+
+        def changes(*, since=None):
+            calls.append("photo-delta")
+            yield from original(since=since)
+
+        with patch.object(self.primary, "iter_changes", changes):
+            self.srv._run_sync("incremental")
+        self.assertEqual(calls, ["photo-delta", "shared-list"])
+
+    def test_reappearing_shared_album_retries_same_tag_after_restart(self):
+        album = SimpleNamespace(id="stream", name="Friends", photos=[self.photo], _album_ctag="same-tag")
+
+        class PhotoStreamLibrary:
+            albums = [album]
+
+            def refresh_albums(self):
+                return self.albums
+
+        stream = PhotoStreamLibrary()
+        self.api.photos._shared_library = stream
+        self.srv._run_sync("incremental")
+        stream.albums = []
+        self.srv._run_sync("incremental")
+        self.assertEqual(self.rows("SELECT asset_id FROM album_assets WHERE source_id='icloud_shared'"), [])
+        stream.albums = [album]
+        original = self.srv._emit
+
+        def interrupt_after_publication(event):
+            original(event)
+            if event.get("event") == "albums_updated":
+                self.srv._sync_cancel.set()
+
+        with patch.object(self.srv, "_emit", interrupt_after_publication):
+            self.srv._run_sync("incremental")
+        self.assertEqual(self.srv.db.get_album_sync_tags("icloud_shared"), {"stream": ""})
+        self.srv.shutdown()
+        self.srv = self.new_server()
+        self.srv._run_sync("incremental")
+        self.assertEqual(self.rows("SELECT asset_id FROM album_assets WHERE source_id='icloud_shared'"), [("photo",)])
+        self.assertEqual(self.srv.db.get_album_sync_tags("icloud_shared"), {"stream": "same-tag"})
+
+    def test_album_created_during_crawl_replays_shared_relations_after_restart(self):
+        shared_photo = _FakeAsset("shared-photo", "SHARED.JPG", self.photo.created)
+        shared = _FakeLibrary("SharedSync-fixture", [shared_photo])
+        shared.scope = "shared-library"
+        self.api.photos.libraries["shared"] = shared
+        requests = []
+
+        class RelationSession:
+            def post(self, url, *, json, **kwargs):
+                requests.append(json["zones"][0].get("syncToken"))
+                records = [] if requests[-1] == "relations-done" else [{
+                    "recordName": "shared-photo-IN-late", "recordType": "CPLContainerRelation",
+                    "fields": {"containerId": {"value": "late"}, "itemId": {"value": "shared-photo"}},
+                }]
+                return SimpleNamespace(json=lambda: {"zones": [{
+                    "syncToken": "relations-done", "moreComing": False, "records": records,
+                }]})
+
+        self.primary.service = SimpleNamespace(session=RelationSession(), service_endpoint="https://ck.example.invalid")
+        original_page = self.primary.all._get_photos_at
+
+        def page(offset, direction, page_size):
+            # Per-album PrimarySync index cannot enumerate this SharedSync photo.
+            self.primary.albums["late"] = SimpleNamespace(id="late", name="Late", photos=[])
+            return original_page(offset, direction, page_size)
+
+        with patch.object(self.primary.all, "_get_photos_at", page):
+            self.srv._run_sync("incremental")
+        self.assertEqual(requests, [None])
+        self.primary._changes = [SimpleNamespace(record_name="late", record_type="CPLAlbum", deleted=False)]
+        original_emit = self.srv._emit
+
+        def interrupt_after_rediscovery(event):
+            original_emit(event)
+            if event.get("event") == "albums_updated":
+                self.srv._sync_cancel.set()
+
+        with patch.object(self.srv, "_emit", interrupt_after_rediscovery):
+            self.srv._run_sync("incremental")
+        # Publishing the new album and invalidating the old cursor must be atomic.
+        self.assertIsNone(self.srv.db.get_zone_state(server_mod.ALBUM_RELATIONS_ZONE_KEY))
+        self.srv.shutdown()
+        self.srv = self.new_server()
+        self.primary._changes = []
+        self.srv._run_sync("incremental")
+        self.assertEqual(self.rows("SELECT asset_id FROM album_assets WHERE album_id='late'"), [("shared-photo",)])
+        self.assertEqual(requests, [None, None])
+        checkpoint = self.srv.db.get_zone_state(server_mod.ALBUM_RELATIONS_ZONE_KEY)
+        self.assertTrue(checkpoint.initial_crawl_done)
+        # Renames and unchanged listings retain the incremental cursor.
+        self.primary.albums["late"].name = "Renamed"
+        self.primary._changes = [SimpleNamespace(record_name="late", record_type="CPLAlbum", deleted=False)]
+        self.srv._run_sync("incremental")
+        self.assertEqual(requests[-1], "relations-done")
+        self.assertEqual(requests.count(None), 2)
+        self.assertEqual(self.srv.db.get_zone_state(server_mod.ALBUM_RELATIONS_ZONE_KEY).sync_token,
+                         checkpoint.sync_token)
+        self.assertEqual(self.rows("SELECT title FROM albums WHERE album_id='late'"), [("Renamed",)])
