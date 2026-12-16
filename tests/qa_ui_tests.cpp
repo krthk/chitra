@@ -5875,14 +5875,61 @@ private slots:
         pressKey(ui.window, Qt::Key_S);
         QTRY_VERIFY(scroll->isVisible());
 
-        // 10. Keyboard focus reveal (revealSidebarItem) cancels any active coasting.
-        scroll->setProperty("contentY", 0);
+        // 10. Keyboard focus reveal (revealSidebarItem) cancels any active scrolling,
+        //     both when the focused row is already visible and when it is off-screen.
         auto *recentRow = named(ui.root, "navRecent");
         QVERIFY(recentRow);
+
+        // 10a. Already-visible row focused mid-ease must stop the ease immediately.
+        grid->forceActiveFocus();
+        scroll->setProperty("contentY", 0);
+        settle(ui.window);
+        QVERIFY(inViewport(recentRow, scroll));
+        for (int i = 0; i < 4; ++i)
+            waylandWheel(ui.window, firstAlbum, -1);
+        QVERIFY2(scroller->property("easing").toBool(),
+                 qPrintable(QStringLiteral("easing=false enabled=%1 scrollVis=%2 y=%3 maxY=%4 firstAlbumScene=(%5,%6)")
+                                .arg(scroller->property("enabled").toBool())
+                                .arg(scroll->isVisible())
+                                .arg(y())
+                                .arg(maxY())
+                                .arg(firstAlbum->mapToScene(QPointF(firstAlbum->width() / 2, firstAlbum->height() / 2)).x())
+                                .arg(firstAlbum->mapToScene(QPointF(firstAlbum->width() / 2, firstAlbum->height() / 2)).y())));
+        QVERIFY(inViewport(recentRow, scroll));
+        recentRow->forceActiveFocus(Qt::TabFocusReason);
+        QVERIFY2(!scroller->property("easing").toBool(),
+                 "focusing an already-visible sidebar row left wheel ease running");
+        const qreal stoppedEaseY = y();
+        QTest::qWait(150);
+        QVERIFY2(qAbs(y() - stoppedEaseY) < 0.5,
+                 qPrintable(QStringLiteral("sidebar drifted %1 px after focusing visible row mid-ease")
+                                .arg(y() - stoppedEaseY)));
+        QVERIFY(inViewport(recentRow, scroll));
+
+        // 10b. Already-visible row focused mid-coast must stop the coast before it scrolls away.
+        grid->forceActiveFocus();
+        scroll->setProperty("contentY", 0);
+        touchpadScroll(ui.window, atAlbum, -60, 4, 8);
+        QVERIFY(scroller->property("coasting").toBool());
+        QVERIFY2(inViewport(recentRow, scroll), "navRecent should still be visible at coast start");
+        recentRow->forceActiveFocus(Qt::TabFocusReason);
+        QVERIFY2(!scroller->property("coasting").toBool(),
+                 "focusing an already-visible sidebar row left touchpad coast running");
+        const qreal stoppedCoastY = y();
+        QTest::qWait(150);
+        QVERIFY2(qAbs(y() - stoppedCoastY) < 0.5,
+                 qPrintable(QStringLiteral("sidebar drifted %1 px after focusing visible row mid-coast")
+                                .arg(y() - stoppedCoastY)));
+        QVERIFY(inViewport(recentRow, scroll));
+
+        // 10c. Off-screen row focused mid-coast stops coasting and scrolls into view.
+        grid->forceActiveFocus();
+        scroll->setProperty("contentY", 0);
         touchpadScroll(ui.window, atAlbum, -180, 10, 8);
         QVERIFY(scroller->property("coasting").toBool());
+        QVERIFY(!inViewport(recentRow, scroll));
         recentRow->forceActiveFocus(Qt::TabFocusReason);
-        QTRY_VERIFY(!scroller->property("coasting").toBool());
+        QVERIFY(!scroller->property("coasting").toBool());
         QTRY_VERIFY(inViewport(recentRow, scroll));
 
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));

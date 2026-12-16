@@ -86,15 +86,13 @@ ApplicationWindow {
     readonly property bool hasMediaTypes: backend.mediaKindCounts.some(n => n > 0)
     // Scrolls the sidebar so a row that got keyboard focus is on screen.
     function revealSidebarItem(item) {
+        sidebarWheelScroller.stop()
         const y = item.mapToItem(sidebarNavCol, 0, 0).y
-        if (y < sidebarScroll.contentY) {
-            sidebarWheelScroller.stop()
+        if (y < sidebarScroll.contentY)
             sidebarScroll.contentY = y
-        } else if (y + item.height > sidebarScroll.contentY + sidebarScroll.height) {
-            sidebarWheelScroller.stop()
+        else if (y + item.height > sidebarScroll.contentY + sidebarScroll.height)
             sidebarScroll.contentY = Math.min(y + item.height - sidebarScroll.height,
                                               Math.max(0, sidebarScroll.contentHeight - sidebarScroll.height))
-        }
     }
     // The title of a filtered library view, or "" for All Photos, albums and Places.
     function viewTitle(view) {
