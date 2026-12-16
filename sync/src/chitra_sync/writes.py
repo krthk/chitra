@@ -35,6 +35,10 @@ def busy_code(exc: BaseException) -> str | None:
     return next((e["serverErrorCode"] for e in entries if e.get("serverErrorCode") in RETRYABLE_RECORD_ERRORS), None)
 
 
+def _ignore(code: str) -> None:
+    del code
+
+
 def _while_busy(write: Callable[[], _T], on_busy: Callable[[str], None]) -> _T:
     """Run a write, and again after a short wait each time CloudKit was too busy to take it."""
     for delay in BUSY_BACKOFF_S:
@@ -72,17 +76,14 @@ def _conflict(payload: Any) -> bool:
 
 def _update_int_field(library: Any, asset_id: str, field_name: str, expected_value: int,
                       *, authorize: Callable[[], bool] = lambda: True) -> None:
-    """Look up a fresh CPLAsset and update a single INT64 field in its actual library zone."""
-    _while_busy(lambda: _update_int_field_once(library, asset_id, field_name, expected_value, authorize=authorize),
-                lambda code: None)
+    """Look up a fresh CPLAsset and update a single INT64 field in its actual library zone.
 
-
-def _update_int_field_once(library: Any, asset_id: str, field_name: str, expected_value: int,
-                           *, authorize: Callable[[], bool]) -> None:
+    Each request CloudKit turns down as busy is sent again on its own: a read after an
+    accepted write must not start the write over (it may have deleted the record)."""
     zone = CKZoneIDReq(**library.zone_id)
     client = library.all._client
     for attempt in range(2):
-        record = _record(client, asset_id, zone)
+        record = _while_busy(lambda: _record(client, asset_id, zone), _ignore)
         operation = CKModifyOperation(
             operationType="update",
             record=CKWriteRecord(
@@ -93,10 +94,13 @@ def _update_int_field_once(library: Any, asset_id: str, field_name: str, expecte
                 fields={field_name: {"type": "INT64", "value": expected_value}},
             ),
         )
-        try:
+
+        def write(operation: CKModifyOperation = operation) -> Any:
             if not authorize():
                 raise ValueError("iCloud writes unavailable")
-            response = client.modify(operations=[operation], zone_id=zone, atomic=True)
+            return client.modify(operations=[operation], zone_id=zone, atomic=True)
+        try:
+            response = _while_busy(write, _ignore)
             # Typed clients raise PhotosApiError for per-record errors. Also reject a
             # malformed/empty response rather than assuming the write reached iCloud.
             records = [r for r in response.records
@@ -107,7 +111,8 @@ def _update_int_field_once(library: Any, asset_id: str, field_name: str, expecte
             confirmed = record_field_value(records[0], field_name)
             if confirmed is None:
                 confirmed = record_field_value(
-                    _record(client, asset_id, zone, allow_deleted=(field_name == "isDeleted")),
+                    _while_busy(lambda: _record(client, asset_id, zone, allow_deleted=(field_name == "isDeleted")),
+                                _ignore),
                     field_name,
                 )
             if confirmed != expected_value:
