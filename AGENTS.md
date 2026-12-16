@@ -34,10 +34,10 @@ Agents that don't auto-discover `.agents/skills` must open the skill file direct
 - **Local data survives broken sync.** Only an explicit iCloud deletion or expiry
   removes local data. Expired sessions, API breakage, outages, sign-out or bugs
   never wipe the cache; Chitra keeps working read-only offline.
-- **Scope is an iCloud Photos client.** Local folders are parked behind
-  `experimental.local_folders` (F0.7). Never build anything parked, dropped or listed as a
-  non-goal in `docs/product.md` (non-goals: editor, default image viewer, background daemon/polling,
-  Electron/WebView, social features…). Push back if asked, and ask the owner.
+- **Scope is an iCloud Photos client.** Local folder support is parked. Never build
+  anything parked, dropped or listed as a non-goal in `docs/product.md` (non-goals:
+  editor, default image viewer, background daemon/polling, Electron/WebView, social
+  features…). Push back if asked, and ask the owner.
 - Issues labelled `needs-decision` wait for the owner. Don't guess.
 - Writes to iCloud (favorite, hide, delete, albums, upload) are approved but must
   be tested against a mocked CloudKit and guarded (F2.14 mass-delete guard).
@@ -148,7 +148,7 @@ PR pass. Invariants:
 | Path | What |
 |---|---|
 | `src/*.cpp, *.h` | C++ core (`chitra_core` static lib, globbed by CMake; new files need no CMake edit). `backend.*` is the QML-facing facade; `catalogdb`/`catalogloader`/`catalogsnapshot` read SQLite; `photorowmodel` is the virtualized grid model; `thumbimageprovider`/`cachemanager`/`thumbnailcap` handle images and cache; `syncbridge` talks to the sidecar; `basemap`/`mapcontroller`/`maptileprovider` drive Places |
-| `src/*.qml` | UI: `Main.qml`, `TimelineRail.qml`, `CompressedViews.qml`, `MapView.qml`, `VideoPlayerView.qml` (listed in `src/resources.qrc`) |
+| `src/*.qml` | UI: `Main.qml` and its components (`TimelineRail.qml`, `CompressedViews.qml`, `MapView.qml`, `VideoPlayerView.qml`, `InfoPanel.qml`, …), all listed in `src/resources.qrc` |
 | `src/i18n/{en,da}.json` | Translations (keys are the English `qsTr` source; plurals via `%Ln` objects) |
 | `share/migrations/NNN_name.sql` | The **only** schema definition, shared by C++ and the sidecar |
 | `share/basemap/world.cbm` | Offline map, built by `tools/basemap/build_basemap.py` |
