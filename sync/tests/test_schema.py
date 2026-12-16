@@ -167,8 +167,8 @@ class MigrateTests(unittest.TestCase):
                 ('icloud', 'icloud', 'iCloud Photos'), ('local:abc', 'local', 'Pictures');
             INSERT INTO masters (source_id, master_id, thumb_checksum) VALUES ('local:abc', 'L_m', 'lt1');
             INSERT INTO assets (source_id, asset_id, master_id, local_path) VALUES
-                ('local:abc', 'L_a', 'L_m', '/home/u/Pictures/a.jpg'),
-                ('local:abc', 'L_b', '', '/home/u/Pictures/b.jpg');
+                ('local:abc', 'L_a', 'L_m', '/media/photos/a.jpg'),
+                ('local:abc', 'L_b', '', '/media/photos/b.jpg');
             INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES
                 ('lt1', 'thumb', 'thumbs/lt/lt1.jpg'), ('local:abc|L_b', 'thumb', 'thumbs/lb.jpg'),
                 ('t1', 'thumb', 'thumbs/t1.jpg'), ('m1', 'display', 'display/m1.jpg');
