@@ -220,8 +220,8 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.srv.handle_command({"cmd": "upload", "id": 3, "album_id": reply["album_id"],
                                  "files": [{"path": str(photo)}]})
         self.assertTrue(self.events("upload_queued")[-1]["ok"])
-        while self.srv._uploader._thread is not None:
-            self.srv._uploader._thread.join(timeout=5)
+        self.srv._uploader.join(timeout=10)
+        self.assertIsNone(self.srv._uploader._thread)
         self.assertEqual((self.events("upload_state")[-1]["state"], self.events("upload_state")[-1].get("code")),
                          ("done", None))
         _, relation = self.hosts.sent("/records/modify")[-1]

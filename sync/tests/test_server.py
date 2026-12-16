@@ -1018,6 +1018,8 @@ class SyncServerTests(unittest.TestCase):
             )
             try:
                 srv._do_auth_resume("alice@example.com")
+                srv._discovery_thread.join(timeout=10)  # the libraries open after sign-in; start over
+                srv._libraries.clear()
                 with patch("chitra_sync.server._discover_libraries", side_effect=slow_discover) as mock_disc:
                     threads = [threading.Thread(target=srv._ensure_libraries) for _ in range(6)]
                     for t in threads:
@@ -2656,9 +2658,15 @@ class SyncProtocolV2Tests(unittest.TestCase):
         return {"event": "capabilities", **{k: value for k in self.KEYS}}
 
     def _resume(self) -> None:
-        """Sign in, then open the libraries as the first sync does."""
+        """Sign in, and let the libraries open as they do straight after."""
         self.srv._do_auth_resume("alice@example.com")
-        self.srv._ensure_libraries()
+        self._discovered()
+
+    def _discovered(self) -> None:
+        thread = getattr(self.srv, "_discovery_thread", None)
+        if thread is not None:
+            thread.join(timeout=10)
+            self.assertFalse(thread.is_alive())
 
     def test_hello_announces_v8_and_a_baseline_with_everything_off(self) -> None:
         self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
@@ -2672,15 +2680,15 @@ class SyncProtocolV2Tests(unittest.TestCase):
     def test_capabilities_follow_authentication_after_every_auth_state(self) -> None:
         self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
         self.srv._do_auth_resume("alice@example.com")
+        self._discovered()  # no sync: a paused library never starts one
         events = _parse_events(self.out)
         auth = [i for i, e in enumerate(events) if e.get("event") == "auth_state"]
         self.assertEqual([events[i]["state"] for i in auth], ["authenticated"])
-        self.assertEqual(events[auth[0] + 1]["event"], "capabilities")
         # Favorites, single-asset delete and upload are implemented; hide remains off. Albums
         # wait for the Personal library to open: only it can say whether it takes a new album.
-        self.assertEqual(self._last_caps(), {**self._all(True), "canHide": False, "canAlbums": False})
-        self.srv._ensure_libraries()
+        self.assertEqual(events[auth[0] + 1], {**self._all(True), "canHide": False, "canAlbums": False})
         self.assertEqual(self._last_caps(), {**self._all(True), "canHide": False})
+        self.assertFalse(self.srv._sync_running)
         # Opening them again changes nothing, so says nothing.
         count = len(self._events("capabilities"))
         self.srv._ensure_libraries(force_refresh=True)

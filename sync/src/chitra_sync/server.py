@@ -769,6 +769,7 @@ class SyncServer:
         self._icloud_writes = previous._icloud_writes if previous else False
         self._favorite_lock = threading.Lock()
         self._favorite_thread: threading.Thread | None = None
+        self._discovery_thread: threading.Thread | None = None
         self._favorite_busy = False
         self._delete_thread: threading.Thread | None = None
         self._album_create_busy = False  # under _favorite_lock, like the other writes
@@ -1287,6 +1288,16 @@ class SyncServer:
                                "apple_id": self._apple_id, "hint": ""})
         if mine:
             self._uploader.kick()
+            # canAlbums waits for the libraries, which a paused library never syncs to open.
+            self._discovery_thread = threading.Thread(target=self._discover_after_sign_in, daemon=True,
+                                                      name="chitra-discovery")
+            self._discovery_thread.start()
+
+    def _discover_after_sign_in(self) -> None:
+        try:
+            self._ensure_libraries()
+        except Exception as exc:  # the next sync or write tries again, and reports it
+            self._log(f"Library discovery after sign-in failed: {exc}")
 
     def _do_clear_library(self) -> SyncServer | None:
         """The user chose to replace the other account's library with the new one's."""
