@@ -213,7 +213,11 @@ applicable evidence and gaps. CI blocks on executable failures; hosting branch
 protection must require its check to prevent merges outside that policy.
 
 For C++ memory checks, the sanitizer profile enables AddressSanitizer and UBSan
-and disables leak detection for framework process-lifetime allocations. It does
+and disables leak detection for framework process-lifetime allocations. Its builds
+run 1.5–2× slower, so each test suite gets a 360 s hang guard instead of the usual
+180 s (`suite_timeout` in `scripts/qa.py`; release gets 600 s). The guard catches
+hangs, not slowness: if a suite's normal time on CI nears it, trim or split the
+suite rather than raising it again (#247). It does
 not substitute for a leak investigation or a thread sanitizer. Run it separately
 from performance measurements. Debug builds (including `sanitizer`) also enable
 the >16 ms GUI-thread watchdog (F0.2), which logs a symbolized backtrace on

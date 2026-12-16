@@ -61,6 +61,16 @@ def cmake_configure_command(root: Path, build: Path, profile: str, ccache: str |
     return cmd
 
 
+def suite_timeout(profile: str) -> int:
+    """Seconds one ctest suite may run: a hang guard, so generous against normal runs.
+
+    The release matrix runs the UI tests in every theme and language plus the 25k fixture.
+    ASan/UBSan builds run 1.5-2x slower, and the sanitizer UI suite reached 179.9 s of the
+    old 180 s guard on a hosted runner without hanging (#247).
+    """
+    return {"release": 600, "sanitizer": 360}.get(profile, 180)
+
+
 def ctest_parallelism(cpus: int) -> int:
     """Suites to run at once. Several suites keep generous wall-clock guards, and a
     4-vCPU CI runner has none to spare, so parallelism only uses cores to spare."""
@@ -432,9 +442,7 @@ def main():
             # Framework process-lifetime allocations obscure app leaks; test invalid accesses/UB here.
             env.update(ASAN_OPTIONS="detect_leaks=0:halt_on_error=1",
                        UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1")
-        # Seconds for one test suite. The release matrix runs the UI tests in every theme and
-        # language plus the 25k fixture, which takes ~105 s on a hosted runner.
-        suite_timeout = 600 if args.profile == "release" else 180
+        suite_limit = suite_timeout(args.profile)
         stage = sandbox / "stage"
         env["PYTHONPATH"] = str(root / "sync/src")
 
@@ -492,7 +500,7 @@ def main():
                 ("build", ["cmake", "--build", build, f"-j{args.jobs}"]),
                 ("qml-lint", [sys.executable, root / "scripts/qa_lint.py", lint, *sorted((root / "src").glob("*.qml"))]),
                 ("tests", ["dbus-run-session", "--", "ctest", "--test-dir", build, "--output-on-failure",
-                           "--no-tests=error", "--timeout", str(suite_timeout), "--output-junit", artifacts / "ctest.xml",
+                           "--no-tests=error", "--timeout", str(suite_limit), "--output-junit", artifacts / "ctest.xml",
                            "--parallel", str(ctest_parallelism(os.cpu_count() or 1))]),
                 ("install", ["cmake", "--install", build, "--prefix", stage]),
                 ("installed-smoke", [sys.executable, root / "scripts/qa_smoke.py", stage, artifacts]),
@@ -521,7 +529,7 @@ def main():
                     report["steps"].append({"name": name, "status": "NOT_RUN", "log": ""})
                     continue
                 timeout = (1500 if name in ("bench", "base-build") else 600 if name == "build"
-                           else 2 * suite_timeout if name in ("tests", "desktop-ui-tests") else 180)
+                           else 2 * suite_limit if name in ("tests", "desktop-ui-tests") else 180)
                 result = execute_step(name, command, root, env, artifacts, timeout=timeout)
                 report["steps"].append(result)
                 failed = result["status"] != "PASS"
