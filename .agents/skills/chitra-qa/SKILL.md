@@ -93,7 +93,8 @@ an isolated synthetic catalog. Run `./bin/qa sanitizer` for C++ ownership,
 thread/lifetime, image-decoding or model changes (CI runs it on every PR); this separate build checks ASan
 and UBSan, with leak detection explicitly disabled for framework allocations.
 For opt-in cached iCloud verification (never run automatically, never prompts for
-a password), run `./bin/qa live-probe`.
+a password), run `./bin/qa live-probe`. `./bin/qa live-probe --uploads` also writes to
+the owner's library (synthetic files, cleaned up afterwards): run it only when the owner asks.
 
 The automatic offline gate isolates HOME/XDG storage, runs software/offscreen
 rendering, checks the staged executable against a known fixture, and never signs

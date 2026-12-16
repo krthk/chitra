@@ -3600,11 +3600,10 @@ private slots:
     // is delivered, the reader thread deletes the others from the far end while the render
     // thread is still posting its way towards them, so the two meet in every round.
     void mapTileResponsesCanBeDeletedWhileTilesFinish() {
-        QTemporaryDir dir;
         constexpr int kRounds = 200;
         std::atomic<int> delivered{0};
         std::unique_ptr<QThread> reader(QThread::create([&] {
-            chitra::MapTileProvider provider(dir.path(), /*offline=*/true);
+            chitra::MapTileProvider provider;
             for (int i = 0; i < kRounds; ++i) {
                 // A new tile each round, as a cached one is posted from this thread. Large
                 // ones over land render slowly enough for every request to be waiting.
@@ -5323,7 +5322,7 @@ private slots:
 
     void mapZoomOutStopsAtOneWorldAndStillPans() {
         QTemporaryDir dir;
-        chitra::MapController map(dir.filePath("catalog.db"), dir.path(), nullptr, true);
+        chitra::MapController map(dir.filePath("catalog.db"), nullptr);
         map.setDisplayMetrics(2560, 1200, 1);
         const auto coversWidth = [&] {
             return 256.0 * std::pow(2.0, map.zoom()) >= map.viewportWidth() - 0.001;
@@ -5349,7 +5348,7 @@ private slots:
 
     void mapVerticalBoundsFollowViewportThroughPanZoomAndResize() {
         QTemporaryDir dir;
-        chitra::MapController map(dir.filePath("catalog.db"), dir.path(), nullptr, true);
+        chitra::MapController map(dir.filePath("catalog.db"), nullptr);
         map.setDisplayMetrics(1024, 600, 1);
         const auto worldCoversViewport = [&] {
             const double worldPx = 256.0 * std::pow(2.0, map.zoom());
@@ -5386,7 +5385,7 @@ private slots:
 
     void mapZoomKeepsOutgoingTilesUntilReplacementIsReady() {
         QTemporaryDir dir;
-        chitra::MapController map(dir.filePath("catalog.db"), dir.path(), nullptr, true);
+        chitra::MapController map(dir.filePath("catalog.db"), nullptr);
         map.setDisplayMetrics(900, 600, 1);
         map.setCenterAndZoom(0, 0, 4.2);
         auto *model = qobject_cast<QAbstractItemModel *>(map.tileModel());
@@ -5417,7 +5416,7 @@ private slots:
 
     void mapRetainedTilesKeepDistinctWorldCopies() {
         QTemporaryDir dir;
-        chitra::MapController map(dir.filePath("catalog.db"), dir.path(), nullptr, true);
+        chitra::MapController map(dir.filePath("catalog.db"), nullptr);
         map.setDisplayMetrics(1024, 600, 1);
         map.setCenterAndZoom(0, 22, 2.51);
         map.finishTileTransition(3);
@@ -5445,7 +5444,7 @@ private slots:
         QVERIFY(std::abs(chitra::MapController::worldYToLat(wy) - lat) < 1e-6);
 
         QTemporaryDir dir;
-        chitra::MapController map(dir.filePath("catalog.db"), dir.path(), nullptr, /*offline=*/true);
+        chitra::MapController map(dir.filePath("catalog.db"), nullptr);
         map.setViewportWidth(900);
         map.setViewportHeight(600);
 
@@ -5493,18 +5492,13 @@ private slots:
         QCOMPARE(viewerSpy.first().at(0).toStringList(), QStringList({"icloud|sf-1", "icloud|sf-2", "icloud|sf-3"}));
         QCOMPARE(viewerSpy.first().at(1).toInt(), 1);
 
-        // Default MapTileProvider has no third-party URL and renders the bundled offline basemap
-        // even when offline=true and even if stale legacy CARTO tiles exist in maptiles/dark/...
-        const QString legacyPath = QDir(dir.path()).filePath("maptiles/dark/2/1/1.png");
-        QDir().mkpath(QFileInfo(legacyPath).absolutePath());
-        QVERIFY(writeTestImage(legacyPath, QColor("#ff00ff"), 256, 256));
+        // Zoom clamps at the offline basemap ceiling.
+        map.setCenterAndZoom(37.7749, -122.4194, 18.0);
+        QCOMPARE(map.zoom(), chitra::MapController::kMaxZoom);
 
-        chitra::MapTileProvider offlineProv(dir.path(), /*offline=*/true);
-        QVERIFY(!offlineProv.hasCustomUrlTemplate());
-        QVERIFY(offlineProv.tileUrl("dark", 2, 1, 1).isEmpty());
-        QVERIFY(offlineProv.tileDiskPath("dark", 2, 1, 1).isEmpty());
-
-        std::unique_ptr<QQuickImageResponse> baseResp(offlineProv.requestImageResponse("dark/2/1/1", QSize(384, 384)));
+        // MapTileProvider renders the bundled offline basemap asynchronously and caches in RAM.
+        chitra::MapTileProvider tileProv;
+        std::unique_ptr<QQuickImageResponse> baseResp(tileProv.requestImageResponse("dark/2/1/1", QSize(384, 384)));
         QSignalSpy baseDone(baseResp.get(), &QQuickImageResponse::finished);
         QTRY_COMPARE(baseDone.count(), 1);
         std::unique_ptr<QQuickTextureFactory> baseTex(baseResp->textureFactory());
@@ -5512,8 +5506,14 @@ private slots:
         const QImage baseImg = baseTex->image();
         QCOMPARE(baseImg.width(), 384);
         QCOMPARE(baseImg.height(), 384);
-        // Must NOT load the legacy magenta tile planted at maptiles/dark/2/1/1.png.
-        QVERIFY(baseImg.pixelColor(10, 10) != QColor("#ff00ff"));
+
+        // Second request for the same tile hits the in-memory cache and returns identical pixels.
+        std::unique_ptr<QQuickImageResponse> cachedResp(tileProv.requestImageResponse("dark/2/1/1", QSize(384, 384)));
+        QSignalSpy cachedDone(cachedResp.get(), &QQuickImageResponse::finished);
+        QTRY_COMPARE(cachedDone.count(), 1);
+        std::unique_ptr<QQuickTextureFactory> cachedTex(cachedResp->textureFactory());
+        QVERIFY(cachedTex != nullptr);
+        QCOMPARE(cachedTex->image(), baseImg);
 
         // Verify DPR-aware tile snapping across laptop/desktop resolutions.
         QCOMPARE(chitra::MapTileProvider::snapTilePixels(QSize(256, 256)), 256);
@@ -5523,7 +5523,7 @@ private slots:
         QCOMPARE(chitra::MapTileProvider::snapTilePixels(QSize(1024, 1024)), 1024);
 
         // Verify MapTileModel and MapLabelModel uphold Qt model contracts across pan/zoom/clear.
-        map.setTileProvider(&offlineProv);
+        map.setTileProvider(&tileProv);
         QAbstractItemModelTester tileModelTester(qobject_cast<QAbstractItemModel *>(map.tileModel()),
                                                  QAbstractItemModelTester::FailureReportingMode::Fatal);
         QAbstractItemModelTester labelModelTester(qobject_cast<QAbstractItemModel *>(map.labelModel()),
@@ -5535,49 +5535,7 @@ private slots:
         QVERIFY(qobject_cast<QAbstractItemModel *>(map.labelModel())->rowCount() > 0);
         map.setTileProvider(nullptr);
 
-        // Optional custom URL template namespaces disk cache per URL and falls back to bundled basemap on miss.
-        const QString urlA = QStringLiteral("https://tiles-a.example/{style}/{z}/{x}/{y}.png");
-        const QString urlB = QStringLiteral("https://tiles-b.example/{style}/{z}/{x}/{y}.png");
-        chitra::MapTileProvider customProv(dir.path(), /*offline=*/false, urlA);
-        QVERIFY(customProv.hasCustomUrlTemplate());
-        QCOMPARE(customProv.tileUrl("dark", 2, 1, 1), QString("https://tiles-a.example/dark/2/1/1.png"));
-        const QString pathA = customProv.tileDiskPath("dark", 2, 1, 1);
-        QVERIFY(!pathA.isEmpty());
-
-        chitra::MapTileProvider customProvB(dir.path(), /*offline=*/false, urlB);
-        const QString pathB = customProvB.tileDiskPath("dark", 2, 1, 1);
-        QVERIFY(!pathB.isEmpty());
-        QVERIFY(pathA != pathB);
-
-        QDir().mkpath(QFileInfo(pathA).absolutePath());
-        QVERIFY(writeTestImage(pathA, QColor("#2266aa"), 256, 256));
-
-        std::unique_ptr<QQuickImageResponse> hitResp(customProv.requestImageResponse("dark/2/1/1", QSize(256, 256)));
-        QSignalSpy hitDone(hitResp.get(), &QQuickImageResponse::finished);
-        QTRY_COMPARE(hitDone.count(), 1);
-        std::unique_ptr<QQuickTextureFactory> hitTex(hitResp->textureFactory());
-        QVERIFY(hitTex != nullptr);
-        QCOMPARE(hitTex->image().pixelColor(10, 10), QColor("#2266aa"));
-
-        // Toggling online custom tiles off switches back to the bundled offline basemap.
-        customProv.setTilesEnabled(false);
-        std::unique_ptr<QQuickImageResponse> toggledResp(customProv.requestImageResponse("dark/2/1/1", QSize(256, 256)));
-        QSignalSpy toggledDone(toggledResp.get(), &QQuickImageResponse::finished);
-        QTRY_COMPARE(toggledDone.count(), 1);
-        std::unique_ptr<QQuickTextureFactory> toggledTex(toggledResp->textureFactory());
-        QVERIFY(toggledTex != nullptr);
-        QVERIFY(toggledTex->image().pixelColor(10, 10) != QColor("#2266aa"));
-
-        // Cache miss with custom URL while offline falls back cleanly to bundled basemap.
-        chitra::MapTileProvider customOffline(dir.path(), /*offline=*/true, urlA);
-        std::unique_ptr<QQuickImageResponse> missResp(customOffline.requestImageResponse("dark/2/3/3", QSize(512, 512)));
-        QSignalSpy missDone(missResp.get(), &QQuickImageResponse::finished);
-        QTRY_COMPARE(missDone.count(), 1);
-        std::unique_ptr<QQuickTextureFactory> missTex(missResp->textureFactory());
-        QVERIFY(missTex != nullptr);
-        QCOMPARE(missTex->image().width(), 512);
-
-        std::unique_ptr<QQuickImageResponse> cancelResp(offlineProv.requestImageResponse("light/2/0/0", QSize(256, 256)));
+        std::unique_ptr<QQuickImageResponse> cancelResp(tileProv.requestImageResponse("light/2/0/0", QSize(256, 256)));
         cancelResp->cancel();
         QTest::qWait(50);
     }
@@ -5731,7 +5689,7 @@ private slots:
         QVERIFY(truncated.renderTile("dark", 2, 1, 1, 256).isNull());
 
         // MapTileProvider with missing basemap completes with transparent fallback tile (no hang/crash)
-        chitra::MapTileProvider missingProv(dir.path(), /*offline=*/true, QString(), dir.filePath("nope.cbm"));
+        chitra::MapTileProvider missingProv(dir.filePath("nope.cbm"));
         std::unique_ptr<QQuickImageResponse> fallbackResp(missingProv.requestImageResponse("dark/2/1/1", QSize(256, 256)));
         QSignalSpy fallbackDone(fallbackResp.get(), &QQuickImageResponse::finished);
         QTRY_COMPARE(fallbackDone.count(), 1);

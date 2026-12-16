@@ -330,42 +330,6 @@ Item {
                         }
                     }
                 }
-
-                Button {
-                    id: tilesToggleBtn
-                    objectName: "mapTilesToggleButton"
-                    visible: root.controller && root.controller.hasCustomTileSource
-                    enabled: root.controller && !root.controller.offline
-                    implicitHeight: 30
-                    leftPadding: 10
-                    rightPadding: 10
-                    focusPolicy: Qt.NoFocus
-                    Accessible.role: Accessible.Button
-                    Accessible.name: text
-                    text: {
-                        const _l = root.languageKey
-                        if (!root.controller || root.controller.offline)
-                            return qsTr("Offline map")
-                        return root.controller.tilesEnabled ? qsTr("Map tiles: On") : qsTr("Map tiles: Off")
-                    }
-                    onClicked: {
-                        if (root.controller)
-                            root.controller.tilesEnabled = !root.controller.tilesEnabled
-                    }
-                    background: Rectangle {
-                        radius: Math.min(6, root.cornerRadius)
-                        color: tilesToggleBtn.down ? root.selectionColor : root.backgroundColor
-                        border.color: tilesToggleBtn.hovered ? root.mutedColor : root.selectionColor
-                        border.width: 1
-                    }
-                    contentItem: Label {
-                        text: tilesToggleBtn.text
-                        font.pixelSize: 12
-                        color: tilesToggleBtn.enabled ? root.foregroundColor : root.mutedColor
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
-                }
             }
         }
 
@@ -463,8 +427,6 @@ Item {
                         sourceSize: Qt.size(root.tileRequestPx, root.tileRequestPx)
                         source: "image://maptile/" + root.tileStyle + "/"
                                 + tileZ + "/" + tileX + "/" + tileY
-                                + (root.controller && root.controller.tileRevision > 0
-                                   ? "?v=" + root.controller.tileRevision : "")
                         onStatusChanged: Qt.callLater(tileLayer.retireReadyFallback)
                         Component.onCompleted: Qt.callLater(tileLayer.retireReadyFallback)
                     }
@@ -475,12 +437,11 @@ Item {
                     id: labelLayer
                     objectName: "mapLabelLayer"
                     anchors.fill: parent
-                    visible: root.controller && !root.controller.usingCustomOnlineTiles
+                    visible: root.controller !== null
                     z: 8
 
                     Repeater {
-                        model: (root.controller && !root.controller.usingCustomOnlineTiles)
-                               ? root.controller.labelModel : null
+                        model: root.controller ? root.controller.labelModel : null
                         delegate: Item {
                             id: lblRoot
                             required property int labelKind
@@ -1038,12 +999,7 @@ Item {
                             id: attrLabel
                             objectName: "mapAttributionLabel"
                             anchors.centerIn: parent
-                            text: {
-                                const _l = root.languageKey
-                                if (root.controller && root.controller.usingCustomOnlineTiles)
-                                    return qsTr("Custom map tiles")
-                                return "Natural Earth · GeoNames"
-                            }
+                            text: "Natural Earth · GeoNames"
                             font.pixelSize: 10
                             color: root.mutedColor
                         }

@@ -1,0 +1,699 @@
+"""Read-write live probe of iCloud Photos uploads (#235).
+
+Uploads, albums and deletion have only been tested against the fake CloudKit in
+``sync/tests``. This probe checks what those fakes assume against the signed-in account:
+that uploads are accepted, that a re-upload comes back as a duplicate of the same record,
+what the read-back records say (date, time zone, size, type, Live Photo pairing), that a
+new album shows up in the album listing, that a photo can join it straight after upload,
+and how long each step takes.
+
+It writes to the owner's iCloud library, so it is strictly opt-in: ``./bin/qa live-probe
+--uploads`` runs it, after the read-only recheck, and it refuses to run without
+``--yes-write-to-icloud``, in CI, or offline. It reuses the cached session and never signs
+in or prompts. It uploads only the synthetic files in ``fixtures/upload-probe/``, each made
+unique per run, and then moves what it uploaded to Recently Deleted and deletes its album.
+The report names no Apple ID, record name, token or real date.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import secrets
+import shutil
+import struct
+import sys
+import tempfile
+import time
+import zlib
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable
+
+import requests
+from pyicloud.common.cloudkit.models import CKZoneIDReq
+from pyicloud.services.photos.constants import DirectionEnum
+from pyicloud.services.photos.mappers import record_field_value
+
+from .redact import RedactingTextIO, redact_text
+
+ZONE = "PrimarySync"
+OPT_IN_FLAG = "--yes-write-to-icloud"
+REPO_MEDIA_DIR = Path(__file__).resolve().parents[3] / "fixtures" / "upload-probe"
+
+# The moment embedded in the JPEG, HEIC, MOV and MP4: 2001-02-03 04:05:06 at +05:30.
+EMBEDDED_LOCAL = "2001:02:03 04:05:06"
+EMBEDDED_OFFSET = "+05:30"
+EMBEDDED_TZ_SEC = 5 * 3600 + 30 * 60
+EMBEDDED_MS = int(dt.datetime(2001, 2, 3, 4, 5, 6, tzinfo=dt.timezone(dt.timedelta(seconds=EMBEDDED_TZ_SEC)))
+                  .timestamp() * 1000)
+# Every file's modified time, which pyicloud sends as lastModDate: 2002-03-04 05:06:07 UTC.
+MTIME_MS = int(dt.datetime(2002, 3, 4, 5, 6, 7, tzinfo=dt.timezone.utc).timestamp() * 1000)
+WIDTH, HEIGHT = 96, 64
+# A read-back date this close to the upload is the upload time.
+UPLOAD_TIME_WINDOW_MS = 15 * 60 * 1000
+# Past this, the probe uploads nothing more and goes straight to cleanup, well inside
+# bin/qa's step timeout (which kills it without a chance to clean up).
+RUN_BUDGET_SEC = 15 * 60
+
+
+@dataclass(frozen=True)
+class Sample:
+    label: str
+    fixture: str  # in fixtures/upload-probe/
+    name: str  # uploaded as chitra-probe-<nonce>-<name>
+    video: bool = False
+    embedded_date: bool = False  # carries EMBEDDED_LOCAL; the others only have the file's mtime
+
+
+# In upload order. The HEIC and MOV share a name, as an iPhone exports a Live Photo, to see
+# whether iCloud pairs them. No DNG: there is no synthetic one (Q29 lists it as unknown).
+SAMPLES = (
+    Sample("jpeg", "probe.jpg", "photo.jpg", embedded_date=True),
+    Sample("png", "probe.png", "no-exif.png"),
+    Sample("heic", "probe.heic", "live.HEIC", embedded_date=True),
+    Sample("mov", "probe.mov", "live.MOV", video=True, embedded_date=True),
+    Sample("gif", "probe.gif", "photo.gif"),
+    Sample("tiff", "probe.tiff", "photo.tiff"),
+    Sample("webp", "probe.webp", "photo.webp"),
+    Sample("mp4", "probe.mp4", "video.mp4", video=True, embedded_date=True),
+)
+NOT_TESTED_FORMATS = ("dng",)
+
+
+class ProbeStop(Exception):
+    """Carry on no further (cleanup still runs): the session or the network is gone."""
+
+
+def refusal(opted_in: bool, env: dict[str, str]) -> str | None:
+    """Why the probe must not run here, or None."""
+    if not opted_in:
+        return (f"This probe uploads files to your iCloud library and deletes them again. "
+                f"Run it with ./bin/qa live-probe --uploads (or pass {OPT_IN_FLAG}).")
+    for var in ("CI", "GITHUB_ACTIONS", "CHITRA_QA_IN_CONTAINER"):
+        if env.get(var):
+            return f"Refusing to write to iCloud from CI ({var} is set)."
+    if env.get("CHITRA_OFFLINE"):
+        return "Refusing to run offline (CHITRA_OFFLINE is set)."
+    return None
+
+
+# --- Synthetic files -----------------------------------------------------------------------
+
+def _ifd(entries: list[tuple[int, int, bytes]], offset: int) -> bytes:
+    """One big-endian TIFF IFD at ``offset``, its out-of-line values right after it."""
+    sizes = {2: 1, 4: 4, 7: 1}  # ASCII, LONG, UNDEFINED
+    data_at = offset + 2 + 12 * len(entries) + 4
+    head, data = [struct.pack(">H", len(entries))], b""
+    for tag, kind, value in sorted(entries):
+        if len(value) <= 4:
+            field = value.ljust(4, b"\0")
+        else:
+            field = struct.pack(">I", data_at + len(data))
+            data += value + b"\0" * (len(value) % 2)
+        head.append(struct.pack(">HHI", tag, kind, len(value) // sizes[kind]) + field)
+    return b"".join(head) + b"\0\0\0\0" + data
+
+
+def exif_app1() -> bytes:
+    """A JPEG APP1 segment: DateTimeOriginal and OffsetTimeOriginal of the embedded moment."""
+    stamp = EMBEDDED_LOCAL.encode() + b"\0"
+    offset = EMBEDDED_OFFSET.encode() + b"\0"
+
+    def ifd0(exif_at: int) -> bytes:
+        return _ifd([(0x0132, 2, stamp), (0x8769, 4, struct.pack(">I", exif_at))], 8)
+
+    exif_at = 8 + len(ifd0(0))
+    exif = _ifd([(0x9000, 7, b"0232"), (0x9003, 2, stamp), (0x9004, 2, stamp),
+                 (0x9010, 2, offset), (0x9011, 2, offset), (0x9012, 2, offset)], exif_at)
+    payload = b"Exif\0\0" + b"MM\0\x2a" + struct.pack(">I", 8) + ifd0(exif_at) + exif
+    return b"\xff\xe1" + struct.pack(">H", len(payload) + 2) + payload
+
+
+def _mark(data: bytes, suffix: str, note: bytes) -> bytes:
+    """``data`` with ``note`` added where the format keeps comments, so every run's bytes differ.
+
+    iCloud answers bytes it already holds as a duplicate, and a previous run's files may
+    still be in Recently Deleted. The pixels stay the same.
+    """
+    if suffix in (".jpg", ".jpeg"):
+        assert data[:2] == b"\xff\xd8", "not a JPEG"
+        comment = b"\xff\xfe" + struct.pack(">H", len(note) + 2) + note
+        return data[:2] + exif_app1() + comment + data[2:]
+    if suffix == ".png":
+        assert data[-12:-8] == b"\0\0\0\0" and data[-8:-4] == b"IEND", "not a PNG"
+        body = b"tEXt" + b"Comment\0" + note
+        chunk = struct.pack(">I", len(note) + 8) + body + struct.pack(">I", zlib.crc32(body))
+        return data[:-12] + chunk + data[-12:]
+    if suffix == ".gif":
+        assert data[:6] == b"GIF89a" and data[-1:] == b"\x3b" and len(note) < 256, "not a GIF89a"
+        return data[:-1] + b"\x21\xfe" + bytes([len(note)]) + note + b"\0\x3b"
+    if suffix in (".heic", ".mov", ".mp4"):  # ISO base media: a top-level free box at the end
+        assert data[4:8] == b"ftyp", "not an ISO media file"
+        return data + struct.pack(">I", len(note) + 8) + b"free" + note
+    if suffix in (".tif", ".tiff"):  # bytes no IFD points at
+        assert data[:4] in (b"II*\0", b"MM\0*"), "not a TIFF"
+        return data + note
+    if suffix == ".webp":  # an unknown chunk, which needs the extended (VP8X) layout
+        assert data[:4] == b"RIFF" and data[8:12] == b"WEBP", "not a WebP"
+        chunks = data[12:]
+        if chunks[:4] != b"VP8X":
+            assert chunks[:4] == b"VP8 ", "unexpected WebP layout"
+            vp8x = b"VP8X" + struct.pack("<I", 10) + b"\0\0\0\0" + \
+                (WIDTH - 1).to_bytes(3, "little") + (HEIGHT - 1).to_bytes(3, "little")
+            chunks = vp8x + chunks
+        padded = note + b"\0" * (len(note) % 2)
+        chunks += b"CHPR" + struct.pack("<I", len(note)) + padded
+        return b"RIFF" + struct.pack("<I", len(chunks) + 4) + b"WEBP" + chunks
+    raise ValueError(f"no marker for {suffix}")
+
+
+def prepare_files(media_dir: Path, work_dir: Path, nonce: str) -> dict[str, Path]:
+    """Write this run's files: the fixtures, marked with the nonce, dated MTIME_MS."""
+    note = f"Chitra upload probe {nonce} (synthetic test image, #235)".encode()
+    files = {}
+    for sample in SAMPLES:
+        path = work_dir / f"chitra-probe-{nonce}-{sample.name}"
+        data = (media_dir / sample.fixture).read_bytes()
+        path.write_bytes(_mark(data, Path(sample.fixture).suffix.lower(), note))
+        os.utime(path, ns=(MTIME_MS * 1_000_000, MTIME_MS * 1_000_000))
+        files[sample.label] = path
+    return files
+
+
+# --- The probe -----------------------------------------------------------------------------
+
+def _local_offset_sec() -> int:
+    return int(dt.datetime.now().astimezone().utcoffset().total_seconds())
+
+
+def _is_fatal(exc: BaseException) -> bool:
+    """Lost the session or the network: nothing after this can work."""
+    from .server import _is_auth_error
+
+    if isinstance(exc, (requests.ConnectionError, requests.Timeout)):
+        return True
+    if isinstance(exc.__cause__, (requests.ConnectionError, requests.Timeout)):
+        return True
+    return isinstance(exc, Exception) and _is_auth_error(exc)
+
+
+class UploadProbe:
+    """Runs the steps against one library and builds the redacted report."""
+
+    def __init__(self, library: Any, files: dict[str, Path], nonce: str, *,
+                 clock: Callable[[], float] = time.monotonic,
+                 wall_ms: Callable[[], int] = lambda: int(time.time() * 1000),
+                 sleep: Callable[[float], None] = time.sleep,
+                 poll_timeout: float = 60.0, poll_interval: float = 2.0,
+                 budget_sec: float = RUN_BUDGET_SEC,
+                 log: Callable[[str], None] = lambda line: print(line, file=sys.stderr, flush=True)) -> None:
+        self.lib = library
+        self.files = files
+        self.nonce = nonce
+        self.clock, self.wall_ms, self.sleep, self.log = clock, wall_ms, sleep, log
+        self.poll_timeout, self.poll_interval = poll_timeout, poll_interval
+        self.deadline = clock() + budget_sec
+        self.album_title = f"Chitra upload probe {nonce}"
+        self.album_id: str | None = None
+        self.results: dict[str, Any] = {}  # label -> putAsset result
+        self.created: dict[str, str] = {}  # label -> asset this run created (to clean up)
+        self.steps: list[dict[str, Any]] = []
+        self.manual: list[str] = []
+        self._labels: dict[str, str] = {}  # record name -> label, for scrubbing errors
+
+    # --- helpers -------------------------------------------------------------------------
+
+    def _name(self, record_name: str | None, label: str) -> None:
+        if record_name:
+            self._labels.setdefault(str(record_name), label)
+
+    def scrub(self, exc: BaseException) -> str:
+        """An error, without tokens, emails, URLs or record names, and short."""
+        text = redact_text(f"{type(exc).__name__}: {exc}")
+        for name, label in sorted(self._labels.items(), key=lambda kv: -len(kv[0])):
+            text = text.replace(name, f"<{label}>")
+        return text[:300]
+
+    def step(self, name: str, started: float, ok: bool, **detail: Any) -> dict[str, Any]:
+        entry = {"step": name, "ok": ok, "ms": round((self.clock() - started) * 1000), **detail}
+        self.steps.append(entry)
+        self.log(f"{'ok  ' if ok else 'FAIL'} {name} ({entry['ms']} ms)"
+                 + (f": {detail['error']}" if detail.get("error") else ""))
+        return entry
+
+    def failed(self, name: str, started: float, exc: BaseException, **detail: Any) -> None:
+        self.step(name, started, False, error=self.scrub(exc), **detail)
+        if _is_fatal(exc):
+            raise ProbeStop(f"{name}: {self.scrub(exc)}") from exc
+
+    def poll(self, check: Callable[[], bool]) -> bool:
+        """Call ``check`` until it holds or the poll timeout passes."""
+        end = self.clock() + self.poll_timeout
+        while True:
+            if check():
+                return True
+            if self.clock() >= end:
+                return False
+            self.sleep(self.poll_interval)
+
+    @property
+    def client(self) -> Any:
+        return self.lib._client
+
+    # --- steps ---------------------------------------------------------------------------
+
+    def preflight(self) -> None:
+        started = self.clock()
+        client = getattr(self.lib, "_client", None)
+        problems = []
+        if getattr(self.lib, "zone_id", {}).get("zoneName") != ZONE:
+            problems.append("not the Personal library")
+        if client is None or not callable(getattr(client, "upload_file", None)) \
+                or getattr(client, "_uploader", None) is None:
+            problems.append("uploads are not configured for this session")
+        if not getattr(self.lib, "correlated_album_creation_available", False):
+            problems.append("album creation is unavailable")
+        self.step("preflight", started, not problems, problems=problems)
+        if problems:
+            raise ProbeStop("preflight: " + "; ".join(problems))
+
+    def album_records(self) -> dict[str, Any]:
+        """The album listing, as Chitra's album sync reads it."""
+        return {str(getattr(r, "recordName", "")): r for r in self.lib._fetch_album_records()}
+
+    def create_album(self) -> None:
+        from .writes import create_album
+
+        started = self.clock()
+        try:
+            self.album_id = create_album(self.lib, self.album_title)
+        except Exception as exc:
+            self.failed("album_create", started, exc)
+            return
+        self._name(self.album_id, "album")
+        self.step("album_create", started, True)
+
+        started = self.clock()
+        try:
+            listed = self.poll(lambda: self._album_live(self.album_records().get(self.album_id)))
+        except Exception as exc:
+            self.failed("album_listed", started, exc)
+            return
+        self.step("album_listed", started, listed)
+
+    def _album_live(self, record: Any) -> bool:
+        if record is None or record_field_value(record, "isDeleted"):
+            return False
+        album = self.lib._convert_record_to_album(record)
+        return album is not None and getattr(album, "name", None) == self.album_title
+
+    def upload(self, sample: Sample) -> Any | None:
+        started = self.clock()
+        path = self.files[sample.label]
+        try:
+            result = self.client.upload_file(str(path), zone_name=ZONE)
+        except Exception as exc:
+            payload = getattr(exc, "payload", None)
+            response = payload.get("response") if isinstance(payload, dict) else None
+            response = response if isinstance(response, dict) else {}
+            self.failed(f"upload:{sample.label}", started, exc, accepted=False,
+                        status=response.get("status") or getattr(exc, "status", None),
+                        apple_message=redact_text(str(response.get("errorMessage") or ""))[:200])
+            return None
+        duplicate = bool(getattr(result, "is_duplicate", False))
+        asset_id = getattr(result, "cplAsset", None)
+        self._name(asset_id, f"{sample.label}-asset")
+        self._name(getattr(result, "cplMaster", None), f"{sample.label}-master")
+        if asset_id and not duplicate:
+            self.created[sample.label] = asset_id  # before anything else, so cleanup finds it
+        response = getattr(result, "response", None)
+        same_as = next((label for label, other in self.results.items()
+                        if asset_id and getattr(other, "cplAsset", None) == asset_id), None)
+        self.step(f"upload:{sample.label}", started, bool(asset_id), accepted=bool(asset_id) and not duplicate,
+                  duplicate=duplicate, status=getattr(response, "status", None),
+                  has_record_names=bool(asset_id and getattr(result, "cplMaster", None)),
+                  same_asset_as=same_as, bytes=path.stat().st_size)
+        self.results[sample.label] = result
+        return result
+
+    def add_to_album(self, label: str) -> None:
+        """Straight after putAsset, before the read-back: what the upload queue does."""
+        from .writes import add_to_album
+
+        started = self.clock()
+        asset_id = self.created.get(label)
+        if not self.album_id or not asset_id:
+            self.step(f"album_add:{label}", started, False, error="no album or no new asset")
+            return
+        try:
+            add_to_album(self.lib, asset_id, self.album_id)
+        except Exception as exc:
+            self.failed(f"album_add:{label}", started, exc)
+            return
+        self.step(f"album_add:{label}", started, True)
+
+    def read_back(self, sample: Sample, result: Any, uploaded_ms: int, step: str | None = None) -> Any | None:
+        from .server import _asset_to_row
+
+        started = self.clock()
+        name = step or f"read_back:{sample.label}"
+        try:
+            asset = self.lib._hydrate_uploaded_asset(result)
+        except Exception as exc:
+            self.failed(name, started, exc)
+            return None
+        if asset is None:
+            self.step(name, started, False, indexed=False)
+            return None
+        row = _asset_to_row(asset, ZONE)
+        master_fields = (getattr(asset, "master_record", None) or {}).get("fields", {})
+        uti = master_fields.get("itemType", {})
+        uti = uti.get("value") if isinstance(uti, dict) else None
+        expected_name = self.files[sample.label].name
+        self.step(name, started, True, indexed=True,
+                  item_type=row.item_type, expected_item_type="video" if sample.video else "image",
+                  uti=str(uti) if uti else None,
+                  dimensions=[row.width, row.height], dimensions_match=(row.width, row.height) == (WIDTH, HEIGHT),
+                  date_source=self.date_source(row.capture_epoch_ms, uploaded_ms),
+                  expected_date_source="embedded" if sample.embedded_date else "file_mtime",
+                  tz_offset_source=self.tz_source(row.tz_offset_sec),
+                  is_live_photo=row.is_live_photo, media_kinds=row.media_kinds,
+                  duration_ms=row.duration_ms if sample.video else None,
+                  filename_kept=row.filename == expected_name,
+                  same_asset=row.asset_id == getattr(result, "cplAsset", None))
+        return asset
+
+    @staticmethod
+    def date_source(observed_ms: int, uploaded_ms: int) -> str:
+        """Which date iCloud gave the photo, without saying the date (it may be today's)."""
+        if not observed_ms:
+            return "none"
+        if abs(observed_ms - EMBEDDED_MS) <= 1000:
+            return "embedded"
+        shift = observed_ms - EMBEDDED_MS
+        if abs(shift) <= 14 * 3600 * 1000 and shift % (15 * 60 * 1000) == 0:
+            if shift == EMBEDDED_TZ_SEC * 1000:
+                return "embedded_read_as_utc"  # the offset ignored, the local time taken as UTC
+            if shift == (EMBEDDED_TZ_SEC - _local_offset_sec()) * 1000:
+                return "embedded_read_as_uploader_local"
+            return "embedded_shifted"
+        if abs(observed_ms - MTIME_MS) <= 1000:
+            return "file_mtime"
+        if abs(observed_ms - uploaded_ms) <= UPLOAD_TIME_WINDOW_MS:
+            return "upload_time"
+        return "other"
+
+    @staticmethod
+    def tz_source(observed_sec: int) -> str:
+        """Which time zone offset iCloud kept, without saying the uploader's."""
+        if observed_sec == EMBEDDED_TZ_SEC:
+            return "embedded"
+        if observed_sec == _local_offset_sec():
+            return "uploader_local"
+        return "zero" if observed_sec == 0 else "other"
+
+    def duplicate(self, label: str) -> None:
+        """The same bytes again: iCloud should name the record it already has."""
+        first = self.results.get(label)
+        if first is None or label not in self.created:
+            return
+        started = self.clock()
+        try:
+            again = self.client.upload_file(str(self.files[label]), zone_name=ZONE)
+        except Exception as exc:
+            self.failed(f"duplicate:{label}", started, exc)
+            return
+        response = getattr(again, "response", None)
+        is_dup = bool(getattr(again, "is_duplicate", False))
+        same_asset = getattr(again, "cplAsset", None) == first.cplAsset
+        if not is_dup and getattr(again, "cplAsset", None) and not same_asset:
+            # Stored twice after all: clean that copy up too.
+            self.created[f"{label}-again"] = again.cplAsset
+            self._name(again.cplAsset, f"{label}-again-asset")
+        self.step(f"duplicate:{label}", started, is_dup and same_asset, duplicate=is_dup,
+                  status=getattr(response, "status", None), same_asset=same_asset,
+                  same_master=getattr(again, "cplMaster", None) == first.cplMaster)
+
+    def live_pair(self, uploaded_ms: int) -> None:
+        """Did the HEIC and MOV with one name become one Live Photo?"""
+        heic, mov = self.results.get("heic"), self.results.get("mov")
+        if heic is None or mov is None:
+            return
+        sample = next(s for s in SAMPLES if s.label == "heic")
+        asset = self.read_back(sample, heic, uploaded_ms, step="read_back:heic_after_mov")
+        one_record = getattr(heic, "cplAsset", None) == getattr(mov, "cplAsset", None)
+        live = bool(asset is not None and getattr(asset, "is_live_photo", False))
+        started = self.clock()
+        self.step("live_pair", started, True, pairing="one_live_photo" if (one_record or live) else "two_items",
+                  same_asset=one_record, heic_is_live_photo=live)
+
+    def album_members(self, label: str) -> None:
+        """Does the photo show up in the album, by record and in the album's listing?"""
+        asset_id = self.created.get(label)
+        if not self.album_id or not asset_id:
+            return
+        started = self.clock()
+        relation = f"{asset_id}-IN-{self.album_id}"
+        self._name(relation, f"{label}-relation")
+        try:
+            lookup = self.client.lookup(record_names=[relation], zone_id=CKZoneIDReq(**self.lib.zone_id))
+            found = any(getattr(r, "recordName", None) == relation
+                        and getattr(r, "recordType", None) == "CPLContainerRelation" for r in lookup.records)
+        except Exception as exc:
+            self.failed("album_relation_record", started, exc)
+            found = False
+        else:
+            self.step("album_relation_record", started, found)
+
+        started = self.clock()
+
+        def listed() -> bool:
+            record = self.album_records().get(self.album_id)
+            album = self.lib._convert_record_to_album(record) if record is not None else None
+            if album is None:
+                return False
+            members = album._get_photos_at(0, DirectionEnum.ASCENDING, 50)
+            return any(getattr(a, "id", None) == asset_id for a in members)
+
+        try:
+            shown = self.poll(listed)
+        except Exception as exc:
+            self.failed("album_member_listed", started, exc)
+            return
+        self.step("album_member_listed", started, shown)
+
+    # --- cleanup -------------------------------------------------------------------------
+
+    def cleanup(self) -> dict[str, Any]:
+        """Move this run's photos to Recently Deleted and delete its album. Never anything else."""
+        from .writes import delete_asset
+
+        left: list[str] = []
+        seen: set[str] = set()
+        for label, asset_id in list(self.created.items()):
+            if asset_id in seen:
+                continue  # the same record under another label: deleted once
+            seen.add(asset_id)
+            started = self.clock()
+            try:
+                delete_asset(self.lib, asset_id)
+            except Exception as exc:
+                self.step(f"cleanup:delete:{label}", started, False, error=self.scrub(exc))
+                left.append(label)
+                continue
+            self.step(f"cleanup:delete:{label}", started, True)
+        names = ", ".join(self.files[lbl].name if lbl in self.files else lbl for lbl in left)
+        if left:
+            self.manual.append(f"Delete these photos by hand (in Photos or on icloud.com): {names}.")
+        album_deleted = self.delete_album()
+        return {
+            "assets_created": len(set(self.created.values())),
+            "assets_moved_to_recently_deleted": len(set(self.created.values())) - len(left),
+            "assets_left": left,
+            "album_created": self.album_id is not None,
+            "album_deleted": album_deleted,
+            "manual": self.manual,
+        }
+
+    def delete_album(self) -> bool | None:
+        """Delete the probe's own album, found by its id and title. pyicloud can; Chitra can't yet."""
+        if self.album_id is None:
+            return None
+        started = self.clock()
+        manual = f"Delete the album “{self.album_title}” by hand (in Photos or on icloud.com)."
+        try:
+            record = self.album_records().get(self.album_id)
+            album = self.lib._convert_record_to_album(record) if record is not None else None
+            if album is None or getattr(album, "name", None) != self.album_title:
+                # Already gone, or not the album the probe made: never delete anything else.
+                gone = record is None or bool(record_field_value(record, "isDeleted"))
+                self.step("cleanup:album", started, gone, error=None if gone else "album changed; left alone")
+                if not gone:
+                    self.manual.append(manual)
+                return gone
+            if not album.delete():
+                raise RuntimeError("iCloud did not acknowledge the album deletion")
+            gone = self.poll(lambda: not self._album_live(self.album_records().get(self.album_id)))
+        except Exception as exc:
+            self.step("cleanup:album", started, False, error=self.scrub(exc))
+            self.manual.append(manual)
+            return False
+        self.step("cleanup:album", started, gone, unlisted=gone)
+        if not gone:
+            self.manual.append(manual)
+        return gone
+
+    # --- run -----------------------------------------------------------------------------
+
+    def run(self) -> dict[str, Any]:
+        stopped = None
+        cleanup: dict[str, Any] = {}
+        try:
+            self.preflight()
+            self.create_album()
+            uploaded_at: dict[str, int] = {}
+            for sample in SAMPLES:
+                if self.clock() > self.deadline:
+                    raise ProbeStop("out of time")
+                uploaded_at[sample.label] = self.wall_ms()
+                result = self.upload(sample)
+                if result is None or getattr(result, "is_duplicate", False):
+                    continue
+                if sample.label == "jpeg":
+                    self.add_to_album("jpeg")
+                self.read_back(sample, result, uploaded_at[sample.label])
+                if sample.label == "jpeg":
+                    self.duplicate("jpeg")
+            self.live_pair(uploaded_at.get("heic", 0))
+            self.album_members("jpeg")
+        except ProbeStop as exc:
+            stopped = str(exc)
+            self.log(f"Stopped: {stopped}")
+        except Exception as exc:  # a bug here must still clean up
+            stopped = self.scrub(exc)
+            self.log(f"Stopped: {stopped}")
+        finally:
+            cleanup = self.cleanup()
+        return self.report(stopped, cleanup)
+
+    def report(self, stopped: str | None, cleanup: dict[str, Any]) -> dict[str, Any]:
+        uploads = {e["step"].split(":", 1)[1]: e for e in self.steps if e["step"].startswith("upload:")}
+        formats: dict[str, str] = {}
+        for sample in SAMPLES:
+            entry = uploads.get(sample.label)
+            ext = sample.name.rsplit(".", 1)[1].lower()
+            if entry is None:
+                formats[ext] = "not_run"
+            elif entry.get("accepted"):
+                formats[ext] = "accepted"
+            elif entry.get("duplicate"):
+                formats[ext] = "duplicate"
+            else:
+                formats[ext] = "rejected"
+        formats.update({ext: "not_tested" for ext in NOT_TESTED_FORMATS})
+        clean = cleanup.get("assets_left") == [] and cleanup.get("album_deleted") is not False
+        return {
+            "probe": "uploads",
+            "issue": 235,
+            "nonce": self.nonce,
+            "album_title": self.album_title,
+            "files": [{"label": s.label, "name": self.files[s.label].name,
+                       "bytes": self.files[s.label].stat().st_size} for s in SAMPLES if s.label in self.files],
+            "expected": {"embedded_local_time": EMBEDDED_LOCAL, "embedded_offset": EMBEDDED_OFFSET,
+                         "file_mtime_utc": dt.datetime.fromtimestamp(MTIME_MS / 1000, dt.timezone.utc).isoformat(),
+                         "dimensions": [WIDTH, HEIGHT]},
+            "formats": formats,
+            "steps": self.steps,
+            "stopped": stopped,
+            "cleanup": cleanup,
+            # Every step's expectation (a rejected format, a slow index) is a finding, not a
+            # failed run: ok means the probe ran to the end and left the library as it found it.
+            "expectations_met": all(e["ok"] for e in self.steps),
+            "ok": stopped is None and clean,
+        }
+
+
+# --- Session and entry point ---------------------------------------------------------------
+
+def open_library(session_dir: Path, *, service_factory: Callable[..., Any] | None = None,
+                 load_apple_id: Callable[[Path], str | None] | None = None) -> Any:
+    """The Personal library through the cached session: never signs in, never prompts."""
+    from pyicloud import PyiCloudService
+
+    from .probe import _discover_libraries, load_saved_apple_id, reuse_cached_session
+
+    apple_id = (load_apple_id or load_saved_apple_id)(session_dir)
+    if not apple_id:
+        raise ProbeStop("No saved Apple ID. Sign in with Chitra first.")
+    api = (service_factory or PyiCloudService)(apple_id, password=None, cookie_directory=str(session_dir),
+                                               authenticate=False)
+    if not reuse_cached_session(api):
+        raise ProbeStop("No valid cached iCloud session. Sign in with Chitra first.")
+    for lib in _discover_libraries(api.photos).values():
+        if (getattr(lib, "zone_id", None) or {}).get("zoneName") == ZONE:
+            return lib
+    raise ProbeStop("The Personal library (PrimarySync) was not found.")
+
+
+def summary(report: dict[str, Any]) -> dict[str, Any]:
+    """The few lines bin/qa prints: no record contents at all."""
+    return {"ok": report["ok"], "stopped": report["stopped"], "formats": report["formats"],
+            "expectations_met": report.get("expectations_met", False),
+            "failed_steps": [e["step"] for e in report["steps"] if not e["ok"]],
+            "cleanup": report["cleanup"]}
+
+
+def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
+         open_library_fn: Callable[[Path], Any] | None = None) -> int:
+    from .probe import default_session_dir
+
+    parser = argparse.ArgumentParser(prog="python -m chitra_sync.upload_probe", description=__doc__.split("\n\n")[0])
+    parser.add_argument(OPT_IN_FLAG, dest="opted_in", action="store_true",
+                        help="Upload synthetic files to the signed-in iCloud library, then delete them")
+    parser.add_argument("--report", type=Path, required=True, help="Where to write the JSON report (new file)")
+    parser.add_argument("--media", type=Path, default=REPO_MEDIA_DIR, help="The synthetic fixture files")
+    parser.add_argument("--session-dir", type=Path, default=None, help="The cached iCloud session")
+    args = parser.parse_args(argv)
+    reason = refusal(args.opted_in, dict(os.environ) if env is None else env)
+    if reason:
+        print(reason, file=sys.stderr)
+        return 2
+    missing = [s.fixture for s in SAMPLES if not (args.media / s.fixture).is_file()]
+    if missing:
+        print(f"Missing probe fixtures in {args.media}: {', '.join(missing)}", file=sys.stderr)
+        return 2
+
+    real_err = sys.stderr
+    sys.stderr = RedactingTextIO(real_err)  # pyicloud's own logging included
+    try:
+        nonce = secrets.token_hex(4)
+        with tempfile.TemporaryDirectory(prefix="chitra-upload-probe-") as work:
+            files = prepare_files(args.media, Path(work), nonce)
+            try:
+                lib = (open_library_fn or open_library)(args.session_dir or default_session_dir())
+            except ProbeStop as exc:
+                report = {"probe": "uploads", "issue": 235, "nonce": nonce, "ok": False, "stopped": str(exc),
+                          "formats": {}, "steps": [], "cleanup": {"assets_created": 0, "album_created": False,
+                                                                  "manual": []}}
+            except Exception as exc:
+                report = {"probe": "uploads", "issue": 235, "nonce": nonce, "ok": False,
+                          "stopped": redact_text(f"{type(exc).__name__}: {exc}")[:300],
+                          "formats": {}, "steps": [], "cleanup": {"assets_created": 0, "album_created": False,
+                                                                  "manual": []}}
+            else:
+                report = UploadProbe(lib, files, nonce).run()
+        with os.fdopen(os.open(args.report, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
+            json.dump(report, out, indent=2)
+            out.write("\n")
+        print(json.dumps(summary(report), indent=2))
+        return 0 if report["ok"] else 1
+    finally:
+        sys.stderr.flush()
+        sys.stderr = real_err
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

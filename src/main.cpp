@@ -22,6 +22,7 @@
 #include "demo.h"
 #include "guiwatchdog.h"
 #include "memorytuning.h"
+#include "singleinstance.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -37,6 +38,9 @@ int main(int argc, char *argv[]) {
     if (cli::isCliInvocation(argc, argv))
         return cli::run(argc, argv);
 
+    // Qt consumes the compositor's activation token while starting up; keep it to hand on.
+    const QString activationToken = qEnvironmentVariable("XDG_ACTIVATION_TOKEN");
+
     chitra::GuiApplication app(argc, argv);
     app.setApplicationName("chitra");
     app.setApplicationVersion(QStringLiteral(CHITRA_VERSION));
@@ -46,6 +50,13 @@ int main(int argc, char *argv[]) {
     // a run from build/, and needs qt6-svg's icon engine.
     app.setDesktopFileName("chitra");
     app.setWindowIcon(QIcon::fromTheme("chitra", QIcon(":/chitra.svg")));
+
+    // One window per catalog: a later launch hands its files over and exits (F0.5).
+    chitra::SingleInstance instance;
+    if (!instance.claim()
+        && chitra::SingleInstance::forward(
+            chitra::urisFromArguments(app.arguments().mid(1), QDir::currentPath()), activationToken))
+        return 0;
 
     QQuickStyle::setStyle("Material");
 
@@ -102,6 +113,21 @@ int main(int argc, char *argv[]) {
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;
+
+    // A second launch brings this window forward (on Wayland, with the launcher's token).
+    if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst())) {
+        QObject::connect(&instance, &chitra::SingleInstance::activateRequested, window,
+                         [window](const QString &token) {
+                             if (!token.isEmpty())
+                                 qputenv("XDG_ACTIVATION_TOKEN", token.toUtf8());
+                             if (window->visibility() == QWindow::Minimized)
+                                 window->showNormal();
+                             else
+                                 window->show();
+                             window->raise();
+                             window->requestActivate();
+                         });
+    }
 
     // Refresh on window focus (debounced inside Backend).
     if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst())) {
