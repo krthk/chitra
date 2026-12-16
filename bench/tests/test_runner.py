@@ -33,6 +33,8 @@ class InstrumentationTests(unittest.TestCase):
                     settings = (side.run_dir / "xdg-data/chitra/settings.ini").read_text()
                     self.assertIn(original, settings)
                     self.assertIn("[cache]\nlimit_gb=1000\n", settings)
+                    config = (side.run_dir / "xdg-config/chitra/config.toml").read_text()
+                    self.assertEqual(config, "[cache]\nlimit_gb = 1000\n")
                     env = runner.app_env(side.run_dir, "offscreen", "full", root / "out.json", 0)
                     self.assertEqual(env["CHITRA_CACHE_DISK_GUARD"], "0")
             self.assertEqual((fixture / "data/settings.ini").read_text(), original)

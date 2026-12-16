@@ -38,6 +38,7 @@
 #include <sqlite3.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <cstdio>
 #include <unistd.h>
 
 #include <csignal>
@@ -51,6 +52,7 @@
 #include "catalogloader.h"
 #include "heropicker.h"
 #include "cachelimit.h"
+#include "config.h"
 #include "cachemanager.h"
 #include "catalogdb.h"
 #include "dragout.h"
@@ -239,8 +241,16 @@ chitra::Backend::Options backendOptions(const QTemporaryDir &dir) {
     opts.dataDir = dir.filePath("data");
     opts.cacheDir = dir.filePath("cache");
     opts.sessionDir = dir.filePath("sess");
+    opts.configPath = dir.filePath("config/chitra/config.toml");
     opts.autoStartICloud = false;
     return opts;
+}
+
+// Replaces the config.toml the next Backend made from opts reads, as a user would.
+bool writeConfig(const chitra::Backend::Options &opts, const QByteArray &toml) {
+    QDir().mkpath(QFileInfo(opts.configPath).absolutePath());
+    QFile file(opts.configPath);
+    return file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write(toml) == toml.size();
 }
 
 // A signed-in library whose originals "a" to "f" download only when the test says so: the
@@ -2712,27 +2722,410 @@ private slots:
         QVERIFY2(backend.errorMessage().startsWith("Exported 0 of 2 photos. " + gone), qPrintable(backend.errorMessage()));
     }
 
-    // F0.6: icloud.writes is off unless settings.ini or CHITRA_ICLOUD_WRITES turns it on.
-    void icloudWritesFlagReadsSettingsThenEnvironment() {
-        QTemporaryDir dir;
-        const QByteArray savedEnv = qgetenv("CHITRA_ICLOUD_WRITES");
+    // F0.4: config.toml, read with the environment over the file over the defaults.
+    void configPrecedenceIsEnvironmentThenFileThenDefault() {
+        namespace config = chitra::config;
+        const QByteArray saved = qgetenv("CHITRA_ICLOUD_WRITES");
         qunsetenv("CHITRA_ICLOUD_WRITES");
 
-        QVERIFY(!chitra::Backend::readICloudWritesFlag(dir.path()));
-        {
-            QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
-            settings.setValue("icloud/writes", true);
-        }
-        QVERIFY(chitra::Backend::readICloudWritesFlag(dir.path()));
-        qputenv("CHITRA_ICLOUD_WRITES", "0");
-        QVERIFY(!chitra::Backend::readICloudWritesFlag(dir.path()));
-        qputenv("CHITRA_ICLOUD_WRITES", "on");
-        QVERIFY(chitra::Backend::readICloudWritesFlag(dir.path()));
+        // F0.6: icloud.writes is off unless something turns it on.
+        config::Values v = config::resolve(QString());
+        QVERIFY(v.warnings.isEmpty());
+        QCOMPARE(v.value("icloud.writes"), QVariant(false));
+        QCOMPARE(v.value("cache.prepare_previews"), QVariant(true));
+        QVERIFY(v.value("cache.limit_gb").isNull()); // Auto
 
-        if (savedEnv.isNull())
+        const QString text = "# mine\n[icloud]\nwrites = true\n";
+        v = config::resolve(text);
+        QVERIFY2(v.warnings.isEmpty(), qPrintable(v.warnings.join('\n')));
+        QCOMPARE(v.value("icloud.writes"), QVariant(true));
+
+        qputenv("CHITRA_ICLOUD_WRITES", "0");
+        QCOMPARE(config::resolve(text).value("icloud.writes"), QVariant(false));
+        qputenv("CHITRA_ICLOUD_WRITES", "on");
+        QCOMPARE(config::resolve(QString()).value("icloud.writes"), QVariant(true));
+        qputenv("CHITRA_ICLOUD_WRITES", "");
+        QCOMPARE(config::resolve(text).value("icloud.writes"), QVariant(true)); // empty doesn't count
+
+        if (saved.isNull())
             qunsetenv("CHITRA_ICLOUD_WRITES");
         else
-            qputenv("CHITRA_ICLOUD_WRITES", savedEnv);
+            qputenv("CHITRA_ICLOUD_WRITES", saved);
+    }
+
+    // toml++ owns TOML syntax (Q31); these pin what Chitra does with what it reads. A
+    // value of the wrong type or a setting Chitra doesn't have is a warning naming the
+    // line, and that setting keeps its default while the rest still apply. A syntax error
+    // means nothing in the file is used, and the read says so.
+    void configReadsTomlAndWarnsAboutWhatItCantUse() {
+        namespace config = chitra::config;
+        // Any way TOML spells the same settings reads the same; CRLF line ends too.
+        const QString good =
+            "# Chitra settings\n"
+            "cache.prepare_previews = false # dotted keys\n"
+            "cache.limit_gb = 1_000\n"
+            "icloud = { \"writes\" = true } # an inline table, a quoted key\n";
+        for (const QString &text : {good, QString(good).replace("\n", "\r\n")}) {
+            const config::Values v = config::resolve(text);
+            QVERIFY2(v.warnings.isEmpty() && !v.readFailed, qPrintable(v.warnings.join('\n')));
+            QCOMPARE(v.value("cache.prepare_previews"), QVariant(false));
+            QCOMPARE(v.value("cache.limit_gb").toDouble(), 1000.0);
+            QCOMPARE(v.value("icloud.writes"), QVariant(true));
+        }
+        QCOMPARE(chitra::cachelimit::fixedBytes(2.5), std::optional<qint64>(qint64(2.5 * chitra::cachelimit::kGiB)));
+
+        const QString mistakes =
+            "[icloud]\n"
+            "writes = \"true\"\n" // 2: a string, not true or false
+            "write = true\n" // 3: a typo
+            "[cache]\n"
+            "prepare_previews = false\n" // 5: still applies
+            "limit_gb = -1\n" // 6: below the minimum
+            "[[presets]]\n" // 7: not something Chitra reads
+            "name = \"x\"\n"
+            "[map]\n"
+            "tiles_enabled = false\n"; // 10: not a setting (any more)
+        config::Values v = config::resolve(mistakes);
+        QVERIFY(!v.readFailed);
+        QCOMPARE(v.value("cache.prepare_previews"), QVariant(false));
+        QVERIFY(v.value("cache.limit_gb").isNull());
+        QCOMPARE(v.value("icloud.writes"), QVariant(false));
+        QStringList lines;
+        for (const QString &w : v.warnings)
+            lines << w.section(':', 0, 0);
+        QCOMPARE(lines, QStringList({"config.toml line 2", "config.toml line 3", "config.toml line 6",
+                                     "config.toml line 7", "config.toml line 10"}));
+        QVERIFY2(v.warnings.at(0).contains("icloud.writes must be true or false"), qPrintable(v.warnings.at(0)));
+        QVERIFY2(v.warnings.at(1).contains("unknown setting icloud.write"), qPrintable(v.warnings.at(1)));
+        QVERIFY2(v.warnings.at(2).contains("must be at least 0"), qPrintable(v.warnings.at(2)));
+        QVERIFY2(v.warnings.at(4).contains("unknown setting map.tiles_enabled"), qPrintable(v.warnings.at(4)));
+        QCOMPARE(config::resolve("[cache]\nlimit_gb = \"20\"\n").value("cache.limit_gb"), QVariant());
+        QCOMPARE(config::resolve("[cache]\nlimit_gb = nan\n").value("cache.limit_gb"), QVariant());
+
+        // A syntax error: nothing in the file is used, and the read failed.
+        v = config::resolve("[icloud]\nwrites = true\n[cache]\nlimit_gb = 2 GB\n");
+        QVERIFY(v.readFailed);
+        QCOMPARE(v.value("icloud.writes"), QVariant(false));
+        QCOMPARE(v.warnings.size(), 1);
+        QVERIFY2(v.warnings.first().startsWith("config.toml line 4:"), qPrintable(v.warnings.first()));
+    }
+
+    // Saving from the app changes one line and keeps everything else the user wrote.
+    void configSavesOnlyTheChangedLine() {
+        namespace config = chitra::config;
+        const QString text =
+            "# My Chitra\n"
+            "[cache]   # the cache\n"
+            "prepare_previews=false   # off on the train\n"
+            "\n"
+            "# writes\n"
+            "[icloud]\n"
+            "writes = true\n";
+        QString out = config::withValue(text, "cache.prepare_previews", false);
+        QCOMPARE(out, text); // no change, not even formatting
+        out = config::withValue(text, "cache.limit_gb", 20.0);
+        QCOMPARE(out, QString(text).replace("# off on the train\n", "# off on the train\nlimit_gb = 20\n"));
+        out = config::withValue(out, "cache.limit_gb", 0.5);
+        QVERIFY(out.contains("limit_gb = 0.5\n"));
+        out = config::withValue(out, "cache.limit_gb", QVariant()); // Auto: back to the default
+        QCOMPARE(out, text);
+        out = config::withValue(text, "cache.prepare_previews", true); // the default removes the line
+        QCOMPARE(out, QString(text).remove("prepare_previews=false   # off on the train\n"));
+        // Dotted keys made the table: another dotted key joins them, not a [cache] header.
+        out = config::withValue("cache.prepare_previews = false\n\n[icloud]\nwrites = true\n", "cache.limit_gb", 2.0);
+        QCOMPARE(out, QString("cache.prepare_previews = false\ncache.limit_gb = 2\n\n[icloud]\nwrites = true\n"));
+        out = config::withValue("# just a comment", "icloud.writes", true);
+        QCOMPARE(out, QString("# just a comment\n\n[icloud]\nwrites = true\n"));
+        // A value of the wrong type is replaced in place, keeping the comment after it.
+        out = config::withValue("[cache]\nlimit_gb = \"lots\" # hmm\n", "cache.limit_gb", 5.0);
+        QCOMPARE(out, QString("[cache]\nlimit_gb = 5 # hmm\n"));
+        // A value spanning lines is replaced whole, and a new line never lands inside one.
+        out = config::withValue("[cache]\nprepare_previews = \"\"\"\nno\n\"\"\" # hmm\n", "cache.prepare_previews", false);
+        QCOMPARE(out, QString("[cache]\nprepare_previews = false # hmm\n"));
+        out = config::withValue("[cache]\nnotes = \"\"\"\nhi\n\"\"\"\n", "cache.prepare_previews", false);
+        QCOMPARE(out, QString("[cache]\nnotes = \"\"\"\nhi\n\"\"\"\nprepare_previews = false\n"));
+        // Non-ASCII text before a value keeps its place (toml++ counts code points).
+        out = config::withValue("[cache] # caché 😀\nlimit_gb = 3 # 😀😀\n", "cache.limit_gb", 4.0);
+        QCOMPARE(out, QString("[cache] # caché 😀\nlimit_gb = 4 # 😀😀\n"));
+        // What Chitra can't safely edit comes back unchanged, so the writer refuses it: a
+        // file with a syntax error, or a value already named like the table.
+        for (const char *refused : {"[cache]\nlimit_gb = 2 GB\n", "cache = { prepare_previews = false }\n",
+                                    "cache = 1\n"}) {
+            QCOMPARE(config::withValue(refused, "cache.limit_gb", 5.0), QString(refused));
+            QCOMPARE(config::withValue(refused, "cache.prepare_previews", true), QString(refused));
+        }
+    }
+
+    // The writer saves through a temporary file and rename: a save that fails leaves the
+    // previous file whole, and a symlinked config.toml (dotfiles) keeps its link.
+    void configWriterKeepsTheFileWholeAndFollowsSymlinks() {
+        namespace config = chitra::config;
+        QTemporaryDir dir;
+        const QString dotfiles = dir.filePath("dotfiles/chitra.toml");
+        QVERIFY(QDir().mkpath(dir.filePath("dotfiles")) && QDir().mkpath(dir.filePath("config/chitra")));
+        const QByteArray original = "# synced between machines\n";
+        { QFile f(dotfiles); QVERIFY(f.open(QIODevice::WriteOnly)); f.write(original); }
+        const QString path = dir.filePath("config/chitra/config.toml");
+        QVERIFY(QFile::link(dotfiles, path));
+
+        config::Writer writer(path, QString());
+        writer.set("cache.limit_gb", 3.0);
+        writer.set("cache.limit_gb", 4.0); // the newest value wins
+        QVERIFY(writer.flush());
+        QVERIFY(QFileInfo(path).isSymLink());
+        QCOMPARE(config::readText(dotfiles), QString(original) + "\n[cache]\nlimit_gb = 4\n");
+
+        // The target's directory turns read-only: the save fails and says so, nothing changes.
+        QVERIFY(QFile::setPermissions(dir.filePath("dotfiles"), QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+        writer.set("icloud.writes", true);
+        QString error;
+        QVERIFY(!writer.flush(&error));
+        QVERIFY2(error.contains("Couldn't save"), qPrintable(error));
+        QVERIFY(QFile::setPermissions(dir.filePath("dotfiles"), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QCOMPARE(config::readText(dotfiles), QString(original) + "\n[cache]\nlimit_gb = 4\n");
+        // The failed choice isn't dropped: the next save carries it.
+        QVERIFY(writer.flush());
+        QCOMPARE(config::readText(dotfiles), QString(original) + "\n[cache]\nlimit_gb = 4\n\n[icloud]\nwrites = true\n");
+
+        // A file with a syntax error is never edited: the save is refused and waits.
+        const QByteArray unfinished = "[map]\nnotes = \"\"\"\nnot closed\n";
+        { QFile f(path); QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate)); f.write(unfinished); }
+        writer.set("cache.limit_gb", 8.0);
+        QVERIFY(!writer.flush(&error));
+        QVERIFY2(error.contains("can't safely edit"), qPrintable(error));
+        QCOMPARE(config::readText(path), QString(unfinished));
+
+        // A choice that couldn't be saved yet still counts when the file is read again.
+        { QFile f(path); QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate)); f.write("[cache]\nlimit_gb = 4\n"); }
+        QVERIFY(QFile::setPermissions(dir.filePath("dotfiles"), QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+        writer.set("cache.limit_gb", 9.0);
+        QCOMPARE(writer.reload().value("cache.limit_gb").toDouble(), 9.0);
+        QVERIFY(QFile::setPermissions(dir.filePath("dotfiles"), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QCOMPARE(writer.reload().value("cache.limit_gb").toDouble(), 9.0); // and now it's saved
+        QCOMPARE(config::readText(path), QString("[cache]\nlimit_gb = 9\n"));
+    }
+
+    // Only a file that is really missing reads as "no settings": one that can't be reached
+    // or decoded is a read failure, which is never saved over.
+    void configReadFailuresAreNeverEmptyFiles() {
+        namespace config = chitra::config;
+        QTemporaryDir dir;
+        QString error;
+        QCOMPARE(config::readText(dir.filePath("none.toml"), &error), QString());
+        QVERIFY(error.isEmpty());
+        QVERIFY(QFile::link(dir.filePath("gone.toml"), dir.filePath("link.toml")));
+        config::readText(dir.filePath("link.toml"), &error); // a link to nothing
+        QVERIFY(!error.isEmpty());
+        error.clear();
+        QVERIFY(QDir().mkpath(dir.filePath("closed")));
+        QVERIFY(write(dir.filePath("closed/config.toml"), "[cache]\nlimit_gb = 9\n"));
+        QVERIFY(QFile::setPermissions(dir.filePath("closed"), QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+        config::readText(dir.filePath("closed/config.toml"), &error);
+        QVERIFY(QFile::setPermissions(dir.filePath("closed"), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY2(error.contains("can't be opened"), qPrintable(error));
+        error.clear();
+        // The same for a folder further up ($XDG_CONFIG_HOME itself): both levels look missing.
+        QVERIFY(QDir().mkpath(dir.filePath("home/chitra")));
+        QVERIFY(write(dir.filePath("home/chitra/config.toml"), "[cache]\nlimit_gb = 9\n"));
+        QVERIFY(QFile::setPermissions(dir.filePath("home"), QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+        config::readText(dir.filePath("home/chitra/config.toml"), &error);
+        QVERIFY(QFile::setPermissions(dir.filePath("home"), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY2(error.contains("can't be opened"), qPrintable(error));
+        error.clear();
+        config::readText(dir.filePath("none/deeper/config.toml"), &error); // missing all the way up
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QVERIFY(write(dir.filePath("latin1.toml"), "# caf\xe9\n[cache]\nlimit_gb = 9\n"));
+        config::readText(dir.filePath("latin1.toml"), &error);
+        QVERIFY2(error.contains("UTF-8"), qPrintable(error));
+        const config::Values v = config::load(dir.filePath("latin1.toml"), QString());
+        QVERIFY(v.readFailed);
+        // A character cut off at the very end is not UTF-8 either, not a shorter file.
+        error.clear();
+        QVERIFY(write(dir.filePath("cut.toml"), "[cache]\nlimit_gb = 9\n# caf\xc3"));
+        QVERIFY(config::readText(dir.filePath("cut.toml"), &error).isEmpty());
+        QVERIFY2(error.contains("UTF-8"), qPrintable(error));
+        QVERIFY(config::load(dir.filePath("cut.toml"), QString()).readFailed);
+    }
+
+    // An upgrade moves the user's settings from settings.ini into config.toml once, never
+    // losing one; the app's own state stays behind.
+    void configMovesSettingsFromAnOldSettingsIni() {
+        namespace config = chitra::config;
+        QTemporaryDir dir;
+        const QString ini = dir.filePath("data/settings.ini"), path = dir.filePath("config/chitra/config.toml");
+        QVERIFY(QDir().mkpath(dir.filePath("data")));
+        // Written the way the last release wrote it.
+        {
+            QFile f(ini);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("[albums]\nsort_order=title\n\n"
+                    "[cache]\nlimit_gb=20\nprepare_previews=false\nthumbnails_kept_since_day=20000\n\n"
+                    "[icloud]\nsync_paused=true\nwrites=true\n\n"
+                    "[map]\ntiles_enabled=false\n\n" // no longer a setting: left alone
+                    "[ui]\ninfo_panel_open=true\n");
+        }
+        config::Values v = config::load(path, ini);
+        QVERIFY2(v.warnings.isEmpty(), qPrintable(v.warnings.join('\n')));
+        QCOMPARE(v.value("cache.limit_gb").toDouble(), 20.0);
+        QCOMPARE(v.value("cache.prepare_previews"), QVariant(false));
+        QCOMPARE(v.value("icloud.writes"), QVariant(true));
+        QCOMPARE(v.log.size(), 1);
+        const QString moved = config::readText(path);
+        QCOMPARE(moved, QString("[cache]\nlimit_gb = 20\nprepare_previews = false\n\n[icloud]\nwrites = true\n"));
+        {
+            QSettings s(ini, QSettings::IniFormat);
+            for (const char *gone : {"cache/limit_gb", "cache/prepare_previews", "icloud/writes"})
+                QVERIFY2(!s.contains(gone), gone);
+            QCOMPARE(s.value("albums/sort_order").toString(), QString("title"));
+            QCOMPARE(s.value("cache/thumbnails_kept_since_day").toInt(), 20000);
+            QCOMPARE(s.value("icloud/sync_paused").toBool(), true);
+            QCOMPARE(s.value("ui/info_panel_open").toBool(), true);
+        }
+        // Once only: the next start reads config.toml and changes nothing.
+        v = config::load(path, ini);
+        QVERIFY(v.log.isEmpty() && v.warnings.isEmpty());
+        QCOMPARE(config::readText(path), moved);
+        QCOMPARE(v.value("cache.limit_gb").toDouble(), 20.0);
+    }
+
+    // A config.toml the user already wrote wins and keeps its text; a setting it gets wrong
+    // keeps the old value in settings.ini until fixed; a save that fails removes nothing.
+    void configMoveNeverLosesASetting() {
+        namespace config = chitra::config;
+        QTemporaryDir dir;
+        const QString ini = dir.filePath("data/settings.ini"), path = dir.filePath("config/chitra/config.toml");
+        QVERIFY(QDir().mkpath(dir.filePath("data")) && QDir().mkpath(dir.filePath("config/chitra")));
+        {
+            QSettings s(ini, QSettings::IniFormat);
+            s.setValue("cache/limit_gb", 20);
+            s.setValue("icloud/writes", true);
+            s.setValue("cache/prepare_previews", false);
+        }
+        const QString mine = "# mine\n[cache]\nlimit_gb = 50\n[icloud]\nwrites = \"yes\"\n";
+        { QFile f(path); QVERIFY(f.open(QIODevice::WriteOnly)); f.write(mine.toUtf8()); }
+        config::Values v = config::load(path, ini);
+        QCOMPARE(v.value("cache.limit_gb").toDouble(), 50.0); // the file wins
+        QCOMPARE(v.value("icloud.writes"), QVariant(false)); // the user's line decides: default, with a warning
+        QCOMPARE(v.warnings.size(), 1);
+        QCOMPARE(v.value("cache.prepare_previews"), QVariant(false)); // moved
+        QCOMPARE(config::readText(path), QString(mine).replace("limit_gb = 50\n", "limit_gb = 50\nprepare_previews = false\n"));
+        {
+            QSettings s(ini, QSettings::IniFormat);
+            QVERIFY(!s.contains("cache/limit_gb"));
+            QVERIFY(!s.contains("cache/prepare_previews"));
+            QVERIFY(!s.contains("icloud/writes")); // superseded by the line the user wrote
+        }
+
+        // A file with a syntax error takes no move: it stays as it is and settings.ini keeps
+        // the key, but neither decides until the file can be read (see cacheLimitWaits...).
+        QTemporaryDir open;
+        const QString ini4 = open.filePath("settings.ini"), path4 = open.filePath("config.toml");
+        { QSettings s(ini4, QSettings::IniFormat); s.setValue("cache/limit_gb", 20); }
+        { QFile f(path4); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("[map]\nnotes = \"\"\"\nunfinished\n"); }
+        v = config::load(path4, ini4);
+        QVERIFY(v.value("cache.limit_gb").isNull());
+        QVERIFY(v.readFailed);
+        QCOMPARE(v.warnings.size(), 1);
+        QVERIFY2(v.warnings.first().contains("can't read the file"), qPrintable(v.warnings.join('\n')));
+        QCOMPARE(config::readText(path4), QString("[map]\nnotes = \"\"\"\nunfinished\n"));
+        QCOMPARE(QSettings(ini4, QSettings::IniFormat).value("cache/limit_gb").toInt(), 20);
+
+        // A value already named like the table (an inline table) can't take a [cache] after
+        // it: the move isn't made and settings.ini keeps the key.
+        QTemporaryDir inlineDir;
+        const QString ini5 = inlineDir.filePath("settings.ini"), path5 = inlineDir.filePath("config.toml");
+        { QSettings s(ini5, QSettings::IniFormat); s.setValue("cache/limit_gb", 20); }
+        QVERIFY(write(path5, "cache = { prepare_previews = false }\n"));
+        QCOMPARE(config::withValue("cache = { prepare_previews = false }\n", "cache.limit_gb", 2.0),
+                 QString("cache = { prepare_previews = false }\n"));
+        v = config::load(path5, ini5);
+        QCOMPARE(v.value("cache.limit_gb").toDouble(), 20.0);
+        QCOMPARE(config::readText(path5), QString("cache = { prepare_previews = false }\n"));
+        QCOMPARE(QSettings(ini5, QSettings::IniFormat).value("cache/limit_gb").toInt(), 20);
+
+        // A save from the app supersedes the old key a move couldn't finish with, even a
+        // reset to the default that leaves config.toml as it was.
+        QTemporaryDir resetDir;
+        const QString ini6 = resetDir.filePath("settings.ini"), path6 = resetDir.filePath("config.toml");
+        { QSettings s(ini6, QSettings::IniFormat); s.setValue("cache/limit_gb", 20); s.setValue("ui/heatmap_pinned", true); }
+        QVERIFY(write(path6, "# mine\n"));
+        config::Writer writer(path6, ini6);
+        writer.set("cache.limit_gb", QVariant()); // Auto
+        QVERIFY(writer.flush());
+        QVERIFY(!QSettings(ini6, QSettings::IniFormat).contains("cache/limit_gb"));
+        QVERIFY(QSettings(ini6, QSettings::IniFormat).contains("ui/heatmap_pinned"));
+        QVERIFY(writer.reload().value("cache.limit_gb").isNull());
+        QCOMPARE(config::readText(path6), QString("# mine\n"));
+
+        // When settings.ini can't be changed, the old key would bring its value back at the
+        // next start: the move says so, and a save from the app fails and is kept to retry.
+        QTemporaryDir lockedDir;
+        const QString data7 = lockedDir.filePath("data"), ini7 = data7 + "/settings.ini";
+        const QString path7 = lockedDir.filePath("config.toml");
+        QVERIFY(QDir().mkpath(data7));
+        { QSettings s(ini7, QSettings::IniFormat); s.setValue("cache/limit_gb", 20); }
+        QVERIFY(QFile::setPermissions(data7, QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+        const auto unlock = qScopeGuard([&] {
+            QFile::setPermissions(data7, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        });
+        v = config::load(path7, ini7);
+        QCOMPARE(v.value("cache.limit_gb").toDouble(), 20.0);
+        QVERIFY2(v.warnings.join('\n').contains("Couldn't remove the settings moved"), qPrintable(v.warnings.join('\n')));
+        QVERIFY(v.log.isEmpty());
+        QCOMPARE(config::readText(path7), QString("[cache]\nlimit_gb = 20\n"));
+        config::Writer lockedWriter(path7, ini7);
+        lockedWriter.set("cache.limit_gb", QVariant()); // Auto
+        QString iniError;
+        QVERIFY(!lockedWriter.flush(&iniError));
+        QVERIFY2(iniError.contains("settings.ini"), qPrintable(iniError));
+        QVERIFY(readFile(ini7).contains("limit_gb=20")); // on disk: QSettings caches its own removal
+        QVERIFY(QFile::setPermissions(data7, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(lockedWriter.flush()); // the kept change goes through now
+        QVERIFY(!readFile(ini7).contains("limit_gb"));
+        QVERIFY(lockedWriter.reload().value("cache.limit_gb").isNull());
+
+        // The user's choice written with a quoted key is still the user's choice.
+        QTemporaryDir quoted;
+        const QString ini3 = quoted.filePath("settings.ini"), path3 = quoted.filePath("config.toml");
+        { QSettings s(ini3, QSettings::IniFormat); s.setValue("icloud/writes", true); }
+        { QFile f(path3); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("[icloud]\n\"\\u0077rites\" = false\n"); }
+        v = config::load(path3, ini3);
+        QCOMPARE(v.value("icloud.writes"), QVariant(false));
+        QCOMPARE(config::readText(path3), QString("[icloud]\n\"\\u0077rites\" = false\n"));
+        QVERIFY(!QSettings(ini3, QSettings::IniFormat).contains("icloud/writes"));
+
+        // config.toml can't be saved (its directory is read-only): settings.ini keeps the
+        // value, and it still applies for this run.
+        QTemporaryDir second;
+        const QString ini2 = second.filePath("settings.ini"), locked = second.filePath("locked");
+        QVERIFY(QDir().mkpath(locked));
+        { QSettings s(ini2, QSettings::IniFormat); s.setValue("cache/limit_gb", 7); }
+        QVERIFY(QFile::setPermissions(locked, QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+        v = config::load(locked + "/config.toml", ini2);
+        QVERIFY(QFile::setPermissions(locked, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QCOMPARE(v.value("cache.limit_gb").toDouble(), 7.0);
+        QCOMPARE(v.warnings.size(), 1);
+        QVERIFY2(v.warnings.first().contains("settings.ini keeps"), qPrintable(v.warnings.first()));
+        QVERIFY(!QFileInfo::exists(locked + "/config.toml"));
+        QCOMPARE(QSettings(ini2, QSettings::IniFormat).value("cache/limit_gb").toInt(), 7);
+
+        // config.toml exists but can't be read: it's left alone and settings.ini keeps its
+        // keys, but they don't apply meanwhile: the file may have changed them since, and an
+        // old writes = true must not switch iCloud writes back on. (The backend then evicts
+        // only for low disk: cacheLimitWaitsForAnUnreadableConfig.)
+        { QSettings s(ini2, QSettings::IniFormat); s.setValue("icloud/writes", true); }
+        const QString unreadable = second.filePath("unreadable.toml");
+        { QFile f(unreadable); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("[cache]\nlimit_gb = 9\n"); }
+        QVERIFY(QFile::setPermissions(unreadable, QFileDevice::WriteOwner));
+        v = config::load(unreadable, ini2);
+        QVERIFY(QFile::setPermissions(unreadable, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+        QVERIFY(v.readFailed);
+        QVERIFY(v.value("cache.limit_gb").isNull());
+        QCOMPARE(v.value("icloud.writes"), QVariant(false));
+        QVERIFY(QSettings(ini2, QSettings::IniFormat).value("icloud/writes").toBool());
+        QVERIFY2(v.warnings.first().contains("Couldn't read"), qPrintable(v.warnings.join('\n')));
+        QCOMPARE(config::readText(unreadable), QString("[cache]\nlimit_gb = 9\n"));
+        QCOMPARE(QSettings(ini2, QSettings::IniFormat).value("cache/limit_gb").toInt(), 7);
     }
 
     // F0.6 contract with a mocked sidecar: the UI says hello in Sync Protocol v2 with its
@@ -2798,7 +3191,7 @@ private slots:
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
         opts.syncExecutable = fakeSync;
-        opts.icloudWrites = true;
+        QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
         FakeFilePicker picker;
         {
             chitra::Backend backend(opts, &picker);
@@ -2829,7 +3222,7 @@ private slots:
 
         // With the switch off the hello says so.
         QVERIFY(QFile::remove(fakeSync + ".commands"));
-        opts.icloudWrites = false;
+        QVERIFY(writeConfig(opts, ""));
         {
             chitra::Backend backend(opts, &picker);
             QTRY_COMPARE(backend.authState(), QString("authenticated"));
@@ -2854,7 +3247,7 @@ private slots:
             "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com', 'hint': ''})\n"
             "    elif msg.get('cmd') == 'shutdown':\n"
             "        break\n")));
-        opts.icloudWrites = true;
+        QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
         {
             chitra::Backend backend(opts, &picker);
             QTRY_COMPARE(backend.authState(), QString("authenticated"));
@@ -3369,25 +3762,13 @@ private slots:
     }
 
     void cacheLimitSettingIsAutoByDefault() {
-        QTemporaryDir dir;
-        QVERIFY(!chitra::cachelimit::readFixedBytes(dir.path()).has_value());
-        {
-            QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
-            for (const char *off : {"0", "-1", "abc", ""}) {
-                settings.setValue("cache/limit_gb", off);
-                settings.sync();
-                QVERIFY2(!chitra::cachelimit::readFixedBytes(dir.path()).has_value(), off);
-            }
-            settings.setValue("cache/limit_gb", "2.5");
-        }
-        QCOMPARE(chitra::cachelimit::readFixedBytes(dir.path()).value_or(0), qint64(2.5 * 1024 * 1024 * 1024));
-        chitra::cachelimit::writeFixedGb(dir.path(), 5000); // clamped
-        QCOMPARE(chitra::cachelimit::readFixedBytes(dir.path()).value_or(0),
-                 qint64(chitra::cachelimit::kMaxFixedGb) * chitra::cachelimit::kGiB);
-        chitra::cachelimit::writeFixedGb(dir.path(), 0);
-        QVERIFY(!chitra::cachelimit::readFixedBytes(dir.path()).has_value());
-        QVERIFY(!QSettings(dir.filePath("settings.ini"), QSettings::IniFormat).contains("cache/limit_gb"));
+        using chitra::cachelimit::fixedBytes;
+        for (const QVariant &off : {QVariant(), QVariant(0.0), QVariant(-1.0), QVariant("abc"), QVariant("")})
+            QVERIFY2(!fixedBytes(off).has_value(), qPrintable(off.toString()));
+        QCOMPARE(fixedBytes(2.5).value_or(0), qint64(2.5 * 1024 * 1024 * 1024));
+        QCOMPARE(fixedBytes(5000.0).value_or(0), qint64(chitra::cachelimit::kMaxFixedGb) * chitra::cachelimit::kGiB);
     }
+
 
     // The limit: Auto is 10% of the disk, a fixed limit replaces that ceiling, and
     // either is lowered (never below 2 GB) when other files leave less than 10% of
@@ -3481,9 +3862,7 @@ private slots:
             QVERIFY2(QFileInfo::exists(path), qPrintable(path));
 
         // 16,000 bytes: thumbnails may keep 12,000, Tier 2 gets the other 4,000.
-        QSettings settings(QDir(opts.dataDir).filePath("settings.ini"), QSettings::IniFormat);
-        settings.setValue("cache/limit_gb", QString::number(16000.0 / (1024.0 * 1024 * 1024), 'g', 17));
-        settings.sync();
+        QVERIFY(writeConfig(opts, "[cache]\nlimit_gb = " + QByteArray::number(16000.0 / (1024.0 * 1024 * 1024), 'g', 17) + "\n"));
         chitra::Backend backend(opts, new FakeFilePicker);
         QCOMPARE(backend.cacheLimitGb(), 1); // shown as the smallest whole GB
         QTRY_VERIFY(!QFileInfo::exists(paths.value("a2023-5")));
@@ -3530,6 +3909,26 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(backend.cacheThumbMb(), (22000.0 + 1024 * 1024) / (1024 * 1024), 15000);
     }
 
+    // A config.toml that can't be read at startup hides the user's cache limit; Auto could
+    // be far below it, so until the file can be read only the low-disk guard evicts (the
+    // largest limit there can be), and the disk still can't fill up.
+    void cacheLimitWaitsForAnUnreadableConfig() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        const QHash<QString, QString> seeded = seedCapLibrary(opts.dataDir, opts.cacheDir);
+        writeConfig(opts, "[cache]\nlimit_gb = 1\n");
+        QVERIFY(QFile::setPermissions(opts.configPath, QFileDevice::WriteOwner));
+        chitra::Backend backend(opts, new FakeFilePicker);
+        // The pass runs, under the largest limit or the disk's own guard (at least the 2 GB floor).
+        QTRY_VERIFY(backend.cacheLimitInForceGb() >= 2.0);
+        QCOMPARE(backend.cacheLimitGb(), 0);
+        for (const QString &path : seeded)
+            QVERIFY2(QFileInfo::exists(path), qPrintable(path));
+        QVERIFY(QFile::setPermissions(opts.configPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+        QTRY_COMPARE(backend.cacheLimitInForceGb(), 1.0);
+        QCOMPARE(backend.cacheLimitGb(), 1);
+    }
+
     void backendCacheLimitSetterPersists() {
         QTemporaryDir dir;
         auto opts = backendOptions(dir);
@@ -3542,11 +3941,11 @@ private slots:
         QVERIFY(changed.count() >= 1);
         // Below the 2 GB floor, so the low-disk guard can't lower it on any test machine.
         QTRY_COMPARE(backend.cacheLimitInForceGb(), 1.0);
-        const QString ini = QDir(opts.dataDir).filePath("settings.ini");
-        QCOMPARE(QSettings(ini, QSettings::IniFormat).value("cache/limit_gb").toInt(), 1);
+        // Saved to config.toml off the GUI thread; Auto is the default, so it leaves the file.
+        QTRY_COMPARE(chitra::config::readText(opts.configPath), QString("[cache]\nlimit_gb = 1\n"));
         backend.setCacheLimitGb(0);
         QCOMPARE(backend.cacheLimitGb(), 0);
-        QVERIFY(!QSettings(ini, QSettings::IniFormat).contains("cache/limit_gb"));
+        QTRY_COMPARE(chitra::config::readText(opts.configPath), QString("[cache]\n"));
     }
 
     // #64: Qt's image reader thread owns and deletes image responses while decode
@@ -4741,7 +5140,7 @@ private slots:
         qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
         opts.syncExecutable = script;
-        opts.icloudWrites = true;
+        QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
         const QString files = dir.filePath("files");
         QVERIFY(QDir().mkpath(files + "/Album"));
         for (const char *name : {"a.jpg", "b.jpg", "c.jpg", "notes.txt", "Album/d.jpg"})
@@ -4786,6 +5185,9 @@ private slots:
         uploads->addPaths({files + "/b.jpg"});
         QTRY_COMPARE(commands("upload_release").size(), 1);
         QTRY_VERIFY(shownIds(backend).contains("A_a"));
+        // a.jpg's window may also have closed on its own, before b.jpg is queued (its scan
+        // waits its turn on a busy thread pool), so wait for b.jpg's window to open.
+        QTRY_VERIFY(!uploads->undoText().isEmpty());
         QVERIFY(uploads->undo());
         QVERIFY(uploads->undoText().isEmpty());
         QTRY_COMPARE(shownIds(backend), QStringList({"A_a"}));
@@ -4882,7 +5284,7 @@ private slots:
         qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
         opts.syncExecutable = script;
-        opts.icloudWrites = true;
+        QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
         const QString files = dir.filePath("files");
         QVERIFY(QDir().mkpath(files + "/Beach"));
         for (const char *name : {"Beach/a.jpg", "Beach/b.jpg", "c.jpg"})
@@ -4979,7 +5381,7 @@ private slots:
         qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
         opts.syncExecutable = script;
-        opts.icloudWrites = true;
+        QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
         const QString files = dir.filePath("files");
         QVERIFY(QDir().mkpath(files));
         for (const char *name : {"a.jpg", "b.jpg", "c.jpg"})
@@ -5043,7 +5445,7 @@ private slots:
         qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
         opts.syncExecutable = script;
-        opts.icloudWrites = true;
+        QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
         const QString mode = script.left(script.size() - 3) + ".mode";
         chitra::Backend backend(opts, new FakeFilePicker);
         chitra::UploadController *uploads = backend.uploads();
@@ -5135,19 +5537,114 @@ private slots:
         qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
         opts.syncExecutable = script;
-        opts.icloudWrites = false;
+        QVERIFY(writeConfig(opts, ""));
         QVERIFY(write(dir.filePath("a.jpg"), tinyJpeg()));
 
         chitra::Backend backend(opts, new FakeFilePicker);
         QTRY_COMPARE(backend.authState(), QString("authenticated"));
         QVERIFY(!backend.canUpload());
         backend.uploads()->addPaths({dir.filePath("a.jpg")});
-        QVERIFY2(backend.errorMessage().contains("writes=true"), qPrintable(backend.errorMessage()));
+        QVERIFY2(backend.errorMessage().contains("writes = true"), qPrintable(backend.errorMessage()));
         backend.uploads()->addUrls({QUrl("https://example.com/cat.jpg")});
         backend.uploads()->importFiles();
         QTest::qWait(50);
         QVERIFY(!QFile::exists(dir.filePath("upload.commands")));
         QCOMPARE(backend.totalCount(), 0);
+    }
+
+    // F0.4: config.toml is read at startup (after moving an old settings.ini's settings
+    // into it), saved when the app changes a setting, and applied live when edited on disk,
+    // including by editors that save by renaming a new file over it. A mistake warns and
+    // falls back to the default without touching the file.
+    void configAppliesLiveAndSavesFromTheApp() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString script = dir.filePath("upload.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        opts.autoStartICloud = true; // online, so uploads show whether icloud.writes came across
+        opts.syncExecutable = script;
+        const QByteArray savedOffline = qgetenv("CHITRA_OFFLINE"); // the QA runner sets it
+        qunsetenv("CHITRA_OFFLINE");
+        const auto restoreOffline = qScopeGuard([&] {
+            if (!savedOffline.isNull())
+                qputenv("CHITRA_OFFLINE", savedOffline);
+        });
+        QVERIFY(writeConfig(opts, "# mine\n[cache]\nlimit_gb = 3\n"));
+        {
+            QSettings ini(QDir(opts.dataDir).filePath("settings.ini"), QSettings::IniFormat);
+            ini.setValue("icloud/writes", true); // from before config.toml
+            ini.setValue("ui/heatmap_pinned", false);
+        }
+        const auto replaceConfig = [&](const QByteArray &toml) { // write a new file, rename it over
+            QFile tmp(opts.configPath + ".new");
+            return tmp.open(QIODevice::WriteOnly) && tmp.write(toml) == toml.size() && (tmp.close(), true)
+                && ::rename(QFile::encodeName(tmp.fileName()).constData(), QFile::encodeName(opts.configPath).constData()) == 0;
+        };
+
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        QTRY_VERIFY(backend.canUpload()); // icloud.writes came across from settings.ini
+        QCOMPARE(backend.cacheLimitGb(), 3);
+        QVERIFY(!backend.heatmapPinned()); // state stays in settings.ini
+        QCOMPARE(chitra::config::readText(opts.configPath), QString("# mine\n[cache]\nlimit_gb = 3\n\n[icloud]\nwrites = true\n"));
+
+        // A change made in the app is saved in place, keeping what the user wrote.
+        backend.setCacheLimitGb(4);
+        QTRY_COMPARE(chitra::config::readText(opts.configPath), QString("# mine\n[cache]\nlimit_gb = 4\n\n[icloud]\nwrites = true\n"));
+
+        // An edit on disk applies without a restart and isn't written back.
+        const QByteArray edited = "[cache]\nlimit_gb = 5 # bigger\n[icloud]\nwrites = true\n";
+        QSignalSpy cacheChanged(&backend, &chitra::Backend::cacheChanged);
+        QVERIFY(replaceConfig(edited));
+        QTRY_COMPARE(backend.cacheLimitGb(), 5);
+        QVERIFY(cacheChanged.count() >= 1);
+        QTest::qWait(300);
+        QCOMPARE(chitra::config::readText(opts.configPath), QString(edited));
+        QVERIFY(backend.noticeMessage().isEmpty());
+
+        // A second edit to the same, re-watched file applies too.
+        QVERIFY(writeConfig(opts, "[cache]\nlimit_gb = 6\n"));
+        QTRY_COMPARE(backend.cacheLimitGb(), 6);
+
+        // A file that turns unreadable keeps the settings in force, with a warning.
+        QVERIFY(QFile::setPermissions(opts.configPath, QFileDevice::WriteOwner));
+        QTRY_VERIFY(backend.debugLogs().join('\n').contains("Couldn't read"));
+        QCOMPARE(backend.cacheLimitGb(), 6);
+        QVERIFY(QFile::setPermissions(opts.configPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+
+        // A syntax error keeps the settings in force too, with a warning naming the line.
+        QVERIFY(writeConfig(opts, "[cache]\nlimit_gb = six\n"));
+        QTRY_VERIFY(backend.debugLogs().join('\n').contains("config.toml line 2: Error"));
+        QCOMPARE(backend.cacheLimitGb(), 6);
+
+        // A mistake: a warning naming the line, the default for that setting, the file as is.
+        const QByteArray broken = "[cache]\nlimit_gb = \"six\"\n";
+        QVERIFY(writeConfig(opts, broken));
+        QTRY_COMPARE(backend.cacheLimitGb(), 0); // Auto
+        QTRY_VERIFY2(backend.noticeMessage().contains("config.toml"), qPrintable(backend.noticeMessage()));
+        QVERIFY(backend.debugLogs().join('\n').contains("config.toml line 2: cache.limit_gb"));
+        QCOMPARE(chitra::config::readText(opts.configPath), QString(broken));
+
+        // A warning that arrives while an error is up is logged, and the error stays to be read.
+        const QString configDir = QFileInfo(opts.configPath).absolutePath();
+        QVERIFY(QFile::setPermissions(configDir, QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+        const auto reopen = qScopeGuard([&] {
+            QFile::setPermissions(configDir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        });
+        backend.setCacheLimitGb(9);
+        QTRY_VERIFY2(backend.errorMessage().contains("Couldn't save"), qPrintable(backend.errorMessage()));
+        QVERIFY(backend.debugLogs().join('\n').contains("Couldn't save " + opts.configPath)); // the details
+        const QString saveError = backend.errorMessage();
+        {
+            QFile f(opts.configPath); // in place: the folder takes no new files now
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QVERIFY(f.write("[cache]\nprepare_previews = 3\n") > 0);
+        }
+        QTRY_VERIFY(backend.debugLogs().join('\n').contains("config.toml line 2: cache.prepare_previews"));
+        QCOMPARE(backend.errorMessage(), saveError);
     }
 
     // A placeholder is drawn from the file waiting to upload, never from (or into) the cache.

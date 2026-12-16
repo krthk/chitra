@@ -1,38 +1,18 @@
 #include "cachelimit.h"
 
-#include <QDir>
-#include <QSettings>
-
 namespace chitra::cachelimit {
-
-namespace {
-const QString kKey = QStringLiteral("cache/limit_gb");
-
-QString settingsPath(const QString &dataDir) {
-    return QDir(dataDir).filePath(QStringLiteral("settings.ini"));
-}
-} // namespace
 
 bool diskGuardEnabled() {
     static const bool enabled = qEnvironmentVariable("CHITRA_CACHE_DISK_GUARD") != QLatin1String("0");
     return enabled;
 }
 
-std::optional<qint64> readFixedBytes(const QString &dataDir) {
-    QSettings settings(settingsPath(dataDir), QSettings::IniFormat);
+std::optional<qint64> fixedBytes(const QVariant &limitGb) {
     bool ok = false;
-    const double gb = settings.value(kKey).toDouble(&ok);
+    const double gb = limitGb.toDouble(&ok);
     if (!ok || !(gb > 0))
         return std::nullopt;
     return qint64(qMin(gb, double(kMaxFixedGb)) * double(kGiB));
-}
-
-void writeFixedGb(const QString &dataDir, int gb) {
-    QSettings settings(settingsPath(dataDir), QSettings::IniFormat);
-    if (gb <= 0)
-        settings.remove(kKey);
-    else
-        settings.setValue(kKey, qMin(gb, kMaxFixedGb));
 }
 
 CacheLimit compute(std::optional<qint64> fixedBytes, qint64 diskTotal, qint64 diskFree, qint64 thumbBytes,

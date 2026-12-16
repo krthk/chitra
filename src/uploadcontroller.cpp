@@ -318,7 +318,7 @@ bool UploadController::refuse(const QString &albumId) {
     }
     m_hooks.error(m_hooks.writesEnabled()
                       ? tr("Can’t add photos while iCloud isn’t connected. Sign in or check the connection, then try again.")
-                      : tr("Adding photos to iCloud needs iCloud writes. Turn them on with writes=true under [icloud] in settings.ini."));
+                      : tr("Adding photos to iCloud needs iCloud writes. Turn them on with writes = true under [icloud] in config.toml."));
     return true;
 }
 
