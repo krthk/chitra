@@ -72,7 +72,7 @@ target_link_libraries(chitra PRIVATE chitra_core)
 
 # The sample library `chitra --demo` opens (#178): a trimmed copy of the CC0 pack with
 # synthetic EXIF and a ready catalog, installed as data files (about 5 MB), never in the binary.
-find_package(Python3 REQUIRED COMPONENTS Interpreter)
+find_package(Python3 3.12 REQUIRED COMPONENTS Interpreter)  # schema.py needs sqlite3 autocommit
 file(GLOB chitra_demo_inputs CONFIGURE_DEPENDS fixtures/cc0/*)
 set(CHITRA_DEMO_DIR "${CMAKE_BINARY_DIR}/demo")
 add_custom_command(
