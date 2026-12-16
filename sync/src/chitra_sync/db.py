@@ -251,7 +251,7 @@ class SyncDatabase:
                 cur.execute(f"DELETE FROM {table} WHERE source_id = 'upload'")
         for table in ("album_assets", "assets", "masters"):
             self._delete_in_chunks(table, mine)
-        # What masters and assets still hold belongs to local folders; their thumbnails stay.
+        # Drop the cache index of every file no remaining row refers to.
         self._delete_in_chunks(
             "cache_entries",
             """cache_key NOT IN (SELECT thumb_checksum FROM masters UNION SELECT original_checksum FROM masters

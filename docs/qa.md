@@ -178,8 +178,8 @@ Timing sensitivity, cost and acceptance evidence are in [qa-performance.md](qa-p
 Its 300k fixture (`build/chitra_bench_fixture`) is a performance workload: an iCloud
 source with realistic mix (video, Live Photos, shared zone, clustered dates) and
 pooled JPEG thumbnails. The release profile's 25k scale fixture in
-`tests/qa_ui_tests.cpp` is a correctness oracle instead: a local source whose known
-months carry known colours, so scrubber jumps can be checked by pixel. Keep the two
+`tests/qa_ui_tests.cpp` is a correctness oracle instead: a synthetic iCloud source whose
+known months carry known colours, so scrubber jumps can be checked by pixel. Keep the two
 separate; neither can stand in for the other.
 
 The runner configures/builds each profile into its own `build/qa-<profile>/`

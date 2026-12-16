@@ -97,7 +97,6 @@ flowchart LR
     end
 
     RowModel -- "Read-only SQL" --> DB
-    LocalSrc -- "Write SQL (local source)" --> DB
     CacheMgr -- "Read/Write + LRU evict" --> ThumbDir
     CacheMgr -- "Read/Write + LRU evict" --> OrigDir
     SyncBridge <-- "Control Plane: stdio JSONL" --> CLI
@@ -111,7 +110,7 @@ flowchart LR
 ```
 
 ### Why This Process Boundary Matters
-- **Zero UI stalls:** If Apple rate-limits, times out on 2FA/PCS, or `chitra-sync` crashes, the Qt Quick window stays responsive at 60/120fps and keeps browsing cached or local photos.
+- **Zero UI stalls:** If Apple rate-limits, times out on 2FA/PCS, or `chitra-sync` crashes, the Qt Quick window stays responsive at 60/120fps and keeps browsing cached photos.
 - **Drop-in replaceability:** Any executable implementing the JSONL contract and writing to `catalog.db` + cache dirs can replace `chitra-sync` (e.g., a future Rust binary) with zero C++/QML changes.
 - **Redacted diagnostics:** Secrets (passwords, session cookies, signed URLs) never cross into QML and are scrubbed before hitting any log sink.
 
@@ -214,8 +213,8 @@ classDiagram
 ```
 
 ### Key C++ Performance Contracts (50,000+ Scale)
-- **`GridAsset` in RAM (F0.8):** the grid's in-memory index is an immutable `CatalogSnapshot` of `GridAsset`s in grid order (`local_day DESC, capture DESC, asset_id DESC`): three `int64`/`int32` sort and day fields, width, height, flags, a video's runtime in seconds (a `quint16` in what was tail padding, so it costs no RAM), and all text (source id, asset id, filename, checksums, local path) packed into one UTF-8 `QByteArray`. That is roughly 200 bytes per photo including the strings (an estimate, about 60 MB at 300k; the bench's steady RSS at 300k is 276 MB, down from 553 MB). `LightAsset` remains the detail type the actions (open, export, drag) build on demand from one `GridAsset`. There is no per-photo key hash: lookups by key go through `(local_day, capture)` binary search.
-- **Snapshot loading off the GUI thread (F0.8):** `CatalogLoader` owns its own read-only `CatalogDb` connection on a one-thread pool. A full load runs in one read transaction: it first posts the day skeleton (`GROUP BY local_day` on the covering grid index, ~10 ms at 300k), the counts and the newest 2,000 photos, then streams the rest in 25,000-row chunks that only fill already-placed slots. Rows, counts, the scrubber and keyboard navigation are therefore final from the first frame; at startup `Backend` waits only for that first part before `engine.load` (at 300k the first part arrives 16–20 ms after the request, the remaining rows by 410–430 ms; first grid frame 148 ms in the bench), so the window shows real thumbnails without a blank or jumping grid. After `catalog_batch`, the loader reads only `rowid > snapshot.maxRowid` (sidecar upserts add rows; in-place updates keep their rowid) and merges; if the visible count from the database disagrees with the merge (a tombstone), or when the sync goes idle and after local-folder rescans, it does a verify pass that reads everything and compares day by day. Either way the GUI receives a new snapshot plus the list of changed day runs, never 300k rows to diff. Superseded loads are dropped by generation number. Each read also brings the sidebar sources with their counts. The album list (live counts and newest activity per album) comes from a second one-thread pool with its own connection (`CatalogLoader::startAlbumsRead`): once after the startup wait, on `albums_updated`, and when a sync goes idle, not on every `catalog_batch`; re-sorting or collapsing a folder uses the list in memory. The GUI thread never queries albums or sources.
+- **`GridAsset` in RAM (F0.8):** the grid's in-memory index is an immutable `CatalogSnapshot` of `GridAsset`s in grid order (`local_day DESC, capture DESC, asset_id DESC`): three `int64`/`int32` sort and day fields, width, height, flags, a video's runtime in seconds (a `quint16` in what was tail padding, so it costs no RAM), and all text (source id, asset id, filename, checksums) packed into one UTF-8 `QByteArray`. That is roughly 200 bytes per photo including the strings (an estimate, about 60 MB at 300k; the bench's steady RSS at 300k is 276 MB, down from 553 MB). `LightAsset` remains the detail type the actions (open, export, drag) build on demand from one `GridAsset`. There is no per-photo key hash: lookups by key go through `(local_day, capture)` binary search.
+- **Snapshot loading off the GUI thread (F0.8):** `CatalogLoader` owns its own read-only `CatalogDb` connection on a one-thread pool. A full load runs in one read transaction: it first posts the day skeleton (`GROUP BY local_day` on the covering grid index, ~10 ms at 300k), the counts and the newest 2,000 photos, then streams the rest in 25,000-row chunks that only fill already-placed slots. Rows, counts, the scrubber and keyboard navigation are therefore final from the first frame; at startup `Backend` waits only for that first part before `engine.load` (at 300k the first part arrives 16–20 ms after the request, the remaining rows by 410–430 ms; first grid frame 148 ms in the bench), so the window shows real thumbnails without a blank or jumping grid. After `catalog_batch`, the loader reads only `rowid > snapshot.maxRowid` (sidecar upserts add rows; in-place updates keep their rowid) and merges; if the visible count from the database disagrees with the merge (a tombstone), or when the sync goes idle, it does a verify pass that reads everything and compares day by day. Either way the GUI receives a new snapshot plus the list of changed day runs, never 300k rows to diff. Superseded loads are dropped by generation number. Each read also brings the sidebar sources with their counts. The album list (live counts and newest activity per album) comes from a second one-thread pool with its own connection (`CatalogLoader::startAlbumsRead`): once after the startup wait, on `albums_updated`, and when a sync goes idle, not on every `catalog_batch`; re-sorting or collapsing a folder uses the list in memory. The GUI thread never queries albums or sources.
 - **Album queries walk memberships:** every album query (list, grid, day counts, count) joins `album_assets` first and looks each photo up by primary key, pinned with `CROSS JOIN`. Without `ANALYZE` statistics SQLite otherwise walked the whole library index once per album: at 300k photos with 27 albums that was 4–5 s per album list (then on the GUI thread on every sort change, album switch and sync batch) and a 9 s cold start. `albumQueriesScaleWithAlbumSizeNotLibrarySize` keeps it that way.
 - **Writes never stall image loads:** the UI's catalog connection is shared by the GUI thread and the image loader behind one mutex, and chitra-sync holds the write lock in its transactions. Writes that can be skipped or retried don't wait for it: the viewer's LRU touch skips (`busy_timeout` 0) and the background cache-eviction pass waits at most 100 ms and runs again after the next download, so thumbnails never queue behind a write for the 5 s busy timeout (`imageLoadsNeverWaitForSyncWriteLock`).
 - **Flattened `PhotoRowModel`:** rows are a header per day plus `ceil(dayCount / columns)` tile rows, derived from per-day first-row offsets (`O(days)` to recompute; row lookup is a binary search), never materialized per row. A column change is `O(days)` with inserts or removes at the tail and `dataChanged` for the rest, never a model reset (1.9 ms p50 / 3.2 ms max at 300k in the bench). A catalog update turns each changed day run into `beginInsertRows`/`beginRemoveRows` at that day's rows plus `dataChanged`; during the signals the model answers `rowCount()`/`data()` from a consistent mix of the old and new snapshots, so `QAbstractItemModelTester` holds. The QML grid captures the photo at the top of the viewport (and the focused tile, if visible) before a column change and restores it afterwards; inserts above the viewport keep visible rows in place.
@@ -239,10 +238,10 @@ erDiagram
     ASSETS ||--o{ CACHE_ENTRIES : "cached as"
 
     SOURCES {
-        text source_id PK "icloud or local:<hash>"
-        text kind "icloud | local"
+        text source_id PK "icloud, icloud_shared or upload"
+        text kind "icloud | icloud_shared | upload"
         text label "Display name"
-        text config_json "Root path or redacted account"
+        text config_json "Redacted Apple ID (icloud only)"
         text account_id "Digest of the iCloud account that owns the library"
         int last_opened_epoch_ms "Added time of the newest photo seen in All Photos; later ones are marked new"
     }
@@ -272,7 +271,7 @@ erDiagram
 
     ASSETS {
         text source_id PK
-        text asset_id PK "CloudKit CPLAsset recordName or local hash"
+        text asset_id PK "CloudKit CPLAsset recordName, or u<id> for a queued upload"
         text zone_name "PrimarySync | SharedSync-..."
         text master_id FK "Joins MASTERS.master_id"
         int capture_epoch_ms "UTC capture timestamp"
