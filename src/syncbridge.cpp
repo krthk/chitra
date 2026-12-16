@@ -39,6 +39,9 @@ ICloudSource::ICloudSource(CatalogDb *db, CacheManager *cache,
     m_favoriteTimer.setSingleShot(true);
     m_favoriteTimer.setInterval(45000);
     connect(&m_favoriteTimer, &QTimer::timeout, this, [this] { finishFavorite(false); });
+    m_deleteTimer.setSingleShot(true);
+    m_deleteTimer.setInterval(45000);
+    connect(&m_deleteTimer, &QTimer::timeout, this, [this] { finishDelete(false); });
     connect(&m_process, &QProcess::readyReadStandardOutput, this, &ICloudSource::onReadyReadStdout);
     connect(&m_process, &QProcess::readyReadStandardError, this, &ICloudSource::onReadyReadStderr);
     connect(&m_process, &QProcess::finished, this, &ICloudSource::onProcessFinished);
@@ -86,7 +89,7 @@ void ICloudSource::start(bool autoResume) {
 }
 
 bool ICloudSource::setFavorite(const QString &assetId, bool favorite) {
-    if (!m_icloudWrites || !m_capabilities.favorite || !isRunning() || m_favoriteRequest)
+    if (!m_icloudWrites || !m_capabilities.favorite || !isRunning() || m_favoriteRequest || m_deleteRequest)
         return false;
     m_favoriteRequest = m_nextId;
     m_favoriteAsset = assetId;
@@ -106,6 +109,28 @@ void ICloudSource::finishFavorite(bool ok) {
     m_favoriteRequest = 0;
     m_favoriteTimer.stop();
     emit favoriteFinished(ok);
+}
+
+bool ICloudSource::deleteAsset(const QString &assetId) {
+    if (!m_icloudWrites || !m_capabilities.remove || !isRunning() || m_deleteRequest || m_favoriteRequest || assetId.isEmpty())
+        return false;
+    m_deleteRequest = m_nextId;
+    m_deleteAsset = assetId;
+    sendCommand(QStringLiteral("delete_asset"), {
+        {QStringLiteral("source_id"), QStringLiteral("icloud")},
+        {QStringLiteral("asset_id"), assetId},
+    });
+    m_deleteTimer.start();
+    return true;
+}
+
+void ICloudSource::finishDelete(bool ok) {
+    if (!m_deleteRequest)
+        return;
+    m_deleteRequest = 0;
+    m_deleteAsset.clear();
+    m_deleteTimer.stop();
+    emit deleteFinished(ok);
 }
 
 bool ICloudSource::requestVideoStream(const QString &assetId) {
@@ -313,6 +338,7 @@ void ICloudSource::onProcessFinished(int exitCode, QProcess::ExitStatus exitStat
     if (!trailing.isEmpty())
         emit debugLogLine(QString::fromUtf8(trailing));
     finishFavorite(false);
+    finishDelete(false);
     // A sidecar that isn't there can't perform any write.
     setCapabilities({});
 
@@ -329,6 +355,7 @@ void ICloudSource::onProcessFinished(int exitCode, QProcess::ExitStatus exitStat
 
 void ICloudSource::onProcessError(QProcess::ProcessError error) {
     finishFavorite(false);
+    finishDelete(false);
     setCapabilities({});
     if (m_stopping)
         return;
@@ -377,6 +404,15 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
         return;
     }
 
+    if (event == QLatin1String("delete_result")) {
+        if (!m_deleteRequest || obj.value(QStringLiteral("id")).toInt(-1) != m_deleteRequest)
+            return;
+        const bool matches = obj.value(QStringLiteral("source_id")).toString() == QLatin1String("icloud")
+            && obj.value(QStringLiteral("asset_id")).toString() == m_deleteAsset;
+        finishDelete(matches && obj.value(QStringLiteral("ok")).toBool(false));
+        return;
+    }
+
     if (event == QLatin1String("auth_state")) {
         m_authState = obj.value(QStringLiteral("state")).toString(QStringLiteral("offline"));
         m_authHint = obj.value(QStringLiteral("hint")).toString();
@@ -384,8 +420,10 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
             m_appleId = aid;
         else if (m_authState == QLatin1String("needs_login"))
             m_appleId.clear();
-        if (m_authState != QLatin1String("authenticated"))
+        if (m_authState != QLatin1String("authenticated")) {
             finishFavorite(false);
+            finishDelete(false);
+        }
         emit authRequired(m_authState, m_authHint);
         if (m_authState == QLatin1String("authenticated"))
             refresh();

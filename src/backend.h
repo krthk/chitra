@@ -64,6 +64,7 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantMap favoriteTarget READ favoriteTarget NOTIFY favoriteChanged)
     Q_PROPERTY(bool canHide READ canHide NOTIFY capabilitiesChanged)
     Q_PROPERTY(bool canDelete READ canDelete NOTIFY capabilitiesChanged)
+    Q_PROPERTY(QVariantMap deleteTarget READ deleteTarget NOTIFY deleteChanged)
     Q_PROPERTY(bool canUpload READ canUpload NOTIFY capabilitiesChanged)
     Q_PROPERTY(bool canAlbums READ canAlbums NOTIFY capabilitiesChanged)
     Q_PROPERTY(QVariantList dateBuckets READ dateBuckets NOTIFY catalogUpdated)
@@ -197,6 +198,8 @@ public:
     Q_INVOKABLE void toggleFavorite();
     bool canHide() const { return syncCapabilities().hide; }
     bool canDelete() const { return syncCapabilities().remove; }
+    QVariantMap deleteTarget() const;
+    Q_INVOKABLE void deleteAsset(const QString &sourceId, const QString &assetId);
     bool canUpload() const { return syncCapabilities().upload; }
     bool canAlbums() const { return syncCapabilities().albums; }
     QVariantList dateBuckets() const { return m_rowModel.dateBuckets(); }
@@ -394,6 +397,7 @@ signals:
     void authChanged();
     void capabilitiesChanged();
     void favoriteChanged();
+    void deleteChanged();
     void syncChanged();
     void noticeChanged();
     void debugLogChanged();
@@ -574,6 +578,8 @@ private:
     AssetLocator m_favoriteAsset;
     bool m_favoriteValue = false;
     bool m_favoriteAcknowledged = false;
+    QString m_deleteKey;
+    bool m_deleteIsVideo = false;
     QString m_viewerMediaUrl;
     bool m_viewerMediaLoading = false;
     QString m_viewerMediaError;

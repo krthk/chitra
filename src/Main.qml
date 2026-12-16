@@ -38,7 +38,7 @@ ApplicationWindow {
     readonly property var activeMapView: mapViewLoader.item
     readonly property var activeCompressedView: compressedViewsLoader.item
     readonly property bool dialogTyping: signInDialog.opened || twoFactorDialog.opened || debugDialog.opened
-                                         || accountDialog.opened
+                                         || accountDialog.opened || deleteDialog.opened
     // Return and Space press the focused header control instead of opening a photo.
     readonly property bool headerControlFocused: syncHeaderControl.controlFocused || bannerActionBtn.activeFocus || newPhotosBadge.activeFocus
     readonly property bool typing: dialogTyping || help.opened || photoContextMenu.opened
@@ -322,6 +322,13 @@ ApplicationWindow {
         autoRepeat: false
         enabled: !win.typing && backend.favoriteTarget.enabled
         onActivated: backend.toggleFavorite()
+    }
+    Shortcut {
+        sequence: "Delete"
+        autoRepeat: false
+        enabled: !win.typing && backend.deleteTarget.enabled
+                 && (backend.viewerOpen || (!win.inMap && !gridArea.isCompressedView && backend.selectedCount <= 1))
+        onActivated: win.promptDeleteCurrent()
     }
     Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.refreshNow() }
     Shortcut { sequence: "Shift+R"; enabled: !win.typing; onActivated: backend.toggleSyncPaused() }
@@ -642,6 +649,17 @@ ApplicationWindow {
         }
     }
 
+    function promptDeleteCurrent() {
+        const target = backend.deleteTarget
+        if (!target || !target.enabled)
+            return
+        deleteDialog.targetSourceId = target.sourceId || ""
+        deleteDialog.targetAssetId = target.assetId || ""
+        deleteDialog.targetFilename = target.filename || ""
+        deleteDialog.targetIsVideo = Boolean(target.isVideo)
+        deleteDialog.open()
+    }
+
     function buildContextMenuItems() {
         const _lang = translator.language
         const _selRev = backend.selectionRevision
@@ -658,6 +676,7 @@ ApplicationWindow {
                 ]
             }
             const fav = backend.favoriteTarget
+            const del = backend.deleteTarget
             const selected = photoContextMenu.targetFlatIndex >= 0 && backend.isSelected(photoContextMenu.targetFlatIndex)
             return [
                 { id: "open", text: qsTr("Open"), shortcut: "Enter" },
@@ -674,12 +693,22 @@ ApplicationWindow {
                 { id: "copy", text: qsTr("Copy"), shortcut: "Ctrl+C" },
                 { id: "export", text: qsTr("Export Original…"), shortcut: "Ctrl+S" },
                 { separator: true },
-                { id: "select", text: selected ? qsTr("Deselect") : qsTr("Select"), shortcut: "X" }
+                { id: "select", text: selected ? qsTr("Deselect") : qsTr("Select"), shortcut: "X" },
+                { separator: true },
+                {
+                    id: "delete",
+                    visible: Boolean(del.available),
+                    enabled: Boolean(del.enabled),
+                    destructive: true,
+                    text: qsTr("Delete…"),
+                    shortcut: "Del"
+                }
             ]
         }
 
         if (photoContextMenu.contextKind === "viewer") {
             const fav = backend.favoriteTarget
+            const del = backend.deleteTarget
             const viewerInfo = backend.info.details && backend.info.details.key === backend.viewerAsset.compositeKey
                                ? backend.info.details : ({})
             const hasLocation = viewerInfo.latitude !== undefined && viewerInfo.longitude !== undefined
@@ -721,7 +750,16 @@ ApplicationWindow {
                 },
                 { separator: true },
                 { id: "copy", text: qsTr("Copy"), shortcut: "Ctrl+C" },
-                { id: "export", text: qsTr("Export Original…"), shortcut: "Ctrl+S" }
+                { id: "export", text: qsTr("Export Original…"), shortcut: "Ctrl+S" },
+                { separator: true },
+                {
+                    id: "delete",
+                    visible: Boolean(del.available),
+                    enabled: Boolean(del.enabled),
+                    destructive: true,
+                    text: qsTr("Delete…"),
+                    shortcut: "Del"
+                }
             ]
         }
 
@@ -785,6 +823,18 @@ ApplicationWindow {
                 backend.toggleSelected(resolvedIdx)
         } else if (actionId === "clearSelection") {
             backend.clearSelection()
+        } else if (actionId === "delete") {
+            if (gridSingle) {
+                if (resolvedIdx < 0)
+                    return
+                backend.setFocusedIndex(resolvedIdx)
+                if (backend.deleteTarget.compositeKey !== photoContextMenu.targetCompositeKey)
+                    return
+            } else if (photoContextMenu.contextKind === "viewer") {
+                if (!backend.viewerOpen || backend.viewerAsset.compositeKey !== photoContextMenu.targetCompositeKey)
+                    return
+            }
+            win.promptDeleteCurrent()
         }
     }
 
@@ -4014,6 +4064,112 @@ ApplicationWindow {
         }
     }
 
+    // Confirm moving one iCloud photo or video to Recently Deleted (F2.4).
+    Dialog {
+        id: deleteDialog
+        objectName: "deleteDialog"
+        anchors.centerIn: Overlay.overlay
+        contentWidth: 420
+        modal: true
+        closePolicy: Popup.CloseOnEscape
+        enter: null
+        exit: null
+        title: targetIsVideo ? qsTr("Delete Video") : qsTr("Delete Photo")
+        Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        property string targetSourceId: ""
+        property string targetAssetId: ""
+        property string targetFilename: ""
+        property bool targetIsVideo: false
+
+        Connections {
+            target: backend
+            function onCapabilitiesChanged() {
+                if (deleteDialog.opened && !backend.canDelete)
+                    deleteDialog.reject()
+            }
+        }
+
+        onOpened: {
+            deleteCancelButton.forceActiveFocus(Qt.TabFocusReason)
+            deleteCancelButton.Accessible.announce(deleteDialogText.text, Accessible.Assertive)
+        }
+        onAccepted: backend.deleteAsset(targetSourceId, targetAssetId)
+
+        contentItem: ColumnLayout {
+            spacing: 12
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+
+            Label {
+                id: deleteDialogText
+                objectName: "deleteDialogText"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                font.pixelSize: 13
+                font.bold: true
+                textFormat: Text.PlainText
+                text: deleteDialog.targetFilename !== ""
+                      ? qsTr("Move %1 to Recently Deleted?").arg(deleteDialog.targetFilename)
+                      : (deleteDialog.targetIsVideo
+                         ? qsTr("Move this video to Recently Deleted?")
+                         : qsTr("Move this photo to Recently Deleted?"))
+            }
+
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                font.pixelSize: 13
+                color: theme.colors.muted || theme.foreground
+                textFormat: Text.PlainText
+                text: qsTr("This removes it from your iCloud Photos library across your devices. You can recover it from Recently Deleted on iCloud.com or an Apple device for 30 days.")
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 4
+                spacing: 10
+
+                Item { Layout.fillWidth: true }
+
+                SecondaryButton {
+                    id: deleteConfirmButton
+                    objectName: "deleteConfirmButton"
+                    text: qsTr("Delete")
+                    Accessible.description: qsTr("Moves this item to iCloud Recently Deleted")
+                    focusPolicy: Qt.StrongFocus
+                    contentItem: Label {
+                        textFormat: Text.PlainText
+                        text: deleteConfirmButton.text
+                        font: deleteConfirmButton.font
+                        color: theme.colors.red || theme.accent
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        elide: Text.ElideRight
+                    }
+                    Keys.onReturnPressed: clicked()
+                    Keys.onEnterPressed: clicked()
+                    onClicked: deleteDialog.accept()
+                }
+
+                PrimaryButton {
+                    id: deleteCancelButton
+                    objectName: "deleteCancelButton"
+                    text: qsTr("Cancel")
+                    Accessible.description: qsTr("Keeps this item in your library")
+                    focusPolicy: Qt.StrongFocus
+                    Keys.onReturnPressed: clicked()
+                    Keys.onEnterPressed: clicked()
+                    onClicked: deleteDialog.reject()
+                }
+            }
+        }
+    }
+
     // Redacted Debug Log & Cache Info Dialog (D)
     Dialog {
         id: debugDialog
@@ -4251,6 +4407,7 @@ ApplicationWindow {
                             { keys: "1 / 2 / 3 / 4", action: qsTr("Switch Years / Months / Days / All Photos") },
                             { keys: "T", action: qsTr("Switch timeline style") },
                             { keys: "F", action: qsTr("Toggle favorite photo or video (when writes are enabled)") },
+                            { keys: "Del", action: qsTr("Delete photo or video (when writes are enabled)") },
                             { keys: "I", action: qsTr("Show or hide photo info; hold to peek") },
                             { keys: "Menu / Shift+F10", action: qsTr("Open context menu") },
                             { keys: "S", action: qsTr("Toggle sidebar") },

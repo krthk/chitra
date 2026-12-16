@@ -280,5 +280,20 @@
   "Clear Selection": "Clear Selection",
   "Actual Size": "Actual Size",
   "Zoom to Fit": "Zoom to Fit",
-  "Open context menu": "Open context menu"
+  "Open context menu": "Open context menu",
+  "Delete…": "Delete…",
+  "Delete": "Delete",
+  "Delete Photo": "Delete Photo",
+  "Delete Video": "Delete Video",
+  "Move %1 to Recently Deleted?": "Move %1 to Recently Deleted?",
+  "Move this photo to Recently Deleted?": "Move this photo to Recently Deleted?",
+  "Move this video to Recently Deleted?": "Move this video to Recently Deleted?",
+  "This removes it from your iCloud Photos library across your devices. You can recover it from Recently Deleted on iCloud.com or an Apple device for 30 days.": "This removes it from your iCloud Photos library across your devices. You can recover it from Recently Deleted on iCloud.com or an Apple device for 30 days.",
+  "Moves this item to iCloud Recently Deleted": "Moves this item to iCloud Recently Deleted",
+  "Keeps this item in your library": "Keeps this item in your library",
+  "Moved photo to Recently Deleted": "Moved photo to Recently Deleted",
+  "Moved video to Recently Deleted": "Moved video to Recently Deleted",
+  "Could not delete photo from iCloud. Try again.": "Could not delete photo from iCloud. Try again.",
+  "Could not delete video from iCloud. Try again.": "Could not delete video from iCloud. Try again.",
+  "Delete photo or video (when writes are enabled)": "Delete photo or video (when writes are enabled)"
 }

@@ -7,13 +7,13 @@ from pyicloud.services.photos.exceptions import PhotosApiError
 from pyicloud.services.photos.mappers import record_field_value
 
 
-def _record(client: Any, asset_id: str, zone: CKZoneIDReq) -> Any:
+def _record(client: Any, asset_id: str, zone: CKZoneIDReq, *, allow_deleted: bool = False) -> Any:
     response = client.lookup(record_names=[asset_id], zone_id=zone)
     for record in response.records:
         if (getattr(record, "recordName", None) == asset_id
                 and getattr(record, "recordType", None) == "CPLAsset"):
-            if record_field_value(record, "isDeleted") or record_field_value(record, "isExpunged"):
-                raise ValueError("Cannot favorite a deleted asset")
+            if not allow_deleted and (record_field_value(record, "isDeleted") or record_field_value(record, "isExpunged")):
+                raise ValueError("Cannot modify a deleted asset")
             if not record.recordChangeTag:
                 raise ValueError("Asset has no CloudKit change tag")
             return record
@@ -28,9 +28,9 @@ def _conflict(payload: Any) -> bool:
     return any(_conflict(record) for record in payload.get("records", []))
 
 
-def set_favorite(library: Any, asset_id: str, favorite: bool,
-                 *, authorize: Callable[[], bool] = lambda: True) -> None:
-    """Look up a fresh CPLAsset and change only isFavorite in its actual library zone."""
+def _update_int_field(library: Any, asset_id: str, field_name: str, expected_value: int,
+                      *, authorize: Callable[[], bool] = lambda: True) -> None:
+    """Look up a fresh CPLAsset and update a single INT64 field in its actual library zone."""
     zone = CKZoneIDReq(**library.zone_id)
     client = library.all._client
     for attempt in range(2):
@@ -42,7 +42,7 @@ def set_favorite(library: Any, asset_id: str, favorite: bool,
                 recordType="CPLAsset",
                 recordChangeTag=record.recordChangeTag,
                 zoneID=CKZoneID(**library.zone_id),
-                fields={"isFavorite": {"type": "INT64", "value": int(favorite)}},
+                fields={field_name: {"type": "INT64", "value": expected_value}},
             ),
         )
         try:
@@ -55,13 +55,28 @@ def set_favorite(library: Any, asset_id: str, favorite: bool,
                        if getattr(r, "recordName", None) == asset_id
                        and getattr(r, "recordType", None) == "CPLAsset"]
             if not records:
-                raise ValueError("iCloud did not acknowledge the favorite change")
-            confirmed = record_field_value(records[0], "isFavorite")
+                raise ValueError(f"iCloud did not acknowledge the {field_name} change")
+            confirmed = record_field_value(records[0], field_name)
             if confirmed is None:
-                confirmed = record_field_value(_record(client, asset_id, zone), "isFavorite")
-            if confirmed != int(favorite):
-                raise ValueError("iCloud did not confirm the favorite state")
+                confirmed = record_field_value(
+                    _record(client, asset_id, zone, allow_deleted=(field_name == "isDeleted")),
+                    field_name,
+                )
+            if confirmed != expected_value:
+                raise ValueError(f"iCloud did not confirm the {field_name} state")
             return
         except PhotosApiError as exc:
             if attempt or not _conflict(exc.payload):
                 raise
+
+
+def set_favorite(library: Any, asset_id: str, favorite: bool,
+                 *, authorize: Callable[[], bool] = lambda: True) -> None:
+    """Look up a fresh CPLAsset and change only isFavorite in its actual library zone."""
+    _update_int_field(library, asset_id, "isFavorite", int(favorite), authorize=authorize)
+
+
+def delete_asset(library: Any, asset_id: str,
+                 *, authorize: Callable[[], bool] = lambda: True) -> None:
+    """Look up a fresh CPLAsset and set only isDeleted=1 (Recently Deleted, never expunged)."""
+    _update_int_field(library, asset_id, "isDeleted", 1, authorize=authorize)

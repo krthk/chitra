@@ -172,6 +172,11 @@ void Backend::initialize(bool autoStartICloud) {
     connect(this, &Backend::viewerChanged, this, &Backend::favoriteChanged);
     connect(this, &Backend::capabilitiesChanged, this, &Backend::favoriteChanged);
     connect(this, &Backend::catalogUpdated, this, &Backend::favoriteChanged);
+    connect(this, &Backend::focusChanged, this, &Backend::deleteChanged);
+    connect(this, &Backend::viewerChanged, this, &Backend::deleteChanged);
+    connect(this, &Backend::capabilitiesChanged, this, &Backend::deleteChanged);
+    connect(this, &Backend::catalogUpdated, this, &Backend::deleteChanged);
+    connect(this, &Backend::viewChanged, this, &Backend::deleteChanged);
 
     // Keep backend.dateBuckets in sync whenever PhotoRowModel recomputes rows for a new column count.
     connect(&m_rowModel, &PhotoRowModel::columnsChanged, this, &Backend::catalogUpdated);
@@ -353,6 +358,72 @@ void Backend::initialize(bool autoStartICloud) {
             setError(tr("Could not update favorite in iCloud. Try again."));
         }
         // Favorite updates keep their SQLite rowid: a delta read cannot see them.
+        reloadCatalog(ReloadKind::Verify);
+    });
+    connect(m_icloudSource.get(), &ICloudSource::deleteFinished, this, [this](bool ok) {
+        if (m_deleteKey.isEmpty())
+            return;
+        const QString deletedKey = m_deleteKey;
+        const bool wasVideo = m_deleteIsVideo;
+        m_deleteKey.clear();
+        m_deleteIsVideo = false;
+        emit deleteChanged();
+        emit favoriteChanged();
+        if (ok) {
+            m_nav.pruneAsset(deletedKey);
+            emit navigationChanged();
+            if (!m_mapViewerAssets.isEmpty()) {
+                const QString currentKey = m_viewerOpen && m_viewerIndex >= 0 && m_viewerIndex < m_mapViewerAssets.size()
+                    ? m_mapViewerAssets.at(m_viewerIndex).compositeKey()
+                    : QString();
+                bool removedAny = false;
+                for (int i = m_mapViewerAssets.size() - 1; i >= 0; --i) {
+                    if (m_mapViewerAssets.at(i).compositeKey() == deletedKey) {
+                        m_mapViewerAssets.removeAt(i);
+                        removedAny = true;
+                    }
+                }
+                if (removedAny && m_viewerOpen) {
+                    if (m_mapViewerAssets.isEmpty()) {
+                        closeViewer();
+                    } else {
+                        int nextIndex = -1;
+                        if (!currentKey.isEmpty() && currentKey != deletedKey) {
+                            for (int i = 0; i < m_mapViewerAssets.size(); ++i) {
+                                if (m_mapViewerAssets.at(i).compositeKey() == currentKey) {
+                                    nextIndex = i;
+                                    break;
+                                }
+                            }
+                        }
+                        const bool switched = (nextIndex < 0);
+                        m_viewerIndex = switched
+                            ? qBound(0, m_viewerIndex, int(m_mapViewerAssets.size()) - 1)
+                            : nextIndex;
+                        const LightAsset &a = m_mapViewerAssets.at(m_viewerIndex);
+                        m_viewer = AssetLocator{a.compositeKey(), a.localDay, a.captureEpochMs};
+                        if (switched) {
+                            if (!a.isLocal() && canDownload())
+                                requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Display, true);
+                            noteViewerPhoto();
+                            prepareViewerMedia();
+                        }
+                        emit viewerChanged();
+                    }
+                }
+            }
+            if (m_mapController) {
+                m_mapController->pruneDrawerAsset(deletedKey);
+                if (m_activeView == QLatin1String("map"))
+                    m_mapController->loadFromCatalog(!m_hideLocalAssets, false);
+            }
+            setNotice(wasVideo ? tr("Moved video to Recently Deleted") : tr("Moved photo to Recently Deleted"));
+            if (m_loader)
+                m_loader->startAlbumsRead();
+        } else {
+            setError(wasVideo ? tr("Could not delete video from iCloud. Try again.")
+                              : tr("Could not delete photo from iCloud. Try again."));
+        }
         reloadCatalog(ReloadKind::Verify);
     });
     connect(m_icloudSource.get(), &ICloudSource::capabilitiesChanged, this, &Backend::capabilitiesChanged);
@@ -1405,7 +1476,7 @@ QVariantMap Backend::favoriteTarget() const {
     const bool available = m_opts.icloudWrites && canFavorite() && asset.value(QStringLiteral("sourceId")).toString() == QLatin1String("icloud")
         && (m_viewerOpen || m_activeView != QLatin1String("map"));
     asset.insert(QStringLiteral("available"), available);
-    asset.insert(QStringLiteral("enabled"), available && !m_favoriteAsset.isValid());
+    asset.insert(QStringLiteral("enabled"), available && !m_favoriteAsset.isValid() && m_deleteKey.isEmpty());
     asset.insert(QStringLiteral("pending"), m_favoriteAsset.isValid()
         && asset.value(QStringLiteral("compositeKey")).toString() == m_favoriteAsset.key);
     return asset;
@@ -1427,6 +1498,7 @@ void Backend::toggleFavorite() {
     m_rowModel.setFavoriteOverride(m_favoriteAsset, m_favoriteValue);
     emit viewerChanged();
     emit favoriteChanged();
+    emit deleteChanged();
 }
 
 void Backend::clearFavoriteWrite() {
@@ -1435,6 +1507,7 @@ void Backend::clearFavoriteWrite() {
     m_favoriteAcknowledged = false;
     emit viewerChanged();
     emit favoriteChanged();
+    emit deleteChanged();
 }
 
 void Backend::reconcileFavoriteWrite() {
@@ -1444,6 +1517,45 @@ void Backend::reconcileFavoriteWrite() {
     if ((i >= 0 && m_rowModel.assetRef(i).isFavorite() == m_favoriteValue)
         || (i < 0 && m_snapshotComplete))
         clearFavoriteWrite();
+}
+
+QVariantMap Backend::deleteTarget() const {
+    QVariantMap asset = m_viewerOpen ? viewerAsset() : m_rowModel.assetAt(m_focusedIndex);
+    const bool available = m_opts.icloudWrites && canDelete()
+        && asset.value(QStringLiteral("sourceId")).toString() == QLatin1String("icloud")
+        && !asset.value(QStringLiteral("assetId")).toString().isEmpty()
+        && (m_viewerOpen || m_activeView != QLatin1String("map"));
+    asset.insert(QStringLiteral("available"), available);
+    asset.insert(QStringLiteral("enabled"), available && m_deleteKey.isEmpty() && !m_favoriteAsset.isValid());
+    asset.insert(QStringLiteral("pending"), !m_deleteKey.isEmpty()
+        && asset.value(QStringLiteral("compositeKey")).toString() == m_deleteKey);
+    return asset;
+}
+
+void Backend::deleteAsset(const QString &sourceId, const QString &assetId) {
+    if (!m_opts.icloudWrites || !canDelete() || !m_icloudSource
+        || sourceId != QLatin1String("icloud") || assetId.isEmpty()
+        || !m_deleteKey.isEmpty() || m_favoriteAsset.isValid())
+        return;
+    const QString key = sourceId + QLatin1Char('|') + assetId;
+    bool isVideo = false;
+    const QVariantMap cur = m_viewerOpen ? viewerAsset() : m_rowModel.assetAt(m_focusedIndex);
+    if (cur.value(QStringLiteral("compositeKey")).toString() == key) {
+        isVideo = cur.value(QStringLiteral("isVideo")).toBool();
+    } else {
+        const int idx = m_rowModel.indexForKey(key);
+        if (idx >= 0)
+            isVideo = m_rowModel.assetRef(idx).isVideo();
+    }
+    m_deleteKey = key;
+    m_deleteIsVideo = isVideo;
+    if (!m_icloudSource->deleteAsset(assetId)) {
+        m_deleteKey.clear();
+        m_deleteIsVideo = false;
+        return;
+    }
+    emit deleteChanged();
+    emit favoriteChanged();
 }
 
 void Backend::setDebugLogEnabled(bool enabled) {
@@ -3408,6 +3520,11 @@ void Backend::onLibraryCleared() {
     // Nothing of the old library may stay reachable: views, history, details or pixels.
     if (m_favoriteAsset.isValid())
         clearFavoriteWrite();
+    if (!m_deleteKey.isEmpty()) {
+        m_deleteKey.clear();
+        m_deleteIsVideo = false;
+        emit deleteChanged();
+    }
     m_nav = {};
     m_pendingExportAssets.clear();
     if (m_imageProvider)

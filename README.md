@@ -271,6 +271,7 @@ and double-click to switch between fit and full detail.
 | `Ctrl+C` | Copy photo to clipboard (a video is copied as a file) |
 | `Ctrl+S` | Export original photo(s) |
 | `F` | Favorite/unfavorite the current photo or video (iCloud writes enabled) |
+| `Del` | Move the current photo or video to iCloud Recently Deleted after confirmation (iCloud writes enabled) |
 | `Right-click` / `Menu` / `Shift+F10` | Open context menu on a photo in the gallery or viewer |
 | `R` | Refresh library (incremental sync) |
 | `Shift+R` | Pause or resume library updates (also in the sidebar's iCloud menu) |
@@ -295,7 +296,7 @@ Settings live in `~/.local/share/chitra/settings.ini`. They will move to `~/.con
 | `[cache]` `limit_gb=20` | | A fixed cache limit instead of Auto. If the disk runs low, Chitra still uses less |
 | `[cache]` `prepare_previews=false` | | Disable background low-res preview preparation for uncached photos |
 | `[map]` `tile_url=…` | `CHITRA_MAP_TILE_URL` | Use your own map tile server instead of the bundled map |
-| `[icloud]` `writes=true` | `CHITRA_ICLOUD_WRITES=1` | Allow changes to iCloud: favoriting for now. Off by default |
+| `[icloud]` `writes=true` | `CHITRA_ICLOUD_WRITES=1` | Allow changes to iCloud: favoriting and moving a photo to Recently Deleted. Off by default |
 | | `CHITRA_OFFLINE=1` | Start offline without launching `chitra-sync` |
 | | `CHITRA_SYNC_BIN=/path/to/chitra-sync` | Override the path to the `chitra-sync` sidecar binary |
 | `[experimental]` `local_folders=true` | `CHITRA_EXPERIMENTAL_LOCAL_FOLDERS=1` | Browse local folders too (`O`, or `chitra /path/to/folder`). Unfinished and on hold |

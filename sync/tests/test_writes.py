@@ -27,6 +27,7 @@ class CloudKit:
         self.conflicts = 0
         self.failure = None
         self.empty_reply = False
+        self.omit_fields_in_modify = False
         self.before_modify = lambda: None
 
     def record(self):
@@ -50,9 +51,19 @@ class CloudKit:
         operation, = operations
         assert operation.record.recordChangeTag == str(self.tag)
         assert operation.operationType == "update"
-        self.favorite = bool(operation.record.fields.get_value("isFavorite"))
+        fav = operation.record.fields.get_value("isFavorite")
+        if fav is not None:
+            self.favorite = bool(fav)
+        deleted = operation.record.fields.get_value("isDeleted")
+        if deleted is not None:
+            self.deleted = bool(deleted)
         self.tag += 1
-        return SimpleNamespace(records=[] if self.empty_reply else [self.record()])
+        if self.empty_reply:
+            return SimpleNamespace(records=[])
+        if self.omit_fields_in_modify:
+            return SimpleNamespace(records=[CKRecord(recordName="photo", recordType="CPLAsset",
+                                                     recordChangeTag=str(self.tag), fields={})])
+        return SimpleNamespace(records=[self.record()])
 
 
 class FavoriteWritesTests(unittest.TestCase):
@@ -229,6 +240,164 @@ class FavoriteWritesTests(unittest.TestCase):
             release.set()
         self.server._favorite_thread.join(timeout=3)
         self.assertTrue(self.local_favorite())
+
+
+class DeleteWritesTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.out = io.StringIO()
+        self.server = SyncServer(db_path=root / "catalog.db", cache_dir=root / "cache",
+                                 session_dir=root / "session", out_stream=self.out, err_stream=io.StringIO())
+        self.server.db.claim_library("", "synthetic")
+        self.asset = _FakeAsset("photo", "synthetic.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc))
+        self.row = _asset_to_row(self.asset, "PrimarySync")
+        self.server.db.upsert_asset_batch([self.row])
+        self.cloud = CloudKit()
+        self.library = SimpleNamespace(zone_id={"zoneName": "PrimarySync", "ownerRecordName": "owner"},
+                                       all=SimpleNamespace(_client=self.cloud))
+        self.server._libraries = {"primary": self.library}
+        self.server._auth_ready.set()
+        self.server.handle_command({"cmd": "hello", "id": 1, "icloud_writes": True})
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.tmp.cleanup()
+
+    def send(self, **fields):
+        self.server.handle_command({"cmd": "delete_asset", "id": 2, "source_id": "icloud",
+                                    "asset_id": "photo", **fields})
+        if self.server._delete_thread:
+            self.server._delete_thread.join(timeout=3)
+            self.assertFalse(self.server._delete_thread.is_alive())
+        return [e for e in _parse_events(self.out) if e.get("event") == "delete_result"][-1]
+
+    def local_deleted(self):
+        with self.server.db._lock:
+            return bool(self.server.db._conn.execute(
+                "SELECT is_deleted FROM assets WHERE source_id='icloud' AND asset_id='photo'").fetchone()[0])
+
+    def test_photo_and_video_primary_and_shared_library_soft_delete(self):
+        for zone, video in (("PrimarySync", False), ("SharedSync-synthetic", True)):
+            with self.subTest(zone=zone):
+                self.cloud.deleted = False
+                self.library.zone_id["zoneName"] = zone
+                self.server.db.upsert_asset_batch([dataclasses.replace(self.row, zone_name=zone,
+                                                                      is_deleted=False,
+                                                                      item_type="video" if video else "image")])
+                self.assertTrue(self.send()["ok"])
+                self.assertTrue(self.local_deleted())
+                _, operations, zid, atomic = [c for c in self.cloud.calls if c[0] == "modify"][-1]
+                op, = operations
+                self.assertEqual(zid.zoneName, zone)
+                self.assertEqual(zid.ownerRecordName, "owner")
+                self.assertTrue(atomic)
+                self.assertEqual(op.operationType, "update")
+                record = op.record.model_dump(exclude_none=True)
+                self.assertEqual(record["recordName"], "photo")
+                self.assertEqual(record["recordType"], "CPLAsset")
+                # Only sets isDeleted=1 (Recently Deleted), never expunges or mutates other fields.
+                self.assertEqual(set(record["fields"]), {"isDeleted"})
+                self.assertEqual(record["fields"]["isDeleted"]["value"], 1)
+        self.assertTrue(any(e.get("event") == "catalog_batch" and e.get("deleted") == 1
+                            for e in _parse_events(self.out)))
+
+    def test_confirmation_fallback_lookup_handles_deleted_record_when_modify_omits_fields(self):
+        self.cloud.omit_fields_in_modify = True
+        self.assertTrue(self.send()["ok"])
+        self.assertTrue(self.local_deleted())
+        self.assertEqual([c[0] for c in self.cloud.calls], ["lookup", "modify", "lookup"])
+
+    def test_record_conflict_refetches_and_retries_once(self):
+        self.cloud.conflicts = 1
+        self.assertTrue(self.send()["ok"])
+        self.assertEqual([c[0] for c in self.cloud.calls], ["lookup", "modify", "lookup", "modify"])
+        self.assertTrue(self.local_deleted())
+
+    def test_second_conflict_and_network_failure_leave_catalog_unchanged_then_recover(self):
+        for conflict in (True, False):
+            with self.subTest(conflict=conflict):
+                self.cloud.calls.clear()
+                self.cloud.conflicts = 2 if conflict else 0
+                self.cloud.failure = None if conflict else ConnectionError("offline")
+                self.assertFalse(self.send()["ok"])
+                self.assertFalse(self.local_deleted())
+                self.assertEqual(len([c for c in self.cloud.calls if c[0] == "modify"]), 2 if conflict else 1)
+        self.cloud.failure = None
+        self.assertTrue(self.send()["ok"])
+        self.assertTrue(self.local_deleted())
+
+    def test_unavailable_malformed_shared_album_and_unknown_targets_never_delete(self):
+        cases = [{"source_id": "icloud_shared"}, {"source_id": "local:test"}, {"asset_id": "missing"},
+                 {"asset_id": ""}, {"asset_id": ["photo"]}]
+        for fields in cases:
+            self.assertFalse(self.send(**fields)["ok"])
+        self.server._icloud_writes = False
+        self.assertFalse(self.send()["ok"])
+        self.server._icloud_writes = True
+        self.server._auth_ready.clear()
+        self.assertFalse(self.send()["ok"])
+        self.assertFalse(self.cloud.calls)
+        self.assertFalse(self.local_deleted())
+
+    def test_already_deleted_and_empty_acknowledgement_fail(self):
+        self.cloud.deleted = True
+        self.assertFalse(self.send()["ok"])
+        self.assertFalse(any(c[0] == "modify" for c in self.cloud.calls))
+        self.cloud.deleted = False
+        self.cloud.empty_reply = True
+        self.assertFalse(self.send()["ok"])
+        self.assertFalse(self.local_deleted())
+
+    def test_inflight_sync_cannot_resurrect_a_confirmed_delete(self):
+        self.server._favorite_sync_active = True
+        self.assertTrue(self.send()["ok"])
+        self.server._upsert_asset_batch([dataclasses.replace(self.row, is_deleted=False)])
+        self.assertTrue(self.local_deleted())
+        # Next sync reads fresh server state: a photo restored on another device returns.
+        with patch.object(self.server, "_ensure_libraries", return_value={}):
+            self.server._run_sync("incremental")
+        self.server._upsert_asset_batch([dataclasses.replace(self.row, is_deleted=False)])
+        self.assertFalse(self.local_deleted())
+
+    def test_expired_auth_revokes_capabilities_and_preserves_local_data(self):
+        self.cloud.failure = PhotosAuthError("forbidden")
+        self.assertFalse(self.send()["ok"])
+        self.assertFalse(self.server.capabilities()["canDelete"])
+        self.assertFalse(self.server.capabilities()["canFavorite"])
+        self.assertFalse(self.local_deleted())
+
+    def test_sign_out_during_lookup_prevents_the_modify_call(self):
+        original = self.cloud.lookup
+        def expire(**kwargs):
+            result = original(**kwargs)
+            self.server._auth_ready.clear()
+            return result
+        self.cloud.lookup = expire
+        self.assertFalse(self.send()["ok"])
+        self.assertFalse(any(c[0] == "modify" for c in self.cloud.calls))
+        self.assertFalse(self.local_deleted())
+
+    def test_concurrent_delete_or_favorite_rejected_with_write_busy(self):
+        entered, release = threading.Event(), threading.Event()
+        def hold():
+            entered.set()
+            release.wait(timeout=3)
+        self.cloud.before_modify = hold
+        try:
+            self.server.handle_command({"cmd": "delete_asset", "id": 7, "source_id": "icloud", "asset_id": "photo"})
+            self.assertTrue(entered.wait(timeout=3))
+            self.server.handle_command({"cmd": "delete_asset", "id": 8, "source_id": "icloud", "asset_id": "photo"})
+            self.server.handle_command({"cmd": "set_favorite", "id": 9, "source_id": "icloud",
+                                        "asset_id": "photo", "favorite": True})
+            res8 = [e for e in _parse_events(self.out) if e.get("id") == 8][-1]
+            res9 = [e for e in _parse_events(self.out) if e.get("id") == 9][-1]
+            self.assertEqual(res8["code"], "write_busy")
+            self.assertEqual(res9["code"], "write_busy")
+        finally:
+            release.set()
+        self.server._delete_thread.join(timeout=3)
+        self.assertTrue(self.local_deleted())
 
 
 if __name__ == "__main__":

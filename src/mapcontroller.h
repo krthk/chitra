@@ -206,6 +206,7 @@ public:
     Q_INVOKABLE void activateCluster(int clusterIndex);
     Q_INVOKABLE void openVisiblePhotosDrawer();
     Q_INVOKABLE void closeDrawer();
+    void pruneDrawerAsset(const QString &compositeKey);
     Q_INVOKABLE void openDrawerPhoto(int index);
     Q_INVOKABLE QStringList visibleCoverKeys() const;
     Q_INVOKABLE QVariantList searchPlaces(const QString &query) const;

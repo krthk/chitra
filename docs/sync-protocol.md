@@ -1,4 +1,4 @@
-# Sync Protocol v6 (`chitra` ↔ `chitra-sync`)
+# Sync Protocol v7 (`chitra` ↔ `chitra-sync`)
 
 The contract between the UI process (`chitra`, `src/syncbridge.cpp`) and the sidecar
 (`chitra-sync serve`, `sync/src/chitra_sync/server.py`). The UI never talks to Apple;
@@ -25,6 +25,7 @@ the sidecar's scale behaviour are in [architecture.md §6](architecture.md#6-sid
 | 4 | `preview_source` download tier for bounded library preview preparation |
 | 5 | `set_favorite`; correlated `favorite_result` |
 | 6 | `clear_library`; `library_cleared`; the `account_mismatch` and `clearing_library` states |
+| 7 | `delete_asset`; correlated `delete_result`; `canDelete` capability |
 
 Versions only **add** commands, events and fields. Both ends ignore events, commands'
 extra fields and event fields they don't know, so either side can be older:
@@ -86,19 +87,22 @@ returns; pending lookups are coalesced rather than spawning unbounded workers.
 | `fetch_assets` | `tier`: `thumb` \| `preview_source` \| `display` \| `original` \| `video`, `asset_ids`, `priority`: `high` \| `normal` | Queue downloads (see the download queue in architecture.md §6) |
 | `cancel_fetches` | `tier`, `asset_ids` | Drop queued downloads the UI no longer needs |
 | `set_favorite` | `source_id`: `icloud`, `asset_id`, `favorite` (bool) | v5. Favorite/unfavorite one photo or video; see write rules below |
+| `delete_asset` | `source_id`: `icloud`, `asset_id` | v7. Soft-delete one photo or video to iCloud Recently Deleted (`CPLAsset.isDeleted = 1`, never expunged) |
 | `shutdown` | — | Reply `shutdown`, finish in-flight work, checkpoint the WAL and exit 0 |
 
-The `set_favorite` write (v5) takes `source_id: "icloud"`, one `asset_id`, and a strict
-boolean `favorite`. It changes only `CPLAsset.isFavorite`, using a fresh lookup and its
-change tag in the asset’s actual PrimarySync or SharedSync library zone. Shared Albums
-(`icloud_shared`), local sources, deleted records and malformed requests are refused.
-Only one favorite request may be in flight; a second is rejected with `write_busy`.
-A record conflict is refetched and retried once; transport errors are never retried.
-The catalog is updated only after iCloud acknowledges the requested flag. Confirmed
-writes override stale records already fetched by an in-flight sync; the next sync
-reads authoritative server state again. No cached media or visibility flags change.
+The `set_favorite` (v5) and `delete_asset` (v7) writes take `source_id: "icloud"` and one
+`asset_id` (plus a strict boolean `favorite` for `set_favorite`). Each changes only its single
+`CPLAsset` field (`isFavorite` or `isDeleted = 1`) using a fresh lookup and its change tag in the
+asset’s actual PrimarySync or SharedSync library zone. Shared Albums (`icloud_shared`), local
+sources, already-deleted records and malformed requests are refused. Only one write request may be
+in flight at a time; a concurrent write is rejected with `write_busy`. A record conflict is
+refetched and retried once; transport errors are never retried. The catalog is updated only after
+iCloud acknowledges the change. Confirmed writes override stale records already fetched by an
+in-flight sync; the next sync reads authoritative server state again. `delete_asset` never sets
+`isExpunged` and never removes local cached files (recovery stays in iCloud Recently Deleted until
+permanent removal).
 
-Other iCloud writes (hide, delete, upload, albums)
+Other iCloud writes (hide, upload, albums)
 arrive in P2 as new commands, each gated by its capability below.
 
 ## Events (`chitra-sync` → `chitra`)
@@ -118,6 +122,7 @@ requests, and stops requesting further batches while hidden, paused or offline.
 |---|---|---|
 | `hello` | `id`, `protocol` (the sidecar's version), `ok` | Handshake reply |
 | `favorite_result` | `id`, `source_id`, `asset_id`, `favorite`, `ok` (bool), `code` on failure | v5. One terminal result for `set_favorite`; replies echo the request identity and desired state |
+| `delete_result` | `id`, `source_id`, `asset_id`, `ok` (bool), `code` on failure | v7. One terminal result for `delete_asset`; replies echo the request identity |
 | `capabilities` | `canFavorite`, `canHide`, `canDelete`, `canUpload`, `canAlbums` (bools) | v2. The writes the UI may offer right now. See below |
 | `auth_state` | `state`: `authenticated` \| `needs_login` \| `needs_2fa` \| `adp_blocked` \| `session_expired` \| `offline` \| `account_mismatch` \| `clearing_library` (both v6), `apple_id`, `hint` | Session state for the sign-in, 2FA and status UI. `authenticated` makes the UI start an incremental sync |
 | `sync_progress` | `zone`, `synced`, `total`, `phase`: `crawl` \| `changes` \| `albums` \| `idle` | Status-bar progress, throttled. `idle` ends a sync, including one that failed |
@@ -162,8 +167,8 @@ A capability is true only when all of these hold:
    else `writes` under `[icloud]` in `settings.ini`; off by default) and sends it with `hello`.
 2. **The session is usable**: signed in, not expired, not offline, not blocked by
    Advanced Data Protection.
-3. **The sidecar implements that write.** Only `canFavorite` is implemented today.
-   Hide, delete, upload and albums remain false. `WRITE_SUPPORT` in `server.py`
+3. **The sidecar implements that write.** `canFavorite` and `canDelete` are implemented today.
+   Hide, upload and albums remain false. `WRITE_SUPPORT` in `server.py`
    declares the implemented commands.
 
 When it is sent: after every `hello`, and right after every `auth_state` event. So the UI

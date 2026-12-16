@@ -298,10 +298,11 @@ for line in sys.stdin:
     cmd = message.get("cmd")
     if cmd == "hello":
         can_write = message.get("icloud_writes") is True
-        emit({{"event": "hello", "id": message["id"], "protocol": 6, "ok": True}})
+        emit({{"event": "hello", "id": message["id"], "protocol": 7, "ok": True}})
     elif cmd == "auth_resume":
         emit({{"event": "auth_state", "state": auth_state}})
-        emit({{"event": "capabilities", "canFavorite": can_write and auth_state == "authenticated"}})
+        allowed = can_write and auth_state == "authenticated"
+        emit({{"event": "capabilities", "canFavorite": allowed, "canDelete": allowed}})
     elif cmd in ("sync", "sync_start"):
         if auth_state == "authenticated":
             emit({{"event": "sync_progress", "zone": "PrimarySync", "synced": 0, "total": 0, "phase": "idle"}})
@@ -343,11 +344,26 @@ for line in sys.stdin:
             "favorite": message["favorite"],
             "ok": ok,
         }})
+    elif cmd == "delete_asset":
+        ok = can_write and auth_state == "authenticated" and db is not None and message.get("source_id") == "icloud"
+        if ok:
+            with sqlite3.connect(db) as conn:
+                conn.execute(
+                    "UPDATE assets SET is_deleted=1 WHERE source_id=? AND asset_id=?",
+                    (message["source_id"], message["asset_id"]),
+                )
+        emit({{
+            "event": "delete_result",
+            "id": message["id"],
+            "source_id": message["source_id"],
+            "asset_id": message["asset_id"],
+            "ok": ok,
+        }})
     elif cmd == "sign_out":
         auth_state = "needs_login"
         can_write = False
         emit({{"event": "auth_state", "state": "needs_login"}})
-        emit({{"event": "capabilities", "canFavorite": False}})
+        emit({{"event": "capabilities", "canFavorite": False, "canDelete": False}})
     elif cmd == "shutdown":
         emit({{"event": "shutdown", "id": message.get("id", 0), "ok": True}})
         break
