@@ -2423,55 +2423,17 @@ ApplicationWindow {
                                                     }
                                                 }
 
-                                                Loader {
-                                                    id: uploadBadge
-                                                    readonly property string uploadState: tile.tileData && tile.tileData.sourceId === "upload"
+                                                // One corner badge: a placeholder's upload state, or a favorite's heart
+                                                // (a placeholder is never a favorite). Its components are shared by every
+                                                // tile, so a tile without a badge costs one inactive Loader.
+                                                TileCornerBadge {
+                                                    uploadState: tile.tileData && tile.tileData.sourceId === "upload"
                                                         ? (backend.uploads.tileStates[tile.tileData.assetId] || "waiting") : ""
-                                                    active: uploadState !== ""
+                                                    active: uploadState !== "" || Boolean(tile.tileData && tile.tileData.isFavorite)
                                                     anchors.bottom: parent.bottom
                                                     anchors.right: parent.right
                                                     anchors.margins: 5
-                                                    sourceComponent: Rectangle {
-                                                        objectName: "tileUploadBadge"
-                                                        readonly property bool failed: uploadBadge.uploadState === "failed"
-                                                        width: 20
-                                                        height: 20
-                                                        radius: 10
-                                                        color: failed ? (theme.colors.red || theme.accent) : "#B3000000"
-                                                        Accessible.role: Accessible.StaticText
-                                                        Accessible.name: failed ? qsTr("Upload failed")
-                                                            : uploadBadge.uploadState === "uploading" ? qsTr("Uploading")
-                                                            : uploadBadge.uploadState === "paused" ? qsTr("Upload paused") : qsTr("Waiting to upload")
-                                                        Label {
-                                                            anchors.centerIn: parent
-                                                            text: parent.failed ? "!" : "↑"
-                                                            font.pixelSize: 12
-                                                            font.bold: true
-                                                            color: "#FFFFFF"
-                                                            opacity: uploadBadge.uploadState === "uploading" || parent.failed ? 1
-                                                                   : uploadBadge.uploadState === "paused" ? 0.45 : 0.75
-                                                            Accessible.ignored: true
-                                                        }
-                                                    }
-                                                }
-
-                                                Loader {
-                                                    active: Boolean(tile.tileData && tile.tileData.isFavorite)
-                                                    anchors.bottom: parent.bottom
-                                                    anchors.right: parent.right
-                                                    anchors.margins: 5
-                                                    sourceComponent: Rectangle {
-                                                        width: 20
-                                                        height: 20
-                                                        radius: 10
-                                                        color: "#B3000000"
-                                                        Label {
-                                                            anchors.centerIn: parent
-                                                            text: "♥"
-                                                            font.pixelSize: 11
-                                                            color: "#FFFFFF"
-                                                        }
-                                                    }
+                                                    sourceComponent: uploadState !== "" ? tileUploadBadge : tileFavoriteBadge
                                                 }
 
                                                 // Drag-out (#2): a plain drag past the threshold drags this photo, or
@@ -4825,6 +4787,52 @@ ApplicationWindow {
                 text: qsTr("Press Esc to close")
                 font.pixelSize: 12
                 color: theme.colors.muted || theme.foreground
+            }
+        }
+    }
+
+    // A grid tile's corner badge and the two badges it shows, shared by every tile.
+    component TileCornerBadge: Loader {
+        property string uploadState
+    }
+    Component {
+        id: tileUploadBadge
+        Rectangle {
+            objectName: "tileUploadBadge"
+            readonly property string uploadState: (parent as TileCornerBadge)?.uploadState ?? ""
+            readonly property bool failed: uploadState === "failed"
+            width: 20
+            height: 20
+            radius: 10
+            color: failed ? (theme.colors.red || theme.accent) : "#B3000000"
+            Accessible.role: Accessible.StaticText
+            Accessible.name: failed ? qsTr("Upload failed")
+                : uploadState === "uploading" ? qsTr("Uploading")
+                : uploadState === "paused" ? qsTr("Upload paused") : qsTr("Waiting to upload")
+            Label {
+                anchors.centerIn: parent
+                text: parent.failed ? "!" : "↑"
+                font.pixelSize: 12
+                font.bold: true
+                color: "#FFFFFF"
+                opacity: parent.uploadState === "uploading" || parent.failed ? 1
+                       : parent.uploadState === "paused" ? 0.45 : 0.75
+                Accessible.ignored: true
+            }
+        }
+    }
+    Component {
+        id: tileFavoriteBadge
+        Rectangle {
+            width: 20
+            height: 20
+            radius: 10
+            color: "#B3000000"
+            Label {
+                anchors.centerIn: parent
+                text: "♥"
+                font.pixelSize: 11
+                color: "#FFFFFF"
             }
         }
     }
