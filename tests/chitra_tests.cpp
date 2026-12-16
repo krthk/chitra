@@ -2824,7 +2824,12 @@ private slots:
                                    "[icloud]\n[\"other\"]\nwrites = true\n",
                                    "[icloud]\n[[presets]]\nwrites = true\n",
                                    "[map]\nlist = [\n  [\"x\"],\n  '''\n[icloud]\nwrites = true\n''', \"]\", # ]\n]\n",
-                                   "[map]\nlist = [ \"\"\"\n]\n[icloud]\nwrites = true\n\"\"\" ]\n"}) {
+                                   "[map]\nlist = [ \"\"\"\n]\n[icloud]\nwrites = true\n\"\"\" ]\n",
+                                   "[map]\nlist = [ # ] in a comment\n  \"]\", 'x]',\n[icloud]\nwrites = true\n]\n",
+                                   "[map]\nt = { s = \"\"\"\n[icloud]\nwrites = true\n\"\"\" }\n",
+                                   "\"notes\" = \"\"\"\n[icloud]\nwrites = true\n\"\"\"\n",
+                                   "\"n\\u006ftes\" = '''\n[icloud]\nwrites = true\n'''\n",
+                                   "[map]\ns = \"\"\"a \\\"\"\"\n[icloud]\nwrites = true\n\"\"\"\"\n"}) {
             v = config::resolve(sneaky);
             QVERIFY2(!v.value("icloud.writes").toBool(), sneaky);
             QVERIFY2(!v.warnings.isEmpty(), sneaky);
@@ -2835,6 +2840,10 @@ private slots:
         QCOMPARE(v.value("map.tiles_enabled"), QVariant(false));
         QVERIFY(v.value("cache.limit_gb").isNull());
         QCOMPARE(v.warnings.size(), 1); // unknown setting map."cache.limit_gb"
+        // Escapes in quoted keys are decoded: "\u0077rites" is writes.
+        v = config::resolve("[icloud]\n\"\\u0077rites\" = true\n");
+        QCOMPARE(v.value("icloud.writes"), QVariant(true));
+        QVERIFY(v.warnings.isEmpty());
         // After the multi-line string ends, settings count again.
         v = config::resolve("[map]\nnotes = \"\"\"\nx\n\"\"\"\n[icloud]\nwrites = true\n");
         QCOMPARE(v.value("icloud.writes"), QVariant(true));
@@ -3021,10 +3030,10 @@ private slots:
         QTemporaryDir quoted;
         const QString ini3 = quoted.filePath("settings.ini"), path3 = quoted.filePath("config.toml");
         { QSettings s(ini3, QSettings::IniFormat); s.setValue("icloud/writes", true); }
-        { QFile f(path3); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("[icloud]\n\"writes\" = false\n"); }
+        { QFile f(path3); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("[icloud]\n\"\\u0077rites\" = false\n"); }
         v = config::load(path3, ini3);
         QCOMPARE(v.value("icloud.writes"), QVariant(false));
-        QCOMPARE(config::readText(path3), QString("[icloud]\n\"writes\" = false\n"));
+        QCOMPARE(config::readText(path3), QString("[icloud]\n\"\\u0077rites\" = false\n"));
         QVERIFY(!QSettings(ini3, QSettings::IniFormat).contains("icloud/writes"));
 
         // config.toml can't be saved (its directory is read-only): settings.ini keeps the
@@ -3834,6 +3843,22 @@ private slots:
         chitra::CacheManager cache(&db, opts.cacheDir);
         QVERIFY(!cache.storeBytes("additional", chitra::CacheTier::Thumb, "jpg", QByteArray(1024 * 1024, 'x')).isEmpty());
         QTRY_COMPARE_WITH_TIMEOUT(backend.cacheThumbMb(), (22000.0 + 1024 * 1024) / (1024 * 1024), 15000);
+    }
+
+    // A config.toml that can't be read at startup hides the user's cache limit; Auto could
+    // be far below it, so nothing is evicted until the file can be read.
+    void cacheLimitWaitsForAnUnreadableConfig() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        seedCapLibrary(opts.dataDir, opts.cacheDir);
+        writeConfig(opts, "[cache]\nlimit_gb = 1\n");
+        QVERIFY(QFile::setPermissions(opts.configPath, QFileDevice::WriteOwner));
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QTest::qWait(500); // long enough for a startup cache pass to report its limit
+        QCOMPARE(backend.cacheLimitInForceGb(), 0.0);
+        QVERIFY(QFile::setPermissions(opts.configPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+        QTRY_COMPARE(backend.cacheLimitInForceGb(), 1.0);
+        QCOMPARE(backend.cacheLimitGb(), 1);
     }
 
     void backendCacheLimitSetterPersists() {

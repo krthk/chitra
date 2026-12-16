@@ -693,6 +693,9 @@ private:
     int m_thumbFiles = 0;
     int m_thumbKeptSinceDay = 0;
     std::optional<qint64> m_cacheLimitFixedBytes; // unset: Auto
+    // config.toml couldn't be read at startup, so the user's cache limit isn't known yet:
+    // nothing is evicted until it is (Auto could be far below a fixed limit).
+    bool m_cacheLimitUnknown = false;
     // icloud.writes (F0.6): the switch every iCloud write sits behind, read at startup. The
     // sidecar combines it with session health into the capabilities the UI offers.
     bool m_icloudWrites = false;

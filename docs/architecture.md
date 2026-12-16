@@ -427,7 +427,7 @@ parsing, validation and saving all read it. Precedence is **environment variable
 - **Live edits.** A watch on the file and its directory (editors save by renaming a new
   file over the old one) reloads it off the GUI thread; only the newest read is applied,
   and none that started before a change made in the app. A file that can't be read keeps
-  the settings in force. The cache limit and map tiles apply at once; the other settings
+  the settings in force; if it can't be read at startup, nothing is evicted until it can. The cache limit and map tiles apply at once; the other settings
   at the next start.
 - **Moving from `settings.ini`.** At startup, user settings an older Chitra kept in
   `settings.ini` move into `config.toml` once: keys the file doesn't set yet are added,

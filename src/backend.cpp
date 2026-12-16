@@ -139,6 +139,7 @@ void Backend::initialize(bool autoStartICloud) {
                                            : config::load(m_opts.configPath, iniPath);
     m_icloudWrites = m_config.value(QStringLiteral("icloud.writes")).toBool();
     m_cacheLimitFixedBytes = cachelimit::fixedBytes(m_config.value(QStringLiteral("cache.limit_gb")));
+    m_cacheLimitUnknown = m_config.readFailed && !m_cacheLimitFixedBytes; // settings.ini may still say
     for (const QString &line : std::as_const(m_config.log))
         appendDebugLog(line);
     if (!m_opts.configPath.isEmpty()) {
@@ -1620,6 +1621,7 @@ void Backend::setCacheLimitGb(int gb) {
         return;
     saveSetting(QStringLiteral("cache.limit_gb"), wanted > 0 ? QVariant(double(wanted)) : QVariant());
     m_cacheLimitFixedBytes = cachelimit::fixedBytes(wanted);
+    m_cacheLimitUnknown = false; // the user just chose it
     emit cacheChanged();
     runCacheLimitEnforce();
 }
@@ -1649,7 +1651,7 @@ void Backend::scheduleCacheLimitEnforce() {
 // and the oldest thumbnails only when they are over their share. Under the limit,
 // a pass is one read of cache_entries on its own connection and one statvfs.
 void Backend::runCacheLimitEnforce() {
-    if (!m_db.isOpen())
+    if (!m_db.isOpen() || m_cacheLimitUnknown)
         return;
     if (m_budgetEnforceRunning) {
         m_budgetEnforcePending = true;
@@ -3663,8 +3665,10 @@ void Backend::applyConfig(const config::Values &values) {
         return;
     }
     const QVariant limit = values.value(QStringLiteral("cache.limit_gb"));
-    const bool limitChanged = limit != m_config.value(QStringLiteral("cache.limit_gb"));
+    const bool limitChanged =
+        m_cacheLimitUnknown || limit != m_config.value(QStringLiteral("cache.limit_gb"));
     m_config.values = values.values;
+    m_cacheLimitUnknown = false;
     if (limitChanged) {
         m_cacheLimitFixedBytes = cachelimit::fixedBytes(limit);
         emit cacheChanged();

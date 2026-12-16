@@ -58,21 +58,8 @@ struct Line {
 };
 
 // A key: bare words, or quoted ones ("writes" means writes), joined by dots.
-const QString kSegment = QStringLiteral(R"((?:[A-Za-z0-9_-]+|"[^"\\]*"|'[^']*'))");
+const QString kSegment = QStringLiteral(R"((?:[A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*'))");
 const QString kKey = QStringLiteral(R"(%1(?:\s*\.\s*%1)*)").arg(kSegment);
-
-// The dotted name a key stands for. A quoted part with a dot in it names something no
-// setting is called, so it keeps its quotes and stays unknown.
-QString normalizeKey(const QString &key) {
-    static const QRegularExpression segment(kSegment);
-    QStringList parts;
-    for (auto it = segment.globalMatch(key); it.hasNext();) {
-        const QString part = it.next().captured(0);
-        const bool quoted = part.startsWith(u'"') || part.startsWith(u'\'');
-        parts << (quoted && !part.contains(u'.') ? part.mid(1, part.size() - 2) : part);
-    }
-    return parts.join(u'.');
-}
 
 bool restIsComment(const QString &line, qsizetype pos) {
     while (pos < line.size() && (line.at(pos) == u' ' || line.at(pos) == u'\t' || line.at(pos) == u'\r'))
@@ -123,8 +110,36 @@ std::optional<QString> basicString(const QString &line, qsizetype pos, qsizetype
     return std::nullopt;
 }
 
+// The dotted name a key stands for, with quoted parts decoded ("\u0077rites" is writes).
+// A quoted part with a dot in it, or an escape that isn't valid, names something no
+// setting is called, so it keeps its quotes and stays unknown.
+QString normalizeKey(const QString &key) {
+    static const QRegularExpression segment(kSegment);
+    QStringList parts;
+    for (auto it = segment.globalMatch(key); it.hasNext();) {
+        const QString part = it.next().captured(0);
+        std::optional<QString> name = part;
+        if (part.startsWith(u'"')) {
+            qsizetype end = 0;
+            name = basicString(part, 0, &end);
+        } else if (part.startsWith(u'\'')) {
+            name = part.mid(1, part.size() - 2);
+        }
+        parts << (name && !(part != *name && name->contains(u'.')) ? *name : part);
+    }
+    return parts.join(u'.');
+}
+
 // Follows a TOML value Chitra doesn't read (an array or a multi-line string) across
 // lines: its strings, escapes, comments and nested brackets, until it ends.
+// TOML lets a multi-line string end in one or two quotes of its own: """a"""" is a".
+qsizetype extraQuotes(const QString &line, qsizetype pos, QChar quote) {
+    qsizetype n = 0;
+    while (n < 2 && pos + n < line.size() && line.at(pos + n) == quote)
+        ++n;
+    return n;
+}
+
 struct Span {
     enum In { Code, Basic, Literal, MultiBasic, MultiLiteral } in = Code;
     int depth = 0;
@@ -138,7 +153,7 @@ struct Span {
                 if (at.startsWith(u'\\'))
                     ++i;
                 else if (in == MultiBasic ? at.startsWith(u"\"\"\"") : at.startsWith(u'"')) {
-                    i += in == MultiBasic ? 2 : 0;
+                    i += in == MultiBasic ? 2 + extraQuotes(line, i + 3, u'"') : 0;
                     in = Code;
                     if (depth == 0)
                         return true;
@@ -147,7 +162,7 @@ struct Span {
             case Literal:
             case MultiLiteral:
                 if (in == MultiLiteral ? at.startsWith(u"'''") : at.startsWith(u'\'')) {
-                    i += in == MultiLiteral ? 2 : 0;
+                    i += in == MultiLiteral ? 2 + extraQuotes(line, i + 3, u'\'') : 0;
                     in = Code;
                     if (depth == 0)
                         return true;
