@@ -187,6 +187,12 @@ class QaGateTests(unittest.TestCase):
         self.assertEqual(qa.ctest_parallelism(24), 6)
         self.assertEqual(qa.ctest_parallelism(128), 8)
 
+    def test_sanitizer_suites_get_a_hang_guard_with_room(self):
+        # The sanitizer UI suite passed at 179.9 s of a 180 s guard on a hosted runner (#247).
+        self.assertEqual(qa.suite_timeout("pr"), 180)
+        self.assertEqual(qa.suite_timeout("sanitizer"), 360)
+        self.assertEqual(qa.suite_timeout("release"), 600)
+
     def test_no_test_overrides_the_profile_time_limit(self):
         # A TIMEOUT property beats ctest --timeout: it capped the release matrix at 180 s, not 600 (#95).
         self.assertNotRegex((ROOT / "CMakeLists.txt").read_text(), r"TIMEOUT \d")
