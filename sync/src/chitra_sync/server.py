@@ -763,6 +763,7 @@ class SyncServer:
         self._out_lock = previous._out_lock if previous else threading.Lock()
         self._retired = False
         self._session_guard: SessionGuard | None = None
+        self._api_guard: SessionGuard | None = None  # the claim the open session (_api) signed in under
         self._state_lock = threading.Lock()
         self._lib_lock = threading.Lock()
         self._stop_event = threading.Event()
@@ -1291,15 +1292,14 @@ class SyncServer:
         ``guard`` is the claim the sign-in started under; a newer sign-in has taken over if
         it isn't current any more, and this one opens nothing.
         """
-        with self._state_lock:
-            if self._session_guard is not guard or self._retired:
-                return
-        mine = self.db.claim_library(_account_id(api), redact_email(self._apple_id), replace=replace_library)
-        with self._session_lock:
+        with self._session_lock:  # a newer sign-in claims the session before this, or after it
             with self._state_lock:
                 if self._session_guard is not guard or self._retired:
                     return
+            mine = self.db.claim_library(_account_id(api), redact_email(self._apple_id), replace=replace_library)
+            with self._state_lock:
                 self._api = api if mine else None
+                self._api_guard = guard if mine else None
                 self._mismatched_api = None if mine else api
                 self._unverified_api = None
                 self._libraries.clear()
@@ -1316,35 +1316,32 @@ class SyncServer:
         if mine:
             self._uploader.kick()
             # canAlbums waits for the libraries, which a paused library never syncs to open.
-            discovery = threading.Thread(target=self._discover_after_sign_in, args=(api, guard), daemon=True,
-                                         name="chitra-discovery")
+            discovery = threading.Thread(target=self._discover_after_sign_in, daemon=True, name="chitra-discovery")
             self._discovery_thread = discovery
             discovery.start()
 
-    def _discover_after_sign_in(self, api: Any, guard: SessionGuard | None) -> None:
+    def _discover_after_sign_in(self) -> None:
         """Open the libraries; a failure that ends the session ends it as a sync's would."""
         try:
             self._ensure_libraries()
         except Exception as exc:
-            if not self._report_discovery_failure(api, guard, exc):
+            if not self._report_discovery_failure(exc):
                 # offline or a glitch: the next sync or write tries again, and reports it
                 self._log(f"Library discovery after sign-in failed: {exc}")
 
-    def _current_session(self) -> tuple[Any, SessionGuard | None]:
-        with self._state_lock:
-            return self._api, self._session_guard
-
-    def _report_discovery_failure(self, api: Any, guard: SessionGuard | None, exc: Exception) -> bool:
+    def _report_discovery_failure(self, exc: Exception) -> bool:
         """End the session a discovery failed for, if ``exc`` says to; whether it did.
 
-        Only while that session is still current: a sign-in that started meanwhile has its own
-        state to report, and the check and the report take turns with it.
+        Only while that session is still current and no newer sign-in has started: that one
+        has its own state to report, and the check and the report take turns with it.
         """
         if not (isinstance(exc, PyiCloudPCSTimeoutException) or _is_auth_error(exc)):
             return False
+        api, guard = getattr(exc, "chitra_session", (None, None))
         with self._session_lock:
             with self._state_lock:
-                current = self._api is api and self._session_guard is guard and not self._retired
+                current = (api is not None and self._api is api and self._api_guard is guard
+                           and self._session_guard is guard and not self._retired)
             if not current:
                 return True  # not this session's to report
             if isinstance(exc, PyiCloudPCSTimeoutException):
@@ -1646,12 +1643,16 @@ class SyncServer:
         """Discover and publish the current session's libraries; None if a sign-in replaced it
         meanwhile, so the caller (a sync, say) discovers again for the new one."""
         with self._state_lock:
-            api = self._api
+            api, guard = self._api, self._api_guard
         if api is None:
             return {}
-        photos = api.photos
         before = self.capabilities()
-        libs = _discover_libraries(photos)
+        try:
+            photos = api.photos
+            libs = _discover_libraries(photos)
+        except Exception as exc:
+            exc.chitra_session = (api, guard)  # type: ignore[attr-defined]  # whose failure it is
+            raise
         shared_stream = getattr(photos, "_shared_library", None)
         if shared_stream is None:
             for candidate in libs.values():
@@ -1983,11 +1984,10 @@ class SyncServer:
             self._favorite_overrides.clear()
             self._deleted_overrides.clear()
         try:
-            api, guard = self._current_session()
             try:
                 libs = self._ensure_libraries(force_refresh=True)
             except Exception as exc:
-                if not self._report_discovery_failure(api, guard, exc):
+                if not self._report_discovery_failure(exc):
                     self._emit({"event": "error", "code": "network", "message": redact_text(f"Sync discovery failed: {exc}")})
                 return
 

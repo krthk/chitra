@@ -2775,7 +2775,7 @@ class SyncProtocolV2Tests(unittest.TestCase):
         self.srv._libraries.clear()
         with patch("chitra_sync.server._discover_libraries",
                    side_effect=signed_in_again(PhotosAuthError("401 Unauthorized"))):
-            self.srv._discover_after_sign_in(old_api, self.srv._session_guard)
+            self.srv._discover_after_sign_in()
         self.assertIs(self.srv._api, newer)
         self.assertEqual(self._events("auth_state")[-1]["state"], "authenticated")
         self.assertTrue(self._last_caps()["canFavorite"])
@@ -2800,6 +2800,54 @@ class SyncProtocolV2Tests(unittest.TestCase):
         self.assertIn(newer.photos, searched[1:])
         self.assertNotIn("session_expired", [e["state"] for e in self._events("auth_state")])
         self.assertIs(self.srv._api, newer)
+
+    def test_a_sync_never_reports_over_a_sign_in_waiting_for_its_code(self) -> None:
+        self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
+        self._resume()
+        self.srv._claim_session(_FakeService({"root": self.personal}))  # signing in again, not open yet
+        with patch("chitra_sync.server._discover_libraries", side_effect=PhotosAuthError("401 Unauthorized")):
+            self.srv._run_sync("incremental")
+        self.assertNotIn("session_expired", [e["state"] for e in self._events("auth_state")])
+
+    def test_a_sign_in_claimed_during_an_older_open_waits_for_it(self) -> None:
+        # The older sign-in checked it is current; a newer one claims the session before the
+        # older one records its account. The catalog's owner and the open session must agree.
+        old_api, newer = _FakeService({"root": self.personal}), _FakeService({"root": self.personal})
+        old_api.data = {"dsInfo": {"dsid": "1"}}
+        old_guard = self.srv._claim_session(old_api)
+        done, waiting = threading.Event(), threading.Event()
+        real_lock, real_claim = self.srv._session_lock, self.srv.db.claim_library
+        claiming: list[threading.Thread] = []
+
+        class TurnLock:
+            def __enter__(self) -> None:
+                if not real_lock.acquire(blocking=False):
+                    waiting.set()
+                    real_lock.acquire()
+
+            def __exit__(self, *exc: Any) -> None:
+                real_lock.release()
+        self.srv._session_lock = TurnLock()
+
+        def claim_newer() -> None:
+            self.srv._claim_session(newer)
+            done.set()
+
+        def claim_library(*args: Any, **kwargs: Any) -> bool:
+            claiming.append(threading.Thread(target=claim_newer))
+            claiming[0].start()
+            deadline = time.monotonic() + 10  # a guard against a hang, not a timing assertion
+            while not (done.is_set() or waiting.is_set()) and time.monotonic() < deadline:
+                time.sleep(0.001)
+            return real_claim(*args, **kwargs)
+
+        with patch.object(self.srv.db, "claim_library", side_effect=claim_library):
+            self.srv._open_session(old_api, old_guard)
+            claiming[0].join(timeout=10)
+        with self.srv.db._lock:
+            owner = self.srv.db._conn.execute("SELECT account_id FROM sources WHERE source_id = 'icloud'").fetchone()
+        self.assertEqual(owner[0], server_mod._account_id(old_api))
+        self.assertEqual([e["state"] for e in self._events("auth_state")], ["authenticated"])  # it opened
 
     def test_an_overtaken_sign_in_opens_nothing(self) -> None:
         # An older resume passed its own check; a newer sign-in claimed the session since.
@@ -2852,9 +2900,9 @@ class SyncProtocolV2Tests(unittest.TestCase):
 
         with patch("chitra_sync.server._discover_libraries", side_effect=discover), \
                 patch.object(self.srv, "_emit_session_expired", side_effect=sign_in_then_report):
-            self.srv._api = old_api
+            self.srv._api, self.srv._api_guard = old_api, old_guard
             self.srv._auth_ready.set()
-            self.srv._discover_after_sign_in(old_api, old_guard)
+            self.srv._discover_after_sign_in()
             signing_in[0].join(timeout=10)
 
     def test_a_sign_in_during_a_failed_discovery_ends_up_signed_in(self) -> None:

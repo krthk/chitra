@@ -198,7 +198,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
 
     def test_a_refused_private_zones_list_ends_the_session_though_the_shared_one_answers(self) -> None:
         self.hosts.zones_list_refused = {"private"}
-        self.srv._discover_after_sign_in(self.srv._api, self.srv._session_guard)
+        self.srv._discover_after_sign_in()
         self.assertEqual(self.events("auth_state")[-1]["state"], "session_expired")
         self.assertFalse(self.events("capabilities")[-1]["canAlbums"])
         # The shared database alone may refuse (no Shared Library to list): the account's
