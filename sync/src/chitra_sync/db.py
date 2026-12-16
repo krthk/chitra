@@ -245,6 +245,10 @@ class SyncDatabase:
             cur.execute(f"DELETE FROM sync_zones WHERE {mine}")
             cur.execute(f"DELETE FROM albums WHERE {mine}")
             cur.execute("DELETE FROM sources WHERE source_id = 'icloud_shared'")
+            # Files queued for the old account never go to the new one. The files stay put.
+            cur.execute("DELETE FROM upload_queue")
+            for table in ("album_assets", "assets", "masters"):
+                cur.execute(f"DELETE FROM {table} WHERE source_id = 'upload'")
         for table in ("album_assets", "assets", "masters"):
             self._delete_in_chunks(table, mine)
         # What masters and assets still hold belongs to local folders; their thumbnails stay.
@@ -1160,3 +1164,91 @@ class SyncDatabase:
                 """,
                 (cache_key, tier, rel_path, size_bytes, now_ms),
             )
+
+    # --- Upload queue (F3.7) -------------------------------------------------------------
+    # Each waiting file has a placeholder asset (source 'upload', asset_id 'u<upload_id>')
+    # so the grid shows it at its capture date; the UI draws it from the file itself. The
+    # placeholder goes with the queue row.
+
+    def enqueue_uploads(self, files: list[dict[str, Any]], *, hold: bool = False,
+                        album_id: str | None = None) -> list[dict[str, Any]]:
+        """Queue files, in order, each with its placeholder; returns the queue rows."""
+        now_ms = int(time.time() * 1000)
+        state = "held" if hold else "queued"
+        rows = []
+        with self._write() as cur:
+            cur.execute("INSERT OR IGNORE INTO sources (source_id, kind, label) VALUES ('upload', 'upload', 'Uploads')")
+            for i, f in enumerate(files):
+                upload_id = cur.execute(
+                    "INSERT INTO upload_queue (path, album_id, state, created_ms) VALUES (?, ?, ?, ?)",
+                    (f["path"], album_id, state, now_ms)).lastrowid
+                pid = f"u{upload_id}"
+                capture_ms, tz = int(f.get("capture_ms") or now_ms), int(f.get("tz_offset_sec") or 0)
+                cur.execute(
+                    "INSERT OR REPLACE INTO masters (source_id, master_id, filename, item_type, width, height)"
+                    " VALUES ('upload', ?, ?, ?, ?, ?)",
+                    (pid, Path(f["path"]).name, "video" if f.get("video") else "image",
+                     int(f.get("width") or 0), int(f.get("height") or 0)))
+                cur.execute(
+                    "INSERT OR REPLACE INTO assets (source_id, asset_id, master_id, capture_epoch_ms, tz_offset_sec,"
+                    " local_day, added_epoch_ms, media_kinds) VALUES ('upload', ?, ?, ?, ?, ?, ?, ?)",
+                    (pid, pid, capture_ms, tz, compute_local_day(capture_ms, tz), now_ms + i,
+                     1 if f.get("video") else 0))
+                if album_id:
+                    cur.execute(
+                        "INSERT OR REPLACE INTO album_assets (source_id, album_id, asset_id, added_epoch_ms)"
+                        " VALUES ('upload', ?, ?, ?)", (album_id, pid, now_ms))
+                rows.append({"upload_id": upload_id, "path": f["path"], "album_id": album_id,
+                             "state": state, "error_code": ""})
+        return rows
+
+    def pending_uploads(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT upload_id, path, album_id, state, error_code FROM upload_queue ORDER BY upload_id"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def next_queued_upload(self) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT upload_id, path, album_id, state, error_code FROM upload_queue"
+                " WHERE state = 'queued' ORDER BY upload_id LIMIT 1").fetchone()
+        return dict(row) if row is not None else None
+
+    def set_upload_state(self, upload_id: int, state: str, error_code: str = "") -> None:
+        with self._write() as cur:
+            cur.execute("UPDATE upload_queue SET state = ?, error_code = ? WHERE upload_id = ?",
+                        (state, error_code, upload_id))
+
+    def requeue_uploads(self, upload_ids: Iterable[int] | None, *, from_state: str) -> list[dict[str, Any]]:
+        """Move held or failed uploads (all of them when upload_ids is None) into the queue."""
+        where, args = "state = ?", [from_state]
+        if upload_ids is not None:
+            ids = [int(i) for i in upload_ids]
+            if not ids:
+                return []
+            where += f" AND upload_id IN ({','.join('?' * len(ids))})"
+            args += ids
+        with self._write() as cur:
+            moved = [dict(r) for r in cur.execute(
+                f"SELECT upload_id, path, album_id FROM upload_queue WHERE {where} ORDER BY upload_id",
+                args).fetchall()]
+            cur.executemany("UPDATE upload_queue SET state = 'queued', error_code = '' WHERE upload_id = ?",
+                            [(r["upload_id"],) for r in moved])
+        return [{**r, "state": "queued", "error_code": ""} for r in moved]
+
+    def remove_uploads(self, upload_ids: Iterable[int]) -> list[dict[str, Any]]:
+        """Forget uploads and their placeholders; returns the removed rows. Never touches the files."""
+        ids = [int(i) for i in upload_ids]
+        if not ids:
+            return []
+        with self._write() as cur:
+            gone = [dict(r) for r in cur.execute(
+                f"SELECT upload_id, path, album_id FROM upload_queue"
+                f" WHERE upload_id IN ({','.join('?' * len(ids))})", ids).fetchall()]
+            keys = [(r["upload_id"],) for r in gone]
+            cur.executemany("DELETE FROM upload_queue WHERE upload_id = ?", keys)
+            for table, column in (("album_assets", "asset_id"), ("assets", "asset_id"), ("masters", "master_id")):
+                cur.executemany(f"DELETE FROM {table} WHERE source_id = 'upload' AND {column} = 'u' || ?", keys)
+        return gone
