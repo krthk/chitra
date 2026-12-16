@@ -1,17 +1,21 @@
 """Single-asset CloudKit writes. Never force-update a record or retry transport errors; only a
 write CloudKit turned down as busy is sent again."""
 
+import base64
+import os
 import time
 from typing import Any, Callable, TypeVar
 
 from pyicloud.common.cloudkit.models import CKModifyOperation, CKWriteRecord, CKZoneID, CKZoneIDReq
 from pyicloud.services.photos.constants import AlbumTypeEnum
-from pyicloud.services.photos.exceptions import PhotosApiError, PhotosServiceException
+from pyicloud.services.photos.exceptions import PhotosApiError
 from pyicloud.services.photos.mappers import decode_encrypted_text, record_field_value
+from pyicloud.services.photos.service import _new_album_position
 
-# What pyicloud says when it can't match iCloud's reply to the album it asked for. The album
-# may well exist: iCloud leaves isDeleted out of album records, which pyicloud requires (#263).
-UNCERTAIN_ALBUM_CREATE = "Album creation outcome is uncertain"
+
+def _new_album_id() -> str:
+    """A new album's record name, chosen as pyicloud chooses it."""
+    return os.urandom(16).hex().upper()
 
 # CloudKit turned the request down, writing nothing, because the zone or service was busy, and
 # asks for a retry. Right after an upload a relation write can meet "Sync zone CAS Op-Lock
@@ -120,13 +124,6 @@ def album_title_ok(title: Any) -> bool:
             and not any(ord(c) < 32 or c == "\x7f" for c in title))
 
 
-def _listed_albums(library: Any) -> dict[str, Any]:
-    """The live user albums in the listing album sync reads, by id."""
-    return {str(record.recordName): record for record in library._fetch_album_records()
-            if not record_field_value(record, "isDeleted")
-            and record_field_value(record, "albumType") in (None, AlbumTypeEnum.ALBUM.value)}
-
-
 def _album_ack_gaps(record: Any, title: str) -> list[str]:
     """The fields pyicloud checks in a new album's acknowledgement that this record lacks or
     has otherwise. Names only, never values."""
@@ -143,31 +140,48 @@ def create_album(library: Any, title: str, *, authorize: Callable[[], bool] = la
                  recovered: Callable[[list[str]], None] = lambda gaps: None) -> str:
     """Create a user album at the top level of the library; returns its id.
 
-    Through pyicloud's correlated create, which checks iCloud's acknowledgement. When pyicloud
-    calls the outcome uncertain, the album listing decides: exactly one new album with this
-    exact title is the one just made (``recovered`` hears what the listed record lacks, by
-    field name). Anything else fails. Never retried, since the album may exist.
+    The request pyicloud's correlated create sends, sent here so the album's record name is
+    known whatever the reply says: pyicloud requires fields in the reply that iCloud leaves
+    out (isDeleted, #263), and then can't say which album it made. A reply with everything
+    pyicloud checks is the album. Otherwise the record is looked up by that name and must be
+    a live album with this title (``recovered`` hears what the reply lacked, by field name);
+    anything else fails. Never retried, since the album may exist.
     """
-    before = set(_listed_albums(library))
-    if not authorize():  # right before the write: the listing took a request
+    if not library.correlated_album_creation_available:
+        raise ValueError("This library can't take a new album")
+    album_id = _new_album_id()
+    zone = CKZoneIDReq(**library.zone_id)
+    operation = CKModifyOperation(
+        operationType="create",
+        record=CKWriteRecord(
+            recordName=album_id,
+            recordType="CPLAlbum",
+            zoneID=CKZoneID(**library.zone_id),
+            fields={"albumNameEnc": {"type": "ENCRYPTED_BYTES", "value": base64.b64encode(title.encode()).decode()},
+                    "albumType": {"type": "INT64", "value": AlbumTypeEnum.ALBUM.value},
+                    "isDeleted": {"type": "INT64", "value": 0},
+                    "isExpunged": {"type": "INT64", "value": 0},
+                    "position": {"type": "INT64", "value": _new_album_position()},
+                    "sortType": {"type": "INT64", "value": 1},
+                    "sortAscending": {"type": "INT64", "value": 1}},
+        ),
+    )
+    if not authorize():
         raise ValueError("iCloud writes unavailable")
-    try:
-        album = library.create_album_correlated(title)
-    except PhotosServiceException as exc:
-        if UNCERTAIN_ALBUM_CREATE not in str(exc):
-            raise
-        new = [(album_id, record) for album_id, record in _listed_albums(library).items()
-               if album_id not in before and decode_encrypted_text(record, "albumNameEnc") == title]
-        if len(new) != 1:
-            raise ValueError(f"iCloud's reply was unclear and the album listing shows {len(new)} new "
-                             "album(s) with this title") from exc
-        album_id, record = new[0]
-        recovered(_album_ack_gaps(record, title))
-        return album_id
-    album_id = getattr(album, "id", None)
-    if not album_id:
-        raise ValueError("iCloud did not acknowledge the new album")
-    return str(album_id)
+    response = library._client.modify(operations=[operation], zone_id=zone, atomic=True)
+    reply = next((r for r in response.records if getattr(r, "recordName", None) == album_id
+                  and getattr(r, "recordType", None) == "CPLAlbum"), None)
+    gaps = _album_ack_gaps(reply, title) if reply is not None else ["recordName"]
+    if gaps:
+        stored = next((r for r in library._client.lookup(record_names=[album_id], zone_id=zone).records
+                       if getattr(r, "recordName", None) == album_id
+                       and getattr(r, "recordType", None) == "CPLAlbum"), None)
+        if (stored is None or decode_encrypted_text(stored, "albumNameEnc") != title
+                or record_field_value(stored, "albumType") not in (None, AlbumTypeEnum.ALBUM.value)
+                or record_field_value(stored, "isDeleted") or record_field_value(stored, "isExpunged")):
+            raise ValueError("iCloud's reply was unclear, and the album isn't stored as sent")
+        recovered(gaps)
+    return album_id
 
 
 def add_to_album(library: Any, asset_id: str, album_id: str, *, authorize: Callable[[], bool] = lambda: True,
