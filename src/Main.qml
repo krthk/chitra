@@ -4499,6 +4499,7 @@ ApplicationWindow {
 
             Flickable {
                 id: helpScroll
+                objectName: "helpScroll"
                 Layout.fillWidth: true
                 Layout.preferredHeight: Math.min(shortcutListCol.implicitHeight, Math.max(180, win.height - 170))
                 implicitWidth: shortcutListCol.implicitWidth

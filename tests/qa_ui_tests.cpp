@@ -5702,6 +5702,65 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // 13f. Keyboard shortcuts overlay (?) also uses WheelScroller inside its Popup:
+    //      touchpad sub-pixel swipes and mouse-wheel notches scroll it smoothly, leave
+    //      the photo grid behind it untouched, and stop active motion when closed.
+    void helpOverlayTouchpadAndWheelScroll() {
+        UiHarness ui;
+        QVERIFY(ui.init("help-scroll", "en", false, seedMultiYearCatalog));
+        ui.window->resize(QSize(900, 400));
+        QTRY_COMPARE(ui.window->size(), QSize(900, 400));
+        auto *grid = named(ui.root, "gridList");
+        QVERIFY(grid);
+        QTRY_VERIFY(grid->property("contentHeight").toReal() > grid->height());
+        settle(ui.window);
+        const qreal initialGridY = grid->property("contentY").toReal();
+
+        pressChar(ui.window, '?');
+        auto *help = ui.window->findChild<QObject *>("help");
+        QVERIFY(help);
+        QTRY_VERIFY(help->property("opened").toBool());
+        auto *scroll = ui.window->findChild<QQuickItem *>("helpScroll");
+        QVERIFY(scroll);
+        QTRY_VERIFY(scroll->property("contentHeight").toReal() > scroll->height() + 80.0);
+        auto *scroller = scroll->findChild<QObject *>("helpWheelScroller");
+        QVERIFY(scroller);
+        settle(ui.window);
+
+        const QPointF at = scroll->mapToScene(QPointF(scroll->width() / 2, scroll->height() / 2));
+        const auto y = [scroll] { return scroll->property("contentY").toReal(); };
+        const qreal maxY = qMax<qreal>(0.0, scroll->property("contentHeight").toReal() - scroll->height());
+
+        // Slow quarter-pixel touchpad swipe tracks unrounded angleDelta smoothly.
+        const qreal y0 = y();
+        touchpadScroll(ui.window, at, -3, 20, 8);
+        const qreal slowEnd = y();
+        QVERIFY2(qAbs((slowEnd - y0) - 15.0) <= 2.0,
+                 qPrintable(QStringLiteral("help popup 20 quarter-pixel steps moved %1 px, expected 15")
+                                .arg(slowEnd - y0)));
+
+        // Mouse-wheel notch eases smoothly within bounds.
+        waylandWheel(ui.window, scroll, -1);
+        QTRY_VERIFY(y() > slowEnd + 30.0);
+        QTRY_VERIFY(!scroller->property("easing").toBool());
+        QVERIFY(y() >= 0.0 && y() <= maxY + 0.5);
+
+        // Closing the popup mid-coast cancels coasting and keeps contentY put.
+        scroll->setProperty("contentY", 0);
+        touchpadScroll(ui.window, at, -120, 6, 8);
+        QVERIFY(scroller->property("coasting").toBool());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!help->property("visible").toBool());
+        QTRY_VERIFY(!scroller->property("coasting").toBool());
+        const qreal closedY = y();
+        QTest::qWait(150);
+        QVERIFY2(qAbs(y() - closedY) < 0.5, "help popup scrolled after closing");
+
+        // Scrolling the popup never moves the photo grid behind it.
+        QCOMPARE(grid->property("contentY").toReal(), initialGridY);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void wheelAfterNavigationKeepsJump_data() {
         QTest::addColumn<bool>("railJump");
         QTest::newRow("end-key") << false;
