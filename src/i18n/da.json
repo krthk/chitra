@@ -372,5 +372,6 @@
   "Closes the sample library and opens Chitra to sign in": "Lukker eksempelbiblioteket og åbner Chitra, så du kan logge ind",
   "Explore Sample Library": "Udforsk eksempelbibliotek",
   "Opens a sample library without signing in. Nothing in it is kept.": "Åbner et eksempelbibliotek uden at logge ind. Intet i det gemmes.",
-  "Could not open the sample library: %1": "Kunne ikke åbne eksempelbiblioteket: %1"
+  "Could not open the sample library: %1": "Kunne ikke åbne eksempelbiblioteket: %1",
+  "Couldn't save the setting to config.toml. Diagnostics (D) has details.": "Kunne ikke gemme indstillingen i config.toml. Diagnostik (D) har detaljer."
 }

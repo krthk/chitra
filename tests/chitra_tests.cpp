@@ -2922,8 +2922,18 @@ private slots:
         QVERIFY(QFile::setPermissions(dir.filePath("closed"), QFileDevice::ReadOwner | QFileDevice::WriteOwner));
         config::readText(dir.filePath("closed/config.toml"), &error);
         QVERIFY(QFile::setPermissions(dir.filePath("closed"), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        QVERIFY2(error.contains("folder can't be opened"), qPrintable(error));
+        QVERIFY2(error.contains("can't be opened"), qPrintable(error));
         error.clear();
+        // The same for a folder further up ($XDG_CONFIG_HOME itself): both levels look missing.
+        QVERIFY(QDir().mkpath(dir.filePath("home/chitra")));
+        QVERIFY(write(dir.filePath("home/chitra/config.toml"), "[cache]\nlimit_gb = 9\n"));
+        QVERIFY(QFile::setPermissions(dir.filePath("home"), QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+        config::readText(dir.filePath("home/chitra/config.toml"), &error);
+        QVERIFY(QFile::setPermissions(dir.filePath("home"), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY2(error.contains("can't be opened"), qPrintable(error));
+        error.clear();
+        config::readText(dir.filePath("none/deeper/config.toml"), &error); // missing all the way up
+        QVERIFY2(error.isEmpty(), qPrintable(error));
         QVERIFY(write(dir.filePath("latin1.toml"), "# caf\xe9\n[cache]\nlimit_gb = 9\n"));
         config::readText(dir.filePath("latin1.toml"), &error);
         QVERIFY2(error.contains("UTF-8"), qPrintable(error));
@@ -3006,14 +3016,14 @@ private slots:
             QVERIFY(!s.contains("icloud/writes")); // superseded by the line the user wrote
         }
 
-        // A file with a syntax error takes no move: it stays as it is, settings.ini keeps
-        // the key, and its value still applies.
+        // A file with a syntax error takes no move: it stays as it is and settings.ini keeps
+        // the key, but neither decides until the file can be read (see cacheLimitWaits...).
         QTemporaryDir open;
         const QString ini4 = open.filePath("settings.ini"), path4 = open.filePath("config.toml");
         { QSettings s(ini4, QSettings::IniFormat); s.setValue("cache/limit_gb", 20); }
         { QFile f(path4); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("[map]\nnotes = \"\"\"\nunfinished\n"); }
         v = config::load(path4, ini4);
-        QCOMPARE(v.value("cache.limit_gb").toDouble(), 20.0);
+        QVERIFY(v.value("cache.limit_gb").isNull());
         QVERIFY(v.readFailed);
         QCOMPARE(v.warnings.size(), 1);
         QVERIFY2(v.warnings.first().contains("can't read the file"), qPrintable(v.warnings.join('\n')));
@@ -3099,14 +3109,20 @@ private slots:
         QVERIFY(!QFileInfo::exists(locked + "/config.toml"));
         QCOMPARE(QSettings(ini2, QSettings::IniFormat).value("cache/limit_gb").toInt(), 7);
 
-        // config.toml exists but can't be read: it's left alone, and settings.ini's values
-        // still apply, so a permission problem doesn't turn a fixed cache limit into Auto.
+        // config.toml exists but can't be read: it's left alone and settings.ini keeps its
+        // keys, but they don't apply meanwhile: the file may have changed them since, and an
+        // old writes = true must not switch iCloud writes back on. (The backend then evicts
+        // only for low disk: cacheLimitWaitsForAnUnreadableConfig.)
+        { QSettings s(ini2, QSettings::IniFormat); s.setValue("icloud/writes", true); }
         const QString unreadable = second.filePath("unreadable.toml");
         { QFile f(unreadable); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("[cache]\nlimit_gb = 9\n"); }
         QVERIFY(QFile::setPermissions(unreadable, QFileDevice::WriteOwner));
         v = config::load(unreadable, ini2);
         QVERIFY(QFile::setPermissions(unreadable, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
-        QCOMPARE(v.value("cache.limit_gb").toDouble(), 7.0);
+        QVERIFY(v.readFailed);
+        QVERIFY(v.value("cache.limit_gb").isNull());
+        QCOMPARE(v.value("icloud.writes"), QVariant(false));
+        QVERIFY(QSettings(ini2, QSettings::IniFormat).value("icloud/writes").toBool());
         QVERIFY2(v.warnings.first().contains("Couldn't read"), qPrintable(v.warnings.join('\n')));
         QCOMPARE(config::readText(unreadable), QString("[cache]\nlimit_gb = 9\n"));
         QCOMPARE(QSettings(ini2, QSettings::IniFormat).value("cache/limit_gb").toInt(), 7);
@@ -3894,16 +3910,20 @@ private slots:
     }
 
     // A config.toml that can't be read at startup hides the user's cache limit; Auto could
-    // be far below it, so nothing is evicted until the file can be read.
+    // be far below it, so until the file can be read only the low-disk guard evicts (the
+    // largest limit there can be), and the disk still can't fill up.
     void cacheLimitWaitsForAnUnreadableConfig() {
         QTemporaryDir dir;
         auto opts = backendOptions(dir);
-        seedCapLibrary(opts.dataDir, opts.cacheDir);
+        const QHash<QString, QString> seeded = seedCapLibrary(opts.dataDir, opts.cacheDir);
         writeConfig(opts, "[cache]\nlimit_gb = 1\n");
         QVERIFY(QFile::setPermissions(opts.configPath, QFileDevice::WriteOwner));
         chitra::Backend backend(opts, new FakeFilePicker);
-        QTest::qWait(500); // long enough for a startup cache pass to report its limit
-        QCOMPARE(backend.cacheLimitInForceGb(), 0.0);
+        // The pass runs, under the largest limit or the disk's own guard (at least the 2 GB floor).
+        QTRY_VERIFY(backend.cacheLimitInForceGb() >= 2.0);
+        QCOMPARE(backend.cacheLimitGb(), 0);
+        for (const QString &path : seeded)
+            QVERIFY2(QFileInfo::exists(path), qPrintable(path));
         QVERIFY(QFile::setPermissions(opts.configPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
         QTRY_COMPARE(backend.cacheLimitInForceGb(), 1.0);
         QCOMPARE(backend.cacheLimitGb(), 1);
@@ -5616,6 +5636,7 @@ private slots:
         });
         backend.setCacheLimitGb(9);
         QTRY_VERIFY2(backend.errorMessage().contains("Couldn't save"), qPrintable(backend.errorMessage()));
+        QVERIFY(backend.debugLogs().join('\n').contains("Couldn't save " + opts.configPath)); // the details
         const QString saveError = backend.errorMessage();
         {
             QFile f(opts.configPath); // in place: the folder takes no new files now
