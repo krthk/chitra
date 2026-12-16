@@ -107,7 +107,7 @@ class FakeAsset:
 
     __slots__ = (
         "asset_id", "id", "master_id", "filename", "item_type", "is_live_photo", "created",
-        "added_date", "dimensions", "asset_record", "versions", "_zone",
+        "added_date", "dimensions", "asset_record", "master_record", "versions", "_zone",
     )
 
     def __init__(self, zone: "FakeZone", key: int) -> None:
@@ -118,8 +118,8 @@ class FakeAsset:
         self.master_id = zone.master_name(key)
         video = zone.is_video(key)
         self.item_type = "movie" if video else "image"
-        self.filename = f"IMG_{key:07d}.{'MOV' if video else 'HEIC'}"
-        self.is_live_photo = (not video) and key % 3 == 0
+        self.filename = f"IMG_{key:07d}.{'MOV' if video else 'GIF' if zone.is_gif(key) else 'HEIC'}"
+        self.is_live_photo = zone.is_live_photo(key)
         self.created = zone.created_at(key)
         self.added_date = self.created
         self.dimensions = (4032, 3024) if key % 4 else (3024, 4032)
@@ -135,6 +135,9 @@ class FakeAsset:
         }
         if video:
             self.asset_record["fields"]["duration"] = {"value": round(zone.video_duration_sec(key) * 1000)}
+        for field, value in zone.subtype_fields(key).items():
+            self.asset_record["fields"][field] = {"value": value}
+        self.master_record = {"fields": {"itemType": {"value": zone.master_item_type(key)}}}
         rev = over.get("rev", 0)
         if video:
             self.versions = {
@@ -168,10 +171,11 @@ class _FakeClient:
             if key is None or not zone.exists(key):
                 continue
             if rn == zone.asset_name(key):
-                extra = {"duration": round(zone.video_duration_sec(key) * 1000)} if zone.is_video(key) else None
+                extra = {"duration": round(zone.video_duration_sec(key) * 1000)} if zone.is_video(key) else {}
+                extra.update(zone.subtype_fields(key))
                 records.append(FakeRecord(rn, "CPLAsset", master_ref=zone.master_name(key), extra=extra))
             else:
-                records.append(FakeRecord(rn, "CPLMaster"))
+                records.append(FakeRecord(rn, "CPLMaster", extra={"itemType": zone.master_item_type(key)}))
         return SimpleNamespace(records=records)
 
 
@@ -300,6 +304,44 @@ class FakeZone:
 
     def is_video(self, key: int) -> bool:
         return self.video_every > 0 and key % self.video_every == 0
+
+    def is_live_photo(self, key: int) -> bool:
+        return not self.is_video(key) and key % 3 == 0
+
+    def is_gif(self, key: int) -> bool:
+        return not self.is_video(key) and not self.is_live_photo(key) and key % 29 == 7
+
+    def master_item_type(self, key: int) -> str:
+        if self.is_video(key):
+            return "com.apple.quicktime-movie"
+        return "com.compuserve.gif" if self.is_gif(key) else "public.heic"
+
+    def subtype_fields(self, key: int) -> dict[str, int]:
+        """CPLAsset subtype fields, encoded as the members of iCloud's smart albums are."""
+        if self.is_gif(key):
+            return {"assetSubtype": 0, "assetSubtypeV2": 0}
+        if self.is_live_photo(key):
+            return {"assetSubtype": 0, "assetSubtypeV2": 2}
+        if self.is_video(key):
+            sub = {2: 100, 3: 101}.get(key // self.video_every % 5, 0)  # Slo-mo, Time-lapse
+            return {"assetSubtype": sub, "assetSubtypeV2": sub}
+        if key % 19 == 1:
+            return {"assetSubtype": 1, "assetSubtypeV2": 1}  # Panorama
+        if key % 19 == 2:
+            return {"assetSubtype": 0, "assetSubtypeV2": 3}  # Screenshot
+        if key % 23 == 4:
+            return {"assetSubtype": 0, "assetSubtypeV2": 0, "burstFlags": 16}  # Burst
+        return {"assetSubtype": 0, "assetSubtypeV2": 0}
+
+    def expected_media_kinds(self, key: int) -> int:
+        """assets.media_kinds that sync must store for ``key`` (bits from server.py)."""
+        kinds = 1 if self.is_video(key) else 0
+        kinds |= 2 if self.is_live_photo(key) else 0
+        sub = self.subtype_fields(key)
+        kinds |= {1: 8, 3: 128, 100: 32, 101: 16}.get(sub["assetSubtypeV2"], 0)
+        kinds |= 64 if sub.get("burstFlags") else 0
+        kinds |= 256 if self.is_gif(key) else 0
+        return kinds
 
     def video_duration_sec(self, key: int) -> float:
         """Fixture runtime in seconds; CloudKit records encode it in milliseconds."""

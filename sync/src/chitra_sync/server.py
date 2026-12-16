@@ -420,6 +420,61 @@ def _extract_duration_ms(asset_rec: Any) -> int:
     return ms if 0 < ms <= MAX_VIDEO_DURATION_MS else 0
 
 
+# assets.media_kinds bits, one per sidebar media type (docs/architecture.md). The UI reads
+# the same values from catalogdb.h; never renumber a bit, add new ones at the top.
+MEDIA_VIDEO = 1 << 0
+MEDIA_LIVE = 1 << 1
+MEDIA_PORTRAIT = 1 << 2
+MEDIA_PANORAMA = 1 << 3
+MEDIA_TIMELAPSE = 1 << 4
+MEDIA_SLOMO = 1 << 5
+MEDIA_BURST = 1 << 6
+MEDIA_SCREENSHOT = 1 << 7
+MEDIA_ANIMATED = 1 << 8
+# Bits only the master record or the catalog know; the asset-record backfill keeps them.
+MEDIA_KINDS_NOT_FROM_ASSET = MEDIA_VIDEO | MEDIA_LIVE | MEDIA_ANIMATED
+# Master itemType of GIFs, which iCloud's Animated smart album holds.
+GIF_ITEM_TYPE = "com.compuserve.gif"
+
+# CPLAsset assetSubtypeV2 values, read from the members of iCloud's own smart albums
+# (Panoramas, Screenshots, Slo-mo, Time-lapse). Live Photos are 2, known already.
+_SUBTYPE_KINDS = {1: MEDIA_PANORAMA, 3: MEDIA_SCREENSHOT, 100: MEDIA_SLOMO, 101: MEDIA_TIMELAPSE}
+
+
+def _int_field(record: Any, name: str) -> int:
+    raw = _field_val(record, name, None)
+    if isinstance(raw, bool) or raw is None:
+        return 0
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _asset_record_kinds(asset_rec: Any) -> int:
+    """The media_kinds bits a CPLAsset record carries on its own."""
+    subtype = _int_field(asset_rec, "assetSubtypeV2") or _int_field(asset_rec, "assetSubtype")
+    kinds = _SUBTYPE_KINDS.get(subtype, 0)
+    if _int_field(asset_rec, "burstFlags"):
+        kinds |= MEDIA_BURST
+    return kinds
+
+
+def _master_record_kinds(master_rec: Any) -> int:
+    """The media_kinds bits a CPLMaster record carries."""
+    item_type = str(_field_val(master_rec, "itemType", "") or "").strip().lower()
+    return MEDIA_ANIMATED if item_type == GIF_ITEM_TYPE else 0
+
+
+def _media_kinds(asset_rec: Any, master_rec: Any, item_type: str, is_live: bool) -> int:
+    kinds = _asset_record_kinds(asset_rec) | _master_record_kinds(master_rec)
+    if item_type == "video":
+        kinds |= MEDIA_VIDEO
+    if is_live:
+        kinds |= MEDIA_LIVE
+    return kinds
+
+
 def _coerce_epoch_ms(val: Any) -> int:
     if val is None:
         return 0
@@ -524,6 +579,7 @@ def _asset_to_row(asset: Any, zone_name: str, source_id: str = "icloud") -> Asse
 
     lat, lon = _extract_location(asset_rec, master_rec)
     duration_ms = _extract_duration_ms(asset_rec) if item_type == "video" else 0
+    media_kinds = _media_kinds(asset_rec, master_rec, item_type, is_live)
 
     return AssetRow(
         source_id=source_id,
@@ -551,6 +607,7 @@ def _asset_to_row(asset: Any, zone_name: str, source_id: str = "icloud") -> Asse
         latitude=lat,
         longitude=lon,
         duration_ms=duration_ms,
+        media_kinds=media_kinds,
     )
 
 
@@ -1804,6 +1861,7 @@ class SyncServer:
             primary_zone_lib: tuple[str, Any] | None = None
             zones_for_loc_backfill: list[tuple[str, Any, ZoneState]] = []
             zones_for_duration_backfill: list[tuple[str, Any, ZoneState]] = []
+            zones_for_kinds_backfill: list[tuple[str, Any, ZoneState]] = []
 
             for lib_key, lib in libs.items():
                 if self._sync_stopping():
@@ -1828,6 +1886,8 @@ class SyncServer:
                             zones_for_loc_backfill.append((zone_name, lib, refreshed))
                         if refreshed and refreshed.initial_crawl_done and not refreshed.durations_backfilled:
                             zones_for_duration_backfill.append((zone_name, lib, refreshed))
+                        if refreshed and refreshed.initial_crawl_done and not refreshed.media_kinds_backfilled:
+                            zones_for_kinds_backfill.append((zone_name, lib, refreshed))
                         continue
                     self._log(f"Sync token stale for {zone_name}; falling back to newest-first crawl")
 
@@ -1839,6 +1899,8 @@ class SyncServer:
                 refreshed = self.db.get_zone_state(zone_name)
                 if refreshed and refreshed.initial_crawl_done and not refreshed.durations_backfilled:
                     zones_for_duration_backfill.append((zone_name, lib, refreshed))
+                if refreshed and refreshed.initial_crawl_done and not refreshed.media_kinds_backfilled:
+                    zones_for_kinds_backfill.append((zone_name, lib, refreshed))
                 albums_need_sync = True
 
             # Sync user iCloud Albums & folders (PrimarySync) when initial crawl ran,
@@ -1879,6 +1941,12 @@ class SyncServer:
                 if self._sync_stopping():
                     return
                 self._backfill_zone_durations(zname, zlib, zstate)
+
+            # Media types for zones crawled before they were stored (migration 008).
+            for zname, zlib, zstate in zones_for_kinds_backfill:
+                if self._sync_stopping():
+                    return
+                self._backfill_zone_media_kinds(zname, zlib, zstate)
         finally:
             with self._favorite_lock:
                 self._favorite_sync_active = False
@@ -2343,6 +2411,7 @@ class SyncServer:
                 # A resumed pre-upgrade crawl can contain videos the old parser
                 # rejected. Finishing later pages must not discard their repair.
                 durations_backfilled=not (existing_state and not existing_state.durations_backfilled),
+                media_kinds_backfilled=not (existing_state and not existing_state.media_kinds_backfilled),
             )
             if rewinds:
                 self._log(f"Crawl of {zone_name} rewound {rewinds} time(s) over remote deletions")
@@ -3045,6 +3114,89 @@ class SyncServer:
         if total_updated > 0:
             self._log(f"Backfilled runtimes of {total_updated} video(s) in {zone_name}")
             # The idle transition that follows reloads every row, which shows them.
+            self._note_catalog_change(0, total_updated, 0)
+
+    # ------------------------------------------------------------------
+    # Resumable media types backfill for pre-v8 synced zones
+    # ------------------------------------------------------------------
+    def _backfill_zone_media_kinds(self, zone_name: str, lib: Any, state: ZoneState) -> None:
+        """Look up every asset of the zone once, LOOKUP_BATCH_ASSETS at a time, for its media types.
+
+        Like the runtime backfill, a rowid cursor is saved with every batch, so an
+        interrupted pass resumes where it stopped. Bits the asset record can't carry
+        (video, Live Photo) were set by migration 008 or by sync and are kept. GIFs are
+        the one kind only the master record shows, so the masters of ``.gif`` files are
+        looked up in the same request and their itemType decides.
+        """
+        all_album = getattr(lib, "all", None)
+        client = getattr(all_album, "_client", None)
+        if client is None or not hasattr(client, "lookup"):
+            self.db.update_asset_media_kinds(
+                [], zone_name=zone_name,
+                last_rowid=state.media_kinds_backfill_rowid, done=True,
+            )
+            return
+
+        zone_id_req = _make_zone_id_req(getattr(lib, "zone_id", None), fallback_zone_name=zone_name)
+        cursor_rowid = state.media_kinds_backfill_rowid
+        total_updated = 0
+
+        while not self._sync_stopping():
+            batch = self.db.list_assets_for_media_kinds(zone_name, cursor_rowid, LOOKUP_BATCH_ASSETS)
+            if not batch:
+                self.db.update_asset_media_kinds(
+                    [], zone_name=zone_name,
+                    last_rowid=cursor_rowid, done=True,
+                )
+                break
+            last_rowid = batch[-1][0]
+            gif_masters = {mid: aid for _, aid, mid, name in batch if mid and name.lower().endswith(".gif")}
+            try:
+                resp = client.lookup(
+                    record_names=[aid for _, aid, _, _ in batch] + list(gif_masters), zone_id=zone_id_req
+                )
+                records = list(getattr(resp, "records", None) or [])
+            except Exception as exc:
+                if _is_auth_error(exc):
+                    self._emit_session_expired()
+                    return
+                self._log(f"Media type backfill lookup failed in {zone_name}: {exc}")
+                return
+
+            by_name: dict[str, Any] = {}
+            for rec in records:
+                rname = str(
+                    getattr(rec, "recordName", None)
+                    or (rec.get("recordName") if isinstance(rec, dict) else "")
+                    or ""
+                )
+                if rname:
+                    by_name[rname] = rec
+            updates: list[tuple[int, int, str, str]] = []
+            gif_assets = {aid: mid for mid, aid in gif_masters.items()}
+            for _, aid, _, _ in batch:
+                rec = by_name.get(aid)
+                if rec is None:
+                    continue
+                keep = MEDIA_KINDS_NOT_FROM_ASSET
+                kinds = _asset_record_kinds(rec)
+                master = by_name.get(gif_assets.get(aid, ""))
+                if master is not None:
+                    keep &= ~MEDIA_ANIMATED
+                    kinds |= _master_record_kinds(master)
+                updates.append((kinds, keep, "icloud", aid))
+
+            done = len(batch) < LOOKUP_BATCH_ASSETS
+            total_updated += self.db.update_asset_media_kinds(
+                updates, zone_name=zone_name, last_rowid=last_rowid, done=done
+            )
+            self.db.pace_bulk_write()
+            cursor_rowid = last_rowid
+            if done:
+                break
+
+        if total_updated > 0:
+            self._log(f"Backfilled media types of {total_updated} item(s) in {zone_name}")
             self._note_catalog_change(0, total_updated, 0)
 
     # ------------------------------------------------------------------
