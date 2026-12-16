@@ -121,11 +121,6 @@ class CloudKitHosts:
         elif endpoint == "changes/zone":
             reply = {"zones": [{"zoneID": z["zoneID"], "syncToken": "tok-next", "moreComing": False, "records": []}
                                for z in body["zones"]]}
-        elif endpoint == "records/lookup":
-            # By name, as stored: never behind, unlike the album listing's index.
-            reply = {"records": [self.albums.get(r["recordName"]) or {"recordName": r["recordName"],
-                                                                       "serverErrorCode": "NOT_FOUND"}
-                                 for r in body["records"]]}
         elif endpoint == "records/query":
             listing = body["query"]["recordType"] == "CPLAlbumByPositionLive"
             reply = {"records": list(self.albums.values()) if listing else []}
