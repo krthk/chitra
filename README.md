@@ -188,7 +188,7 @@ Chitra requires Qt 6 (6.4 or newer; 6.9+ recommended), SQLite 3, Python 3.12 or 
 and [`uv`](https://docs.astral.sh/uv/). On Arch Linux or Omarchy:
 
 ```bash
-sudo pacman -S --needed git base-devel cmake sqlite \
+sudo pacman -S --needed git base-devel cmake sqlite tomlplusplus \
   qt6-base qt6-declarative qt6-svg qt6-wayland qt6-imageformats \
   qt6-multimedia qt6-multimedia-ffmpeg \
   kimageformats libheif libde265 python uv
@@ -315,9 +315,10 @@ Settings live in `~/.config/chitra/config.toml` (or under `$XDG_CONFIG_HOME`), a
 TOML file you can edit by hand and keep with your dotfiles. An environment variable
 wins over the file, and the file wins over the default. Chitra applies the cache limit
 as soon as you save; the other settings take effect at the next start.
-A setting Chitra can't use is listed in Diagnostics (`D`) and keeps its default.
-Changing the cache limit in Diagnostics or the map's tiles button saves to the same
-file, changing only that line. Settings from older versions' `settings.ini` move there
+A setting Chitra can't use is listed in Diagnostics (`D`) and keeps its default; a
+file with a TOML syntax error isn't used until it's fixed, and the settings in force
+stay. Changing the cache limit in Diagnostics saves to the same file, changing only
+that line. Settings from older versions' `settings.ini` move there
 on the first start.
 
 ```toml

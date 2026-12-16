@@ -4,14 +4,21 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QMutexLocker>
-#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
+#include <QMap>
 #include <QSettings>
 #include <QStringDecoder>
 
 #include <cmath>
 #include <optional>
+
+// Header-only, in this file alone: ~120 KB of binary and nothing to install, where the
+// distribution's shared library would add a runtime package. Formatters aren't needed:
+// saving edits the user's text rather than printing a TOML document.
+#define TOML_HEADER_ONLY 1
+#define TOML_ENABLE_FORMATTERS 0
+#include <toml++/toml.hpp>
 
 namespace chitra::config {
 
@@ -38,291 +45,38 @@ namespace {
 
 const QString kName = QStringLiteral("config.toml");
 
-// One line of the file, as far as the settings are concerned.
-struct Line {
-    enum Kind { Blank, Table, Value, Bad } kind = Blank;
-    QString table; // Table: its name. Value: the table it sits in.
-    QString id; // Value: table + key
-    qsizetype valueStart = -1, valueEnd = -1; // Value: where the value is in the line
-    QVariant value; // Value: null when it couldn't be read (error says why)
-    QString error;
-    // A value that goes on past this line (a multi-line string or array). The lines up to
-    // its end are part of it, not settings; unterminated: the file ends first.
-    bool continues = false;
-    bool unterminated = false;
-    bool unknownTable = false; // a [table] header Chitra can't read; its keys are skipped
-    bool continuation = false; // inside the value an earlier line started
+QString fromStd(std::string_view s) {
+    return QString::fromUtf8(s.data(), qsizetype(s.size()));
+}
+
+// The file as toml++ reads it, or the syntax error that stops it. TOML syntax is the
+// library's job; Chitra only decides what the settings in it mean.
+struct Parsed {
+    std::optional<toml::table> doc;
+    QString error; // "config.toml line N: …" when doc is empty
 };
 
-// A key: bare words, or quoted ones ("writes" means writes), joined by dots.
-const QString kSegment = QStringLiteral(R"((?:[A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*'))");
-const QString kKey = QStringLiteral(R"(%1(?:\s*\.\s*%1)*)").arg(kSegment);
-
-bool restIsComment(const QString &line, qsizetype pos) {
-    while (pos < line.size() && (line.at(pos) == u' ' || line.at(pos) == u'\t' || line.at(pos) == u'\r'))
-        ++pos;
-    return pos == line.size() || line.at(pos) == u'#';
+Parsed parse(const QString &text) {
+    const QByteArray utf8 = text.toUtf8();
+    try {
+        return {toml::parse(std::string_view(utf8.constData(), size_t(utf8.size()))), {}};
+    } catch (const toml::parse_error &e) {
+        return {std::nullopt, QStringLiteral("%1 line %2: %3")
+                                  .arg(kName).arg(e.source().begin.line).arg(fromStd(e.description()))};
+    }
 }
 
-// A TOML basic string from line[pos] (the opening quote); end is just past the closing one.
-std::optional<QString> basicString(const QString &line, qsizetype pos, qsizetype *end) {
-    QString out;
-    for (qsizetype i = pos + 1; i < line.size(); ++i) {
-        const QChar c = line.at(i);
-        if (c == u'"') {
-            *end = i + 1;
-            return out;
-        }
-        if (c != u'\\') {
-            out += c;
-            continue;
-        }
-        if (++i >= line.size())
-            return std::nullopt;
-        switch (line.at(i).unicode()) {
-        case 'b': out += u'\b'; break;
-        case 't': out += u'\t'; break;
-        case 'n': out += u'\n'; break;
-        case 'f': out += u'\f'; break;
-        case 'r': out += u'\r'; break;
-        case 'e': out += QChar(0x1b); break;
-        case '"': out += u'"'; break;
-        case '\\': out += u'\\'; break;
-        case 'u':
-        case 'U': {
-            const int digits = line.at(i) == u'u' ? 4 : 8;
-            bool ok = false;
-            const uint code = line.mid(i + 1, digits).toUInt(&ok, 16);
-            if (!ok || line.mid(i + 1, digits).size() != digits)
-                return std::nullopt;
-            const char32_t ch = code;
-            out += QString::fromUcs4(&ch, 1);
-            i += digits;
-            break;
-        }
-        default:
-            return std::nullopt;
-        }
-    }
-    return std::nullopt;
-}
-
-// The dotted name a key stands for, with quoted parts decoded ("\u0077rites" is writes).
-// A quoted part that is empty or has a dot in it, or an invalid escape, names something no
-// setting is called, so it keeps its quotes and stays unknown.
-QString normalizeKey(const QString &key) {
-    static const QRegularExpression segment(kSegment);
-    QStringList parts;
-    for (auto it = segment.globalMatch(key); it.hasNext();) {
-        const QString part = it.next().captured(0);
-        std::optional<QString> name = part;
-        if (part.startsWith(u'"')) {
-            qsizetype end = 0;
-            name = basicString(part, 0, &end);
-        } else if (part.startsWith(u'\'')) {
-            name = part.mid(1, part.size() - 2);
-        }
-        // An empty quoted name ("") must not read as no table at all.
-        parts << (name && !name->isEmpty() && !(part != *name && name->contains(u'.')) ? *name : part);
-    }
-    return parts.join(u'.');
-}
-
-// Follows a TOML value Chitra doesn't read (an array or a multi-line string) across
-// lines: its strings, escapes, comments and nested brackets, until it ends.
-// TOML lets a multi-line string end in one or two quotes of its own: """a"""" is a".
-qsizetype extraQuotes(const QString &line, qsizetype pos, QChar quote) {
-    qsizetype n = 0;
-    while (n < 2 && pos + n < line.size() && line.at(pos + n) == quote)
-        ++n;
-    return n;
-}
-
-struct Span {
-    enum In { Code, Basic, Literal, MultiBasic, MultiLiteral } in = Code;
-    int depth = 0;
-    // Feeds line from pos; true once the value has ended.
-    bool feed(const QString &line, qsizetype pos) {
-        for (qsizetype i = pos; i < line.size(); ++i) {
-            const QStringView at = QStringView(line).mid(i);
-            switch (in) {
-            case Basic:
-            case MultiBasic:
-                if (at.startsWith(u'\\'))
-                    ++i;
-                else if (in == MultiBasic ? at.startsWith(u"\"\"\"") : at.startsWith(u'"')) {
-                    i += in == MultiBasic ? 2 + extraQuotes(line, i + 3, u'"') : 0;
-                    in = Code;
-                    if (depth == 0)
-                        return true;
-                }
-                break;
-            case Literal:
-            case MultiLiteral:
-                if (in == MultiLiteral ? at.startsWith(u"'''") : at.startsWith(u'\'')) {
-                    i += in == MultiLiteral ? 2 + extraQuotes(line, i + 3, u'\'') : 0;
-                    in = Code;
-                    if (depth == 0)
-                        return true;
-                }
-                break;
-            case Code:
-                if (at.startsWith(u'#'))
-                    return false; // a comment runs to the end of the line
-                if (at.startsWith(u"\"\"\"")) {
-                    in = MultiBasic;
-                    i += 2;
-                } else if (at.startsWith(u"'''")) {
-                    in = MultiLiteral;
-                    i += 2;
-                } else if (at.startsWith(u'"')) {
-                    in = Basic;
-                } else if (at.startsWith(u'\'')) {
-                    in = Literal;
-                } else if (at.startsWith(u'[') || at.startsWith(u'{')) {
-                    ++depth;
-                } else if ((at.startsWith(u']') || at.startsWith(u'}')) && --depth <= 0) {
-                    return true;
-                }
-                break;
-            }
-        }
-        if (in == Basic || in == Literal)
-            in = Code; // single-line strings end with their line
-        return false;
-    }
-};
-
-// The value starting at line[pos]: a boolean, number or single-line string.
-void readValue(const QString &line, qsizetype pos, Line *out, Span *span) {
-    out->valueStart = pos;
-    const QStringView rest = QStringView(line).mid(pos);
-    qsizetype end = -1;
-    if (rest.startsWith(u"\"\"\"") || rest.startsWith(u"'''")) {
-        *span = Span();
-        out->continues = !span->feed(line, pos);
-        out->error = QStringLiteral("multi-line strings aren't supported here");
-        return;
-    }
-    if (rest.startsWith(u'"')) {
-        const auto s = basicString(line, pos, &end);
-        if (!s) {
-            out->error = QStringLiteral("the string isn't closed or has an unknown escape");
-            return;
-        }
-        out->value = *s;
-    } else if (rest.startsWith(u'\'')) {
-        const qsizetype close = line.indexOf(u'\'', pos + 1);
-        if (close < 0) {
-            out->error = QStringLiteral("the string isn't closed");
-            return;
-        }
-        out->value = line.mid(pos + 1, close - pos - 1);
-        end = close + 1;
-    } else if (rest.startsWith(u'[') || rest.startsWith(u'{')) {
-        *span = Span();
-        out->continues = !span->feed(line, pos);
-        out->error = QStringLiteral("arrays and inline tables aren't supported here");
-        return;
-    } else {
-        static const QRegularExpression token(QStringLiteral(R"(^[^\s#]+)"));
-        const QString word = token.match(rest.toString()).captured(0); // matchView needs Qt 6.5
-        end = pos + word.size();
-        // TOML's grammar: an underscore sits between two digits, and no leading zeros.
-        static const QRegularExpression number(
-            QStringLiteral(R"(^[+-]?(0|[1-9]\d*(_\d+)*)(\.\d+(_\d+)*)?([eE][+-]?\d+(_\d+)*)?$)"));
-        if (word == u"true" || word == u"false") {
-            out->value = word == u"true";
-        } else if (number.match(word).hasMatch()) {
-            bool ok = false;
-            const double d = QString(word).remove(u'_').toDouble(&ok);
-            if (!ok || !std::isfinite(d)) {
-                out->error = QStringLiteral("%1 isn't a number Chitra can use").arg(word);
-                return;
-            }
-            out->value = d;
-        } else {
-            out->error = word.isEmpty() ? QStringLiteral("the value is missing")
-                                        : QStringLiteral("%1 isn't a value Chitra understands").arg(word);
-            return;
-        }
-    }
-    if (!restIsComment(line, end)) {
-        out->value = QVariant();
-        out->error = QStringLiteral("unexpected text after the value");
-        return; // saving over it replaces the rest of the line too
-    }
-    out->valueEnd = end;
-}
-
-Line scanLine(const QString &line, const QString &table, Span *span) {
-    Line out;
-    out.table = table;
-    const QString trimmed = line.trimmed();
-    if (trimmed.isEmpty() || trimmed.startsWith(u'#'))
-        return out;
-    static const QRegularExpression header(QStringLiteral(R"(^\s*\[\s*(%1)\s*\]\s*(#.*)?$)").arg(kKey));
-    static const QRegularExpression keyValue(QStringLiteral(R"(^\s*(%1)\s*=\s*)").arg(kKey));
-    if (const auto m = header.match(line); m.hasMatch()) {
-        out.kind = Line::Table;
-        out.table = normalizeKey(m.captured(1));
-        return out;
-    }
-    if (trimmed.startsWith(u'[')) {
-        out.kind = Line::Bad;
-        out.unknownTable = true;
-        out.error = trimmed.startsWith(QStringLiteral("[["))
-            ? QStringLiteral("arrays of tables aren't supported here")
-            : QStringLiteral("not a table header Chitra can read");
-        return out;
-    }
-    if (const auto m = keyValue.match(line); m.hasMatch()) {
-        out.kind = Line::Value;
-        const QString key = normalizeKey(m.captured(1));
-        out.id = table.isEmpty() ? key : table + u'.' + key;
-        readValue(line, m.capturedEnd(0), &out, span);
-        return out;
-    }
-    out.kind = Line::Bad;
-    out.error = QStringLiteral("not a setting (expected key = value or [table])");
-    return out;
-}
-
-// Each line of text with its scan, tracking the table it sits in. Lines inside a value
-// that spans lines, or under a table header Chitra can't read, are never settings: they
-// come back blank, since the line that started them is already reported.
-QVector<Line> scan(const QStringList &lines) {
-    QVector<Line> out;
-    out.reserve(lines.size());
-    QString table;
-    bool skipping = false;
-    Span span;
-    qsizetype open = -1; // the line whose value is still going on
-    for (const QString &text : lines) {
-        if (open >= 0) {
-            if (span.feed(text, 0))
-                open = -1;
-            Line inside;
-            inside.continuation = true;
-            out.push_back(inside);
-            continue;
-        }
-        Line line = scanLine(text, table, &span);
-        if (line.continues)
-            open = out.size();
-        if (line.kind == Line::Table) {
-            table = line.table;
-            skipping = false;
-        } else if (line.unknownTable) {
-            skipping = true;
-        } else if (skipping && line.kind != Line::Blank) {
-            line = Line(); // under a table Chitra can't read, already reported
-        }
-        out.push_back(line);
-    }
-    if (open >= 0)
-        out[open].unterminated = true;
-    return out;
+// A TOML value as the settings compare it: integers count as numbers.
+QVariant toVariant(const toml::node &node) {
+    if (const auto b = node.value_exact<bool>())
+        return *b;
+    if (const auto i = node.value_exact<int64_t>())
+        return double(*i);
+    if (const auto d = node.value_exact<double>())
+        return std::isfinite(*d) ? QVariant(*d) : QVariant(QStringLiteral("nan"));
+    if (const auto s = node.value_exact<std::string>())
+        return fromStd(*s);
+    return {}; // an array, table or date
 }
 
 // value made valid for setting, or an error. Numbers below the minimum are refused rather
@@ -349,45 +103,48 @@ std::optional<QVariant> validate(const Setting &setting, const QVariant &value, 
 }
 
 struct FileValues {
+    bool readable = true; // false: a syntax error, so nothing in the file is used
     QHash<QString, QVariant> valid; // ids the file sets to a usable value
-    QSet<QString> present; // ids the file mentions at all, usable or not
+    QSet<QString> present; // ids the file sets at all, usable or not
     QStringList warnings;
 };
 
 FileValues parseFile(const QString &text) {
     FileValues out;
-    const QVector<Line> lines = scan(text.split(u'\n'));
-    for (qsizetype i = 0; i < lines.size(); ++i) {
-        const Line &line = lines.at(i);
-        const auto warn = [&](const QString &msg) {
-            out.warnings << QStringLiteral("%1 line %2: %3").arg(kName).arg(i + 1).arg(msg);
-        };
-        if (line.kind == Line::Bad) {
-            warn(line.error);
-            continue;
-        }
-        if (line.kind != Line::Value)
-            continue;
-        const Setting *setting = find(line.id);
-        if (!setting) {
-            warn(QStringLiteral("unknown setting %1, ignored").arg(line.id));
-            continue;
-        }
-        if (out.present.contains(line.id)) {
-            warn(QStringLiteral("%1 is set twice; the first one counts").arg(line.id));
-            continue;
-        }
-        out.present.insert(line.id);
-        if (!line.error.isEmpty()) {
-            warn(QStringLiteral("%1: %2; using the default").arg(line.id, line.error));
-            continue;
-        }
-        QString error;
-        if (const auto v = validate(*setting, line.value, &error))
-            out.valid.insert(line.id, *v);
-        else
-            warn(error + QStringLiteral("; using the default"));
+    const Parsed parsed = parse(text);
+    if (!parsed.doc) {
+        out.readable = false;
+        out.warnings << parsed.error + QStringLiteral("; Chitra can't read the file until this is fixed");
+        return out;
     }
+    QMap<qint64, QStringList> byLine; // warnings in file order (toml++ keeps keys sorted)
+    const auto warn = [&](const toml::key &key, const QString &msg) {
+        byLine[qint64(key.source().begin.line)] << QStringLiteral("%1 line %2: %3").arg(kName).arg(key.source().begin.line).arg(msg);
+    };
+    for (auto &&[tableKey, tableNode] : *parsed.doc) {
+        const QString table = fromStd(tableKey.str());
+        const toml::table *t = tableNode.as_table();
+        if (!t) {
+            warn(tableKey, QStringLiteral("unknown setting %1, ignored").arg(table));
+            continue;
+        }
+        for (auto &&[key, node] : *t) {
+            const QString id = table + u'.' + fromStd(key.str());
+            const Setting *setting = find(id);
+            if (!setting) {
+                warn(key, QStringLiteral("unknown setting %1, ignored").arg(id));
+                continue;
+            }
+            out.present.insert(id);
+            QString error;
+            if (const auto v = validate(*setting, toVariant(node), &error))
+                out.valid.insert(id, *v);
+            else
+                warn(key, error + QStringLiteral("; using the default"));
+        }
+    }
+    for (const QStringList &warnings : std::as_const(byLine))
+        out.warnings << warnings;
     return out;
 }
 
@@ -416,14 +173,21 @@ bool isDefault(const Setting &setting, const QVariant &value) {
     return value == setting.defaultValue;
 }
 
-// Whether text, as Chitra reads it, gives id the value (null: the default). Every edit is
-// checked this way before it is saved, so an edit that landed somewhere it doesn't count
-// (inside an unfinished value, say) is never saved or trusted.
+// Whether text, read back, gives id the value (null: the default). Every edit is checked
+// this way before it is saved, so an edit that wouldn't count is never saved or trusted.
 bool holds(const QString &text, const QString &id, const QVariant &value) {
     const Setting *setting = find(id);
     const FileValues file = parseFile(text);
     const QVariant want = isDefault(*setting, value) ? setting->defaultValue : value;
-    return file.valid.value(id, setting->defaultValue) == want;
+    return file.readable && file.valid.value(id, setting->defaultValue) == want;
+}
+
+// Index in line of a toml++ column: 1-based, counted in code points.
+qsizetype indexOf(const QString &line, toml::source_index column) {
+    qsizetype i = 0;
+    for (toml::source_index c = 1; c < column && i < line.size(); ++c)
+        i += line.at(i).isHighSurrogate() && i + 1 < line.size() ? 2 : 1;
+    return i;
 }
 
 // What settings.ini held, read the way the code before config.toml read it, so a moved
@@ -458,6 +222,7 @@ Values resolve(const QString &text) {
     const FileValues file = parseFile(text);
     Values out;
     out.warnings = file.warnings;
+    out.readFailed = !file.readable;
     for (const Setting &setting : schema()) {
         QVariant value = file.valid.value(setting.id, setting.defaultValue);
         if (setting.env && qEnvironmentVariableIsSet(setting.env)) {
@@ -472,82 +237,63 @@ Values resolve(const QString &text) {
 
 QString withValue(const QString &text, const QString &id, const QVariant &value) {
     const Setting *setting = find(id);
-    if (!setting)
-        return text;
+    const Parsed parsed = parse(text);
+    if (!setting || !parsed.doc)
+        return text; // a file Chitra can't read is never edited
     const bool remove = isDefault(*setting, value);
+    const qsizetype dot = id.indexOf(u'.');
+    const QString table = id.left(dot), key = id.mid(dot + 1);
+    const std::string tableName = table.toStdString(), keyName = key.toStdString();
     QStringList lines = text.split(u'\n');
-    const QVector<Line> scanned = scan(lines);
 
-    // The first line that sets id takes the value; any later ones (TOML forbids them, and
-    // they'd count once the first is gone) are removed, each with the lines its value spans.
-    QVector<qsizetype> matches;
-    for (qsizetype i = 0; i < scanned.size(); ++i)
-        if (scanned.at(i).kind == Line::Value && scanned.at(i).id == id)
-            matches.push_back(i);
-    for (const qsizetype i : std::as_const(matches))
-        if (scanned.at(i).unterminated)
-            return text; // its value runs to the end of the file: nothing safe to change
-    for (qsizetype m = matches.size() - 1; m >= 0; --m) {
-        const qsizetype i = matches.at(m);
-        qsizetype end = i + 1;
-        while (end < scanned.size() && scanned.at(end).continuation)
-            ++end;
-        const Line &line = scanned.at(i);
-        if (m > 0 || remove) {
-            lines.remove(i, end - i);
-        } else {
-            lines.remove(i + 1, end - i - 1);
-            if (line.valueEnd >= 0)
-                lines[i].replace(line.valueStart, line.valueEnd - line.valueStart, serialize(*setting, value));
-            else // the value there couldn't be read; replace it and whatever followed it
-                lines[i] = lines[i].left(line.valueStart) + serialize(*setting, value);
-        }
+    const toml::node *tableNode = parsed.doc->get(tableName);
+    if (!tableNode) {
+        if (remove)
+            return text;
+        QString out = text;
+        if (!out.isEmpty() && !out.endsWith(u'\n'))
+            out += u'\n';
+        if (!out.trimmed().isEmpty())
+            out += u'\n';
+        return out + u'[' + table + QStringLiteral("]\n") + key + QStringLiteral(" = ")
+            + serialize(*setting, value) + u'\n';
     }
-    if (!matches.isEmpty())
+    const toml::table *t = tableNode->as_table();
+    if (!t || t->is_inline())
+        return text; // cache = … already: a line or [cache] of ours would redefine it
+
+    // Set already: replace its value, or remove its line(s) for the default.
+    if (const auto it = t->find(keyName); it != t->end()) {
+        const toml::source_region where = it->second.source();
+        const qsizetype first = qsizetype(it->first.source().begin.line) - 1;
+        const qsizetype begin = qsizetype(where.begin.line) - 1, end = qsizetype(where.end.line) - 1;
+        if (remove) {
+            lines.remove(first, end - first + 1);
+        } else {
+            const QString tail = lines.at(end).mid(indexOf(lines.at(end), where.end.column));
+            lines[begin] = lines.at(begin).left(indexOf(lines.at(begin), where.begin.column))
+                + serialize(*setting, value) + tail;
+            lines.remove(begin + 1, end - begin);
+        }
         return lines.join(u'\n');
+    }
     if (remove)
         return text;
 
-    const qsizetype dot = id.indexOf(u'.');
-    const QString table = id.left(dot), key = id.mid(dot + 1);
-    const QString entry = key + QStringLiteral(" = ") + serialize(*setting, value);
-    // After the last setting in the table, or straight under its header.
-    qsizetype insertAt = -1;
-    for (qsizetype i = 0; i < scanned.size(); ++i) {
-        const Line &line = scanned.at(i);
-        if (line.kind == Line::Table && line.table == table)
-            insertAt = i + 1;
-        else if (insertAt >= 0 && line.kind == Line::Value && line.table == table)
-            insertAt = i + 1;
-        else if (insertAt == i && line.continuation) // not inside that setting's value
-            insertAt = i + 1;
-        else if (insertAt >= 0 && line.kind == Line::Table)
-            break;
-    }
-    if (insertAt >= 0) {
-        lines.insert(insertAt, entry);
-        return lines.join(u'\n');
-    }
-    // No [table], but dotted keys for it before any table: add another dotted key there,
-    // since TOML forbids a [table] header for a table dotted keys already made.
-    for (qsizetype i = 0; i < scanned.size() && scanned.at(i).kind != Line::Table; ++i)
-        if ((scanned.at(i).kind == Line::Value && scanned.at(i).id.startsWith(table + u'.'))
-            || (insertAt == i && scanned.at(i).continuation))
-            insertAt = i + 1;
-    if (insertAt >= 0) {
-        lines.insert(insertAt, id + QStringLiteral(" = ") + serialize(*setting, value));
-        return lines.join(u'\n');
-    }
-    // A value already named like the table (cache = { … }): a [table] would redefine it.
-    for (qsizetype i = 0; i < scanned.size() && scanned.at(i).kind != Line::Table; ++i)
-        if (scanned.at(i).kind == Line::Value && scanned.at(i).id == table)
-            return text;
-    QString out = text;
-    if (!out.isEmpty() && !out.endsWith(u'\n'))
-        out += u'\n';
-    if (!out.trimmed().isEmpty())
-        out += u'\n';
-    return out + u'[' + table + QStringLiteral("]\n") + entry + u'\n';
+    // Not set: a line after the table's last setting, written the way those are (a header
+    // table, or dotted keys such as cache.prepare_previews = false).
+    qsizetype after = -1;
+    for (auto &&[k, node] : *t)
+        if (!node.is_table() || node.as_table()->is_inline())
+            after = qMax(after, qsizetype(node.source().end.line));
+    const qsizetype headerLine = qsizetype(t->source().begin.line) - 1;
+    const bool header = lines.value(headerLine).trimmed().startsWith(u'[');
+    if (header)
+        after = qMax(after, headerLine + 1);
+    if (after < 0)
+        return text;
+    lines.insert(after, (header ? key : id) + QStringLiteral(" = ") + serialize(*setting, value));
+    return lines.join(u'\n');
 }
 
 QString readText(const QString &path, QString *error) {
@@ -586,18 +332,18 @@ QString readText(const QString &path, QString *error) {
 Values load(const QString &path, const QString &iniPath) {
     QString readError;
     const QString original = readText(path, &readError);
-    // A file that exists but can't be read is never written over.
-    const bool canSave = readError.isEmpty();
+    const FileValues file = parseFile(original);
+    // A file that exists but can't be read, or has a syntax error, is never written over.
+    const bool canSave = readError.isEmpty() && file.readable;
     QString text = original;
     QStringList moved; // settings.ini keys config.toml now decides
     QHash<QString, QVariant> fromOld; // what settings.ini holds that config.toml doesn't set
     QStringList log, warnings;
-    if (!canSave)
+    if (!readError.isEmpty())
         warnings << readError + QStringLiteral("; using the defaults");
     bool movedOk = false;
     if (!iniPath.isEmpty() && QFileInfo::exists(iniPath)) {
         QSettings ini(iniPath, QSettings::IniFormat);
-        const FileValues file = parseFile(text);
         for (const Setting &setting : schema()) {
             const QString key = QString(setting.id).replace(u'.', u'/');
             if (!ini.contains(key))
@@ -608,19 +354,23 @@ Values load(const QString &path, const QString &iniPath) {
                 continue;
             const QVariant value = fromIni(setting, ini.value(key));
             fromOld.insert(setting.id, value);
-            text = withValue(text, setting.id, value);
+            if (canSave)
+                text = withValue(text, setting.id, value);
         }
-        bool safe = true;
-        for (auto it = fromOld.cbegin(); it != fromOld.cend(); ++it)
-            safe = safe && holds(text, it.key(), it.value());
-        QString saveError;
-        if (!safe)
-            warnings << QStringLiteral("Couldn't add settings from settings.ini to %1 safely (is a value "
-                                       "there unfinished?); settings.ini keeps them for now").arg(kName);
-        else if (!moved.isEmpty() && canSave && (text == original || saveText(path, text, &saveError)))
-            movedOk = true;
-        else if (!saveError.isEmpty())
-            warnings << saveError + QStringLiteral("; settings.ini keeps its settings for now");
+        // Not when the file can't be read or has a syntax error: that is reported already.
+        if (canSave && !moved.isEmpty()) {
+            bool safe = true;
+            for (auto it = fromOld.cbegin(); it != fromOld.cend(); ++it)
+                safe = safe && holds(text, it.key(), it.value());
+            QString saveError;
+            if (!safe)
+                warnings << QStringLiteral("Couldn't add settings from settings.ini to %1 safely; "
+                                           "settings.ini keeps them for now").arg(kName);
+            else if (text == original || saveText(path, text, &saveError))
+                movedOk = true;
+            else
+                warnings << saveError + QStringLiteral("; settings.ini keeps its settings for now");
+        }
         if (movedOk) {
             for (const QString &key : std::as_const(moved))
                 ini.remove(key);
@@ -702,8 +452,8 @@ bool Writer::flushLocked(QString *error) {
     if (error && !readError.isEmpty())
         *error = readError;
     else if (error && !safe)
-        *error = QStringLiteral("Couldn't save the setting: %1 has a value Chitra can't safely edit "
-                                "around (is one unfinished?)").arg(kName);
+        *error = QStringLiteral("Couldn't save the setting: Chitra can't safely edit %1 "
+                                "(is there a mistake in it?)").arg(kName);
     // Kept for the next save, unless a newer value for the same setting came meanwhile.
     QMutexLocker lock(&m_pendingMutex);
     for (auto it = pending.cbegin(); it != pending.cend(); ++it)

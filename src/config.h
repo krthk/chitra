@@ -5,11 +5,11 @@
 // Every setting is one entry in schema(): parsing, validation, environment overrides
 // and saving all read from it. Precedence: environment variable > config.toml > default.
 //
-// The reader understands the part of TOML these settings need: tables, bare and dotted
-// keys, booleans, numbers and strings. Anything else (arrays, inline tables, dates,
-// multi-line strings) is reported and ignored. Saving changes only the line of the
-// setting being changed, so the user's comments, order and formatting survive, and a
-// file with mistakes in it is never rewritten because of them.
+// The file is read with toml++ (Q31): a syntax error means none of it can be used, and
+// the settings in force stay until it is fixed. A value of the wrong type, or a setting
+// Chitra doesn't have, is reported and that setting keeps its default. Saving is Chitra's
+// own: it changes only the line of the setting being changed, so the user's comments,
+// order and formatting survive, and a file toml++ can't read is never rewritten.
 
 #pragma once
 
@@ -39,7 +39,7 @@ struct Values {
     QHash<QString, QVariant> values; // effective value of every schema id
     QStringList warnings; // one line per problem, e.g. "config.toml line 3: …"
     QStringList log; // what load() did, for Diagnostics
-    bool readFailed = false; // config.toml exists but couldn't be read
+    bool readFailed = false; // config.toml exists but couldn't be read, or has a syntax error
     QVariant value(const QString &id) const { return values.value(id); }
 };
 
@@ -71,7 +71,7 @@ public:
     const QString &path() const { return m_path; }
     void set(const QString &id, const QVariant &value);
     // False with error set when the file couldn't be read or saved, or an edit wouldn't
-    // count as written (it would land inside an unfinished value); the values wait.
+    // count as written (a syntax error, cache = { … }); the values wait.
     bool flush(QString *error = nullptr);
     // load(path, iniPath) after saving what is pending, serialised with saves. Values
     // still waiting to be saved count over what the file says.

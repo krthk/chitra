@@ -13,6 +13,9 @@ option(BUILD_TESTING "Build tests and benchmarks" ON)
 
 find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Network Qml Quick QuickControls2 DBus Concurrent)
 find_package(SQLite3 REQUIRED)
+# config.toml is read with toml++ (Q31), compiled into config.cpp from its headers (see
+# there): a build dependency only, with no library for users to install.
+find_package(tomlplusplus 3 REQUIRED)
 
 set(CHITRA_GIT_COMMIT "")
 find_package(Git QUIET)
@@ -34,6 +37,8 @@ add_library(chitra_core STATIC ${chitra_sources})
 target_include_directories(chitra_core PUBLIC src)
 target_link_libraries(chitra_core PUBLIC
   Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus Qt6::Concurrent SQLite3::SQLite3)
+target_include_directories(chitra_core PRIVATE
+  $<TARGET_PROPERTY:tomlplusplus::tomlplusplus,INTERFACE_INCLUDE_DIRECTORIES>)
 target_compile_options(chitra_core PUBLIC -Wall -Wextra)
 
 # Zoomed viewer regions of HEIC originals decode only the grid tiles on screen (#10).

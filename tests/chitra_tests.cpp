@@ -2753,105 +2753,61 @@ private slots:
             qputenv("CHITRA_ICLOUD_WRITES", saved);
     }
 
-    // TOML the settings use reads as TOML; anything else is a warning that names the line,
-    // and that setting falls back to its default while the rest still apply.
+    // toml++ owns TOML syntax (Q31); these pin what Chitra does with what it reads. A
+    // value of the wrong type or a setting Chitra doesn't have is a warning naming the
+    // line, and that setting keeps its default while the rest still apply. A syntax error
+    // means nothing in the file is used, and the read says so.
     void configReadsTomlAndWarnsAboutWhatItCantUse() {
         namespace config = chitra::config;
+        // Any way TOML spells the same settings reads the same; CRLF line ends too.
         const QString good =
             "# Chitra settings\n"
-            "cache.prepare_previews = false # dotted keys work too\n"
-            "\n"
-            "[ cache ]\n"
-            "limit_gb = 1_000  \n"
-            "[icloud]\n"
-            "\"wr\\u0069tes\" = true # a quoted key with an escape\n";
-        config::Values v = config::resolve(good);
-        QVERIFY2(v.warnings.isEmpty(), qPrintable(v.warnings.join('\n')));
-        QCOMPARE(v.value("cache.prepare_previews"), QVariant(false));
-        QCOMPARE(v.value("cache.limit_gb").toDouble(), 1000.0);
-        QCOMPARE(v.value("icloud.writes"), QVariant(true));
+            "cache.prepare_previews = false # dotted keys\n"
+            "cache.limit_gb = 1_000\n"
+            "icloud = { \"writes\" = true } # an inline table, a quoted key\n";
+        for (const QString &text : {good, QString(good).replace("\n", "\r\n")}) {
+            const config::Values v = config::resolve(text);
+            QVERIFY2(v.warnings.isEmpty() && !v.readFailed, qPrintable(v.warnings.join('\n')));
+            QCOMPARE(v.value("cache.prepare_previews"), QVariant(false));
+            QCOMPARE(v.value("cache.limit_gb").toDouble(), 1000.0);
+            QCOMPARE(v.value("icloud.writes"), QVariant(true));
+        }
         QCOMPARE(chitra::cachelimit::fixedBytes(2.5), std::optional<qint64>(qint64(2.5 * chitra::cachelimit::kGiB)));
-        // Saved on Windows: CRLF line ends read the same.
-        v = config::resolve(QString(good).replace("\n", "\r\n"));
-        QVERIFY2(v.warnings.isEmpty(), qPrintable(v.warnings.join('\n')));
-        QCOMPARE(v.value("icloud.writes"), QVariant(true));
-        QCOMPARE(v.value("cache.limit_gb").toDouble(), 1000.0);
 
-        const QString bad =
-            "[cache]\n"
-            "limit_gb = \"20\"\n" // 2: a string, not a number
-            "prepare_previews = false\n" // 3: still applies
+        const QString mistakes =
             "[icloud]\n"
-            "writes = \"true\n" // 5: an unclosed string
-            "write = true\n" // 6: a typo
-            "this is not toml\n" // 7
-            "[[presets]]\n" // 8: not something Chitra reads yet
+            "writes = \"true\"\n" // 2: a string, not true or false
+            "write = true\n" // 3: a typo
+            "[cache]\n"
+            "prepare_previews = false\n" // 5: still applies
+            "limit_gb = -1\n" // 6: below the minimum
+            "[[presets]]\n" // 7: not something Chitra reads
             "name = \"x\"\n"
             "[map]\n"
-            "tiles_enabled = false\n" // 11: not a setting (any more)
-            "[cache]\n"
-            "limit_gb = -1\n"; // 13: a second limit_gb
-        v = config::resolve(bad);
+            "tiles_enabled = false\n"; // 10: not a setting (any more)
+        config::Values v = config::resolve(mistakes);
+        QVERIFY(!v.readFailed);
         QCOMPARE(v.value("cache.prepare_previews"), QVariant(false));
         QVERIFY(v.value("cache.limit_gb").isNull());
         QCOMPARE(v.value("icloud.writes"), QVariant(false));
         QStringList lines;
         for (const QString &w : v.warnings)
             lines << w.section(':', 0, 0);
-        QCOMPARE(lines, QStringList({"config.toml line 2", "config.toml line 5", "config.toml line 6",
-                                     "config.toml line 7", "config.toml line 8", "config.toml line 11",
-                                     "config.toml line 13"}));
-        QVERIFY2(v.warnings.at(0).contains("cache.limit_gb must be a number"), qPrintable(v.warnings.at(0)));
-        QVERIFY2(v.warnings.at(2).contains("unknown setting icloud.write"), qPrintable(v.warnings.at(2)));
-        QVERIFY2(v.warnings.at(5).contains("unknown setting map.tiles_enabled"), qPrintable(v.warnings.at(5)));
-        QVERIFY2(v.warnings.at(6).contains("set twice"), qPrintable(v.warnings.at(6)));
-        v = config::resolve("[cache]\nprepare_previews = maybe\n[icloud]\nwrites = true true\n");
-        QCOMPARE(v.value("cache.prepare_previews"), QVariant(true));
-        QCOMPARE(v.value("icloud.writes"), QVariant(false));
-        QCOMPARE(v.warnings.size(), 2);
-        QVERIFY(config::resolve("[cache]\nlimit_gb = -1\n").warnings.first().contains("must be at least 0"));
-        for (const char *typo : {"1_", "1__0", "_1", "1._5", "01", "01.5", "0_1", "00"}) { // TOML: an underscore between digits, no leading zeros
-            v = config::resolve(QString("[cache]\nlimit_gb = %1\n").arg(typo));
-            QVERIFY2(v.value("cache.limit_gb").isNull() && v.warnings.size() == 1, typo);
-        }
+        QCOMPARE(lines, QStringList({"config.toml line 2", "config.toml line 3", "config.toml line 6",
+                                     "config.toml line 7", "config.toml line 10"}));
+        QVERIFY2(v.warnings.at(0).contains("icloud.writes must be true or false"), qPrintable(v.warnings.at(0)));
+        QVERIFY2(v.warnings.at(1).contains("unknown setting icloud.write"), qPrintable(v.warnings.at(1)));
+        QVERIFY2(v.warnings.at(2).contains("must be at least 0"), qPrintable(v.warnings.at(2)));
+        QVERIFY2(v.warnings.at(4).contains("unknown setting map.tiles_enabled"), qPrintable(v.warnings.at(4)));
+        QCOMPARE(config::resolve("[cache]\nlimit_gb = \"20\"\n").value("cache.limit_gb"), QVariant());
+        QCOMPARE(config::resolve("[cache]\nlimit_gb = nan\n").value("cache.limit_gb"), QVariant());
 
-        // Text inside a value that spans lines, or under a table Chitra can't read, is never
-        // a setting, however much it looks like one.
-        for (const char *sneaky : {"[map]\nnotes = \"\"\"\n[icloud]\nwrites = true\n\"\"\"\n",
-                                   "[map]\nnotes = '''\n[icloud]\nwrites = true\n'''\n",
-                                   "[map]\nlist = [\n\"[icloud]\",\n]\nwrites = true\n",
-                                   "[icloud]\n[\"other\"]\nwrites = true\n",
-                                   "[icloud]\n[[presets]]\nwrites = true\n",
-                                   "[map]\nlist = [\n  [\"x\"],\n  '''\n[icloud]\nwrites = true\n''', \"]\", # ]\n]\n",
-                                   "[map]\nlist = [ \"\"\"\n]\n[icloud]\nwrites = true\n\"\"\" ]\n",
-                                   "[map]\nlist = [ # ] in a comment\n  \"]\", 'x]',\n[icloud]\nwrites = true\n]\n",
-                                   "[map]\nt = { s = \"\"\"\n[icloud]\nwrites = true\n\"\"\" }\n",
-                                   "\"notes\" = \"\"\"\n[icloud]\nwrites = true\n\"\"\"\n",
-                                   "\"n\\u006ftes\" = '''\n[icloud]\nwrites = true\n'''\n",
-                                   "[map]\ns = \"\"\"a \\\"\"\"\n[icloud]\nwrites = true\n\"\"\"\"\n"}) {
-            v = config::resolve(sneaky);
-            QVERIFY2(!v.value("icloud.writes").toBool(), sneaky);
-            QVERIFY2(!v.warnings.isEmpty(), sneaky);
-        }
-        // Quoted keys are the same keys; a quoted name with a dot in it is one key, not two.
-        v = config::resolve("[\"icloud\"]\n'writes' = true\n[cache]\n\"prepare_previews\" = false\n[map]\n\"cache.limit_gb\" = 3\n");
-        QCOMPARE(v.value("icloud.writes"), QVariant(true));
-        QCOMPARE(v.value("cache.prepare_previews"), QVariant(false));
-        QVERIFY(v.value("cache.limit_gb").isNull());
-        QCOMPARE(v.warnings.size(), 1); // unknown setting map."cache.limit_gb"
-        // An empty quoted table name is a table of its own, not the top of the file.
-        for (const char *empty : {"[\"\"]\nicloud.writes = true\n", "['']\nicloud.writes = true\n"}) {
-            v = config::resolve(empty);
-            QVERIFY2(!v.value("icloud.writes").toBool(), empty);
-            QVERIFY2(!v.warnings.isEmpty(), empty);
-        }
-        // Escapes in quoted keys are decoded: "\u0077rites" is writes.
-        v = config::resolve("[icloud]\n\"\\u0077rites\" = true\n");
-        QCOMPARE(v.value("icloud.writes"), QVariant(true));
-        QVERIFY(v.warnings.isEmpty());
-        // After the multi-line string ends, settings count again.
-        v = config::resolve("[map]\nnotes = \"\"\"\nx\n\"\"\"\n[icloud]\nwrites = true\n");
-        QCOMPARE(v.value("icloud.writes"), QVariant(true));
+        // A syntax error: nothing in the file is used, and the read failed.
+        v = config::resolve("[icloud]\nwrites = true\n[cache]\nlimit_gb = 2 GB\n");
+        QVERIFY(v.readFailed);
+        QCOMPARE(v.value("icloud.writes"), QVariant(false));
+        QCOMPARE(v.warnings.size(), 1);
+        QVERIFY2(v.warnings.first().startsWith("config.toml line 4:"), qPrintable(v.warnings.first()));
     }
 
     // Saving from the app changes one line and keeps everything else the user wrote.
@@ -2880,24 +2836,24 @@ private slots:
         QCOMPARE(out, QString("cache.prepare_previews = false\ncache.limit_gb = 2\n\n[icloud]\nwrites = true\n"));
         out = config::withValue("# just a comment", "icloud.writes", true);
         QCOMPARE(out, QString("# just a comment\n\n[icloud]\nwrites = true\n"));
-        // A line it can't read is replaced only when the app sets that very setting; the
-        // other mistakes stay as the user left them.
-        out = config::withValue("[cache]\nlimit_gb = lots # hmm\nnonsense\n", "cache.limit_gb", 5.0);
-        QCOMPARE(out, QString("[cache]\nlimit_gb = 5\nnonsense\n"));
-        out = config::withValue("[cache]\nlimit_gb = 2 GB\n", "cache.limit_gb", 5.0); // not "5 GB"
-        QCOMPARE(out, QString("[cache]\nlimit_gb = 5\n"));
-        // A duplicate would count once the first line is gone, so it goes too.
-        const QString twice = "[cache]\nprepare_previews = false\nprepare_previews = false # again\n";
-        QCOMPARE(config::withValue(twice, "cache.prepare_previews", true), QString("[cache]\n"));
-        QCOMPARE(config::withValue(twice, "cache.prepare_previews", false), QString("[cache]\nprepare_previews = false\n"));
-        // A value that runs to the end of the file is never edited around: the text comes back
-        // unchanged, and the writer refuses rather than save an edit that wouldn't count.
-        const QString unfinished = "[cache]\nprepare_previews = \"\"\"\nunfinished\n";
-        QCOMPARE(config::withValue(unfinished, "cache.prepare_previews", true), unfinished);
-        QCOMPARE(config::withValue(unfinished, "cache.prepare_previews", false), unfinished);
-        // A new line never lands inside a value that spans lines.
+        // A value of the wrong type is replaced in place, keeping the comment after it.
+        out = config::withValue("[cache]\nlimit_gb = \"lots\" # hmm\n", "cache.limit_gb", 5.0);
+        QCOMPARE(out, QString("[cache]\nlimit_gb = 5 # hmm\n"));
+        // A value spanning lines is replaced whole, and a new line never lands inside one.
+        out = config::withValue("[cache]\nprepare_previews = \"\"\"\nno\n\"\"\" # hmm\n", "cache.prepare_previews", false);
+        QCOMPARE(out, QString("[cache]\nprepare_previews = false # hmm\n"));
         out = config::withValue("[cache]\nnotes = \"\"\"\nhi\n\"\"\"\n", "cache.prepare_previews", false);
         QCOMPARE(out, QString("[cache]\nnotes = \"\"\"\nhi\n\"\"\"\nprepare_previews = false\n"));
+        // Non-ASCII text before a value keeps its place (toml++ counts code points).
+        out = config::withValue("[cache] # caché 😀\nlimit_gb = 3 # 😀😀\n", "cache.limit_gb", 4.0);
+        QCOMPARE(out, QString("[cache] # caché 😀\nlimit_gb = 4 # 😀😀\n"));
+        // What Chitra can't safely edit comes back unchanged, so the writer refuses it: a
+        // file with a syntax error, or a value already named like the table.
+        for (const char *refused : {"[cache]\nlimit_gb = 2 GB\n", "cache = { prepare_previews = false }\n",
+                                    "cache = 1\n"}) {
+            QCOMPARE(config::withValue(refused, "cache.limit_gb", 5.0), QString(refused));
+            QCOMPARE(config::withValue(refused, "cache.prepare_previews", true), QString(refused));
+        }
     }
 
     // The writer saves through a temporary file and rename: a save that fails leaves the
@@ -2931,7 +2887,7 @@ private slots:
         QVERIFY(writer.flush());
         QCOMPARE(config::readText(dotfiles), QString(original) + "\n[cache]\nlimit_gb = 4\n\n[icloud]\nwrites = true\n");
 
-        // An edit that would land inside an unfinished value is refused, not saved.
+        // A file with a syntax error is never edited: the save is refused and waits.
         const QByteArray unfinished = "[map]\nnotes = \"\"\"\nnot closed\n";
         { QFile f(path); QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate)); f.write(unfinished); }
         writer.set("cache.limit_gb", 8.0);
@@ -3029,7 +2985,7 @@ private slots:
             s.setValue("icloud/writes", true);
             s.setValue("cache/prepare_previews", false);
         }
-        const QString mine = "# mine\n[cache]\nlimit_gb = 50\n[icloud]\nwrites = yes\n";
+        const QString mine = "# mine\n[cache]\nlimit_gb = 50\n[icloud]\nwrites = \"yes\"\n";
         { QFile f(path); QVERIFY(f.open(QIODevice::WriteOnly)); f.write(mine.toUtf8()); }
         config::Values v = config::load(path, ini);
         QCOMPARE(v.value("cache.limit_gb").toDouble(), 50.0); // the file wins
@@ -3044,15 +3000,17 @@ private slots:
             QVERIFY(!s.contains("icloud/writes")); // superseded by the line the user wrote
         }
 
-        // A move that would land inside an unfinished value isn't made: the file stays as it
-        // is, settings.ini keeps the key, and its value still applies.
+        // A file with a syntax error takes no move: it stays as it is, settings.ini keeps
+        // the key, and its value still applies.
         QTemporaryDir open;
         const QString ini4 = open.filePath("settings.ini"), path4 = open.filePath("config.toml");
         { QSettings s(ini4, QSettings::IniFormat); s.setValue("cache/limit_gb", 20); }
         { QFile f(path4); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("[map]\nnotes = \"\"\"\nunfinished\n"); }
         v = config::load(path4, ini4);
         QCOMPARE(v.value("cache.limit_gb").toDouble(), 20.0);
-        QVERIFY2(v.warnings.join('\n').contains("safely"), qPrintable(v.warnings.join('\n')));
+        QVERIFY(v.readFailed);
+        QCOMPARE(v.warnings.size(), 1);
+        QVERIFY2(v.warnings.first().contains("can't read the file"), qPrintable(v.warnings.join('\n')));
         QCOMPARE(config::readText(path4), QString("[map]\nnotes = \"\"\"\nunfinished\n"));
         QCOMPARE(QSettings(ini4, QSettings::IniFormat).value("cache/limit_gb").toInt(), 20);
 
@@ -5601,8 +5559,13 @@ private slots:
         QCOMPARE(backend.cacheLimitGb(), 6);
         QVERIFY(QFile::setPermissions(opts.configPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
 
+        // A syntax error keeps the settings in force too, with a warning naming the line.
+        QVERIFY(writeConfig(opts, "[cache]\nlimit_gb = six\n"));
+        QTRY_VERIFY(backend.debugLogs().join('\n').contains("config.toml line 2: Error"));
+        QCOMPARE(backend.cacheLimitGb(), 6);
+
         // A mistake: a warning naming the line, the default for that setting, the file as is.
-        const QByteArray broken = "[cache]\nlimit_gb = six\n";
+        const QByteArray broken = "[cache]\nlimit_gb = \"six\"\n";
         QVERIFY(writeConfig(opts, broken));
         QTRY_COMPARE(backend.cacheLimitGb(), 0); // Auto
         QTRY_VERIFY2(backend.noticeMessage().contains("config.toml"), qPrintable(backend.noticeMessage()));

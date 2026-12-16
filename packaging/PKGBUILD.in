@@ -29,7 +29,7 @@ optdepends=(
   'xdg-desktop-portal: native open and save file dialogs (with a desktop portal backend)'
   'org.freedesktop.secrets: store Apple Account in the system keyring'
 )
-makedepends=('cmake' 'uv')
+makedepends=('cmake' 'uv' 'tomlplusplus')
 checkdepends=('dbus' 'git' 'noto-fonts')
 # makepkg -i would also install the debug package, and removing chitra would leave it behind.
 options=('!debug')
