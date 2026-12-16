@@ -1567,6 +1567,218 @@ class SyncServerTests(unittest.TestCase):
             (None, None),
         )
 
+    def test_first_sync_publishes_all_album_titles_before_any_photo_crawl(self) -> None:
+        import base64
+
+        now = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
+        personal = _FakeAsset("personal-photo", "PERSONAL.JPG", now)
+        shared = _FakeAsset("shared-photo", "SHARED.JPG", now)
+        stream = _FakeAsset("stream-photo", "STREAM.JPG", now)
+        calls: list[str] = []
+        snapshots: list[tuple[list, int]] = []
+
+        class UserLibrary(_FakeLibrary):
+            def _fetch_album_records(self):
+                calls.append("user-list")
+                return [
+                    {"recordName": aid, "fields": {
+                        "albumNameEnc": {"value": base64.b64encode(title.encode()).decode()},
+                        "albumType": {"value": kind}, "parentId": {"value": parent},
+                    }}
+                    for aid, title, kind, parent in (
+                        ("folder", "Trips", 1, "----Root-Folder----"),
+                        ("album", "Winter", 0, "folder"),
+                    )
+                ]
+
+            def _convert_record_to_album(self, rec):
+                if rec["recordName"] == "album":
+                    return UserAlbum()
+                return None
+
+        class UserAlbum:
+            def _get_photos_at(self, offset, direction, page_size):
+                record_album_state()
+                calls.append("user-members")
+                return [personal][offset:offset + page_size]
+
+        class StreamAlbum:
+            id = "stream"
+            name = "Friends"
+            _album_ctag = "tag-1"
+
+            def _get_photos_at(self, offset, direction, page_size):
+                record_album_state()
+                calls.append("stream-members")
+                return [stream][offset:offset + page_size]
+
+        class PhotoStreamLibrary:
+            def refresh_albums(self):
+                calls.append("shared-list")
+                return [StreamAlbum()]
+
+        primary = UserLibrary("PrimarySync", [personal])
+        shared_lib = _FakeLibrary("SharedSync-fixture", [shared])
+        shared_lib.scope = "shared-library"
+        # Shared Library may be discovered before the personal library.
+        api = _FakeService({"shared": shared_lib, "primary": primary})
+        api.photos._shared_library = PhotoStreamLibrary()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = io.StringIO()
+            srv = SyncServer(db_path=root / "catalog.db", cache_dir=root / "cache",
+                             session_dir=root / "session", out_stream=out, err_stream=io.StringIO(),
+                             service_factory=lambda *a, **kw: api,
+                             load_apple_id_fn=lambda: "fixture@example.com", save_apple_id_fn=lambda _: True)
+            conn = sqlite3.connect(root / "catalog.db")
+
+            def record_album_state():
+                # Record intermediate state outside the sidecar's exception handlers.
+                snapshots.append((conn.execute(
+                    "SELECT source_id, album_id, title, parent_id FROM albums "
+                    "WHERE is_deleted = 0 ORDER BY source_id, album_id").fetchall(),
+                    sum(e.get("event") == "albums_updated" for e in _parse_events(out))))
+
+            def page_callback(original):
+                def page(offset, direction, page_size):
+                    record_album_state()
+                    calls.append("photo-page")
+                    return original(offset, direction, page_size)
+                return page
+
+            try:
+                srv._do_auth_resume("fixture@example.com")
+                with patch.object(primary.all, "_get_photos_at", page_callback(primary.all._get_photos_at)), \
+                     patch.object(shared_lib.all, "_get_photos_at", page_callback(shared_lib.all._get_photos_at)), \
+                     patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
+                    srv._run_sync("incremental")
+                self.assertTrue(snapshots)
+                for titles, notifications in snapshots:
+                    self.assertEqual(titles, [
+                        ("icloud", "album", "Winter", "folder"),
+                        ("icloud", "folder", "Trips", ""),
+                        ("icloud_shared", "stream", "Friends", ""),
+                    ])
+                    self.assertGreaterEqual(notifications, 2)
+                self.assertEqual(calls.count("user-list"), 1)
+                self.assertEqual(calls.count("shared-list"), 1)
+                self.assertLess(calls.index("shared-list"), calls.index("photo-page"))
+                self.assertLess(calls.index("photo-page"), calls.index("user-members"))
+                self.assertLess(calls.index("photo-page"), calls.index("stream-members"))
+                self.assertEqual(conn.execute(
+                    "SELECT source_id, asset_id FROM assets ORDER BY source_id, asset_id").fetchall(), [
+                        ("icloud", "personal-photo"), ("icloud", "shared-photo"),
+                        ("icloud_shared", "stream-photo"),
+                    ])
+                self.assertEqual(conn.execute(
+                    "SELECT source_id, album_id, asset_id FROM album_assets ORDER BY source_id").fetchall(), [
+                        ("icloud", "album", "personal-photo"),
+                        ("icloud_shared", "stream", "stream-photo"),
+                    ])
+                self.assertEqual([e for e in _parse_events(out) if e.get("event") == "sync_progress"][-1]["phase"], "idle")
+            finally:
+                conn.close()
+                srv.shutdown()
+
+    def test_album_discovery_failure_or_pause_preserves_cache_and_recovers(self) -> None:
+        import base64
+        from chitra_sync.db import AlbumMemberRow, AlbumRow
+
+        now = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
+        photo = _FakeAsset("photo", "PHOTO.JPG", now)
+        for shared in (False, True):
+            for failure in ("network", "pause", "auth"):
+                with self.subTest(shared=shared, failure=failure), tempfile.TemporaryDirectory() as tmp:
+                    broken = True
+                    listing_calls = []
+
+                    def listing():
+                        listing_calls.append(1)
+                        yield SimpleNamespace(id="new", name="New album", photos=[photo], _album_ctag="new-tag")
+                        if broken:
+                            if failure == "pause":
+                                srv._sync_cancel.set()
+                            elif failure == "auth":
+                                raise server_mod.PyiCloudAuthRequiredException("fixture@example.com", requests.Response())
+                            else:
+                                raise requests.ConnectionError("Synthetic listing failure")
+
+                    class UserLibrary(_FakeLibrary):
+                        def _fetch_album_records(self):
+                            for album in listing():
+                                yield {"recordName": album.id, "fields": {
+                                    "albumNameEnc": {"value": base64.b64encode(album.name.encode()).decode()},
+                                    "albumType": {"value": 0},
+                                }}
+
+                        def _convert_record_to_album(self, rec):
+                            return SimpleNamespace(photos=[photo])
+
+                    class PhotoStreamLibrary:
+                        def refresh_albums(self):
+                            return listing()
+
+                    primary = _FakeLibrary("PrimarySync", [photo]) if shared else UserLibrary("PrimarySync", [photo])
+                    api = _FakeService({"primary": primary})
+                    if shared:
+                        api.photos._shared_library = PhotoStreamLibrary()
+                    root = Path(tmp)
+                    out = io.StringIO()
+                    srv = SyncServer(db_path=root / "catalog.db", cache_dir=root / "cache",
+                                     session_dir=root / "session", out_stream=out, err_stream=io.StringIO(),
+                                     service_factory=lambda *a, **kw: api,
+                                     load_apple_id_fn=lambda: "fixture@example.com", save_apple_id_fn=lambda _: True)
+                    source = "icloud_shared" if shared else "icloud"
+                    zone = "SharedStream:cached" if shared else "PrimarySync"
+                    conn = sqlite3.connect(root / "catalog.db")
+                    try:
+                        srv._do_auth_resume("fixture@example.com")
+                        if shared:
+                            srv.db.ensure_shared_albums_source()
+                        srv.db.sync_albums_metadata(source, [AlbumRow(
+                            source_id=source, album_id="cached", zone_name=zone,
+                            kind="shared" if shared else "album", title="Cached album", sync_tag="old-tag")])
+                        srv.db.replace_album_members(source, "cached", [AlbumMemberRow(asset_id="cached-photo", position=0)])
+                        with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
+                            srv._run_sync("incremental")
+                        self.assertEqual(len(listing_calls), 1)
+                        self.assertEqual(conn.execute(
+                            "SELECT album_id, title FROM albums WHERE source_id = ? AND is_deleted = 0", (source,)
+                        ).fetchall(), [("cached", "Cached album")])
+                        self.assertEqual(conn.execute(
+                            "SELECT asset_id FROM album_assets WHERE source_id = ?", (source,)
+                        ).fetchall(), [("cached-photo",)])
+                        sentinel = server_mod.SHARED_STREAM_SYNC_SENTINEL if shared else server_mod.USER_ALBUMS_SYNC_SENTINEL
+                        state = srv.db.get_zone_state(sentinel, source_id=source)
+                        self.assertTrue(state is None or not state.initial_crawl_done)
+                        self.assertEqual([e for e in _parse_events(out) if e.get("event") == "sync_progress"][-1]["phase"], "idle")
+                        # Non-auth listing failures must not prevent library metadata loading.
+                        if failure == "network":
+                            self.assertIsNotNone(srv.db.lookup_asset_zone("photo"))
+                        else:
+                            self.assertEqual(primary.all.get_at_calls, [])
+                        if failure == "auth":
+                            self.assertFalse(srv._auth_ready.is_set())
+                            self.assertTrue(any(e.get("state") == "session_expired" for e in _parse_events(out)))
+                        broken = False
+                        srv._sync_cancel.clear()
+                        if failure == "auth":
+                            srv._do_auth_resume("fixture@example.com")
+                        with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
+                            srv._run_sync("incremental")
+                        self.assertEqual(len(listing_calls), 2)
+                        self.assertEqual(conn.execute(
+                            "SELECT album_id, title FROM albums WHERE source_id = ? AND is_deleted = 0", (source,)
+                        ).fetchall(), [("new", "New album")])
+                        self.assertEqual(conn.execute(
+                            "SELECT album_id, asset_id FROM album_assets WHERE source_id = ?", (source,)
+                        ).fetchall(), [("new", "photo")])
+                        self.assertTrue(srv.db.get_zone_state(sentinel, source_id=source).initial_crawl_done)
+                        self.assertEqual([e for e in _parse_events(out) if e.get("event") == "sync_progress"][-1]["phase"], "idle")
+                    finally:
+                        conn.close()
+                        srv.shutdown()
+
     def test_sync_user_albums_folders_shared_albums_and_location_backfill(self) -> None:
         import base64
         import sqlite3

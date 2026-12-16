@@ -128,7 +128,7 @@ requests, and stops requesting further batches while hidden, paused or offline.
 | `sync_progress` | `zone`, `synced`, `total`, `phase`: `crawl` \| `changes` \| `albums` \| `idle` | Status-bar progress, throttled. `idle` ends a sync, including one that failed |
 | `catalog_batch` | `inserted`, `updated`, `deleted` | Committed catalog changes: a reload signal, coalesced to at most one per second (architecture.md §6) |
 | `library_cleared` | — | v6. Every iCloud row and cached file of the old account is gone; drop what is in memory and reload. Sent before `authenticated` |
-| `albums_updated` | — | Album metadata or membership changed |
+| `albums_updated` | — | Album metadata or membership changed. Initial/full sync publishes user album/folder and Shared Album titles before photo crawling; counts, members and covers may still be incomplete |
 | `locations_updated` | `updated` | Coordinates were backfilled; the map reloads |
 | `asset_ready` | `source_id`, `asset_id`, `tier`, `cache_key`, `rel_path` | A download is in the cache at `rel_path` (relative to the cache root; the UI rejects paths that escape it) |
 | `asset_progress` | `asset_id`, `tier`, `received`, `total` | Byte progress of a large download, throttled |

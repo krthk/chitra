@@ -377,6 +377,19 @@ and the new-photos count, read partial indexes from migration 009 with `INDEXED 
 because SQLite's planner otherwise picks the `is_deleted`/`is_hidden` sort index and
 scans every row.
 
+### First-sync discovery order
+
+After library discovery, initial/full or interrupted sync lists user albums and
+folders and Shared Albums, commits their metadata, and emits `albums_updated`
+before crawling photo zones. The existing background album reader can show the
+sidebar titles even with an empty photo catalog. Discovery results are reused
+for later membership sync; they do not mark membership checkpoints complete.
+Photo metadata still crawls newest-first, followed by album membership and
+backfills, while the bounded download workers serve thumbnails independently.
+Failed or cancelled listings leave cached album metadata and membership intact.
+Steady incremental sync still lists user albums only when dirty or unfinished;
+Shared Albums retain their change-tag skip.
+
 ### Schema Migrations (F0.3)
 
 The schema is defined only by the numbered SQL files in `share/migrations/NNN_name.sql`. `PRAGMA user_version` records the last one applied. Both processes run the same files with the same rules: C++ `SchemaMigrations` (`src/schemamigrations.*`, called from `CatalogDb::open`) and Python `chitra_sync.schema` (called from `SyncDatabase.__init__`).
