@@ -56,11 +56,21 @@ struct Line {
     bool continuation = false; // inside the value an earlier line started
 };
 
-const QString kKey = QStringLiteral(R"([A-Za-z0-9_-]+(?:\s*\.\s*[A-Za-z0-9_-]+)*)");
+// A key: bare words, or quoted ones ("writes" means writes), joined by dots.
+const QString kSegment = QStringLiteral(R"((?:[A-Za-z0-9_-]+|"[^"\\]*"|'[^']*'))");
+const QString kKey = QStringLiteral(R"(%1(?:\s*\.\s*%1)*)").arg(kSegment);
 
-QString normalizeKey(QString key) {
-    key.remove(QRegularExpression(QStringLiteral(R"(\s)")));
-    return key;
+// The dotted name a key stands for. A quoted part with a dot in it names something no
+// setting is called, so it keeps its quotes and stays unknown.
+QString normalizeKey(const QString &key) {
+    static const QRegularExpression segment(kSegment);
+    QStringList parts;
+    for (auto it = segment.globalMatch(key); it.hasNext();) {
+        const QString part = it.next().captured(0);
+        const bool quoted = part.startsWith(u'"') || part.startsWith(u'\'');
+        parts << (quoted && !part.contains(u'.') ? part.mid(1, part.size() - 2) : part);
+    }
+    return parts.join(u'.');
 }
 
 bool restIsComment(const QString &line, qsizetype pos) {
@@ -193,7 +203,7 @@ Line scanLine(const QString &line, const QString &table) {
         out.unknownTable = true;
         out.error = trimmed.startsWith(QStringLiteral("[["))
             ? QStringLiteral("arrays of tables aren't supported here")
-            : QStringLiteral("not a table name Chitra reads (use [name] without quotes)");
+            : QStringLiteral("not a table header Chitra can read");
         return out;
     }
     if (const auto m = keyValue.match(line); m.hasMatch()) {

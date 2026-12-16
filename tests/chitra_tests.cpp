@@ -2827,6 +2827,12 @@ private slots:
             QVERIFY2(!v.value("icloud.writes").toBool(), sneaky);
             QVERIFY2(!v.warnings.isEmpty(), sneaky);
         }
+        // Quoted keys are the same keys; a quoted name with a dot in it is one key, not two.
+        v = config::resolve("[\"icloud\"]\n'writes' = true\n[map]\n\"tiles_enabled\" = false\n\"cache.limit_gb\" = 3\n");
+        QCOMPARE(v.value("icloud.writes"), QVariant(true));
+        QCOMPARE(v.value("map.tiles_enabled"), QVariant(false));
+        QVERIFY(v.value("cache.limit_gb").isNull());
+        QCOMPARE(v.warnings.size(), 1); // unknown setting map."cache.limit_gb"
         // After the multi-line string ends, settings count again.
         v = config::resolve("[map]\nnotes = \"\"\"\nx\n\"\"\"\n[icloud]\nwrites = true\n");
         QCOMPARE(v.value("icloud.writes"), QVariant(true));
@@ -2984,6 +2990,16 @@ private slots:
             QVERIFY(!s.contains("map/tiles_enabled"));
             QVERIFY(!s.contains("icloud/writes")); // superseded by the line the user wrote
         }
+
+        // The user's choice written with a quoted key is still the user's choice.
+        QTemporaryDir quoted;
+        const QString ini3 = quoted.filePath("settings.ini"), path3 = quoted.filePath("config.toml");
+        { QSettings s(ini3, QSettings::IniFormat); s.setValue("icloud/writes", true); }
+        { QFile f(path3); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("[icloud]\n\"writes\" = false\n"); }
+        v = config::load(path3, ini3);
+        QCOMPARE(v.value("icloud.writes"), QVariant(false));
+        QCOMPARE(config::readText(path3), QString("[icloud]\n\"writes\" = false\n"));
+        QVERIFY(!QSettings(ini3, QSettings::IniFormat).contains("icloud/writes"));
 
         // config.toml can't be saved (its directory is read-only): settings.ini keeps the
         // value, and it still applies for this run.
