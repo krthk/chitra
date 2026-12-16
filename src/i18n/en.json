@@ -348,5 +348,18 @@
   "This file is still on its way to iCloud.": "This file is still on its way to iCloud.",
   "Paste": "Paste",
   "Upload paused": "Upload paused",
-  "Drop to add %Ln items to iCloud Photos": { "one": "Drop to add %Ln item to iCloud Photos", "other": "Drop to add %Ln items to iCloud Photos" }
+  "Drop to add %Ln items to iCloud Photos": { "one": "Drop to add %Ln item to iCloud Photos", "other": "Drop to add %Ln items to iCloud Photos" },
+  "This album can’t take photos. Choose an album of your own.": "This album can’t take photos. Choose an album of your own.",
+  "Shared albums can’t take photos from Chitra yet.": "Shared albums can’t take photos from Chitra yet.",
+  "Folders hold albums, not photos. Drop on an album inside it.": "Folders hold albums, not photos. Drop on an album inside it.",
+  "Untitled Album": "Untitled Album",
+  "%1 was added to iCloud, but not to the album.": "%1 was added to iCloud, but not to the album.",
+  "Adding to albums is unavailable": "Adding to albums is unavailable",
+  "Add Photos…": "Add Photos…",
+  "Add Folder…": "Add Folder…",
+  "Paste into Album": "Paste into Album",
+  "Add %Ln files to “%1”?": { "one": "Add %Ln file to “%1”?", "other": "Add %Ln files to “%1”?" },
+  "Add %Ln files from “%1” to “%2”?": { "one": "Add %Ln file from “%1” to “%2”?", "other": "Add %Ln files from “%1” to “%2”?" },
+  "Adding %Ln files to “%1”": { "one": "Adding %Ln file to “%1”", "other": "Adding %Ln files to “%1”" },
+  "Drop to add %Ln items to “%1”": { "one": "Drop to add %Ln item to “%1”", "other": "Drop to add %Ln items to “%1”" }
 }

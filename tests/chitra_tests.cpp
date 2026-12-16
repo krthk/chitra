@@ -4859,6 +4859,81 @@ private slots:
         QTRY_COMPARE(backend.viewerMediaUrl(), QUrl::fromLocalFile(files + "/clip.mov").toString());
     }
 
+    // Q29 album targets (#237): files added to a user album show in it at once and join it in
+    // iCloud; shared albums and folders say why they can't take photos, and nothing is sent.
+    void uploadsGoIntoAnAlbumAndSharedAlbumsSayWhy() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+        }
+        QVERIFY(execSql(dbPath,
+                        "INSERT INTO sources (source_id, kind, label) VALUES ('icloud', 'icloud', 'iCloud Photos'),"
+                        " ('icloud-shared', 'icloud_shared', 'Shared');"
+                        "INSERT INTO albums (source_id, album_id, zone_name, kind, title) VALUES"
+                        " ('icloud', 'TRIP', 'PrimarySync', 'album', 'Trip'),"
+                        " ('icloud', 'FOLD', 'PrimarySync', 'folder', 'Travel'),"
+                        " ('icloud-shared', 'SH1', '', 'shared', 'Family');"));
+        const QString script = dir.filePath("upload.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        opts.autoStartICloud = true;
+        opts.syncExecutable = script;
+        opts.icloudWrites = true;
+        const QString files = dir.filePath("files");
+        QVERIFY(QDir().mkpath(files));
+        for (const char *name : {"a.jpg", "b.jpg", "c.jpg"})
+            QVERIFY(write(files + "/" + name, tinyJpeg()));
+        const auto uploadCommands = [&] {
+            QList<QJsonObject> out;
+            for (const QByteArray &line : readFile(script.left(script.size() - 3) + ".commands").split('\n')) {
+                const QJsonObject o = QJsonDocument::fromJson(line).object();
+                if (o.value("cmd").toString() == "upload")
+                    out << o;
+            }
+            return out;
+        };
+        const auto shownIds = [](chitra::Backend &b) {
+            QStringList ids;
+            for (int i = 0; i < b.totalCount(); ++i)
+                ids << b.rowModel()->assetAt(i).value("assetId").toString();
+            return ids;
+        };
+
+        chitra::Backend backend(opts, new FakeFilePicker);
+        chitra::UploadController *uploads = backend.uploads();
+        QTRY_VERIFY(backend.canUpload() && backend.canAlbums());
+        QTRY_VERIFY(!backend.userAlbums().isEmpty());
+        backend.openAlbum("icloud", "TRIP");
+        QTRY_COMPARE(backend.activeAlbumId(), QString("TRIP"));
+
+        uploads->addPaths({files + "/a.jpg"}, "TRIP");
+        QTRY_VERIFY2(!uploads->undoText().isEmpty(), qPrintable(backend.errorMessage()));
+        QVERIFY2(uploads->undoText().endsWith("to “Trip”"), qPrintable(uploads->undoText()));
+        QCOMPARE(uploadCommands().last().value("album_id").toString(), QString("TRIP"));
+        QTRY_COMPARE(shownIds(backend).size(), 1); // the placeholder shows in the album
+        QVERIFY(shownIds(backend).first().startsWith('u'));
+
+        // The next batch goes to the Library and lets the first one go: a.jpg joins the album.
+        uploads->addPaths({files + "/b.jpg"});
+        QTRY_COMPARE(shownIds(backend), QStringList({"A_a"}));
+        QVERIFY(!uploadCommands().last().contains("album_id"));
+
+        // Shared albums and folders refuse with the reason and send nothing.
+        const int sent = uploadCommands().size();
+        uploads->addPaths({files + "/c.jpg"}, "SH1");
+        QTRY_VERIFY2(backend.errorMessage().contains("Shared albums"), qPrintable(backend.errorMessage()));
+        uploads->addPaths({files + "/c.jpg"}, "FOLD");
+        QTRY_VERIFY2(backend.errorMessage().contains("Folders hold albums"), qPrintable(backend.errorMessage()));
+        uploads->importFiles("SH1");
+        QTest::qWait(50);
+        QCOMPARE(uploadCommands().size(), sent);
+    }
+
     void uploadsAreRefusedWithTheReasonWhileWritesAreOff() {
         QTemporaryDir dir;
         auto opts = backendOptions(dir);

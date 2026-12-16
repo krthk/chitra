@@ -52,6 +52,8 @@ def run_queue():
             cur.execute("INSERT OR REPLACE INTO assets (source_id, asset_id, master_id, capture_epoch_ms, local_day)"
                         " VALUES ('icloud', ?, ?, ?, ?)",
                         (asset_id, asset_id, capture_ms, compute_local_day(capture_ms, 0)))
+        if row["album_id"]:
+            db.add_album_member(row["album_id"], asset_id)
         emit({"event": "catalog_batch", "inserted": 1, "updated": 0, "deleted": 1})
         state(row, "done", asset_id=asset_id)
 
@@ -64,12 +66,16 @@ for line in sys.stdin:
         emit({"event": "hello", "id": message["id"], "protocol": 8, "ok": True})
     elif command == "auth_resume":
         emit({"event": "auth_state", "state": "authenticated"})
-        emit({"event": "capabilities", "canUpload": enabled})
+        emit({"event": "capabilities", "canUpload": enabled, "canAlbums": enabled})
     elif command == "upload":
         log(message)
         # As uploads._files() marks them: a video by its extension.
         files = [{**f, "video": Path(f["path"]).suffix.lower() in (".mov", ".mp4", ".m4v")} for f in message["files"]]
-        rows = db.enqueue_uploads(files, hold=message.get("hold", False))
+        album_id = message.get("album_id")
+        if album_id and not db.upload_album(album_id):
+            emit({"event": "upload_queued", "id": message["id"], "ok": False, "code": "album_unavailable"})
+            continue
+        rows = db.enqueue_uploads(files, hold=message.get("hold", False), album_id=album_id)
         emit({"event": "upload_queued", "id": message["id"], "ok": True,
               "uploads": [{"upload_id": r["upload_id"], "path": r["path"]} for r in rows]})
         emit({"event": "catalog_batch", "inserted": len(rows), "updated": 0, "deleted": 0})

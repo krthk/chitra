@@ -234,16 +234,21 @@ QString UploadController::pathForAsset(const QString &assetId) const {
     return id ? m_items.value(id).path : QString();
 }
 
-bool UploadController::refuse() {
-    if (m_source && m_hooks.canUpload())
-        return false;
+bool UploadController::refuse(const QString &albumId) {
+    if (m_source && m_hooks.canUpload()) {
+        QString why;
+        if (albumId.isEmpty() || !m_hooks.albumTitle(albumId, &why).isEmpty())
+            return false;
+        m_hooks.error(why);
+        return true;
+    }
     m_hooks.error(m_hooks.writesEnabled()
                       ? tr("Can’t add photos while iCloud isn’t connected. Sign in or check the connection, then try again.")
                       : tr("Adding photos to iCloud needs iCloud writes. Turn them on with writes=true under [icloud] in settings.ini."));
     return true;
 }
 
-void UploadController::addUrls(const QList<QUrl> &urls) {
+void UploadController::addUrls(const QList<QUrl> &urls, const QString &albumId) {
     QStringList paths;
     for (const QUrl &url : urls) {
         if (url.isLocalFile())
@@ -253,34 +258,38 @@ void UploadController::addUrls(const QList<QUrl> &urls) {
         m_hooks.error(tr("Only files on this computer can be added. Save the image first, then add the file."));
         return;
     }
-    addPaths(paths);
+    addPaths(paths, albumId);
 }
 
-void UploadController::addPaths(const QStringList &paths) {
-    if (paths.isEmpty() || refuse())
+void UploadController::addPaths(const QStringList &paths, const QString &albumId) {
+    if (paths.isEmpty() || refuse(albumId))
         return;
     QPointer<UploadController> self(this);
-    m_pool->start([self, paths] {
+    m_pool->start([self, paths, albumId] {
         uploads::Scan result = uploads::scan(paths);
-        QMetaObject::invokeMethod(qApp, [self, result = std::move(result)] {
+        QMetaObject::invokeMethod(qApp, [self, albumId, result = std::move(result)] {
             if (self)
-                self->scanned(result);
+                self->scanned(result, albumId);
         }, Qt::QueuedConnection);
     });
 }
 
-void UploadController::importFiles() {
-    if (!refuse())
-        m_hooks.pickFiles();
+void UploadController::importFiles(const QString &albumId) {
+    if (refuse(albumId))
+        return;
+    m_pickAlbum = albumId;
+    m_hooks.pickFiles();
 }
 
-void UploadController::importFolder() {
-    if (!refuse())
-        m_hooks.pickFolder();
+void UploadController::importFolder(const QString &albumId) {
+    if (refuse(albumId))
+        return;
+    m_pickAlbum = albumId;
+    m_hooks.pickFolder();
 }
 
-void UploadController::paste() {
-    if (refuse())
+void UploadController::paste(const QString &albumId) {
+    if (refuse(albumId))
         return;
     const QMimeData *mime = QGuiApplication::clipboard()->mimeData();
     if (mime && mime->hasUrls()) {
@@ -290,7 +299,7 @@ void UploadController::paste() {
                 local << url;
         }
         if (!local.isEmpty()) {
-            addUrls(local);
+            addUrls(local, albumId);
             return;
         }
     }
@@ -325,7 +334,7 @@ void UploadController::paste() {
         + QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH.mm.ss")) + QLatin1Char('.') + suffix;
     const QString path = QDir(m_pasteDir).filePath(name);
     QPointer<UploadController> self(this);
-    m_pool->start([self, path, bytes, image] {
+    m_pool->start([self, path, bytes, image, albumId] {
         QDir().mkpath(QFileInfo(path).absolutePath());
         bool ok = false;
         if (!bytes.isEmpty()) {
@@ -334,18 +343,18 @@ void UploadController::paste() {
         } else {
             ok = image.save(path, "PNG");
         }
-        QMetaObject::invokeMethod(qApp, [self, path, ok] {
+        QMetaObject::invokeMethod(qApp, [self, path, ok, albumId] {
             if (!self)
                 return;
             if (ok)
-                self->addPaths({path});
+                self->addPaths({path}, albumId);
             else
                 self->m_hooks.error(tr("Could not save the pasted image."));
         }, Qt::QueuedConnection);
     });
 }
 
-void UploadController::scanned(const uploads::Scan &scan) {
+void UploadController::scanned(const uploads::Scan &scan, const QString &albumId) {
     if (!scan.skipped.isEmpty()) {
         m_hooks.notice(scan.skipped.size() == 1
                            ? tr("Skipped %1: not a photo or video.").arg(scan.skipped.constFirst())
@@ -357,26 +366,36 @@ void UploadController::scanned(const uploads::Scan &scan) {
             m_hooks.notice(tr("No photos or videos to add."));
         return;
     }
-    if (refuse())
+    if (refuse(albumId))
         return;
     if (!scan.folderName.isEmpty() || scan.files.size() > uploads::kConfirmOver) {
         m_confirmFiles = scan.files;
-        setConfirm(scan.folderName.isEmpty()
-                       ? tr("Add %Ln files to iCloud?", "", int(scan.files.size()))
-                       : tr("Add %Ln files from “%1” to iCloud?", "", int(scan.files.size())).arg(scan.folderName));
+        m_confirmAlbum = albumId;
+        const int n = int(scan.files.size());
+        QString unused;
+        const QString album = albumId.isEmpty() ? QString() : m_hooks.albumTitle(albumId, &unused);
+        if (album.isEmpty()) {
+            setConfirm(scan.folderName.isEmpty() ? tr("Add %Ln files to iCloud?", "", n)
+                                                 : tr("Add %Ln files from “%1” to iCloud?", "", n).arg(scan.folderName));
+        } else {
+            setConfirm(scan.folderName.isEmpty()
+                           ? tr("Add %Ln files to “%1”?", "", n).arg(album)
+                           : tr("Add %Ln files from “%1” to “%2”?", "", n).arg(scan.folderName, album));
+        }
         return;
     }
-    send(scan.files, true);
+    send(scan.files, true, albumId);
 }
 
 void UploadController::confirm(bool accepted) {
     const QVector<uploads::File> files = std::exchange(m_confirmFiles, {});
+    const QString albumId = std::exchange(m_confirmAlbum, {});
     setConfirm({});
-    if (accepted && !files.isEmpty() && !refuse())
-        send(files, false); // asked first, so no Undo window as well
+    if (accepted && !files.isEmpty() && !refuse(albumId))
+        send(files, false, albumId); // asked first, so no Undo window as well
 }
 
-void UploadController::send(const QVector<uploads::File> &files, bool hold) {
+void UploadController::send(const QVector<uploads::File> &files, bool hold, const QString &albumId) {
     if (m_request) {
         m_hooks.notice(tr("Still adding the last files. Try again in a moment."));
         return;
@@ -392,13 +411,14 @@ void UploadController::send(const QVector<uploads::File> &files, bool hold) {
         }
         json.append(o);
     }
-    m_request = m_source ? m_source->upload(json, hold) : 0;
+    m_request = m_source ? m_source->upload(json, hold, albumId) : 0;
     if (!m_request) {
         refuse();
         return;
     }
     m_requestFiles = files;
     m_requestHold = hold;
+    m_requestAlbum = albumId;
     if (hold)
         releaseHeld(); // only the newest batch can be undone
 }
@@ -411,18 +431,24 @@ void UploadController::onQueued(int requestId, bool ok, const QString &code, con
     if (!ok) {
         if (code == QLatin1String("writes_unavailable"))
             refuse();
+        else if (code == QLatin1String("album_unavailable"))
+            m_hooks.error(tr("This album can’t take photos. Choose an album of your own."));
         else
             m_hooks.error(tr("Could not add these files to iCloud."));
         return;
     }
     const bool hold = std::exchange(m_requestHold, false);
+    const QString albumId = std::exchange(m_requestAlbum, {});
     // The sidecar answers in the order it was asked, so ids line up with the files.
     for (int i = 0; i < ids.size() && i < files.size(); ++i)
         m_items.insert(ids.at(i), {files.at(i).path, hold ? QStringLiteral("held") : QStringLiteral("queued"), {}});
     emit changed();
     if (hold) {
         m_held = ids;
-        setUndo(tr("Adding %Ln files to iCloud", "", int(ids.size())));
+        QString unused;
+        const QString album = albumId.isEmpty() ? QString() : m_hooks.albumTitle(albumId, &unused);
+        setUndo(album.isEmpty() ? tr("Adding %Ln files to iCloud", "", int(ids.size()))
+                                : tr("Adding %Ln files to “%1”", "", int(ids.size())).arg(album));
         m_undoTimer.start();
     }
 }
@@ -432,7 +458,9 @@ void UploadController::onState(qint64 id, const QString &state, const QString &c
         const QString file = m_items.contains(id) ? m_items.value(id).path : path;
         m_items.remove(id);
         m_held.removeAll(id);
-        if (state == QLatin1String("duplicate"))
+        if (code == QLatin1String("album_failed"))
+            m_hooks.notice(tr("%1 was added to iCloud, but not to the album.").arg(QFileInfo(file).fileName()));
+        else if (state == QLatin1String("duplicate"))
             m_hooks.notice(tr("%1 is already in iCloud.").arg(QFileInfo(file).fileName()));
         // A pasted image only existed to be uploaded.
         if (!file.isEmpty() && file.startsWith(QDir(m_pasteDir).absolutePath() + QLatin1Char('/')))

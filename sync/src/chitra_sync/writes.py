@@ -70,6 +70,38 @@ def _update_int_field(library: Any, asset_id: str, field_name: str, expected_val
                 raise
 
 
+def add_to_album(library: Any, asset_id: str, album_id: str,
+                 *, authorize: Callable[[], bool] = lambda: True) -> None:
+    """Make an asset a member of a user album: one CPLContainerRelation, as Photos writes it.
+
+    A relation that already exists (the photo was in the album) counts as done.
+    """
+    zone = CKZoneIDReq(**library.zone_id)
+    client = library.all._client
+    name = f"{asset_id}-IN-{album_id}"
+    operation = CKModifyOperation(
+        operationType="create",
+        record=CKWriteRecord(
+            recordName=name,
+            recordType="CPLContainerRelation",
+            zoneID=CKZoneID(**library.zone_id),
+            fields={"itemId": {"type": "STRING", "value": asset_id},
+                    "containerId": {"type": "STRING", "value": album_id},
+                    "position": {"type": "INT64", "value": 1024}},
+        ),
+    )
+    if not authorize():
+        raise ValueError("iCloud writes unavailable")
+    try:
+        response = client.modify(operations=[operation], zone_id=zone, atomic=True)
+    except PhotosApiError as exc:
+        if _conflict(exc.payload):
+            return
+        raise
+    if not any(getattr(r, "recordName", None) == name for r in response.records):
+        raise ValueError("iCloud did not acknowledge the album change")
+
+
 def set_favorite(library: Any, asset_id: str, favorite: bool,
                  *, authorize: Callable[[], bool] = lambda: True) -> None:
     """Look up a fresh CPLAsset and change only isFavorite in its actual library zone."""

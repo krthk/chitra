@@ -2724,6 +2724,74 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // Q29 album targets (#237): a drop on a sidebar album goes into it; a shared album says
+    // why it can't take photos while the drag is over it, and nothing is sent.
+    void uploadDropOnASidebarAlbumAddsToItAndSharedAlbumsSayWhy() {
+        UiHarness ui;
+        ui.icloudWrites = true;
+        const QString script = ui.dir.filePath("upload.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        QVERIFY(ui.init("upload-album", "en", false, [](const QString &dataDir, const QString &) {
+            {
+                chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+                if (!db.open())
+                    return false;
+            }
+            return execCatalog(dataDir,
+                               "INSERT INTO sources (source_id, kind, label) VALUES ('icloud', 'icloud', 'iCloud Photos'),"
+                               " ('icloud-shared', 'icloud_shared', 'Shared');"
+                               "INSERT INTO albums (source_id, album_id, zone_name, kind, title) VALUES"
+                               " ('icloud', 'TRIP', 'PrimarySync', 'album', 'Trip'),"
+                               " ('icloud-shared', 'SH1', '', 'shared', 'Family');");
+        }, script, true));
+        QTRY_VERIFY(ui.backend->canUpload() && ui.backend->canAlbums());
+        const QString photo = QFINDTESTDATA("../fixtures/cc0/001-matterhorn-sunset.jpg");
+        const auto uploads = [&] {
+            QList<QJsonObject> out;
+            for (const QByteArray &line : fixtures::readFile(script.left(script.size() - 3) + ".commands").split('\n')) {
+                const QJsonObject o = QJsonDocument::fromJson(line).object();
+                if (o.value("cmd").toString() == "upload")
+                    out << o;
+            }
+            return out;
+        };
+        const auto dropOn = [&](QQuickItem *row, const std::function<void()> &whileOver) {
+            QMimeData mime;
+            mime.setUrls({QUrl::fromLocalFile(photo)});
+            const QPointF at = row->mapToScene(QPointF(row->width() / 2, row->height() / 2));
+            QDragEnterEvent enter(at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(ui.window, &enter);
+            QDragMoveEvent move(at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(ui.window, &move);
+            whileOver();
+            QDropEvent drop(at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(ui.window, &drop);
+        };
+        auto *label = named(ui.root, "uploadDropHintLabel");
+
+        QQuickItem *trip = nullptr;
+        QTRY_VERIFY((trip = named(ui.root, "userAlbum_0")) && trip->isVisible());
+        dropOn(trip, [&] {
+            QTRY_COMPARE(label->property("text").toString(), QString("Drop to add 1 item to “Trip”"));
+            QVERIFY(trip->property("isDropTarget").toBool());
+            QVERIFY(ui.snapshot("album-drop"));
+        });
+        QTRY_COMPARE(uploads().size(), 1);
+        QCOMPARE(uploads().first().value("album_id").toString(), QString("TRIP"));
+        QVERIFY(!trip->property("isDropTarget").toBool());
+
+        QQuickItem *family = nullptr;
+        QTRY_VERIFY((family = named(ui.root, "sharedAlbum_0")) && family->isVisible());
+        dropOn(family, [&] {
+            QTRY_COMPARE(label->property("text").toString(), QString("Shared albums can’t take photos from Chitra yet."));
+        });
+        QTRY_VERIFY2(ui.backend->errorMessage().contains("Shared albums"), qPrintable(ui.backend->errorMessage()));
+        QTest::qWait(50);
+        QCOMPARE(uploads().size(), 1);
+    }
+
     void uploadDropWithWritesOffSaysWhyAndSendsNothing() {
         UiHarness ui;
         const QString script = ui.dir.filePath("upload.py");

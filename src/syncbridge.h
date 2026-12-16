@@ -77,7 +77,8 @@ public:
     bool deleteAsset(const QString &assetId);
     // Uploads (v8, docs/sync-protocol.md#uploads-v8). upload() returns the request id that
     // its uploadQueued answer carries, or 0 when nothing was sent.
-    int upload(const QJsonArray &files, bool hold);
+    // albumId: a user album to add the files to (needs canAlbums), else the Library.
+    int upload(const QJsonArray &files, bool hold, const QString &albumId = {});
     void releaseUploads(const QList<qint64> &uploadIds);
     void retryUploads(const QList<qint64> &uploadIds);
     void discardUploads(const QList<qint64> &uploadIds);

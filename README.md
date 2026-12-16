@@ -50,7 +50,9 @@ problems show a prominent recovery action in the same menu.
 to favorite or unfavorite photos and videos with `F` or the viewer's heart,
 including in Shared Libraries, and to move them to Recently Deleted. The same switch
 lets you add photos and videos to iCloud: drop files or folders anywhere on the
-window, paste with `Ctrl+V`, or choose **Import…** (`Ctrl+Shift+I`). They appear at
+window, paste with `Ctrl+V`, or choose **Import…** (`Ctrl+Shift+I`). They go to the open
+album, otherwise the Library; drop on a sidebar album, or use its right-click menu
+(**Add Photos…**, **Add Folder…**, **Paste into Album**), to add to that album. They appear at
 once at their capture date and upload one at a time; `Ctrl+Z` takes a batch back
 within 5 seconds, and folders or more than 50 files ask first. Progress and failed
 uploads (with Retry and Discard) are in the sidebar's iCloud menu, and the queue
