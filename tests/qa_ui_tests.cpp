@@ -1358,7 +1358,8 @@ private slots:
         ui.verifyTileRenderedColor("local:qa|2019-03-0", isRedPixel, "panorama tile red");
         QVERIFY(ui.snapshot("panoramas"));
 
-        // Keyboard: Tab moves to the next row, Return opens it; Alt+Left goes back.
+        // Keyboard: Tab moves to the next row; Return opens it and hands focus to the grid,
+        // so Return again opens the photo rather than reopening the view. Alt+Left goes back.
         named(ui.root, "mediaType_panoramas")->forceActiveFocus(Qt::TabFocusReason);
         pressKey(ui.window, Qt::Key_Tab);
         QVERIFY(named(ui.root, "mediaType_screenshots")->hasActiveFocus());
@@ -1367,6 +1368,12 @@ private slots:
         QTRY_COMPARE(ui.backend->totalCount(), 1);
         QCOMPARE(ui.backend->rowModel()->assetAt(0).value("assetId").toString(), QString("2020-01-0"));
         QCOMPARE(named(ui.root, "viewHeading")->property("text").toString(), QString("Screenshots"));
+        QVERIFY(named(ui.root, "gridArea")->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("2020-01-0"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
         pressKey(ui.window, Qt::Key_Left, Qt::AltModifier);
         QCOMPARE(ui.backend->activeView(), QString("panoramas"));
         QTRY_COMPARE(ui.backend->totalCount(), 3);
@@ -1378,13 +1385,52 @@ private slots:
         QVERIFY(execCatalog(ui.dir.filePath("data"), "UPDATE assets SET media_kinds = "
                                                          + QByteArray::number(chitra::MediaScreenshot)
                                                          + " WHERE asset_id = 'new-screenshot';"));
-        pressKey(ui.window, Qt::Key_Return); // a full load, which reads the counts again
-        QCOMPARE(ui.backend->activeView(), QString("screenshots"));
-        QTRY_COMPARE(ui.backend->totalCount(), 2);
+        ui.backend->setView("all"); // a full load, which reads the counts again
         QTRY_COMPARE(screenshots->property("count").toInt(), 2);
         QCOMPARE(named(ui.root, "mediaType_screenshots"), screenshots);
         QVERIFY(screenshots->hasActiveFocus());
-        QCOMPARE(ui.backend->rowModel()->assetAt(0).value("assetId").toString(), QString("new-screenshot"));
+
+        // A row that sync empties hides, and gives its focus to the grid: a hidden row
+        // must not keep Return (or block the grid's shortcuts).
+        QVERIFY(execCatalog(ui.dir.filePath("data"), "UPDATE assets SET media_kinds = 0"
+                                                     " WHERE asset_id IN ('2020-01-0', 'new-screenshot');"));
+        ui.backend->setView("panoramas");
+        QTRY_VERIFY(!screenshots->isVisible());
+        QVERIFY(!screenshots->hasActiveFocus());
+        QVERIFY(named(ui.root, "gridArea")->hasActiveFocus());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void focusedSidebarRowScrollsIntoView() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("sidebar-reveal", "en", false, [](const QString &dataDir, const QString &rootDir) {
+            return seedMultiYearCatalog(dataDir, rootDir)
+                && execCatalog(dataDir, "UPDATE assets SET media_kinds = 511;"); // every type
+        }));
+        ui.window->resize(QSize(900, 480)); // the supported minimum height
+        QTRY_COMPARE(ui.window->size(), QSize(900, 480));
+        auto *scroll = named(ui.root, "sidebarScroll");
+        QTRY_VERIFY(scroll->height() < 400);
+        auto *first = named(ui.root, "mediaType_videos");
+        auto *last = named(ui.root, "mediaType_animated");
+        QTRY_VERIFY(last->isVisible());
+        QTRY_VERIFY(scroll->property("contentHeight").toReal() > scroll->height());
+        const auto onScreen = [&](QQuickItem *row) {
+            const QRectF r = row->mapRectToItem(scroll, QRectF(0, 0, row->width(), row->height()));
+            return r.top() >= 0 && r.bottom() <= scroll->height();
+        };
+        scroll->setProperty("contentY", 0);
+        QVERIFY(!onScreen(last));
+        last->forceActiveFocus(Qt::TabFocusReason);
+        QTRY_VERIFY(onScreen(last));
+        scroll->setProperty("contentY", scroll->property("contentHeight").toReal() - scroll->height());
+        QVERIFY(!onScreen(first));
+        first->forceActiveFocus(Qt::BacktabFocusReason);
+        QTRY_VERIFY(onScreen(first));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

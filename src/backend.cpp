@@ -1778,10 +1778,12 @@ void Backend::setView(const QString &view) {
     }
     const QString normalized = (view == QLatin1String("favorites") || mediaKindForView(view) != 0)
         ? view : QStringLiteral("all");
-    if (m_activeView == normalized && m_activeAlbumId.isEmpty())
+    // Media types span the whole library, like their sidebar counts, so they drop a source.
+    const QString sourceId = mediaKindForView(normalized) != 0 ? QString() : m_activeSourceId;
+    if (m_activeView == normalized && m_activeAlbumId.isEmpty() && m_activeSourceId == sourceId)
         return;
     const NavEntry leaving = captureNav();
-    applyGridView(normalized, m_activeSourceId, {}, {}, {});
+    applyGridView(normalized, sourceId, {}, {}, {});
     commitNavigation(leaving);
 }
 
@@ -1790,7 +1792,8 @@ void Backend::setSourceFilter(const QString &sourceId) {
         return;
     if (!m_opts.localFolders && sourceId.startsWith(QLatin1String("local:")))
         return;
-    const bool keepView = m_activeView != QLatin1String("album") && m_activeView != QLatin1String("map");
+    const bool keepView = m_activeView != QLatin1String("album") && m_activeView != QLatin1String("map")
+        && mediaKindForView(m_activeView) == 0; // a media type is library-wide: show the source's photos
     const NavEntry leaving = captureNav();
     applyGridView(keepView ? m_activeView : QStringLiteral("all"), sourceId, {}, {}, {});
     commitNavigation(leaving);

@@ -84,6 +84,15 @@ ApplicationWindow {
         ]
     }
     readonly property bool hasMediaTypes: backend.mediaKindCounts.some(n => n > 0)
+    // Scrolls the sidebar so a row that got keyboard focus is on screen.
+    function revealSidebarItem(item) {
+        const y = item.mapToItem(sidebarNavCol, 0, 0).y
+        if (y < sidebarScroll.contentY)
+            sidebarScroll.contentY = y
+        else if (y + item.height > sidebarScroll.contentY + sidebarScroll.height)
+            sidebarScroll.contentY = Math.min(y + item.height - sidebarScroll.height,
+                                              Math.max(0, sidebarScroll.contentHeight - sidebarScroll.height))
+    }
     function mediaTypeTitle(view) {
         const t = mediaTypes.find(m => m.view === view)
         return t ? t.label : ""
@@ -897,6 +906,7 @@ ApplicationWindow {
                     // Scrollable sidebar navigation: Library, Places, My Albums, Shared Albums, Sources
                     Flickable {
                         id: sidebarScroll
+                        objectName: "sidebarScroll"
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         clip: true
@@ -1058,10 +1068,17 @@ ApplicationWindow {
                                     Accessible.name: modelData.label
                                     Accessible.onPressAction: open()
 
-                                    // Tab reaches each row; arrows stay with the grid (window shortcuts).
-                                    function open() { backend.setView(modelData.view) }
+                                    // Tab reaches each row; arrows stay with the grid (window shortcuts), so
+                                    // opening a view hands focus to the grid, where Return opens a photo.
+                                    function open() {
+                                        backend.setView(modelData.view)
+                                        gridArea.forceActiveFocus(Qt.OtherFocusReason)
+                                    }
                                     Keys.onReturnPressed: open()
                                     Keys.onEnterPressed: open()
+                                    onActiveFocusChanged: if (activeFocus) win.revealSidebarItem(mediaTypeRow)
+                                    // A row emptied by sync hides; it must not keep focus (and Return) while hidden.
+                                    onVisibleChanged: if (!visible && activeFocus) gridArea.forceActiveFocus(Qt.OtherFocusReason)
 
                                     RowLayout {
                                         anchors.fill: parent

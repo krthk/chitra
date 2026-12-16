@@ -5069,6 +5069,20 @@ private slots:
         QCOMPARE(backend.activeView(), QString("animated"));
         QTRY_COMPARE(shownIds(), QStringList({"gif"}));
 
+        // Media types are library-wide like their counts: opened from a source, they drop
+        // it rather than show that source's panoramas (here a Shared Album one) under a
+        // count that excludes them. Picking a source from a media type shows its photos.
+        backend.setSourceFilter("icloud_shared");
+        QTRY_COMPARE(shownIds(), QStringList({"shared-pano"}));
+        backend.setView("panoramas");
+        QCOMPARE(backend.activeSourceId(), QString());
+        QTRY_COMPARE(shownIds(), QStringList({"pano"}));
+        backend.setSourceFilter("icloud_shared");
+        QCOMPARE(backend.activeView(), QString("all"));
+        QTRY_COMPARE(shownIds(), QStringList({"shared-pano"}));
+        backend.setView("panoramas");
+        QTRY_COMPARE(shownIds(), QStringList({"pano"}));
+
         // An unknown view still falls back to All Photos.
         backend.setView("selfies");
         QCOMPARE(backend.activeView(), QString("all"));
