@@ -79,6 +79,7 @@ class FakeICloud:
         self.album_delete_fails = False
         self.delete_fails = set()
         self.fail_after_storing = {}  # suffix or "album" -> raised once iCloud has stored it
+        self.store_again_then_fail = None  # a re-upload is stored as a second copy, then this is raised
         self.lookups_fail = None  # raised by the album listing and Recently Added
         self.malformed_read_back = set()  # suffixes whose read-back the probe can't parse
 
@@ -98,6 +99,11 @@ class FakeICloud:
             existing = self.duplicate_of[suffix]
             return self._result(existing, self.assets[existing]["master"], 409)
         checksum = hashlib.sha256(p.read_bytes()).hexdigest()
+        if checksum in self.by_checksum and self.store_again_then_fail:
+            n = len(self.assets)
+            self.assets[f"NEWASSET{n:04d}"] = {"name": p.name, "deleted": False, "tag": 1, "master": f"NEWMASTER{n:04d}",
+                                               "suffix": suffix, "live": False, "mtime": int(p.stat().st_mtime * 1000)}
+            raise self.store_again_then_fail
         if checksum in self.by_checksum:
             existing = self.by_checksum[checksum]
             return self._result(existing, self.assets[existing]["master"], 409)
@@ -305,8 +311,8 @@ class UploadProbeTests(unittest.TestCase):
         self.assertTrue(failed["error"].startswith("AttributeError"))
         self.assertTrue(self.step(report, "read_back:gif")["ok"])  # the run went on
         log = "\n".join(self.lines)
-        self.assertIn("Traceback in read_back:png:\nTraceback (most recent call last):", log)
-        self.assertIn("AttributeError", log)
+        self.assertIn("Traceback in read_back:png (messages left out):\nbuiltins.AttributeError, raised at:", log)
+        self.assertIn(", in read_back\n", log)
         self.assertNotIn("NEWASSET", log)  # record names scrubbed, as in the report
         self.assertNotIn(os.path.expanduser("~") + os.sep, log)
         self.assertTrue(report["ok"], report["cleanup"])
@@ -344,6 +350,7 @@ class UploadProbeTests(unittest.TestCase):
         self.icloud.fail_on[("upload", ".png")] = PhotosApiError("putAsset reply unreadable")  # nothing stored
         report = self.run_probe()
         self.assertIs(self.step(report, "upload:png")["found_after_error"], False)
+        self.assertEqual(report["formats"]["png"], "unclear")
         self.assertIn("“chitra-probe-0a1b2c3d-no-exif.png”", " ".join(report["cleanup"]["manual"]))
         self.assertFalse(report["ok"])
 
@@ -377,6 +384,7 @@ class UploadProbeTests(unittest.TestCase):
         upload = self.step(report, "upload:png")
         self.assertFalse(upload["ok"])
         self.assertTrue(upload["found_after_error"])
+        self.assertEqual(report["formats"]["png"], "accepted")  # stored, whatever the reply said
         self.assertIn("upload:png", report["stopped"])  # no network: the run stops, cleanup runs
         self.assertEqual(self.icloud.deleted(), self.icloud.new_assets())
         self.assertEqual(report["cleanup"]["assets_left"], [])
@@ -390,12 +398,49 @@ class UploadProbeTests(unittest.TestCase):
         self.assertIn("“chitra-probe-0a1b2c3d-no-exif.png”", " ".join(report["cleanup"]["manual"]))
         self.assertFalse(report["ok"])
 
+    def test_an_unreadable_reply_is_not_taken_as_a_refusal(self):
+        self.icloud.fail_after_storing[".png"] = PhotosApiError("putAsset reply unreadable", payload={"response": {}})
+        report = self.run_probe()
+        self.assertTrue(self.step(report, "upload:png")["found_after_error"])
+        self.assertEqual(report["formats"]["png"], "accepted")
+        self.assertEqual(self.icloud.deleted(), self.icloud.new_assets())
+        self.assertTrue(report["ok"], report["cleanup"])
+
+    def test_a_second_copy_stored_by_an_unclear_re_upload_is_found_and_deleted(self):
+        self.icloud.store_again_then_fail = PhotosApiError("putAsset reply unreadable")
+        report = self.run_probe()
+        dup = self.step(report, "duplicate:jpeg")
+        self.assertFalse(dup["ok"])
+        self.assertTrue(dup["found_after_error"])
+        copies = {a for a, rec in self.icloud.assets.items() if rec["name"].endswith("-photo.jpg")}
+        self.assertEqual(len(copies), 2)
+        self.assertLessEqual(copies, self.icloud.deleted())
+        self.assertEqual(report["cleanup"]["manual"], [])
+        self.assertTrue(report["ok"], report["cleanup"])
+
+    def test_a_recovered_jpeg_is_not_checked_for_an_album_it_never_joined(self):
+        self.icloud.fail_after_storing[".jpg"] = PhotosApiError("putAsset reply unreadable")
+        report = self.run_probe()
+        self.assertTrue(self.step(report, "upload:jpeg")["found_after_error"])
+        self.assertEqual(self.steps(report, "album_relation_record") + self.steps(report, "album_member_listed"), [])
+        self.assertFalse(any(e[0] == "album_add" for e in self.icloud.log))
+        self.assertTrue(report["ok"], report["cleanup"])
+
+    def test_the_log_leaves_exception_messages_out_of_tracebacks(self):
+        self.icloud.fail_after_storing["album"] = PhotosServiceException("Album creation outcome is uncertain")
+        self.icloud.lookups_fail = PhotosApiError("no zone UNLABELLED0001 at https://ck.invalid/zones/UNLABELLED0002")
+        self.run_probe()
+        log = "\n".join(self.lines)
+        self.assertIn("Traceback in album lookup after error (messages left out):", log)
+        self.assertNotIn("UNLABELLED", log)
+
     def test_a_refused_upload_is_not_looked_for(self):
         self.icloud.reject[".webp"] = "Unsupported"
         self.icloud.fail_on[("upload", ".mp4")] = PhotosAuthError("401 Unauthorized")
         report = self.run_probe()
         self.assertNotIn("found_after_error", self.step(report, "upload:webp"))
         self.assertNotIn("found_after_error", self.step(report, "upload:mp4"))
+        self.assertEqual((report["formats"]["webp"], report["formats"]["mp4"]), ("rejected", "unclear"))
         self.assertNotIn(("recently_added",), self.icloud.log)
 
     def test_the_photo_joins_the_album_before_it_is_read_back_as_the_upload_queue_does(self):

@@ -192,6 +192,19 @@ def _local_offset_sec() -> int:
     return int(dt.datetime.now().astimezone().utcoffset().total_seconds())
 
 
+def _upload_outcome(exc: Exception) -> str:
+    """What an upload that raised says about the file: "refused" (iCloud turned the file down),
+    "signed_out" (the session was refused), or "unclear" (it may be stored anyway)."""
+    from .server import _is_auth_error
+
+    payload = getattr(exc, "payload", None)
+    response = payload.get("response") if isinstance(payload, dict) else None
+    status = response.get("status") if isinstance(response, dict) else None
+    if isinstance(status, int) and status >= 400 and status != 409:
+        return "refused"
+    return "signed_out" if _is_auth_error(exc) else "unclear"
+
+
 def _is_fatal(exc: BaseException) -> bool:
     """Lost the session or the network: nothing after this can work."""
     from .server import _is_auth_error
@@ -244,8 +257,20 @@ class UploadProbe:
         return self._scrub_text(f"{type(exc).__name__}: {exc}")[:300]
 
     def trace(self, where: str, exc: BaseException) -> None:
-        """The whole traceback, scrubbed the same way, for the log (never the report)."""
-        self.log(f"Traceback in {where}:\n" + self._scrub_text("".join(traceback.format_exception(exc))).rstrip())
+        """Where it failed, for the log (never the report): each exception's type and frames.
+
+        Messages are left out: they can carry record names and URLs the scrubber doesn't
+        know. A failed step's own error line has its scrubbed message."""
+        chain: list[BaseException] = []
+        current: BaseException | None = exc
+        while current is not None and all(current is not seen for seen in chain):
+            chain.append(current)
+            current = current.__cause__ or (None if current.__suppress_context__ else current.__context__)
+        lines = [f"Traceback in {where} (messages left out):"]
+        for link in reversed(chain):
+            lines.append(f"{type(link).__module__}.{type(link).__qualname__}, raised at:")
+            lines.extend(frame.rstrip() for frame in traceback.format_tb(link.__traceback__))
+        self.log("\n".join(lines).replace(os.path.expanduser("~"), "~"))
 
     def step(self, name: str, started: float, ok: bool, **detail: Any) -> dict[str, Any]:
         entry = {"step": name, "ok": ok, "ms": round((self.clock() - started) * 1000), **detail}
@@ -375,15 +400,12 @@ class UploadProbe:
         try:
             result = self.client.upload_file(str(path), zone_name=ZONE)
         except Exception as exc:
-            from .server import _is_auth_error
-
             payload = getattr(exc, "payload", None)
             response = payload.get("response") if isinstance(payload, dict) else None
-            # iCloud answering with a refusal settles it; anything else may have stored the file.
-            unclear = not isinstance(response, dict) and not _is_auth_error(exc)
             response = response if isinstance(response, dict) else {}
-            found = {"found_after_error": self.find_upload_after_error(sample)} if unclear else {}
-            self.failed(f"upload:{sample.label}", started, exc, accepted=False,
+            outcome = _upload_outcome(exc)
+            found = {"found_after_error": self.find_upload_after_error(sample)} if outcome == "unclear" else {}
+            self.failed(f"upload:{sample.label}", started, exc, accepted=False, outcome=outcome,
                         status=response.get("status") or getattr(exc, "status", None),
                         apple_message=redact_text(str(response.get("errorMessage") or ""))[:200], **found)
             return None
@@ -403,26 +425,30 @@ class UploadProbe:
         self.results[sample.label] = result
         return result
 
-    def find_upload_after_error(self, sample: Sample) -> bool | None:
+    def find_upload_after_error(self, sample: Sample, *, label: str | None = None,
+                                known: set[str] = frozenset()) -> bool | None:
         """Look for the file among the newest added, by its name unique to this run, waiting as
-        long as for a new album to list. Found is tracked for cleanup; not found (indexing can
-        lag) or a failed lookup goes to ``manual``."""
+        long as for a new album to list; ``known`` copies don't count. Found is tracked for
+        cleanup as ``label``; not found (indexing can lag) or a failed lookup goes to ``manual``."""
+        label = label or sample.label
         name = self.files[sample.label].name
-        manual = f"Look for “{name}” in Recently Added and delete it by hand (in Photos or on icloud.com)."
+        manual = (f"Look in Recently Added for {'another copy of ' if known else ''}“{name}” and delete it "
+                  "by hand (in Photos or on icloud.com).")
 
         def added() -> bool:
             for i, photo in enumerate(self.lib.recently_added().photos):
                 if i >= RECENT_LOOKUP:
                     return False
-                if getattr(photo, "filename", None) == name and getattr(photo, "id", None):
-                    self.created[sample.label] = photo.id
-                    self._name(photo.id, f"{sample.label}-asset")
+                photo_id = getattr(photo, "id", None)
+                if getattr(photo, "filename", None) == name and photo_id and photo_id not in known:
+                    self.created[label] = photo_id
+                    self._name(photo_id, f"{label}-asset")
                     return True
             return False
         try:
             found = self.poll(added)
         except Exception as exc:
-            self.trace(f"upload lookup after error:{sample.label}", exc)
+            self.trace(f"upload lookup after error:{label}", exc)
             self.manual.append(manual)
             return None
         if not found:
@@ -513,7 +539,10 @@ class UploadProbe:
         try:
             again = self.client.upload_file(str(self.files[label]), zone_name=ZONE)
         except Exception as exc:
-            self.failed(f"duplicate:{label}", started, exc)
+            sample = next(s for s in SAMPLES if s.label == label)
+            found = ({"found_after_error": self.find_upload_after_error(
+                sample, label=f"{label}-again", known={first.cplAsset})} if _upload_outcome(exc) == "unclear" else {})
+            self.failed(f"duplicate:{label}", started, exc, **found)
             return
         response = getattr(again, "response", None)
         is_dup = bool(getattr(again, "is_duplicate", False))
@@ -542,7 +571,7 @@ class UploadProbe:
     def album_members(self, label: str) -> None:
         """Does the photo show up in the album, by record and in the album's listing?"""
         asset_id = self.created.get(label)
-        if not self.album_id or not asset_id:
+        if not self.album_id or not asset_id or label not in self.results:  # not added by the probe
             return
         started = self.clock()
         relation = f"{asset_id}-IN-{self.album_id}"
@@ -681,8 +710,12 @@ class UploadProbe:
                 formats[ext] = "accepted"
             elif entry.get("duplicate"):
                 formats[ext] = "duplicate"
-            else:
+            elif entry.get("found_after_error"):
+                formats[ext] = "accepted"  # stored, though the upload reported an error
+            elif entry.get("outcome") == "refused":
                 formats[ext] = "rejected"
+            else:
+                formats[ext] = "unclear"  # no answer about the file: not a verdict on the format
         formats.update({ext: "not_tested" for ext in NOT_TESTED_FORMATS})
         clean = (cleanup.get("assets_left") == [] and cleanup.get("album_deleted") is not False
                  and not cleanup.get("manual"))
