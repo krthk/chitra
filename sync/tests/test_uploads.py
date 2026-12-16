@@ -13,6 +13,7 @@ import unittest
 
 import requests
 from pyicloud.services.photos.client import PhotosCloudKitClient
+from pyicloud.services.photos.constants import PRIMARY_ZONE
 from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError
 from pyicloud.services.photos.models import PhotosPutAssetResult
 from pyicloud.services.photos.service import PhotoLibrary
@@ -29,7 +30,9 @@ class FakeUploads:
         self.calls = []
         self.failures = []  # raised by the next uploads, in order
         self.duplicates = set()  # file stems iCloud already holds
-        self.zone_id = {"zoneName": "PrimarySync", "ownerRecordName": "owner"}
+        self.zone_id = dict(PRIMARY_ZONE)
+        # pyicloud's own answer for the real library is pinned in test_libraries.py.
+        self.correlated_album_creation_available = True
         self._client = self
         self.during_upload = None  # called while a file uploads
         self.read_back_fails = False

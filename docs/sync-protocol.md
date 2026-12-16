@@ -179,8 +179,13 @@ A capability is true only when all of these hold:
 3. **The sidecar implements that write.** `canFavorite`, `canDelete`, `canUpload` and
    `canAlbums` (adding uploads to a user album, and creating one) are implemented today. Hide remains false. `WRITE_SUPPORT` in `server.py`
    declares the implemented commands.
+4. **For `canAlbums` only: the Personal library can take a new album.** pyicloud answers
+   this for the opened `PrimarySync` library (`correlated_album_creation_available`), with
+   no request. Until the sidecar has opened its libraries (the first sync after signing
+   in), `canAlbums` stays false.
 
-When it is sent: after every `hello`, and right after every `auth_state` event. So the UI
+When it is sent: after every `hello`, right after every `auth_state` event, and whenever
+opening the libraries changes a flag (in practice `canAlbums`, at the first sync). So the UI
 always holds the capabilities that match the current session, and losing the session
 (sign-out, expiry, ADP, offline) takes every write away in the same breath.
 

@@ -65,7 +65,7 @@ from .probe import (
 )
 from .redact import redact_email, redact_text
 from .sessionguard import SessionGuard
-from .uploads import Uploader
+from .uploads import PERSONAL_ZONE, Uploader
 from .writes import album_title_ok, create_album, delete_asset, set_favorite
 
 # Immediately prefetch thumbnails for the newest items as the first crawl page arrives
@@ -936,9 +936,19 @@ class SyncServer:
     def capabilities(self) -> dict[str, bool]:
         """What the UI may offer right now: the `icloud.writes` switch, combined with a
         usable session (signed in, not expired, offline or ADP-blocked) and a write
-        command this sidecar implements."""
+        command this sidecar implements. Albums also need the opened Personal library to
+        take a new album, so the UI never offers one that can only fail."""
         usable = self._icloud_writes and self._auth_ready.is_set()
-        return {key: bool(usable and WRITE_SUPPORT.get(key, False)) for key in CAPABILITY_KEYS}
+        caps = {key: bool(usable and WRITE_SUPPORT.get(key, False)) for key in CAPABILITY_KEYS}
+        caps["canAlbums"] = caps["canAlbums"] and self._albums_creatable()
+        return caps
+
+    def _albums_creatable(self) -> bool:
+        """pyicloud's own check on the Personal library, once opened: makes no request."""
+        with self._state_lock:
+            libs = list(self._libraries.values())
+        return any((getattr(lib, "zone_id", None) or {}).get("zoneName") == PERSONAL_ZONE
+                   and getattr(lib, "correlated_album_creation_available", False) is True for lib in libs)
 
     def _emit_capabilities(self) -> None:
         self._emit({"event": "capabilities", **self.capabilities()})
@@ -1567,6 +1577,7 @@ class SyncServer:
             if api is None:
                 return {}
             photos = api.photos
+            before = self.capabilities()
             libs = _discover_libraries(photos)
             shared_stream = getattr(photos, "_shared_library", None)
             if shared_stream is None:
@@ -1582,6 +1593,8 @@ class SyncServer:
             with self._state_lock:
                 self._libraries = cloudkit_libs
                 self._shared_stream_lib = shared_stream
+            if self.capabilities() != before:  # the libraries decide canAlbums
+                self._emit_capabilities()
             return dict(cloudkit_libs)
 
     def _get_shared_stream_library(self) -> Any | None:
