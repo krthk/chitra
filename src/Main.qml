@@ -26,6 +26,7 @@ ApplicationWindow {
                                            && backend.authState !== "authenticated"
                                            && backend.authState !== "clearing_library"
                                            && backend.authState !== "sidecar_missing"
+                                           && !backend.demoMode
     property bool sidebarOpen: true
     // Room the page headers leave for showSidebarButton while the sidebar is hidden.
     readonly property int sidebarButtonInset: sidebarOpen ? 0 : 44
@@ -41,6 +42,7 @@ ApplicationWindow {
                                          || accountDialog.opened || deleteDialog.opened || uploadConfirmDialog.opened
     // Return and Space press the focused header control or sidebar row instead of opening a photo.
     readonly property bool headerControlFocused: syncHeaderControl.controlFocused || bannerActionBtn.activeFocus || newPhotosBadge.activeFocus
+                                                 || demoSignInBtn.activeFocus
                                                  || activeFocusItem instanceof SidebarViewRow
     readonly property bool typing: dialogTyping || help.opened || photoContextMenu.opened
                                    || (albumSortCombo.popup && albumSortCombo.popup.visible)
@@ -300,6 +302,18 @@ ApplicationWindow {
         return message !== "" && backend.syncPaused ? message + "\n" + qsTr("Library updates will stay paused.") : message
     }
 
+    // Started from the demo's Sign in to iCloud (#178): open sign-in once, as soon as the saved
+    // session check says it is needed. Signed in already, there is nothing to open.
+    property bool signInPending: backend.signInOnStart
+    function openPendingSignIn() {
+        if (!signInPending || backend.authState === "resuming" || backend.authState === "offline")
+            return
+        signInPending = false
+        if (signInAvailable && (backend.authState === "needs_login" || backend.authState === "session_expired"))
+            signInDialog.open()
+    }
+    Component.onCompleted: openPendingSignIn()
+
     function openAuthentication() {
         if (backend.authState === "adp_blocked")
             backend.retryAuth()
@@ -340,6 +354,7 @@ ApplicationWindow {
                 gridList.positionViewAtIndex(rowIndex, ListView.Contain)
         }
         function onAuthChanged() {
+            win.openPendingSignIn()
             if (backend.authState === "needs_2fa" && !twoFactorDialog.opened) {
                 signInDialog.close()
                 twoFactorDialog.open()
@@ -441,8 +456,9 @@ ApplicationWindow {
                  && (backend.viewerOpen || (!win.inMap && !gridArea.isCompressedView && backend.selectedCount <= 1))
         onActivated: win.promptDeleteCurrent()
     }
-    Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.refreshNow() }
-    Shortcut { sequence: "Shift+R"; enabled: !win.typing; onActivated: backend.toggleSyncPaused() }
+    // The demo (#178) has no iCloud library to refresh or pause.
+    Shortcut { sequence: "R"; enabled: !win.typing && !backend.demoMode; onActivated: backend.refreshNow() }
+    Shortcut { sequence: "Shift+R"; enabled: !win.typing && !backend.demoMode; onActivated: backend.toggleSyncPaused() }
     // Adding photos to iCloud (F3.7, Q29). Each way in refuses with the reason when uploads are off.
     // Uploads go to the open album, otherwise the Library (Q29).
     function uploadAlbum() { return backend.activeView === "album" ? backend.activeAlbumId : "" }
@@ -1123,8 +1139,54 @@ ApplicationWindow {
         LayoutMirroring.enabled: win.rightToLeft
         LayoutMirroring.childrenInherit: true
 
+        // Demo mode (#178): one slim line above everything, so it shows in the grid, the
+        // viewer and Places alike, and pushes content down rather than covering photos.
+        Rectangle {
+            id: demoBanner
+            objectName: "demoBanner"
+            visible: backend.demoMode
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            height: demoBannerRow.implicitHeight + 8
+            color: theme.colors.selection || theme.background
+            Accessible.role: Accessible.StatusBar
+            Accessible.name: qsTr("Sample library")
+
+            RowLayout {
+                id: demoBannerRow
+                anchors.fill: parent
+                anchors.topMargin: 4
+                anchors.bottomMargin: 4
+                anchors.leftMargin: 16
+                anchors.rightMargin: 8
+                spacing: 12
+
+                Label {
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                    font.pixelSize: 13
+                    color: theme.foreground
+                    text: qsTr("Sample library")
+                }
+
+                PrimaryButton {
+                    id: demoSignInBtn
+                    objectName: "demoSignInButton"
+                    implicitHeight: 28
+                    text: qsTr("Sign in to iCloud")
+                    Accessible.description: qsTr("Closes the sample library and opens Chitra to sign in")
+                    focusPolicy: Qt.StrongFocus
+                    Keys.onReturnPressed: clicked()
+                    Keys.onEnterPressed: clicked()
+                    onClicked: backend.leaveSampleLibrary()
+                }
+            }
+        }
+
         RowLayout {
             anchors.fill: parent
+            anchors.topMargin: demoBanner.visible ? demoBanner.height : 0
             spacing: 0
 
             // Left collapsible sidebar: Library views + Sources.
@@ -1143,6 +1205,8 @@ ApplicationWindow {
 
                     SyncStatus {
                         id: syncHeaderControl
+                        // The demo has no iCloud to report on; its banner says what it is.
+                        visible: !backend.demoMode
                         Layout.fillWidth: true
                         authMessage: win.authBannerText()
                         onAuthenticationRequested: win.openAuthentication()
@@ -2049,6 +2113,7 @@ ApplicationWindow {
 
                                 SecondaryButton {
                                     objectName: "refreshButton"
+                                    visible: !backend.demoMode
                                     text: qsTr("Refresh")
                                     onClicked: backend.refreshNow()
                                 }
@@ -2805,6 +2870,19 @@ ApplicationWindow {
                                                     ? qsTr("Choose…")
                                                     : qsTr("Sign in to iCloud")))
                                         onClicked: win.openAuthentication()
+                                    }
+
+                                    // Only on the signed-out start screen (#178): see Chitra first.
+                                    SecondaryButton {
+                                        objectName: "emptyDemoButton"
+                                        visible: backend.authState === "needs_login" && backend.sampleLibraryAvailable
+                                                 && backend.activeView === "all"
+                                        text: qsTr("Explore Sample Library")
+                                        Accessible.description: qsTr("Opens a sample library without signing in. Nothing in it is kept.")
+                                        focusPolicy: Qt.StrongFocus
+                                        Keys.onReturnPressed: clicked()
+                                        Keys.onEnterPressed: clicked()
+                                        onClicked: backend.exploreSampleLibrary()
                                     }
                                 }
                             }
@@ -3966,7 +4044,8 @@ ApplicationWindow {
             visible: !win.sidebarOpen
             anchors.left: parent.left
             anchors.leftMargin: 12
-            y: 7
+            // Level with the page headers, which the demo banner pushes down.
+            y: 7 + (demoBanner.visible ? demoBanner.height : 0)
             width: 34
             Accessible.name: qsTr("Show sidebar")
             ToolTip.visible: hovered
@@ -4810,6 +4889,8 @@ ApplicationWindow {
 
                 SecondaryButton {
                     objectName: "clearCacheButton"
+                    // The demo's sample media can't be downloaded again.
+                    visible: !backend.demoMode
                     text: qsTr("Clear Cache")
                     onClicked: backend.clearOriginalsCache()
                 }
@@ -4935,7 +5016,7 @@ ApplicationWindow {
                             { keys: "Esc", action: qsTr("Fit photo, close viewer, or clear selection") },
                             { keys: "?", action: qsTr("Show or hide the shortcuts") },
                             { keys: "Q", action: qsTr("Quit") }
-                        ]
+                        ].filter(row => !backend.demoMode || (row.keys !== "R" && row.keys !== "Shift+R"))
                         delegate: RowLayout {
                             required property var modelData
                             spacing: 20

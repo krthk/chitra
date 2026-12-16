@@ -11,11 +11,16 @@ import unittest
 from unittest.mock import patch
 
 from pyicloud.common.cloudkit.models import CKRecord
+from pyicloud.services.photos.constants import PRIMARY_ZONE
 from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError
 
 from chitra_sync.server import SyncServer, _asset_to_row
 from chitra_sync.writes import set_favorite
 from test_server import _FakeAsset, _parse_events
+
+# The zones as chitra_sync.probe._discover_libraries opens them.
+ZONE_IDS = {"PrimarySync": dict(PRIMARY_ZONE),
+            "SharedSync-synthetic": {"zoneName": "SharedSync-synthetic", "ownerRecordName": "_synthetic_owner"}}
 
 
 class CloudKit:
@@ -78,8 +83,7 @@ class FavoriteWritesTests(unittest.TestCase):
         self.row = _asset_to_row(self.asset, "PrimarySync")
         self.server.db.upsert_asset_batch([self.row])
         self.cloud = CloudKit()
-        self.library = SimpleNamespace(zone_id={"zoneName": "PrimarySync", "ownerRecordName": "owner"},
-                                       all=SimpleNamespace(_client=self.cloud))
+        self.library = SimpleNamespace(zone_id=dict(PRIMARY_ZONE), all=SimpleNamespace(_client=self.cloud))
         self.server._libraries = {"primary": self.library}
         self.server._auth_ready.set()
         self.server.handle_command({"cmd": "hello", "id": 1, "icloud_writes": True})
@@ -104,7 +108,7 @@ class FavoriteWritesTests(unittest.TestCase):
     def test_photo_and_video_primary_and_shared_library_round_trip(self):
         for zone, video in (("PrimarySync", False), ("SharedSync-synthetic", True)):
             with self.subTest(zone=zone):
-                self.library.zone_id["zoneName"] = zone
+                self.library.zone_id = ZONE_IDS[zone]
                 self.server.db.upsert_asset_batch([dataclasses.replace(self.row, zone_name=zone,
                                                                       item_type="video" if video else "image")])
                 self.assertTrue(self.send()["ok"])
@@ -113,8 +117,10 @@ class FavoriteWritesTests(unittest.TestCase):
                 self.assertFalse(self.local_favorite())
                 _, operations, zid, atomic = [c for c in self.cloud.calls if c[0] == "modify"][-1]
                 op, = operations
-                self.assertEqual(zid.zoneName, zone)
-                self.assertEqual(zid.ownerRecordName, "owner")
+                # Exactly the zone the library was opened with: Personal without an owner, as
+                # pyicloud addresses it, a shared library with its owner.
+                self.assertEqual(zid.model_dump(exclude_none=True), ZONE_IDS[zone])
+                self.assertEqual(op.record.zoneID.model_dump(exclude_none=True), ZONE_IDS[zone])
                 self.assertTrue(atomic)
                 record = op.record.model_dump(exclude_none=True)
                 self.assertEqual(record["recordName"], "photo")
@@ -254,8 +260,7 @@ class DeleteWritesTests(unittest.TestCase):
         self.row = _asset_to_row(self.asset, "PrimarySync")
         self.server.db.upsert_asset_batch([self.row])
         self.cloud = CloudKit()
-        self.library = SimpleNamespace(zone_id={"zoneName": "PrimarySync", "ownerRecordName": "owner"},
-                                       all=SimpleNamespace(_client=self.cloud))
+        self.library = SimpleNamespace(zone_id=dict(PRIMARY_ZONE), all=SimpleNamespace(_client=self.cloud))
         self.server._libraries = {"primary": self.library}
         self.server._auth_ready.set()
         self.server.handle_command({"cmd": "hello", "id": 1, "icloud_writes": True})
@@ -281,7 +286,7 @@ class DeleteWritesTests(unittest.TestCase):
         for zone, video in (("PrimarySync", False), ("SharedSync-synthetic", True)):
             with self.subTest(zone=zone):
                 self.cloud.deleted = False
-                self.library.zone_id["zoneName"] = zone
+                self.library.zone_id = ZONE_IDS[zone]
                 self.server.db.upsert_asset_batch([dataclasses.replace(self.row, zone_name=zone,
                                                                       is_deleted=False,
                                                                       item_type="video" if video else "image")])
@@ -289,8 +294,10 @@ class DeleteWritesTests(unittest.TestCase):
                 self.assertTrue(self.local_deleted())
                 _, operations, zid, atomic = [c for c in self.cloud.calls if c[0] == "modify"][-1]
                 op, = operations
-                self.assertEqual(zid.zoneName, zone)
-                self.assertEqual(zid.ownerRecordName, "owner")
+                # Exactly the zone the library was opened with: Personal without an owner, as
+                # pyicloud addresses it, a shared library with its owner.
+                self.assertEqual(zid.model_dump(exclude_none=True), ZONE_IDS[zone])
+                self.assertEqual(op.record.zoneID.model_dump(exclude_none=True), ZONE_IDS[zone])
                 self.assertTrue(atomic)
                 self.assertEqual(op.operationType, "update")
                 record = op.record.model_dump(exclude_none=True)

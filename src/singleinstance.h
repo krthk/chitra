@@ -16,9 +16,11 @@ namespace chitra {
 class SingleInstance : public QObject {
     Q_OBJECT
 public:
-    // The bus name is scoped to the data directory (the catalog's single-writer
-    // boundary), so a run against a sandboxed XDG_DATA_HOME, a bench or a test
-    // never reaches the installed app, and the installed app never loses its name.
+    // The account's own catalog (~/.local/share/chitra of the login's home) gets the
+    // plain name org.chitra.Chitra, so a file manager can activate Chitra by name
+    // (#238). Any other data directory (a sandboxed XDG_DATA_HOME or HOME, a bench,
+    // a test) gets a name scoped to it, so it never reaches the installed app, and
+    // the installed app never loses its name.
     static QString serviceName();
 
     ~SingleInstance() override;

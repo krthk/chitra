@@ -4,6 +4,7 @@
 #include <QGuiApplication>
 #include <QIcon>
 #include <QKeySequence>
+#include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
@@ -11,10 +12,14 @@
 #include <QTimer>
 #include <QUrl>
 
+#include <cstdio>
+#include <memory>
+
 
 #include "backend.h"
 #include "benchprobe.h"
 #include "cli.h"
+#include "demo.h"
 #include "guiwatchdog.h"
 #include "memorytuning.h"
 #include "singleinstance.h"
@@ -46,12 +51,59 @@ int main(int argc, char *argv[]) {
     app.setDesktopFileName("chitra");
     app.setWindowIcon(QIcon::fromTheme("chitra", QIcon(":/chitra.svg")));
 
+    // Demo mode (#178) lives in a temporary folder of its own; declared before Backend so
+    // it outlives everything that writes there, and goes (with the folder) last.
+    const QStringList arguments = app.arguments();
+    std::unique_ptr<chitra::demo::Session> demo;
+    chitra::Backend::Options options;
+    QString demoFailure;
+    if (arguments.contains(QStringLiteral("--demo"))) {
+        // Built from scratch: the demo reads nothing of the real library, not even its settings.
+        const QString sample = chitra::demo::findSampleLibrary(QCoreApplication::applicationDirPath());
+        demo = std::make_unique<chitra::demo::Session>();
+        if (demo->start(sample, &demoFailure)) {
+            options.demo = true;
+            options.sampleLibrary = sample;
+            options.dataDir = demo->dataDir();
+            options.cacheDir = demo->cacheDir();
+            // No sidecar, so no Apple and no iCloud writes; the map stays on its offline basemap.
+            options.autoStartICloud = false;
+        } else {
+            // The window the user came from has closed: open normal Chitra and say why.
+            std::fprintf(stderr, "chitra: %s\n", qPrintable(demoFailure));
+            demo.reset();
+        }
+    }
+    // Leaving or entering the demo starts the next Chitra once this one has stopped. Declared
+    // before SingleInstance, Backend and the engine, so it runs after the window, Backend and
+    // its sidecar are gone and the name is free; before the demo, which still owns the folder.
+    struct Relaunch {
+        QStringList arguments;
+        QProcessEnvironment environment;
+        ~Relaunch() {
+            if (arguments.isEmpty())
+                return;
+            QProcess next;
+            next.setProgram(QCoreApplication::applicationFilePath());
+            next.setArguments(arguments);
+            next.setProcessEnvironment(environment);
+            if (!next.startDetached())
+                std::fprintf(stderr, "chitra: could not start %s\n", qPrintable(next.program()));
+        }
+    } relaunch;
+
     // One window per catalog: a later launch hands its files over and exits (F0.5).
-    chitra::SingleInstance instance;
-    if (!instance.claim()
-        && chitra::SingleInstance::forward(
-            chitra::urisFromArguments(app.arguments().mid(1), QDir::currentPath()), activationToken))
-        return 0;
+    // A demo (#178) has a throwaway catalog of its own, so it neither claims the real
+    // library's name nor forwards to it: each demo is its own window. A demo that could
+    // not start opens the real library, so it takes part like any other launch.
+    std::unique_ptr<chitra::SingleInstance> instance;
+    if (!demo) {
+        instance = std::make_unique<chitra::SingleInstance>();
+        if (!instance->claim()
+            && chitra::SingleInstance::forward(
+                chitra::urisFromArguments(app.arguments().mid(1), QDir::currentPath()), activationToken))
+            return 0;
+    }
 
     QQuickStyle::setStyle("Material");
 
@@ -61,7 +113,19 @@ int main(int argc, char *argv[]) {
     app.installTranslator(&translator);
 
     Theme theme;
-    chitra::Backend backend;
+
+    if (!demo) {
+        options = chitra::Backend::defaultOptions();
+        options.openSignIn = arguments.contains(QStringLiteral("--sign-in"));
+        options.demoFailure = demoFailure;
+    }
+    chitra::Backend backend(options);
+    QObject::connect(&backend, &chitra::Backend::relaunchRequested, &app, [&relaunch, &demo](const QStringList &args) {
+        relaunch.arguments = args;
+        // Leaving the demo starts normal Chitra with the environment it had before the demo.
+        relaunch.environment = demo ? demo->normalEnvironment() : QProcessEnvironment::systemEnvironment();
+        QCoreApplication::quit();
+    });
 
     QQmlApplicationEngine engine;
     engine.addImageProvider(QStringLiteral("chitra"), backend.createImageProvider());
@@ -76,8 +140,8 @@ int main(int argc, char *argv[]) {
         return 1;
 
     // A second launch brings this window forward (on Wayland, with the launcher's token).
-    if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst())) {
-        QObject::connect(&instance, &chitra::SingleInstance::activateRequested, window,
+    if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst()); window && instance) {
+        QObject::connect(instance.get(), &chitra::SingleInstance::activateRequested, window,
                          [window](const QString &token) {
                              if (!token.isEmpty())
                                  qputenv("XDG_ACTIVATION_TOKEN", token.toUtf8());

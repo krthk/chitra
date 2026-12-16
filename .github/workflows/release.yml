@@ -112,6 +112,10 @@ jobs:
           fi
           install -Dm644 "$SCRIPT_DIR/share/icons/hicolor/scalable/apps/chitra.svg" "$PREFIX/share/icons/hicolor/scalable/apps/chitra.svg"
           install -Dm644 -t "$PREFIX/share/licenses/chitra" "$SCRIPT_DIR"/share/licenses/chitra/*
+          # The sample library `chitra --demo` opens (#178).
+          rm -rf "$PREFIX/share/chitra/demo"
+          mkdir -p "$PREFIX/share/chitra"
+          cp -r "$SCRIPT_DIR/share/chitra/demo" "$PREFIX/share/chitra/demo"
 
           SYNC_DEST="$PREFIX/lib/chitra/sync"
           # A source install links chitra-sync to its checkout; don't write through that link.
@@ -148,6 +152,7 @@ jobs:
           su builder -c "'$tar_test/prefix/bin/chitra' --version" | grep -qF "chitra ${VERSION}"
           su builder -c "'$tar_test/prefix/bin/chitra-sync' --version" | grep -qF "chitra-sync ${VERSION}"
           su builder -c "'$tar_test/prefix/bin/chitra' probe --help >/dev/null"
+          test -f "$tar_test/prefix/share/chitra/demo/catalog.db"
           rm -rf "$tar_test"
 
           # Create source tarball + stamped Arch PKGBUILD for AUR / omarchy-pkgs.

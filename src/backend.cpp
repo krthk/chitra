@@ -30,6 +30,7 @@
 #include <limits>
 
 #include "cli.h"
+#include "demo.h"
 #include "dragout.h"
 #include "memorytuning.h"
 #include "thumbnailcap.h"
@@ -86,6 +87,7 @@ Backend::Options Backend::defaultOptions() {
     opts.autoStartICloud = qEnvironmentVariable("CHITRA_OFFLINE") != QLatin1String("1");
     opts.configPath = QDir(QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation))
                           .filePath(QStringLiteral("chitra/config.toml"));
+    opts.sampleLibrary = demo::findSampleLibrary(QCoreApplication::applicationDirPath());
     // The bench harness must never start the sidecar, so never touches the network.
     if (qEnvironmentVariableIsSet("CHITRA_BENCH")) {
         opts.syncExecutable.clear();
@@ -497,6 +499,9 @@ void Backend::initialize(bool autoStartICloud) {
     // nothing waits for it (started after the wait, which takes the first message).
     if (m_loader)
         m_loader->startAlbumsRead();
+
+    if (!m_opts.demoFailure.isEmpty())
+        setError(tr("Could not open the sample library: %1").arg(m_opts.demoFailure));
 
     if (autoStartICloud) {
         if (!m_opts.syncExecutable.isEmpty()) {
@@ -1644,7 +1649,8 @@ void Backend::scheduleCacheLimitEnforce() {
 // and the oldest thumbnails only when they are over their share. Under the limit,
 // a pass is one read of cache_entries on its own connection and one statvfs.
 void Backend::runCacheLimitEnforce() {
-    if (!m_db.isOpen() || m_cacheLimitUnknown)
+    // The demo's media can't be fetched again: nothing of it is ever evicted.
+    if (!m_db.isOpen() || m_opts.demo || m_cacheLimitUnknown)
         return;
     if (m_budgetEnforceRunning) {
         m_budgetEnforcePending = true;
@@ -1714,7 +1720,7 @@ void Backend::runCacheLimitEnforce() {
 }
 
 void Backend::clearOriginalsCache() {
-    if (!m_db.isOpen())
+    if (!m_db.isOpen() || m_opts.demo)
         return;
     auto locker = std::make_shared<QEventLoopLocker>();
     QPointer<Backend> self(this);
@@ -3379,6 +3385,8 @@ void Backend::launchSystemDrag(const QList<QUrl> &urls, const QImage &preview) {
 }
 
 void Backend::refreshNow() {
+    if (m_opts.demo)
+        return; // nothing to refresh: the sample library never changes
     clearNotice();
     updateRecentCutoff();
     appendDebugLog(QStringLiteral("Manual library refresh requested."));
@@ -3391,7 +3399,7 @@ void Backend::refreshNow() {
 }
 
 void Backend::setSyncPaused(bool paused) {
-    if (m_syncPaused == paused)
+    if (m_syncPaused == paused || m_opts.demo)
         return;
     m_syncPaused = paused;
     QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
@@ -3481,6 +3489,16 @@ void Backend::signOut() {
         m_authState = QStringLiteral("needs_login");
         emit authChanged();
     }
+}
+
+void Backend::exploreSampleLibrary() {
+    if (!m_opts.demo && sampleLibraryAvailable())
+        emit relaunchRequested({QStringLiteral("--demo")});
+}
+
+void Backend::leaveSampleLibrary() {
+    if (m_opts.demo)
+        emit relaunchRequested({QStringLiteral("--sign-in")});
 }
 
 void Backend::clearLibrary() {
