@@ -209,16 +209,7 @@ void Backend::initialize(bool autoStartICloud) {
     m_loader = std::make_unique<CatalogLoader>(m_db.dbPath());
     m_loader->setHandler([this](CatalogLoader::Message &&msg) { onLoaderMessage(std::move(msg)); });
 
-    const bool mapOffline = !m_opts.autoStartICloud
-        || qEnvironmentVariable("CHITRA_OFFLINE") == QLatin1String("1")
-        || qEnvironmentVariableIsSet("CHITRA_BENCH");
-    m_mapController = std::make_unique<MapController>(
-        m_db.dbPath(), m_config.value(QStringLiteral("map.tiles_enabled")).toBool(), &m_ioPool, mapOffline);
-    connect(m_mapController.get(), &MapController::tilesSwitched, this, [this](bool enabled) {
-        const QString id = QStringLiteral("map.tiles_enabled");
-        if (enabled != m_config.value(id).toBool()) // not when config.toml switched them
-            saveSetting(id, enabled);
-    });
+    m_mapController = std::make_unique<MapController>(m_db.dbPath(), &m_ioPool);
     connect(m_mapController.get(), &MapController::openViewerRequested,
             this, &Backend::openViewerForKeys);
     connect(m_mapController.get(), &MapController::mapThumbnailsNeeded,
@@ -548,11 +539,7 @@ ThumbImageProvider *Backend::createImageProvider() {
 }
 
 MapTileProvider *Backend::createMapTileProvider() {
-    const bool offline = !m_opts.autoStartICloud
-        || qEnvironmentVariable("CHITRA_OFFLINE") == QLatin1String("1")
-        || qEnvironmentVariableIsSet("CHITRA_BENCH");
-    const QString customUrl = m_config.value(QStringLiteral("map.tile_url")).toString();
-    auto *provider = new MapTileProvider(m_opts.cacheDir, offline, customUrl);
+    auto *provider = new MapTileProvider();
     m_mapTileProvider = provider;
     if (m_info)
         m_info->setBasemap(provider->basemap());
@@ -3658,7 +3645,7 @@ void Backend::reloadConfig() {
     });
 }
 
-// The cache limit and map tiles apply at once; the rest are read at startup.
+// The cache limit applies at once; the rest are read at startup.
 void Backend::applyConfig(const config::Values &values) {
     if (values.readFailed) { // keep what is in force until the file can be read again
         reportConfigWarnings(values.warnings);
@@ -3674,8 +3661,6 @@ void Backend::applyConfig(const config::Values &values) {
         emit cacheChanged();
         runCacheLimitEnforce();
     }
-    if (m_mapController)
-        m_mapController->setTilesEnabled(values.value(QStringLiteral("map.tiles_enabled")).toBool());
     reportConfigWarnings(values.warnings);
 }
 

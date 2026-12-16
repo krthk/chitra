@@ -20,10 +20,6 @@ const QVector<Setting> &schema() {
         {QStringLiteral("cache.limit_gb"), Type::Number, QVariant(), 0, nullptr},
         // Background preparation of small previews for uncached photos (Q22).
         {QStringLiteral("cache.prepare_previews"), Type::Bool, true, 0, nullptr},
-        // A tile server for Places instead of the bundled offline map (Q7).
-        {QStringLiteral("map.tile_url"), Type::String, QString(), 0, "CHITRA_MAP_TILE_URL"},
-        // Whether Places uses that tile server; the map's tiles button switches it.
-        {QStringLiteral("map.tiles_enabled"), Type::Bool, true, 0, nullptr},
         // The switch every iCloud write sits behind (F0.6). Off by default.
         {QStringLiteral("icloud.writes"), Type::Bool, false, 0, "CHITRA_ICLOUD_WRITES"},
     };
@@ -346,11 +342,6 @@ std::optional<QVariant> validate(const Setting &setting, const QVariant &value, 
             return std::nullopt;
         }
         return value;
-    case Type::String:
-        if (value.typeId() == QMetaType::QString)
-            return value.toString().trimmed();
-        *error = QStringLiteral("%1 must be a string in quotes").arg(setting.id);
-        return std::nullopt;
     }
     return std::nullopt;
 }
@@ -413,24 +404,6 @@ QString serialize(const Setting &setting, const QVariant &value) {
             return QString::number(qint64(d));
         return QString::number(d, 'g', 17);
     }
-    case Type::String: {
-        QString out = QStringLiteral("\"");
-        for (const QChar c : value.toString()) {
-            switch (c.unicode()) {
-            case '"': out += QStringLiteral("\\\""); break;
-            case '\\': out += QStringLiteral("\\\\"); break;
-            case '\n': out += QStringLiteral("\\n"); break;
-            case '\t': out += QStringLiteral("\\t"); break;
-            case '\r': out += QStringLiteral("\\r"); break;
-            default:
-                if (c.unicode() < 0x20 || c.unicode() == 0x7f)
-                    out += QStringLiteral("\\u%1").arg(uint(c.unicode()), 4, 16, QLatin1Char('0'));
-                else
-                    out += c;
-            }
-        }
-        return out + u'"';
-    }
     }
     return {};
 }
@@ -438,8 +411,6 @@ QString serialize(const Setting &setting, const QVariant &value) {
 bool isDefault(const Setting &setting, const QVariant &value) {
     if (value.isNull())
         return true;
-    if (setting.defaultValue.isNull())
-        return setting.type == Type::String ? value.toString().isEmpty() : false;
     return value == setting.defaultValue;
 }
 
@@ -464,8 +435,6 @@ QVariant fromIni(const Setting &setting, const QVariant &raw) {
         const double d = raw.toString().toDouble(&ok);
         return ok && d > 0 ? QVariant(d) : QVariant();
     }
-    case Type::String:
-        return raw.toString().trimmed();
     }
     return {};
 }
@@ -493,8 +462,6 @@ Values resolve(const QString &text) {
             const QString env = qEnvironmentVariable(setting.env);
             if (setting.type == Type::Bool && !env.trimmed().isEmpty())
                 value = envBool(env);
-            else if (setting.type == Type::String && !env.trimmed().isEmpty())
-                value = env.trimmed();
         }
         out.values.insert(setting.id, value);
     }

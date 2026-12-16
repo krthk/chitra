@@ -3260,6 +3260,7 @@ class SyncServer:
                     del self._fetch_state[key]
                     self._dl_stale += 1
             self._compact_heap_locked()
+            self._dl_cond.notify_all()  # an upload may wait for these (wait_for_onscreen_fetches)
         with self._resolve_cond:
             self._resolve_cond.notify_all()
 
@@ -3313,6 +3314,24 @@ class SyncServer:
         """Queued or active downloads (bounded by what the UI asked for and didn't cancel)."""
         with self._dl_cond:
             return len(self._fetch_state)
+
+    def _onscreen_fetches_locked(self) -> bool:
+        return any(st.prio < PRIO_EAGER_NEWEST for st in self._fetch_state.values())
+
+    def onscreen_fetches_pending(self) -> bool:
+        """True while the user waits for a download: the viewer, an export, or thumbnails on screen."""
+        with self._dl_cond:
+            return self._onscreen_fetches_locked()
+
+    def wait_for_onscreen_fetches(self) -> None:
+        """Block until no download the user waits for is queued or running, or the server stops.
+
+        For background transfers that share the connection (uploads), so they never slow
+        browsing. The download queue wakes it whenever it changes; there is no timer.
+        """
+        with self._dl_cond:
+            while not self._stop_event.is_set() and self._onscreen_fetches_locked():
+                self._dl_cond.wait()
 
     def _is_cancelled(self, asset_id: str, tier: str, gen: int) -> bool:
         with self._state_lock:

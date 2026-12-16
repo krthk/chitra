@@ -4932,14 +4932,11 @@ private slots:
         };
         QTRY_VERIFY_WITH_TIMEOUT(allTilesReady(), 10000);
 
-        // Verify attribution badge shows Natural Earth · GeoNames (never CARTO), scale bar & crisp
-        // screen-space labels are present, and toggle button is hidden without custom URL.
+        // Verify attribution badge shows Natural Earth · GeoNames, and scale bar & crisp
+        // screen-space labels are present.
         auto *attrLabel = named(ui.root, "mapAttributionLabel");
         QVERIFY(attrLabel != nullptr);
         QCOMPARE(attrLabel->property("text").toString(), QString("Natural Earth · GeoNames"));
-        auto *tilesToggle = named(ui.root, "mapTilesToggleButton");
-        QVERIFY(tilesToggle != nullptr);
-        QVERIFY(!tilesToggle->isVisible());
         auto *labelLayer = named(ui.root, "mapLabelLayer");
         QVERIFY(labelLayer != nullptr);
         QTRY_VERIFY(labelLayer->childItems().size() > 5);

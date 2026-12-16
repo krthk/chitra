@@ -94,7 +94,8 @@ installs Chitra in `~/.local`. Add `~/.local/bin` to your `PATH` to use `chitra`
 from a terminal.
 
 Open **Chitra** from your app launcher or run `chitra`, then choose **Sign in to
-iCloud**. The installer leaves sign-in to you.
+iCloud**. The installer leaves sign-in to you. Launching Chitra while it is already
+running brings the open window forward instead of starting a second copy.
 
 Other distributions and CPU architectures: [build from source](#build-from-source).
 The prebuilt packages target Arch Linux x86_64.
@@ -242,9 +243,8 @@ verification, see [Contributing](CONTRIBUTING.md) and the [QA guide](docs/qa.md)
 
 ## Privacy and account security
 
-Chitra has no telemetry and requires no Chitra account. Network requests go to
-Apple unless you configure a custom map tile server, which can see the map areas
-you request.
+Chitra has no telemetry and requires no Chitra account. Network requests go only
+to Apple, through the `chitra-sync` sidecar.
 
 - Your password is sent only to Apple and is not saved to disk. The sync process
   can retain it in memory until it exits.
@@ -308,7 +308,7 @@ and double-click to switch between fit and full detail.
 Settings live in `~/.config/chitra/config.toml` (or under `$XDG_CONFIG_HOME`), a
 TOML file you can edit by hand and keep with your dotfiles. An environment variable
 wins over the file, and the file wins over the default. Chitra applies the cache limit
-and map tiles as soon as you save; the other settings take effect at the next start.
+as soon as you save; the other settings take effect at the next start.
 A setting Chitra can't use is listed in Diagnostics (`D`) and keeps its default.
 Changing the cache limit in Diagnostics or the map's tiles button saves to the same
 file, changing only that line. Settings from older versions' `settings.ini` move there
@@ -323,8 +323,6 @@ limit_gb = 20
 |---|---|---|
 | `[cache]` `limit_gb = 20` | | A fixed cache limit in GB instead of Auto. If the disk runs low, Chitra still uses less |
 | `[cache]` `prepare_previews = false` | | Disable background low-res preview preparation for uncached photos |
-| `[map]` `tile_url = "…"` | `CHITRA_MAP_TILE_URL` | Use your own map tile server instead of the bundled map |
-| `[map]` `tiles_enabled = false` | | Keep Places on the bundled map even with a tile server set (the map's tiles button) |
 | `[icloud]` `writes = true` | `CHITRA_ICLOUD_WRITES=1` | Allow changes to iCloud: favoriting, moving a photo to Recently Deleted, and adding photos. Off by default |
 | | `CHITRA_OFFLINE=1` | Start offline without launching `chitra-sync` |
 | | `CHITRA_SYNC_BIN=/path/to/chitra-sync` | Override the path to the `chitra-sync` sidecar binary |

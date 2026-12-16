@@ -4,7 +4,9 @@ The queue lives in the catalog (``upload_queue``), so pending work survives rest
 lost sessions. Files upload only while the sidecar may write (``canUpload``); otherwise
 they wait. Nothing retries on a timer: the queue moves again when the UI adds or retries
 files, signs in, or starts a sync. A file that fails for a reason a retry won't fix waits,
-marked failed, until the user retries or discards it.
+marked failed, until the user retries or discards it. Each file waits to start while
+the user waits for downloads (the viewer, exports, thumbnails on screen), so uploads
+never slow browsing.
 """
 
 from __future__ import annotations
@@ -120,6 +122,8 @@ class Uploader:
         while True:
             try:
                 while not self._s._stop_event.is_set() and self._s.capabilities()["canUpload"]:
+                    if self._yield_to_browsing():
+                        continue  # time passed: look at the session and the queue again
                     with self._lock:
                         row = self._s.db.next_queued_upload()
                         self.current = row["upload_id"] if row is not None else None
@@ -137,6 +141,18 @@ class Uploader:
                     self._thread = None
                     return
                 self._again = False
+
+    def _yield_to_browsing(self) -> bool:
+        """Hold the next file while the user waits for photos to download (#243).
+
+        An upload is one request per file and can't pause once sent, so the file uploading
+        finishes; the next one starts when those downloads drain. The file stays queued and
+        `current` stays unset meanwhile, so Discard still takes it. Returns True after waiting.
+        """
+        if not self._s.onscreen_fetches_pending() or self._s.db.next_queued_upload() is None:
+            return False
+        self._s.wait_for_onscreen_fetches()
+        return True
 
     def _upload_one(self, row: dict[str, Any]) -> bool:
         """Upload one file. Returns False when the queue should wait for a later kick."""

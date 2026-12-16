@@ -255,15 +255,11 @@ void MapLabelModel::clear() {
 // MapController
 
 MapController::MapController(const QString &dbPath,
-                             bool tilesEnabled,
                              QThreadPool *ioPool,
-                             bool offline,
                              QObject *parent)
     : QObject(parent),
       m_dbPath(dbPath),
-      m_ioPool(ioPool),
-      m_offline(offline) {
-    m_tilesEnabled = !m_offline && tilesEnabled;
+      m_ioPool(ioPool) {
     recomputeScaleBar();
 }
 
@@ -274,27 +270,13 @@ MapController::~MapController() {
 void MapController::setTileProvider(MapTileProvider *provider) {
     m_tileProvider = provider;
     if (m_tileProvider) {
-        m_tileProvider->setTilesEnabled(m_tilesEnabled);
         m_tileProvider->setViewportPixels(int(std::ceil(m_viewportWidth * m_devicePixelRatio)),
                                           int(std::ceil(m_viewportHeight * m_devicePixelRatio)));
     }
-    emit tilesEnabledChanged();
 }
 
 Basemap *MapController::basemap() const {
     return m_tileProvider ? m_tileProvider->basemap() : nullptr;
-}
-
-bool MapController::hasCustomTileSource() const {
-    return m_tileProvider && m_tileProvider->hasCustomUrlTemplate();
-}
-
-bool MapController::usingCustomOnlineTiles() const {
-    return hasCustomTileSource() && m_tilesEnabled;
-}
-
-double MapController::effectiveMaxZoom() const {
-    return usingCustomOnlineTiles() ? kMaxZoom : kMaxOfflineZoom;
 }
 
 double MapController::lonToWorldX(double lon) {
@@ -375,21 +357,6 @@ void MapController::setBottomInset(double inset) {
         return;
     m_bottomInset = clamped;
     emit bottomInsetChanged();
-}
-
-void MapController::setTilesEnabled(bool enabled) {
-    const bool effective = !m_offline && enabled;
-    if (m_tilesEnabled == effective)
-        return;
-    m_tilesEnabled = effective;
-    ++m_tileRevision;
-    if (m_tileProvider)
-        m_tileProvider->setTilesEnabled(m_tilesEnabled);
-    if (m_zoom > effectiveMaxZoom())
-        m_zoom = effectiveMaxZoom();
-    emit tilesEnabledChanged();
-    emit tilesSwitched(enabled);
-    recomputeViewport();
 }
 
 void MapController::loadFromCatalog(bool autoFit) {
@@ -492,7 +459,7 @@ void MapController::panByPixels(double dx, double dy) {
 }
 
 void MapController::zoomAt(double deltaZoom, double anchorX, double anchorY) {
-    const double nextZoom = std::clamp(m_zoom + deltaZoom, minimumZoom(), effectiveMaxZoom());
+    const double nextZoom = std::clamp(m_zoom + deltaZoom, minimumZoom(), kMaxZoom);
     if (std::abs(nextZoom - m_zoom) < 1e-6)
         return;
 
@@ -525,7 +492,7 @@ void MapController::zoomOut() {
 void MapController::setCenterAndZoom(double lat, double lon, double zoom) {
     m_centerLat = clampLat(lat);
     m_centerLon = wrapLon(lon);
-    m_zoom = std::clamp(zoom, minimumZoom(), effectiveMaxZoom());
+    m_zoom = std::clamp(zoom, minimumZoom(), kMaxZoom);
     recomputeViewport();
 }
 
@@ -560,8 +527,8 @@ void MapController::fitBounds(double minLat, double maxLat, double minLon, doubl
     const double dx = std::abs(x1 - x0);
     const double dy = std::abs(y1 - y0);
 
-    const double maxFitZoom = std::min(effectiveMaxZoom(), 16.0);
-    double targetZoom = std::min(maxFitZoom, 11.5);
+    const double maxFitZoom = kMaxZoom;
+    double targetZoom = maxFitZoom;
     if (dx > 1e-6 || dy > 1e-6) {
         const double zx = (dx > 1e-7) ? std::log2(padW / (kTileSizePx * dx)) : maxFitZoom;
         const double zy = (dy > 1e-7) ? std::log2(padH / (kTileSizePx * dy)) : maxFitZoom;
@@ -580,7 +547,7 @@ void MapController::fitBounds(double minLat, double maxLat, double minLon, doubl
 
 void MapController::recomputeViewport() {
     // At most one world's width is visible, including after a window resize.
-    m_zoom = std::clamp(m_zoom, minimumZoom(), effectiveMaxZoom());
+    m_zoom = std::clamp(m_zoom, minimumZoom(), kMaxZoom);
     // Clamp the whole viewport inside the finite north/south Mercator extent.
     const double worldPx = kTileSizePx * std::pow(2.0, m_zoom);
     const double halfHeight = std::min(0.5, m_viewportHeight / (2.0 * worldPx));
@@ -593,7 +560,7 @@ void MapController::recomputeViewport() {
 }
 
 void MapController::recomputeLabels() {
-    if (usingCustomOnlineTiles() || m_viewportWidth <= 0.0 || m_viewportHeight <= 0.0) {
+    if (m_viewportWidth <= 0.0 || m_viewportHeight <= 0.0) {
         m_labelModel.clear();
         return;
     }
@@ -643,7 +610,7 @@ void MapController::recomputeTiles() {
     QVector<MapTileEntry> entries;
 
     // Nearest integer tile zoom keeps scaling in [0.707, 1.414] instead of stretching 2x!
-    const int maxTileZ = int(std::ceil(effectiveMaxZoom()));
+    const int maxTileZ = int(std::ceil(kMaxZoom));
     const int tileZ = std::clamp(int(std::floor(m_zoom + 0.5)), 1, std::max(1, maxTileZ));
     const double scale = std::pow(2.0, m_zoom - double(tileZ));
     const double drawTileSize = kTileSizePx * scale;
@@ -711,7 +678,7 @@ void MapController::recomputeTiles() {
 }
 
 double MapController::minimumZoom() const {
-    return std::min(effectiveMaxZoom(),
+    return std::min(kMaxZoom,
                     std::max(kMinZoom, std::log2(std::max(m_viewportWidth, m_viewportHeight) / kTileSizePx)));
 }
 
@@ -1020,7 +987,7 @@ void MapController::activateCluster(int clusterIndex) {
     const double latSpan = cluster.maxLat - cluster.minLat;
     const double lonSpan = cluster.maxLon - cluster.minLon;
     const bool canExpand = (latSpan > 0.0005 || lonSpan > 0.0005)
-        && m_zoom < effectiveMaxZoom() - 0.5;
+        && m_zoom < kMaxZoom - 0.5;
 
     const QString countText = tr("%Ln photos", "", int(cluster.pointIndices.size()));
     const QString dateSpan = formatDateSpan(cluster.pointIndices);

@@ -1,0 +1,527 @@
+"""The read-write upload probe (#235) against a fake iCloud library: never the network."""
+
+import base64
+import datetime as dt
+import hashlib
+import inspect
+import io
+import json
+import os
+from pathlib import Path
+import stat
+import struct
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+import zlib
+
+from pyicloud.common.cloudkit.models import CKRecord
+from pyicloud.services.photos.client import PhotosCloudKitClient
+from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError
+from pyicloud.services.photos.models import PhotosPutAssetResult, PhotosPutAssetStatus
+from pyicloud.services.photos.service import BasePhotoAlbum, PhotoAlbum, PhotoLibrary
+
+from chitra_sync import upload_probe as probe
+
+MEDIA = probe.REPO_MEDIA_DIR
+EMBEDDED_SUFFIXES = (".jpg", ".heic", ".mov", ".mp4")  # files that carry the embedded date
+
+
+def _record(name, kind, tag, **fields):
+    return CKRecord(recordName=name, recordType=kind, recordChangeTag=str(tag),
+                    fields={k: {"type": "INT64", "value": v} for k, v in fields.items()})
+
+
+class FakeAlbum:
+    def __init__(self, icloud, album_id):
+        self.icloud, self.id = icloud, album_id
+        self.name = icloud.albums[album_id]["title"]
+
+    def _get_photos_at(self, offset, direction, count):
+        del offset, direction
+        members = [a for (a, alb) in self.icloud.relations if alb == self.id and not self.icloud.assets[a]["deleted"]]
+        return [SimpleNamespace(id=a) for a in members[:count]]
+
+    def delete(self):
+        self.icloud.log.append(("album_delete", self.id))
+        if self.icloud.album_delete_fails:
+            return False
+        self.icloud.albums[self.id]["deleted"] = True
+        return True
+
+
+class FakeICloud:
+    """The Personal library as the probe reaches it: pyicloud's upload client, CloudKit
+    records/lookup and records/modify, and the album listing. Holds one album and one
+    photo of the owner's that the probe must never touch."""
+
+    zone_id = {"zoneName": "PrimarySync"}
+    correlated_album_creation_available = True
+
+    def __init__(self):
+        self._client = self
+        self._uploader = object()
+        self.all = SimpleNamespace(_client=self)
+        self.assets = {"OWNER_A": {"name": "IMG_0001.HEIC", "deleted": False, "tag": 1, "master": "OWNER_M",
+                                   "suffix": ".heic", "live": False, "mtime": 0}}
+        self.by_checksum = {}
+        self.albums = {"OWNER_ALBUM": {"title": "Holiday", "deleted": False}}
+        self.relations = set()
+        self.log = []  # every write and read-back, in order
+        self.reject = {}  # suffix -> Apple's error message
+        self.fail_on = {}  # (call, suffix or record) -> exception
+        self.duplicate_of = {}  # suffix -> an asset iCloud claims it already holds
+        self.pair_live = False
+        self.album_listing_lag = 0  # listings that still miss a new album
+        self.album_delete_fails = False
+        self.delete_fails = set()
+
+    # --- pyicloud's PhotosCloudKitClient.upload_file ---
+    def upload_file(self, path, *, zone_name, import_group=None):
+        del import_group
+        assert zone_name == "PrimarySync"
+        p = Path(path)
+        suffix = p.suffix.lower()
+        self.log.append(("upload", p.name))
+        if ("upload", suffix) in self.fail_on:
+            raise self.fail_on[("upload", suffix)]
+        if suffix in self.reject:
+            raise PhotosApiError("Photos putAsset rejected the file", payload={
+                "cplAsset": None, "response": {"status": 400, "errorMessage": self.reject[suffix]}})
+        if suffix in self.duplicate_of:
+            existing = self.duplicate_of[suffix]
+            return self._result(existing, self.assets[existing]["master"], 409)
+        checksum = hashlib.sha256(p.read_bytes()).hexdigest()
+        if checksum in self.by_checksum:
+            existing = self.by_checksum[checksum]
+            return self._result(existing, self.assets[existing]["master"], 409)
+        if self.pair_live and suffix == ".mov":
+            heic = next((a for a, rec in self.assets.items() if rec["name"] == p.with_suffix(".HEIC").name), None)
+            if heic:
+                self.assets[heic]["live"] = True
+                self.by_checksum[checksum] = heic
+                return self._result(heic, self.assets[heic]["master"], 200)
+        n = len(self.assets)
+        asset_id, master = f"NEWASSET{n:04d}", f"NEWMASTER{n:04d}"
+        self.assets[asset_id] = {"name": p.name, "deleted": False, "tag": 1, "master": master, "suffix": suffix,
+                                 "live": False, "mtime": int(p.stat().st_mtime * 1000)}
+        self.by_checksum[checksum] = asset_id
+        return self._result(asset_id, master, 200)
+
+    @staticmethod
+    def _result(asset_id, master, status):
+        return PhotosPutAssetResult(cplAsset=asset_id, cplMaster=master,
+                                    response=PhotosPutAssetStatus(status=status))
+
+    # --- PhotoLibrary._hydrate_uploaded_asset ---
+    def _hydrate_uploaded_asset(self, result):
+        rec = self.assets[result.cplAsset]
+        self.log.append(("read_back", rec["name"]))
+        video = rec["suffix"] in (".mov", ".mp4")
+        embedded = rec["suffix"] in EMBEDDED_SUFFIXES
+        when_ms = probe.EMBEDDED_MS if embedded else rec["mtime"]
+        uti = {".jpg": "public.jpeg", ".png": "public.png", ".heic": "public.heic", ".gif": "com.compuserve.gif",
+               ".tiff": "public.tiff", ".webp": "org.webmproject.webp", ".mov": "com.apple.quicktime-movie",
+               ".mp4": "public.mpeg-4"}.get(rec["suffix"])
+        return SimpleNamespace(
+            id=result.cplAsset, asset_id=result.cplAsset, master_id=rec["master"], filename=rec["name"],
+            item_type="movie" if video else "image", dimensions=(96, 64), is_live_photo=rec["live"],
+            created=dt.datetime.fromtimestamp(when_ms / 1000, dt.timezone.utc), added_date=None,
+            asset_record={"fields": {"timeZoneOffset": {"value": probe.EMBEDDED_TZ_SEC if embedded else 0},
+                                     "isDeleted": {"value": int(rec["deleted"])},
+                                     **({"duration": {"value": 1000}} if video else {})}},
+            master_record={"fields": {"itemType": {"value": uti}}}, versions={})
+
+    # --- CloudKit records/lookup and records/modify ---
+    def lookup(self, *, record_names, zone_id, desired_keys=None):
+        del zone_id, desired_keys
+        records = []
+        for name in record_names:
+            if name in self.assets:
+                rec = self.assets[name]
+                records.append(_record(name, "CPLAsset", rec["tag"], isDeleted=int(rec["deleted"])))
+            elif any(f"{a}-IN-{alb}" == name for a, alb in self.relations):
+                records.append(_record(name, "CPLContainerRelation", 1))
+        return SimpleNamespace(records=records)
+
+    def modify(self, *, operations, zone_id, atomic):
+        assert zone_id.zoneName == "PrimarySync" and atomic
+        (op,) = operations
+        record = op.record
+        key = ("modify", record.recordName.split("-IN-")[0])
+        if key in self.fail_on:
+            raise self.fail_on[key]
+        if record.recordType == "CPLContainerRelation":
+            asset_id = record.fields.get_value("itemId")
+            album_id = record.fields.get_value("containerId")
+            self.log.append(("album_add", asset_id, album_id))
+            self.relations.add((asset_id, album_id))
+            return SimpleNamespace(records=[SimpleNamespace(recordName=record.recordName)])
+        assert record.recordType == "CPLAsset" and op.operationType == "update"
+        rec = self.assets[record.recordName]
+        assert record.recordChangeTag == str(rec["tag"])
+        if record.recordName in self.delete_fails:
+            raise PhotosApiError("modify refused")
+        if record.fields.get_value("isDeleted") is not None:
+            self.log.append(("delete", record.recordName))
+            rec["deleted"] = bool(record.fields.get_value("isDeleted"))
+        rec["tag"] += 1
+        return SimpleNamespace(records=[_record(record.recordName, "CPLAsset", rec["tag"],
+                                                isDeleted=int(rec["deleted"]))])
+
+    # --- albums ---
+    def create_album_correlated(self, title):
+        album_id = f"NEWALBUM{len(self.albums)}"
+        self.albums[album_id] = {"title": title, "deleted": False, "listed_after": self.album_listing_lag}
+        self.log.append(("album_create", album_id))
+        return SimpleNamespace(id=album_id, name=title)
+
+    def _fetch_album_records(self):
+        records = []
+        for album_id, alb in self.albums.items():
+            if alb.get("listed_after", 0) > 0:
+                alb["listed_after"] -= 1
+                continue
+            name = base64.b64encode(alb["title"].encode()).decode()
+            records.append(CKRecord(recordName=album_id, recordType="CPLAlbum", recordChangeTag="1", fields={
+                "albumNameEnc": {"type": "ENCRYPTED_BYTES", "value": name},
+                "isDeleted": {"type": "INT64", "value": int(alb["deleted"])}}))
+        return records
+
+    def _convert_record_to_album(self, record):
+        if record.fields.get_value("isDeleted"):
+            return None
+        return FakeAlbum(self, record.recordName)
+
+    # --- what the probe did ---
+    def deleted(self):
+        return {a for a, rec in self.assets.items() if rec["deleted"]}
+
+    def new_assets(self):
+        return {a for a in self.assets if a.startswith("NEWASSET")}
+
+
+class Clock:
+    """Time that moves only when the probe sleeps."""
+
+    def __init__(self):
+        self.now = 0.0
+        self.sleeps = []
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+class UploadProbeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.icloud = FakeICloud()
+        self.clock = Clock()
+        self.lines = []
+
+    def run_probe(self, nonce="0a1b2c3d"):
+        files = probe.prepare_files(MEDIA, Path(self.tmp.name), nonce)
+        runner = probe.UploadProbe(self.icloud, files, nonce, clock=self.clock, sleep=self.clock.sleep,
+                                   wall_ms=lambda: 1_900_000_000_000, poll_timeout=10, poll_interval=2,
+                                   log=self.lines.append)
+        return runner.run()
+
+    @staticmethod
+    def steps(report, name):
+        return [e for e in report["steps"] if e["step"] == name]
+
+    def step(self, report, name):
+        (entry,) = self.steps(report, name)
+        return entry
+
+    def test_a_full_run_checks_every_assumption_and_leaves_the_library_as_it_found_it(self):
+        report = self.run_probe()
+        self.assertTrue(report["ok"], report)
+        self.assertTrue(report["expectations_met"], [e for e in report["steps"] if not e["ok"]])
+        self.assertEqual(report["formats"], {"jpg": "accepted", "png": "accepted", "heic": "accepted",
+                                             "mov": "accepted", "gif": "accepted", "tiff": "accepted",
+                                             "webp": "accepted", "mp4": "accepted", "dng": "not_tested"})
+        jpeg = self.step(report, "read_back:jpeg")
+        self.assertEqual((jpeg["date_source"], jpeg["tz_offset_source"], jpeg["dimensions"], jpeg["item_type"]),
+                         ("embedded", "embedded", [96, 64], "image"))
+        self.assertTrue(jpeg["filename_kept"] and jpeg["same_asset"])
+        png = self.step(report, "read_back:png")
+        self.assertEqual((png["date_source"], png["expected_date_source"]), ("file_mtime", "file_mtime"))
+        mov = self.step(report, "read_back:mov")
+        self.assertEqual((mov["item_type"], mov["uti"], mov["duration_ms"]),
+                         ("video", "com.apple.quicktime-movie", 1000))
+        duplicate = self.step(report, "duplicate:jpeg")
+        self.assertTrue(duplicate["duplicate"] and duplicate["same_asset"] and duplicate["same_master"])
+        self.assertEqual(self.step(report, "live_pair")["pairing"], "two_items")
+        for name in ("album_create", "album_listed", "album_add:jpeg", "album_relation_record",
+                     "album_member_listed", "cleanup:album"):
+            self.assertTrue(self.step(report, name)["ok"], name)
+
+        # Everything it made went to Recently Deleted; the album is gone; nothing else changed.
+        self.assertEqual(len(self.icloud.new_assets()), 8)
+        self.assertEqual(self.icloud.deleted(), self.icloud.new_assets())
+        self.assertFalse(self.icloud.assets["OWNER_A"]["deleted"])
+        self.assertEqual({a for a, alb in self.icloud.albums.items() if alb["deleted"]}, {"NEWALBUM1"})
+        self.assertEqual(report["cleanup"], {"assets_created": 8, "assets_moved_to_recently_deleted": 8,
+                                             "assets_left": [], "album_created": True, "album_deleted": True,
+                                             "manual": []})
+
+    def test_the_photo_joins_the_album_before_it_is_read_back_as_the_upload_queue_does(self):
+        self.run_probe()
+        first = [entry[0] for entry in self.icloud.log[:4]]
+        self.assertEqual(first, ["album_create", "upload", "album_add", "read_back"])
+
+    def test_report_holds_no_record_names_tokens_or_account(self):
+        self.icloud.fail_on[("modify", "NEWASSET0001")] = PhotosApiError(
+            "CONFLICT on NEWASSET0001-IN-NEWALBUM1 for someone@example.com dsid=12345 "
+            "https://p01-ckdatabasews.icloud.com/database/1/x?ckjsBuildVersion=1&dsid=12345")
+        report = self.run_probe()
+        text = json.dumps(report)
+        for secret in ("NEWASSET", "NEWMASTER", "NEWALBUM", "OWNER", "someone@example.com", "12345"):
+            self.assertNotIn(secret, text)
+        self.assertIn("<jpeg-asset>", self.step(report, "album_add:jpeg")["error"])
+        self.assertNotIn("NEWASSET", "\n".join(self.lines))
+
+    def test_a_rejected_format_is_a_finding_and_the_run_goes_on(self):
+        self.icloud.reject[".webp"] = "Unsupported file type"
+        report = self.run_probe()
+        self.assertTrue(report["ok"])
+        self.assertFalse(report["expectations_met"])
+        self.assertEqual(report["formats"]["webp"], "rejected")
+        self.assertEqual(report["formats"]["mp4"], "accepted")
+        upload = self.step(report, "upload:webp")
+        self.assertEqual((upload["status"], upload["apple_message"]), (400, "Unsupported file type"))
+        self.assertEqual(self.icloud.deleted(), self.icloud.new_assets())
+
+    def test_a_live_photo_pair_is_reported_and_deleted_once(self):
+        self.icloud.pair_live = True
+        report = self.run_probe()
+        pair = self.step(report, "live_pair")
+        self.assertEqual((pair["pairing"], pair["same_asset"], pair["heic_is_live_photo"]),
+                         ("one_live_photo", True, True))
+        deletes = [entry[1] for entry in self.icloud.log if entry[0] == "delete"]
+        self.assertEqual(len(deletes), len(set(deletes)))
+        self.assertEqual(self.icloud.deleted(), self.icloud.new_assets())
+        self.assertEqual(report["cleanup"]["assets_created"], 7)
+
+    def test_it_never_deletes_or_files_a_photo_it_did_not_create(self):
+        # Bytes iCloud claims to hold already: the owner's photo, which must stay untouched.
+        self.icloud.duplicate_of[".jpg"] = "OWNER_A"
+        report = self.run_probe()
+        self.assertEqual(self.step(report, "upload:jpeg")["duplicate"], True)
+        self.assertEqual(report["formats"]["jpg"], "duplicate")
+        self.assertFalse(self.icloud.assets["OWNER_A"]["deleted"])
+        self.assertNotIn("OWNER_A", {a for a, _ in self.icloud.relations})
+        self.assertFalse(any(entry[0] == "read_back" and entry[1] == "IMG_0001.HEIC" for entry in self.icloud.log))
+        self.assertFalse(self.icloud.albums["OWNER_ALBUM"]["deleted"])
+
+    def test_cleanup_still_runs_when_the_session_expires_mid_run(self):
+        self.icloud.fail_on[("upload", ".gif")] = PhotosAuthError("401 Unauthorized")
+        report = self.run_probe()
+        self.assertFalse(report["ok"])
+        self.assertIn("upload:gif", report["stopped"])
+        self.assertEqual(self.steps(report, "upload:tiff"), [])  # nothing after the stop
+        self.assertEqual(len(self.icloud.new_assets()), 4)
+        self.assertEqual(self.icloud.deleted(), self.icloud.new_assets())
+        self.assertTrue(report["cleanup"]["album_deleted"])
+
+    def test_what_it_could_not_clean_up_is_named_for_the_owner(self):
+        self.icloud.delete_fails = {"NEWASSET0002"}  # the PNG
+        self.icloud.album_delete_fails = True
+        report = self.run_probe()
+        self.assertFalse(report["ok"])
+        cleanup = report["cleanup"]
+        self.assertEqual((cleanup["assets_left"], cleanup["album_deleted"]), (["png"], False))
+        self.assertEqual(len(cleanup["manual"]), 2)
+        self.assertIn("chitra-probe-0a1b2c3d-no-exif.png", cleanup["manual"][0])
+        self.assertIn("Chitra upload probe 0a1b2c3d", cleanup["manual"][1])
+        self.assertEqual(self.icloud.deleted(), self.icloud.new_assets() - {"NEWASSET0002"})
+
+    def test_a_slow_album_listing_is_waited_for_and_timed_and_a_missing_one_is_reported(self):
+        self.icloud.album_listing_lag = 2
+        report = self.run_probe()
+        listed = self.step(report, "album_listed")
+        self.assertTrue(listed["ok"])
+        self.assertEqual(listed["ms"], 4000)  # two 2 s waits on the fake clock
+
+        self.setUp()
+        self.icloud.album_listing_lag = 99
+        report = self.run_probe()
+        self.assertFalse(self.step(report, "album_listed")["ok"])
+        self.assertLessEqual(sum(self.clock.sleeps), 200)  # bounded, never waits forever
+
+    def test_preflight_stops_before_any_write(self):
+        self.icloud.correlated_album_creation_available = False
+        self.icloud._uploader = None
+        report = self.run_probe()
+        self.assertFalse(report["ok"])
+        self.assertIn("uploads are not configured", report["stopped"])
+        self.assertEqual(self.icloud.log, [])
+        self.assertEqual(report["cleanup"]["assets_created"], 0)
+
+    def test_running_out_of_time_skips_to_cleanup(self):
+        files = probe.prepare_files(MEDIA, Path(self.tmp.name), "0a1b2c3d")
+        runner = probe.UploadProbe(self.icloud, files, "0a1b2c3d", clock=self.clock, sleep=self.clock.sleep,
+                                   budget_sec=0, poll_timeout=0, log=self.lines.append)
+        self.clock.now = 1
+        report = runner.run()
+        self.assertEqual(report["stopped"], "out of time")
+        self.assertEqual(self.icloud.new_assets(), set())
+        self.assertTrue(report["cleanup"]["album_deleted"])
+
+    def test_date_and_offset_sources_are_classified_without_printing_them(self):
+        classify = probe.UploadProbe.date_source
+        uploaded = 1_900_000_000_000
+        self.assertEqual(classify(probe.EMBEDDED_MS, uploaded), "embedded")
+        self.assertEqual(classify(probe.EMBEDDED_MS + probe.EMBEDDED_TZ_SEC * 1000, uploaded), "embedded_read_as_utc")
+        self.assertEqual(classify(probe.MTIME_MS, uploaded), "file_mtime")
+        self.assertEqual(classify(uploaded + 5000, uploaded), "upload_time")
+        self.assertEqual(classify(0, uploaded), "none")
+        self.assertEqual(classify(1_000_000_000_000, uploaded), "other")
+        with patch.object(probe, "_local_offset_sec", return_value=-8 * 3600):
+            self.assertEqual(classify(probe.EMBEDDED_MS + (probe.EMBEDDED_TZ_SEC + 8 * 3600) * 1000, uploaded),
+                             "embedded_read_as_uploader_local")
+            self.assertEqual(probe.UploadProbe.tz_source(-8 * 3600), "uploader_local")
+            self.assertEqual(probe.UploadProbe.tz_source(probe.EMBEDDED_TZ_SEC), "embedded")
+            self.assertEqual(probe.UploadProbe.tz_source(0), "zero")
+
+
+class SyntheticFileTests(unittest.TestCase):
+    """The files it uploads: the fixtures, still well-formed, different bytes every run."""
+
+    def test_each_run_uploads_new_bytes_with_known_dates(self):
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            first = probe.prepare_files(MEDIA, Path(a), "11111111")
+            second = probe.prepare_files(MEDIA, Path(b), "22222222")
+            self.assertEqual(set(first), {s.label for s in probe.SAMPLES})
+            for label, path in first.items():
+                self.assertNotEqual(path.read_bytes(), second[label].read_bytes(), label)
+                self.assertEqual(path.stat().st_mtime_ns, probe.MTIME_MS * 1_000_000, label)
+                self.assertTrue(path.name.startswith("chitra-probe-11111111-"), path.name)
+            self.assertEqual(first["heic"].stem, first["mov"].stem)  # named as a Live Photo pair
+            jpeg = first["jpeg"].read_bytes()
+            self.assertIn(b"Exif\0\0MM", jpeg[:16])
+            self.assertIn(b"2001:02:03 04:05:06\0", jpeg)
+            self.assertIn(b"+05:30\0", jpeg)
+            self.assertIn(b"2001:02:03 04:05:06\0", first["heic"].read_bytes())  # from the fixture
+            self.assertNotIn(b"Exif", first["png"].read_bytes())
+
+    def test_marked_files_keep_their_container_structure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            files = probe.prepare_files(MEDIA, Path(tmp), "0a1b2c3d")
+            for label in ("heic", "mov", "mp4"):  # top-level boxes cover the file exactly
+                data, pos = files[label].read_bytes(), 0
+                while pos < len(data):
+                    (size,) = struct.unpack(">I", data[pos:pos + 4])
+                    self.assertGreaterEqual(size, 8, label)
+                    pos += size
+                self.assertEqual(pos, len(data), label)
+                self.assertEqual(data[-len(b"0a1b2c3d (synthetic test image, #235)"):],
+                                 b"0a1b2c3d (synthetic test image, #235)")
+            png, pos = files["png"].read_bytes(), 8
+            while pos < len(png):  # every chunk's CRC holds
+                (length,) = struct.unpack(">I", png[pos:pos + 4])
+                body = png[pos + 4:pos + 8 + length]
+                self.assertEqual(struct.unpack(">I", png[pos + 8 + length:pos + 12 + length])[0], zlib.crc32(body))
+                pos += 12 + length
+            self.assertEqual(png[-8:-4], b"IEND")
+            webp = files["webp"].read_bytes()
+            self.assertEqual(struct.unpack("<I", webp[4:8])[0], len(webp) - 8)
+            self.assertEqual(webp[12:16], b"VP8X")
+            gif = files["gif"].read_bytes()
+            self.assertEqual((gif[:6], gif[-1:]), (b"GIF89a", b"\x3b"))
+            jpeg = files["jpeg"].read_bytes()
+            (app1_len,) = struct.unpack(">H", jpeg[4:6])
+            self.assertEqual(jpeg[4 + app1_len:4 + app1_len + 2], b"\xff\xfe")  # comment follows the EXIF
+
+    def test_fixtures_are_tiny_and_synthetic(self):
+        for sample in probe.SAMPLES:
+            path = MEDIA / sample.fixture
+            self.assertLess(path.stat().st_size, 4096, sample.fixture)
+
+
+class OptInTests(unittest.TestCase):
+    def test_refuses_without_the_flag_in_ci_and_offline(self):
+        self.assertIn("--yes-write-to-icloud", probe.refusal(False, {}))
+        self.assertIn("CI", probe.refusal(True, {"CI": "true"}))
+        self.assertIn("GITHUB_ACTIONS", probe.refusal(True, {"GITHUB_ACTIONS": "true"}))
+        self.assertIn("CHITRA_QA_IN_CONTAINER", probe.refusal(True, {"CHITRA_QA_IN_CONTAINER": "1"}))
+        self.assertIn("offline", probe.refusal(True, {"CHITRA_OFFLINE": "1"}))
+        self.assertIsNone(probe.refusal(True, {"HOME": "/nowhere"}))
+
+    def test_main_never_opens_the_session_when_refused(self):
+        def forbidden(_session_dir):
+            raise AssertionError("opened the session")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp) / "report.json"
+            for argv, env in ((["--report", str(report)], {}),
+                              (["--yes-write-to-icloud", "--report", str(report)], {"CI": "true"})):
+                with patch("sys.stderr", io.StringIO()):
+                    self.assertEqual(probe.main(argv, env=env, open_library_fn=forbidden), 2)
+                self.assertFalse(report.exists())
+
+    def test_main_writes_a_private_report_and_prints_a_summary(self):
+        icloud = FakeICloud()
+        with tempfile.TemporaryDirectory() as tmp:
+            report_path = Path(tmp) / "upload-probe.json"
+            out, err = io.StringIO(), io.StringIO()
+            with patch("sys.stdout", out), patch("sys.stderr", err):
+                code = probe.main(["--yes-write-to-icloud", "--report", str(report_path),
+                                   "--session-dir", str(Path(tmp) / "session")],
+                                  env={}, open_library_fn=lambda _dir: icloud)
+            self.assertEqual(code, 0, err.getvalue())
+            self.assertEqual(stat.S_IMODE(report_path.stat().st_mode), 0o600)
+            report = json.loads(report_path.read_text())
+            self.assertTrue(report["ok"])
+            summary = json.loads(out.getvalue())
+            self.assertEqual(set(summary), {"ok", "stopped", "formats", "expectations_met", "failed_steps", "cleanup"})
+            self.assertEqual(icloud.deleted(), icloud.new_assets())
+            # Refuses to overwrite evidence from an earlier run.
+            with patch("sys.stdout", io.StringIO()), patch("sys.stderr", io.StringIO()):
+                with self.assertRaises(FileExistsError):
+                    probe.main(["--yes-write-to-icloud", "--report", str(report_path)], env={},
+                               open_library_fn=lambda _dir: FakeICloud())
+
+    def test_without_a_cached_session_it_stops_without_prompting(self):
+        calls = []
+
+        class Service:
+            def __init__(self, apple_id, **kwargs):
+                calls.append((apple_id, kwargs))
+                self.session = SimpleNamespace(data={})  # no session token
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(probe.ProbeStop, "No valid cached"):
+                probe.open_library(Path(tmp), service_factory=Service, load_apple_id=lambda _d: "a@example.com")
+            self.assertEqual(calls, [("a@example.com", {"password": None, "cookie_directory": tmp,
+                                                        "authenticate": False})])
+            with self.assertRaisesRegex(probe.ProbeStop, "No saved Apple ID"):
+                probe.open_library(Path(tmp), service_factory=Service, load_apple_id=lambda _d: None)
+            self.assertEqual(len(calls), 1)
+
+
+class PyiCloudProbeContractTests(unittest.TestCase):
+    """The probe calls pyicloud internals; pin them so an update can't silently break it."""
+
+    def test_library_album_and_client_internals_exist(self):
+        for name in ("_fetch_album_records", "_convert_record_to_album", "_hydrate_uploaded_asset"):
+            self.assertTrue(callable(getattr(PhotoLibrary, name, None)), name)
+        self.assertIsInstance(inspect.getattr_static(PhotoLibrary, "correlated_album_creation_available"), property)
+        self.assertTrue(callable(getattr(PhotoAlbum, "delete", None)))
+        self.assertIsNot(PhotoAlbum.delete, BasePhotoAlbum.delete)  # the base one raises
+        self.assertIn("direction", inspect.signature(BasePhotoAlbum._get_photos_at).parameters)
+        self.assertIn("zone_name", inspect.signature(PhotosCloudKitClient.upload_file).parameters)
+        self.assertTrue({"record_names", "zone_id"} <= set(inspect.signature(PhotosCloudKitClient.lookup).parameters))
+        self.assertTrue(hasattr(PhotosCloudKitClient(base_url="https://ck.invalid", session=None, base_params={}),
+                                "_uploader"))
+
+
+if __name__ == "__main__":
+    unittest.main()

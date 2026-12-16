@@ -185,6 +185,7 @@ not decide the priority semantics in #196.
 **Q7. Is it OK for the map view to fetch map tiles from the network?** ✅ (Part of the Intelligence release design.)
 *Recommendation:* Yes, but off by default with a configurable tile server. The offline Places browser covers most needs without any network calls.
 ✅ **Decided (2026-12-09):** Recommendation accepted.
+✅ **Updated (2026-12-16):** Dropped the legacy custom raster tile URL (`map/tile_url` / `CHITRA_MAP_TILE_URL`) and in-process HTTP tile client. The bundled offline Natural Earth + GeoNames basemap covers Places and the Info panel with zero network traffic; optional online vector rendering remains a separate P4 evaluation in #1.
 
 **Q8. Should Chitra be the system image viewer?** ✅ **Decided:** No. F1.9 is dropped. Upload from the file manager uses a hidden "Add to iCloud Photos" entry that never becomes the default (F3.7).
 

@@ -117,11 +117,6 @@ class MapController : public QObject {
     Q_PROPERTY(QVariantList visibleTiles READ visibleTiles NOTIFY viewportChanged)
     Q_PROPERTY(QObject *tileModel READ tileModel CONSTANT)
     Q_PROPERTY(QObject *labelModel READ labelModel CONSTANT)
-    Q_PROPERTY(bool tilesEnabled READ tilesEnabled WRITE setTilesEnabled NOTIFY tilesEnabledChanged)
-    Q_PROPERTY(bool hasCustomTileSource READ hasCustomTileSource NOTIFY tilesEnabledChanged)
-    Q_PROPERTY(bool usingCustomOnlineTiles READ usingCustomOnlineTiles NOTIFY tilesEnabledChanged)
-    Q_PROPERTY(int tileRevision READ tileRevision NOTIFY tilesEnabledChanged)
-    Q_PROPERTY(bool offline READ offline CONSTANT)
     Q_PROPERTY(bool drawerOpen READ drawerOpen NOTIFY drawerChanged)
     Q_PROPERTY(QString drawerTitle READ drawerTitle NOTIFY drawerChanged)
     Q_PROPERTY(QString drawerSubtitle READ drawerSubtitle NOTIFY drawerChanged)
@@ -131,17 +126,13 @@ class MapController : public QObject {
 
 public:
     static constexpr double kMinZoom = 1.5;
-    static constexpr double kMaxOfflineZoom = 11.5;
-    static constexpr double kMaxZoom = 18.0;
+    static constexpr double kMaxZoom = 11.5;
     static constexpr double kTileSizePx = 256.0;
     static constexpr double kClusterCellPx = 74.0;
     static constexpr double kMinPinSeparationPx = 64.0;
 
-    // tilesEnabled: the map.tiles_enabled setting; the owner saves tilesSwitched.
     explicit MapController(const QString &dbPath,
-                           bool tilesEnabled,
                            QThreadPool *ioPool,
-                           bool offline = false,
                            QObject *parent = nullptr);
     ~MapController() override;
 
@@ -158,7 +149,6 @@ public:
     double centerLat() const { return m_centerLat; }
     double centerLon() const { return m_centerLon; }
     double zoom() const { return m_zoom; }
-    double effectiveMaxZoom() const;
     double minimumZoom() const;
     double viewportWidth() const { return m_viewportWidth; }
     double viewportHeight() const { return m_viewportHeight; }
@@ -170,11 +160,6 @@ public:
     QVariantList visibleTiles() const { return m_visibleTiles; }
     QObject *tileModel() { return &m_tileModel; }
     QObject *labelModel() { return &m_labelModel; }
-    bool tilesEnabled() const { return m_tilesEnabled; }
-    bool hasCustomTileSource() const;
-    bool usingCustomOnlineTiles() const;
-    int tileRevision() const { return m_tileRevision; }
-    bool offline() const { return m_offline; }
     bool drawerOpen() const { return m_drawerOpen; }
     QString drawerTitle() const { return m_drawerTitle; }
     QString drawerSubtitle() const { return m_drawerSubtitle; }
@@ -185,7 +170,6 @@ public:
     void setViewportWidth(double w);
     void setViewportHeight(double h);
     void setBottomInset(double inset);
-    void setTilesEnabled(bool enabled);
 
     Q_INVOKABLE void setDisplayMetrics(double viewportWidth, double viewportHeight, double devicePixelRatio);
 
@@ -217,9 +201,6 @@ signals:
     void bottomInsetChanged();
     void dataChanged();
     void clustersChanged();
-    void tilesEnabledChanged();
-    // setTilesEnabled changed the tiles: the user's choice, to save as map.tiles_enabled.
-    void tilesSwitched(bool enabled);
     void drawerChanged();
     void openViewerRequested(const QStringList &compositeKeys, int startIndex);
     void mapThumbnailsNeeded(const QStringList &compositeKeys);
@@ -258,9 +239,6 @@ private:
     QString m_dbPath;
     QThreadPool *m_ioPool = nullptr;
     MapTileProvider *m_tileProvider = nullptr; // non-owning
-    bool m_offline = false;
-    bool m_tilesEnabled = true;
-    int m_tileRevision = 0;
 
     double m_centerLat = 20.0;
     double m_centerLon = 0.0;

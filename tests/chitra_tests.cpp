@@ -2714,44 +2714,32 @@ private slots:
     // F0.4: config.toml, read with the environment over the file over the defaults.
     void configPrecedenceIsEnvironmentThenFileThenDefault() {
         namespace config = chitra::config;
-        const QByteArray savedWrites = qgetenv("CHITRA_ICLOUD_WRITES"), savedUrl = qgetenv("CHITRA_MAP_TILE_URL");
+        const QByteArray saved = qgetenv("CHITRA_ICLOUD_WRITES");
         qunsetenv("CHITRA_ICLOUD_WRITES");
-        qunsetenv("CHITRA_MAP_TILE_URL");
 
         // F0.6: icloud.writes is off unless something turns it on.
         config::Values v = config::resolve(QString());
         QVERIFY(v.warnings.isEmpty());
         QCOMPARE(v.value("icloud.writes"), QVariant(false));
         QCOMPARE(v.value("cache.prepare_previews"), QVariant(true));
-        QCOMPARE(v.value("map.tiles_enabled"), QVariant(true));
-        QCOMPARE(v.value("map.tile_url"), QVariant(QString()));
         QVERIFY(v.value("cache.limit_gb").isNull()); // Auto
 
-        const QString text = "# mine\n[icloud]\nwrites = true\n[map]\ntile_url = 'https://tiles.example/{z}/{x}/{y}.png'\n";
+        const QString text = "# mine\n[icloud]\nwrites = true\n";
         v = config::resolve(text);
         QVERIFY2(v.warnings.isEmpty(), qPrintable(v.warnings.join('\n')));
         QCOMPARE(v.value("icloud.writes"), QVariant(true));
-        QCOMPARE(v.value("map.tile_url").toString(), QString("https://tiles.example/{z}/{x}/{y}.png"));
 
         qputenv("CHITRA_ICLOUD_WRITES", "0");
-        qputenv("CHITRA_MAP_TILE_URL", " https://env.example/{z}/{x}/{y}.png ");
-        v = config::resolve(text);
-        QCOMPARE(v.value("icloud.writes"), QVariant(false));
-        QCOMPARE(v.value("map.tile_url").toString(), QString("https://env.example/{z}/{x}/{y}.png"));
+        QCOMPARE(config::resolve(text).value("icloud.writes"), QVariant(false));
         qputenv("CHITRA_ICLOUD_WRITES", "on");
         QCOMPARE(config::resolve(QString()).value("icloud.writes"), QVariant(true));
         qputenv("CHITRA_ICLOUD_WRITES", "");
-        qputenv("CHITRA_MAP_TILE_URL", "");
-        v = config::resolve(text); // empty variables don't count
-        QCOMPARE(v.value("icloud.writes"), QVariant(true));
-        QCOMPARE(v.value("map.tile_url").toString(), QString("https://tiles.example/{z}/{x}/{y}.png"));
+        QCOMPARE(config::resolve(text).value("icloud.writes"), QVariant(true)); // empty doesn't count
 
-        for (const auto &[name, saved] : {std::pair{"CHITRA_ICLOUD_WRITES", savedWrites}, std::pair{"CHITRA_MAP_TILE_URL", savedUrl}}) {
-            if (saved.isNull())
-                qunsetenv(name);
-            else
-                qputenv(name, saved);
-        }
+        if (saved.isNull())
+            qunsetenv("CHITRA_ICLOUD_WRITES");
+        else
+            qputenv("CHITRA_ICLOUD_WRITES", saved);
     }
 
     // TOML the settings use reads as TOML; anything else is a warning that names the line,
@@ -2764,52 +2752,52 @@ private slots:
             "\n"
             "[ cache ]\n"
             "limit_gb = 1_000  \n"
-            "[map]\n"
-            "tile_url = \"https://t.example/\\u00e9/{z}\\t\" # comment\n"
-            "tiles_enabled=false\n";
+            "[icloud]\n"
+            "\"wr\\u0069tes\" = true # a quoted key with an escape\n";
         config::Values v = config::resolve(good);
         QVERIFY2(v.warnings.isEmpty(), qPrintable(v.warnings.join('\n')));
         QCOMPARE(v.value("cache.prepare_previews"), QVariant(false));
         QCOMPARE(v.value("cache.limit_gb").toDouble(), 1000.0);
-        QCOMPARE(v.value("map.tile_url").toString(), QString::fromUtf8("https://t.example/é/{z}"));
-        QCOMPARE(v.value("map.tiles_enabled"), QVariant(false));
+        QCOMPARE(v.value("icloud.writes"), QVariant(true));
         QCOMPARE(chitra::cachelimit::fixedBytes(2.5), std::optional<qint64>(qint64(2.5 * chitra::cachelimit::kGiB)));
         // Saved on Windows: CRLF line ends read the same.
         v = config::resolve(QString(good).replace("\n", "\r\n"));
         QVERIFY2(v.warnings.isEmpty(), qPrintable(v.warnings.join('\n')));
-        QCOMPARE(v.value("map.tiles_enabled"), QVariant(false));
+        QCOMPARE(v.value("icloud.writes"), QVariant(true));
         QCOMPARE(v.value("cache.limit_gb").toDouble(), 1000.0);
 
         const QString bad =
             "[cache]\n"
             "limit_gb = \"20\"\n" // 2: a string, not a number
-            "prepare_previews = maybe\n" // 3
-            "[map]\n"
-            "tiles_enabled = false\n" // 5: still applies
-            "tile_url = \"https://unclosed\n" // 6
+            "prepare_previews = false\n" // 3: still applies
             "[icloud]\n"
-            "writes = true true\n" // 8
-            "write = true\n" // 9: a typo
-            "this is not toml\n" // 10
-            "[[presets]]\n" // 11: not something Chitra reads yet
+            "writes = \"true\n" // 5: an unclosed string
+            "write = true\n" // 6: a typo
+            "this is not toml\n" // 7
+            "[[presets]]\n" // 8: not something Chitra reads yet
             "name = \"x\"\n"
+            "[map]\n"
+            "tiles_enabled = false\n" // 11: not a setting (any more)
             "[cache]\n"
-            "limit_gb = -1\n"; // 14: a second limit_gb
+            "limit_gb = -1\n"; // 13: a second limit_gb
         v = config::resolve(bad);
-        QCOMPARE(v.value("map.tiles_enabled"), QVariant(false));
+        QCOMPARE(v.value("cache.prepare_previews"), QVariant(false));
         QVERIFY(v.value("cache.limit_gb").isNull());
-        QCOMPARE(v.value("cache.prepare_previews"), QVariant(true));
-        QCOMPARE(v.value("map.tile_url"), QVariant(QString()));
         QCOMPARE(v.value("icloud.writes"), QVariant(false));
         QStringList lines;
         for (const QString &w : v.warnings)
             lines << w.section(':', 0, 0);
-        QCOMPARE(lines, QStringList({"config.toml line 2", "config.toml line 3", "config.toml line 6",
-                                     "config.toml line 8", "config.toml line 9", "config.toml line 10",
-                                     "config.toml line 11", "config.toml line 14"}));
+        QCOMPARE(lines, QStringList({"config.toml line 2", "config.toml line 5", "config.toml line 6",
+                                     "config.toml line 7", "config.toml line 8", "config.toml line 11",
+                                     "config.toml line 13"}));
         QVERIFY2(v.warnings.at(0).contains("cache.limit_gb must be a number"), qPrintable(v.warnings.at(0)));
-        QVERIFY2(v.warnings.at(4).contains("unknown setting icloud.write"), qPrintable(v.warnings.at(4)));
-        QVERIFY2(v.warnings.at(7).contains("set twice"), qPrintable(v.warnings.at(7)));
+        QVERIFY2(v.warnings.at(2).contains("unknown setting icloud.write"), qPrintable(v.warnings.at(2)));
+        QVERIFY2(v.warnings.at(5).contains("unknown setting map.tiles_enabled"), qPrintable(v.warnings.at(5)));
+        QVERIFY2(v.warnings.at(6).contains("set twice"), qPrintable(v.warnings.at(6)));
+        v = config::resolve("[cache]\nprepare_previews = maybe\n[icloud]\nwrites = true true\n");
+        QCOMPARE(v.value("cache.prepare_previews"), QVariant(true));
+        QCOMPARE(v.value("icloud.writes"), QVariant(false));
+        QCOMPARE(v.warnings.size(), 2);
         QVERIFY(config::resolve("[cache]\nlimit_gb = -1\n").warnings.first().contains("must be at least 0"));
         for (const char *typo : {"1_", "1__0", "_1", "1._5"}) { // TOML: an underscore between digits
             v = config::resolve(QString("[cache]\nlimit_gb = %1\n").arg(typo));
@@ -2835,9 +2823,9 @@ private slots:
             QVERIFY2(!v.warnings.isEmpty(), sneaky);
         }
         // Quoted keys are the same keys; a quoted name with a dot in it is one key, not two.
-        v = config::resolve("[\"icloud\"]\n'writes' = true\n[map]\n\"tiles_enabled\" = false\n\"cache.limit_gb\" = 3\n");
+        v = config::resolve("[\"icloud\"]\n'writes' = true\n[cache]\n\"prepare_previews\" = false\n[map]\n\"cache.limit_gb\" = 3\n");
         QCOMPARE(v.value("icloud.writes"), QVariant(true));
-        QCOMPARE(v.value("map.tiles_enabled"), QVariant(false));
+        QCOMPARE(v.value("cache.prepare_previews"), QVariant(false));
         QVERIFY(v.value("cache.limit_gb").isNull());
         QCOMPARE(v.warnings.size(), 1); // unknown setting map."cache.limit_gb"
         // Escapes in quoted keys are decoded: "\u0077rites" is writes.
@@ -2854,31 +2842,25 @@ private slots:
         namespace config = chitra::config;
         const QString text =
             "# My Chitra\n"
-            "[map]   # the map\n"
-            "tiles_enabled=false   # off on the train\n"
+            "[cache]   # the cache\n"
+            "prepare_previews=false   # off on the train\n"
             "\n"
-            "# cache\n"
-            "[cache]\n"
-            "prepare_previews = false\n"
-            "\n"
+            "# writes\n"
             "[icloud]\n"
             "writes = true\n";
-        QString out = config::withValue(text, "map.tiles_enabled", false);
+        QString out = config::withValue(text, "cache.prepare_previews", false);
         QCOMPARE(out, text); // no change, not even formatting
         out = config::withValue(text, "cache.limit_gb", 20.0);
-        QCOMPARE(out, QString(text).replace("prepare_previews = false\n", "prepare_previews = false\nlimit_gb = 20\n"));
+        QCOMPARE(out, QString(text).replace("# off on the train\n", "# off on the train\nlimit_gb = 20\n"));
         out = config::withValue(out, "cache.limit_gb", 0.5);
         QVERIFY(out.contains("limit_gb = 0.5\n"));
         out = config::withValue(out, "cache.limit_gb", QVariant()); // Auto: back to the default
         QCOMPARE(out, text);
-        out = config::withValue(text, "map.tiles_enabled", true); // the default removes the line
-        QCOMPARE(out, QString(text).remove("tiles_enabled=false   # off on the train\n"));
-        out = config::withValue("", "map.tile_url", QString("https://x.example/\"q\"\\"));
-        QCOMPARE(out, QString("[map]\ntile_url = \"https://x.example/\\\"q\\\"\\\\\"\n"));
-        QCOMPARE(config::resolve(out).value("map.tile_url").toString(), QString("https://x.example/\"q\"\\"));
+        out = config::withValue(text, "cache.prepare_previews", true); // the default removes the line
+        QCOMPARE(out, QString(text).remove("prepare_previews=false   # off on the train\n"));
         // Dotted keys made the table: another dotted key joins them, not a [cache] header.
-        out = config::withValue("cache.prepare_previews = false\n\n[map]\ntiles_enabled = false\n", "cache.limit_gb", 2.0);
-        QCOMPARE(out, QString("cache.prepare_previews = false\ncache.limit_gb = 2\n\n[map]\ntiles_enabled = false\n"));
+        out = config::withValue("cache.prepare_previews = false\n\n[icloud]\nwrites = true\n", "cache.limit_gb", 2.0);
+        QCOMPARE(out, QString("cache.prepare_previews = false\ncache.limit_gb = 2\n\n[icloud]\nwrites = true\n"));
         out = config::withValue("# just a comment", "icloud.writes", true);
         QCOMPARE(out, QString("# just a comment\n\n[icloud]\nwrites = true\n"));
         // A line it can't read is replaced only when the app sets that very setting; the
@@ -2888,16 +2870,17 @@ private slots:
         out = config::withValue("[cache]\nlimit_gb = 2 GB\n", "cache.limit_gb", 5.0); // not "5 GB"
         QCOMPARE(out, QString("[cache]\nlimit_gb = 5\n"));
         // A duplicate would count once the first line is gone, so it goes too.
-        const QString twice = "[map]\ntiles_enabled = false\ntiles_enabled = false # again\n";
-        QCOMPARE(config::withValue(twice, "map.tiles_enabled", true), QString("[map]\n"));
-        QCOMPARE(config::withValue(twice, "map.tiles_enabled", false), QString("[map]\ntiles_enabled = false\n"));
+        const QString twice = "[cache]\nprepare_previews = false\nprepare_previews = false # again\n";
+        QCOMPARE(config::withValue(twice, "cache.prepare_previews", true), QString("[cache]\n"));
+        QCOMPARE(config::withValue(twice, "cache.prepare_previews", false), QString("[cache]\nprepare_previews = false\n"));
         // A value that runs to the end of the file is never edited around: the text comes back
         // unchanged, and the writer refuses rather than save an edit that wouldn't count.
-        const QString unfinished = "[map]\ntiles_enabled = false\nnotes = \"\"\"\nunfinished\n";
-        QCOMPARE(config::withValue(unfinished, "map.notes", QVariant()), unfinished);
+        const QString unfinished = "[cache]\nprepare_previews = \"\"\"\nunfinished\n";
+        QCOMPARE(config::withValue(unfinished, "cache.prepare_previews", true), unfinished);
+        QCOMPARE(config::withValue(unfinished, "cache.prepare_previews", false), unfinished);
         // A new line never lands inside a value that spans lines.
-        out = config::withValue("[map]\nnotes = \"\"\"\nhi\n\"\"\"\n", "map.tiles_enabled", false);
-        QCOMPARE(out, QString("[map]\nnotes = \"\"\"\nhi\n\"\"\"\ntiles_enabled = false\n"));
+        out = config::withValue("[cache]\nnotes = \"\"\"\nhi\n\"\"\"\n", "cache.prepare_previews", false);
+        QCOMPARE(out, QString("[cache]\nnotes = \"\"\"\nhi\n\"\"\"\nprepare_previews = false\n"));
     }
 
     // The writer saves through a temporary file and rename: a save that fails leaves the
@@ -2907,7 +2890,7 @@ private slots:
         QTemporaryDir dir;
         const QString dotfiles = dir.filePath("dotfiles/chitra.toml");
         QVERIFY(QDir().mkpath(dir.filePath("dotfiles")) && QDir().mkpath(dir.filePath("config/chitra")));
-        const QByteArray original = "# synced between machines\n[map]\ntiles_enabled = false\n";
+        const QByteArray original = "# synced between machines\n";
         { QFile f(dotfiles); QVERIFY(f.open(QIODevice::WriteOnly)); f.write(original); }
         const QString path = dir.filePath("config/chitra/config.toml");
         QVERIFY(QFile::link(dotfiles, path));
@@ -2954,7 +2937,7 @@ private slots:
             f.write("[albums]\nsort_order=title\n\n"
                     "[cache]\nlimit_gb=20\nprepare_previews=false\nthumbnails_kept_since_day=20000\n\n"
                     "[icloud]\nsync_paused=true\nwrites=true\n\n"
-                    "[map]\ntile_url=https://tiles.example/{z}/{x}/{y}.png\ntiles_enabled=true\n\n"
+                    "[map]\ntiles_enabled=false\n\n" // no longer a setting: left alone
                     "[ui]\ninfo_panel_open=true\n");
         }
         config::Values v = config::load(path, ini);
@@ -2962,17 +2945,12 @@ private slots:
         QCOMPARE(v.value("cache.limit_gb").toDouble(), 20.0);
         QCOMPARE(v.value("cache.prepare_previews"), QVariant(false));
         QCOMPARE(v.value("icloud.writes"), QVariant(true));
-        QCOMPARE(v.value("map.tile_url").toString(), QString("https://tiles.example/{z}/{x}/{y}.png"));
-        QCOMPARE(v.value("map.tiles_enabled"), QVariant(true));
         QCOMPARE(v.log.size(), 1);
         const QString moved = config::readText(path);
-        QCOMPARE(moved, QString("[cache]\nlimit_gb = 20\nprepare_previews = false\n\n"
-                                "[map]\ntile_url = \"https://tiles.example/{z}/{x}/{y}.png\"\n\n"
-                                "[icloud]\nwrites = true\n"));
+        QCOMPARE(moved, QString("[cache]\nlimit_gb = 20\nprepare_previews = false\n\n[icloud]\nwrites = true\n"));
         {
             QSettings s(ini, QSettings::IniFormat);
-            for (const char *gone : {"cache/limit_gb", "cache/prepare_previews", "icloud/writes", "map/tile_url",
-                                     "map/tiles_enabled"})
+            for (const char *gone : {"cache/limit_gb", "cache/prepare_previews", "icloud/writes"})
                 QVERIFY2(!s.contains(gone), gone);
             QCOMPARE(s.value("albums/sort_order").toString(), QString("title"));
             QCOMPARE(s.value("cache/thumbnails_kept_since_day").toInt(), 20000);
@@ -2997,7 +2975,7 @@ private slots:
             QSettings s(ini, QSettings::IniFormat);
             s.setValue("cache/limit_gb", 20);
             s.setValue("icloud/writes", true);
-            s.setValue("map/tiles_enabled", false);
+            s.setValue("cache/prepare_previews", false);
         }
         const QString mine = "# mine\n[cache]\nlimit_gb = 50\n[icloud]\nwrites = yes\n";
         { QFile f(path); QVERIFY(f.open(QIODevice::WriteOnly)); f.write(mine.toUtf8()); }
@@ -3005,12 +2983,12 @@ private slots:
         QCOMPARE(v.value("cache.limit_gb").toDouble(), 50.0); // the file wins
         QCOMPARE(v.value("icloud.writes"), QVariant(false)); // the user's line decides: default, with a warning
         QCOMPARE(v.warnings.size(), 1);
-        QCOMPARE(v.value("map.tiles_enabled"), QVariant(false)); // moved
-        QCOMPARE(config::readText(path), mine + "\n[map]\ntiles_enabled = false\n");
+        QCOMPARE(v.value("cache.prepare_previews"), QVariant(false)); // moved
+        QCOMPARE(config::readText(path), QString(mine).replace("limit_gb = 50\n", "limit_gb = 50\nprepare_previews = false\n"));
         {
             QSettings s(ini, QSettings::IniFormat);
             QVERIFY(!s.contains("cache/limit_gb"));
-            QVERIFY(!s.contains("map/tiles_enabled"));
+            QVERIFY(!s.contains("cache/prepare_previews"));
             QVERIFY(!s.contains("icloud/writes")); // superseded by the line the user wrote
         }
 
@@ -3931,11 +3909,10 @@ private slots:
     // is delivered, the reader thread deletes the others from the far end while the render
     // thread is still posting its way towards them, so the two meet in every round.
     void mapTileResponsesCanBeDeletedWhileTilesFinish() {
-        QTemporaryDir dir;
         constexpr int kRounds = 200;
         std::atomic<int> delivered{0};
         std::unique_ptr<QThread> reader(QThread::create([&] {
-            chitra::MapTileProvider provider(dir.path(), /*offline=*/true);
+            chitra::MapTileProvider provider;
             for (int i = 0; i < kRounds; ++i) {
                 // A new tile each round, as a cached one is posted from this thread. Large
                 // ones over land render slowly enough for every request to be waiting.
@@ -5494,7 +5471,7 @@ private slots:
         QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
-        opts.autoStartICloud = true; // online, so Places can switch its tiles
+        opts.autoStartICloud = true; // online, so uploads show whether icloud.writes came across
         opts.syncExecutable = script;
         const QByteArray savedOffline = qgetenv("CHITRA_OFFLINE"); // the QA runner sets it
         qunsetenv("CHITRA_OFFLINE");
@@ -5519,20 +5496,17 @@ private slots:
         QTRY_VERIFY(backend.canUpload()); // icloud.writes came across from settings.ini
         QCOMPARE(backend.cacheLimitGb(), 3);
         QVERIFY(!backend.heatmapPinned()); // state stays in settings.ini
-        chitra::MapController *map = backend.mapController();
-        QVERIFY(map->tilesEnabled());
         QCOMPARE(chitra::config::readText(opts.configPath), QString("# mine\n[cache]\nlimit_gb = 3\n\n[icloud]\nwrites = true\n"));
 
-        // The tiles button saves its choice, next to what the user wrote.
-        map->setTilesEnabled(false);
-        QTRY_VERIFY(chitra::config::readText(opts.configPath).endsWith("\n[map]\ntiles_enabled = false\n"));
+        // A change made in the app is saved in place, keeping what the user wrote.
+        backend.setCacheLimitGb(4);
+        QTRY_COMPARE(chitra::config::readText(opts.configPath), QString("# mine\n[cache]\nlimit_gb = 4\n\n[icloud]\nwrites = true\n"));
 
         // An edit on disk applies without a restart and isn't written back.
-        const QByteArray edited = "[cache]\nlimit_gb = 5 # bigger\n[map]\ntiles_enabled = true\n";
+        const QByteArray edited = "[cache]\nlimit_gb = 5 # bigger\n[icloud]\nwrites = true\n";
         QSignalSpy cacheChanged(&backend, &chitra::Backend::cacheChanged);
         QVERIFY(replaceConfig(edited));
         QTRY_COMPARE(backend.cacheLimitGb(), 5);
-        QTRY_VERIFY(map->tilesEnabled());
         QVERIFY(cacheChanged.count() >= 1);
         QTest::qWait(300);
         QCOMPARE(chitra::config::readText(opts.configPath), QString(edited));
@@ -5541,7 +5515,6 @@ private slots:
         // A second edit to the same, re-watched file applies too.
         QVERIFY(writeConfig(opts, "[cache]\nlimit_gb = 6\n"));
         QTRY_COMPARE(backend.cacheLimitGb(), 6);
-        QVERIFY(map->tilesEnabled()); // no line: the default, on
 
         // A file that turns unreadable keeps the settings in force, with a warning.
         QVERIFY(QFile::setPermissions(opts.configPath, QFileDevice::WriteOwner));
@@ -5730,7 +5703,7 @@ private slots:
 
     void mapZoomOutStopsAtOneWorldAndStillPans() {
         QTemporaryDir dir;
-        chitra::MapController map(dir.filePath("catalog.db"), true, nullptr, true);
+        chitra::MapController map(dir.filePath("catalog.db"), nullptr);
         map.setDisplayMetrics(2560, 1200, 1);
         const auto coversWidth = [&] {
             return 256.0 * std::pow(2.0, map.zoom()) >= map.viewportWidth() - 0.001;
@@ -5756,7 +5729,7 @@ private slots:
 
     void mapVerticalBoundsFollowViewportThroughPanZoomAndResize() {
         QTemporaryDir dir;
-        chitra::MapController map(dir.filePath("catalog.db"), true, nullptr, true);
+        chitra::MapController map(dir.filePath("catalog.db"), nullptr);
         map.setDisplayMetrics(1024, 600, 1);
         const auto worldCoversViewport = [&] {
             const double worldPx = 256.0 * std::pow(2.0, map.zoom());
@@ -5793,7 +5766,7 @@ private slots:
 
     void mapZoomKeepsOutgoingTilesUntilReplacementIsReady() {
         QTemporaryDir dir;
-        chitra::MapController map(dir.filePath("catalog.db"), true, nullptr, true);
+        chitra::MapController map(dir.filePath("catalog.db"), nullptr);
         map.setDisplayMetrics(900, 600, 1);
         map.setCenterAndZoom(0, 0, 4.2);
         auto *model = qobject_cast<QAbstractItemModel *>(map.tileModel());
@@ -5824,7 +5797,7 @@ private slots:
 
     void mapRetainedTilesKeepDistinctWorldCopies() {
         QTemporaryDir dir;
-        chitra::MapController map(dir.filePath("catalog.db"), true, nullptr, true);
+        chitra::MapController map(dir.filePath("catalog.db"), nullptr);
         map.setDisplayMetrics(1024, 600, 1);
         map.setCenterAndZoom(0, 22, 2.51);
         map.finishTileTransition(3);
@@ -5852,7 +5825,7 @@ private slots:
         QVERIFY(std::abs(chitra::MapController::worldYToLat(wy) - lat) < 1e-6);
 
         QTemporaryDir dir;
-        chitra::MapController map(dir.filePath("catalog.db"), true, nullptr, /*offline=*/true);
+        chitra::MapController map(dir.filePath("catalog.db"), nullptr);
         map.setViewportWidth(900);
         map.setViewportHeight(600);
 
@@ -5900,18 +5873,13 @@ private slots:
         QCOMPARE(viewerSpy.first().at(0).toStringList(), QStringList({"icloud|sf-1", "icloud|sf-2", "icloud|sf-3"}));
         QCOMPARE(viewerSpy.first().at(1).toInt(), 1);
 
-        // Default MapTileProvider has no third-party URL and renders the bundled offline basemap
-        // even when offline=true and even if stale legacy CARTO tiles exist in maptiles/dark/...
-        const QString legacyPath = QDir(dir.path()).filePath("maptiles/dark/2/1/1.png");
-        QDir().mkpath(QFileInfo(legacyPath).absolutePath());
-        QVERIFY(writeTestImage(legacyPath, QColor("#ff00ff"), 256, 256));
+        // Zoom clamps at the offline basemap ceiling.
+        map.setCenterAndZoom(37.7749, -122.4194, 18.0);
+        QCOMPARE(map.zoom(), chitra::MapController::kMaxZoom);
 
-        chitra::MapTileProvider offlineProv(dir.path(), /*offline=*/true);
-        QVERIFY(!offlineProv.hasCustomUrlTemplate());
-        QVERIFY(offlineProv.tileUrl("dark", 2, 1, 1).isEmpty());
-        QVERIFY(offlineProv.tileDiskPath("dark", 2, 1, 1).isEmpty());
-
-        std::unique_ptr<QQuickImageResponse> baseResp(offlineProv.requestImageResponse("dark/2/1/1", QSize(384, 384)));
+        // MapTileProvider renders the bundled offline basemap asynchronously and caches in RAM.
+        chitra::MapTileProvider tileProv;
+        std::unique_ptr<QQuickImageResponse> baseResp(tileProv.requestImageResponse("dark/2/1/1", QSize(384, 384)));
         QSignalSpy baseDone(baseResp.get(), &QQuickImageResponse::finished);
         QTRY_COMPARE(baseDone.count(), 1);
         std::unique_ptr<QQuickTextureFactory> baseTex(baseResp->textureFactory());
@@ -5919,8 +5887,14 @@ private slots:
         const QImage baseImg = baseTex->image();
         QCOMPARE(baseImg.width(), 384);
         QCOMPARE(baseImg.height(), 384);
-        // Must NOT load the legacy magenta tile planted at maptiles/dark/2/1/1.png.
-        QVERIFY(baseImg.pixelColor(10, 10) != QColor("#ff00ff"));
+
+        // Second request for the same tile hits the in-memory cache and returns identical pixels.
+        std::unique_ptr<QQuickImageResponse> cachedResp(tileProv.requestImageResponse("dark/2/1/1", QSize(384, 384)));
+        QSignalSpy cachedDone(cachedResp.get(), &QQuickImageResponse::finished);
+        QTRY_COMPARE(cachedDone.count(), 1);
+        std::unique_ptr<QQuickTextureFactory> cachedTex(cachedResp->textureFactory());
+        QVERIFY(cachedTex != nullptr);
+        QCOMPARE(cachedTex->image(), baseImg);
 
         // Verify DPR-aware tile snapping across laptop/desktop resolutions.
         QCOMPARE(chitra::MapTileProvider::snapTilePixels(QSize(256, 256)), 256);
@@ -5930,7 +5904,7 @@ private slots:
         QCOMPARE(chitra::MapTileProvider::snapTilePixels(QSize(1024, 1024)), 1024);
 
         // Verify MapTileModel and MapLabelModel uphold Qt model contracts across pan/zoom/clear.
-        map.setTileProvider(&offlineProv);
+        map.setTileProvider(&tileProv);
         QAbstractItemModelTester tileModelTester(qobject_cast<QAbstractItemModel *>(map.tileModel()),
                                                  QAbstractItemModelTester::FailureReportingMode::Fatal);
         QAbstractItemModelTester labelModelTester(qobject_cast<QAbstractItemModel *>(map.labelModel()),
@@ -5942,49 +5916,7 @@ private slots:
         QVERIFY(qobject_cast<QAbstractItemModel *>(map.labelModel())->rowCount() > 0);
         map.setTileProvider(nullptr);
 
-        // Optional custom URL template namespaces disk cache per URL and falls back to bundled basemap on miss.
-        const QString urlA = QStringLiteral("https://tiles-a.example/{style}/{z}/{x}/{y}.png");
-        const QString urlB = QStringLiteral("https://tiles-b.example/{style}/{z}/{x}/{y}.png");
-        chitra::MapTileProvider customProv(dir.path(), /*offline=*/false, urlA);
-        QVERIFY(customProv.hasCustomUrlTemplate());
-        QCOMPARE(customProv.tileUrl("dark", 2, 1, 1), QString("https://tiles-a.example/dark/2/1/1.png"));
-        const QString pathA = customProv.tileDiskPath("dark", 2, 1, 1);
-        QVERIFY(!pathA.isEmpty());
-
-        chitra::MapTileProvider customProvB(dir.path(), /*offline=*/false, urlB);
-        const QString pathB = customProvB.tileDiskPath("dark", 2, 1, 1);
-        QVERIFY(!pathB.isEmpty());
-        QVERIFY(pathA != pathB);
-
-        QDir().mkpath(QFileInfo(pathA).absolutePath());
-        QVERIFY(writeTestImage(pathA, QColor("#2266aa"), 256, 256));
-
-        std::unique_ptr<QQuickImageResponse> hitResp(customProv.requestImageResponse("dark/2/1/1", QSize(256, 256)));
-        QSignalSpy hitDone(hitResp.get(), &QQuickImageResponse::finished);
-        QTRY_COMPARE(hitDone.count(), 1);
-        std::unique_ptr<QQuickTextureFactory> hitTex(hitResp->textureFactory());
-        QVERIFY(hitTex != nullptr);
-        QCOMPARE(hitTex->image().pixelColor(10, 10), QColor("#2266aa"));
-
-        // Toggling online custom tiles off switches back to the bundled offline basemap.
-        customProv.setTilesEnabled(false);
-        std::unique_ptr<QQuickImageResponse> toggledResp(customProv.requestImageResponse("dark/2/1/1", QSize(256, 256)));
-        QSignalSpy toggledDone(toggledResp.get(), &QQuickImageResponse::finished);
-        QTRY_COMPARE(toggledDone.count(), 1);
-        std::unique_ptr<QQuickTextureFactory> toggledTex(toggledResp->textureFactory());
-        QVERIFY(toggledTex != nullptr);
-        QVERIFY(toggledTex->image().pixelColor(10, 10) != QColor("#2266aa"));
-
-        // Cache miss with custom URL while offline falls back cleanly to bundled basemap.
-        chitra::MapTileProvider customOffline(dir.path(), /*offline=*/true, urlA);
-        std::unique_ptr<QQuickImageResponse> missResp(customOffline.requestImageResponse("dark/2/3/3", QSize(512, 512)));
-        QSignalSpy missDone(missResp.get(), &QQuickImageResponse::finished);
-        QTRY_COMPARE(missDone.count(), 1);
-        std::unique_ptr<QQuickTextureFactory> missTex(missResp->textureFactory());
-        QVERIFY(missTex != nullptr);
-        QCOMPARE(missTex->image().width(), 512);
-
-        std::unique_ptr<QQuickImageResponse> cancelResp(offlineProv.requestImageResponse("light/2/0/0", QSize(256, 256)));
+        std::unique_ptr<QQuickImageResponse> cancelResp(tileProv.requestImageResponse("light/2/0/0", QSize(256, 256)));
         cancelResp->cancel();
         QTest::qWait(50);
     }
@@ -6138,7 +6070,7 @@ private slots:
         QVERIFY(truncated.renderTile("dark", 2, 1, 1, 256).isNull());
 
         // MapTileProvider with missing basemap completes with transparent fallback tile (no hang/crash)
-        chitra::MapTileProvider missingProv(dir.path(), /*offline=*/true, QString(), dir.filePath("nope.cbm"));
+        chitra::MapTileProvider missingProv(dir.filePath("nope.cbm"));
         std::unique_ptr<QQuickImageResponse> fallbackResp(missingProv.requestImageResponse("dark/2/1/1", QSize(256, 256)));
         QSignalSpy fallbackDone(fallbackResp.get(), &QQuickImageResponse::finished);
         QTRY_COMPARE(fallbackDone.count(), 1);

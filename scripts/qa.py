@@ -297,7 +297,9 @@ def write_report(artifacts, report):
         ]
     elif profile == "live-probe":
         lines += [
-            "", "This result covers unattended cached iCloud session reuse (`chitra probe --recheck --json`) only.", "",
+            "", "This result covers unattended cached iCloud session reuse (`chitra probe --recheck --json`)"
+            + (" and the upload probe (`upload-probe.json`)" if any(s["name"] == "upload-probe" for s in report["steps"])
+               else "") + " only.", "",
             "Additional evidence: **NOT_RUN** — offline/desktop UI gates, visual review, portals, accessibility,",
             "performance budgets, and packaged upgrade verification.", "",
         ]
@@ -347,7 +349,11 @@ def main():
     parser.add_argument("--build-only", action="store_true", help="Stop after configure and build")
     parser.add_argument("--no-container", action="store_true",
                         help="ci: run on this host instead of the pinned CI image (results may differ from CI)")
+    parser.add_argument("--uploads", action="store_true",
+                        help="live-probe: also upload synthetic files to iCloud, check them, and delete them (#235)")
     args = parser.parse_args()
+    if args.uploads and (args.profile != "live-probe" or args.container):
+        parser.error("--uploads only goes with the live-probe profile, on this host")
     if args.jobs < 1:
         parser.error("--jobs must be positive")
     if args.profile == "desktop" and not os.environ.get("WAYLAND_DISPLAY"):
@@ -455,6 +461,11 @@ def main():
                                   "sys.exit(0 if p.is_file() else 'Missing sync/.venv — run: cd sync && uv sync --frozen')"]),
                 ("live-probe", [sys.executable, root / "scripts/qa_live_probe.py", build / "chitra"]),
             ]
+            if args.uploads:
+                # Writes to the signed-in library, then cleans up; refuses to run in CI.
+                steps.append(("upload-probe", [venv_python, "-m", "chitra_sync.upload_probe", "--yes-write-to-icloud",
+                                               "--report", artifacts / "upload-probe.json",
+                                               "--media", root / "fixtures/upload-probe"]))
         elif args.profile in BENCH_PARTS:
             base = qa_bench_base.resolve(root, bench_env)
             report["bench_base"] = base
@@ -528,7 +539,8 @@ def main():
                 if failed:
                     report["steps"].append({"name": name, "status": "NOT_RUN", "log": ""})
                     continue
-                timeout = (1500 if name in ("bench", "base-build") else 600 if name == "build"
+                # The upload probe stops itself after 15 minutes to clean up; a kill would skip that.
+                timeout = (1500 if name in ("bench", "base-build", "upload-probe") else 600 if name == "build"
                            else 2 * suite_limit if name in ("tests", "desktop-ui-tests") else 180)
                 result = execute_step(name, command, root, env, artifacts, timeout=timeout)
                 report["steps"].append(result)

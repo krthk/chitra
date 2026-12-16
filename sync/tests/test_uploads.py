@@ -529,6 +529,123 @@ class UploadQueueTests(unittest.TestCase):
         self.server._auth_ready.clear()
         self.assertFalse(self.server.capabilities()["canUpload"])
 
+    # --- Yielding to downloads the user waits for (#243) ----------------------------------
+
+    def hold_downloads(self):
+        """Downloads hang until the returned event is set; `running` lists those started."""
+        gate = threading.Event()
+        running = []
+
+        def held(asset_id, *args, **kwargs):
+            running.append(asset_id)
+            gate.wait(timeout=30)
+            return 0  # no data: the fetch ends with asset_failed, like any finished download
+        self.server._download_to_path_with_retry = held
+        self.addCleanup(gate.set)
+        return gate, running
+
+    def fetch(self, ids, *, tier="thumb", priority="high"):
+        self.server.handle_command({"cmd": "fetch_assets", "tier": tier, "asset_ids": ids, "priority": priority})
+
+    def wait_until(self, predicate, what):
+        deadline = time.monotonic() + 10  # a guard against a hang, not a timing assertion
+        while not predicate():
+            if time.monotonic() > deadline:
+                self.fail(f"timed out waiting for {what}")
+            time.sleep(0.01)
+
+    def uploader_yields(self):
+        """Set once the worker waits for downloads: from then on it moves only when they change."""
+        waiting = threading.Event()
+        real = self.server.wait_for_onscreen_fetches
+
+        def wait():
+            waiting.set()
+            real()
+        self.server.wait_for_onscreen_fetches = wait
+        return waiting
+
+    def send_upload(self, *paths):
+        self.server.handle_command({"cmd": "upload", "id": 7, "files": [{"path": p} for p in paths]})
+        return [u["upload_id"] for u in self.events("upload_queued")[-1]["uploads"]]
+
+    def test_the_next_file_waits_while_photos_on_screen_download(self):
+        gate, running = self.hold_downloads()
+        waiting = self.uploader_yields()
+        # Visible thumbnails (more than the workers take at once, so some wait in the queue)
+        # and the photo open in the viewer.
+        self.fetch([f"V{i}" for i in range(8)])
+        self.fetch(["OPEN"], tier="display")
+        self.wait_until(lambda: len(running) == 7, "the downloads to start")
+        started_with_downloads = []
+        self.icloud.during_upload = lambda path: started_with_downloads.append(self.server.onscreen_fetches_pending())
+        path = self.file("a.jpg")
+        self.send_upload(path)
+        self.assertTrue(waiting.wait(timeout=10))
+        self.assertEqual(self.icloud.calls, [])
+        self.assertEqual([s for s in self.states() if s[1] == "uploading"], [])
+        # Pause Sync and resuming (window focus, R) still answer while the file waits.
+        self.server.handle_command({"cmd": "sync_stop"})
+        self.server.handle_command({"cmd": "sync_start"})
+        self.assertEqual(self.icloud.calls, [])
+
+        gate.set()  # the on-screen photos arrive; nothing else has to wake the queue
+        self.drain()
+        self.assertEqual(self.icloud.calls, [(path, "PrimarySync")])
+        self.assertEqual(started_with_downloads, [False])
+        self.assertEqual(self.states()[-1], ("a.jpg", "done", ""))
+
+    def test_background_downloads_dont_hold_uploads(self):
+        _gate, running = self.hold_downloads()
+        self.fetch(["B1", "B2"], priority="normal")
+        self.fetch(["P1"], tier="preview_source", priority="normal")
+        self.wait_until(lambda: len(running) == 3, "the downloads to start")
+        path = self.file("a.jpg")
+        self.upload(path)
+        self.assertEqual(self.icloud.calls, [(path, "PrimarySync")])
+        self.assertEqual(self.server.fetches_pending(), 3)  # still downloading
+
+    def test_cancelled_on_screen_downloads_let_the_upload_go(self):
+        _gate, running = self.hold_downloads()
+        # Background thumbnails take every thumbnail worker, so the visible one stays queued.
+        self.fetch([f"B{i}" for i in range(6)], priority="normal")
+        self.wait_until(lambda: len(running) == 6, "the downloads to start")
+        self.fetch(["V"])
+        waiting = self.uploader_yields()
+        path = self.file("a.jpg")
+        self.send_upload(path)
+        self.assertTrue(waiting.wait(timeout=10))
+        self.assertEqual(self.icloud.calls, [])
+        # The user scrolled away: the cancel itself wakes the queue.
+        self.server.handle_command({"cmd": "cancel_fetches", "tier": "thumb", "asset_ids": ["V"]})
+        self.drain()
+        self.assertEqual(self.icloud.calls, [(path, "PrimarySync")])
+        self.assertEqual(self.server.fetches_pending(), 6)  # without waiting for the background ones
+
+    def test_discard_and_sign_out_work_while_the_upload_waits(self):
+        _gate, running = self.hold_downloads()
+        self.fetch(["V"])
+        self.wait_until(lambda: len(running) == 1, "the download to start")
+        waiting = self.uploader_yields()
+        discard, keep = self.file("a.jpg"), self.file("b.jpg")
+        ids = self.send_upload(discard, keep)
+        self.assertTrue(waiting.wait(timeout=10))
+        # Neither file is uploading yet, so Discard takes the one asked for at once.
+        self.server.handle_command({"cmd": "upload_discard", "upload_ids": [ids[0]]})
+        self.assertEqual(self.states()[-1], ("a.jpg", "discarded", ""))
+
+        # Signing out ends the wait (the download is still running) without uploading.
+        thread = self.server._uploader._thread
+        self.server._retire()
+        thread.join(timeout=10)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(self.icloud.calls, [])
+
+        # The file still waiting survives, and goes once nothing on screen is downloading.
+        self.server.shutdown()
+        self.server = self.start_server()
+        self.assertEqual(self.icloud.calls, [(keep, "PrimarySync")])
+
 
 class FakeUploadHosts:
     """Apple's upload hosts at the HTTP level, under pyicloud's real upload client."""

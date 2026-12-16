@@ -22,7 +22,7 @@
 
 namespace chitra::config {
 
-enum class Type { Bool, Number, String };
+enum class Type { Bool, Number };
 
 struct Setting {
     QString id; // "table.key", as written in config.toml
