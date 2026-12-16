@@ -1640,23 +1640,23 @@ class SyncServer:
         if api is None:
             return {}
         before = self.capabilities()
-        try:
+        try:  # every request discovery makes, hasattr(v, "all") included (#266)
             photos = api.photos
             libs = _discover_libraries(photos)
+            shared_stream = getattr(photos, "_shared_library", None)
+            if shared_stream is None:
+                for candidate in libs.values():
+                    if type(candidate).__name__ == "PhotoStreamLibrary":
+                        shared_stream = candidate
+                        break
+            cloudkit_libs = {
+                k: v
+                for k, v in libs.items()
+                if type(v).__name__ != "PhotoStreamLibrary" and hasattr(v, "all")
+            }
         except Exception as exc:
             exc.chitra_session = (api, guard)  # type: ignore[attr-defined]  # whose failure it is
             raise
-        shared_stream = getattr(photos, "_shared_library", None)
-        if shared_stream is None:
-            for candidate in libs.values():
-                if type(candidate).__name__ == "PhotoStreamLibrary":
-                    shared_stream = candidate
-                    break
-        cloudkit_libs = {
-            k: v
-            for k, v in libs.items()
-            if type(v).__name__ != "PhotoStreamLibrary" and hasattr(v, "all")
-        }
         with self._state_lock:
             if self._api is not api:  # signed in again meanwhile: these are the old session's
                 return None
