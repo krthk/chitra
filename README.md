@@ -242,9 +242,8 @@ verification, see [Contributing](CONTRIBUTING.md) and the [QA guide](docs/qa.md)
 
 ## Privacy and account security
 
-Chitra has no telemetry and requires no Chitra account. Network requests go to
-Apple unless you configure a custom map tile server, which can see the map areas
-you request.
+Chitra has no telemetry and requires no Chitra account. Network requests go only
+to Apple, through the `chitra-sync` sidecar.
 
 - Your password is sent only to Apple and is not saved to disk. The sync process
   can retain it in memory until it exits.
@@ -311,7 +310,6 @@ Settings live in `~/.local/share/chitra/settings.ini`. They will move to `~/.con
 |---|---|---|
 | `[cache]` `limit_gb=20` | | A fixed cache limit instead of Auto. If the disk runs low, Chitra still uses less |
 | `[cache]` `prepare_previews=false` | | Disable background low-res preview preparation for uncached photos |
-| `[map]` `tile_url=…` | `CHITRA_MAP_TILE_URL` | Use your own map tile server instead of the bundled map |
 | `[icloud]` `writes=true` | `CHITRA_ICLOUD_WRITES=1` | Allow changes to iCloud: favoriting, moving a photo to Recently Deleted, and adding photos. Off by default |
 | | `CHITRA_OFFLINE=1` | Start offline without launching `chitra-sync` |
 | | `CHITRA_SYNC_BIN=/path/to/chitra-sync` | Override the path to the `chitra-sync` sidecar binary |

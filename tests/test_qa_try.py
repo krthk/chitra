@@ -49,7 +49,7 @@ class PreviewTests(unittest.TestCase):
                 'WAYLAND_DISPLAY': 'wayland-test', 'XDG_RUNTIME_DIR': '/run/user/test',
                 'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/run/user/test/bus',
                 'CHITRA_SYNC_BIN': '/personal/real-sync', 'CHITRA_ICLOUD_WRITES': '1',
-                'CHITRA_MAP_TILE_URL': 'https://personal.example/tiles',
+                'CHITRA_BASEMAP_PATH': '/personal/world.cbm',
                 'CHITRA_BENCH': 'full', 'OMARCHY_LOOK_SCREENSHOT': '/personal/shot.png',
             })
             for name in ('HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME'):
@@ -60,7 +60,7 @@ class PreviewTests(unittest.TestCase):
             self.assertEqual(env['CHITRA_SYNC_BIN'], '/usr/bin/false')
             self.assertEqual(env['CHITRA_OFFLINE'], '1')
             self.assertEqual(env['CHITRA_ICLOUD_WRITES'], '0')
-            self.assertNotIn('CHITRA_MAP_TILE_URL', env)
+            self.assertNotIn('CHITRA_BASEMAP_PATH', env)
             self.assertNotIn('CHITRA_BENCH', env)
             self.assertNotIn('OMARCHY_LOOK_SCREENSHOT', env)
 

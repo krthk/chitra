@@ -207,10 +207,7 @@ void Backend::initialize(bool autoStartICloud) {
     m_loader = std::make_unique<CatalogLoader>(m_db.dbPath());
     m_loader->setHandler([this](CatalogLoader::Message &&msg) { onLoaderMessage(std::move(msg)); });
 
-    const bool mapOffline = !m_opts.autoStartICloud
-        || qEnvironmentVariable("CHITRA_OFFLINE") == QLatin1String("1")
-        || qEnvironmentVariableIsSet("CHITRA_BENCH");
-    m_mapController = std::make_unique<MapController>(m_db.dbPath(), m_opts.dataDir, &m_ioPool, mapOffline);
+    m_mapController = std::make_unique<MapController>(m_db.dbPath(), &m_ioPool);
     connect(m_mapController.get(), &MapController::openViewerRequested,
             this, &Backend::openViewerForKeys);
     connect(m_mapController.get(), &MapController::mapThumbnailsNeeded,
@@ -540,15 +537,7 @@ ThumbImageProvider *Backend::createImageProvider() {
 }
 
 MapTileProvider *Backend::createMapTileProvider() {
-    const bool offline = !m_opts.autoStartICloud
-        || qEnvironmentVariable("CHITRA_OFFLINE") == QLatin1String("1")
-        || qEnvironmentVariableIsSet("CHITRA_BENCH");
-    QString customUrl = qEnvironmentVariable("CHITRA_MAP_TILE_URL").trimmed();
-    if (customUrl.isEmpty()) {
-        QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
-        customUrl = settings.value(QStringLiteral("map/tile_url")).toString().trimmed();
-    }
-    auto *provider = new MapTileProvider(m_opts.cacheDir, offline, customUrl);
+    auto *provider = new MapTileProvider();
     m_mapTileProvider = provider;
     if (m_info)
         m_info->setBasemap(provider->basemap());
