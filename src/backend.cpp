@@ -3376,6 +3376,8 @@ void Backend::launchSystemDrag(const QList<QUrl> &urls, const QImage &preview) {
 }
 
 void Backend::refreshNow() {
+    if (m_opts.demo)
+        return; // nothing to refresh: the sample library never changes
     clearNotice();
     updateRecentCutoff();
     appendDebugLog(QStringLiteral("Manual library refresh requested."));
@@ -3388,7 +3390,7 @@ void Backend::refreshNow() {
 }
 
 void Backend::setSyncPaused(bool paused) {
-    if (m_syncPaused == paused)
+    if (m_syncPaused == paused || m_opts.demo)
         return;
     m_syncPaused = paused;
     QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);

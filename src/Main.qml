@@ -456,8 +456,9 @@ ApplicationWindow {
                  && (backend.viewerOpen || (!win.inMap && !gridArea.isCompressedView && backend.selectedCount <= 1))
         onActivated: win.promptDeleteCurrent()
     }
-    Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.refreshNow() }
-    Shortcut { sequence: "Shift+R"; enabled: !win.typing; onActivated: backend.toggleSyncPaused() }
+    // The demo (#178) has no iCloud library to refresh or pause.
+    Shortcut { sequence: "R"; enabled: !win.typing && !backend.demoMode; onActivated: backend.refreshNow() }
+    Shortcut { sequence: "Shift+R"; enabled: !win.typing && !backend.demoMode; onActivated: backend.toggleSyncPaused() }
     // Adding photos to iCloud (F3.7, Q29). Each way in refuses with the reason when uploads are off.
     // Uploads go to the open album, otherwise the Library (Q29).
     function uploadAlbum() { return backend.activeView === "album" ? backend.activeAlbumId : "" }
@@ -2112,6 +2113,7 @@ ApplicationWindow {
 
                                 SecondaryButton {
                                     objectName: "refreshButton"
+                                    visible: !backend.demoMode
                                     text: qsTr("Refresh")
                                     onClicked: backend.refreshNow()
                                 }
@@ -5005,7 +5007,7 @@ ApplicationWindow {
                             { keys: "Esc", action: qsTr("Fit photo, close viewer, or clear selection") },
                             { keys: "?", action: qsTr("Show or hide the shortcuts") },
                             { keys: "Q", action: qsTr("Quit") }
-                        ]
+                        ].filter(row => !backend.demoMode || (row.keys !== "R" && row.keys !== "Shift+R"))
                         delegate: RowLayout {
                             required property var modelData
                             spacing: 20

@@ -1266,6 +1266,35 @@ private slots:
         QVERIFY(QFileInfo::exists(newest.at(0).second));
         QCOMPARE(QDir(ui.dir.filePath("cache/demo")).entryList(QDir::Files).size(), 54);
 
+        // Nothing to refresh or pause: no Refresh button, R and Shift+R start nothing, and the
+        // shortcuts overlay doesn't list them.
+        settle(ui.window);
+        QVERIFY(!named(ui.root, "refreshButton")->isVisible());
+        const QStringList logBefore = ui.backend->debugLogs();
+        pressKey(ui.window, Qt::Key_R);
+        pressKey(ui.window, Qt::Key_R, Qt::ShiftModifier);
+        QTest::qWait(100);
+        QCOMPARE(ui.backend->debugLogs(), logBefore);
+        QVERIFY(!ui.backend->syncPaused());
+        ui.backend->refreshNow();
+        ui.backend->toggleSyncPaused();
+        QCOMPARE(ui.backend->debugLogs(), logBefore);
+        QVERIFY(!ui.backend->syncPaused());
+        auto *help = ui.window->findChild<QObject *>("help");
+        QVERIFY(help);
+        QTest::keyClick(ui.window, '?');
+        QTRY_VERIFY(help->property("opened").toBool());
+        auto *rows = named(qvariant_cast<QQuickItem *>(help->property("contentItem")), "shortcutRows");
+        QVERIFY(rows);
+        const QVariant model = rows->property("model");
+        QStringList keys;
+        for (const QVariant &row : model.canConvert<QJSValue>() ? model.value<QJSValue>().toVariant().toList()
+                                                                 : model.toList())
+            keys << row.toMap().value("keys").toString();
+        QVERIFY2(keys.contains("P") && !keys.contains("R") && !keys.contains("Shift+R"), qPrintable(keys.join(", ")));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!help->property("visible").toBool());
+
         // With the sidebar hidden, its button sits below the banner, level with the headers.
         ui.window->setProperty("sidebarOpen", false);
         auto *showSidebar = named(ui.root, "showSidebarButton");
