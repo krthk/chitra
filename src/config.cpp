@@ -107,7 +107,7 @@ std::optional<QString> basicString(const QString &line, qsizetype pos, qsizetype
 }
 
 // The dotted name a key stands for, with quoted parts decoded ("\u0077rites" is writes).
-// A quoted part with a dot in it, or an escape that isn't valid, names something no
+// A quoted part that is empty or has a dot in it, or an invalid escape, names something no
 // setting is called, so it keeps its quotes and stays unknown.
 QString normalizeKey(const QString &key) {
     static const QRegularExpression segment(kSegment);
@@ -121,7 +121,8 @@ QString normalizeKey(const QString &key) {
         } else if (part.startsWith(u'\'')) {
             name = part.mid(1, part.size() - 2);
         }
-        parts << (name && !(part != *name && name->contains(u'.')) ? *name : part);
+        // An empty quoted name ("") must not read as no table at all.
+        parts << (name && !name->isEmpty() && !(part != *name && name->contains(u'.')) ? *name : part);
     }
     return parts.join(u'.');
 }
@@ -553,7 +554,13 @@ QString readText(const QString &path, QString *error) {
             *error = QStringLiteral("Couldn't read %1: %2").arg(path, file.errorString());
         return {};
     }
-    return QString::fromUtf8(file.readAll());
+    const QByteArray bytes = file.readAll();
+    if (file.error() != QFileDevice::NoError) { // a partial read must never be saved over the file
+        if (error)
+            *error = QStringLiteral("Couldn't read %1: %2").arg(path, file.errorString());
+        return {};
+    }
+    return QString::fromUtf8(bytes);
 }
 
 Values load(const QString &path, const QString &iniPath) {

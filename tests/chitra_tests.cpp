@@ -2828,6 +2828,12 @@ private slots:
         QCOMPARE(v.value("cache.prepare_previews"), QVariant(false));
         QVERIFY(v.value("cache.limit_gb").isNull());
         QCOMPARE(v.warnings.size(), 1); // unknown setting map."cache.limit_gb"
+        // An empty quoted table name is a table of its own, not the top of the file.
+        for (const char *empty : {"[\"\"]\nicloud.writes = true\n", "['']\nicloud.writes = true\n"}) {
+            v = config::resolve(empty);
+            QVERIFY2(!v.value("icloud.writes").toBool(), empty);
+            QVERIFY2(!v.warnings.isEmpty(), empty);
+        }
         // Escapes in quoted keys are decoded: "\u0077rites" is writes.
         v = config::resolve("[icloud]\n\"\\u0077rites\" = true\n");
         QCOMPARE(v.value("icloud.writes"), QVariant(true));

@@ -149,8 +149,14 @@ void Backend::initialize(bool autoStartICloud) {
         QDir().mkpath(QFileInfo(m_opts.configPath).absolutePath());
         m_configDebounce.setSingleShot(true);
         m_configDebounce.setInterval(150);
-        connect(&m_configWatcher, &QFileSystemWatcher::directoryChanged, this, [this] { m_configDebounce.start(); });
-        connect(&m_configWatcher, &QFileSystemWatcher::fileChanged, this, [this] { m_configDebounce.start(); });
+        // A change seen on disk makes any read still running out of date at once, not only
+        // when the debounce fires.
+        const auto changed = [this] {
+            ++m_configGeneration;
+            m_configDebounce.start();
+        };
+        connect(&m_configWatcher, &QFileSystemWatcher::directoryChanged, this, changed);
+        connect(&m_configWatcher, &QFileSystemWatcher::fileChanged, this, changed);
         connect(&m_configDebounce, &QTimer::timeout, this, &Backend::reloadConfig);
         watchConfig();
     }
