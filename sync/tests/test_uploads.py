@@ -1,5 +1,6 @@
 """Upload queue (F3.7, #236): production code against a mocked iCloud upload boundary."""
 
+import base64
 import datetime as dt
 import inspect
 import io
@@ -12,6 +13,7 @@ from types import SimpleNamespace
 import unittest
 
 import requests
+from pyicloud.common.cloudkit.models import CKRecord
 from pyicloud.services.photos.client import PhotosCloudKitClient
 from pyicloud.services.photos.constants import PRIMARY_ZONE
 from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError
@@ -47,6 +49,12 @@ class FakeUploads:
             raise self.create_failures.pop(0)
         self.created_albums.append(title)
         return SimpleNamespace(id=f"ALBUM{len(self.created_albums)}", name=title)
+
+    def _fetch_album_records(self):
+        """The album listing: what this fake created (pyicloud's real one is in test_libraries.py)."""
+        return [CKRecord(recordName=f"ALBUM{i}", recordType="CPLAlbum", fields={
+            "albumNameEnc": {"type": "ENCRYPTED_BYTES", "value": base64.b64encode(title.encode()).decode()}})
+            for i, title in enumerate(self.created_albums, 1)]
 
     def modify(self, *, operations, zone_id, atomic):
         if self.modify_failures:

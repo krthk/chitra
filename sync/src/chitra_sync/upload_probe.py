@@ -288,13 +288,16 @@ class UploadProbe:
         from .writes import create_album
 
         started = self.clock()
+        gaps: list[list[str]] = []
         try:
-            self.album_id = create_album(self.lib, self.album_title)
+            self.album_id = create_album(self.lib, self.album_title, recovered=gaps.append)
         except Exception as exc:
             self.failed("album_create", started, exc)
             return
         self._name(self.album_id, "album")
-        self.step("album_create", started, True)
+        # ack_gaps: found in the listing after pyicloud doubted iCloud's reply, and the fields
+        # the listed album lacks or has otherwise (#263). Names only.
+        self.step("album_create", started, True, **({"ack_gaps": gaps[0]} if gaps else {}))
 
         started = self.clock()
         try:

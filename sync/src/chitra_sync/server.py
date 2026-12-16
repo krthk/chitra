@@ -1829,8 +1829,13 @@ class SyncServer:
             lib = self._uploader._personal_library()
             if lib is None:
                 raise ValueError("iCloud library unavailable")
-            album_id = create_album(lib, reply["title"], authorize=lambda: self._api is api
-                                    and self.capabilities()["canAlbums"] and not self._stop_event.is_set())
+            album_id = create_album(
+                lib, reply["title"],
+                authorize=lambda: self._api is api and self.capabilities()["canAlbums"]
+                and not self._stop_event.is_set(),
+                recovered=lambda gaps: self._log("Album create: pyicloud doubted iCloud's reply; found the new "
+                                                 f"album in the listing (it lacks or differs in: "
+                                                 f"{', '.join(gaps) or 'nothing'})"))
             if self._retired:  # signed out meanwhile: this catalog is someone else's now
                 return
             self.db.add_created_album(album_id, reply["title"])

@@ -3,8 +3,13 @@
 from typing import Any, Callable
 
 from pyicloud.common.cloudkit.models import CKModifyOperation, CKWriteRecord, CKZoneID, CKZoneIDReq
-from pyicloud.services.photos.exceptions import PhotosApiError
-from pyicloud.services.photos.mappers import record_field_value
+from pyicloud.services.photos.constants import AlbumTypeEnum
+from pyicloud.services.photos.exceptions import PhotosApiError, PhotosServiceException
+from pyicloud.services.photos.mappers import decode_encrypted_text, record_field_value
+
+# What pyicloud says when it can't match iCloud's reply to the album it asked for. The album
+# may well exist: iCloud leaves isDeleted out of album records, which pyicloud requires (#263).
+UNCERTAIN_ALBUM_CREATE = "Album creation outcome is uncertain"
 
 
 def _record(client: Any, asset_id: str, zone: CKZoneIDReq, *, allow_deleted: bool = False) -> Any:
@@ -76,16 +81,50 @@ def album_title_ok(title: Any) -> bool:
             and not any(ord(c) < 32 or c == "\x7f" for c in title))
 
 
-def create_album(library: Any, title: str, *, authorize: Callable[[], bool] = lambda: True) -> str:
+def _listed_albums(library: Any) -> dict[str, Any]:
+    """The live user albums in the listing album sync reads, by id."""
+    return {str(record.recordName): record for record in library._fetch_album_records()
+            if not record_field_value(record, "isDeleted")
+            and record_field_value(record, "albumType") in (None, AlbumTypeEnum.ALBUM.value)}
+
+
+def _album_ack_gaps(record: Any, title: str) -> list[str]:
+    """The fields pyicloud checks in a new album's acknowledgement that this record lacks or
+    has otherwise. Names only, never values."""
+    gaps = [] if decode_encrypted_text(record, "albumNameEnc") == title else ["albumNameEnc"]
+    gaps += [name for name, value in (("albumType", AlbumTypeEnum.ALBUM.value), ("isDeleted", 0))
+             if record_field_value(record, name) != value]
+    tag = getattr(record, "recordChangeTag", None)
+    if not isinstance(tag, str) or not tag.strip():
+        gaps.append("recordChangeTag")
+    return gaps
+
+
+def create_album(library: Any, title: str, *, authorize: Callable[[], bool] = lambda: True,
+                 recovered: Callable[[list[str]], None] = lambda gaps: None) -> str:
     """Create a user album at the top level of the library; returns its id.
 
-    Through pyicloud's correlated create, which checks iCloud's acknowledgement and
-    raises when the outcome is uncertain: never retried blindly, since the album may
-    exist. The next album sync shows it if so.
+    Through pyicloud's correlated create, which checks iCloud's acknowledgement. When pyicloud
+    calls the outcome uncertain, the album listing decides: exactly one new album with this
+    exact title is the one just made (``recovered`` hears what the listed record lacks, by
+    field name). Anything else fails. Never retried, since the album may exist.
     """
-    if not authorize():
+    before = set(_listed_albums(library))
+    if not authorize():  # right before the write: the listing took a request
         raise ValueError("iCloud writes unavailable")
-    album = library.create_album_correlated(title)
+    try:
+        album = library.create_album_correlated(title)
+    except PhotosServiceException as exc:
+        if UNCERTAIN_ALBUM_CREATE not in str(exc):
+            raise
+        new = [(album_id, record) for album_id, record in _listed_albums(library).items()
+               if album_id not in before and decode_encrypted_text(record, "albumNameEnc") == title]
+        if len(new) != 1:
+            raise ValueError(f"iCloud's reply was unclear and the album listing shows {len(new)} new "
+                             "album(s) with this title") from exc
+        album_id, record = new[0]
+        recovered(_album_ack_gaps(record, title))
+        return album_id
     album_id = getattr(album, "id", None)
     if not album_id:
         raise ValueError("iCloud did not acknowledge the new album")

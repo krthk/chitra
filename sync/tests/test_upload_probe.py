@@ -18,7 +18,7 @@ import zlib
 
 from pyicloud.common.cloudkit.models import CKRecord
 from pyicloud.services.photos.client import PhotosCloudKitClient
-from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError
+from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError, PhotosServiceException
 from pyicloud.services.photos.models import PhotosPutAssetResult, PhotosPutAssetStatus
 from pyicloud.services.photos.service import BasePhotoAlbum, PhotoAlbum, PhotoLibrary
 
@@ -76,6 +76,8 @@ class FakeICloud:
         self.album_listing_lag = 0  # listings that still miss a new album
         self.album_delete_fails = False
         self.delete_fails = set()
+        # As on real accounts: album records come without isDeleted, so pyicloud doubts the reply (#263).
+        self.albums_without_is_deleted = False
 
     # --- pyicloud's PhotosCloudKitClient.upload_file ---
     def upload_file(self, path, *, zone_name, import_group=None):
@@ -175,6 +177,8 @@ class FakeICloud:
         album_id = f"NEWALBUM{len(self.albums)}"
         self.albums[album_id] = {"title": title, "deleted": False, "listed_after": self.album_listing_lag}
         self.log.append(("album_create", album_id))
+        if self.albums_without_is_deleted:
+            raise PhotosServiceException("Album creation outcome is uncertain; refresh before retrying")
         return SimpleNamespace(id=album_id, name=title)
 
     def _fetch_album_records(self):
@@ -184,9 +188,11 @@ class FakeICloud:
                 alb["listed_after"] -= 1
                 continue
             name = base64.b64encode(alb["title"].encode()).decode()
-            records.append(CKRecord(recordName=album_id, recordType="CPLAlbum", recordChangeTag="1", fields={
-                "albumNameEnc": {"type": "ENCRYPTED_BYTES", "value": name},
-                "isDeleted": {"type": "INT64", "value": int(alb["deleted"])}}))
+            fields = {"albumNameEnc": {"type": "ENCRYPTED_BYTES", "value": name},
+                      "albumType": {"type": "INT64", "value": 0}}
+            if alb["deleted"] or not self.albums_without_is_deleted:
+                fields["isDeleted"] = {"type": "INT64", "value": int(alb["deleted"])}
+            records.append(CKRecord(recordName=album_id, recordType="CPLAlbum", recordChangeTag="1", fields=fields))
         return records
 
     def _convert_record_to_album(self, record):
@@ -271,6 +277,15 @@ class UploadProbeTests(unittest.TestCase):
         self.assertEqual(report["cleanup"], {"assets_created": 8, "assets_moved_to_recently_deleted": 8,
                                              "assets_left": [], "album_created": True, "album_deleted": True,
                                              "manual": []})
+
+    def test_an_album_pyicloud_doubts_is_found_used_and_deleted_and_says_what_it_lacked(self):
+        self.icloud.albums_without_is_deleted = True
+        report = self.run_probe()
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(self.step(report, "album_create")["ack_gaps"], ["isDeleted"])
+        self.assertTrue(self.step(report, "album_member_listed")["ok"])
+        self.assertEqual([e for e in self.icloud.log if e[0] == "album_create"], [("album_create", "NEWALBUM1")])
+        self.assertTrue(report["cleanup"]["album_created"] and report["cleanup"]["album_deleted"])
 
     def test_the_photo_joins_the_album_before_it_is_read_back_as_the_upload_queue_does(self):
         self.run_probe()
