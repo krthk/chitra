@@ -25,7 +25,7 @@ from pyicloud.exceptions import (
     PyiCloudTrustedDevicePromptException,
     PyiCloudTrustedDeviceVerificationException,
 )
-from pyicloud.services.photos.constants import DirectionEnum
+from pyicloud.services.photos.constants import PRIMARY_ZONE, DirectionEnum
 from pyicloud.services.photos.service import PhotoLibrary
 
 from .redact import redact_email, redact_path, redact_text
@@ -275,6 +275,11 @@ def _discover_libraries(photos: Any) -> dict[str, Any]:
     album-relation index while asset queries and SharedSync-* zones work fine.
     Discovering zones via zones_list() and opening each with check_indexing=False
     reliably finds both PrimarySync and iCloud Shared Libraries.
+
+    The account's own PrimarySync opens as pyicloud opens it, without the owner that
+    zones_list() reports: pyicloud reads an owner as someone else's zone, and refuses
+    to create albums in it. The private database holds only the account's own zones,
+    so both name the same zone. Shared-library zones keep their owner.
     """
     discovered: dict[str, Any] = {}
     private_client = getattr(photos, "_private_client", None)
@@ -302,6 +307,8 @@ def _discover_libraries(photos: Any) -> dict[str, Any]:
             key = "root" if is_primary else f"shared:{zone_name}"
             if key in discovered:
                 continue
+            if is_primary and not is_shared:
+                zone_id = dict(PRIMARY_ZONE)
             lib = PhotoLibrary(
                 photos,
                 zone_id=zone_id,
