@@ -1,6 +1,6 @@
 import QtQuick
 
-// Vertical grids and horizontal strips share the same input response.
+// Vertical grids, sidebars, panes and horizontal strips share the same input response.
 // Mouse-wheel scrolling that behaves like a web page: each notch eases the view
 // towards a target a fixed distance away, and the faster the wheel spins the further
 // each notch goes, so a slow spin steps precisely and a fast one covers the library.
@@ -140,8 +140,11 @@ WheelHandler {
                 return
             if (carry * v > 0)
                 v += carry
+            const pos = scroller.position()
+            if ((v < 0 && pos <= minimum()) || (v > 0 && pos >= maximum()))
+                return
             coastVelocity = Math.max(-maxCoastSpeed, Math.min(maxCoastSpeed, v))
-            lastWrittenPosition = scroller.position()
+            lastWrittenPosition = pos
             coastAnim.start()
             return
         }

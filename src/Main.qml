@@ -87,11 +87,14 @@ ApplicationWindow {
     // Scrolls the sidebar so a row that got keyboard focus is on screen.
     function revealSidebarItem(item) {
         const y = item.mapToItem(sidebarNavCol, 0, 0).y
-        if (y < sidebarScroll.contentY)
+        if (y < sidebarScroll.contentY) {
+            sidebarWheelScroller.stop()
             sidebarScroll.contentY = y
-        else if (y + item.height > sidebarScroll.contentY + sidebarScroll.height)
+        } else if (y + item.height > sidebarScroll.contentY + sidebarScroll.height) {
+            sidebarWheelScroller.stop()
             sidebarScroll.contentY = Math.min(y + item.height - sidebarScroll.height,
                                               Math.max(0, sidebarScroll.contentHeight - sidebarScroll.height))
+        }
     }
     // The title of a filtered library view, or "" for All Photos, albums and Places.
     function viewTitle(view) {
@@ -988,6 +991,12 @@ ApplicationWindow {
                         contentWidth: width
                         contentHeight: sidebarNavCol.implicitHeight
                         boundsBehavior: Flickable.StopAtBounds
+
+                        WheelScroller {
+                            id: sidebarWheelScroller
+                            objectName: "sidebarWheelScroller"
+                            flickable: sidebarScroll
+                        }
 
                         ColumnLayout {
                             id: sidebarNavCol
@@ -4538,6 +4547,7 @@ ApplicationWindow {
             }
 
             Flickable {
+                id: helpScroll
                 Layout.fillWidth: true
                 Layout.preferredHeight: Math.min(shortcutListCol.implicitHeight, Math.max(180, win.height - 170))
                 implicitWidth: shortcutListCol.implicitWidth
@@ -4545,6 +4555,12 @@ ApplicationWindow {
                 contentHeight: shortcutListCol.implicitHeight
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
+
+                WheelScroller {
+                    id: helpWheelScroller
+                    objectName: "helpWheelScroller"
+                    flickable: helpScroll
+                }
 
                 ColumnLayout {
                     id: shortcutListCol
