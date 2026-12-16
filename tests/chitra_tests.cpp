@@ -5598,12 +5598,21 @@ private slots:
         backend.setSetting("icloud.writes", true);
         QTRY_COMPARE(chitra::config::readText(opts.configPath), QString("# mine\n[cache]\n\n[icloud]\nwrites = true\n"));
         // The cache limit goes the way Diagnostics took it, so it applies at once.
+        // What the file says, with what the app said about saving it, for a failure message.
+        const auto savedState = [&] {
+            return chitra::config::readText(opts.configPath) + "\n-- error: " + backend.errorMessage()
+                   + "\n-- log:\n" + backend.debugLogs().join('\n');
+        };
+        const QString withoutLimit = "# mine\n[cache]\n\n[icloud]\nwrites = true\n";
         backend.setSetting("cache.limit_gb", 7);
         QCOMPARE(backend.cacheLimitGb(), 7);
         QCOMPARE(setting("cache.limit_gb").value("value").toDouble(), 7.0);
+        // Saved first: the text after the reset is the text from before, so a wait for it
+        // alone could pass before the 7 was even written.
+        QTRY_VERIFY2(chitra::config::readText(opts.configPath).contains("limit_gb = 7"), qPrintable(savedState()));
         backend.setSetting("cache.limit_gb", QVariant());
         QCOMPARE(backend.cacheLimitGb(), 0);
-        QTRY_COMPARE(chitra::config::readText(opts.configPath), QString("# mine\n[cache]\n\n[icloud]\nwrites = true\n"));
+        QTRY_VERIFY2(chitra::config::readText(opts.configPath) == withoutLimit, qPrintable(savedState()));
         backend.setSetting("cache.no_such_thing", true); // ignored
 
         // A setting an environment variable overrides says so, and the sheet can't change it.
@@ -5613,7 +5622,7 @@ private slots:
         QCOMPARE(setting("cache.prepare_previews").value("lockedBy"), QVariant(QString()));
         backend.setSetting("icloud.writes", false);
         QTest::qWait(200);
-        QCOMPARE(chitra::config::readText(opts.configPath), QString("# mine\n[cache]\n\n[icloud]\nwrites = true\n"));
+        QVERIFY2(chitra::config::readText(opts.configPath) == withoutLimit, qPrintable(savedState()));
     }
 
     void configAppliesLiveAndSavesFromTheApp() {
