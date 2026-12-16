@@ -298,4 +298,17 @@ Hide unavailable iCloud write actions (Favorite, Delete, etc.) when `icloud.writ
 signed out, offline, or on unsupported sources (such as Shared Albums), matching the viewer
 toolbar's heart button so menus stay clean and uncluttered.
 
+**Q28. Which sidebar items (#15)?** ✅ **Decided (2026-12-15):** "Chitra+", chosen
+after a web prototype of three sets. Media Types that iCloud's web API demonstrably
+exposes, verified by a read-only probe of its smart albums: Videos, Live Photos,
+Portrait, Panoramas, Time-lapse, Slo-mo, Bursts, Screenshots and Animated, with
+empty rows hidden and an icon on each row. Selfies are dropped: the key exists but
+the server never returns members. RAW, Long Exposure, Screen Recordings, Cinematic
+and Spatial have no smart album and join only if a record field identifies them
+exactly, never by heuristics. Library gains Recently Added (last 30 days); Utilities
+gain Edited. Rows that wait on other work arrive with it: Pinned saved searches
+(after search, #14), On This Computer (#26, #28), On This Day (#32), Hidden and
+Recently Deleted (#23, #24), Duplicates (#30) and Library Health (#31). Recently
+Viewed is not offered.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.
