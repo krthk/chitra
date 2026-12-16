@@ -74,6 +74,7 @@ VIEW_PRESETS: dict[str, dict] = {
     "map": {"keys": "P", "delay_ms": 1800, "info_open": False},
     "diagnostics": {"keys": "D", "delay_ms": 1200, "info_open": False},
     "shortcuts": {"keys": "?", "delay_ms": 1200, "info_open": False},
+    "preferences": {"keys": "Ctrl+,", "delay_ms": 1200, "info_open": False},
 }
 
 ALBUM_FOLDERS: dict[str, str] = {

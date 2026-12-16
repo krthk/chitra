@@ -49,6 +49,7 @@
 #include "backend.h"
 #include "cachemanager.h"
 #include "catalogdb.h"
+#include "config.h"
 #include "demo.h"
 #include "infopanel.h"
 #include "maptileprovider.h"
@@ -2654,6 +2655,157 @@ private slots:
 
     // 4. Diagnostics dialog controls (SpinBox, Clear Cache), shortcut suppression while dialog open,
     //    help overlay, sidebar toggle reflow, and keyboard navigation combinations.
+    // Preferences (Q31): an in-window sheet loaded on first open, one control per setting,
+    // keyboard-first, saving to config.toml as you go.
+    void preferencesSheet_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("light");
+        QTest::newRow("dark-en") << QString("en") << false;
+        QTest::newRow("light-ar-rtl") << QString("ar") << true;
+    }
+
+    void preferencesSheet() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        const bool rtl = language == "ar";
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init(QString::fromLatin1(QTest::currentDataTag()), language, light, seedMultiYearCatalog));
+        const QString configPath = ui.dir.filePath("config/chitra/config.toml");
+        const auto saved = [&] { QFile f(configPath); return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray(); };
+        const auto settingValue = [&](const QString &id) {
+            for (const QVariant &entry : ui.backend->settings())
+                if (entry.toMap().value("id") == id)
+                    return entry.toMap().value("value");
+            return QVariant();
+        };
+
+        // Nothing of the sheet exists until it is first opened.
+        auto *dialog = ui.window->findChild<QObject *>("preferencesDialog");
+        auto *loader = dialog ? dialog->findChild<QQuickItem *>("preferencesLoader") : nullptr;
+        QVERIFY(dialog && loader);
+        QVERIFY(!loader->property("item").value<QObject *>());
+        QVERIFY(!named(ui.root, "preferencesSheet"));
+
+        // Ctrl+, opens it with the sections focused, on Storage.
+        pressKey(ui.window, Qt::Key_Comma, Qt::ControlModifier);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        auto *sheet = named(ui.root, "preferencesSheet");
+        auto *sections = named(ui.root, "preferencesSections");
+        QVERIFY(sheet && sections);
+        QTRY_VERIFY(sections->hasActiveFocus());
+        QCOMPARE(sheet->property("sectionIndex").toInt(), 0);
+        // RTL puts the sections column on the right, beside the settings.
+        settle(ui.window);
+        auto *settings = named(ui.root, "preferencesSettings");
+        QCOMPARE(sections->mapToScene(QPointF()).x() > settings->mapToScene(QPointF()).x(), rtl);
+
+        // Every setting in the schema has a row in exactly one section.
+        const QVariant sectionList = sheet->property("sections");
+        const int sectionCount = int((sectionList.canConvert<QJSValue>() ? sectionList.value<QJSValue>().toVariant()
+                                                                         : sectionList).toList().size());
+        QVERIFY(sectionCount >= 2);
+        QStringList shown;
+        for (int i = 0; i < sectionCount; ++i) {
+            QVERIFY(sheet->setProperty("sectionIndex", i));
+            settle(ui.window);
+            for (const auto &setting : chitra::config::schema()) {
+                auto *row = named(ui.root, "setting_" + setting.id);
+                QVERIFY2(row, qPrintable(setting.id));
+                if (row->isVisible())
+                    shown << setting.id;
+            }
+        }
+        shown.sort();
+        QStringList schemaIds;
+        for (const auto &setting : chitra::config::schema())
+            schemaIds << setting.id;
+        schemaIds.sort();
+        QCOMPARE(shown, schemaIds);
+        QVERIFY(sheet->setProperty("sectionIndex", 0));
+        QVERIFY(ui.snapshot("preferences-storage"));
+
+        // Down moves to iCloud; the arrow toward the settings enters them.
+        pressKey(ui.window, Qt::Key_Down);
+        QTRY_COMPARE(sheet->property("sectionIndex").toInt(), 1);
+        settle(ui.window);
+        QVERIFY(named(ui.root, "setting_icloud.writes")->isVisible());
+        QVERIFY(!named(ui.root, "setting_cache.limit_gb")->isVisible());
+        QVERIFY(named(ui.root, "settingRestartNote_icloud.writes")->isVisible());
+        pressKey(ui.window, rtl ? Qt::Key_Left : Qt::Key_Right);
+        auto *writes = named(ui.root, "settingToggle_icloud.writes");
+        QTRY_VERIFY(writes->hasActiveFocus());
+        // Space turns it on and saves it; again turns it off, which is the default, so the
+        // line goes. The bare shortcuts stay off while the sheet is open (S would hide the sidebar).
+        pressKey(ui.window, Qt::Key_Space);
+        QTRY_VERIFY(saved().contains("[icloud]\nwrites = true"));
+        QCOMPARE(settingValue("icloud.writes"), QVariant(true));
+        QVERIFY(writes->property("on").toBool());
+        pressChar(ui.window, 'S');
+        QVERIFY(named(ui.root, "sidebar")->isVisible());
+        pressKey(ui.window, Qt::Key_Space);
+        QTRY_VERIFY(!saved().contains("writes"));
+        QCOMPARE(settingValue("icloud.writes"), QVariant(false));
+        QVERIFY(writes->hasActiveFocus()); // a change keeps the row and its focus
+
+        // Storage, by mouse: prepare_previews applies at the next start and says so; the
+        // cache limit applies at once.
+        click(ui.window, named(ui.root, "preferencesSection_storage"));
+        QTRY_COMPARE(sheet->property("sectionIndex").toInt(), 0);
+        QVERIFY(named(ui.root, "settingRestartNote_cache.prepare_previews")->isVisible());
+        QVERIFY(!named(ui.root, "settingRestartNote_cache.limit_gb")->isVisible());
+        click(ui.window, named(ui.root, "settingToggle_cache.prepare_previews"));
+        QTRY_VERIFY(saved().contains("prepare_previews = false"));
+
+        // Cache limit (moved here from Diagnostics): Auto by default; turning Auto off fixes
+        // it at the limit in force (no eviction from the click itself), the spin box then
+        // sets it, an edit on disk shows, and Auto comes back.
+        auto *autoBox = named(ui.root, "settingAuto_cache.limit_gb");
+        auto *spinBox = named(ui.root, "settingNumber_cache.limit_gb");
+        QVERIFY(autoBox && spinBox);
+        QCOMPARE(ui.backend->cacheLimitGb(), 0);
+        QTRY_VERIFY(ui.backend->cacheLimitInForceGb() > 0);
+        QVERIFY(autoBox->property("on").toBool());
+        QVERIFY(!spinBox->property("enabled").toBool());
+        QVERIFY(named(ui.root, "settingAutoHint_cache.limit_gb")->isVisible());
+        const int inForce = qMax(1, qRound(ui.backend->cacheLimitInForceGb()));
+        click(ui.window, autoBox);
+        QTRY_COMPARE(ui.backend->cacheLimitGb(), inForce);
+        QTRY_VERIFY(spinBox->property("enabled").toBool());
+        QCOMPARE(spinBox->property("value").toInt(), inForce);
+        const int target = inForce == 8 ? 10 : 8;
+        QVERIFY(spinBox->setProperty("value", target));
+        QMetaObject::invokeMethod(spinBox, "valueModified");
+        QTRY_COMPARE(ui.backend->cacheLimitGb(), target);
+        QTRY_VERIFY(saved().contains("limit_gb = " + QByteArray::number(target)));
+        {
+            QFile config(configPath);
+            QVERIFY(config.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QVERIFY(config.write("[cache]\nlimit_gb = 12\n") > 0);
+        }
+        QTRY_COMPARE(ui.backend->cacheLimitGb(), 12);
+        QTRY_COMPARE(spinBox->property("value").toInt(), 12);
+        QTRY_VERIFY(named(ui.root, "settingToggle_cache.prepare_previews")->property("on").toBool()); // the edit dropped it
+        click(ui.window, autoBox);
+        QTRY_COMPARE(ui.backend->cacheLimitGb(), 0);
+
+        // Ctrl+, closes it and the grid has the keys again; the gear opens it, Esc closes it.
+        pressKey(ui.window, Qt::Key_Comma, Qt::ControlModifier);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        pressKey(ui.window, Qt::Key_End);
+        QTRY_COMPARE(ui.backend->focusedIndex(), ui.backend->totalCount() - 1);
+        click(ui.window, named(ui.root, "preferencesButton"));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QCOMPARE(named(ui.root, "preferencesSheet"), sheet); // loaded once
+        QTRY_VERIFY(sections->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void diagnosticsAndKeyboardCombinations() {
         UiHarness ui;
         const auto failureShot = qScopeGuard([&] {
@@ -2680,39 +2832,6 @@ private slots:
         pressChar(ui.window, 'S');
         QTest::qWait(50);
         QVERIFY(sidebar->isVisible());
-
-        // Cache limit: Auto by default; turning Auto off fixes it at the limit in force (no
-        // eviction from the click itself), the spin box then sets it, and Auto comes back.
-        auto *autoBox = named(ui.root, "cacheLimitAutoButton");
-        auto *spinBox = named(ui.root, "cacheLimitSpinBox");
-        QVERIFY(autoBox && spinBox);
-        QCOMPARE(ui.backend->cacheLimitGb(), 0);
-        QTRY_VERIFY(ui.backend->cacheLimitInForceGb() > 0);
-        QVERIFY(autoBox->property("checked").toBool());
-        QVERIFY(!spinBox->property("enabled").toBool());
-        const int inForce = qMax(1, qRound(ui.backend->cacheLimitInForceGb()));
-        click(ui.window, autoBox);
-        QTRY_COMPARE(ui.backend->cacheLimitGb(), inForce);
-        QTRY_VERIFY(spinBox->property("enabled").toBool());
-        QCOMPARE(spinBox->property("value").toInt(), inForce);
-        const int target = inForce == 8 ? 10 : 8;
-        QVERIFY(spinBox->setProperty("value", target));
-        QMetaObject::invokeMethod(spinBox, "valueModified");
-        QTRY_COMPARE(ui.backend->cacheLimitGb(), target);
-        // An edit to config.toml while Diagnostics is open shows in the spin box (after the
-        // app's own save, which would otherwise land on top of it).
-        const QString configPath = ui.dir.filePath("config/chitra/config.toml");
-        const auto saved = [&] { QFile f(configPath); return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray(); };
-        QTRY_VERIFY(saved().contains("limit_gb = " + QByteArray::number(target)));
-        {
-            QFile config(configPath);
-            QVERIFY(config.open(QIODevice::WriteOnly | QIODevice::Truncate));
-            QVERIFY(config.write("[cache]\nlimit_gb = 12\n") > 0);
-        }
-        QTRY_COMPARE(ui.backend->cacheLimitGb(), 12);
-        QTRY_COMPARE(spinBox->property("value").toInt(), 12);
-        click(ui.window, autoBox);
-        QTRY_COMPARE(ui.backend->cacheLimitGb(), 0);
 
         // Click Clear Cache -> verify original file evicted from disk and toast appears.
         click(ui.window, named(ui.root, "clearCacheButton"));

@@ -25,7 +25,7 @@ namespace chitra::config {
 const QVector<Setting> &schema() {
     static const QVector<Setting> settings = {
         // A fixed cache limit in GB instead of Auto (Q20). Unset or 0: Auto.
-        {QStringLiteral("cache.limit_gb"), Type::Number, QVariant(), 0, nullptr},
+        {QStringLiteral("cache.limit_gb"), Type::Number, QVariant(), 0, nullptr, true},
         // Background preparation of small previews for uncached photos (Q22).
         {QStringLiteral("cache.prepare_previews"), Type::Bool, true, 0, nullptr},
         // The switch every iCloud write sits behind (F0.6). Off by default.

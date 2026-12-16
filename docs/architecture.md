@@ -434,8 +434,15 @@ parsing, validation and saving all read it. Precedence is **environment variable
   file over the old one) reloads it off the GUI thread; only the newest read is applied,
   and none that started before a change made in the app. A file that can't be read keeps
   the settings in force; if it can't be read at startup, nothing is evicted until it can.
-  The cache limit applies at once (Diagnostics follows it); the other settings at the
-  next start.
+  The cache limit applies at once (Preferences and Diagnostics follow it); the other
+  settings at the next start, which Preferences says.
+- **Preferences.** `PreferencesSheet.qml`, an in-window sheet (Q31) that Main.qml
+  loads on first open (Ctrl+, or the sidebar's gear), shows one control per schema
+  entry from `backend.settings` (type, value, default, minimum, whether it applies at
+  once, and the environment variable overriding it) and saves through
+  `backend.setSetting`, the same path as above. Labels, help and sections live in the
+  sheet, since translations need literal strings; a UI test checks every schema entry
+  has its row.
 - **Moving from `settings.ini`.** At startup, user settings an older Chitra kept in
   `settings.ini` move into `config.toml` once: keys the file doesn't set yet are added,
   and each leaves `settings.ini` only after the file holding it is saved (a line the user

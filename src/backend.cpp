@@ -3615,9 +3615,42 @@ void Backend::appendDebugLog(const QString &line) {
     emit debugLogChanged();
 }
 
+QVariantList Backend::settings() const {
+    QVariantList out;
+    for (const config::Setting &setting : config::schema()) {
+        const bool locked = setting.env && !qEnvironmentVariable(setting.env).trimmed().isEmpty();
+        out << QVariantMap{
+            {QStringLiteral("id"), setting.id},
+            {QStringLiteral("type"), setting.type == config::Type::Bool ? QStringLiteral("bool") : QStringLiteral("number")},
+            {QStringLiteral("value"), m_config.value(setting.id)},
+            {QStringLiteral("defaultValue"), setting.defaultValue},
+            {QStringLiteral("min"), setting.min},
+            {QStringLiteral("live"), setting.live},
+            {QStringLiteral("lockedBy"), locked ? QString::fromLatin1(setting.env) : QString()},
+        };
+    }
+    return out;
+}
+
+void Backend::setSetting(const QString &id, const QVariant &value) {
+    const config::Setting *setting = config::find(id);
+    if (!setting || (setting->env && !qEnvironmentVariable(setting->env).trimmed().isEmpty()))
+        return;
+    if (id == QLatin1String("cache.limit_gb")) { // applies at once, as Diagnostics shows
+        setCacheLimitGb(value.isNull() ? 0 : qRound(value.toDouble()));
+        return;
+    }
+    const QVariant wanted = setting->type == config::Type::Bool ? QVariant(value.toBool())
+                                                                 : QVariant(value.toDouble());
+    if (wanted == m_config.value(id))
+        return;
+    saveSetting(id, wanted == setting->defaultValue ? QVariant() : wanted);
+}
+
 void Backend::saveSetting(const QString &id, const QVariant &value) {
     ++m_configGeneration; // a read already under way predates this change
     m_config.values.insert(id, value.isNull() ? config::find(id)->defaultValue : value);
+    emit settingsChanged();
     if (!m_configWriter)
         return;
     m_configWriter->set(id, value);
@@ -3678,7 +3711,10 @@ void Backend::applyConfig(const config::Values &values) {
     const QVariant limit = values.value(QStringLiteral("cache.limit_gb"));
     const bool limitChanged =
         m_cacheLimitUnknown || limit != m_config.value(QStringLiteral("cache.limit_gb"));
+    const bool changed = values.values != m_config.values;
     m_config.values = values.values;
+    if (changed)
+        emit settingsChanged();
     m_cacheLimitUnknown = false;
     if (limitChanged) {
         m_cacheLimitFixedBytes = cachelimit::fixedBytes(limit);

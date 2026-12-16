@@ -112,13 +112,38 @@ def sidebar_icon(kind):
 SIDEBAR = ['live', 'portrait', 'panorama', 'timelapse', 'slomo', 'burst', 'screenshot', 'animated']
 
 
+def gear():
+    """Preferences: a gear with eight teeth around a hole (16-unit grid, y down)."""
+    import math
+    raw = TTGlyphPen(None)
+    pen = TransformPen(raw, (64, 0, 0, -64, 0, 1024))
+
+    def polygon(points):
+        pen.moveTo(points[0])
+        for point in points[1:]:
+            pen.lineTo(point)
+        pen.closePath()
+
+    outline = []
+    for i in range(8):  # each tooth: two points on the rim, two at the tip
+        base = 2 * math.pi * i / 8
+        for angle, r in ((-0.30, 5.6), (-0.16, 7.5), (0.16, 7.5), (0.30, 5.6)):
+            outline.append((8 + r * math.cos(base + angle), 8 + r * math.sin(base + angle)))
+    polygon(outline)
+    hole = [(8 + 2.4 * math.cos(2 * math.pi * i / 24), 8 + 2.4 * math.sin(2 * math.pi * i / 24)) for i in range(24)]
+    polygon(hole[::-1])
+    return raw.glyph()
+
+
 fb = FontBuilder(1024, isTTF=True)
-names = ['.notdef', 'photo', 'video'] + SIDEBAR
+names = ['.notdef', 'photo', 'video'] + SIDEBAR + ['gear']
 fb.setupGlyphOrder(names)
-# U+E000 photo, U+E001 video, then the sidebar's media types from U+E002 in SIDEBAR order.
-fb.setupCharacterMap({0xE000: 'photo', 0xE001: 'video', **{0xE002 + i: k for i, k in enumerate(SIDEBAR)}})
+# U+E000 photo, U+E001 video, then the sidebar's media types from U+E002 in SIDEBAR order,
+# then U+E00A the Preferences gear.
+fb.setupCharacterMap({0xE000: 'photo', 0xE001: 'video', **{0xE002 + i: k for i, k in enumerate(SIDEBAR)},
+                      0xE00A: 'gear'})
 fb.setupGlyf({'.notdef': TTGlyphPen(None).glyph(), 'photo': icon(), 'video': icon(True),
-              **{k: sidebar_icon(k) for k in SIDEBAR}})
+              **{k: sidebar_icon(k) for k in SIDEBAR}, 'gear': gear()})
 fb.setupHorizontalMetrics({name: (1024, 0) for name in names})
 fb.setupHorizontalHeader(ascent=1024, descent=0)
 fb.setupNameTable({'familyName': 'Chitra Media', 'styleName': 'Regular',

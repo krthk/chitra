@@ -30,6 +30,7 @@ struct Setting {
     QVariant defaultValue; // null: unset (cache.limit_gb unset means Auto)
     double min = 0; // Number only: the smallest valid value
     const char *env = nullptr; // overrides the file when set
+    bool live = false; // applies as soon as it changes; otherwise at the next start
 };
 
 const QVector<Setting> &schema();

@@ -38,7 +38,9 @@ ApplicationWindow {
     readonly property var activeVideoPlayer: videoPlayerLoader.item
     readonly property var activeMapView: mapViewLoader.item
     readonly property var activeCompressedView: compressedViewsLoader.item
+    readonly property var preferencesSheet: preferencesLoader.item
     readonly property bool dialogTyping: signInDialog.opened || twoFactorDialog.opened || debugDialog.opened
+                                         || preferencesDialog.opened
                                          || accountDialog.opened || deleteDialog.opened || uploadConfirmDialog.opened
     // Return and Space press the focused header control or sidebar row instead of opening a photo.
     readonly property bool headerControlFocused: syncHeaderControl.controlFocused || bannerActionBtn.activeFocus || newPhotosBadge.activeFocus
@@ -506,6 +508,8 @@ ApplicationWindow {
         onActivated: viewerZoom.zoomActual()
     }
     Shortcut { sequence: "D"; enabled: !win.typing; onActivated: debugDialog.opened ? debugDialog.close() : debugDialog.open() }
+    // Closing it again with Ctrl+, is the sheet's own shortcut: a modal sheet blocks this one.
+    Shortcut { sequence: "Ctrl+,"; enabled: !win.typing; onActivated: preferencesDialog.open() }
     Shortcut { sequence: "1"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0; onActivated: backend.gridGranularity = "years" }
     Shortcut { sequence: "2"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0; onActivated: backend.gridGranularity = "months" }
     Shortcut { sequence: "3"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0; onActivated: backend.gridGranularity = "days" }
@@ -1874,6 +1878,22 @@ ApplicationWindow {
                         visible: win.signInAvailable
                         text: backend.authState === "needs_2fa" ? qsTr("Enter 2FA Code") : qsTr("Sign in to iCloud")
                         onClicked: win.openAuthentication()
+                    }
+
+                    ToolButton {
+                        id: preferencesButton
+                        objectName: "preferencesButton"
+                        Layout.preferredWidth: 32
+                        Layout.preferredHeight: 32
+                        focusPolicy: Qt.StrongFocus
+                        text: "\ue00a" // the gear in media.ttf
+                        font.family: mediaGlyphFont.name
+                        font.pixelSize: 16
+                        Accessible.name: qsTr("Preferences")
+                        ToolTip.visible: hovered
+                        ToolTip.delay: 600
+                        ToolTip.text: qsTr("Preferences (Ctrl+,)")
+                        onClicked: preferencesDialog.open()
                     }
                 }
             }
@@ -4763,20 +4783,7 @@ ApplicationWindow {
             border.color: theme.colors.selection
             radius: theme.radius
         }
-        onOpened: {
-            cacheLimitSpinBox.value = backend.cacheLimitGb > 0 ? backend.cacheLimitGb
-                                                               : Math.max(1, Math.round(backend.cacheLimitInForceGb))
-            backend.refreshCacheStats()
-        }
-        // A limit edited in config.toml while this is open shows here, so the next step of
-        // the spin box starts from it rather than the old number.
-        Connections {
-            target: backend
-            function onCacheChanged() {
-                if (backend.cacheLimitGb > 0 && cacheLimitSpinBox.value !== backend.cacheLimitGb)
-                    cacheLimitSpinBox.value = backend.cacheLimitGb
-            }
-        }
+        onOpened: backend.refreshCacheStats()
 
         ColumnLayout {
             implicitWidth: 520
@@ -4844,49 +4851,6 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 spacing: 10
 
-                Label {
-                    text: qsTr("Cache limit (GB)")
-                    font.pixelSize: 13
-                    Layout.fillWidth: true
-                }
-
-                // Auto sizes the limit from the disk (10%); turning it off fixes the limit,
-                // starting from the one in force so nothing is evicted by the click itself.
-                // A plain toggle button: a Material CheckBox's indicator image loads every
-                // image-format plugin (and Qt Widgets) at startup.
-                SecondaryButton {
-                    objectName: "cacheLimitAutoButton"
-                    text: qsTr("Auto")
-                    checkable: true
-                    checked: backend.cacheLimitGb === 0
-                    focusPolicy: Qt.StrongFocus
-                    Accessible.name: qsTr("Size the cache limit automatically from the disk")
-                    onToggled: {
-                        if (checked) {
-                            backend.cacheLimitGb = 0
-                        } else {
-                            cacheLimitSpinBox.value = Math.max(1, Math.round(backend.cacheLimitInForceGb))
-                            backend.cacheLimitGb = cacheLimitSpinBox.value
-                        }
-                    }
-                }
-
-                SpinBox {
-                    id: cacheLimitSpinBox
-                    objectName: "cacheLimitSpinBox"
-                    from: 1
-                    to: 1000
-                    enabled: backend.cacheLimitGb > 0
-                    editable: true
-                    Accessible.name: qsTr("Cache limit in GB")
-                    onValueModified: backend.cacheLimitGb = value
-                }
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 10
-
                 SecondaryButton {
                     objectName: "clearCacheButton"
                     // The demo's sample media can't be downloaded again.
@@ -4933,6 +4897,45 @@ ApplicationWindow {
                              ? backend.debugLogs.join("\n")
                              : qsTr("No sidecar diagnostic messages yet."))
                 }
+            }
+        }
+    }
+
+    // Preferences (Ctrl+, or the sidebar's gear): an in-window sheet whose content loads
+    // on first open, so it costs no memory or startup time until then.
+    Dialog {
+        id: preferencesDialog
+        objectName: "preferencesDialog"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        title: qsTr("Preferences")
+        width: Math.min(720, win.width - 48)
+        height: Math.min(500, win.height - 48)
+        property bool everOpened: false
+        Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        onAboutToShow: everOpened = true
+        onOpened: if (win.preferencesSheet) win.preferencesSheet.focusSections()
+
+        Loader {
+            id: preferencesLoader
+            objectName: "preferencesLoader"
+            anchors.fill: parent
+            active: preferencesDialog.everOpened
+            source: "qrc:/PreferencesSheet.qml"
+            onLoaded: {
+                const sheet = win.preferencesSheet
+                sheet.backendRef = backend
+                sheet.themeObj = Qt.binding(() => theme)
+                sheet.languageKey = Qt.binding(() => translator.language)
+                sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
+                sheet.closeRequested.connect(preferencesDialog.close)
+                if (preferencesDialog.opened)
+                    sheet.focusSections()
             }
         }
     }
@@ -5013,6 +5016,7 @@ ApplicationWindow {
                             { keys: "Menu / Shift+F10", action: qsTr("Open context menu") },
                             { keys: "S", action: qsTr("Toggle sidebar") },
                             { keys: "D", action: qsTr("Diagnostics and cache") },
+                            { keys: "Ctrl+,", action: qsTr("Preferences") },
                             { keys: "Esc", action: qsTr("Fit photo, close viewer, or clear selection") },
                             { keys: "?", action: qsTr("Show or hide the shortcuts") },
                             { keys: "Q", action: qsTr("Quit") }

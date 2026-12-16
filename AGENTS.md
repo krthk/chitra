@@ -261,7 +261,8 @@ Rules that keep this cheap and honest:
 - Give interactive QML items a stable `objectName` so UI tests can find them
   (`objectName` is for tests, not accessibility: also set `Accessible.*`).
 - User settings live in `~/.config/chitra/config.toml` with `CHITRA_*` env overrides;
-  add one by adding an entry to `config::schema()` (`src/config.cpp`) and the README
+  add one by adding an entry to `config::schema()` (`src/config.cpp`), its label and
+  section in `PreferencesSheet.qml` (a UI test fails without one), and the README
   table. `settings.ini` in the data directory holds the app's own state only. Offer
   new behaviour toggles in `config.toml` rather than inventing a new mechanism.
 - Sidecar protocol (stdio JSON lines) changes must update `docs/sync-protocol.md`
