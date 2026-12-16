@@ -5386,6 +5386,12 @@ private slots:
         qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true; // online, so Places can switch its tiles
         opts.syncExecutable = script;
+        const QByteArray savedOffline = qgetenv("CHITRA_OFFLINE"); // the QA runner sets it
+        qunsetenv("CHITRA_OFFLINE");
+        const auto restoreOffline = qScopeGuard([&] {
+            if (!savedOffline.isNull())
+                qputenv("CHITRA_OFFLINE", savedOffline);
+        });
         QVERIFY(writeConfig(opts, "# mine\n[cache]\nlimit_gb = 3\n"));
         {
             QSettings ini(QDir(opts.dataDir).filePath("settings.ini"), QSettings::IniFormat);
