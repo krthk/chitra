@@ -1084,6 +1084,9 @@ Backend::RemapResult Backend::remapKeysAfterReload(bool assetsChanged) {
 void Backend::rebuildSourcesList(const QVector<SourceInfo> &sources) {
     QVariantList list;
     for (const SourceInfo &s : sources) {
+        // Files waiting to upload are placeholders in the library, not a place to browse.
+        if (s.kind == QLatin1String("upload"))
+            continue;
         list.push_back(QVariantMap{
             {QStringLiteral("sourceId"), s.sourceId},
             {QStringLiteral("kind"), s.kind},

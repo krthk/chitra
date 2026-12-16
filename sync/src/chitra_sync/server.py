@@ -65,6 +65,7 @@ from .probe import (
 )
 from .redact import redact_email, redact_text
 from .sessionguard import SessionGuard
+from .uploads import Uploader
 from .writes import delete_asset, set_favorite
 
 # Immediately prefetch thumbnails for the newest items as the first crawl page arrives
@@ -91,13 +92,13 @@ SYNC_PROGRESS_MIN_INTERVAL_SEC = 0.8
 ASSET_PROGRESS_MIN_INTERVAL_SEC = 0.25
 # Sync Protocol version this sidecar speaks (docs/sync-protocol.md). Versions only add
 # events, commands and fields, so a peer on an older version keeps working.
-PROTOCOL_VERSION = 7
+PROTOCOL_VERSION = 8
 # The iCloud writes the UI can offer, in the order of the `capabilities` event.
 CAPABILITY_KEYS = ("canFavorite", "canHide", "canDelete", "canUpload", "canAlbums")
 # Which writes this sidecar has a command for. A capability is only ever reported true
-# for a write it can actually perform (favorite #23, single-asset delete #24; hide,
-# upload and albums remain unavailable).
-WRITE_SUPPORT: dict[str, bool] = {key: key in ("canFavorite", "canDelete") for key in CAPABILITY_KEYS}
+# for a write it can actually perform (favorite #23, single-asset delete #24, upload #236;
+# hide and albums remain unavailable).
+WRITE_SUPPORT: dict[str, bool] = {key: key in ("canFavorite", "canDelete", "canUpload") for key in CAPABILITY_KEYS}
 
 # F0.8b scale limits (measured with sync/tests/scale_harness.py at 300k assets).
 # Each crawl page after the first starts this many ranks before the last one stored,
@@ -770,6 +771,7 @@ class SyncServer:
         self._favorite_busy = False
         self._delete_thread: threading.Thread | None = None
         self._delete_busy = False
+        self._uploader = Uploader(self)
         # Confirmed writes during this sync override records fetched before the write.
         # Cleared before the next sync, whose fresh server reads are authoritative.
         self._favorite_overrides: dict[tuple[str, str], bool] = {}
@@ -1024,6 +1026,7 @@ class SyncServer:
             self._favorite_thread.join(timeout=2.0)
         if self._delete_thread:
             self._delete_thread.join(timeout=2.0)
+        self._uploader.join(timeout=2.0)
         with self._favorite_lock:
             self.db.close()
 
@@ -1038,6 +1041,8 @@ class SyncServer:
             self._emit({"event": "hello", "id": req_id, "protocol": PROTOCOL_VERSION, "ok": True,
                         "video_streaming": True})
             self._emit_capabilities()
+            self._uploader.announce()
+            self._uploader.kick()
             return
         if cmd == "shutdown":
             self._stop_event.set()
@@ -1081,9 +1086,22 @@ class SyncServer:
         if cmd == "delete_asset":
             self._start_delete(msg)
             return
+        if cmd == "upload":
+            self._uploader.queue(msg)
+            return
+        if cmd == "upload_release":
+            self._uploader.release(msg)
+            return
+        if cmd == "upload_retry":
+            self._uploader.retry(msg)
+            return
+        if cmd == "upload_discard":
+            self._uploader.discard(msg)
+            return
         if cmd == "sync_start":
             mode = str(msg.get("mode") or "incremental")
             self._start_sync(mode=mode)
+            self._uploader.kick()  # window focus and R also move a queue that waited
             return
         if cmd == "sync_stop":
             self._stop_sync()
@@ -1249,6 +1267,8 @@ class SyncServer:
             self._auth_ready.clear()
         self._emit_auth_state({"event": "auth_state", "state": "authenticated" if mine else "account_mismatch",
                                "apple_id": self._apple_id, "hint": ""})
+        if mine:
+            self._uploader.kick()
 
     def _do_clear_library(self) -> SyncServer | None:
         """The user chose to replace the other account's library with the new one's."""

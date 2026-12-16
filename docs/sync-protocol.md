@@ -1,4 +1,4 @@
-# Sync Protocol v7 (`chitra` ↔ `chitra-sync`)
+# Sync Protocol v8 (`chitra` ↔ `chitra-sync`)
 
 The contract between the UI process (`chitra`, `src/syncbridge.cpp`) and the sidecar
 (`chitra-sync serve`, `sync/src/chitra_sync/server.py`). The UI never talks to Apple;
@@ -26,6 +26,7 @@ the sidecar's scale behaviour are in [architecture.md §6](architecture.md#6-sid
 | 5 | `set_favorite`; correlated `favorite_result` |
 | 6 | `clear_library`; `library_cleared`; the `account_mismatch` and `clearing_library` states |
 | 7 | `delete_asset`; correlated `delete_result`; `canDelete` capability |
+| 8 | `upload`, `upload_release`, `upload_retry`, `upload_discard`; `upload_queued`, `upload_state`; `canUpload` capability |
 
 Versions only **add** commands, events and fields. Both ends ignore events, commands'
 extra fields and event fields they don't know, so either side can be older:
@@ -38,7 +39,7 @@ extra fields and event fields they don't know, so either side can be older:
 
 A change that would break an older peer (renaming or removing anything, changing a
 field's meaning) needs a new major design, not a version bump. Any change here must also
-update both ends' contract tests: `AccountMismatchTests` in `sync/tests/test_accounts.py`, `FavoriteWritesTests` in `sync/tests/test_writes.py`, `SyncProtocolV2Tests` and `SyncPauseTests` in
+update both ends' contract tests: `AccountMismatchTests` in `sync/tests/test_accounts.py`, `FavoriteWritesTests` in `sync/tests/test_writes.py`, `UploadQueueTests` in `sync/tests/test_uploads.py`, `SyncProtocolV2Tests` and `SyncPauseTests` in
 `sync/tests/test_server.py`, and `syncProtocolV2CapabilitiesComeFromTheSidecar` and
 `pauseSyncStopsCatalogSyncAndSurvivesRestart` in `tests/chitra_tests.cpp`, and
 `favoritePhotoAndVideoWriteAndRollback` and `otherAccountKeepsOrClearsTheLibrary` in `tests/qa_ui_tests.cpp`.
@@ -88,6 +89,10 @@ returns; pending lookups are coalesced rather than spawning unbounded workers.
 | `cancel_fetches` | `tier`, `asset_ids` | Drop queued downloads the UI no longer needs |
 | `set_favorite` | `source_id`: `icloud`, `asset_id`, `favorite` (bool) | v5. Favorite/unfavorite one photo or video; see write rules below |
 | `delete_asset` | `source_id`: `icloud`, `asset_id` | v7. Soft-delete one photo or video to iCloud Recently Deleted (`CPLAsset.isDeleted = 1`, never expunged) |
+| `upload` | `files` (each: `path`, and optional ints `capture_ms`, `tz_offset_sec`, `width`, `height`), `hold` (bool) | v8. Queue files for upload to the Personal library; see [Uploads](#uploads-v8). Replies `upload_queued` |
+| `upload_release` | `upload_ids` | v8. The Undo window closed: held files may upload |
+| `upload_retry` | `upload_ids` | v8. Queue failed uploads again |
+| `upload_discard` | `upload_ids` | v8. Forget held, queued or failed uploads (Undo, Discard; never the one uploading). The files are untouched |
 | `shutdown` | — | Reply `shutdown`, finish in-flight work, checkpoint the WAL and exit 0 |
 
 The `set_favorite` (v5) and `delete_asset` (v7) writes take `source_id: "icloud"` and one
@@ -102,7 +107,7 @@ in-flight sync; the next sync reads authoritative server state again. `delete_as
 `isExpunged` and never removes local cached files (recovery stays in iCloud Recently Deleted until
 permanent removal).
 
-Other iCloud writes (hide, upload, albums)
+Other iCloud writes (hide, albums)
 arrive in P2 as new commands, each gated by its capability below.
 
 ## Events (`chitra-sync` → `chitra`)
@@ -123,6 +128,8 @@ requests, and stops requesting further batches while hidden, paused or offline.
 | `hello` | `id`, `protocol` (the sidecar's version), `ok` | Handshake reply |
 | `favorite_result` | `id`, `source_id`, `asset_id`, `favorite`, `ok` (bool), `code` on failure | v5. One terminal result for `set_favorite`; replies echo the request identity and desired state |
 | `delete_result` | `id`, `source_id`, `asset_id`, `ok` (bool), `code` on failure | v7. One terminal result for `delete_asset`; replies echo the request identity |
+| `upload_queued` | `id`, `ok`, `uploads` (`upload_id`, `path` each, in order) or `code` (`invalid_request`, `writes_unavailable`) | v8. Reply to `upload`. Nothing is queued unless `ok` |
+| `upload_state` | `upload_id`, `path`, `state`, `code` (optional), `asset_id` (with `done` and `duplicate`) | v8. One upload changed state; see [Uploads](#uploads-v8) |
 | `capabilities` | `canFavorite`, `canHide`, `canDelete`, `canUpload`, `canAlbums` (bools) | v2. The writes the UI may offer right now. See below |
 | `auth_state` | `state`: `authenticated` \| `needs_login` \| `needs_2fa` \| `adp_blocked` \| `session_expired` \| `offline` \| `account_mismatch` \| `clearing_library` (both v6), `apple_id`, `hint` | Session state for the sign-in, 2FA and status UI. `authenticated` makes the UI start an incremental sync |
 | `sync_progress` | `zone`, `synced`, `total`, `phase`: `crawl` \| `changes` \| `albums` \| `idle` | Status-bar progress, throttled. `idle` ends a sync, including one that failed |
@@ -166,8 +173,8 @@ A capability is true only when all of these hold:
    else `writes` under `[icloud]` in `settings.ini`; off by default) and sends it with `hello`.
 2. **The session is usable**: signed in, not expired, not offline, not blocked by
    Advanced Data Protection.
-3. **The sidecar implements that write.** `canFavorite` and `canDelete` are implemented today.
-   Hide, upload and albums remain false. `WRITE_SUPPORT` in `server.py`
+3. **The sidecar implements that write.** `canFavorite`, `canDelete` and `canUpload` are
+   implemented today. Hide and albums remain false. `WRITE_SUPPORT` in `server.py`
    declares the implemented commands.
 
 When it is sent: after every `hello`, and right after every `auth_state` event. So the UI
@@ -195,3 +202,43 @@ results by command id, source, asset and desired flag. Failure, expired auth, si
 exit or a 45-second response timeout removes the override and shows a translated error.
 No offline write queue is kept; retry is explicit. A timed-out write may still finish
 remotely; the next refresh reconciles the catalog.
+
+## Uploads (v8)
+
+`upload` hands files to the sidecar's upload queue, the `upload_queue` table (migration 011).
+A row stays from that moment until iCloud holds the file or the user discards it, so
+pending work survives restarts, crashes and lost sessions.
+
+- **Placeholders**: each queued file is also an asset of the `upload` source, with
+  `asset_id` `u<upload_id>`, at the `capture_ms` and time zone the UI read from the file
+  (else now), with its dimensions. The grid shows it like any photo, drawn from the file
+  itself (the UI reads the path from `upload_queue`); the placeholder goes with its queue
+  row. A `catalog_batch` follows every change.
+- **Undo window**: with `hold: true` the files wait as `held` until `upload_release`, or
+  `upload_discard` (Undo). Nothing reaches iCloud while held. A hold that outlives its UI
+  (a crash or a quit) is released by the next `hello`: the user never undid it.
+- **Accepted files**: absolute paths to existing files ending in `.jpg`, `.jpeg`, `.png`,
+  `.gif`, `.heic`, `.heif`, `.tif`, `.tiff`, `.dng`, `.webp`, `.mov`, `.mp4` or `.m4v`
+  (`.mov`, `.mp4` and `.m4v` are videos). One unusable file or field refuses the whole
+  command (`invalid_request`); the UI filters first. Without `canUpload` the reply is
+  `writes_unavailable`.
+- **Order and pace**: one file at a time, oldest first, into the Personal library
+  (`PrimarySync`), even for Shared Library users. Only while `canUpload` holds.
+- **States** (`upload_state.state`): `uploading`; `done` and `duplicate` (with the
+  `asset_id` iCloud holds; the row and placeholder are gone); `failed` (with `code`
+  `upload_failed` or `file_missing`; waits for `upload_retry` or `upload_discard`);
+  `queued` (after a release or retry, or when the queue stops: `code` `network` or
+  `unavailable`, or no code when the session expired); `discarded`.
+- **Waiting, not failing**: losing the session, going offline or turning writes off stops
+  the queue with every file still queued. Nothing retries on a timer: the queue moves
+  again on `hello` with writes on, `authenticated`, `sync_start` (window focus and `R`),
+  `upload`, `upload_release` and `upload_retry`. After `hello` the sidecar sends one
+  `upload_state` per row still waiting, so a reconnected UI can show it.
+- **After upload**: the sidecar reads the new records back (bounded wait), writes them to
+  the catalog in place of the placeholder, and keeps the uploaded bytes as the cached
+  `original` (`video` for a video), so nothing downloads again. If the read-back times
+  out, `done` comes without the records and the next sync brings the photo in.
+- **Duplicates**: a file iCloud already holds is not stored twice; `duplicate` names the
+  existing asset.
+- **Account switch**: `clear_library` empties the queue and its placeholders, so nothing
+  meant for the old account goes to the new one. The files themselves are never touched.

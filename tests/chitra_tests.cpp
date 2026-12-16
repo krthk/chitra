@@ -4675,6 +4675,47 @@ private slots:
     // Q28: Recently Added holds library photos added since the start of the day 30 days ago
     // (in capture order); Edited holds those with adjustments. Hidden, deleted and Shared
     // Album photos stay out of both.
+    // A file waiting to upload is a placeholder asset of the 'upload' source (migration 011,
+    // written by the sidecar): the grid shows it at its capture date among the library's
+    // photos, and the sidebar never lists the source itself.
+    void uploadPlaceholdersJoinTheGridButNotTheSources() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QDir().mkpath(opts.dataDir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            chitra::LightAsset a;
+            a.sourceId = "icloud";
+            a.assetId = "older";
+            a.filename = "older.jpg";
+            a.localDay = 20250910;
+            a.captureEpochMs = 1757505600000LL; // 2025-09-10
+            QVERIFY(fixtures::seedAssets(db, "icloud", {a}));
+        }
+        // The rows the sidecar writes for a queued file (uploads.py, db.enqueue_uploads).
+        QVERIFY(execSql(dbPath,
+                        "INSERT INTO sources (source_id, kind, label) VALUES ('upload', 'upload', 'Uploads');"
+                        "INSERT INTO upload_queue (upload_id, path, state, created_ms) VALUES (7, '/tmp/x.jpg', 'queued', 1);"
+                        "INSERT INTO masters (source_id, master_id, filename, item_type) VALUES ('upload', 'u7', 'x.jpg', 'image');"
+                        "INSERT INTO assets (source_id, asset_id, master_id, capture_epoch_ms, local_day) "
+                        "VALUES ('upload', 'u7', 'u7', 1757678400000, 20250912);"));
+
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QTRY_COMPARE(backend.allCount(), 2);
+        QTRY_COMPARE(backend.totalCount(), 2);
+        QCOMPARE(backend.rowModel()->assetAt(0).value("sourceId").toString(), QString("upload"));
+        QCOMPARE(backend.rowModel()->assetAt(0).value("assetId").toString(), QString("u7"));
+        QCOMPARE(backend.rowModel()->assetAt(1).value("assetId").toString(), QString("older"));
+        QStringList kinds;
+        for (const QVariant &source : backend.sources())
+            kinds << source.toMap().value("kind").toString();
+        QVERIFY(!kinds.isEmpty());
+        QVERIFY2(!kinds.contains("upload"), qPrintable(kinds.join(',')));
+    }
+
     void recentlyAddedAndEditedViews() {
         QTemporaryDir dir;
         auto opts = backendOptions(dir);
