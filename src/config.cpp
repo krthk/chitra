@@ -318,8 +318,9 @@ QString readText(const QString &path, QString *error) {
         return {};
     }
     // Text that isn't UTF-8 would come back with replacement characters, and a save would
-    // write those over what the user had.
-    QStringDecoder utf8(QStringDecoder::Utf8);
+    // write those over what the user had. Stateless: a sequence cut off at the end of the
+    // file is an error too, rather than bytes quietly left out.
+    QStringDecoder utf8(QStringDecoder::Utf8, QStringDecoder::Flag::Stateless);
     QString text = utf8(bytes);
     if (utf8.hasError()) {
         if (error)
@@ -340,7 +341,7 @@ Values load(const QString &path, const QString &iniPath) {
     QHash<QString, QVariant> fromOld; // what settings.ini holds that config.toml doesn't set
     QStringList log, warnings;
     if (!readError.isEmpty())
-        warnings << readError + QStringLiteral("; using the defaults");
+        warnings << readError;
     bool movedOk = false;
     if (!iniPath.isEmpty() && QFileInfo::exists(iniPath)) {
         QSettings ini(iniPath, QSettings::IniFormat);
@@ -375,8 +376,13 @@ Values load(const QString &path, const QString &iniPath) {
             for (const QString &key : std::as_const(moved))
                 ini.remove(key);
             ini.sync();
-            log << QStringLiteral("Moved settings from settings.ini to %1: %2")
-                       .arg(kName, moved.join(QStringLiteral(", ")).replace(u'/', u'.'));
+            // config.toml decides now either way; the old keys are removed again next time.
+            if (ini.status() != QSettings::NoError)
+                warnings << QStringLiteral("Couldn't remove the settings moved to %1 from settings.ini; "
+                                           "Chitra tries again at the next start").arg(kName);
+            else
+                log << QStringLiteral("Moved settings from settings.ini to %1: %2")
+                           .arg(kName, moved.join(QStringLiteral(", ")).replace(u'/', u'.'));
         }
     }
     Values out = resolve(movedOk ? text : original);
@@ -441,19 +447,24 @@ bool Writer::flushLocked(QString *error) {
     if (readError.isEmpty() && safe && (text == before || saveText(m_path, text, error))) {
         // The choice is in config.toml now: an old settings.ini key for it, left by a move
         // that couldn't finish, must not bring the old value back.
+        bool retired = true;
         if (!m_iniPath.isEmpty() && QFileInfo::exists(m_iniPath)) {
             QSettings ini(m_iniPath, QSettings::IniFormat);
             for (auto it = pending.cbegin(); it != pending.cend(); ++it)
                 ini.remove(QString(it.key()).replace(u'.', u'/'));
             ini.sync();
+            retired = ini.status() == QSettings::NoError;
         }
-        return true;
-    }
-    if (error && !readError.isEmpty())
+        if (retired)
+            return true;
+        if (error)
+            *error = QStringLiteral("Couldn't save the setting: settings.ini can't be changed");
+    } else if (error && !readError.isEmpty()) {
         *error = readError;
-    else if (error && !safe)
+    } else if (error && !safe) {
         *error = QStringLiteral("Couldn't save the setting: Chitra can't safely edit %1 "
                                 "(is there a mistake in it?)").arg(kName);
+    }
     // Kept for the next save, unless a newer value for the same setting came meanwhile.
     QMutexLocker lock(&m_pendingMutex);
     for (auto it = pending.cbegin(); it != pending.cend(); ++it)

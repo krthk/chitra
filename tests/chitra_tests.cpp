@@ -2929,6 +2929,12 @@ private slots:
         QVERIFY2(error.contains("UTF-8"), qPrintable(error));
         const config::Values v = config::load(dir.filePath("latin1.toml"), QString());
         QVERIFY(v.readFailed);
+        // A character cut off at the very end is not UTF-8 either, not a shorter file.
+        error.clear();
+        QVERIFY(write(dir.filePath("cut.toml"), "[cache]\nlimit_gb = 9\n# caf\xc3"));
+        QVERIFY(config::readText(dir.filePath("cut.toml"), &error).isEmpty());
+        QVERIFY2(error.contains("UTF-8"), qPrintable(error));
+        QVERIFY(config::load(dir.filePath("cut.toml"), QString()).readFailed);
     }
 
     // An upgrade moves the user's settings from settings.ini into config.toml once, never
@@ -3040,6 +3046,33 @@ private slots:
         QVERIFY(QSettings(ini6, QSettings::IniFormat).contains("ui/heatmap_pinned"));
         QVERIFY(writer.reload().value("cache.limit_gb").isNull());
         QCOMPARE(config::readText(path6), QString("# mine\n"));
+
+        // When settings.ini can't be changed, the old key would bring its value back at the
+        // next start: the move says so, and a save from the app fails and is kept to retry.
+        QTemporaryDir lockedDir;
+        const QString data7 = lockedDir.filePath("data"), ini7 = data7 + "/settings.ini";
+        const QString path7 = lockedDir.filePath("config.toml");
+        QVERIFY(QDir().mkpath(data7));
+        { QSettings s(ini7, QSettings::IniFormat); s.setValue("cache/limit_gb", 20); }
+        QVERIFY(QFile::setPermissions(data7, QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+        const auto unlock = qScopeGuard([&] {
+            QFile::setPermissions(data7, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        });
+        v = config::load(path7, ini7);
+        QCOMPARE(v.value("cache.limit_gb").toDouble(), 20.0);
+        QVERIFY2(v.warnings.join('\n').contains("Couldn't remove the settings moved"), qPrintable(v.warnings.join('\n')));
+        QVERIFY(v.log.isEmpty());
+        QCOMPARE(config::readText(path7), QString("[cache]\nlimit_gb = 20\n"));
+        config::Writer lockedWriter(path7, ini7);
+        lockedWriter.set("cache.limit_gb", QVariant()); // Auto
+        QString iniError;
+        QVERIFY(!lockedWriter.flush(&iniError));
+        QVERIFY2(iniError.contains("settings.ini"), qPrintable(iniError));
+        QVERIFY(readFile(ini7).contains("limit_gb=20")); // on disk: QSettings caches its own removal
+        QVERIFY(QFile::setPermissions(data7, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(lockedWriter.flush()); // the kept change goes through now
+        QVERIFY(!readFile(ini7).contains("limit_gb"));
+        QVERIFY(lockedWriter.reload().value("cache.limit_gb").isNull());
 
         // The user's choice written with a quoted key is still the user's choice.
         QTemporaryDir quoted;
@@ -5574,6 +5607,23 @@ private slots:
         QTRY_VERIFY2(backend.noticeMessage().contains("config.toml"), qPrintable(backend.noticeMessage()));
         QVERIFY(backend.debugLogs().join('\n').contains("config.toml line 2: cache.limit_gb"));
         QCOMPARE(chitra::config::readText(opts.configPath), QString(broken));
+
+        // A warning that arrives while an error is up is logged, and the error stays to be read.
+        const QString configDir = QFileInfo(opts.configPath).absolutePath();
+        QVERIFY(QFile::setPermissions(configDir, QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+        const auto reopen = qScopeGuard([&] {
+            QFile::setPermissions(configDir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        });
+        backend.setCacheLimitGb(9);
+        QTRY_VERIFY2(backend.errorMessage().contains("Couldn't save"), qPrintable(backend.errorMessage()));
+        const QString saveError = backend.errorMessage();
+        {
+            QFile f(opts.configPath); // in place: the folder takes no new files now
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QVERIFY(f.write("[cache]\nprepare_previews = 3\n") > 0);
+        }
+        QTRY_VERIFY(backend.debugLogs().join('\n').contains("config.toml line 2: cache.prepare_previews"));
+        QCOMPARE(backend.errorMessage(), saveError);
     }
 
     // A placeholder is drawn from the file waiting to upload, never from (or into) the cache.

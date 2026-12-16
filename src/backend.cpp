@@ -3694,8 +3694,9 @@ void Backend::reportConfigWarnings(const QStringList &warnings) {
     m_configWarnings = warnings;
     for (const QString &line : warnings)
         appendDebugLog(line);
-    if (!warnings.isEmpty())
-        setNotice(tr("Some settings in config.toml can't be used, so their defaults apply. Diagnostics (D) lists them."));
+    // Only logged while an error is up: a notice would replace it before it is read.
+    if (!warnings.isEmpty() && m_errorMessage.isEmpty() && m_exportFailures.isEmpty())
+        setNotice(tr("Check config.toml: Chitra can't use all of it. Diagnostics (D) has details."));
 }
 
 void Backend::setNotice(const QString &msg) {

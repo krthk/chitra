@@ -302,7 +302,7 @@
   "Add Folder to iCloud": "Tilføj mappe til iCloud",
   "Adding %Ln files to iCloud": { "one": "Tilføjer %Ln fil til iCloud", "other": "Tilføjer %Ln filer til iCloud" },
   "Adding photos to iCloud needs iCloud writes. Turn them on with writes = true under [icloud] in config.toml.": "Du skal slå ændringer i iCloud til for at tilføje fotos. Angiv writes = true under [icloud] i config.toml.",
-  "Some settings in config.toml can't be used, so their defaults apply. Diagnostics (D) lists them.": "Nogle indstillinger i config.toml kan ikke bruges, så deres standardværdier gælder. Diagnostik (D) viser dem.",
+  "Check config.toml: Chitra can't use all of it. Diagnostics (D) has details.": "Tjek config.toml: Chitra kan ikke bruge det hele. Diagnostik (D) har detaljer.",
   "Adding to iCloud is unavailable": "Tilføjelse til iCloud er ikke tilgængelig",
   "Add %Ln files from “%1” to iCloud?": { "one": "Vil du tilføje %Ln fil fra “%1” til iCloud?", "other": "Vil du tilføje %Ln filer fra “%1” til iCloud?" },
   "Add %Ln files to iCloud?": { "one": "Vil du tilføje %Ln fil til iCloud?", "other": "Vil du tilføje %Ln filer til iCloud?" },
