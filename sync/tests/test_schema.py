@@ -180,7 +180,9 @@ class MigrateTests(unittest.TestCase):
         self.assertEqual(query(self.db, "SELECT source_id FROM sources"), [("icloud",)])
         self.assertEqual(query(self.db, "SELECT source_id, asset_id FROM assets"), [("icloud", "A_img")])
         self.assertEqual(query(self.db, "SELECT source_id, master_id FROM masters"), [("icloud", "M_img")])
-        self.assertEqual(query(self.db, "SELECT cache_key FROM cache_entries ORDER BY 1"), [("m1",), ("t1",)])
+        # The cached thumbnails stay accounted for; ThumbnailCap evicts photo-less ones first.
+        self.assertEqual(query(self.db, "SELECT cache_key FROM cache_entries ORDER BY 1"),
+                         [("local:abc|L_b",), ("lt1",), ("m1",), ("t1",)])
 
     def test_pre_release_catalog_is_refused_untouched(self) -> None:
         conn = sqlite3.connect(str(self.db))

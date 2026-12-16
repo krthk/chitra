@@ -7,12 +7,8 @@ ALTER TABLE sync_zones DROP COLUMN durations_backfilled;
 ALTER TABLE sync_zones DROP COLUMN duration_backfill_rowid;
 
 -- The parked local-folder prototype (F0.7) is gone. Remove what it left in catalogs that
--- turned it on: its sources, their photos and the thumbnails it cached for them (keyed by
--- the master's thumb checksum, else "source|asset"). The folders themselves are untouched.
-DELETE FROM cache_entries WHERE tier = 'thumb' AND cache_key IN (
-    SELECT CASE WHEN m.thumb_checksum != '' THEN m.thumb_checksum ELSE a.source_id || '|' || a.asset_id END
-    FROM assets a LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id
-    WHERE a.source_id IN (SELECT source_id FROM sources WHERE kind = 'local'));
+-- turned it on: its sources and their photos. The folders themselves are untouched. The
+-- thumbnails it cached stay indexed: with no photo left, the thumbnail cap evicts them first.
 DELETE FROM album_assets WHERE source_id IN (SELECT source_id FROM sources WHERE kind = 'local');
 DELETE FROM albums WHERE source_id IN (SELECT source_id FROM sources WHERE kind = 'local');
 DELETE FROM assets WHERE source_id IN (SELECT source_id FROM sources WHERE kind = 'local');
