@@ -324,7 +324,7 @@ ApplicationWindow {
         onActivated: backend.toggleFavorite()
     }
     Shortcut {
-        sequence: "Delete"
+        sequences: ["Del", "Backspace"]
         autoRepeat: false
         enabled: !win.typing && backend.deleteTarget.enabled
                  && (backend.viewerOpen || (!win.inMap && !gridArea.isCompressedView && backend.selectedCount <= 1))
@@ -4407,7 +4407,7 @@ ApplicationWindow {
                             { keys: "1 / 2 / 3 / 4", action: qsTr("Switch Years / Months / Days / All Photos") },
                             { keys: "T", action: qsTr("Switch timeline style") },
                             { keys: "F", action: qsTr("Toggle favorite photo or video (when writes are enabled)") },
-                            { keys: "Del", action: qsTr("Delete photo or video (when writes are enabled)") },
+                            { keys: "Del / Backspace", action: qsTr("Delete photo or video (when writes are enabled)") },
                             { keys: "I", action: qsTr("Show or hide photo info; hold to peek") },
                             { keys: "Menu / Shift+F10", action: qsTr("Open context menu") },
                             { keys: "S", action: qsTr("Toggle sidebar") },

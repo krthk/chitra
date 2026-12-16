@@ -8006,8 +8006,9 @@ private slots:
         QTRY_VERIFY(!menuOpen());
         QVERIFY(ui.backend->viewerOpen());
 
-        // Del key does nothing when writes are off.
+        // Del and Backspace do nothing when writes are off.
         pressKey(ui.window, Qt::Key_Delete);
+        pressKey(ui.window, Qt::Key_Backspace);
         QTest::qWait(80);
         auto *delDlg = ui.window->findChild<QObject *>("deleteDialog");
         QVERIFY(delDlg && !delDlg->property("opened").toBool());
@@ -8386,10 +8387,11 @@ private slots:
                 return d && d->property("opened").toBool();
             };
 
-            // 1. Del shortcut is ignored in Years compressed view and during multi-selection.
+            // 1. Del/Backspace shortcut is ignored in Years compressed view and during multi-selection.
             ui.backend->setGridGranularity("years");
             QTRY_COMPARE(ui.backend->gridGranularity(), QString("years"));
             pressKey(ui.window, Qt::Key_Delete);
+            pressKey(ui.window, Qt::Key_Backspace);
             QTest::qWait(80);
             QVERIFY(!dialogOpen());
 
@@ -8399,9 +8401,37 @@ private slots:
             ui.backend->toggleSelected(1);
             QCOMPARE(ui.backend->selectedCount(), 2);
             pressKey(ui.window, Qt::Key_Delete);
+            pressKey(ui.window, Qt::Key_Backspace);
             QTest::qWait(80);
             QVERIFY(!dialogOpen());
             ui.backend->clearSelection();
+
+            // 1b. Clicking a gallery tile then pressing Backspace or Del opens the confirmation dialog;
+            // same after double-clicking into the viewer.
+            settle(ui.window);
+            QQuickItem *geoTile0 = nullptr;
+            QTRY_VERIFY((geoTile0 = ui.visibleTile("icloud|geo-0")) != nullptr);
+            click(ui.window, geoTile0);
+            QTRY_COMPARE(ui.backend->focusedIndex(), 0);
+            pressKey(ui.window, Qt::Key_Backspace);
+            QTRY_VERIFY(dialogOpen());
+            pressKey(ui.window, Qt::Key_Escape);
+            QTRY_VERIFY(!dialogOpen());
+
+            pressKey(ui.window, Qt::Key_Delete);
+            QTRY_VERIFY(dialogOpen());
+            pressKey(ui.window, Qt::Key_Escape);
+            QTRY_VERIFY(!dialogOpen());
+
+            doubleClick(ui.window, geoTile0);
+            QTRY_VERIFY(ui.backend->viewerOpen());
+            QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("geo-0"));
+            pressKey(ui.window, Qt::Key_Backspace);
+            QTRY_VERIFY(dialogOpen());
+            pressKey(ui.window, Qt::Key_Escape);
+            QTRY_VERIFY(!dialogOpen());
+            ui.backend->closeViewer();
+            QTRY_VERIFY(!ui.backend->viewerOpen());
 
             // 2. Open Places, open drawer (3 photos), open geo-0 in Places viewer.
             ui.backend->openMap();
