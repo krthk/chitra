@@ -133,11 +133,15 @@ void ICloudSource::finishDelete(bool ok) {
     emit deleteFinished(ok);
 }
 
-int ICloudSource::upload(const QJsonArray &files, bool hold) {
-    if (!m_icloudWrites || !m_capabilities.upload || !isRunning() || files.isEmpty())
+int ICloudSource::upload(const QJsonArray &files, bool hold, const QString &albumId) {
+    if (!m_icloudWrites || !m_capabilities.upload || !isRunning() || files.isEmpty()
+        || (!albumId.isEmpty() && !m_capabilities.albums))
         return 0;
     const int id = m_nextId;
-    sendCommand(QStringLiteral("upload"), {{QStringLiteral("files"), files}, {QStringLiteral("hold"), hold}});
+    QJsonObject args{{QStringLiteral("files"), files}, {QStringLiteral("hold"), hold}};
+    if (!albumId.isEmpty())
+        args.insert(QStringLiteral("album_id"), albumId);
+    sendCommand(QStringLiteral("upload"), args);
     return id;
 }
 

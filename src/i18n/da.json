@@ -348,5 +348,18 @@
   "This file is still on its way to iCloud.": "Filen er stadig på vej til iCloud.",
   "Paste": "Indsæt",
   "Upload paused": "Overførsel sat på pause",
-  "Drop to add %Ln items to iCloud Photos": { "one": "Slip for at tilføje %Ln element til iCloud-fotos", "other": "Slip for at tilføje %Ln elementer til iCloud-fotos" }
+  "Drop to add %Ln items to iCloud Photos": { "one": "Slip for at tilføje %Ln element til iCloud-fotos", "other": "Slip for at tilføje %Ln elementer til iCloud-fotos" },
+  "This album can’t take photos. Choose an album of your own.": "Dette album kan ikke modtage fotos. Vælg et af dine egne albummer.",
+  "Shared albums can’t take photos from Chitra yet.": "Delte albummer kan endnu ikke modtage fotos fra Chitra.",
+  "Folders hold albums, not photos. Drop on an album inside it.": "Mapper indeholder albummer, ikke fotos. Slip på et album i mappen.",
+  "Untitled Album": "Album uden navn",
+  "%1 was added to iCloud, but not to the album.": "%1 blev føjet til iCloud, men ikke til albummet.",
+  "Adding to albums is unavailable": "Tilføjelse til albummer er ikke tilgængelig",
+  "Add Photos…": "Tilføj fotos…",
+  "Add Folder…": "Tilføj mappe…",
+  "Paste into Album": "Indsæt i album",
+  "Add %Ln files to “%1”?": { "one": "Vil du tilføje %Ln fil til “%1”?", "other": "Vil du tilføje %Ln filer til “%1”?" },
+  "Add %Ln files from “%1” to “%2”?": { "one": "Vil du tilføje %Ln fil fra “%1” til “%2”?", "other": "Vil du tilføje %Ln filer fra “%1” til “%2”?" },
+  "Adding %Ln files to “%1”": { "one": "Tilføjer %Ln fil til “%1”", "other": "Tilføjer %Ln filer til “%1”" },
+  "Drop to add %Ln items to “%1”": { "one": "Slip for at føje %Ln element til “%1”", "other": "Slip for at føje %Ln elementer til “%1”" }
 }

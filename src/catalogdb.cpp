@@ -345,7 +345,7 @@ QVector<QPair<int, int>> CatalogDb::loadDayCounts(const CatalogFilter &filter) c
             "SELECT a.local_day, COUNT(*) "
             "FROM album_assets aa "
             "CROSS JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id "
-            "WHERE aa.source_id = ?3 AND aa.album_id = ?4 AND a.is_deleted = 0 AND a.is_hidden = 0 "
+            "WHERE aa.source_id IN (?3, 'upload') AND aa.album_id = ?4 AND a.is_deleted = 0 AND a.is_hidden = 0 "
             "GROUP BY a.local_day ORDER BY a.local_day DESC;");
     } else {
         const bool hasShared = hasSharedAlbumsSourceLocked();
@@ -407,6 +407,7 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
         "FROM assets a "
         "LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id ");
     if (filter.isAlbum()) {
+        // Files waiting to upload into the album are members too, as 'upload' placeholders.
         // An album reads its memberships first and each asset by primary key; CROSS JOIN
         // keeps SQLite from walking the whole library index instead (see listAlbums).
         sql = QStringLiteral(
@@ -418,7 +419,7 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
             "FROM album_assets aa "
             "CROSS JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id "
             "LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id "
-            "WHERE aa.source_id = ?3 AND aa.album_id = ?4 AND a.is_deleted = 0 AND a.is_hidden = 0");
+            "WHERE aa.source_id IN (?3, 'upload') AND aa.album_id = ?4 AND a.is_deleted = 0 AND a.is_hidden = 0");
         if (afterRowid >= 0)
             sql += QStringLiteral(" AND a.rowid > ?2");
     } else {
@@ -590,7 +591,7 @@ int CatalogDb::countAlbumAssets(const CatalogFilter &filter) const {
     const char *sql =
         "SELECT COUNT(*) FROM album_assets aa "
         "CROSS JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id "
-        "WHERE aa.source_id = ?1 AND aa.album_id = ?2 AND a.is_deleted = 0 AND a.is_hidden = 0;";
+        "WHERE aa.source_id IN (?1, 'upload') AND aa.album_id = ?2 AND a.is_deleted = 0 AND a.is_hidden = 0;";
     sqlite3_stmt *stmt = nullptr;
     if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
         return 0;

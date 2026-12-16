@@ -75,6 +75,9 @@ public:
         std::function<void(const QString &)> error;
         std::function<void()> pickFiles;
         std::function<void()> pickFolder;
+        // An album's title if uploads can go into it, else "" with *why set (shared albums,
+        // folders, albums that are gone, or album writes unavailable).
+        std::function<QString(const QString &albumId, QString *why)> albumTitle;
     };
 
     UploadController(QThreadPool *pool, const QString &pasteDir, Hooks hooks, QObject *parent = nullptr);
@@ -90,12 +93,15 @@ public:
     QString undoText() const { return m_undoText; }
     QString confirmText() const { return m_confirmText; }
 
-    // Ways in. Each refuses with the reason, and sends nothing, while uploads are unavailable.
-    Q_INVOKABLE void addUrls(const QList<QUrl> &urls); // a drop
-    Q_INVOKABLE void addPaths(const QStringList &paths);
-    Q_INVOKABLE void importFiles();
-    Q_INVOKABLE void importFolder();
-    Q_INVOKABLE void paste();
+    // Ways in, into the Library or (albumId) a user album. Each refuses with the reason, and
+    // sends nothing, while uploads (or that album) are unavailable.
+    Q_INVOKABLE void addUrls(const QList<QUrl> &urls, const QString &albumId = {}); // a drop
+    Q_INVOKABLE void addPaths(const QStringList &paths, const QString &albumId = {});
+    Q_INVOKABLE void importFiles(const QString &albumId = {});
+    Q_INVOKABLE void importFolder(const QString &albumId = {});
+    Q_INVOKABLE void paste(const QString &albumId = {});
+    // What the file picker returned, for the album Import was asked for.
+    void addPicked(const QStringList &paths) { addPaths(paths, m_pickAlbum); }
 
     // Takes back the batch still in its Undo window; false when there is none.
     Q_INVOKABLE bool undo();
@@ -123,9 +129,9 @@ private:
         QString code;
     };
 
-    bool refuse();
-    void scanned(const uploads::Scan &scan);
-    void send(const QVector<uploads::File> &files, bool hold);
+    bool refuse(const QString &albumId = {});
+    void scanned(const uploads::Scan &scan, const QString &albumId);
+    void send(const QVector<uploads::File> &files, bool hold, const QString &albumId);
     void releaseHeld();
     void setUndo(const QString &text);
     void setConfirm(const QString &text);
@@ -143,11 +149,14 @@ private:
     int m_request = 0;                   // the upload command awaiting upload_queued
     QVector<uploads::File> m_requestFiles;
     bool m_requestHold = false;
+    QString m_requestAlbum;
     QList<qint64> m_held;                // the batch in its Undo window
     QTimer m_undoTimer;
     QString m_undoText;
     QVector<uploads::File> m_confirmFiles; // the batch waiting for confirm()
+    QString m_confirmAlbum;
     QString m_confirmText;
+    QString m_pickAlbum; // the album the open file picker adds to
 };
 
 } // namespace chitra

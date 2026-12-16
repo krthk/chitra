@@ -31,6 +31,16 @@ class FakeUploads:
         self._client = self
         self.during_upload = None  # called while a file uploads
         self.read_back_fails = False
+        self.all = SimpleNamespace(_client=self)  # CloudKit writes (album relations) go here
+        self.relations = []
+        self.modify_failures = []
+
+    def modify(self, *, operations, zone_id, atomic):
+        if self.modify_failures:
+            raise self.modify_failures.pop(0)
+        (op,) = operations
+        self.relations.append((op.record.recordType, op.record.recordName, zone_id.zoneName))
+        return SimpleNamespace(records=[SimpleNamespace(recordName=op.record.recordName)])
 
     def upload_file(self, path, *, zone_name, import_group=None):
         self.calls.append((path, zone_name))
@@ -95,8 +105,9 @@ class UploadQueueTests(unittest.TestCase):
             thread.join(timeout=5)
         self.fail("upload worker did not finish")
 
-    def upload(self, *paths, hold=False, **meta):
-        self.server.handle_command({"cmd": "upload", "id": 7, "hold": hold,
+    def upload(self, *paths, hold=False, album_id=None, **meta):
+        target = {} if album_id is None else {"album_id": album_id}
+        self.server.handle_command({"cmd": "upload", "id": 7, "hold": hold, **target,
                                     "files": [{"path": p, **meta} for p in paths]})
         self.drain()
         return [e for e in self.events() if e.get("event") == "upload_queued"][-1]
@@ -330,6 +341,59 @@ class UploadQueueTests(unittest.TestCase):
         self.server.handle_command({"cmd": "upload_discard", "upload_ids": ids})
         self.assertEqual(self.states()[-1], ("a.jpg", "discarded", ""))
         self.assertEqual(self.server.db.pending_uploads(), [])
+
+    def album(self, album_id, kind="album", zone="PrimarySync", source="icloud"):
+        with self.server.db._write() as cur:
+            cur.execute("INSERT INTO albums (source_id, album_id, zone_name, kind, title) VALUES (?, ?, ?, ?, ?)",
+                        (source, album_id, zone, kind, album_id))
+
+    def members(self, album_id):
+        with self.server.db._lock:
+            return sorted(tuple(r) for r in self.server.db._conn.execute(
+                "SELECT source_id, asset_id FROM album_assets WHERE album_id = ?", (album_id,)))
+
+    def test_files_dropped_on_an_album_join_it_in_icloud(self):
+        self.album("TRIP")
+        reply = self.upload(self.file("a.jpg"), hold=True, album_id="TRIP")
+        self.assertTrue(reply["ok"])
+        upload_id = reply["uploads"][0]["upload_id"]
+        # The placeholder shows in the album at once.
+        self.assertEqual(self.members("TRIP"), [("upload", f"u{upload_id}")])
+        self.server.handle_command({"cmd": "upload_release", "upload_ids": [upload_id]})
+        self.drain()
+        self.assertEqual(self.icloud.relations, [("CPLContainerRelation", "A_a-IN-TRIP", "PrimarySync")])
+        self.assertEqual(self.members("TRIP"), [("icloud", "A_a")])
+        self.assertEqual(self.states()[-1], ("a.jpg", "done", ""))
+        self.assertTrue(self.events("albums_updated"))
+
+    def test_a_duplicate_dropped_on_an_album_adds_the_photo_icloud_has(self):
+        self.album("TRIP")
+        self.icloud.duplicates = {"dup"}
+        self.upload(self.file("dup.jpg"), album_id="TRIP")
+        self.assertEqual(self.states()[-1], ("dup.jpg", "duplicate", ""))
+        self.assertEqual(self.icloud.relations, [("CPLContainerRelation", "A_dup-IN-TRIP", "PrimarySync")])
+        self.assertEqual(self.members("TRIP"), [("icloud", "A_dup")])
+
+    def test_an_album_that_cant_take_photos_refuses_the_whole_batch(self):
+        self.album("FOLDER", kind="folder")
+        self.album("SHARED", zone="", source="icloud-shared")
+        self.album("GONE")
+        with self.server.db._write() as cur:
+            cur.execute("UPDATE albums SET is_deleted = 1 WHERE album_id = 'GONE'")
+        for album_id in ("FOLDER", "SHARED", "GONE", "NOPE"):
+            with self.subTest(album_id=album_id):
+                self.assertEqual(self.upload(self.file("a.jpg"), album_id=album_id)["code"], "album_unavailable")
+        self.assertEqual(self.upload(self.file("a.jpg"), album_id=3)["code"], "invalid_request")
+        self.assertEqual(self.server.db.pending_uploads(), [])
+        self.assertEqual(self.icloud.calls, [])
+
+    def test_a_photo_that_cant_join_its_album_is_still_uploaded(self):
+        self.album("TRIP")
+        self.icloud.modify_failures = [PhotosApiError("rejected")]
+        self.upload(self.file("a.jpg"), album_id="TRIP")
+        self.assertEqual(self.states()[-1], ("a.jpg", "done", "album_failed"))
+        self.assertIn("A_a", self.catalog_ids())
+        self.assertEqual(self.members("TRIP"), [])
 
     def test_a_file_gone_before_its_turn_fails_without_calling_icloud(self):
         path = self.file("a.jpg")

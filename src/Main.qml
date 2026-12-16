@@ -444,8 +444,10 @@ ApplicationWindow {
     Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.refreshNow() }
     Shortcut { sequence: "Shift+R"; enabled: !win.typing; onActivated: backend.toggleSyncPaused() }
     // Adding photos to iCloud (F3.7, Q29). Each way in refuses with the reason when uploads are off.
-    Shortcut { sequence: "Ctrl+Shift+I"; enabled: !win.typing; onActivated: backend.uploads.importFiles() }
-    Shortcut { sequences: [StandardKey.Paste]; enabled: !win.typing; onActivated: backend.uploads.paste() }
+    // Uploads go to the open album, otherwise the Library (Q29).
+    function uploadAlbum() { return backend.activeView === "album" ? backend.activeAlbumId : "" }
+    Shortcut { sequence: "Ctrl+Shift+I"; enabled: !win.typing; onActivated: backend.uploads.importFiles(win.uploadAlbum()) }
+    Shortcut { sequences: [StandardKey.Paste]; enabled: !win.typing; onActivated: backend.uploads.paste(win.uploadAlbum()) }
     Shortcut { sequences: [StandardKey.Undo]; enabled: !win.typing && backend.uploads.undoText !== ""; onActivated: backend.uploads.undo() }
     Shortcut {
         sequence: "P"
@@ -955,11 +957,11 @@ ApplicationWindow {
         } else if (actionId === "clearSelection") {
             backend.clearSelection()
         } else if (actionId === "import") {
-            backend.uploads.importFiles()
+            backend.uploads.importFiles(win.uploadAlbum())
         } else if (actionId === "importFolder") {
-            backend.uploads.importFolder()
+            backend.uploads.importFolder(win.uploadAlbum())
         } else if (actionId === "paste") {
-            backend.uploads.paste()
+            backend.uploads.paste(win.uploadAlbum())
         } else if (actionId === "retryUpload" || actionId === "discardUpload") {
             const uploadId = backend.uploads.uploadIdForAsset(photoContextMenu.targetCompositeKey.slice(7))
             if (uploadId > 0) {
@@ -992,17 +994,68 @@ ApplicationWindow {
         anchors.fill: parent
         z: 40
         property int itemCount: 0
-        onEntered: drag => {
-            if (drag.source || !drag.hasUrls)
-                drag.accepted = false
+        // The sidebar album under the pointer, if any: {albumId, title, kind}.
+        property var sidebarTarget: null
+        readonly property bool openAlbumShared: backend.activeView === "album"
+                                                && backend.sharedAlbums.some(a => a.albumId === backend.activeAlbumId)
+        function albumAt(x, y) {
+            for (const list of [userAlbumsListView, sharedAlbumsListView]) {
+                if (!list.visible)
+                    continue
+                const p = list.mapFromItem(uploadDrop, x, y)
+                if (p.x < 0 || p.y < 0 || p.x >= list.width || p.y >= list.height)
+                    continue
+                const row = list.itemAt(p.x, p.y + list.contentY)
+                if (row)
+                    return { albumId: row.modelData.albumId, title: row.modelData.title,
+                             kind: list === sharedAlbumsListView ? "shared" : (row.modelData.kind || "album"),
+                             expanded: !!row.modelData.expanded }
+            }
+            return null
+        }
+        function track(x, y) {
+            const t = albumAt(x, y)
+            if ((t ? t.albumId : "") !== (sidebarTarget ? sidebarTarget.albumId : ""))
+                sidebarTarget = t
+            // Hovering a closed folder opens it, so its albums can take the drop.
+            if (sidebarTarget && sidebarTarget.kind === "folder" && !sidebarTarget.expanded)
+                folderOpenTimer.restart()
             else
-                itemCount = drag.urls.length
+                folderOpenTimer.stop()
+        }
+        Timer {
+            id: folderOpenTimer
+            interval: 600
+            onTriggered: {
+                const t = uploadDrop.sidebarTarget
+                if (uploadDrop.containsDrag && t && t.kind === "folder" && !t.expanded) {
+                    backend.toggleAlbumFolder(t.albumId)
+                    uploadDrop.sidebarTarget = null
+                }
+            }
+        }
+        onEntered: drag => {
+            if (drag.source || !drag.hasUrls) {
+                drag.accepted = false
+                return
+            }
+            itemCount = drag.urls.length
+            track(drag.x, drag.y)
+        }
+        onPositionChanged: drag => track(drag.x, drag.y)
+        onExited: {
+            sidebarTarget = null
+            folderOpenTimer.stop()
         }
         onDropped: drop => {
+            const target = sidebarTarget
+            sidebarTarget = null
+            folderOpenTimer.stop()
             if (drop.source || !drop.hasUrls)
                 return
             drop.acceptProposedAction()
-            backend.uploads.addUrls(drop.urls)
+            // A shared album or a folder says why it can't take the files, and nothing is sent.
+            backend.uploads.addUrls(drop.urls, target ? target.albumId : win.uploadAlbum())
         }
         Rectangle {
             objectName: "uploadDropHint"
@@ -1023,13 +1076,26 @@ ApplicationWindow {
                 color: theme.accent
                 Label {
                     id: dropHintLabel
+                    objectName: "uploadDropHintLabel"
                     anchors.centerIn: parent
                     font.pixelSize: 13
                     font.bold: true
                     color: theme.accentForeground
                     textFormat: Text.PlainText
-                    text: backend.canUpload ? qsTr("Drop to add %Ln items to iCloud Photos", "", uploadDrop.itemCount)
-                                            : qsTr("Adding to iCloud is unavailable")
+                    text: {
+                        const t = uploadDrop.sidebarTarget
+                        if (!backend.canUpload)
+                            return qsTr("Adding to iCloud is unavailable")
+                        if ((t && t.kind === "shared") || (!t && uploadDrop.openAlbumShared))
+                            return qsTr("Shared albums can’t take photos from Chitra yet.")
+                        if (t && t.kind === "folder")
+                            return qsTr("Folders hold albums, not photos. Drop on an album inside it.")
+                        const album = t ? t.title : (win.uploadAlbum() !== "" ? backend.activeAlbumTitle : "")
+                        if (album !== "" && !backend.canAlbums)
+                            return qsTr("Adding to albums is unavailable")
+                        return album !== "" ? qsTr("Drop to add %Ln items to “%1”", "", uploadDrop.itemCount).arg(album)
+                                            : qsTr("Drop to add %Ln items to iCloud Photos", "", uploadDrop.itemCount)
+                    }
                 }
             }
         }
@@ -1398,6 +1464,7 @@ ApplicationWindow {
                             }
 
                             ListView {
+                                id: userAlbumsListView
                                 objectName: "userAlbumsList"
                                 visible: backend.userAlbums.length > 0
                                 interactive: false
@@ -1413,6 +1480,8 @@ ApplicationWindow {
                                     readonly property bool isFolder: modelData.kind === "folder"
                                     readonly property bool isActiveAlbum: backend.activeView === "album"
                                                                           && backend.activeAlbumId === modelData.albumId
+                                    readonly property bool isDropTarget: !isFolder && uploadDrop.containsDrag && uploadDrop.sidebarTarget !== null
+                                                                         && uploadDrop.sidebarTarget.albumId === modelData.albumId
                                     readonly property string coverKey: modelData.coverKey || ""
                                     property int thumbRetryRev: 0
                                     onCoverKeyChanged: thumbRetryRev = 0
@@ -1420,6 +1489,8 @@ ApplicationWindow {
                                     height: 34
                                     radius: Math.min(4, theme.radius)
                                     color: isActiveAlbum ? theme.colors.selection : "transparent"
+                                    border.width: isDropTarget ? 2 : 0
+                                    border.color: theme.accent
 
                                     Accessible.role: Accessible.Button
                                     Accessible.name: modelData.title
@@ -1498,11 +1569,19 @@ ApplicationWindow {
 
                                     MouseArea {
                                         anchors.fill: parent
-                                        onClicked: {
-                                            if (userAlbumDelegate.isFolder)
+                                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                        onClicked: mouse => {
+                                            if (mouse.button === Qt.RightButton) {
+                                                if (!userAlbumDelegate.isFolder && backend.canUpload && backend.canAlbums) {
+                                                    const p = mapToItem(null, mouse.x, mouse.y)
+                                                    albumContextMenu.albumId = userAlbumDelegate.modelData.albumId
+                                                    albumContextMenu.openAt(p.x, p.y, false, null)
+                                                }
+                                            } else if (userAlbumDelegate.isFolder) {
                                                 backend.toggleAlbumFolder(userAlbumDelegate.modelData.albumId)
-                                            else
+                                            } else {
                                                 backend.openAlbum(userAlbumDelegate.modelData.sourceId, userAlbumDelegate.modelData.albumId)
+                                            }
                                         }
                                     }
                                 }
@@ -1520,6 +1599,7 @@ ApplicationWindow {
                             }
 
                             ListView {
+                                id: sharedAlbumsListView
                                 objectName: "sharedAlbumsList"
                                 visible: backend.sharedAlbums.length > 0
                                 interactive: false
@@ -1907,7 +1987,7 @@ ApplicationWindow {
                                     ToolTip.visible: hovered
                                     ToolTip.delay: 400
                                     ToolTip.text: qsTr("Add photos and videos to iCloud (Ctrl+Shift+I)")
-                                    onClicked: backend.uploads.importFiles()
+                                    onClicked: backend.uploads.importFiles(win.uploadAlbum())
                                 }
 
                                 SecondaryButton {
@@ -4840,6 +4920,29 @@ ApplicationWindow {
         property int multiCount: 0
         items: opened ? win.buildContextMenuItems() : []
         onTriggered: function(actionId) { win.handleContextMenuAction(actionId) }
+    }
+
+    // An album's own ways in (Q29): its sidebar row's context menu.
+    PhotoContextMenu {
+        id: albumContextMenu
+        objectName: "albumContextMenu"
+        parent: Overlay.overlay
+        themeObj: theme
+        rightToLeft: win.rightToLeft
+        property string albumId: ""
+        items: [
+            { id: "addPhotos", text: qsTr("Add Photos…") },
+            { id: "addFolder", text: qsTr("Add Folder…") },
+            { id: "pasteIntoAlbum", text: qsTr("Paste into Album") }
+        ]
+        onTriggered: function(actionId) {
+            if (actionId === "addPhotos")
+                backend.uploads.importFiles(albumId)
+            else if (actionId === "addFolder")
+                backend.uploads.importFolder(albumId)
+            else if (actionId === "pasteIntoAlbum")
+                backend.uploads.paste(albumId)
+        }
     }
 
     // The mouse's back and forward side buttons, anywhere in the window, as in a browser.

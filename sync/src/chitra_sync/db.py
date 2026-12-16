@@ -1202,6 +1202,20 @@ class SyncDatabase:
                              "state": state, "error_code": ""})
         return rows
 
+    def upload_album(self, album_id: str) -> bool:
+        """Whether uploads may target this album: a live user album (not a folder) of the Personal library."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM albums WHERE source_id = 'icloud' AND album_id = ? AND kind = 'album'"
+                " AND is_deleted = 0 AND zone_name = 'PrimarySync'", (album_id,)).fetchone()
+        return row is not None
+
+    def add_album_member(self, album_id: str, asset_id: str) -> None:
+        now_ms = int(time.time() * 1000)
+        with self._write() as cur:
+            cur.execute("INSERT OR IGNORE INTO album_assets (source_id, album_id, asset_id, position, added_epoch_ms)"
+                        " VALUES ('icloud', ?, ?, 1024, ?)", (album_id, asset_id, now_ms))
+
     def pending_uploads(self) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute(

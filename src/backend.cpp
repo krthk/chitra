@@ -257,12 +257,12 @@ void Backend::initialize(bool autoStartICloud) {
             performBatchExport(m_pendingExportAssets, path);
             m_pendingExportAssets.clear();
         } else if (purpose == PickerPurpose::ImportFolder) {
-            m_uploads->addPaths({path});
+            m_uploads->addPicked({path});
         }
     });
     connect(m_filePicker, &FilePicker::filesPicked, this, [this](const QStringList &paths) {
         m_pickerPurpose = PickerPurpose::None;
-        m_uploads->addPaths(paths);
+        m_uploads->addPicked(paths);
     });
     connect(m_filePicker, &FilePicker::savePathPicked, this, [this](const QString &path) {
         const PickerPurpose purpose = m_pickerPurpose;
@@ -299,6 +299,24 @@ void Backend::initialize(bool autoStartICloud) {
             [this] {
                 m_pickerPurpose = PickerPurpose::ImportFolder;
                 m_filePicker->pickDirectory(tr("Add Folder to iCloud"));
+            },
+            [this](const QString &albumId, QString *why) -> QString {
+                const QString cannot = tr("This album can’t take photos. Choose an album of your own.");
+                for (const AlbumInfo &a : std::as_const(m_albums)) {
+                    if (a.albumId != albumId)
+                        continue;
+                    if (a.kind == QLatin1String("shared"))
+                        *why = tr("Shared albums can’t take photos from Chitra yet.");
+                    else if (a.kind == QLatin1String("folder"))
+                        *why = tr("Folders hold albums, not photos. Drop on an album inside it.");
+                    else if (a.sourceId != QLatin1String("icloud") || !canAlbums())
+                        *why = cannot;
+                    else
+                        return a.title.isEmpty() ? tr("Untitled Album") : a.title;
+                    return {};
+                }
+                *why = cannot;
+                return {};
             },
         });
     m_uploads->setSource(m_icloudSource.get());
