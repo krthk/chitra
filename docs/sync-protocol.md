@@ -227,7 +227,11 @@ pending work survives restarts, crashes and lost sessions.
   command (`invalid_request`); the UI filters first. Without `canUpload` the reply is
   `writes_unavailable`.
 - **Order and pace**: one file at a time, oldest first, into the Personal library
-  (`PrimarySync`), even for Shared Library users. Only while `canUpload` holds.
+  (`PrimarySync`), even for Shared Library users. Only while `canUpload` holds. The next
+  file waits, still `queued` and with no new `upload_state`, while the user waits for a
+  download: `display`, `original` or `video` fetches, or thumbnails asked for with
+  `priority: "high"`, queued or running. It starts once they finish or are cancelled.
+  The file already uploading always finishes; `normal` fetches never hold the queue.
 - **States** (`upload_state.state`): `uploading`; `done` and `duplicate` (with the
   `asset_id` iCloud holds; the row and placeholder are gone); `failed` (with `code`
   `upload_failed` or `file_missing`; waits for `upload_retry` or `upload_discard`);
