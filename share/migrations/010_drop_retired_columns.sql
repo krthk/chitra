@@ -19,3 +19,6 @@ DELETE FROM assets WHERE source_id IN (SELECT source_id FROM sources WHERE kind 
 DELETE FROM masters WHERE source_id IN (SELECT source_id FROM sources WHERE kind = 'local');
 DELETE FROM sync_zones WHERE source_id IN (SELECT source_id FROM sources WHERE kind = 'local');
 DELETE FROM sources WHERE kind = 'local';
+
+-- assets.local_path only ever named a file in one of those folders.
+ALTER TABLE assets DROP COLUMN local_path;

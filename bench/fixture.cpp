@@ -436,8 +436,8 @@ bool generateFixture(const FixtureOptions &opts, FixtureStats *stats, QString *e
     Stmt asset(db,
                "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, tz_offset_sec, "
                "local_day, added_epoch_ms, is_favorite, is_hidden, is_deleted, is_live_photo, has_adjustments, "
-               "edited_checksum, local_path, duration_ms, media_kinds) "
-               "VALUES ('icloud', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, '', ?14, ?15);");
+               "edited_checksum, duration_ms, media_kinds) "
+               "VALUES ('icloud', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15);");
     Stmt cache(db,
                "INSERT INTO cache_entries (cache_key, tier, rel_path, size_bytes, last_access_epoch_ms) "
                "VALUES (?1, ?2, ?3, ?4, ?5);");
@@ -590,8 +590,8 @@ bool generateFixture(const FixtureOptions &opts, FixtureStats *stats, QString *e
         Stmt sharedAsset(db,
                          "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, "
                          "tz_offset_sec, local_day, added_epoch_ms, is_favorite, is_hidden, is_deleted, "
-                         "is_live_photo, has_adjustments, edited_checksum, local_path, duration_ms, media_kinds) "
-                         "VALUES ('icloud_shared', ?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 0, 0, ?8, 0, '', '', ?9, ?10);");
+                         "is_live_photo, has_adjustments, edited_checksum, duration_ms, media_kinds) "
+                         "VALUES ('icloud_shared', ?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 0, 0, ?8, 0, '', ?9, ?10);");
         Stmt sharedSource(db,
                           "INSERT OR REPLACE INTO sources (source_id, kind, label, config_json, last_opened_epoch_ms) "
                           "VALUES ('icloud_shared', 'icloud_shared', 'Shared Albums', '{}', 0);");

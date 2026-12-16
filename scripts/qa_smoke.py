@@ -25,20 +25,25 @@ def write_solid_png(path: Path, width: int, height: int, rgb: tuple[int, int, in
     path.write_bytes(png)
 
 
-def seed_catalog(data_home: Path, photo: Path) -> None:
-    """A catalog at the shipped schema holding one photo drawn straight from `photo`."""
+def seed_catalog(data_home: Path, cache_home: Path, photo: Path) -> None:
+    """A catalog at the shipped schema holding one photo whose thumbnail is cached, as after a sync."""
     db_path = data_home / "chitra/catalog.db"
     db_path.parent.mkdir(parents=True, mode=0o700)
+    thumb = cache_home / "chitra/thumb/smoke.png"
+    thumb.parent.mkdir(parents=True)
+    thumb.write_bytes(photo.read_bytes())
     steps = sorted((ROOT / "share/migrations").glob("[0-9][0-9][0-9]_*.sql"))
     conn = sqlite3.connect(db_path)
     for step in steps:
         conn.executescript(step.read_text())
-    conn.execute(f"PRAGMA user_version = {len(steps)}")
+    conn.execute(f"PRAGMA user_version = {int(steps[-1].name[:3])}")
     conn.execute("INSERT INTO sources (source_id, kind, label) VALUES ('icloud', 'icloud', 'iCloud Photos')")
-    conn.execute("INSERT INTO masters (source_id, master_id, filename, width, height) "
-                 "VALUES ('icloud', 'smoke', 'smoke-red.png', 160, 120)")
-    conn.execute("INSERT INTO assets (source_id, asset_id, master_id, capture_epoch_ms, local_day, local_path) "
-                 "VALUES ('icloud', 'smoke', 'smoke', 1765000000000, 20251206, ?)", (str(photo),))
+    conn.execute("INSERT INTO masters (source_id, master_id, filename, width, height, thumb_checksum) "
+                 "VALUES ('icloud', 'smoke', 'smoke-red.png', 160, 120, 't-smoke')")
+    conn.execute("INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, local_day) "
+                 "VALUES ('icloud', 'smoke', 'PrimarySync', 'smoke', 1765000000000, 20251206)")
+    conn.execute("INSERT INTO cache_entries (cache_key, tier, rel_path, size_bytes) VALUES (?, 'thumb', ?, ?)",
+                 ("t-smoke", "thumb/smoke.png", thumb.stat().st_size))
     conn.commit()
     conn.close()
 
@@ -140,7 +145,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="chitra-smoke-fixture-") as fixture_tmp:
         fixture_dir = Path(fixture_tmp)
         write_solid_png(fixture_dir / "smoke-red.png", 160, 120, (0xD0, 0x20, 0x40))
-        seed_catalog(fixture_dir / "data", fixture_dir / "smoke-red.png")
+        seed_catalog(fixture_dir / "data", fixture_dir / "cache", fixture_dir / "smoke-red.png")
         base_env = dict(os.environ, OMARCHY_LOOK_SIZE="960x640", OMARCHY_LOOK_DELAY_MS="1200")
 
         def launch(screenshot: Path, extra_env: dict[str, str]) -> subprocess.CompletedProcess:
@@ -161,7 +166,7 @@ def main() -> int:
 
         # Default launch: the (empty, offline) iCloud library in the sandbox qa.py set up.
         launch(default_shot, {})
-        # The fixture render: the seeded one-photo catalog, the only offline way to feed it real pixels.
+        # The fixture render: a seeded one-photo catalog with its thumbnail cached, as sync leaves it.
         launch(shot, {"XDG_DATA_HOME": str(fixture_dir / "data"), "XDG_CACHE_HOME": str(fixture_dir / "cache")})
 
     is_offscreen = "offscreen" in os.environ.get("QT_QPA_PLATFORM", "").lower()

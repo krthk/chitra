@@ -55,6 +55,8 @@
 #include "thumbimageprovider.h"
 #include "translator.h"
 
+#include "fixture_assets.h"
+
 namespace {
 
 bool isOffscreenPlatform() {
@@ -570,14 +572,15 @@ bool seedMultiYearCatalog(const QString &dataDir, const QString &rootDir) {
     if (!db.open())
         return false;
     chitra::SourceInfo source;
-    source.sourceId = "local:qa";
-    source.kind = "local";
-    source.label = "Synthetic QA";
+    source.sourceId = "icloud";
+    source.kind = "icloud";
+    source.label = "iCloud Photos";
     source.configJson = "{}";
     if (!db.upsertSource(source))
         return false;
 
     QVector<chitra::LightAsset> assets;
+    QHash<QString, QString> files;
     assets.reserve(108 * 6);
     for (QDate month(2018, 1, 15); month <= QDate(2026, 12, 15); month = month.addMonths(1)) {
         const QString prefix = month.toString("yyyy-MM");
@@ -590,16 +593,16 @@ bool seedMultiYearCatalog(const QString &dataDir, const QString &rootDir) {
             a.sourceId = source.sourceId;
             a.assetId = prefix + "-" + QString::number(i);
             a.filename = a.assetId + ".png";
-            a.localPath = path;
             a.localDay = month.year() * 10000 + month.month() * 100 + 15;
             a.captureEpochMs = QDateTime(month, QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch() - i * 1000;
-            a.flags = chitra::FlagLocal | (i == 0 ? chitra::FlagFavorite : 0);
+            a.flags = i == 0 ? chitra::FlagFavorite : chitra::FlagNone;
             a.width = 96;
             a.height = 72;
+            files.insert(a.assetId, path);
             assets.push_back(a);
         }
     }
-    return db.syncLocalAssets(source.sourceId, assets);
+    return fixtures::seedAssets(db, source.sourceId, assets, files);
 }
 
 // A small library spanning only 2023..2025 (like a single album): with so few years, each
@@ -609,9 +612,9 @@ bool seedFewYearsCatalog(const QString &dataDir, const QString &rootDir) {
     if (!db.open())
         return false;
     chitra::SourceInfo source;
-    source.sourceId = "local:qa";
-    source.kind = "local";
-    source.label = "Synthetic QA";
+    source.sourceId = "icloud";
+    source.kind = "icloud";
+    source.label = "iCloud Photos";
     source.configJson = "{}";
     if (!db.upsertSource(source))
         return false;
@@ -619,22 +622,22 @@ bool seedFewYearsCatalog(const QString &dataDir, const QString &rootDir) {
     if (!saveSolidPng(path, QColor("#208050")))
         return false;
     QVector<chitra::LightAsset> assets;
+    QHash<QString, QString> files;
     for (QDate month(2023, 6, 15); month <= QDate(2025, 4, 15); month = month.addMonths(2)) {
         for (int i = 0; i < 3; ++i) {
             chitra::LightAsset a;
             a.sourceId = source.sourceId;
             a.assetId = month.toString("yyyy-MM") + "-" + QString::number(i);
             a.filename = a.assetId + ".png";
-            a.localPath = path;
             a.localDay = month.year() * 10000 + month.month() * 100 + 15;
             a.captureEpochMs = QDateTime(month, QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch() - i * 1000;
-            a.flags = chitra::FlagLocal;
             a.width = 96;
             a.height = 72;
+            files.insert(a.assetId, path);
             assets.push_back(a);
         }
     }
-    return db.syncLocalAssets(source.sourceId, assets);
+    return fixtures::seedAssets(db, source.sourceId, assets, files);
 }
 
 // 12 iCloud photos from Nov 2026 with blue cached thumbnails and no favorites.
@@ -672,7 +675,7 @@ bool seedCachedICloudPhotos(const QString &dataDir, const QString &rootDir) {
         cloud.push_back(a);
     }
 
-    return db.syncLocalAssets(icloud.sourceId, cloud);
+    return fixtures::seedAssets(db, icloud.sourceId, cloud);
 }
 
 // F0.8c fixture: 4 iCloud photos from Nov 2026 (green cached thumbnails) and 4 from
@@ -721,7 +724,7 @@ bool seedCappedICloud(const QString &dataDir, const QString &rootDir) {
                     oldThumbs << path;
             }
         }
-        if (!db.syncLocalAssets("icloud", assets))
+        if (!fixtures::seedAssets(db, "icloud", assets))
             return false;
     }
     QSettings settings(QDir(dataDir).filePath("settings.ini"), QSettings::IniFormat);
@@ -749,9 +752,9 @@ bool seedZoomCatalog(const QString &dataDir, const QString &rootDir) {
     if (!db.open())
         return false;
     chitra::SourceInfo source;
-    source.sourceId = "local:qa";
-    source.kind = "local";
-    source.label = "Synthetic QA";
+    source.sourceId = "icloud";
+    source.kind = "icloud";
+    source.label = "iCloud Photos";
     source.configJson = "{}";
     if (!db.upsertSource(source))
         return false;
@@ -779,20 +782,17 @@ bool seedZoomCatalog(const QString &dataDir, const QString &rootDir) {
     zoom.sourceId = source.sourceId;
     zoom.assetId = "zoom-0";
     zoom.filename = "zoom.png";
-    zoom.localPath = bigPath;
     zoom.localDay = 20240615;
     zoom.captureEpochMs = QDateTime(QDate(2024, 6, 15), QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch();
-    zoom.flags = chitra::FlagLocal;
     zoom.width = 2400;
     zoom.height = 1600;
     chitra::LightAsset other = zoom;
     other.assetId = "other-0";
     other.filename = "other.png";
-    other.localPath = smallPath;
     other.captureEpochMs -= 1000;
     other.width = 96;
     other.height = 72;
-    return db.syncLocalAssets(source.sourceId, {zoom, other});
+    return fixtures::seedAssets(db, source.sourceId, {zoom, other}, {{zoom.assetId, bigPath}, {other.assetId, smallPath}});
 }
 
 // Three iCloud photos on one day: the newest in Lisbon with an iPhone's EXIF in its thumbnail
@@ -848,7 +848,7 @@ bool seedInfoCatalog(const QString &dataDir, const QString &rootDir) {
         if (cache.storeBytes(a.thumbChecksum, chitra::CacheTier::Thumb, "jpg", jpeg).isEmpty())
             return false;
     }
-    return db.syncLocalAssets("icloud", assets) && db.setAssetLocation("icloud", "info-0", 38.7139, -9.1334);
+    return fixtures::seedAssets(db, "icloud", assets) && db.setAssetLocation("icloud", "info-0", 38.7139, -9.1334);
 }
 
 } // namespace
@@ -908,18 +908,23 @@ static bool execCatalog(const QString &dataDir, const QByteArray &sql) {
 // seedMultiYearCatalog, last looked at when added times were 1000, with one photo added since.
 static bool seedOneNewPhoto(const QString &dataDir, const QString &rootDir) {
     return seedMultiYearCatalog(dataDir, rootDir)
-        && execCatalog(dataDir, "INSERT INTO sources (source_id, kind, label, config_json, last_opened_epoch_ms) "
-                                "  VALUES ('icloud', 'icloud', 'iCloud Photos', '{}', 1000);"
+        && execCatalog(dataDir, "UPDATE sources SET last_opened_epoch_ms = 1000 WHERE source_id = 'icloud';"
                                 "UPDATE assets SET added_epoch_ms = 500;"
                                 "UPDATE assets SET added_epoch_ms = 2000 WHERE asset_id = '2026-12-0';");
 }
 
-// A photo newer than everything in seedMultiYearCatalog.
+// A photo newer than everything in seedMultiYearCatalog, synced with its thumbnail.
 static bool addNewestPhoto(const QString &dataDir, const QByteArray &id, int day, int addedMs) {
-    return execCatalog(dataDir, "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, "
-                                "  local_day, added_epoch_ms) VALUES ('local:qa', '" + id + "', '', '', "
+    const QString relPath = QStringLiteral("thumb/new-%1.png").arg(QString::fromUtf8(id));
+    const QString thumb = QDir(dataDir).filePath("../cache/" + relPath);
+    return QDir().mkpath(QFileInfo(thumb).absolutePath()) && saveSolidPng(thumb, QColor("#208050"))
+        && execCatalog(dataDir, "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, "
+                                "  local_day, added_epoch_ms) VALUES ('icloud', '" + id + "', '', '', "
                                 + QByteArray::number(1797336000000LL + (day - 15) * 86400000LL) + ", "
-                                + QByteArray::number(20261200 + day) + ", " + QByteArray::number(addedMs) + ");");
+                                + QByteArray::number(20261200 + day) + ", " + QByteArray::number(addedMs) + ");"
+                                "INSERT INTO cache_entries (cache_key, tier, rel_path, size_bytes) VALUES ('icloud|"
+                                + id + "', 'thumb', '" + relPath.toUtf8() + "', "
+                                + QByteArray::number(QFileInfo(thumb).size()) + ");");
 }
 
 static qint64 storedNewCutoff(const QString &dataDir) {
@@ -960,9 +965,8 @@ for line in sys.stdin:
 // seedMultiYearCatalog as the iCloud library of the account that signed in first.
 static bool seedICloudLibrary(const QString &dataDir, const QString &rootDir) {
     return seedMultiYearCatalog(dataDir, rootDir)
-        && execCatalog(dataDir, "UPDATE assets SET source_id = 'icloud'; UPDATE masters SET source_id = 'icloud';"
-                                "UPDATE sources SET source_id = 'icloud', kind = 'icloud', label = 'iCloud Photos', "
-                                "  last_opened_epoch_ms = 1000, account_id = 'first';");
+        && execCatalog(dataDir, "UPDATE sources SET last_opened_epoch_ms = 1000, account_id = 'first' "
+                                "WHERE source_id = 'icloud';");
 }
 
 // A sidecar whose cached session belongs to another account than the library. The first
@@ -1222,7 +1226,7 @@ private slots:
             auto *tile = ui.visibleTile(key);
             return tile && mapProperty(tile, "tileData").value("isNew").toBool();
         };
-        const QString first = QStringLiteral("local:qa|2026-12-0");
+        const QString first = QStringLiteral("icloud|2026-12-0");
         auto *badge = named(ui.root, "newPhotosBadge");
         auto *grid = named(ui.root, "gridList");
         auto *timer = ui.window->findChild<QObject *>("newestSeenTimer");
@@ -1230,7 +1234,7 @@ private slots:
         QTRY_VERIFY(badge->isVisible());
         QCOMPARE(badge->property("text").toString(), QString("1 new"));
         QTRY_VERIFY(isNew(first));
-        QVERIFY(!isNew("local:qa|2026-12-1"));
+        QVERIFY(!isNew("icloud|2026-12-1"));
         QCOMPARE(storedNewCutoff(dataDir), 1000); // launching alone doesn't count as looking
         QVERIFY(ui.snapshot("badge"));
 
@@ -1253,7 +1257,7 @@ private slots:
 
         // One that arrives while scrolled back in time stays new until its place is on screen.
         pressKey(ui.window, Qt::Key_End);
-        QTRY_VERIFY(ui.visibleTile("local:qa|2018-01-5"));
+        QTRY_VERIFY(ui.visibleTile("icloud|2018-01-5"));
         QVERIFY(addNewestPhoto(dataDir, "later", 16, 3000));
         ui.backend->refreshNow();
         QTRY_VERIFY(badge->isVisible());
@@ -1263,31 +1267,31 @@ private slots:
         QCOMPARE(storedNewCutoff(dataDir), 2000);
 
         click(ui.window, badge);
-        QTRY_VERIFY(isNew("local:qa|later"));
+        QTRY_VERIFY(isNew("icloud|later"));
         QVERIFY(!isNew(first));
         QTRY_COMPARE(storedNewCutoff(dataDir), 3000);
         QVERIFY(badge->isVisible());
 
         // Another arrives after the look, then the window is focused again: only it is new.
         pressKey(ui.window, Qt::Key_End);
-        QTRY_VERIFY(!ui.visibleTile("local:qa|later"));
+        QTRY_VERIFY(!ui.visibleTile("icloud|later"));
         QVERIFY(addNewestPhoto(dataDir, "latest", 17, 4000));
         ui.backend->refreshNow();
         QTRY_COMPARE(badge->property("text").toString(), QString("2 new"));
         ui.backend->onWindowActivated();
         QTRY_COMPARE(badge->property("text").toString(), QString("1 new"));
         pressKey(ui.window, Qt::Key_Home);
-        QTRY_VERIFY(isNew("local:qa|latest"));
-        QVERIFY(!isNew("local:qa|later"));
+        QTRY_VERIFY(isNew("icloud|latest"));
+        QVERIFY(!isNew("icloud|later"));
         QTRY_COMPARE(storedNewCutoff(dataDir), 4000);
         ui.backend->onWindowActivated();
-        QVERIFY(!badge->isVisible() && !isNew("local:qa|latest"));
+        QVERIFY(!badge->isVisible() && !isNew("icloud|latest"));
 
         // One that arrives with the top on screen is shown there, and seen.
         QVERIFY(grid->property("atYBeginning").toBool());
         QVERIFY(addNewestPhoto(dataDir, "live", 18, 5000));
         ui.backend->refreshNow();
-        QTRY_VERIFY(isNew("local:qa|live"));
+        QTRY_VERIFY(isNew("icloud|live"));
         QTRY_COMPARE(storedNewCutoff(dataDir), 5000);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
@@ -1322,7 +1326,7 @@ private slots:
         QTRY_COMPARE(ui.backend->totalCount(), 3);
         QCOMPARE(named(ui.root, "viewHeading")->property("text").toString(), QString("Panoramas"));
         QVERIFY(named(ui.root, "mediaType_panoramas")->property("isActive").toBool());
-        ui.verifyTileRenderedColor("local:qa|2019-03-0", isRedPixel, "panorama tile red");
+        ui.verifyTileRenderedColor("icloud|2019-03-0", isRedPixel, "panorama tile red");
         QVERIFY(ui.snapshot("panoramas"));
 
         // Keyboard: Tab moves to the next row; Return opens it and hands focus to the grid,
@@ -1426,7 +1430,7 @@ private slots:
         QCOMPARE(ui.backend->activeView(), QString("recent"));
         QTRY_COMPARE(ui.backend->totalCount(), 3);
         QCOMPARE(named(ui.root, "viewHeading")->property("text").toString(), QString("Recently Added"));
-        ui.verifyTileRenderedColor("local:qa|2019-03-0", isRedPixel, "recently added tile red");
+        ui.verifyTileRenderedColor("icloud|2019-03-0", isRedPixel, "recently added tile red");
         QVERIFY(ui.snapshot("recent"));
 
         // Edited by keyboard: a focused row owns Return, not the grid's open-photo shortcut.
@@ -1443,7 +1447,7 @@ private slots:
     void newPhotosBadgeJumpsFromAnyView() {
         UiHarness ui;
         QVERIFY(ui.init("new-photos-jump", "en", false, seedOneNewPhoto));
-        const QString first = QStringLiteral("local:qa|2026-12-0");
+        const QString first = QStringLiteral("icloud|2026-12-0");
         auto *badge = named(ui.root, "newPhotosBadge");
         QVERIFY(badge);
 
@@ -1480,7 +1484,7 @@ private slots:
         pressKey(ui.window, Qt::Key_Space);
         QCOMPARE(ui.backend->activeView(), QString("all"));
         QVERIFY(!ui.backend->viewerOpen());
-        QTRY_VERIFY(ui.visibleTile("local:qa|2026-12-0"));
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0"));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
@@ -1520,8 +1524,8 @@ private slots:
         click(ui.window, status); // The icon closes what it opened.
         QTRY_VERIFY(!popup->property("visible").toBool());
         QVERIFY(!status->hasActiveFocus());
-        QTRY_VERIFY(ui.visibleTile("local:qa|2026-12-0"));
-        click(ui.window, ui.visibleTile("local:qa|2026-12-0"));
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0"));
+        click(ui.window, ui.visibleTile("icloud|2026-12-0"));
         pressKey(ui.window, Qt::Key_Return);
         QVERIFY2(ui.backend->syncPaused(), "Return toggled the previously clicked sync control instead of opening the selected photo");
         QTRY_VERIFY(ui.backend->viewerOpen());
@@ -1636,10 +1640,10 @@ private slots:
         QTRY_VERIFY(popup->property("opened").toBool());
         QVERIFY(!refresh->isVisible() && downloadNote->isVisible());
         QVERIFY(ui.snapshot("paused"));
-        QTRY_VERIFY(ui.visibleTile("local:qa|2026-12-0"));
-        click(ui.window, ui.visibleTile("local:qa|2026-12-0"));
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0"));
+        click(ui.window, ui.visibleTile("icloud|2026-12-0"));
         QTRY_VERIFY(!popup->property("visible").toBool());
-        click(ui.window, ui.visibleTile("local:qa|2026-12-0"));
+        click(ui.window, ui.visibleTile("icloud|2026-12-0"));
         pressKey(ui.window, Qt::Key_Return);
         QTRY_VERIFY(ui.backend->viewerOpen());
         QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("2026-12-0"));
@@ -2001,7 +2005,7 @@ private slots:
             auto *marchItem = ui.scrollScrubberToMonth(2019, 3);
             QVERIFY2(marchItem != nullptr, "Could not scroll scrubber rail to March 2019");
             click(ui.window, marchItem);
-            ui.verifyTileRenderedColor("local:qa|2019-03-0", isRedPixel, "March 2019 red");
+            ui.verifyTileRenderedColor("icloud|2019-03-0", isRedPixel, "March 2019 red");
             QTRY_VERIFY(ui.findMonthDelegate(2019, 3) && ui.findMonthDelegate(2019, 3)->property("isActiveMonth").toBool());
             QVERIFY(ui.snapshot(shotSuffix));
 
@@ -2069,19 +2073,19 @@ private slots:
         QTRY_VERIFY(grid->property("atYBeginning").toBool());
         resizeTo(QSize(760, 540));
         QTRY_VERIFY(grid->property("atYBeginning").toBool());
-        QTRY_VERIFY(ui.visibleTile("local:qa|2026-12-0") != nullptr);
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0") != nullptr);
 
         // Deep in the library: jump to March 2019, select two photos, focus one of them.
         resizeTo(QSize(1400, 900));
         auto *march = ui.scrollScrubberToMonth(2019, 3);
         QVERIFY(march);
         click(ui.window, march);
-        QTRY_VERIFY(ui.visibleTile("local:qa|2019-03-0") != nullptr);
+        QTRY_VERIFY(ui.visibleTile("icloud|2019-03-0") != nullptr);
         QTRY_VERIFY(!grid->property("moving").toBool());
-        click(ui.window, ui.visibleTile("local:qa|2019-03-1"), Qt::ControlModifier);
-        click(ui.window, ui.visibleTile("local:qa|2019-03-2"), Qt::ControlModifier);
+        click(ui.window, ui.visibleTile("icloud|2019-03-1"), Qt::ControlModifier);
+        click(ui.window, ui.visibleTile("icloud|2019-03-2"), Qt::ControlModifier);
         QCOMPARE(ui.backend->selectedCount(), 2);
-        QCOMPARE(model->compositeKeyAt(ui.backend->focusedIndex()), QString("local:qa|2019-03-2"));
+        QCOMPARE(model->compositeKeyAt(ui.backend->focusedIndex()), QString("icloud|2019-03-2"));
 
         int previousColumns = gridArea->property("computedColumns").toInt();
         for (const QSize size : {QSize(760, 540), QSize(1700, 1000), QSize(1000, 700), QSize(1400, 900)}) {
@@ -2090,12 +2094,12 @@ private slots:
             QVERIFY2(columns != previousColumns, "each size must change the column count");
             QCOMPARE(model->columns(), columns);
             previousColumns = columns;
-            ui.verifyTileRenderedColor("local:qa|2019-03-0", isRedPixel, "March 2019 anchor after resize");
-            QVERIFY(ui.visibleTile("local:qa|2019-03-2") != nullptr); // the focused photo
-            QCOMPARE(model->compositeKeyAt(ui.backend->focusedIndex()), QString("local:qa|2019-03-2"));
+            ui.verifyTileRenderedColor("icloud|2019-03-0", isRedPixel, "March 2019 anchor after resize");
+            QVERIFY(ui.visibleTile("icloud|2019-03-2") != nullptr); // the focused photo
+            QCOMPARE(model->compositeKeyAt(ui.backend->focusedIndex()), QString("icloud|2019-03-2"));
             QCOMPARE(ui.backend->selectedCount(), 2);
-            QVERIFY(ui.backend->isSelected(model->indexForKey("local:qa|2019-03-1")));
-            QVERIFY(ui.backend->isSelected(model->indexForKey("local:qa|2019-03-2")));
+            QVERIFY(ui.backend->isSelected(model->indexForKey("icloud|2019-03-1")));
+            QVERIFY(ui.backend->isSelected(model->indexForKey("icloud|2019-03-2")));
             QVERIFY(ui.snapshot(QString("%1x%2").arg(size.width()).arg(size.height())));
         }
         QCOMPARE(resets.count(), 0);
@@ -2114,19 +2118,19 @@ private slots:
         auto *marchItem = ui.scrollScrubberToMonth(2019, 3);
         QVERIFY(marchItem);
         click(ui.window, marchItem);
-        QTRY_VERIFY(ui.visibleTile("local:qa|2019-03-0"));
-        QTRY_VERIFY(ui.visibleTile("local:qa|2019-03-2"));
+        QTRY_VERIFY(ui.visibleTile("icloud|2019-03-0"));
+        QTRY_VERIFY(ui.visibleTile("icloud|2019-03-2"));
 
         // Click -> Shift+Click (3 selected) -> Ctrl+Click middle (2 selected)
-        click(ui.window, ui.visibleTile("local:qa|2019-03-0"));
+        click(ui.window, ui.visibleTile("icloud|2019-03-0"));
         const int firstIndex = ui.backend->focusedIndex();
-        click(ui.window, ui.visibleTile("local:qa|2019-03-2"), Qt::ShiftModifier);
+        click(ui.window, ui.visibleTile("icloud|2019-03-2"), Qt::ShiftModifier);
         QCOMPARE(ui.backend->selectedCount(), 3);
         QVERIFY(ui.backend->isSelected(firstIndex));
         QVERIFY(ui.backend->isSelected(firstIndex + 1));
         QVERIFY(ui.backend->isSelected(firstIndex + 2));
 
-        click(ui.window, ui.visibleTile("local:qa|2019-03-1"), Qt::ControlModifier);
+        click(ui.window, ui.visibleTile("icloud|2019-03-1"), Qt::ControlModifier);
         QCOMPARE(ui.backend->selectedCount(), 2);
         QVERIFY(!ui.backend->isSelected(firstIndex + 1));
 
@@ -2157,7 +2161,7 @@ private slots:
         QTRY_COMPARE(ui.backend->selectedCount(), 0);
 
         // Double-click opens full-window viewer.
-        doubleClick(ui.window, ui.visibleTile("local:qa|2019-03-0"));
+        doubleClick(ui.window, ui.visibleTile("icloud|2019-03-0"));
         QTRY_VERIFY(ui.backend->viewerOpen());
         QCOMPARE(ui.backend->viewerAsset().value("filename").toString(), QString("2019-03-0.png"));
         auto *viewerImg = named(ui.root, "viewerImage");
@@ -2221,25 +2225,25 @@ private slots:
         auto *marchItem = ui.scrollScrubberToMonth(2019, 3);
         QVERIFY(marchItem);
         click(ui.window, marchItem);
-        QTRY_VERIFY(ui.visibleTile("local:qa|2019-03-0"));
-        QTRY_VERIFY(ui.visibleTile("local:qa|2019-03-2"));
+        QTRY_VERIFY(ui.visibleTile("icloud|2019-03-0"));
+        QTRY_VERIFY(ui.visibleTile("icloud|2019-03-2"));
         auto *grid = named(ui.root, "gridList");
         QVERIFY(grid);
         const qreal contentY = grid->property("contentY").toReal();
 
-        // The local fixture's files are the photos themselves (the seed names them by month).
-        QPoint end = pressAndDrag(ui.window, ui.visibleTile("local:qa|2019-03-1"), QPoint(60, 40));
+        // A downloaded photo goes out as a staged copy under its catalog filename.
+        QPoint end = pressAndDrag(ui.window, ui.visibleTile("icloud|2019-03-1"), QPoint(60, 40));
         QTRY_COMPARE(launched.size(), 1);
-        QCOMPARE(launched.at(0), QStringList({"2019-03.png"}));
+        QCOMPARE(launched.at(0), QStringList({"2019-03-1.png"}));
         QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, end);
         QCOMPARE(grid->property("contentY").toReal(), contentY);
         QCOMPARE(ui.backend->selectedCount(), 0);
         QVERIFY(!ui.backend->dragOutPreparing());
 
-        click(ui.window, ui.visibleTile("local:qa|2019-03-0"), Qt::ControlModifier);
-        click(ui.window, ui.visibleTile("local:qa|2019-03-2"), Qt::ControlModifier);
+        click(ui.window, ui.visibleTile("icloud|2019-03-0"), Qt::ControlModifier);
+        click(ui.window, ui.visibleTile("icloud|2019-03-2"), Qt::ControlModifier);
         QCOMPARE(ui.backend->selectedCount(), 2);
-        end = pressAndDrag(ui.window, ui.visibleTile("local:qa|2019-03-2"), QPoint(-50, 30));
+        end = pressAndDrag(ui.window, ui.visibleTile("icloud|2019-03-2"), QPoint(-50, 30));
         QTRY_COMPARE(launched.size(), 2);
         QCOMPARE(launched.at(1).size(), 2);
         QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, end);
@@ -2247,11 +2251,11 @@ private slots:
         QCOMPARE(grid->property("contentY").toReal(), contentY);
 
         // A plain click still clears the selection and focuses the tile.
-        click(ui.window, ui.visibleTile("local:qa|2019-03-1"));
+        click(ui.window, ui.visibleTile("icloud|2019-03-1"));
         QCOMPARE(ui.backend->selectedCount(), 0);
         QCOMPARE(launched.size(), 2);
 
-        doubleClick(ui.window, ui.visibleTile("local:qa|2019-03-0"));
+        doubleClick(ui.window, ui.visibleTile("icloud|2019-03-0"));
         QTRY_VERIFY(ui.backend->viewerOpen());
         auto *viewerImg = named(ui.root, "viewerImage");
         QVERIFY(viewerImg);
@@ -2262,7 +2266,7 @@ private slots:
                     && viewerImg->height() * viewerImg->scale() > 100);
         end = pressAndDrag(ui.window, viewerImg, QPoint(80, 20));
         QTRY_COMPARE(launched.size(), 3);
-        QCOMPARE(launched.at(2), QStringList({"2019-03.png"}));
+        QCOMPARE(launched.at(2), QStringList({"2019-03-0.png"}));
         QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, end);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
@@ -2402,7 +2406,7 @@ private slots:
 
         // Seed a real dummy file in Tier-2 originals cache so Clear Cache has observable disk effect.
         const QString cachedOrig = ui.backend->cacheManager()->storeBytes(
-            "local:qa|2019-03-0", chitra::CacheTier::Original, ".png", QByteArray(4096, 'X'));
+            "icloud|2019-03-0", chitra::CacheTier::Original, ".png", QByteArray(4096, 'X'));
         QVERIFY(!cachedOrig.isEmpty() && QFileInfo::exists(cachedOrig));
 
         // Open Diagnostics via D key.
@@ -2570,10 +2574,10 @@ private slots:
         auto *favMarch = ui.scrollScrubberToMonth(2019, 3);
         QVERIFY2(favMarch != nullptr, "Scrubber missing March 2019 in Favorites view");
         click(ui.window, favMarch);
-        ui.verifyTileRenderedColor("local:qa|2019-03-0", isRedPixel, "Favorites March 2019 red");
+        ui.verifyTileRenderedColor("icloud|2019-03-0", isRedPixel, "Favorites March 2019 red");
 
         // Open viewer from Favorites, step forward to February 2019 favorite, close viewer.
-        doubleClick(ui.window, ui.visibleTile("local:qa|2019-03-0"));
+        doubleClick(ui.window, ui.visibleTile("icloud|2019-03-0"));
         QTRY_VERIFY(ui.backend->viewerOpen());
         QCOMPARE(ui.backend->viewerAsset().value("filename").toString(), QString("2019-03-0.png"));
         {
@@ -2600,7 +2604,7 @@ private slots:
         auto *allMarch = ui.scrollScrubberToMonth(2019, 3);
         QVERIFY(allMarch);
         click(ui.window, allMarch);
-        ui.verifyTileRenderedColor("local:qa|2019-03-0", isRedPixel, "All Photos March 2019 after sidebar collapse");
+        ui.verifyTileRenderedColor("icloud|2019-03-0", isRedPixel, "All Photos March 2019 after sidebar collapse");
         pressChar(ui.window, 'S');
         QTRY_VERIFY(named(ui.root, "sidebar")->isVisible());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
@@ -2849,9 +2853,9 @@ private slots:
             if (!db.open())
                 return false;
             chitra::SourceInfo source;
-            source.sourceId = "local:badges";
-            source.kind = "local";
-            source.label = "Media Badges";
+            source.sourceId = "icloud";
+            source.kind = "icloud";
+            source.label = "iCloud Photos";
             source.configJson = "{}";
             if (!db.upsertSource(source))
                 return false;
@@ -2863,10 +2867,9 @@ private slots:
             vid.sourceId = source.sourceId;
             vid.assetId = "vid-1";
             vid.filename = "clip.mov";
-            vid.localPath = pngPath;
             vid.localDay = 20261201;
             vid.captureEpochMs = 1796126400000LL;
-            vid.flags = chitra::FlagLocal | chitra::FlagVideo;
+            vid.flags = chitra::FlagVideo;
             vid.width = 96;
             vid.height = 72;
             assets.push_back(vid);
@@ -2876,17 +2879,16 @@ private slots:
             timed.assetId = "vid-2";
             timed.filename = "long.mov";
             timed.captureEpochMs = 1796126350000LL;
-            timed.flags = chitra::FlagLocal | chitra::FlagVideo | chitra::FlagFavorite;
+            timed.flags = chitra::FlagVideo | chitra::FlagFavorite;
             assets.push_back(timed);
 
             chitra::LightAsset live;
             live.sourceId = source.sourceId;
             live.assetId = "live-1";
             live.filename = "live.heic";
-            live.localPath = pngPath;
             live.localDay = 20261201;
             live.captureEpochMs = 1796126300000LL;
-            live.flags = chitra::FlagLocal | chitra::FlagLivePhoto | chitra::FlagFavorite;
+            live.flags = chitra::FlagLivePhoto | chitra::FlagFavorite;
             live.width = 96;
             live.height = 72;
             assets.push_back(live);
@@ -2894,10 +2896,15 @@ private slots:
             still.assetId = "photo-1";
             still.filename = "still.heic";
             still.captureEpochMs -= 1000;
-            still.flags = chitra::FlagLocal;
+            still.flags = chitra::FlagNone;
             assets.push_back(still);
-            if (!db.syncLocalAssets(source.sourceId, assets))
+            if (!fixtures::seedAssets(db, source.sourceId, assets, {{live.assetId, pngPath}, {still.assetId, pngPath}}))
                 return false;
+            // The videos are not downloaded; only their thumbnails are cached.
+            chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
+            for (const chitra::LightAsset &video : {vid, timed})
+                if (cache.storeBytes(video.compositeKey(), chitra::CacheTier::Thumb, "png", fixtures::readFile(pngPath)).isEmpty())
+                    return false;
             // Mark live-1 as is_live_photo=1 (as iCloud sidecar does in catalog.db) so the LIVE badge renders.
             sqlite3 *raw = nullptr;
             if (sqlite3_open(QDir(dataDir).filePath("catalog.db").toUtf8().constData(), &raw) != SQLITE_OK)
@@ -2918,11 +2925,11 @@ private slots:
         QVERIFY(ui.init("workflow-icloud-" + QString::fromLatin1(QTest::currentDataTag()), language, light, seedBadges, mockPath, true));
 
         // The same known assets must render different media glyphs; LIVE supplements the photo glyph.
-        auto *vidTile = ui.visibleTile("local:badges|vid-1");
-        auto *liveTile = ui.visibleTile("local:badges|live-1");
-        QTRY_VERIFY(ui.visibleTile("local:badges|vid-1") && ui.visibleTile("local:badges|live-1"));
-        vidTile = ui.visibleTile("local:badges|vid-1");
-        liveTile = ui.visibleTile("local:badges|live-1");
+        auto *vidTile = ui.visibleTile("icloud|vid-1");
+        auto *liveTile = ui.visibleTile("icloud|live-1");
+        QTRY_VERIFY(ui.visibleTile("icloud|vid-1") && ui.visibleTile("icloud|live-1"));
+        vidTile = ui.visibleTile("icloud|vid-1");
+        liveTile = ui.visibleTile("icloud|live-1");
         auto *glyphFont = ui.window->findChild<QObject *>("mediaGlyphFont");
         QVERIFY(glyphFont);
         QTRY_COMPARE(glyphFont->property("status").toInt(), 1);
@@ -2950,8 +2957,8 @@ private slots:
         QCOMPARE(named(liveTile, "tileMediaGlyph")->property("text").toString(), QString(QChar(0xe000)));
         QTRY_VERIFY(glyphWhitePixels(liveTile) > 10);
         QVERIFY(glyphPixels(liveTile) != videoPixels);
-        ui.verifyTileRenderedColor("local:badges|photo-1", [](const QColor &c) { return c.green() > c.red() * 2; }, "still photo");
-        auto *photoTile = ui.visibleTile("local:badges|photo-1");
+        ui.verifyTileRenderedColor("icloud|photo-1", [](const QColor &c) { return c.green() > c.red() * 2; }, "still photo");
+        auto *photoTile = ui.visibleTile("icloud|photo-1");
         QVERIFY(photoTile);
         QCOMPARE(named(photoTile, "tileMediaGlyph")->property("text").toString(), QString(QChar(0xe000)));
         QVERIFY(!named(photoTile, "tileKindBadge")->isVisible());
@@ -2959,8 +2966,8 @@ private slots:
 
         // A video with a known runtime shows it beside its glyph, bottom-left,
         // inside the tile and clear of the favorite heart in the bottom-right corner.
-        QTRY_VERIFY(ui.visibleTile("local:badges|vid-2"));
-        auto *timedTile = ui.visibleTile("local:badges|vid-2");
+        QTRY_VERIFY(ui.visibleTile("icloud|vid-2"));
+        auto *timedTile = ui.visibleTile("icloud|vid-2");
         auto *runtimeBadge = named(timedTile, "tileKindBadge");
         QVERIFY(runtimeBadge && runtimeBadge->isVisible());
         QCOMPARE(runtimeBadge->property("badgeText").toString(), QString("1:02:05"));
@@ -2981,8 +2988,8 @@ private slots:
             QVERIFY(rendered.wait(2000));
             QTRY_COMPARE(ui.window->size(), QSize(760, 540));
             QTRY_COMPARE(ui.root->width(), qreal(760));
-            QTRY_VERIFY(ui.visibleTile("local:badges|vid-2"));
-            auto *narrowTile = ui.visibleTile("local:badges|vid-2");
+            QTRY_VERIFY(ui.visibleTile("icloud|vid-2"));
+            auto *narrowTile = ui.visibleTile("icloud|vid-2");
             auto *overlay = named(narrowTile, "tileMediaOverlay");
             QVERIFY(overlay);
             const QRectF narrowRect = narrowTile->mapRectToScene(narrowTile->boundingRect());
@@ -2992,9 +2999,9 @@ private slots:
             QVERIFY(narrowHeart);
             QVERIFY(!overlayRect.intersects(narrowHeart->mapRectToScene(narrowHeart->boundingRect())));
             QTRY_VERIFY(glyphWhitePixels(narrowTile) > 10);
-            QTRY_VERIFY(ui.visibleTile("local:badges|vid-1") && glyphWhitePixels(ui.visibleTile("local:badges|vid-1")) > 10);
-            ui.verifyTileRenderedColor("local:badges|live-1", [](const QColor &c) { return c.green() > c.red() * 2; }, "Live Photo after resize");
-            QTRY_VERIFY(ui.visibleTile("local:badges|live-1") && glyphWhitePixels(ui.visibleTile("local:badges|live-1")) > 10);
+            QTRY_VERIFY(ui.visibleTile("icloud|vid-1") && glyphWhitePixels(ui.visibleTile("icloud|vid-1")) > 10);
+            ui.verifyTileRenderedColor("icloud|live-1", [](const QColor &c) { return c.green() > c.red() * 2; }, "Live Photo after resize");
+            QTRY_VERIFY(ui.visibleTile("icloud|live-1") && glyphWhitePixels(ui.visibleTile("icloud|live-1")) > 10);
         }
         QVERIFY(ui.snapshot("media-badges"));
 
@@ -3327,7 +3334,7 @@ private slots:
                     return false;
                 assets.push_back(a);
             }
-            return db.syncLocalAssets("icloud", assets);
+            return fixtures::seedAssets(db, "icloud", assets);
         };
         QVERIFY(ui.init("video-cue-reflow", "en", false, seed));
         ui.verifyTileRenderedColor("icloud|video-0", isGreenPixel, "known cached video poster");
@@ -3585,8 +3592,8 @@ private slots:
             if (!db.open())
                 return false;
             chitra::SourceInfo source;
-            source.sourceId = "local:scale";
-            source.kind = "local";
+            source.sourceId = "icloud";
+            source.kind = "icloud";
             source.label = "Scale 25k";
             source.configJson = "{}";
             if (!db.upsertSource(source))
@@ -3619,17 +3626,21 @@ private slots:
                     a.sourceId = source.sourceId;
                     a.assetId = prefix + "-" + QString::number(i);
                     a.filename = a.assetId + ".png";
-                    a.localPath = path;
+                    a.thumbChecksum = QFileInfo(path).completeBaseName(); // one cached thumbnail per color
                     a.localDay = d.year() * 10000 + d.month() * 100 + d.day();
                     a.captureEpochMs = QDateTime(d, QTime(18, 0), QTimeZone::UTC).toMSecsSinceEpoch() - i * 1000LL;
-                    a.flags = chitra::FlagLocal | ((i % 10 == 0) ? chitra::FlagFavorite : 0);
+                    a.flags = (i % 10 == 0) ? chitra::FlagFavorite : chitra::FlagNone;
                     a.width = 96;
                     a.height = 72;
                     assets.push_back(a);
                 }
                 remaining -= countForMonth;
             }
-            return db.syncLocalAssets(source.sourceId, assets);
+            chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
+            for (const QString &path : {greenPath, redPath, bluePath, yellowPath})
+                if (cache.storeBytes(QFileInfo(path).completeBaseName(), chitra::CacheTier::Thumb, "png", fixtures::readFile(path)).isEmpty())
+                    return false;
+            return fixtures::seedAssets(db, source.sourceId, assets);
         };
 
         UiHarness ui;
@@ -3650,9 +3661,9 @@ private slots:
             const char *label;
         };
         const QList<Target> targets = {
-            {2019, 3, "local:scale|2019-03-0", isRedPixel, "2019-03 red"},
-            {2022, 8, "local:scale|2022-08-0", isBluePixel, "2022-08 blue"},
-            {2017, 11, "local:scale|2017-11-0", isYellowPixel, "2017-11 yellow"},
+            {2019, 3, "icloud|2019-03-0", isRedPixel, "2019-03 red"},
+            {2022, 8, "icloud|2022-08-0", isBluePixel, "2022-08 blue"},
+            {2017, 11, "icloud|2017-11-0", isYellowPixel, "2017-11 yellow"},
         };
 
         for (const auto &t : targets) {
@@ -3675,7 +3686,7 @@ private slots:
         auto *favMarch = ui.scrollScrubberToMonth(2019, 3);
         QVERIFY(favMarch);
         click(ui.window, favMarch);
-        ui.verifyTileRenderedColor("local:scale|2019-03-0", isRedPixel, "Scale Favorites March 2019 red");
+        ui.verifyTileRenderedColor("icloud|2019-03-0", isRedPixel, "Scale Favorites March 2019 red");
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
@@ -3710,7 +3721,7 @@ private slots:
                 a.height = 72;
                 assets.push_back(a);
             }
-            return db.syncLocalAssets(icloud.sourceId, assets);
+            return fixtures::seedAssets(db, icloud.sourceId, assets);
         }));
         QCOMPARE(ui.backend->rowModel()->dateBuckets().size(), 2);
 
@@ -3765,7 +3776,7 @@ private slots:
             chitra::CacheManager cache(&db, QDir(root).filePath("cache"));
             QImage poster(160, 120, QImage::Format_RGB32); poster.fill(QColor("#2060c8"));
             QByteArray bytes; QBuffer buffer(&bytes); buffer.open(QIODevice::WriteOnly); poster.save(&buffer, "PNG");
-            return db.syncLocalAssets("icloud", {asset})
+            return fixtures::seedAssets(db, "icloud", {asset})
                 && !cache.storeBytes("poster", chitra::CacheTier::Thumb, "png", bytes).isEmpty()
                 && !cache.storeBytes("icloud|stream", chitra::CacheTier::Display, "png", bytes).isEmpty();
         }, mock, true));
@@ -3915,7 +3926,7 @@ private slots:
                 return false;
             if (!addCloud("still-04", "STILL_04.JPG", 1796800001000LL, chitra::FlagNone, stillAmber, nullptr))
                 return false;
-            if (!db.syncLocalAssets("icloud", assets))
+            if (!fixtures::seedAssets(db, "icloud", assets))
                 return false;
 
             sqlite3 *raw = nullptr;
@@ -4086,11 +4097,11 @@ private slots:
                 a.height = 90;
                 return a;
             };
-            db.syncLocalAssets("icloud", {
+            fixtures::seedAssets(db, "icloud", {
                 mk("icloud", "all-only", "cs-all", 20260701, 1782864000000LL),
                 mk("icloud", "kyoto-1", "cs-kyoto", 20260702, 1782950400000LL),
             });
-            db.syncLocalAssets("icloud_shared", {
+            fixtures::seedAssets(db, "icloud_shared", {
                 mk("icloud_shared", "hike-1", "cs-shared", 20260703, 1783036800000LL),
             });
             db.recordCacheEntry("cs-all", chitra::CacheTier::Thumb, "thumbs/ky/ot/kyoto.png", 1024, 1000);
@@ -4169,7 +4180,7 @@ private slots:
             a.captureEpochMs = 1783036800000LL;
             a.width = 120;
             a.height = 90;
-            db.syncLocalAssets("icloud_shared", {a});
+            fixtures::seedAssets(db, "icloud_shared", {a});
             db.upsertAlbum({"icloud", "mine", "PrimarySync", "album", hostile("mine"), "", 0, true, "", 0});
             db.upsertAlbum({"icloud_shared", "theirs", "SharedStream:theirs", "shared", hostile("theirs"), "", 0, true, "shared-1", 1});
             return db.replaceAlbumAssets("icloud_shared", "theirs", {"shared-1"});
@@ -4500,7 +4511,7 @@ private slots:
                                          QDir(cache.cacheRoot()).relativeFilePath(path), bytes.size(), 1000))
                     return false;
             }
-            if (!db.syncLocalAssets("icloud", assets))
+            if (!fixtures::seedAssets(db, "icloud", assets))
                 return false;
             for (const auto &a : assets) {
                 if (!db.setAssetLocation("icloud", a.assetId, 38.7139, -9.1334))
@@ -4615,7 +4626,7 @@ private slots:
                 a.height = 120;
                 return a;
             };
-            db.syncLocalAssets("icloud", {
+            fixtures::seedAssets(db, "icloud", {
                 mk("sf-1", "GOLDEN_GATE.JPG", "cs-sf1", 20260710, 1783641600000LL),
                 mk("sf-2", "FERRY_BLDG.JPG", "cs-sf2", 20260709, 1783555200000LL),
                 mk("tk-1", "SHIBUYA.JPG", "cs-tk1", 20260708, 1783468800000LL),
@@ -4803,7 +4814,7 @@ private slots:
             a.captureEpochMs = 1783641600000LL;
             a.width = 160;
             a.height = 120;
-            db.syncLocalAssets("icloud", {a});
+            fixtures::seedAssets(db, "icloud", {a});
             db.setAssetLocation("icloud", "sf-1", 37.7749, -122.4194);
             db.recordCacheEntry("cs-sf1", chitra::CacheTier::Thumb, "thumbs/sf/01/sf1.png", 1024, 1000);
             return true;
@@ -4962,7 +4973,7 @@ private slots:
                             a.captureEpochMs = 1783641600000LL;
                             a.width = 160;
                             a.height = 120;
-                            db.syncLocalAssets("icloud", {a});
+                            fixtures::seedAssets(db, "icloud", {a});
                             db.setAssetLocation("icloud", "sf-1", 37.7749, -122.4194);
                             db.recordCacheEntry("cs-sf1", chitra::CacheTier::Thumb, "thumbs/sf/01/sf1.png", 1024, 1000);
                             return true;
@@ -5286,10 +5297,10 @@ private slots:
         auto *scroller = grid->findChild<QObject *>("gridWheelScroller");
         QVERIFY(scroller);
         QTRY_VERIFY(grid->property("count").toInt() > 50);
-        QTRY_VERIFY(ui.visibleTile("local:qa|2026-12-0"));
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0"));
         settle(ui.window);
 
-        auto *initialTile = ui.visibleTile("local:qa|2026-12-0");
+        auto *initialTile = ui.visibleTile("icloud|2026-12-0");
         QVERIFY(initialTile);
         const qreal expectedTopTileY = initialTile->mapToItem(grid, QPointF(0, 0)).y();
         const QPointF at = grid->mapToScene(QPointF(grid->width() / 2, grid->height() / 2));
@@ -5327,13 +5338,13 @@ private slots:
         QCOMPARE(y(), origin());
         QVERIFY(grid->property("atYBeginning").toBool());
         QVERIFY(!scroller->property("coasting").toBool());
-        auto *tileAfterTouch = ui.visibleTile("local:qa|2026-12-0");
+        auto *tileAfterTouch = ui.visibleTile("icloud|2026-12-0");
         QVERIFY(tileAfterTouch);
         QVERIFY2(qAbs(tileAfterTouch->mapToItem(grid, QPointF(0, 0)).y() - expectedTopTileY) <= 1.0,
                  qPrintable(QStringLiteral("top tile shifted from y=%1 to y=%2")
                                 .arg(expectedTopTileY)
                                 .arg(tileAfterTouch->mapToItem(grid, QPointF(0, 0)).y())));
-        ui.verifyTileRenderedColor("local:qa|2026-12-0", isGreenPixel, "newest asset after touchpad top clamp");
+        ui.verifyTileRenderedColor("icloud|2026-12-0", isGreenPixel, "newest asset after touchpad top clamp");
 
         // 2. Mouse-wheel ease crossing the top bound when originY rebases.
         QVERIFY2(positionWithNegativeOrigin(),
@@ -5350,13 +5361,13 @@ private slots:
         QTRY_VERIFY(!scroller->property("easing").toBool());
         QCOMPARE(y(), origin());
         QVERIFY(grid->property("atYBeginning").toBool());
-        auto *tileAfterWheel = ui.visibleTile("local:qa|2026-12-0");
+        auto *tileAfterWheel = ui.visibleTile("icloud|2026-12-0");
         QVERIFY(tileAfterWheel);
         QVERIFY2(qAbs(tileAfterWheel->mapToItem(grid, QPointF(0, 0)).y() - expectedTopTileY) <= 1.0,
                  qPrintable(QStringLiteral("top tile shifted after wheel from y=%1 to y=%2")
                                 .arg(expectedTopTileY)
                                 .arg(tileAfterWheel->mapToItem(grid, QPointF(0, 0)).y())));
-        ui.verifyTileRenderedColor("local:qa|2026-12-0", isGreenPixel, "newest asset after wheel top clamp");
+        ui.verifyTileRenderedColor("icloud|2026-12-0", isGreenPixel, "newest asset after wheel top clamp");
 
         // 3. Touchpad coast crossing the top bound after a fast upward flick.
         QVERIFY2(positionWithNegativeOrigin(),
@@ -5372,13 +5383,13 @@ private slots:
         QTRY_VERIFY(!scroller->property("coasting").toBool());
         QCOMPARE(y(), origin());
         QVERIFY(grid->property("atYBeginning").toBool());
-        auto *tileAfterCoast = ui.visibleTile("local:qa|2026-12-0");
+        auto *tileAfterCoast = ui.visibleTile("icloud|2026-12-0");
         QVERIFY(tileAfterCoast);
         QVERIFY2(qAbs(tileAfterCoast->mapToItem(grid, QPointF(0, 0)).y() - expectedTopTileY) <= 1.0,
                  qPrintable(QStringLiteral("top tile shifted after coast from y=%1 to y=%2")
                                 .arg(expectedTopTileY)
                                 .arg(tileAfterCoast->mapToItem(grid, QPointF(0, 0)).y())));
-        ui.verifyTileRenderedColor("local:qa|2026-12-0", isGreenPixel, "newest asset after coast top clamp");
+        ui.verifyTileRenderedColor("icloud|2026-12-0", isGreenPixel, "newest asset after coast top clamp");
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
@@ -5394,7 +5405,7 @@ private slots:
         QVERIFY(ui.init("wheel-navigation", "en", false, seedMultiYearCatalog));
         auto *grid = named(ui.root, "gridList");
         QVERIFY(grid);
-        QTRY_VERIFY(ui.visibleTile("local:qa|2026-12-0"));
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0"));
         auto *march = railJump ? ui.scrollScrubberToMonth(2019, 3) : nullptr;
         QVERIFY(!railJump || march);
         const qreal start = grid->property("contentY").toReal();
@@ -5421,11 +5432,11 @@ private slots:
                  qPrintable(QStringLiteral("Pending ease undid jump from %1 to %2")
                                 .arg(jumpedY).arg(grid->property("contentY").toReal())));
         if (!railJump)
-            ui.verifyTileRenderedColor("local:qa|2018-01-5", isGreenPixel, "oldest asset after End");
+            ui.verifyTileRenderedColor("icloud|2018-01-5", isGreenPixel, "oldest asset after End");
 
         // Navigation still works after cancelling the old target.
         pressKey(ui.window, Qt::Key_Home);
-        ui.verifyTileRenderedColor("local:qa|2026-12-0", isGreenPixel, "newest asset after Home");
+        ui.verifyTileRenderedColor("icloud|2026-12-0", isGreenPixel, "newest asset after Home");
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
@@ -5434,7 +5445,7 @@ private slots:
         QVERIFY(ui.init("wheel-viewer", "en", false, seedMultiYearCatalog));
         auto *grid = named(ui.root, "gridList");
         QVERIFY(grid);
-        QTRY_VERIFY(ui.visibleTile("local:qa|2026-12-0"));
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0"));
         pressKey(ui.window, Qt::Key_Home);
         const qreal start = grid->property("contentY").toReal();
         for (int i = 0; i < 6; ++i)
@@ -5463,7 +5474,7 @@ private slots:
         waylandWheel(ui.window, grid, -1);
         QTRY_VERIFY(grid->property("contentY").toReal() > openedY);
         pressKey(ui.window, Qt::Key_Home);
-        ui.verifyTileRenderedColor("local:qa|2026-12-0", isGreenPixel, "newest asset after returning");
+        ui.verifyTileRenderedColor("icloud|2026-12-0", isGreenPixel, "newest asset after returning");
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
@@ -5526,7 +5537,7 @@ private slots:
 
         // Direct 1-click on March 2019 cell jumps straight to March 2019 and paints red tile pixels.
         click(ui.window, named(rail, "heatmapMonth_2019_3"));
-        ui.verifyTileRenderedColor("local:qa|2019-03-0", isRedPixel, "Heatmap 1-click March 2019 red");
+        ui.verifyTileRenderedColor("icloud|2019-03-0", isRedPixel, "Heatmap 1-click March 2019 red");
         QVERIFY(ui.snapshot("heatmap-2019-03"));
 
         // Toggle Auto-Peek shrinks the resting rail width without warnings.
@@ -5629,7 +5640,7 @@ private slots:
         // Clicking March 2019 card drills into Days view right at March 2019 (red tile pixels rendered!).
         click(ui.window, named(ui.root, "monthCard_2019_3"));
         QTRY_COMPARE(ui.backend->gridGranularity(), QString("days"));
-        ui.verifyTileRenderedColor("local:qa|2019-03-0", isRedPixel, "Drilldown March 2019 red");
+        ui.verifyTileRenderedColor("icloud|2019-03-0", isRedPixel, "Drilldown March 2019 red");
 
         // Switch to dense All Photos mode via keyboard shortcut '4' -> sticky pill visible & model valid.
         pressChar(ui.window, '4');
@@ -5698,12 +5709,12 @@ private slots:
                 a.height = 80;
                 return a;
             };
-            db.syncLocalAssets("icloud", {
+            fixtures::seedAssets(db, "icloud", {
                 mk("icloud", "u-old1", "cs-a1", 20240101, 1704067200000LL),
                 mk("icloud", "u-old2", "cs-a1", 20240102, 1704153600000LL),
                 mk("icloud", "u-new1", "cs-a2", 20261110, 1794268800000LL),
             });
-            db.syncLocalAssets("icloud_shared", {
+            fixtures::seedAssets(db, "icloud_shared", {
                 mk("icloud_shared", "s-old1", "cs-a1", 20240201, 1706745600000LL),
                 mk("icloud_shared", "s-old2", "cs-a1", 20240202, 1706832000000LL),
                 mk("icloud_shared", "s-new1", "cs-late", 20261205, 1796428800000LL),
@@ -6011,15 +6022,15 @@ private slots:
         auto *grid = named(ui.root, "gridList");
         QVERIFY(grid);
         chitra::PhotoRowModel *model = ui.backend->rowModel();
-        QTRY_VERIFY(ui.visibleTile("local:qa|2026-12-0") != nullptr);
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0") != nullptr);
 
         auto *march = ui.scrollScrubberToMonth(2019, 3);
         QVERIFY(march);
         click(ui.window, march);
-        QTRY_VERIFY(ui.visibleTile("local:qa|2019-03-0") != nullptr);
+        QTRY_VERIFY(ui.visibleTile("icloud|2019-03-0") != nullptr);
         QTRY_VERIFY(!grid->property("moving").toBool());
-        click(ui.window, ui.visibleTile("local:qa|2019-03-2"));
-        QCOMPARE(model->compositeKeyAt(ui.backend->focusedIndex()), QString("local:qa|2019-03-2"));
+        click(ui.window, ui.visibleTile("icloud|2019-03-2"));
+        QCOMPARE(model->compositeKeyAt(ui.backend->focusedIndex()), QString("icloud|2019-03-2"));
         // The row at the top of the grid (contentY isn't comparable across a model reset).
         const auto topRow = [&] {
             int row = -1;
@@ -6035,8 +6046,8 @@ private slots:
         QTRY_COMPARE(ui.backend->activeView(), QString("map"));
         pressChar(ui.window, 'P');
         QTRY_COMPARE(ui.backend->activeView(), QString("all"));
-        QTRY_VERIFY(ui.visibleTile("local:qa|2019-03-0") != nullptr);
-        QTRY_COMPARE(model->compositeKeyAt(ui.backend->focusedIndex()), QString("local:qa|2019-03-2"));
+        QTRY_VERIFY(ui.visibleTile("icloud|2019-03-0") != nullptr);
+        QTRY_COMPARE(model->compositeKeyAt(ui.backend->focusedIndex()), QString("icloud|2019-03-2"));
         QTRY_VERIFY2(qAbs(topRow() - marchRow) <= 1,
                      qPrintable(QStringLiteral("top row %1, was %2").arg(topRow()).arg(marchRow)));
         QVERIFY(ui.backend->canGoForward()); // P went back rather than adding a step
@@ -6045,9 +6056,9 @@ private slots:
         // Back past the timeline jump: the top of the library. Forward: March 2019 again.
         QTest::keyClick(ui.window, Qt::Key_Left, Qt::AltModifier);
         QTRY_VERIFY(grid->property("atYBeginning").toBool());
-        QTRY_VERIFY(ui.visibleTile("local:qa|2026-12-0") != nullptr);
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0") != nullptr);
         QTest::keyClick(ui.window, Qt::Key_Right, Qt::AltModifier);
-        QTRY_VERIFY(ui.visibleTile("local:qa|2019-03-0") != nullptr);
+        QTRY_VERIFY(ui.visibleTile("icloud|2019-03-0") != nullptr);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
@@ -6136,8 +6147,16 @@ private slots:
             // from the catalog's original dimensions, discovered on the I/O worker.
             QImage portrait(600, 800, QImage::Format_RGB32);
             portrait.fill(QColor("#208050"));
-            if (!portrait.save(QDir(rootDir).filePath("other.png")))
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open())
                 return false;
+            // The downloaded files are the truth; the probe reads them, original first.
+            chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
+            for (const chitra::CacheTier tier : {chitra::CacheTier::Display, chitra::CacheTier::Original}) {
+                const QString cached = cache.lookupPath("icloud|other-0", tier, false);
+                if (cached.isEmpty() || !portrait.save(cached, "PNG"))
+                    return false;
+            }
             sqlite3 *raw = nullptr;
             if (sqlite3_open(QDir(dataDir).filePath("catalog.db").toUtf8().constData(), &raw) != SQLITE_OK)
                 return false;
@@ -6147,8 +6166,8 @@ private slots:
             sqlite3_close(raw);
             return rc == SQLITE_OK;
         }));
-        QTRY_VERIFY(ui.visibleTile("local:qa|zoom-0"));
-        doubleClick(ui.window, ui.visibleTile("local:qa|zoom-0"));
+        QTRY_VERIFY(ui.visibleTile("icloud|zoom-0"));
+        doubleClick(ui.window, ui.visibleTile("icloud|zoom-0"));
         QTRY_VERIFY(ui.backend->viewerOpen());
         auto *zoom = named(ui.root, "viewerZoom");
         auto *img = named(ui.root, "viewerImage");
@@ -6204,7 +6223,7 @@ private slots:
                 ui.snapshot("failure");
         });
         QVERIFY(ui.init("viewer-zoom-glide", "en", false, seedZoomCatalog));
-        doubleClick(ui.window, ui.visibleTile("local:qa|zoom-0"));
+        doubleClick(ui.window, ui.visibleTile("icloud|zoom-0"));
         QTRY_VERIFY(ui.backend->viewerOpen());
         auto *zoom = named(ui.root, "viewerZoom");
         QVERIFY(zoom);
@@ -6294,7 +6313,7 @@ private slots:
         int launches = 0;
         ui.backend->setDragLauncher([&](const QList<QUrl> &, const QImage &) { ++launches; });
 
-        auto *tile = ui.visibleTile("local:qa|zoom-0");
+        auto *tile = ui.visibleTile("icloud|zoom-0");
         QVERIFY(tile);
         doubleClick(ui.window, tile);
         QTRY_VERIFY(ui.backend->viewerOpen());
@@ -6494,7 +6513,7 @@ private slots:
             a.captureEpochMs = 1748779200000LL;
             a.width = 400;
             a.height = 300;
-            db.syncLocalAssets("icloud", {a});
+            fixtures::seedAssets(db, "icloud", {a});
             db.setAssetLocation("icloud", "geo-1", 48.8566, 2.3522);
             db.recordCacheEntry("cs-geo1", chitra::CacheTier::Thumb, "thumbs/g1/01/geo1.png", 1024, 1000);
             db.recordCacheEntry("icloud|geo-1", chitra::CacheTier::Display, "thumbs/g1/01/geo1.png", 1024, 1000);
@@ -6643,7 +6662,7 @@ private slots:
             assets << make("fast-cached", "FAST.PNG", 1796800003000LL, 200, 150);
             assets << make("slow-prev", "SLOW_PREV.PNG", 1796800002000LL, 200, 150);
             assets << make("slow-none", "SLOW_NONE.PNG", 1796800001000LL, 160, 120);
-            if (!db.syncLocalAssets("icloud", assets))
+            if (!fixtures::seedAssets(db, "icloud", assets))
                 return false;
             const QByteArray green = solidBytes(QColor("#208050"), 200, 150);
             const QByteArray blue = solidBytes(QColor("#2060c8"), 150, 200);
@@ -6931,7 +6950,7 @@ private slots:
             if (!add("live-slow", "LIVE.HEIC", 1796800003000LL, 640, 480, chitra::FlagLivePhoto, green)) return false;
             if (!add("zoom-ok", "ZOOM_OK.HEIC", 1796800002000LL, 2400, 1800, chitra::FlagNone, green)) return false;
             if (!add("zoom-fail", "ZOOM_FAIL.HEIC", 1796800001000LL, 2400, 1800, chitra::FlagNone, blue)) return false;
-            if (!db.syncLocalAssets("icloud", assets))
+            if (!fixtures::seedAssets(db, "icloud", assets))
                 return false;
             sqlite3 *raw = nullptr;
             if (sqlite3_open(QDir(dataDir).filePath("catalog.db").toUtf8().constData(), &raw) != SQLITE_OK)
@@ -7067,30 +7086,21 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
-    // #177: errors (corrupt/missing local photo, hostile remote video error, uncached while signed out)
+    // #177: errors (corrupt cached photo, hostile remote video error, uncached while signed out)
     // become static readable corner errors with stopped spinner, plain text, keyboard/click Retry, and
     // successful recovery, while cached offline media still opens without error.
     void viewerCornerStatusErrorsAndRecovery() {
-        // Part A: Corrupt & missing local photos + keyboard Retry + focus recovery.
+        // Part A: a downloaded photo whose cached display image is corrupt + keyboard Retry + focus recovery.
         {
             UiHarness ui;
-            QString corruptPath;
-            QString missingPath;
-            QVERIFY(ui.init("corner-local-errors", "en", false, [&](const QString &dataDir, const QString &rootDir) {
+            QString corruptDisplay;
+            QVERIFY(ui.init("corner-cache-errors", "en", false, [&](const QString &dataDir, const QString &rootDir) {
                 chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
-                if (!db.open())
+                if (!db.open() || !db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}))
                     return false;
-                const QString folder = QDir(rootDir).filePath("local");
-                QDir().mkpath(folder);
-                corruptPath = QDir(folder).filePath("corrupt.png");
-                missingPath = QDir(folder).filePath("missing.png");
+                const QString corruptPath = QDir(rootDir).filePath("corrupt.png");
                 if (!writeFile(corruptPath, "not a valid png file"))
                     return false;
-                // No rootPath: a startup scan would add the same files again under another source,
-                // and the copy without a cached thumbnail can take the tile about to be clicked.
-                if (!db.upsertSource({"local:err", "local", "Local", "{}", 0, 0}))
-                    return false;
-                chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
                 QImage blue(120, 90, QImage::Format_RGB32);
                 blue.fill(QColor("#2060c8"));
                 QByteArray blueBytes;
@@ -7099,16 +7109,14 @@ private slots:
                 blue.save(&buf, "PNG");
 
                 chitra::LightAsset a1;
-                a1.sourceId = "local:err"; a1.assetId = "corrupt"; a1.filename = "corrupt.png";
-                a1.localPath = corruptPath; a1.captureEpochMs = 1796800002000LL; a1.localDay = 20261210;
-                a1.width = 120; a1.height = 90; a1.flags = chitra::FlagLocal; a1.thumbChecksum = "th_corrupt";
-
-                chitra::LightAsset a2;
-                a2.sourceId = "local:err"; a2.assetId = "missing"; a2.filename = "missing.png";
-                a2.localPath = missingPath; a2.captureEpochMs = 1796800001000LL; a2.localDay = 20261210;
-                a2.width = 120; a2.height = 90; a2.flags = chitra::FlagLocal; a2.thumbChecksum = "th_missing";
-
-                return db.syncLocalAssets("local:err", {a1, a2})
+                a1.sourceId = "icloud"; a1.assetId = "corrupt"; a1.filename = "corrupt.png";
+                a1.captureEpochMs = 1796800002000LL; a1.localDay = 20261210;
+                a1.width = 120; a1.height = 90; a1.thumbChecksum = "th_corrupt";
+                if (!fixtures::seedAssets(db, "icloud", {a1}, {{a1.assetId, corruptPath}}))
+                    return false;
+                chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
+                corruptDisplay = cache.lookupPath(a1.compositeKey(), chitra::CacheTier::Display, false);
+                return !corruptDisplay.isEmpty()
                     && !cache.storeBytes("th_corrupt", chitra::CacheTier::Thumb, "png", blueBytes).isEmpty();
             }));
 
@@ -7126,10 +7134,10 @@ private slots:
                 return frame.pixelColor((center * ui.window->devicePixelRatio()).toPoint());
             };
 
-            QTRY_VERIFY(ui.visibleTile("local:err|corrupt"));
-            doubleClick(ui.window, ui.visibleTile("local:err|corrupt"));
+            QTRY_VERIFY(ui.visibleTile("icloud|corrupt"));
+            doubleClick(ui.window, ui.visibleTile("icloud|corrupt"));
             QTRY_VERIFY(ui.backend->viewerOpen());
-            QCOMPARE(ui.backend->viewerAsset().value("compositeKey").toString(), QString("local:err|corrupt"));
+            QCOMPARE(ui.backend->viewerAsset().value("compositeKey").toString(), QString("icloud|corrupt"));
             QTRY_COMPARE(viewerImg->property("status").toInt(), 3); // Image.Error
             QTRY_VERIFY(pill->isVisible());
             waitForPlaced(ui.window, pill);
@@ -7139,8 +7147,8 @@ private slots:
             // Cached blue thumbnail stays visible underneath the error instead of a gray placeholder.
             QTRY_VERIFY(isBluePixel(pixelAtCenter()));
 
-            // Repair corrupt file on disk and recover via keyboard Tab + Return on Retry!
-            QVERIFY(saveSolidPng(corruptPath, QColor("#208050"), 120, 90));
+            // Repair the cached file on disk and recover via keyboard Tab + Return on Retry.
+            QVERIFY(saveSolidPng(corruptDisplay, QColor("#208050"), 120, 90));
             for (int i = 0; i < 20 && !retryBtn->hasActiveFocus(); ++i)
                 pressKey(ui.window, Qt::Key_Tab);
             QVERIFY2(retryBtn->hasActiveFocus(), "Tab did not reach viewerMediaRetryButton");
@@ -7149,19 +7157,6 @@ private slots:
             QTRY_VERIFY(!pill->isVisible());
             QVERIFY(!retryBtn->hasActiveFocus());
             QTRY_VERIFY(isGreenPixel(pixelAtCenter()));
-
-            // Step to missing local file: explicit failure + click Retry recovery.
-            pressKey(ui.window, Qt::Key_Right);
-            QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("missing"));
-            QTRY_COMPARE(viewerImg->property("status").toInt(), 3);
-            QTRY_VERIFY(pill->isVisible());
-            QVERIFY(!spinner->property("running").toBool());
-            QVERIFY(retryBtn->isVisible());
-            QVERIFY(saveSolidPng(missingPath, QColor("#d02040"), 120, 90));
-            click(ui.window, retryBtn);
-            QTRY_COMPARE_WITH_TIMEOUT(viewerImg->property("status").toInt(), 1, 5000);
-            QTRY_VERIFY(!pill->isVisible());
-            QTRY_VERIFY(isRedPixel(pixelAtCenter()));
         }
 
         // Part B: Remote hostile HTML error stays plain text + fits width + Retry recovers;
@@ -7269,7 +7264,7 @@ private slots:
                 assets << make("photo-cached", "CACHED.PNG", 1796800003000LL, chitra::FlagNone);
                 assets << make("photo-uncached", "UNCACHED.PNG", 1796800002000LL, chitra::FlagNone);
                 assets << make("vid-err", "VID.MOV", 1796800001000LL, chitra::FlagVideo);
-                if (!db.syncLocalAssets("icloud", assets))
+                if (!fixtures::seedAssets(db, "icloud", assets))
                     return false;
                 return !cache.storeBytes("th_photo-cached", chitra::CacheTier::Thumb, "png", greenBytes).isEmpty()
                     && !cache.storeBytes("icloud|photo-cached", chitra::CacheTier::Display, "png", greenBytes).isEmpty()
@@ -7418,7 +7413,7 @@ private slots:
                 return a;
             };
             assets << make("slow-a", 1796800003000LL) << make("cached-b", 1796800002000LL) << make("slow-c", 1796800001000LL);
-            if (!db.syncLocalAssets("icloud", assets))
+            if (!fixtures::seedAssets(db, "icloud", assets))
                 return false;
             return !cache.storeBytes("th_slow-a", chitra::CacheTier::Thumb, "png", solid(QColor("#d02040"))).isEmpty()
                 && !cache.storeBytes("th_cached-b", chitra::CacheTier::Thumb, "png", solid(QColor("#208050"))).isEmpty()
@@ -7508,7 +7503,7 @@ private slots:
                 a.sourceId = "icloud"; a.assetId = "vid-off"; a.filename = "VID.MOV";
                 a.captureEpochMs = 1796800001000LL; a.localDay = 20261210;
                 a.width = 200; a.height = 150; a.flags = chitra::FlagVideo; a.thumbChecksum = "th_vid";
-                return db.syncLocalAssets("icloud", {a})
+                return fixtures::seedAssets(db, "icloud", {a})
                     && !cache.storeBytes("th_vid", chitra::CacheTier::Thumb, "png", bytes).isEmpty()
                     && !cache.storeBytes("icloud|vid-off", chitra::CacheTier::Display, "png", bytes).isEmpty();
             }));
@@ -8129,7 +8124,7 @@ private slots:
             newer.height = 1200;
             QVector<chitra::LightAsset> all = db.loadLightAssets({});
             all.prepend(newer);
-            QVERIFY(db.syncLocalAssets("icloud", all));
+            QVERIFY(fixtures::seedAssets(db, "icloud", all));
         }
         ui.backend->refreshNow();
         QTRY_COMPARE(ui.backend->totalCount(), 4);
@@ -8178,7 +8173,7 @@ private slots:
                     || cache.storeBytes(a.compositeKey(), chitra::CacheTier::Display, "jpg", jpeg).isEmpty())
                     return false;
             }
-            if (!db.syncLocalAssets("icloud", assets))
+            if (!fixtures::seedAssets(db, "icloud", assets))
                 return false;
             for (const Spec &s : specs) {
                 if (!db.setAssetLocation("icloud", QLatin1String(s.id), 38.7139, -9.1334))

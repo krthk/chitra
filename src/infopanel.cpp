@@ -236,15 +236,12 @@ InfoPanel::Fetched InfoPanel::fetch(const LightAsset &a) const {
         }
     }
     if (m_cache && !a.isVideo()) {
-        // Video posters carry no camera tags. Local files are read directly.
-        QString path = a.isLocal() ? a.localPath : QString();
-        if (path.isEmpty()) {
-            const QString thumbKey = a.thumbChecksum.isEmpty() ? a.compositeKey() : a.thumbChecksum;
-            path = m_cache->lookupPath(thumbKey, CacheTier::Thumb, false);
-        }
+        // Video posters carry no camera tags.
+        const QString thumbKey = a.thumbChecksum.isEmpty() ? a.compositeKey() : a.thumbChecksum;
+        const QString path = m_cache->lookupPath(thumbKey, CacheTier::Thumb, false);
         f.hadThumbnail = !path.isEmpty();
         ExifInfo e = ExifReader::readFile(path);
-        if (!e.hasCamera() && !a.isLocal()) {
+        if (!e.hasCamera()) {
             const QString displayKey = a.editedChecksum.isEmpty() ? a.compositeKey() : a.editedChecksum;
             e = ExifReader::readFile(m_cache->lookupPath(displayKey, CacheTier::Display, false));
         }

@@ -516,9 +516,9 @@ def build_showcase_profile(
             db.execute(
                 "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, "
                 "tz_offset_sec, local_day, added_epoch_ms, is_favorite, is_hidden, is_deleted, "
-                "is_live_photo, has_adjustments, edited_checksum, local_path, latitude, longitude, duration_ms, "
+                "is_live_photo, has_adjustments, edited_checksum, latitude, longitude, duration_ms, "
                 "media_kinds) "
-                "VALUES ('icloud', ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 0, '', '', ?, ?, ?, ?)",
+                "VALUES ('icloud', ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 0, '', ?, ?, ?, ?)",
                 (asset_id, zone, master_id, capture_ms, tz_sec, local_day, capture_ms,
                  int(bool(entry.get("favorite"))), int(is_live),
                  entry.get("latitude"), entry.get("longitude"), duration_ms, _media_kinds(entry)),
@@ -603,8 +603,8 @@ def build_showcase_profile(
                 db.execute(
                     "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, "
                     "tz_offset_sec, local_day, added_epoch_ms, is_favorite, is_hidden, is_deleted, "
-                    "is_live_photo, has_adjustments, edited_checksum, local_path, latitude, longitude, duration_ms) "
-                    "VALUES ('icloud_shared', ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, '', '', ?, ?, 0)",
+                    "is_live_photo, has_adjustments, edited_checksum, latitude, longitude, duration_ms) "
+                    "VALUES ('icloud_shared', ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, '', ?, ?, 0)",
                     (aid, zone, mid, ts, int(entry["tz_offset_sec"]), int(entry["local_day"]), ts,
                      entry.get("latitude"), entry.get("longitude")),
                 )

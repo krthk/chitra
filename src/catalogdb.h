@@ -86,9 +86,6 @@ public:
     bool streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
                           const std::function<bool(GridAsset &&)> &sink) const;
 
-    // Local source batch sync (replaces assets for sourceId atomically)
-    bool syncLocalAssets(const QString &sourceId, const QVector<LightAsset> &assets);
-
     // Two-tier cache bookkeeping
     bool recordCacheEntry(const QString &cacheKey, CacheTier tier,
                           const QString &relPath, qint64 sizeBytes, qint64 nowEpochMs);

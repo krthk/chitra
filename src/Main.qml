@@ -2737,7 +2737,7 @@ ApplicationWindow {
 
                                 readonly property bool needsFullRes: {
                                     const a = backend.viewerAsset
-                                    if (!a || a.isLocal || a.isEdited || a.isVideo)
+                                    if (!a || a.isEdited || a.isVideo)
                                         return false
                                     const dw = backend.viewerDisplayWidth
                                     if (dw <= 0 || contentW <= 0)

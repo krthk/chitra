@@ -71,6 +71,8 @@
 #include "theme.h"
 #include "translator.h"
 
+#include "fixture_assets.h"
+
 #include <sqlite3.h>
 
 #include <algorithm>
@@ -139,7 +141,7 @@ QHash<QString, QString> seedCapLibrary(const QString &dataDir, const QString &ca
             paths.insert(a.assetId, cache.storeBytes(a.thumbChecksum, chitra::CacheTier::Thumb, "jpg", QByteArray(1000, 'x')));
         }
     }
-    if (!db.syncLocalAssets("icloud", assets))
+    if (!fixtures::seedAssets(db, "icloud", assets))
         return {};
     paths.insert("orphan", cache.storeBytes("t-orphan", chitra::CacheTier::Thumb, "jpg", QByteArray(1000, 'o')));
     paths.insert("display", cache.storeBytes("icloud|a2023-1", chitra::CacheTier::Display, "jpg", QByteArray(5000, 'd')));
@@ -257,7 +259,7 @@ struct ExportHarness {
                 assets.push_back(a);
             }
             chitra::CacheManager cache(&db, dir.filePath("cache"));
-            if (!db.syncLocalAssets("icloud", assets)
+            if (!fixtures::seedAssets(db, "icloud", assets)
                 || cache.storeBytes("icloud|cached", chitra::CacheTier::Original, "heic", "original-cached").isEmpty())
                 return false;
         }
@@ -515,10 +517,10 @@ QByteArray syncUpsertSql(const QVector<SyncRow> &rows) {
             + ".HEIC', 'image', 4032, 3024, 'o-" + id + "', 't-" + id + "', '', '{}', 0) "
                "ON CONFLICT(source_id, master_id) DO NOTHING;\n";
         sql += "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, tz_offset_sec, local_day, "
-               "added_epoch_ms, is_favorite, is_hidden, is_deleted, is_live_photo, has_adjustments, edited_checksum, local_path) "
+               "added_epoch_ms, is_favorite, is_hidden, is_deleted, is_live_photo, has_adjustments, edited_checksum) "
                "VALUES ('icloud', '" + id + "', 'PrimarySync', 'm-" + id + "', " + QByteArray::number(r.captureMs) + ", 0, "
             + QByteArray::number(r.localDay) + ", 1, " + QByteArray::number(int(r.favorite)) + ", 0, "
-            + QByteArray::number(int(r.deleted)) + ", 0, 0, '', '') "
+            + QByteArray::number(int(r.deleted)) + ", 0, 0, '') "
                "ON CONFLICT(source_id, asset_id) DO UPDATE SET is_favorite = excluded.is_favorite, "
                "is_deleted = excluded.is_deleted WHERE excluded.is_favorite IS NOT assets.is_favorite "
                "OR excluded.is_deleted IS NOT assets.is_deleted;\n";
@@ -598,25 +600,26 @@ chitra::LightAsset lightAsset(const QString &id, int localDay, qint64 captureMs,
     return a;
 }
 
-// Catalogs dataDir/catalog.db with one photo per image file, read straight from the file
-// (localPath). The first file is the newest.
+// Catalogs dataDir/catalog.db with one downloaded photo per image file (each file cached as
+// its thumbnail, display image and original). The first file is the newest.
 bool seedPhotoFiles(const QString &dataDir, const QStringList &paths) {
     QDir().mkpath(dataDir);
     chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
     if (!db.open())
         return false;
     QVector<chitra::LightAsset> assets;
+    QHash<QString, QString> files;
     for (int i = 0; i < paths.size(); ++i) {
         const QFileInfo file(paths.at(i));
         chitra::LightAsset a = lightAsset(file.completeBaseName(), 20261209, 1765000000000LL - i * 1000);
         a.filename = file.fileName();
-        a.localPath = file.absoluteFilePath();
-        const QSize size = QImageReader(a.localPath).size();
+        const QSize size = QImageReader(file.absoluteFilePath()).size();
         a.width = size.width();
         a.height = size.height();
+        files.insert(a.assetId, file.absoluteFilePath());
         assets << a;
     }
-    return db.syncLocalAssets(QStringLiteral("icloud"), assets);
+    return fixtures::seedAssets(db, QStringLiteral("icloud"), assets, files);
 }
 
 // Lays out `assets` in grid order (local_day DESC, capture DESC, asset_id DESC).
@@ -888,63 +891,40 @@ private slots:
         QVERIFY2(db.open(&err), qPrintable(err));
 
         chitra::SourceInfo src;
-        src.sourceId = "local:test";
-        src.kind = "local";
+        src.sourceId = "icloud";
+        src.kind = "icloud";
         src.label = "Photos";
         QVERIFY(db.upsertSource(src));
 
         QVector<chitra::LightAsset> items;
         for (int i = 0; i < 3; ++i) {
             chitra::LightAsset a;
-            a.sourceId = "local:test";
+            a.sourceId = "icloud";
             a.assetId = QString("a%1").arg(i);
             a.filename = QString("IMG_%1.JPG").arg(i);
             a.captureEpochMs = 1700000000000LL + i * 86400000LL;
             a.addedEpochMs = 1700000000000LL + i * 1000LL;
             a.localDay = 20261201 + i;
-            a.localPath = QString("/tmp/IMG_%1.JPG").arg(i);
-            a.flags = chitra::FlagLocal | (i == 1 ? chitra::FlagFavorite : chitra::FlagNone);
+            a.flags = i == 1 ? chitra::FlagFavorite : chitra::FlagNone;
             items.push_back(a);
         }
-        QVERIFY(db.syncLocalAssets("local:test", items));
+        QVERIFY(fixtures::seedAssets(db, "icloud", items));
 
-        const auto loaded = db.loadLightAssets("local:test", false);
+        const auto loaded = db.loadLightAssets("icloud", false);
         QCOMPARE(loaded.size(), 3);
         // Ordered newest-first.
         QCOMPARE(loaded[0].assetId, QString("a2"));
         QCOMPARE(loaded[2].assetId, QString("a0"));
 
-        const auto favs = db.loadLightAssets("local:test", true);
+        const auto favs = db.loadLightAssets("icloud", true);
         QCOMPARE(favs.size(), 1);
         QCOMPARE(favs[0].assetId, QString("a1"));
-        QCOMPARE(db.countNewSince("local:test", 1700000000500LL), 2);
+        QCOMPARE(db.countNewSince("icloud", 1700000000500LL), 2);
         qint64 newestAdded = 0;
-        QCOMPARE(db.countNewSince("local:test", 1700000000500LL, &newestAdded), 2);
+        QCOMPARE(db.countNewSince("icloud", 1700000000500LL, &newestAdded), 2);
         QCOMPARE(newestAdded, 1700000002000LL);
-        QCOMPARE(db.countNewSince("local:test", newestAdded, &newestAdded), 0);
+        QCOMPARE(db.countNewSince("icloud", newestAdded, &newestAdded), 0);
         QCOMPARE(newestAdded, 0);
-    }
-
-    // Pruning removed photos once scanned the whole source per photo: 25k photos took 30 s (#95).
-    void syncLocalAssetsPrunesLargeSourceQuickly() {
-        QTemporaryDir dir;
-        const QString dbPath = dir.filePath("catalog.db");
-        chitra::CatalogDb db(dbPath);
-        QVERIFY(db.open());
-        QVector<chitra::LightAsset> items(25000);
-        for (int i = 0; i < items.size(); ++i) {
-            items[i].assetId = QStringLiteral("a%1").arg(i);
-            items[i].localDay = 20261201;
-        }
-        QVERIFY(db.syncLocalAssets("local:other", {items.last()}));
-        QElapsedTimer timer;
-        timer.start();
-        QVERIFY(db.syncLocalAssets("local:test", items));
-        items.resize(24000);
-        QVERIFY(db.syncLocalAssets("local:test", items));
-        QVERIFY2(timer.elapsed() < 10000, qPrintable(QStringLiteral("two syncs took %1 ms").arg(timer.elapsed())));
-        QCOMPARE(catalogRows(dbPath, "assets"), 24001);
-        QCOMPARE(catalogRows(dbPath, "masters"), 24001); // the other source keeps its row
     }
 
     void cacheManagerTwoTierLruPinsThumbnails() {
@@ -1065,7 +1045,7 @@ private slots:
         asset.sourceId = "icloud";
         asset.assetId = "photo";
         asset.thumbChecksum = "thumb-photo";
-        QVERIFY(db.syncLocalAssets("icloud", {asset}));
+        QVERIFY(fixtures::seedAssets(db, "icloud", {asset}));
         chitra::CacheManager cache(&db, root);
         const QString photo = dir.filePath("image.png");
         QVERIFY(writeTestImage(photo, Qt::red, 640, 480));
@@ -2074,13 +2054,14 @@ private slots:
             chitra::CatalogDb db(dir.filePath("data/catalog.db"));
             QVERIFY(QDir().mkpath(dir.filePath("data")) && db.open());
             QVector<chitra::LightAsset> assets;
+            QHash<QString, QString> files;
             for (const char *sub : {"sub1", "sub2"}) {
                 chitra::LightAsset a = lightAsset(sub, 20261209, 1765000000000LL);
                 a.filename = QStringLiteral("IMG_0001.png");
-                a.localPath = dir.filePath(QStringLiteral("photos/%1/IMG_0001.png").arg(sub));
+                files.insert(a.assetId, dir.filePath(QStringLiteral("photos/%1/IMG_0001.png").arg(sub)));
                 assets << a;
             }
-            QVERIFY(db.syncLocalAssets(QStringLiteral("icloud"), assets));
+            QVERIFY(fixtures::seedAssets(db, QStringLiteral("icloud"), assets, files));
         }
 
         FakeFilePicker picker;
@@ -2136,7 +2117,7 @@ private slots:
             a2.captureEpochMs = 1700000001000LL;
             a2.localDay = 20261209;
 
-            QVERIFY(db.syncLocalAssets(QStringLiteral("icloud"), {a1, a2}));
+            QVERIFY(fixtures::seedAssets(db, QStringLiteral("icloud"), {a1, a2}));
         }
 
         FakeFilePicker picker;
@@ -2187,7 +2168,6 @@ private slots:
         chitra::dragout::Source s = resolveSource(heic, cache);
         QCOMPARE(s.path, heicDisplay);
         QCOMPARE(s.fileName, QString("IMG_0001.jpg"));
-        QVERIFY(s.stage);
 
         s = resolveSource(cloud("heic2", "IMG_0002.HEIC"), cache);
         QVERIFY(s.path.isEmpty());
@@ -2233,17 +2213,6 @@ private slots:
         s = resolveSource(video, cache);
         QCOMPARE(s.path, videoOriginal);
         QCOMPARE(s.fileName, QString("CLIP.MOV"));
-
-        // Local-folder files go out as they are.
-        chitra::LightAsset local;
-        local.sourceId = "local:x";
-        local.assetId = "a";
-        local.filename = "pic.heic";
-        local.localPath = dir.filePath("pics/pic.heic");
-        local.flags = chitra::FlagLocal;
-        s = resolveSource(local, cache);
-        QCOMPARE(s.path, local.localPath);
-        QVERIFY(!s.stage);
 
         // A catalog filename never names a path outside the staging folder.
         QCOMPARE(resolveSource(cloud("evil", "../../etc/IMG.HEIC"), cache).fileName, QString("IMG.jpg"));
@@ -2363,7 +2332,7 @@ private slots:
             a.filename = "IMG_0001.HEIC";
             a.captureEpochMs = 1760000010000LL;
             a.localDay = 20251009;
-            QVERIFY(db.syncLocalAssets("icloud", {a}));
+            QVERIFY(fixtures::seedAssets(db, "icloud", {a}));
         }
         FakeFilePicker picker;
         chitra::Backend backend(backendOptions(dir), &picker);
@@ -2400,7 +2369,7 @@ private slots:
                 a.localDay = 20251009;
                 assets.push_back(a);
             }
-            QVERIFY(db.syncLocalAssets("icloud", assets));
+            QVERIFY(fixtures::seedAssets(db, "icloud", assets));
             chitra::CacheManager cache(&db, dir.filePath("cache"));
             QVERIFY(!cache.storeBytes("icloud|cached", chitra::CacheTier::Video, "mp4", "video-cached").isEmpty());
             // Both have a poster frame cached, which must not be what gets copied.
@@ -2484,7 +2453,7 @@ private slots:
                 a.localDay = 20251009;
                 assets.push_back(a);
             }
-            QVERIFY(db.syncLocalAssets("icloud", assets));
+            QVERIFY(fixtures::seedAssets(db, "icloud", assets));
             chitra::CacheManager cache(&db, dir.filePath("cache"));
             QVERIFY(!cache.storeBytes("icloud|a", chitra::CacheTier::Display, "jpg", "display-a").isEmpty());
             QVERIFY(!cache.storeBytes("icloud|c", chitra::CacheTier::Display, "jpg", "display-c").isEmpty());
@@ -2896,7 +2865,7 @@ private slots:
             a.captureEpochMs = 1700000000000LL;
             a.localDay = 20231114;
             a.flags = chitra::FlagVideo;
-            QVERIFY(db.syncLocalAssets("icloud", {a}));
+            QVERIFY(fixtures::seedAssets(db, "icloud", {a}));
         }
         const QString fakeSync = dir.filePath("fake-sync");
         QVERIFY(write(fakeSync, QByteArray(
@@ -3242,17 +3211,14 @@ private slots:
         chitra::CatalogDb db(dbPath);
         QVERIFY(db.open());
         chitra::CacheManager cache(&db, root);
-        for (const QString &source : {QString("icloud_shared"), QString("local:ignored")}) {
-            chitra::SourceInfo info;
-            info.sourceId = source;
-            info.kind = source.startsWith("local:") ? "local" : "icloud";
-            QVERIFY(db.upsertSource(info));
+        {
+            QVERIFY(db.upsertSource({"icloud_shared", "icloud_shared", "Shared Albums", "{}", 0, 0}));
             chitra::LightAsset asset;
-            asset.sourceId = source;
-            asset.assetId = source == "icloud_shared" ? "shared-photo" : "local-photo";
+            asset.sourceId = "icloud_shared";
+            asset.assetId = "shared-photo";
             asset.thumbChecksum = "t-" + asset.assetId;
             asset.filename = "fixture.jpg";
-            QVERIFY(db.syncLocalAssets(source, {asset}));
+            QVERIFY(fixtures::seedAssets(db, "icloud_shared", {asset}));
             QVERIFY(!cache.storeBytes(asset.thumbChecksum, chitra::CacheTier::PreviewSource,
                                      "jpg", readFile(paths.value("a2026-1"))).isEmpty());
         }
@@ -3270,7 +3236,6 @@ private slots:
         QCOMPARE(ready.size(), 20); // nineteen active library photos plus the shared photo
         QVERIFY(!cache.lookupPath("t-shared-photo", chitra::CacheTier::Preview, false).isEmpty());
         QVERIFY(cache.lookupPath("t-shared-photo", chitra::CacheTier::PreviewSource, false).isEmpty());
-        QVERIFY(cache.lookupPath("t-local-photo", chitra::CacheTier::Preview, false).isEmpty());
         QVERIFY(cache.lookupPath("t-a2023-5", chitra::CacheTier::Preview, false).isEmpty());
     }
 
@@ -3288,7 +3253,7 @@ private slots:
         photo.assetId = "photo";
         other.assetId = "other";
         photo.thumbChecksum = other.thumbChecksum = "old-fingerprint";
-        QVERIFY(db.syncLocalAssets("icloud", {photo, other}));
+        QVERIFY(fixtures::seedAssets(db, "icloud", {photo, other}));
         chitra::CacheManager cache(&db, root);
         chitra::PreviewPreparation prep(dbPath, root);
         QSignalSpy requests(&prep, &chitra::PreviewPreparation::thumbnailsNeeded);
@@ -3296,7 +3261,7 @@ private slots:
         prep.setEnabled(true);
         QTRY_COMPARE(requests.size(), 1);
         photo.thumbChecksum = "new-fingerprint"; // edit while the request is pending
-        QVERIFY(db.syncLocalAssets("icloud", {photo, other}));
+        QVERIFY(fixtures::seedAssets(db, "icloud", {photo, other}));
         const QString red = dir.filePath("red.png");
         QVERIFY(writeTestImage(red, Qt::red, 640, 480));
         const QString source = cache.storeBytes("new-fingerprint", chitra::CacheTier::PreviewSource, "jpg", readFile(red));
@@ -3354,7 +3319,7 @@ private slots:
         asset.sourceId = "icloud";
         asset.assetId = "photo";
         asset.thumbChecksum = "thumb-photo";
-        QVERIFY(db.syncLocalAssets("icloud", {asset}));
+        QVERIFY(fixtures::seedAssets(db, "icloud", {asset}));
         chitra::CacheManager cache(&db, root);
         const QString image = dir.filePath("image.png");
         QVERIFY(writeTestImage(image, Qt::red, 400, 300));
@@ -3661,28 +3626,28 @@ private slots:
             chitra::CatalogDb db(QDir(opts.dataDir).filePath("catalog.db"));
             QVERIFY(db.open());
             chitra::SourceInfo source;
-            source.sourceId = "local:mem";
-            source.kind = "local";
-            source.label = "Memory";
+            source.sourceId = "icloud";
+            source.kind = "icloud";
+            source.label = "iCloud Photos";
             source.configJson = "{}";
             QVERIFY(db.upsertSource(source));
             const QString png = dir.filePath("photo.png");
             QVERIFY(writeTestImage(png, QColor("#2050d0"), 400, 300));
             QVector<chitra::LightAsset> assets;
+            QHash<QString, QString> files;
             for (int i = 0; i < 40; ++i) {
                 chitra::LightAsset a;
                 a.sourceId = source.sourceId;
                 a.assetId = QString("p%1").arg(i);
                 a.filename = a.assetId + ".png";
-                a.localPath = png;
                 a.localDay = 20260301;
                 a.captureEpochMs = 1772366400000LL - i * 1000;
-                a.flags = chitra::FlagLocal;
                 a.width = 400;
                 a.height = 300;
+                files.insert(a.assetId, png);
                 assets.push_back(a);
             }
-            QVERIFY(db.syncLocalAssets(source.sourceId, assets));
+            QVERIFY(fixtures::seedAssets(db, source.sourceId, assets, files));
         }
         chitra::Backend backend(opts, new FakeFilePicker);
         QTRY_COMPARE(backend.totalCount(), 40);
@@ -3702,7 +3667,7 @@ private slots:
 
         // 40 thumbnails of 400x300 (480,000 B each, 19.2 MB) against the 8 MiB floor.
         for (int i = 0; i < 40; ++i) {
-            auto response = requestImage(provider.get(), QString("thumb/local%3Amem%7Cp%1?r=0").arg(i), QSize(300, 300));
+            auto response = requestImage(provider.get(), QString("thumb/icloud%7Cp%1?r=0").arg(i), QSize(300, 300));
             QVERIFY(response->errorString().isEmpty());
         }
         const qint64 thumbs = provider->thumbnailCacheBytes();
@@ -3712,12 +3677,12 @@ private slots:
         // A new tile size drops what was decoded for the old one.
         backend.setThumbnailViewport(10, 120);
         QCOMPARE(provider->thumbnailCacheBytes(), qint64(0));
-        auto again = requestImage(provider.get(), "thumb/local%3Amem%7Cp0?r=0", QSize(120, 120));
+        auto again = requestImage(provider.get(), "thumb/icloud%7Cp0?r=0", QSize(120, 120));
         QVERIFY(provider->thumbnailCacheBytes() > 0);
 
         // Viewer images go into their own cache, emptied when the viewer closes.
         backend.openViewer(0);
-        auto display = requestImage(provider.get(), "display/local%3Amem%7Cp0?r=0", QSize(2560, 2560));
+        auto display = requestImage(provider.get(), "display/icloud%7Cp0?r=0", QSize(2560, 2560));
         QVERIFY(display->errorString().isEmpty());
         QCOMPARE(provider->displayCacheBytes(), qint64(400 * 300 * 4));
         const qint64 thumbsBefore = provider->thumbnailCacheBytes();
@@ -4116,7 +4081,7 @@ private slots:
             asset.localDay = 20261209;
             asset.width = 640;
             asset.height = 480;
-            QVERIFY(db.syncLocalAssets("icloud", {asset}));
+            QVERIFY(fixtures::seedAssets(db, "icloud", {asset}));
         }
         const QString fake = dir.filePath("stream-sidecar");
         QVERIFY(write(fake, QByteArray(
@@ -4163,24 +4128,21 @@ private slots:
         QTemporaryDir dir;
         QVERIFY(QDir(dir.path()).mkpath("data"));
         QVERIFY(QDir(dir.path()).mkpath("cache"));
-        QVERIFY(QDir(dir.path()).mkpath("local"));
+        QVERIFY(QDir(dir.path()).mkpath("files"));
 
-        // Local video + local Live Photo (still + companion .mov).
-        const QString localVidPath = dir.filePath("local/clip.mp4");
-        const QString localLiveImg = dir.filePath("local/IMG_1001.png");
-        const QString localLiveMov = dir.filePath("local/IMG_1001.mov");
-        QVERIFY(write(localVidPath, "fake-local-mp4"));
-        QVERIFY(writeTestImage(localLiveImg, Qt::darkCyan, 64, 48));
-        QVERIFY(write(localLiveMov, "fake-local-live-mov"));
+        // A video and a Live Photo (still + companion clip) that are already downloaded.
+        const QString cachedVidFile = dir.filePath("files/clip.mp4");
+        const QString cachedLiveImg = dir.filePath("files/IMG_1001.png");
+        QVERIFY(write(cachedVidFile, "fake-cached-mp4"));
+        QVERIFY(writeTestImage(cachedLiveImg, Qt::darkCyan, 64, 48));
+        QString cachedVidPath, cachedLiveMov;
 
-        // Seed iCloud video + iCloud Live Photo + local video + local Live Photo.
+        // Seed iCloud videos and Live Photos: two still to download, two already cached.
         {
             chitra::CatalogDb db(dir.filePath("data/catalog.db"));
             QVERIFY(db.open());
             chitra::SourceInfo icloud{"icloud", "icloud", "iCloud Photos", "{}", 0, 0};
-            chitra::SourceInfo local{"local:vid", "local", "Local", R"({"rootPath":"/nonexistent"})", 0, 0};
             QVERIFY(db.upsertSource(icloud));
-            QVERIFY(db.upsertSource(local));
 
             chitra::LightAsset cloudVid;
             cloudVid.sourceId = "icloud";
@@ -4199,31 +4161,33 @@ private slots:
             cloudLive.localDay = 20251009;
             cloudLive.flags = chitra::FlagLivePhoto;
 
-            chitra::LightAsset localVid;
-            localVid.sourceId = "local:vid";
-            localVid.assetId = "vid-local";
-            localVid.filename = "clip.mp4";
-            localVid.localPath = localVidPath;
-            localVid.captureEpochMs = 1760000002000LL;
-            localVid.localDay = 20251009;
-            localVid.flags = chitra::FlagLocal | chitra::FlagVideo;
+            chitra::LightAsset cachedVid;
+            cachedVid.sourceId = "icloud";
+            cachedVid.assetId = "vid-cached";
+            cachedVid.filename = "clip.mp4";
+            cachedVid.captureEpochMs = 1760000002000LL;
+            cachedVid.localDay = 20251009;
+            cachedVid.flags = chitra::FlagVideo;
 
-            chitra::LightAsset localLive;
-            localLive.sourceId = "local:vid";
-            localLive.assetId = "live-local";
-            localLive.filename = "IMG_1001.png";
-            localLive.localPath = localLiveImg;
-            localLive.captureEpochMs = 1760000001000LL;
-            localLive.localDay = 20251009;
-            localLive.flags = chitra::FlagLocal | chitra::FlagLivePhoto;
+            chitra::LightAsset cachedLive;
+            cachedLive.sourceId = "icloud";
+            cachedLive.assetId = "live-cached";
+            cachedLive.filename = "IMG_1001.png";
+            cachedLive.captureEpochMs = 1760000001000LL;
+            cachedLive.localDay = 20251009;
+            cachedLive.flags = chitra::FlagLivePhoto;
 
-            QVERIFY(db.syncLocalAssets("icloud", {cloudVid, cloudLive}));
-            QVERIFY(db.syncLocalAssets("local:vid", {localVid, localLive}));
+            QVERIFY(fixtures::seedAssets(db, "icloud", {cloudVid, cloudLive, cachedVid, cachedLive},
+                                         {{"vid-cached", cachedVidFile}, {"live-cached", cachedLiveImg}}));
+            chitra::CacheManager cache(&db, dir.filePath("cache"));
+            cachedVidPath = cache.lookupPath(cachedVid.compositeKey(), chitra::CacheTier::Video, false);
+            cachedLiveMov = cache.storeBytes(cachedLive.compositeKey(), chitra::CacheTier::Video, "mov", "fake-live-mov");
+            QVERIFY(!cachedVidPath.isEmpty() && !cachedLiveMov.isEmpty());
 
-            // Mark is_live_photo = 1 in SQLite (syncLocalAssets defaults is_live_photo to 0).
+            // The fixture helper leaves is_live_photo at 0.
             sqlite3 *raw = nullptr;
             QCOMPARE(sqlite3_open(dir.filePath("data/catalog.db").toUtf8().constData(), &raw), SQLITE_OK);
-            QCOMPARE(sqlite3_exec(raw, "UPDATE assets SET is_live_photo = 1 WHERE asset_id IN ('live-cloud', 'live-local');",
+            QCOMPARE(sqlite3_exec(raw, "UPDATE assets SET is_live_photo = 1 WHERE asset_id IN ('live-cloud', 'live-cached');",
                                   nullptr, nullptr, nullptr), SQLITE_OK);
             sqlite3_close(raw);
         }
@@ -4320,14 +4284,14 @@ private slots:
         backend.stopLivePhotoPlayback();
         QVERIFY(!backend.viewerLivePlaying());
 
-        // 3. Step to local video (index 2): resolves local file immediately.
+        // 3. Step to a downloaded video (index 2): plays its cached file immediately.
         backend.stepViewer(1);
-        QCOMPARE(backend.viewerMediaUrl(), QUrl::fromLocalFile(localVidPath).toString());
+        QCOMPARE(backend.viewerMediaUrl(), QUrl::fromLocalFile(cachedVidPath).toString());
         QVERIFY(backend.viewerMediaError().isEmpty());
 
-        // 4. Step to local Live Photo (index 3): resolves sibling .mov and plays on toggle.
+        // 4. Step to a downloaded Live Photo (index 3): finds its cached clip and plays on toggle.
         backend.stepViewer(1);
-        QCOMPARE(backend.viewerMediaUrl(), QUrl::fromLocalFile(localLiveMov).toString());
+        QCOMPARE(backend.viewerMediaUrl(), QUrl::fromLocalFile(cachedLiveMov).toString());
         QVERIFY(!backend.viewerLivePlaying());
         backend.toggleLivePhotoPlayback();
         QVERIFY(backend.viewerLivePlaying());
@@ -4550,12 +4514,12 @@ private slots:
                 a.height = 300;
                 return a;
             };
-            QVERIFY(db.syncLocalAssets("icloud", {
+            QVERIFY(fixtures::seedAssets(db, "icloud", {
                 makeAsset("icloud", "lib-1", 20260601, 1780272000000LL, true),
                 makeAsset("icloud", "lib-2", 20260602, 1780358400000LL, false),
                 makeAsset("icloud", "lib-3", 20260603, 1780444800000LL, false),
             }));
-            QVERIFY(db.syncLocalAssets("icloud_shared", {
+            QVERIFY(fixtures::seedAssets(db, "icloud_shared", {
                 makeAsset("icloud_shared", "sh-1", 20260604, 1780531200000LL, true),
                 makeAsset("icloud_shared", "sh-2", 20260605, 1780617600000LL, false),
             }));
@@ -4629,12 +4593,12 @@ private slots:
                 a.height = 300;
                 return a;
             };
-            QVERIFY(db.syncLocalAssets("icloud", {
+            QVERIFY(fixtures::seedAssets(db, "icloud", {
                 makeAsset("icloud", "plain", 1), makeAsset("icloud", "pano", 2), makeAsset("icloud", "live-burst", 3),
                 makeAsset("icloud", "slomo", 4), makeAsset("icloud", "pano-hidden", 5),
                 makeAsset("icloud", "pano-deleted", 6), makeAsset("icloud", "gif", 7),
             }));
-            QVERIFY(db.syncLocalAssets("icloud_shared", {makeAsset("icloud_shared", "shared-pano", 8)}));
+            QVERIFY(fixtures::seedAssets(db, "icloud_shared", {makeAsset("icloud_shared", "shared-pano", 8)}));
         }
         using namespace chitra;
         QVERIFY(execSql(dbPath, QByteArray(
@@ -4732,12 +4696,12 @@ private slots:
                 a.height = 300;
                 return a;
             };
-            QVERIFY(db.syncLocalAssets("icloud", {
+            QVERIFY(fixtures::seedAssets(db, "icloud", {
                 makeAsset("icloud", "old-scan-added-today", 1), makeAsset("icloud", "added-at-cutoff", 2),
                 makeAsset("icloud", "added-before-cutoff", 3), makeAsset("icloud", "edited-long-ago", 4),
                 makeAsset("icloud", "recent-hidden", 5), makeAsset("icloud", "edited-deleted", 6),
             }));
-            QVERIFY(db.syncLocalAssets("icloud_shared", {makeAsset("icloud_shared", "shared-recent-edited", 7)}));
+            QVERIFY(fixtures::seedAssets(db, "icloud_shared", {makeAsset("icloud_shared", "shared-recent-edited", 7)}));
         }
         // A fixed "today", and the 30-day cutoff worked out by hand rather than by the
         // helper the filter uses, so a change to the window fails here.
@@ -5236,7 +5200,7 @@ private slots:
                             int w, int h, quint8 flags) {
             chitra::GridAsset a;
             a.text = chitra::GridAsset::packText("icloud", id.toStdString(), filename.toStdString(),
-                                                 ("tc-" + id).toStdString(), "", "", "");
+                                                 ("tc-" + id).toStdString(), "", "");
             a.localDay = localDay;
             a.captureEpochMs = epochMs;
             a.width = w;
@@ -5477,7 +5441,7 @@ private slots:
                 asset.filename = "cover.jpg";
                 asset.captureEpochMs = 1700000000000LL;
                 asset.localDay = 20231114;
-                QVERIFY(db.syncLocalAssets(sid, {asset}));
+                QVERIFY(fixtures::seedAssets(db, sid, {asset}));
                 const QString kind = sid == "icloud" ? "album" : "shared";
                 QVERIFY(db.upsertAlbum({sid, "album-1", "", kind, "Trip", "", 0, true, asset.assetId, 1}));
                 // Same cover in two albums should be requested only once.
@@ -5545,14 +5509,14 @@ private slots:
                 a.height = 300;
                 return a;
             };
-            QVERIFY(db.syncLocalAssets("icloud", {
+            QVERIFY(fixtures::seedAssets(db, "icloud", {
                 mk("icloud", "a-old1", 20240101, 1704067200000LL),
                 mk("icloud", "a-old2", 20240102, 1704153600000LL),
                 mk("icloud", "a-old3", 20240103, 1704240000000LL),
                 mk("icloud", "a-mid1", 20250601, 1748736000000LL),
                 mk("icloud", "a-new1", 20261101, 1793491200000LL),
             }));
-            QVERIFY(db.syncLocalAssets("icloud_shared", {
+            QVERIFY(fixtures::seedAssets(db, "icloud_shared", {
                 mk("icloud_shared", "s-old1", 20230501, 1682899200000LL),
                 mk("icloud_shared", "s-old2", 20230502, 1682985600000LL),
                 mk("icloud_shared", "s-new1", 20261201, 1796083200000LL),
@@ -5862,7 +5826,7 @@ private slots:
             bad.localDay = 20251009;
             bad.width = 4032;
             bad.height = 3024;
-            QVERIFY(db.syncLocalAssets("icloud", {plain, edited, bad}));
+            QVERIFY(fixtures::seedAssets(db, "icloud", {plain, edited, bad}));
             chitra::CacheManager cache(&db, dir.filePath("cache"));
             QVERIFY(!cache.storeBytes("icloud|plain", chitra::CacheTier::Display, "jpg", QByteArray("display-plain")).isEmpty());
             QVERIFY(!cache.storeBytes("edited-deriv", chitra::CacheTier::Display, "jpg", QByteArray("display-edited")).isEmpty());
@@ -6104,7 +6068,7 @@ private slots:
         assets.push_back(makeAsset("live-uncached", "LIVE.HEIC", 1796800003000LL, chitra::FlagLivePhoto));
         assets.push_back(makeAsset("photo-cached", "CACHED.JPG", 1796800002000LL, chitra::FlagNone));
         assets.push_back(makeAsset("photo-uncached", "UNCACHED.JPG", 1796800001000LL, chitra::FlagNone));
-        QVERIFY(db.syncLocalAssets("icloud", assets));
+        QVERIFY(fixtures::seedAssets(db, "icloud", assets));
         {
             sqlite3 *raw = nullptr;
             QCOMPARE(sqlite3_open(QDir(dataDir).filePath("catalog.db").toUtf8().constData(), &raw), SQLITE_OK);

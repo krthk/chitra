@@ -285,7 +285,6 @@ erDiagram
         int is_live_photo "0 or 1"
         int has_adjustments "1 if edited derivative preferred"
         text edited_checksum "Checksum of adjusted JPEG derivative"
-        text local_path "A file the UI reads directly (test fixtures); empty for iCloud"
         real latitude "NULL when unknown"
         real longitude "NULL when unknown"
         int duration_ms "Video runtime, 0 = unknown"

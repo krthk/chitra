@@ -492,9 +492,9 @@ class SyncDatabase:
                     source_id, asset_id, zone_name, master_id,
                     capture_epoch_ms, tz_offset_sec, local_day, added_epoch_ms,
                     is_favorite, is_hidden, is_deleted, is_live_photo,
-                    has_adjustments, edited_checksum, local_path, latitude, longitude, duration_ms,
+                    has_adjustments, edited_checksum, latitude, longitude, duration_ms,
                     media_kinds
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(source_id, asset_id) DO UPDATE SET
                     zone_name = excluded.zone_name,
                     master_id = excluded.master_id,

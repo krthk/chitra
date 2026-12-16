@@ -25,7 +25,6 @@ struct Source {
     QString path;                         // file to hand out; empty until it is downloaded
     CacheTier fetchTier = CacheTier::Display; // what to download while path is empty
     QString fileName;                     // the name the receiving app sees
-    bool stage = true;                    // false: hand out path itself (local files already have real names)
 };
 
 // Formats that browsers, chat apps and web uploads accept as images.

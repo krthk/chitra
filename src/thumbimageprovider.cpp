@@ -1,7 +1,6 @@
 #include "thumbimageprovider.h"
 
 #include <QAtomicInt>
-#include <QBuffer>
 #include <QFileInfo>
 
 #include <cmath>
@@ -33,8 +32,6 @@ struct ThumbImageProvider::ResponseState {
 };
 
 namespace {
-
-constexpr int kLocalThumbMaxDim = 480;
 
 QImage makePlaceholder(const QSize &size, bool isVideo) {
     const int w = size.width() > 0 ? qMin(size.width(), 256) : 160;
@@ -147,7 +144,6 @@ public:
                    QCache<QString, QImage> *memCache,
                    bool isVideo,
                    CacheManager *cache = nullptr,
-                   QString saveThumbKey = QString(),
                    QString previewKey = QString(),
                    bool failOnDecodeError = false)
         : m_state(std::move(state)),
@@ -157,7 +153,7 @@ public:
           m_memCache(memCache),
           m_isVideo(isVideo),
           m_cache(cache),
-          m_saveThumbKey(std::move(saveThumbKey)), m_previewKey(std::move(previewKey)),
+          m_previewKey(std::move(previewKey)),
           m_failOnDecodeError(failOnDecodeError) {
         setAutoDelete(true);
     }
@@ -197,28 +193,9 @@ public:
                 m_memCache->insert(m_memKey, new QImage(img), bytes);
         }
 
-        // Shallow copy (implicitly shared) so we can deliver immediately to QML and
-        // persist the scaled Tier 1 JPEG thumbnail right here without double-decoding.
-        QImage thumbSource;
-        const bool shouldPersistThumb = decodedOk && m_cache && !m_saveThumbKey.isEmpty();
-        if (shouldPersistThumb)
-            thumbSource = img;
-
         postToResponse(m_state, [decoded = std::move(img)](AsyncPhotoResponse *resp) mutable {
             resp->deliver(std::move(decoded));
         });
-
-        if (shouldPersistThumb && m_state->cancelled.loadAcquire() == 0
-            && m_cache->lookupPath(m_saveThumbKey, CacheTier::Thumb, false).isEmpty()) {
-            if (thumbSource.width() > kLocalThumbMaxDim || thumbSource.height() > kLocalThumbMaxDim) {
-                thumbSource = thumbSource.scaled(
-                    kLocalThumbMaxDim, kLocalThumbMaxDim, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-            }
-            QByteArray jpegBytes;
-            QBuffer buffer(&jpegBytes);
-            if (buffer.open(QIODevice::WriteOnly) && thumbSource.save(&buffer, "JPEG", 84))
-                m_cache->storeBytes(m_saveThumbKey, CacheTier::Thumb, QStringLiteral("jpg"), jpegBytes);
-        }
     }
 
 private:
@@ -229,7 +206,6 @@ private:
     QCache<QString, QImage> *m_memCache;
     bool m_isVideo = false;
     CacheManager *m_cache = nullptr;
-    QString m_saveThumbKey;
     QString m_previewKey;
     bool m_failOnDecodeError = false; // arrived download or viewer display image: fail instead of gray placeholder
 };
@@ -381,18 +357,6 @@ QString ThumbImageProvider::resolveDiskPath(const LightAsset &asset, CacheTier t
         return m_cache->lookupPath(key, CacheTier::Preview, false);
     }
 
-    if (asset.isLocal()) {
-        if (asset.isVideo())
-            return {};
-        if (tier == CacheTier::Thumb) {
-            const QString thumbKey = asset.thumbChecksum.isEmpty() ? asset.compositeKey() : asset.thumbChecksum;
-            if (const QString p = m_cache->lookupPath(thumbKey, CacheTier::Thumb, false); !p.isEmpty())
-                return p;
-            return asset.localPath;
-        }
-        return asset.localPath;
-    }
-
     const QString primaryKey = (tier == CacheTier::Thumb && !asset.thumbChecksum.isEmpty())
         ? asset.thumbChecksum
         : (tier == CacheTier::Display && !asset.editedChecksum.isEmpty())
@@ -508,40 +472,16 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
 
     const LightAsset asset = *assetOpt;
 
-    // Short-circuit local videos on both Thumb and Display tiers to the play-triangle placeholder
-    // instead of feeding .mov/.mp4 bytes to QImageReader.
-    if (asset.isLocal() && asset.isVideo()) {
-        postToResponse(state, [size = state->requestedSize](AsyncPhotoResponse *resp) {
-            resp->deliver(makePlaceholder(size, true));
-        });
-        return response;
-    }
-
     const QString diskPath = resolveDiskPath(asset, tier);
 
     if (!diskPath.isEmpty() && QFileInfo::exists(diskPath)) {
-        // For local uncached images, let DecodeRunnable decode localPath once and persist the
-        // scaled JPEG thumbnail directly instead of triggering m_fetchCb concurrently.
-        QString saveThumbKey;
-        if (asset.isLocal() && tier == CacheTier::Thumb && diskPath == asset.localPath) {
-            saveThumbKey = asset.thumbChecksum.isEmpty() ? asset.compositeKey() : asset.thumbChecksum;
-        }
-
         m_pool.start(
             new DecodeRunnable(state, diskPath, memKey, &m_memMutex, memCache,
-                               asset.isVideo(), tier == CacheTier::Thumb ? m_cache : nullptr, saveThumbKey,
+                               asset.isVideo(), tier == CacheTier::Thumb ? m_cache : nullptr,
                                tier == CacheTier::Thumb ? (asset.thumbChecksum.isEmpty() ? asset.compositeKey() : asset.thumbChecksum)
                                                         : QString(),
                                tier == CacheTier::Display),
             tier == CacheTier::Display ? 2 : 0);
-        return response;
-    }
-
-    // Missing local display file fails cleanly instead of falling through to a remote waiter.
-    if (asset.isLocal() && tier == CacheTier::Display) {
-        postToResponse(state, [](AsyncPhotoResponse *resp) {
-            resp->fail(QStringLiteral("Photo file not found."));
-        });
         return response;
     }
 
@@ -599,7 +539,7 @@ bool ThumbImageProvider::onAssetReady(const QString &sourceId, const QString &as
             m_pool.start(
                 new DecodeRunnable(entry.state, localPath, entry.memKey, &m_memMutex,
                                    tier == CacheTier::Display ? &m_displayCache : &m_memCache, entry.isVideo,
-                                   nullptr, QString(), QString(),
+                                   nullptr, QString(),
                                    tier == CacheTier::Thumb || tier == CacheTier::Display),
                 tier == CacheTier::Display ? 2 : 1);
         }
@@ -643,8 +583,6 @@ QQuickImageResponse *ThumbImageProvider::requestRegion(const QString &key, const
         return (m_cache && !cacheKey.isEmpty()) ? m_cache->lookupPath(cacheKey, tier, false) : QString();
     };
     const auto displayPath = [&]() {
-        if (asset.isLocal())
-            return asset.localPath;
         const QString primary = !asset.editedChecksum.isEmpty() ? asset.editedChecksum : asset.compositeKey();
         if (QString p = lookup(primary, CacheTier::Display); !p.isEmpty())
             return p;
@@ -653,7 +591,7 @@ QQuickImageResponse *ThumbImageProvider::requestRegion(const QString &key, const
         return QString();
     };
     const auto originalPath = [&]() {
-        if (asset.isLocal() || asset.isEdited())
+        if (asset.isEdited())
             return QString();
         if (QString p = lookup(asset.originalChecksum, CacheTier::Original); !p.isEmpty())
             return p;
@@ -664,7 +602,7 @@ QQuickImageResponse *ThumbImageProvider::requestRegion(const QString &key, const
     // the view asked for it and the file is already cached; otherwise the display image.
     // Downloading the original is Backend::requestViewerOriginal()'s job alone: it can
     // cancel it, while this response cannot (#10).
-    const bool useOriginal = askedOriginal && !asset.isEdited() && !asset.isLocal();
+    const bool useOriginal = askedOriginal && !asset.isEdited();
     QString path = useOriginal ? originalPath() : QString();
     if (!path.isEmpty() && !QFileInfo::exists(path))
         path.clear();
@@ -673,8 +611,6 @@ QQuickImageResponse *ThumbImageProvider::requestRegion(const QString &key, const
         path = displayPath();
     if (path.isEmpty() && !asset.isEdited())
         path = originalPath();
-    if (path.isEmpty() && asset.isLocal())
-        return failNow(QStringLiteral("Local file missing"));
 
     const QSize out = requestedSize.isValid() && !requestedSize.isEmpty()
         ? requestedSize

@@ -381,7 +381,7 @@ void Backend::initialize(bool autoStartICloud) {
                         const LightAsset &a = m_mapViewerAssets.at(m_viewerIndex);
                         m_viewer = AssetLocator{a.compositeKey(), a.localDay, a.captureEpochMs};
                         if (switched) {
-                            if (!a.isLocal() && canDownload())
+                            if (canDownload())
                                 requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Display, true);
                             noteViewerPhoto();
                             prepareViewerMedia();
@@ -1427,9 +1427,7 @@ QVariantMap Backend::lightAssetToViewerMap(const LightAsset &a) {
         {QStringLiteral("isLivePhoto"), a.isLivePhoto()},
         {QStringLiteral("isEdited"), a.isEdited()},
         {QStringLiteral("isShared"), a.isShared()},
-        {QStringLiteral("isLocal"), a.isLocal()},
         {QStringLiteral("isNew"), false},
-        {QStringLiteral("localPath"), a.localPath},
         {QStringLiteral("thumbUrl"), thumbUrl},
         {QStringLiteral("displayUrl"), displayUrl},
         {QStringLiteral("dateText"), QLocale().toString(dt, QLocale::ShortFormat)},
@@ -1885,7 +1883,7 @@ void Backend::openViewerAt(int flatIndex) {
     m_viewer = m_rowModel.locatorAt(flatIndex);
     m_focused = m_viewer;
 
-    if (!a.isLocal() && canDownload())
+    if (canDownload())
         requestAssetFromSource(a.sourceId(), a.assetId(), CacheTier::Display, true);
 
     noteViewerPhoto();
@@ -1930,7 +1928,7 @@ void Backend::showViewerAssets(QVector<LightAsset> assets, int index, bool detac
     const LightAsset &a = m_mapViewerAssets.at(m_viewerIndex);
     m_viewer = AssetLocator{a.compositeKey(), a.localDay, a.captureEpochMs};
 
-    if (!a.isLocal() && canDownload())
+    if (canDownload())
         requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Display, true);
 
     noteViewerPhoto();
@@ -1985,8 +1983,6 @@ void Backend::closeViewer() {
 
 // Runs on m_ioPool: each call can cost catalog queries and stat()s (#10).
 QString Backend::viewerTierPath(const CacheManager &cache, const LightAsset &asset, CacheTier tier) {
-    if (asset.isLocal())
-        return QFileInfo::exists(asset.localPath) ? asset.localPath : QString();
     if (tier == CacheTier::Original) {
         if (asset.isEdited())
             return {};
@@ -2054,19 +2050,18 @@ void Backend::scheduleViewerContentProbe() {
     const int gen = ++m_viewerProbeGen;
     const QSize meta(asset->width, asset->height);
     const bool edited = asset->isEdited();
-    const bool local = asset->isLocal();
     QPointer<Backend> self(this);
     // ~Backend waits for m_ioPool before m_cache goes away.
     const CacheManager *cache = &m_cache;
-    m_ioPool.start([self, cache, gen, meta, edited, local, a = *asset] {
+    m_ioPool.start([self, cache, gen, meta, edited, a = *asset] {
         if (!self)
             return;
         const QString displayPath = viewerTierPath(*cache, a, CacheTier::Display);
-        const QString originalPath = (local || edited) ? QString() : viewerTierPath(*cache, a, CacheTier::Original);
+        const QString originalPath = edited ? QString() : viewerTierPath(*cache, a, CacheTier::Original);
         const QSize display = displayPath.isEmpty() ? QSize() : region::orientedSize(displayPath);
         const QSize original = originalPath.isEmpty() ? QSize() : region::orientedSize(originalPath);
         QSize content = meta;
-        if ((local || edited) && display.isValid()) {
+        if (edited && display.isValid()) {
             content = display;
         } else if (original.isValid()) {
             content = original;
@@ -2104,7 +2099,7 @@ void Backend::scheduleViewerContentProbe() {
 
 void Backend::requestViewerOriginal() {
     const auto asset = currentViewerLightAsset();
-    if (!asset || asset->isLocal() || asset->isEdited() || asset->isVideo())
+    if (!asset || asset->isEdited() || asset->isVideo())
         return;
     const QString key = asset->compositeKey();
     if (m_viewerOriginalKey == key
@@ -2161,7 +2156,7 @@ void Backend::stepViewer(int delta) {
         m_viewerIndex = next;
         const LightAsset &a = m_mapViewerAssets.at(next);
         m_viewer = AssetLocator{a.compositeKey(), a.localDay, a.captureEpochMs};
-        if (!a.isLocal() && canDownload())
+        if (canDownload())
             requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Display, true);
         noteViewerPhoto();
         prepareViewerMedia();
@@ -2179,7 +2174,7 @@ void Backend::stepViewer(int delta) {
     const GridAsset &a = m_rowModel.assetRef(next);
     m_viewer = m_rowModel.locatorAt(next);
     m_focused = m_viewer;
-    if (!a.isLocal() && canDownload())
+    if (canDownload())
         requestAssetFromSource(a.sourceId(), a.assetId(), CacheTier::Display, true);
 
     noteViewerPhoto();
@@ -2192,29 +2187,6 @@ void Backend::stepViewer(int delta) {
 }
 
 QString Backend::resolveVideoFile(const LightAsset &asset) const {
-    if (asset.isLocal()) {
-        if (asset.isVideo())
-            return QFileInfo::exists(asset.localPath) ? asset.localPath : QString();
-        if (asset.isLivePhoto()) {
-            if (const QString cached = m_cache.lookupPath(asset.compositeKey(), CacheTier::Video, true); !cached.isEmpty())
-                return cached;
-            if (!asset.localPath.isEmpty()) {
-                const QFileInfo fi(asset.localPath);
-                const QString stem = fi.dir().filePath(fi.completeBaseName());
-                static const QStringList kCompanionExts = {
-                    QStringLiteral(".mov"), QStringLiteral(".MOV"),
-                    QStringLiteral(".mp4"), QStringLiteral(".MP4"),
-                };
-                for (const QString &ext : kCompanionExts) {
-                    const QString candidate = stem + ext;
-                    if (QFileInfo::exists(candidate))
-                        return candidate;
-                }
-            }
-        }
-        return {};
-    }
-
     if (const QString cached = m_cache.lookupPath(asset.compositeKey(), CacheTier::Video, true); !cached.isEmpty())
         return cached;
     if (asset.isVideo()) {
@@ -2284,9 +2256,7 @@ void Backend::prepareViewerMedia() {
     }
 
     if (a.isVideo()) {
-        if (a.isLocal()) {
-            m_viewerMediaError = tr("Video file not found.");
-        } else if (m_icloudSource && m_icloudSource->isRunning() && canDownload()) {
+        if (m_icloudSource && m_icloudSource->isRunning() && canDownload()) {
             m_viewerMediaLoading = true;
             m_waitingVideoKey = a.compositeKey();
             m_waitingVideoSourceId = a.sourceId;
@@ -2302,7 +2272,7 @@ void Backend::prepareViewerMedia() {
 
     // Live Photo: silently prefetch the small companion clip when online so press-and-hold
     // or Shift+Space starts immediately, without showing a spinner until requested.
-    if (a.isLivePhoto() && !a.isLocal() && m_icloudSource && m_icloudSource->isRunning()
+    if (a.isLivePhoto() && m_icloudSource && m_icloudSource->isRunning()
         && m_authState == QLatin1String("authenticated")) {
         m_waitingVideoKey = a.compositeKey();
         m_waitingVideoSourceId = a.sourceId;
@@ -2423,12 +2393,6 @@ void Backend::startLivePhotoPlayback() {
             m_viewerLivePlaying = true;
             emit viewerMediaChanged();
         }
-        return;
-    }
-
-    if (a.isLocal()) {
-        m_viewerMediaError = tr("Live Photo video clip not found.");
-        emit viewerMediaChanged();
         return;
     }
 
@@ -2701,7 +2665,7 @@ void Backend::prioritizeViewport(int firstRow, int lastRow) {
                 continue;
             const GridAsset &a = m_rowModel.assetRef(idx);
             const std::string_view srcId = a.field(GridAsset::SourceId);
-            if (a.isLocal() || (srcId != "icloud" && srcId != "icloud_shared"))
+            if (srcId != "icloud" && srcId != "icloud_shared")
                 continue;
             const QString thumbChecksum = a.string(GridAsset::ThumbChecksum);
             const QString thumbKey = thumbChecksum.isEmpty() ? a.compositeKey() : thumbChecksum;
@@ -2759,17 +2723,12 @@ void Backend::copyAssetToClipboard(int flatIndex) {
         return;
     }
 
-    QString path;
-    if (a.isLocal()) {
-        path = a.localPath;
-    } else {
-        const QString displayKey = !a.editedChecksum.isEmpty() ? a.editedChecksum : a.compositeKey();
-        path = m_cache.lookupPath(displayKey, CacheTier::Display, true);
-        if (path.isEmpty())
-            path = m_cache.lookupPath(a.compositeKey(), CacheTier::Display, true);
-        if (path.isEmpty() && !a.originalChecksum.isEmpty())
-            path = m_cache.lookupPath(a.originalChecksum, CacheTier::Original, true);
-    }
+    const QString displayKey = !a.editedChecksum.isEmpty() ? a.editedChecksum : a.compositeKey();
+    QString path = m_cache.lookupPath(displayKey, CacheTier::Display, true);
+    if (path.isEmpty())
+        path = m_cache.lookupPath(a.compositeKey(), CacheTier::Display, true);
+    if (path.isEmpty() && !a.originalChecksum.isEmpty())
+        path = m_cache.lookupPath(a.originalChecksum, CacheTier::Original, true);
 
     if (path.isEmpty()) {
         m_waitingClipboardKey = a.compositeKey();
@@ -2818,7 +2777,7 @@ void Backend::startAsyncClipboardFileCopy(const dragout::Source &src) {
         QString err;
         if (!QFileInfo::exists(path)) {
             err = QStringLiteral("%1 is missing").arg(src.fileName);
-        } else if (src.stage) {
+        } else {
             dragout::pruneStaging(root, 0);
             const QString batchDir = QDir(root).filePath(QString::number(QDateTime::currentMSecsSinceEpoch()));
             QDir().mkpath(batchDir);
@@ -2954,8 +2913,6 @@ void Backend::showExportMessage(const QString &msg) {
 }
 
 QString Backend::resolveExportableFile(const LightAsset &asset) const {
-    if (asset.isLocal())
-        return asset.localPath;
     if (!asset.originalChecksum.isEmpty()) {
         if (const QString p = m_cache.lookupPath(asset.originalChecksum, CacheTier::Original, false); !p.isEmpty())
             return p;
@@ -3145,9 +3102,7 @@ void Backend::beginDragOut(int flatIndex, const QColor &accent, const QColor &ac
     }
 
     const QString thumbKey = pressed->thumbChecksum.isEmpty() ? pressed->compositeKey() : pressed->thumbChecksum;
-    QString thumbPath = m_cache.lookupPath(thumbKey, CacheTier::Thumb, false);
-    if (thumbPath.isEmpty() && pressed->isLocal() && !pressed->isVideo())
-        thumbPath = pressed->localPath;
+    const QString thumbPath = m_cache.lookupPath(thumbKey, CacheTier::Thumb, false);
 
     m_dragOut.active = true;
     m_dragOut.id = ++m_dragOutSeq;
@@ -3262,10 +3217,6 @@ void Backend::stageDragOut() {
             if (src.path.isEmpty() || !QFileInfo::exists(src.path)) {
                 if (firstErr.isEmpty())
                     firstErr = QStringLiteral("%1 is missing").arg(src.fileName);
-                continue;
-            }
-            if (!src.stage) {
-                urls.push_back(QUrl::fromLocalFile(src.path));
                 continue;
             }
             if (!madeDir)

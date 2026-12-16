@@ -32,7 +32,6 @@ struct GridAsset {
         ThumbChecksum,
         EditedChecksum,
         OriginalChecksum,
-        LocalPath,
         FieldCount,
     };
 
@@ -59,12 +58,11 @@ struct GridAsset {
     bool isLivePhoto() const { return (flags & FlagLivePhoto) != 0; }
     bool isEdited() const { return (flags & FlagEdited) != 0; }
     bool isShared() const { return (flags & FlagShared) != 0; }
-    bool isLocal() const { return (flags & FlagLocal) != 0; }
 
     // Packs the text fields; strings are taken as UTF-8.
     static QByteArray packText(std::string_view sourceId, std::string_view assetId, std::string_view filename,
                                std::string_view thumbChecksum, std::string_view editedChecksum,
-                               std::string_view originalChecksum, std::string_view localPath);
+                               std::string_view originalChecksum);
     static GridAsset fromLightAsset(const LightAsset &a);
     LightAsset toLightAsset() const;
 
