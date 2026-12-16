@@ -954,6 +954,11 @@ class SyncServer:
     def _emit_capabilities(self) -> None:
         self._emit({"event": "capabilities", **self.capabilities()})
 
+    def _emit_adp_blocked(self) -> None:
+        self._auth_ready.clear()
+        self._emit_auth_state({"event": "auth_state", "state": "adp_blocked", "apple_id": self._apple_id,
+                               "hint": "Advanced Data Protection blocked Photos web access."})
+
     def _emit_session_expired(self) -> None:
         self._auth_ready.clear()
         self._emit_auth_state({"event": "auth_state", "state": "session_expired", "apple_id": self._apple_id, "hint": ""})
@@ -1289,15 +1294,25 @@ class SyncServer:
         if mine:
             self._uploader.kick()
             # canAlbums waits for the libraries, which a paused library never syncs to open.
-            self._discovery_thread = threading.Thread(target=self._discover_after_sign_in, daemon=True,
-                                                      name="chitra-discovery")
+            self._discovery_thread = threading.Thread(target=self._discover_after_sign_in, args=(api,),
+                                                      daemon=True, name="chitra-discovery")
             self._discovery_thread.start()
 
-    def _discover_after_sign_in(self) -> None:
+    def _discover_after_sign_in(self, api: Any) -> None:
+        """Open the libraries; a failure that ends the session ends it as a sync's would."""
         try:
             self._ensure_libraries()
-        except Exception as exc:  # the next sync or write tries again, and reports it
-            self._log(f"Library discovery after sign-in failed: {exc}")
+        except Exception as exc:
+            with self._state_lock:
+                current = self._api is api and not self._retired
+            if not current:  # signed in again or out meanwhile: not this session's to report
+                return
+            if isinstance(exc, PyiCloudPCSTimeoutException):
+                self._emit_adp_blocked()
+            elif _is_auth_error(exc):
+                self._emit_session_expired()
+            else:  # offline or a glitch: the next sync or write tries again, and reports it
+                self._log(f"Library discovery after sign-in failed: {exc}")
 
     def _do_clear_library(self) -> SyncServer | None:
         """The user chose to replace the other account's library with the new one's."""
@@ -1602,6 +1617,8 @@ class SyncServer:
                 if type(v).__name__ != "PhotoStreamLibrary" and hasattr(v, "all")
             }
             with self._state_lock:
+                if self._api is not api:  # signed in again meanwhile: these are the old session's
+                    return {}
                 self._libraries = cloudkit_libs
                 self._shared_stream_lib = shared_stream
             if self.capabilities() != before:  # the libraries decide canAlbums
@@ -1923,13 +1940,7 @@ class SyncServer:
             try:
                 libs = self._ensure_libraries(force_refresh=True)
             except PyiCloudPCSTimeoutException:
-                self._auth_ready.clear()
-                self._emit_auth_state({
-                    "event": "auth_state",
-                    "state": "adp_blocked",
-                    "apple_id": self._apple_id,
-                    "hint": "Advanced Data Protection blocked Photos web access.",
-                })
+                self._emit_adp_blocked()
                 return
             except PyiCloudAuthRequiredException:
                 self._emit_session_expired()

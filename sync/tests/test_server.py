@@ -22,6 +22,7 @@ from fake_cloudkit import FakeTransport, real_session
 from pyicloud.common.cloudkit.models import CKZoneChangesZoneReq, CKZoneID, CKZoneIDReq
 from pyicloud.exceptions import PyiCloudConnectionException
 from pyicloud.services.photos.client import PhotosCloudKitClient
+from pyicloud.services.photos.exceptions import PhotosAuthError
 from pyicloud.services.photos.models import PhotoChangeEvent
 from pyicloud.services.photos.service import BasePhotoAlbum, BasePhotoLibrary, PhotoAsset, PhotoLibrary
 
@@ -2693,6 +2694,50 @@ class SyncProtocolV2Tests(unittest.TestCase):
         count = len(self._events("capabilities"))
         self.srv._ensure_libraries(force_refresh=True)
         self.assertEqual(len(self._events("capabilities")), count)
+
+    def test_a_discovery_failure_after_sign_in_ends_the_session_as_a_sync_would(self) -> None:
+        from pyicloud.exceptions import PyiCloudPCSTimeoutException
+
+        self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
+        for exc, state in ((PyiCloudPCSTimeoutException("adp"), "adp_blocked"),
+                           (PhotosAuthError("401 Unauthorized"), "session_expired"),
+                           (requests.ConnectionError("offline"), "authenticated")):
+            with self.subTest(state), patch("chitra_sync.server._discover_libraries", side_effect=exc):
+                self._resume()
+                self.assertEqual(self._events("auth_state")[-1]["state"], state)
+                caps = self._last_caps()
+                self.assertFalse(caps["canAlbums"])
+                self.assertEqual(caps["canFavorite"], state == "authenticated")
+
+    def test_a_discovery_outlived_by_its_session_changes_nothing(self) -> None:
+        self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
+        self._resume()
+        old_api, newer = self.srv._api, _FakeService({"root": self.personal})
+
+        def signed_in_again(result):
+            def discover(photos):
+                with self.srv._state_lock:  # what _open_session does, minus its own discovery
+                    self.srv._api = newer
+                    self.srv._libraries.clear()
+                if isinstance(result, Exception):
+                    raise result
+                return result
+            return discover
+
+        # Libraries an old session found are never handed to the new one.
+        self.srv._libraries.clear()
+        with patch("chitra_sync.server._discover_libraries", side_effect=signed_in_again({"root": self.personal})):
+            self.assertEqual(self.srv._ensure_libraries(), {})
+        self.assertEqual(self.srv._libraries, {})
+
+        # Nor does the old session's failure end the new one.
+        self.srv._api = old_api
+        with patch("chitra_sync.server._discover_libraries",
+                   side_effect=signed_in_again(PhotosAuthError("401 Unauthorized"))):
+            self.srv._discover_after_sign_in(old_api)
+        self.assertIs(self.srv._api, newer)
+        self.assertEqual(self._events("auth_state")[-1]["state"], "authenticated")
+        self.assertTrue(self._last_caps()["canFavorite"])
 
     def test_albums_are_offered_only_when_the_personal_library_can_take_one(self) -> None:
         self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
