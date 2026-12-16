@@ -51,27 +51,6 @@ int main(int argc, char *argv[]) {
     app.setDesktopFileName("chitra");
     app.setWindowIcon(QIcon::fromTheme("chitra", QIcon(":/chitra.svg")));
 
-    // One window per catalog: a later launch hands its files over and exits (F0.5).
-    // A demo (#178) has a throwaway catalog of its own, so it neither claims the real
-    // library's name nor forwards to it: each demo is its own window.
-    std::unique_ptr<chitra::SingleInstance> instance;
-    if (!app.arguments().contains(QStringLiteral("--demo"))) {
-        instance = std::make_unique<chitra::SingleInstance>();
-        if (!instance->claim()
-            && chitra::SingleInstance::forward(
-                chitra::urisFromArguments(app.arguments().mid(1), QDir::currentPath()), activationToken))
-            return 0;
-    }
-
-    QQuickStyle::setStyle("Material");
-
-    // Installed before anything is translated, and every qsTr() binding is
-    // re-evaluated when the Omarchy language changes.
-    Translator translator;
-    app.installTranslator(&translator);
-
-    Theme theme;
-
     // Demo mode (#178) lives in a temporary folder of its own; declared before Backend so
     // it outlives everything that writes there, and goes (with the folder) last.
     const QStringList arguments = app.arguments();
@@ -95,6 +74,28 @@ int main(int argc, char *argv[]) {
             demo.reset();
         }
     }
+    // One window per catalog: a later launch hands its files over and exits (F0.5).
+    // A demo (#178) has a throwaway catalog of its own, so it neither claims the real
+    // library's name nor forwards to it: each demo is its own window. A demo that could
+    // not start opens the real library, so it takes part like any other launch.
+    std::unique_ptr<chitra::SingleInstance> instance;
+    if (!demo) {
+        instance = std::make_unique<chitra::SingleInstance>();
+        if (!instance->claim()
+            && chitra::SingleInstance::forward(
+                chitra::urisFromArguments(app.arguments().mid(1), QDir::currentPath()), activationToken))
+            return 0;
+    }
+
+    QQuickStyle::setStyle("Material");
+
+    // Installed before anything is translated, and every qsTr() binding is
+    // re-evaluated when the Omarchy language changes.
+    Translator translator;
+    app.installTranslator(&translator);
+
+    Theme theme;
+
     if (!demo) {
         options = chitra::Backend::defaultOptions();
         options.openSignIn = arguments.contains(QStringLiteral("--sign-in"));

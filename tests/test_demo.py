@@ -211,6 +211,27 @@ class DemoModeTests(unittest.TestCase):
         self.assertNotIn("member=Activate", log.read_text())
 
     @unittest.skipUnless(PRIVATE_BUS, "needs ctest's private session bus")
+    def test_demo_that_cannot_start_joins_the_running_chitra(self):
+        """A demo that falls back to the real library must not open a second window on it
+        beside a running Chitra: like any launch, it hands over and exits."""
+        normal = subprocess.Popen([BINARY], env=self.env(self.root / "normal.png", 60000),
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        try:
+            wait_for(lambda: chitra_owner() == normal.pid, "normal Chitra owns the name", normal)
+            shot = self.root / "fallback.png"
+            env = self.env(shot, 500)
+            not_a_folder = self.root / "not-a-folder"
+            not_a_folder.write_text("")
+            env["TMPDIR"] = str(not_a_folder)
+            result = subprocess.run([BINARY, "--demo"], env=env, capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("temporary folder", result.stderr)
+            self.assertFalse(shot.exists(), "the failed demo opened a second window on the real library")
+            self.assertEqual(chitra_owner(), normal.pid)
+        finally:
+            self.stop(normal)
+
+    @unittest.skipUnless(PRIVATE_BUS, "needs ctest's private session bus")
     def test_normal_launch_beside_a_demo_becomes_the_instance(self):
         """A running demo holds no name, so launching Chitra opens the real library
         rather than raising the demo window."""
