@@ -3,7 +3,7 @@
 
 Usage: qa_migrations.py <stage-prefix> <sidecar-python> <artifacts-dir>
 
-Every catalog here is a synthetic v0.1-shaped fixture in a private temp dir;
+Every catalog here is a synthetic v0.1 catalog in a private temp dir;
 the user's storage is never read or written.
 """
 import hashlib
@@ -17,40 +17,18 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SHARE_MIGRATIONS = ROOT / "share/migrations"
+V01_BASELINE = SHARE_MIGRATIONS / "007_baseline.sql"
 
-# Chitra v0.1 before versioning: user_version 0, no sync_zones.crawl_offset, a legacy 'movie' row.
-V01_FIXTURE = """
-CREATE TABLE sources (source_id TEXT PRIMARY KEY, kind TEXT NOT NULL, label TEXT NOT NULL,
-    config_json TEXT NOT NULL DEFAULT '{}', last_opened_epoch_ms INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE sync_zones (source_id TEXT NOT NULL, zone_name TEXT NOT NULL, sync_token TEXT,
-    total_remote_count INTEGER NOT NULL DEFAULT 0, initial_crawl_done INTEGER NOT NULL DEFAULT 0,
-    last_sync_epoch_ms INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (source_id, zone_name));
-CREATE TABLE masters (source_id TEXT NOT NULL, master_id TEXT NOT NULL, filename TEXT NOT NULL DEFAULT '',
-    item_type TEXT NOT NULL DEFAULT 'image', width INTEGER NOT NULL DEFAULT 0, height INTEGER NOT NULL DEFAULT 0,
-    original_checksum TEXT NOT NULL DEFAULT '', thumb_checksum TEXT NOT NULL DEFAULT '',
-    medium_checksum TEXT NOT NULL DEFAULT '', resources_json TEXT NOT NULL DEFAULT '{}',
-    is_deleted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (source_id, master_id));
-CREATE TABLE assets (source_id TEXT NOT NULL, asset_id TEXT NOT NULL, zone_name TEXT NOT NULL DEFAULT '',
-    master_id TEXT NOT NULL DEFAULT '', capture_epoch_ms INTEGER NOT NULL DEFAULT 0,
-    tz_offset_sec INTEGER NOT NULL DEFAULT 0, local_day INTEGER NOT NULL DEFAULT 0,
-    added_epoch_ms INTEGER NOT NULL DEFAULT 0, is_favorite INTEGER NOT NULL DEFAULT 0,
-    is_hidden INTEGER NOT NULL DEFAULT 0, is_deleted INTEGER NOT NULL DEFAULT 0,
-    is_live_photo INTEGER NOT NULL DEFAULT 0, has_adjustments INTEGER NOT NULL DEFAULT 0,
-    edited_checksum TEXT NOT NULL DEFAULT '', local_path TEXT NOT NULL DEFAULT '',
-    PRIMARY KEY (source_id, asset_id));
-CREATE TABLE cache_entries (cache_key TEXT NOT NULL, tier TEXT NOT NULL, rel_path TEXT NOT NULL,
-    size_bytes INTEGER NOT NULL DEFAULT 0, last_access_epoch_ms INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (cache_key, tier));
-INSERT INTO sources VALUES ('icloud', 'icloud', 'iCloud Photos', '{}', 1700000000000);
+# What a v0.1 release leaves behind: a synced zone, a photo and a cached thumbnail.
+V01_ROWS = """
+INSERT INTO sources (source_id, kind, label, account_id) VALUES ('icloud', 'icloud', 'iCloud Photos', 'acct');
 INSERT INTO sync_zones (source_id, zone_name, sync_token, total_remote_count, initial_crawl_done)
-    VALUES ('icloud', 'PrimarySync', 'tok_fixture', 2, 0);
-INSERT INTO masters (source_id, master_id, filename, item_type, thumb_checksum, medium_checksum, resources_json)
-    VALUES ('icloud', 'M_img', 'IMG_0001.HEIC', 'image', 't1', 'm1', '{}'),
-           ('icloud', 'M_vid', 'IMG_0002.MOV', 'movie', 'cs_vid_mp4', 'cs_vid_mp4',
-            '{"thumb_image": {"checksum": "cs_poster_thumb"}, "medium_image": {"checksum": "cs_poster_med"}}');
-INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, local_day, edited_checksum)
-    VALUES ('icloud', 'A_img', 'PrimarySync', 'M_img', 1700000000000, 20231114, ''),
-           ('icloud', 'A_vid', 'PrimarySync', 'M_vid', 1700000001000, 20231114, 'cs_vid_mp4');
+    VALUES ('icloud', 'PrimarySync', 'tok_fixture', 1, 1);
+INSERT INTO masters (source_id, master_id, filename, thumb_checksum, medium_checksum)
+    VALUES ('icloud', 'M_img', 'IMG_0001.HEIC', 't1', 'm1');
+INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, local_day)
+    VALUES ('icloud', 'A_img', 'PrimarySync', 'M_img', 1700000000000, 20231114);
+INSERT INTO cache_entries (cache_key, tier, rel_path, size_bytes) VALUES ('t1', 'thumb', 'thumbs/t1/t1.jpg', 10);
 """
 
 
@@ -58,7 +36,8 @@ def seed_v01(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path)
     conn.execute("PRAGMA journal_mode = WAL")
-    conn.executescript(V01_FIXTURE)
+    conn.executescript(V01_BASELINE.read_text() + V01_ROWS)
+    conn.execute("PRAGMA user_version = 7")
     conn.commit()
     conn.close()
 
@@ -72,33 +51,30 @@ def query(path: Path, sql: str) -> list:
 
 
 def latest_version() -> int:
-    return len(sorted(SHARE_MIGRATIONS.glob("[0-9][0-9][0-9]_*.sql")))
+    return max((int(p.name[:3]) for p in SHARE_MIGRATIONS.glob("[0-9][0-9][0-9]_*.sql")), default=0)
 
 
 def backups(db: Path) -> list:
     return sorted((db.parent / "backups").glob(f"{db.stem}-*.db"))
 
 
-def check_upgraded(db: Path, expected_backups: int) -> None:
-    """Fail unless db holds the fixture's data at the newest schema, with the v0 backup kept."""
+def check_upgraded(db: Path) -> None:
+    """Fail unless db holds the fixture's data at the newest schema, with the v7 backup kept."""
     def need(condition: bool, message: str) -> None:
         if not condition:
             raise SystemExit(f"{db}: {message}")
 
     version = query(db, "PRAGMA user_version")[0][0]
     need(version == latest_version(), f"user_version {version}, expected {latest_version()}")
-    need(query(db, "SELECT zone_name, sync_token, crawl_offset FROM sync_zones")
-         == [("PrimarySync", "tok_fixture", 0)], "sync_zones not upgraded/preserved (crawl_offset)")
-    need(query(db, "SELECT master_id, item_type, thumb_checksum, medium_checksum FROM masters ORDER BY 1")
-         == [("M_img", "image", "t1", "m1"), ("M_vid", "video", "cs_poster_thumb", "cs_poster_med")],
-         "masters not upgraded/preserved (legacy movie)")
-    need(query(db, "SELECT asset_id, edited_checksum FROM assets ORDER BY 1")
-         == [("A_img", ""), ("A_vid", "cs_poster_med")], "assets not upgraded/preserved")
+    need(query(db, "SELECT zone_name, sync_token, initial_crawl_done FROM sync_zones")
+         == [("PrimarySync", "tok_fixture", 1)], "sync position not preserved")
+    need(query(db, "SELECT account_id FROM sources") == [("acct",)], "library owner not preserved")
+    need(query(db, "SELECT asset_id, master_id FROM assets") == [("A_img", "M_img")], "photo not preserved")
+    need(query(db, "SELECT cache_key, tier, rel_path FROM cache_entries") == [("t1", "thumb", "thumbs/t1/t1.jpg")],
+         "cache index not preserved")
     kept = backups(db)
-    need(len(kept) == expected_backups, f"{len(kept)} backups, expected {expected_backups}")
-    need(query(kept[0], "PRAGMA user_version")[0][0] == 0
-         and query(kept[0], "SELECT item_type FROM masters WHERE master_id = 'M_vid'") == [("movie",)],
-         "backup is not the untouched version-0 catalog")
+    need(len(kept) == 1, f"{len(kept)} backups, expected 1")
+    need(query(kept[0], "PRAGMA user_version")[0][0] == 7, "backup is not the untouched v7 catalog")
 
 
 def make_too_new(db: Path) -> str:
@@ -134,8 +110,8 @@ def check_staged_binary(stage: Path, artifacts: Path, temp: Path) -> None:
         if proc.returncode != 0:
             raise SystemExit(f"staged chitra exited {proc.returncode}")
         # The restart must take the fast path: same data, still exactly one backup.
-        check_upgraded(db, expected_backups=1)
-        print(f"staged chitra run {attempt + 1}: catalog at v{latest_version()}, one v0 backup kept")
+        check_upgraded(db)
+        print(f"staged chitra run {attempt + 1}: catalog at v{latest_version()}, one v7 backup kept")
 
     digest = make_too_new(db)
     proc = run([binary], dict(env, OMARCHY_LOOK_SCREENSHOT=str(artifacts / "installed-too-new.png")))
@@ -180,9 +156,9 @@ def check_sidecar(python: Path, temp: Path) -> None:
     args = ["--cache-dir", temp / "sidecar/cache", "--session-dir", temp / "sidecar/session"]
     proc = run([python, "-P", "-m", "chitra_sync.cli", "serve", "--db", db, *args], env)
     if proc.returncode != 0:
-        raise SystemExit(f"chitra-sync serve exited {proc.returncode} upgrading a v0.1 catalog")
-    check_upgraded(db, expected_backups=1)
-    print(f"installed chitra-sync upgraded a v0.1 catalog to v{latest_version()} and kept one backup")
+        raise SystemExit(f"chitra-sync serve exited {proc.returncode} upgrading a catalog")
+    check_upgraded(db)
+    print(f"installed chitra-sync upgraded a v0.1 catalog to v{latest_version()}")
 
     digest = make_too_new(db)
     proc = run([python, "-P", "-m", "chitra_sync.cli", "serve", "--db", db, *args], env)

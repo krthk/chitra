@@ -865,7 +865,7 @@ class SyncServer:
             self._workers.append(t)
 
     def _run_startup_migrations(self) -> None:
-        """Purge video containers from image cache tiers and sweep orphan temps.
+        """Log a schema upgrade and sweep orphan temps.
 
         Schema and data migrations run in SyncDatabase via chitra_sync.schema.
         """
@@ -873,35 +873,8 @@ class SyncServer:
         if mig.migrated:
             self._log(
                 f"Catalog schema v{mig.from_version} -> v{mig.to_version} "
-                f"(applied {list(mig.applied)}, skipped {list(mig.skipped)}, backup {mig.backup_path})"
+                f"(applied {list(mig.applied)}, backup {mig.backup_path})"
             )
-        try:
-            cache_root_resolved = self.cache_dir.resolve()
-            entries = self.db.list_cache_entries_for_tiers(("thumb", "preview_source", "display"))
-            bad_keys: list[tuple[str, str]] = []
-            for cache_key, tier, rel_path in entries:
-                if not rel_path or Path(rel_path).is_absolute():
-                    continue
-                abs_path = (self.cache_dir / rel_path).resolve()
-                if not abs_path.is_relative_to(cache_root_resolved) or abs_path == cache_root_resolved:
-                    continue
-                try:
-                    with open(abs_path, "rb") as handle:
-                        hdr = handle.read(12)
-                except OSError:
-                    continue
-                if _is_video_ftyp_header(hdr):
-                    try:
-                        abs_path.unlink(missing_ok=True)
-                    except OSError:
-                        pass
-                    bad_keys.append((cache_key, tier))
-            if bad_keys:
-                self.db.delete_cache_entries(bad_keys)
-                self._log(f"Purged {len(bad_keys)} orphaned video files from thumb/display cache tiers")
-        except Exception as exc:
-            self._log(f"Cache tier MP4 purge error: {exc}")
-
         try:
             swept = 0
             for root, _dirs, files in os.walk(self.cache_dir):
@@ -1864,8 +1837,6 @@ class SyncServer:
             albums_need_sync = mode == "full"
             has_shared_library = False
             primary_zone_lib: tuple[str, Any] | None = None
-            zones_for_loc_backfill: list[tuple[str, Any, ZoneState]] = []
-            zones_for_duration_backfill: list[tuple[str, Any, ZoneState]] = []
             zones_for_kinds_backfill: list[tuple[str, Any, ZoneState]] = []
 
             zones: list[tuple[str, Any, ZoneState | None]] = []
@@ -1919,10 +1890,6 @@ class SyncServer:
                             discover_user_first = False
                             user_albums = None
                         refreshed = self.db.get_zone_state(zone_name)
-                        if refreshed and refreshed.initial_crawl_done and not refreshed.locations_backfilled:
-                            zones_for_loc_backfill.append((zone_name, lib, refreshed))
-                        if refreshed and refreshed.initial_crawl_done and not refreshed.durations_backfilled:
-                            zones_for_duration_backfill.append((zone_name, lib, refreshed))
                         if refreshed and refreshed.initial_crawl_done and not refreshed.media_kinds_backfilled:
                             zones_for_kinds_backfill.append((zone_name, lib, refreshed))
                         continue
@@ -1934,8 +1901,6 @@ class SyncServer:
                 )
                 self._crawl_zone_newest_first(zone_name, lib, mode=mode, existing_state=state)
                 refreshed = self.db.get_zone_state(zone_name)
-                if refreshed and refreshed.initial_crawl_done and not refreshed.durations_backfilled:
-                    zones_for_duration_backfill.append((zone_name, lib, refreshed))
                 if refreshed and refreshed.initial_crawl_done and not refreshed.media_kinds_backfilled:
                     zones_for_kinds_backfill.append((zone_name, lib, refreshed))
                 albums_need_sync = True
@@ -1971,19 +1936,6 @@ class SyncServer:
             # Recover any missing album cover thumbnails (user + shared) not yet on disk.
             if not self._sync_stopping():
                 self._queue_missing_album_covers()
-
-            # Resumable location backfill for pre-v4 zones that finished initial crawl before
-            # GPS coordinates were stored. Fresh crawls mark locations_backfilled=1 directly.
-            for zname, zlib, zstate in zones_for_loc_backfill:
-                if self._sync_stopping():
-                    return
-                self._backfill_zone_locations(zname, zlib, zstate)
-
-            # Video runtimes for zones crawled before they were stored (migration 005).
-            for zname, zlib, zstate in zones_for_duration_backfill:
-                if self._sync_stopping():
-                    return
-                self._backfill_zone_durations(zname, zlib, zstate)
 
             # Media types for zones crawled before they were stored (migration 008).
             for zname, zlib, zstate in zones_for_kinds_backfill:
@@ -2450,10 +2402,8 @@ class SyncServer:
                 initial_crawl_done=True,
                 crawl_offset=max(offset, total),
                 preserve_sync_token=preserve_token,
-                locations_backfilled=True,
-                # A resumed pre-upgrade crawl can contain videos the old parser
-                # rejected. Finishing later pages must not discard their repair.
-                durations_backfilled=not (existing_state and not existing_state.durations_backfilled),
+                # A resumed pre-upgrade crawl holds rows the old parser stored without
+                # kinds. Finishing later pages must not discard their repair.
                 media_kinds_backfilled=not (existing_state and not existing_state.media_kinds_backfilled),
             )
             if rewinds:
@@ -3068,131 +3018,6 @@ class SyncServer:
                 priority=PRIO_EAGER_NEWEST,
                 order_ms=order_ms,
             )
-
-    # ------------------------------------------------------------------
-    # Resumable GPS location backfill for pre-v4 synced zones
-    # ------------------------------------------------------------------
-    def _backfill_zone_locations(self, zone_name: str, lib: Any, state: ZoneState) -> None:
-        all_album = getattr(lib, "all", None)
-        client = getattr(all_album, "_client", None)
-        if client is None or not hasattr(client, "lookup"):
-            self.db.update_asset_locations([], zone_name=zone_name, last_rowid=state.location_backfill_rowid, done=True)
-            return
-
-        zone_id_req = _make_zone_id_req(getattr(lib, "zone_id", None), fallback_zone_name=zone_name)
-        cursor_rowid = state.location_backfill_rowid
-        total_updated = 0
-
-        while not self._sync_stopping():
-            batch = self.db.list_assets_needing_location(zone_name, cursor_rowid, LOOKUP_BATCH_ASSETS)
-            if not batch:
-                self.db.update_asset_locations([], zone_name=zone_name, last_rowid=cursor_rowid, done=True)
-                break
-            last_rowid = batch[-1][0]
-            asset_ids = [aid for _, aid, _ in batch]
-            try:
-                resp = client.lookup(record_names=asset_ids, zone_id=zone_id_req)
-                records = list(getattr(resp, "records", None) or [])
-            except Exception as exc:
-                if _is_auth_error(exc):
-                    self._emit_session_expired()
-                    return
-                self._log(f"Location backfill lookup failed in {zone_name}: {exc}")
-                return
-
-            updates: list[tuple[float, float, str, str]] = []
-            for rec in records:
-                rname = str(
-                    getattr(rec, "recordName", None)
-                    or (rec.get("recordName") if isinstance(rec, dict) else "")
-                    or ""
-                )
-                if not rname:
-                    continue
-                lat, lon = _extract_location(rec, None)
-                if lat is not None and lon is not None:
-                    updates.append((lat, lon, "icloud", rname))
-
-            n = self.db.update_asset_locations(
-                updates,
-                zone_name=zone_name,
-                last_rowid=last_rowid,
-                done=(len(batch) < LOOKUP_BATCH_ASSETS),
-            )
-            self.db.pace_bulk_write()
-            total_updated += n
-            cursor_rowid = last_rowid
-            if len(batch) < LOOKUP_BATCH_ASSETS:
-                break
-
-        if total_updated > 0:
-            self._emit({"event": "locations_updated", "updated": total_updated})
-
-    # ------------------------------------------------------------------
-    # Resumable video runtime backfill for pre-v5 synced zones
-    # ------------------------------------------------------------------
-    def _backfill_zone_durations(self, zone_name: str, lib: Any, state: ZoneState) -> None:
-        """Look up only the zone's videos without a runtime, LOOKUP_BATCH_ASSETS at a time.
-
-        A cursor over assets.rowid is saved with every batch, so an interrupted
-        pass resumes where it stopped, and a video whose record has no runtime is
-        looked up once rather than on every sync. Photos are never fetched.
-        """
-        all_album = getattr(lib, "all", None)
-        client = getattr(all_album, "_client", None)
-        if client is None or not hasattr(client, "lookup"):
-            self.db.update_asset_durations(
-                [], zone_name=zone_name, last_rowid=state.duration_backfill_rowid, done=True
-            )
-            return
-
-        zone_id_req = _make_zone_id_req(getattr(lib, "zone_id", None), fallback_zone_name=zone_name)
-        cursor_rowid = state.duration_backfill_rowid
-        total_updated = 0
-
-        while not self._sync_stopping():
-            batch = self.db.list_videos_needing_duration(zone_name, cursor_rowid, LOOKUP_BATCH_ASSETS)
-            if not batch:
-                self.db.update_asset_durations([], zone_name=zone_name, last_rowid=cursor_rowid, done=True)
-                break
-            last_rowid = batch[-1][0]
-            asset_ids = [aid for _, aid in batch]
-            try:
-                resp = client.lookup(record_names=asset_ids, zone_id=zone_id_req)
-                records = list(getattr(resp, "records", None) or [])
-            except Exception as exc:
-                if _is_auth_error(exc):
-                    self._emit_session_expired()
-                    return
-                self._log(f"Video runtime backfill lookup failed in {zone_name}: {exc}")
-                return
-
-            updates: list[tuple[int, str, str]] = []
-            for rec in records:
-                rname = str(
-                    getattr(rec, "recordName", None)
-                    or (rec.get("recordName") if isinstance(rec, dict) else "")
-                    or ""
-                )
-                if not rname:
-                    continue
-                ms = _extract_duration_ms(rec)
-                if ms > 0:
-                    updates.append((ms, "icloud", rname))
-
-            done = len(batch) < LOOKUP_BATCH_ASSETS
-            total_updated += self.db.update_asset_durations(
-                updates, zone_name=zone_name, last_rowid=last_rowid, done=done
-            )
-            self.db.pace_bulk_write()
-            cursor_rowid = last_rowid
-            if done:
-                break
-
-        if total_updated > 0:
-            self._log(f"Backfilled runtimes of {total_updated} video(s) in {zone_name}")
-            # The idle transition that follows reloads every row, which shows them.
-            self._note_catalog_change(0, total_updated, 0)
 
     # ------------------------------------------------------------------
     # Resumable media types backfill for pre-v8 synced zones

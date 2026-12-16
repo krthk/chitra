@@ -85,7 +85,7 @@ LightAsset rowToLightAsset(sqlite3_stmt *stmt) {
     quint8 flags = FlagNone;
     if (sqlite3_column_int(stmt, 14) != 0) flags |= FlagFavorite;
     const QString itemType = columnText(stmt, 15);
-    if (itemType == QLatin1String("video") || itemType == QLatin1String("movie")) flags |= FlagVideo;
+    if (itemType == QLatin1String("video")) flags |= FlagVideo;
     if (sqlite3_column_int(stmt, 16) != 0) flags |= FlagLivePhoto;
     if (sqlite3_column_int(stmt, 17) != 0) flags |= FlagEdited;
     if (a.zoneName.startsWith(QLatin1String("SharedSync"))) flags |= FlagShared;
@@ -514,7 +514,7 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
         quint8 flags = FlagNone;
         if (sqlite3_column_int(stmt, 12) != 0) flags |= FlagFavorite;
         const std::string_view itemType = text(13);
-        if (itemType == "video" || itemType == "movie") flags |= FlagVideo;
+        if (itemType == "video") flags |= FlagVideo;
         if (sqlite3_column_int(stmt, 14) != 0) flags |= FlagLivePhoto;
         if (sqlite3_column_int(stmt, 15) != 0) flags |= FlagEdited;
         if (text(16).substr(0, 10) == "SharedSync") flags |= FlagShared;
@@ -975,7 +975,7 @@ QVector<GeoAsset> CatalogDb::loadGeoAssets(bool includeLocal) const {
         quint8 flags = FlagNone;
         if (sqlite3_column_int(stmt, 7) != 0) flags |= FlagFavorite;
         const QString itemType = columnText(stmt, 8);
-        if (itemType == QLatin1String("video") || itemType == QLatin1String("movie")) flags |= FlagVideo;
+        if (itemType == QLatin1String("video")) flags |= FlagVideo;
         if (sqlite3_column_int(stmt, 9) != 0) flags |= FlagLivePhoto;
         if (sqlite3_column_int(stmt, 10) != 0) flags |= FlagEdited;
         if (columnText(stmt, 11).startsWith(QLatin1String("SharedSync"))) flags |= FlagShared;

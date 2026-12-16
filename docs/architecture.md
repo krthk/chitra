@@ -314,9 +314,9 @@ erDiagram
         int has_adjustments "1 if edited derivative preferred"
         text edited_checksum "Checksum of adjusted JPEG derivative"
         text local_path "Non-null only for LocalFolderSource"
-        real latitude "NULL when unknown (004)"
-        real longitude "NULL when unknown (004)"
-        int duration_ms "Video runtime, 0 = unknown (005)"
+        real latitude "NULL when unknown"
+        real longitude "NULL when unknown"
+        int duration_ms "Video runtime, 0 = unknown"
         int media_kinds "Bitmask of media types (008)"
     }
 
@@ -406,7 +406,7 @@ The schema is defined only by the numbered SQL files in `share/migrations/NNN_na
 - **Shipping the SQL:** CMake embeds `share/migrations/*.sql` into `chitra_core` as `:/migrations/*` through a glob, so the binary needs no installed data files. `sync/src/chitra_sync/migrations/` holds one relative symlink per file. The wheel that `uv sync --no-editable` builds (CI and PKGBUILD) stores them as regular files. The release tarball copies them with `cp -rL`. A new migration needs its symlink. `chitra_migration_tests` and `test_schema.py` fail if the embedded files, the packaged files and `share/migrations` disagree, or if the two runners produce different schemas or data.
 - **Who migrates:** normally the UI. `Backend::initialize` opens the catalog before it starts `chitra-sync`, so the sidecar finds the schema current and only reads the version. The sidecar migrates when it is started on its own or races with the UI.
 - **Concurrency:** if a migration is pending, the runner switches to WAL and takes `BEGIN IMMEDIATE`, waiting up to 60 s for the lock. It then reads `user_version` again: a process that lost the race finds the work done and skips. All pending steps and the version bumps commit in that one transaction.
-- **Pre-versioning databases:** v0.1 databases sit at `user_version 0` and are upgraded in place. `001_initial_schema.sql` is all `IF NOT EXISTS`. A `-- skip-if: <query>` line skips a step whose change is already there, for example `002` when `crawl_offset` exists. `003` (legacy `movie` rows) is idempotent.
+- **Baseline:** `007_baseline.sql` is the schema every v0.1 release shipped; migrations 001–007 were squashed into it in December 2026. A new database runs it and lands at version 7, and a v0.1 catalog, already at 7, skips it. The files after it must follow without gaps. A database at 1–6 comes from a build older than the first release: it is refused untouched, with a "could not upgrade" error that says to open it once with Chitra 0.1.1.
 - **Backups:** before it changes a database that already has tables, the runner copies the last committed state, WAL included. A second connection runs `VACUUM INTO` while the migrating connection holds the write lock. The copy goes to `backups/catalog-<UTC yyyyMMdd-HHmmss-zzz>-v<from>.db` (0600, in a 0700 folder), and only the newest 3 copies are kept. A new, empty database is not backed up.
 - **Failure:** the transaction rolls back, so no step is partly applied, and the backup is kept. The UI shows a persistent error naming the step and the backup, and does not start the sidecar. `chitra-sync serve` emits `{"event":"error","code":"schema_migration_failed"}` and exits with status 3.
 - **Newer schema than this build knows (downgrade):** the runner checks the version before any write or `PRAGMA`. The database is not modified and no backup is made. The UI shows "made by a newer version of Chitra". The sidecar emits `code: "schema_too_new"` and exits with status 3.
@@ -445,7 +445,7 @@ The full contract, **Sync Protocol v7**, with every command, event, field and th
 - Commands: `hello`, `auth_resume`, `auth_login`, `auth_2fa`, `sign_out`, `clear_library`, `sync_start`, `sync_stop`, `fetch_assets`, `cancel_fetches`, `set_favorite`, `delete_asset`, `shutdown`. Writes use a fresh CloudKit change tag, retry one record conflict, and persist only acknowledged changes.
 - **Favorite (v5) & Delete (v7).** Favorite overlays one pending heart without mutating the shared snapshot or writing SQLite; failure, auth loss, sidecar exit or timeout rolls it back. Delete asks for confirmation first, updates `CPLAsset.isDeleted = 1` (moving to iCloud Recently Deleted, never expunging), and triggers a verify reload after CloudKit confirms. The sidecar preserves confirmed writes against stale reads within an active sync; the next sync reads server state anew. Shared Libraries support both writes; Shared Albums remain read-only.
 - **Pause Sync (v3).** The UI keeps the pause (`icloud/sync_paused` in `settings.ini`): while paused it sends no `sync_start` (sign-in, focus, `R`), and pausing sends `sync_stop`, which ends the running sync at its next checkpoint. On-demand downloads keep working, so the grid still fills in.
-- Events: `hello`, `capabilities`, `auth_state`, `sync_progress`, `catalog_batch`, `albums_updated`, `locations_updated`, `favorite_result`, `delete_result`, `asset_ready`, `asset_progress`, `asset_failed`, `shutdown`, `error`.
+- Events: `hello`, `capabilities`, `auth_state`, `sync_progress`, `catalog_batch`, `albums_updated`, `favorite_result`, `delete_result`, `asset_ready`, `asset_progress`, `asset_failed`, `shutdown`, `error`.
 - Prototype video playback adds `open_video`/`close_video` and
   `video_stream_ready`/`video_stream_failed`, gated by `hello.video_streaming`.
   An ephemeral loopback range endpoint stays inside the sidecar's network/auth
@@ -656,7 +656,7 @@ Following `omarchy-make-app` conventions:
 - **Window layout:** Two-pane split (`Sidebar` 220px collapsible, with a button in the page header to bring it back while hidden + `Content Area` with header bar, virtualized chronological grid, and right-edge year/month scrubber rail). Viewer overlays the content pane cleanly on `Enter`/click and returns to the exact scroll position on `Esc`.
 - **Visual details:**
   - Opens scrolled to **newest** with an "N new" badge and a dot on photos added since the newest ones were last seen. Two seconds at the top of All Photos in the focused window counts as seen (saved in `sources.last_opened_epoch_ms`); the marks clear on the next view change or window focus. Clicking the badge jumps to the newest photos.
-  - Shows a photo/video glyph on every grid tile, with an additional `LIVE` label on Live Photos and a runtime (`1:23`, `1:02:05`) beside video glyphs when known. CPLAsset `duration` is already milliseconds and is stored directly in `assets.duration_ms` (migration 005). Migration 006 repairs the earlier 1,000× conversion error offline and restarts the one-off, resumable, video-only `records/lookup` backfill for unknown runtimes (including longer clips the old parser rejected). Existing tokens, crawl progress, local video metadata and media cache files are preserved. Backfill progress uses `sync_zones.durations_backfilled` / `duration_backfill_rowid`.
+  - Shows a photo/video glyph on every grid tile, with an additional `LIVE` label on Live Photos and a runtime (`1:23`, `1:02:05`) beside video glyphs when known. CPLAsset `duration` is already milliseconds and is stored directly in `assets.duration_ms` (0 = unknown).
   - Follows Omarchy live palette (`theme.background`, `theme.foreground`, `theme.accent`, `theme.accentForeground`, `theme.light`), `theme.radius` rounding, desktop font size, and Omarchy translations (`src/i18n/en.json` + `da.json`, RTL-ready).
 - **Keyboard shortcuts (all disabled while a text field has focus):**
   - `Arrow keys` / `H J K L`: navigate grid tiles; `←`/`→` step in viewer

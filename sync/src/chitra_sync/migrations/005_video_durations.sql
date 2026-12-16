@@ -1,1 +1,0 @@
-../../../../share/migrations/005_video_durations.sql

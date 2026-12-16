@@ -6,14 +6,13 @@ repository. This package reaches those files through per-file symlinks in
 C++ ``SchemaMigrations`` embeds the same files as Qt resources. Both runners
 follow the same rules, so either process can bring the database up to date:
 
-* ``PRAGMA user_version`` records the last step applied. Steps are numbered
-  1..N with no gaps.
+* ``PRAGMA user_version`` records the last step applied. The first step is the
+  baseline a new database starts from (``007``, the v0.1 schema); the rest follow
+  it with no gaps. A database below the baseline predates the first release and is
+  refused untouched.
 * Pending steps run in one ``BEGIN IMMEDIATE`` transaction, and the version is
   read again once the lock is held, so when the UI and the sidecar open the
   database together one applies the steps and the other waits, then skips.
-* A ``-- skip-if: <query>`` line in a step skips its body when the query
-  returns a row. It exists for steps that must also apply to databases v0.1
-  created before versioning, where they may already be in place.
 * Before changing a database that already has tables, a WAL-consistent copy is
   written to ``backups/`` next to it with ``VACUUM INTO``; only the newest
   ``MAX_BACKUPS`` copies are kept. A failed step rolls everything back and keeps
@@ -28,13 +27,12 @@ import os
 import re
 import sqlite3
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from importlib import resources
 from importlib.resources.abc import Traversable
 from pathlib import Path
 
 MIGRATION_NAME_RE = re.compile(r"^(\d{3})_([a-z0-9_]+)\.sql$")
-SKIP_IF_PREFIX = "-- skip-if:"
 MAX_BACKUPS = 3
 # How long a process waits for another one that is migrating the same database.
 LOCK_TIMEOUT_SEC = 60.0
@@ -73,7 +71,6 @@ class Migration:
     version: int
     name: str
     sql: str
-    skip_if: tuple[str, ...] = field(default=())
 
     @property
     def filename(self) -> str:
@@ -85,23 +82,11 @@ class MigrationResult:
     from_version: int
     to_version: int
     applied: tuple[int, ...] = ()
-    skipped: tuple[int, ...] = ()
     backup_path: Path | None = None
 
     @property
     def migrated(self) -> bool:
         return self.to_version != self.from_version
-
-
-def parse_skip_if(sql: str) -> tuple[str, ...]:
-    guards = []
-    for line in sql.splitlines():
-        text = line.strip()
-        if text.startswith(SKIP_IF_PREFIX):
-            query = text[len(SKIP_IF_PREFIX):].strip()
-            if query:
-                guards.append(query)
-    return tuple(guards)
 
 
 def _default_dir() -> Traversable:
@@ -119,12 +104,13 @@ def load_migrations(directory: Path | Traversable | None = None) -> list[Migrati
         if match is None:
             raise MigrationError(f"Migration file name {entry.name!r} is not NNN_name.sql")
         sql = entry.read_bytes().decode("utf-8")
-        found.append(Migration(int(match.group(1)), match.group(2), sql, parse_skip_if(sql)))
+        found.append(Migration(int(match.group(1)), match.group(2), sql))
     found.sort(key=lambda m: m.version)
-    expected = list(range(1, len(found) + 1))
+    # The first file is the baseline (007, the v0.1 schema); the rest follow it without gaps.
+    expected = list(range(found[0].version, found[0].version + len(found))) if found else []
     if [m.version for m in found] != expected:
         raise MigrationError(
-            "Migrations must be numbered 001, 002, … without gaps or duplicates; found "
+            "Migrations must be numbered consecutively without gaps or duplicates; found "
             + ", ".join(m.filename for m in found)
         )
     return found
@@ -237,6 +223,12 @@ def migrate(
             raise SchemaTooNewError(current, latest)
         if current == latest:
             return MigrationResult(current, current)
+        # Schemas below the baseline come from builds older than the first release.
+        if steps and 0 < current < steps[0].version:
+            raise MigrationError(
+                f"The photo library was made by a pre-release build of Chitra (schema {current}). "
+                "Open it once with Chitra 0.1.1 to upgrade it; the library was not changed."
+            )
 
         # The backup reader must not block on the migrating writer, so switch to
         # WAL first; journal_mode can't change inside a transaction.
@@ -250,7 +242,6 @@ def migrate(
 
         backup: Path | None = None
         applied: list[int] = []
-        skipped: list[int] = []
         try:
             # Another process may have finished the same migration while we waited.
             current = _user_version(conn)
@@ -274,11 +265,8 @@ def migrate(
                     if step.version <= current:
                         continue
                     step_name = step.filename
-                    if any(conn.execute(query).fetchone() is not None for query in step.skip_if):
-                        skipped.append(step.version)
-                    else:
-                        conn.executescript(step.sql)
-                        applied.append(step.version)
+                    conn.executescript(step.sql)
+                    applied.append(step.version)
                     conn.execute(f"PRAGMA user_version = {int(step.version)}")
                 step_name = "COMMIT"
                 conn.execute("COMMIT")
@@ -292,6 +280,6 @@ def migrate(
             if conn.in_transaction:
                 conn.execute("ROLLBACK")
             raise
-        return MigrationResult(current, latest, tuple(applied), tuple(skipped), backup)
+        return MigrationResult(current, latest, tuple(applied), backup)
     finally:
         conn.close()

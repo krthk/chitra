@@ -1587,7 +1587,7 @@ private slots:
         QCOMPARE(model->compositeKeyAt(backend.viewerIndex()), viewerKey);
         QCOMPARE(modelRows(*model), referenceRows(db.loadLightAssets(), 5));
 
-        // Batch 4: the sidecar's video runtime backfill fills in an existing video. Like a
+        // Batch 4: a video's runtime changes in place (trimmed in Photos). Like a
         // favorite it keeps the rowid, so the idle verify pass must pick it up.
         const QByteArray vid = ("icloud|" + seed.at(60).id).toUtf8();
         QVERIFY(execSql(dbPath, "UPDATE masters SET item_type = 'video' WHERE master_id = 'm-" + seed.at(60).id.toUtf8() + "';"));

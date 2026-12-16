@@ -81,7 +81,7 @@ class AlbumDiscoveryTests(unittest.TestCase):
         self.srv.db.sync_albums_metadata("icloud", [AlbumRow(
             source_id="icloud", album_id="old", zone_name="PrimarySync", kind="album", title="Old")])
         self.srv.db.upsert_zone_state("PrimarySync", sync_token="before", total_remote_count=1,
-                                      initial_crawl_done=True, locations_backfilled=True, durations_backfilled=True)
+                                      initial_crawl_done=True)
         self.srv.db.upsert_zone_state(server_mod.USER_ALBUMS_SYNC_SENTINEL, sync_token=None,
                                       total_remote_count=0, initial_crawl_done=False)
         original = self.primary.iter_changes

@@ -453,11 +453,6 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
         return;
     }
 
-    if (event == QLatin1String("locations_updated")) {
-        emit locationsChanged();
-        return;
-    }
-
     if (event == QLatin1String("video_stream_ready") || event == QLatin1String("video_stream_failed")) {
         if (obj.value(QStringLiteral("request_id")).toInt(-1) != m_videoStreamRequest)
             return;

@@ -450,11 +450,6 @@ void Backend::initialize(bool autoStartICloud) {
         if (m_activeView == QLatin1String("album"))
             reloadCatalog(ReloadKind::Verify);
     });
-    connect(m_icloudSource.get(), &ICloudSource::locationsChanged, this, [this] {
-        reloadCatalog(ReloadKind::Verify);
-        if (m_activeView == QLatin1String("map") && m_mapController)
-            m_mapController->loadFromCatalog(!m_hideLocalAssets, false);
-    });
 
     // The window's first frame needs the day skeleton, the counts and the newest photos;
     // wait for just that part (tens of ms at 300k) and let the rest stream in behind it.

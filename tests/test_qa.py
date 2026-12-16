@@ -42,10 +42,10 @@ class QaGateTests(unittest.TestCase):
     def test_migration_check_rejects_a_catalog_that_was_not_upgraded(self):
         db = self.root / "data/chitra/catalog.db"
         qa_migrations.seed_v01(db)
-        self.assertEqual(qa_migrations.query(db, "PRAGMA user_version"), [(0,)])
+        self.assertEqual(qa_migrations.query(db, "PRAGMA user_version"), [(7,)])
         with self.assertRaises(SystemExit) as ctx:
-            qa_migrations.check_upgraded(db, expected_backups=1)
-        self.assertIn("user_version 0", str(ctx.exception))
+            qa_migrations.check_upgraded(db)
+        self.assertIn("user_version 7", str(ctx.exception))
 
     def test_nonzero_command_is_failure_and_preserves_output(self):
         result = self.step("print('diagnostic evidence'); raise SystemExit(7)")

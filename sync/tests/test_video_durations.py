@@ -1,4 +1,4 @@
-"""Video runtimes: parsed from CPLAsset ``duration``, stored, and backfilled for upgraded catalogs."""
+"""Video runtimes: parsed from CPLAsset ``duration`` and stored by a crawl."""
 
 from __future__ import annotations
 
@@ -8,10 +8,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from fake_cloudkit import Fault, FakeZone
+from fake_cloudkit import FakeZone
 from scale_harness import EventSink, make_server
 
-from chitra_sync import schema, server as server_mod
+from chitra_sync import server as server_mod
 from chitra_sync.db import AssetRow, SyncDatabase
 
 
@@ -30,17 +30,6 @@ def _video_runtimes(db_path: Path) -> dict[str, int]:
     finally:
         conn.close()
     return {r[0]: int(r[1]) for r in rows}
-
-
-def _zone_flags(db_path: Path) -> tuple[int, int]:
-    conn = sqlite3.connect(str(db_path))
-    try:
-        return conn.execute(
-            "SELECT durations_backfilled, duration_backfill_rowid FROM sync_zones "
-            "WHERE source_id = 'icloud' AND zone_name = 'PrimarySync'"
-        ).fetchone()
-    finally:
-        conn.close()
 
 
 def _expected(zone: FakeZone) -> dict[str, int]:
@@ -114,43 +103,6 @@ class DurationStorageTests(unittest.TestCase):
             self.assertEqual(_video_runtimes(Path(tmp) / "catalog.db"), {"v1": 66_000})
 
 
-class DurationUpgradeTests(unittest.TestCase):
-    def test_v5_runtime_repair_is_offline_scoped_and_applied_once(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "catalog.db"
-            conn = sqlite3.connect(path)
-            for step in schema.load_migrations()[:5]:
-                conn.executescript(step.sql)
-            conn.execute("PRAGMA user_version = 5")
-            for sid, aid, kind, ms, zone in [
-                ("icloud", "short", "video", 47_967_000, "PrimarySync"),
-                ("icloud", "unknown", "video", 0, "PrimarySync"),
-                ("icloud", "shared", "video", 7_600_000, "SharedSync-test"),
-                ("local:test", "local", "video", 47_967, ""),
-                ("icloud", "photo", "image", 0, "PrimarySync"),
-            ]:
-                conn.execute("INSERT INTO masters(source_id,master_id,item_type) VALUES(?,?,?)", (sid, aid, kind))
-                conn.execute("INSERT INTO assets(source_id,asset_id,master_id,zone_name,duration_ms) VALUES(?,?,?,?,?)", (sid, aid, aid, zone, ms))
-            for zone in ("PrimarySync", "SharedSync-test"):
-                conn.execute("INSERT INTO sync_zones(source_id,zone_name,durations_backfilled,duration_backfill_rowid,sync_token,initial_crawl_done) VALUES('icloud',?,1,42,'keep-token',1)", (zone,))
-            conn.commit()
-            conn.close()
-
-            schema.migrate(path)
-            conn = sqlite3.connect(path)
-            self.assertEqual(dict(conn.execute("SELECT asset_id,duration_ms FROM assets")), {
-                "short": 47_967, "unknown": 0, "shared": 7_600, "local": 47_967, "photo": 0,
-            })
-            self.assertEqual(conn.execute("SELECT durations_backfilled,duration_backfill_rowid,sync_token,initial_crawl_done FROM sync_zones WHERE zone_name='PrimarySync'").fetchone(), (0, 0, "keep-token", 1))
-            # A complete zone with only known runtimes requires no network repair.
-            self.assertEqual(conn.execute("SELECT durations_backfilled,duration_backfill_rowid FROM sync_zones WHERE zone_name='SharedSync-test'").fetchone(), (1, 42))
-            conn.close()
-            schema.migrate(path)
-            conn = sqlite3.connect(path)
-            self.assertEqual(conn.execute("SELECT duration_ms FROM assets WHERE asset_id='short'").fetchone()[0], 47_967)
-            conn.close()
-
-
 class DurationSyncTests(unittest.TestCase):
     def setUp(self) -> None:
         self._td = tempfile.TemporaryDirectory()
@@ -169,116 +121,14 @@ class DurationSyncTests(unittest.TestCase):
             srv.shutdown()
         return sink
 
-    def test_fresh_crawl_stores_runtimes_and_needs_no_backfill(self) -> None:
+    def test_fresh_crawl_stores_runtimes_and_needs_no_lookups(self) -> None:
         zone = FakeZone(count=120, video_every=12)
         self.sync_once(zone)
         self.assertEqual(_video_runtimes(self.db), _expected(zone))
-        self.assertEqual(_zone_flags(self.db)[0], 1)
 
         before = zone.lookup_names
         self.sync_once(zone)
         self.assertEqual(zone.lookup_names, before, "a crawled zone must not look anything up again")
-
-    def test_upgraded_catalog_backfills_only_videos_and_resumes(self) -> None:
-        zone = FakeZone(count=600, video_every=12)  # 50 videos among 600 assets
-        self.sync_once(zone)
-        expected = _expected(zone)
-        self.assertEqual(len(expected), 50)
-
-        # The catalog as a pre-005 build left it: no runtimes, no backfill done.
-        conn = sqlite3.connect(str(self.db))
-        conn.execute("UPDATE assets SET duration_ms = 0")
-        conn.execute("UPDATE sync_zones SET durations_backfilled = 0, duration_backfill_rowid = 0")
-        conn.commit()
-        conn.close()
-
-        with patch.object(server_mod, "LOOKUP_BATCH_ASSETS", 10):
-            # Interrupted: the network drops on the third lookup.
-            calls = {"n": 0}
-
-            def drop_third_lookup(kind: str, _offset: int) -> None:
-                if kind == "lookup":
-                    calls["n"] += 1
-                    if calls["n"] == 3:
-                        raise Fault("network down")
-
-            zone.fault_hook = drop_third_lookup
-            before = zone.lookup_names
-            self.sync_once(zone)
-            self.assertEqual(zone.lookup_names - before, 30, "only videos, in batches of 10")
-            got = _video_runtimes(self.db)
-            self.assertEqual(sum(1 for ms in got.values() if ms > 0), 20)
-            done, cursor = _zone_flags(self.db)
-            self.assertEqual(done, 0)
-            self.assertGreater(cursor, 0)
-
-            # Resumed on the next sync: the first 20 videos are not looked up again.
-            zone.fault_hook = None
-            before = zone.lookup_names
-            sink = self.sync_once(zone)
-            self.assertEqual(zone.lookup_names - before, 30)
-            self.assertEqual(_video_runtimes(self.db), expected)
-            self.assertEqual(_zone_flags(self.db)[0], 1)
-            updated = sum(int(b.get("updated", 0)) for b in sink.batches)
-            self.assertGreaterEqual(updated, 30, "the UI must be told rows changed")
-
-            # Done: later syncs cost nothing.
-            before = zone.lookup_names
-            self.sync_once(zone)
-            self.assertEqual(zone.lookup_names, before)
-
-    def test_v5_rejected_long_runtimes_backfill_without_recrawling(self) -> None:
-        zone = FakeZone(count=600, video_every=12)
-        self.sync_once(zone)
-        expected = _expected(zone)
-        conn = sqlite3.connect(self.db)
-        # Reproduce v5: longer raw millisecond values exceeded its seconds bound.
-        conn.execute("UPDATE assets SET duration_ms = CASE WHEN duration_ms <= 172800 THEN duration_ms * 1000 ELSE 0 END")
-        missing = conn.execute("SELECT count(*) FROM assets a JOIN masters m USING(source_id,master_id) WHERE m.item_type='video' AND a.duration_ms=0").fetchone()[0]
-        conn.execute("PRAGMA user_version = 5")
-        conn.commit()
-        conn.close()
-        before_lookup, before_query = zone.lookup_names, zone.rpc_counts["query"]
-        self.sync_once(zone)
-        self.assertEqual(_video_runtimes(self.db), expected)
-        self.assertEqual(zone.lookup_names - before_lookup, missing)
-        self.assertEqual(zone.rpc_counts["query"], before_query, "repair must retain the crawl/token checkpoint")
-        self.assertEqual(_zone_flags(self.db)[0], 1)
-
-    def test_v5_interrupted_crawl_keeps_duration_repair_pending(self) -> None:
-        zone = FakeZone(count=600, video_every=12)
-        self.sync_once(zone)
-        expected = _expected(zone)
-        conn = sqlite3.connect(self.db)
-        # Old crawl stopped after the newest 400 rows. Every video there exceeded
-        # v5's mistaken bound, so finishing the remaining pages cannot repair them.
-        conn.execute("DELETE FROM assets WHERE asset_id < ?", (zone.asset_name(200),))
-        conn.execute("UPDATE assets SET duration_ms=0")
-        conn.execute("UPDATE sync_zones SET initial_crawl_done=0,crawl_offset=400,durations_backfilled=0 WHERE zone_name='PrimarySync'")
-        conn.execute("PRAGMA user_version=5")
-        conn.commit()
-        conn.close()
-        self.sync_once(zone)
-        self.assertEqual(_video_runtimes(self.db), expected)
-        self.assertEqual(_zone_flags(self.db)[0], 1)
-
-    def test_video_without_runtime_is_looked_up_once(self) -> None:
-        zone = FakeZone(count=48, video_every=12)
-        self.sync_once(zone)
-        conn = sqlite3.connect(str(self.db))
-        conn.execute("UPDATE assets SET duration_ms = 0")
-        conn.execute("UPDATE sync_zones SET durations_backfilled = 0, duration_backfill_rowid = 0")
-        conn.commit()
-        conn.close()
-
-        with patch.object(zone, "video_duration_sec", lambda key: 0):  # iCloud has no runtime either
-            before = zone.lookup_names
-            self.sync_once(zone)
-            self.assertEqual(zone.lookup_names - before, 4)
-            self.assertEqual(_zone_flags(self.db)[0], 1)
-            before = zone.lookup_names
-            self.sync_once(zone)
-            self.assertEqual(zone.lookup_names, before)
 
 
 if __name__ == "__main__":

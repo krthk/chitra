@@ -273,13 +273,13 @@ class MediaKindSyncTests(unittest.TestCase):
         self.assertEqual(stored[zone.asset_name(plain)], S.MEDIA_ANIMATED)
 
     def test_backfill_batches_seek_the_rowid_cursor(self) -> None:
-        # Both resumable backfills page by rowid; a plan that sorts the source per batch
+        # The resumable backfill pages by rowid; a plan that sorts the source per batch
         # made a 300k-asset pass spend minutes in SQLite.
         zone = FakeZone(count=30, video_every=12)
         self.sync_once(zone)
         db = SyncDatabase(self.db)
         try:
-            for list_batch in (db.list_assets_for_media_kinds, db.list_videos_needing_duration):
+            for list_batch in (db.list_assets_for_media_kinds,):
                 traced: list[str] = []
                 db._conn.set_trace_callback(traced.append)  # statements with their values bound
                 list_batch("PrimarySync", 0, 25)

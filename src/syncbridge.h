@@ -83,7 +83,6 @@ signals:
     void workStopped();
     void libraryCleared();
     void albumsChanged();
-    void locationsChanged();
     void capabilitiesChanged();
     void favoriteFinished(bool ok);
     void deleteFinished(bool ok);
