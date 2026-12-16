@@ -2734,7 +2734,7 @@ class SyncProtocolV2Tests(unittest.TestCase):
         self.srv._api = old_api
         with patch("chitra_sync.server._discover_libraries",
                    side_effect=signed_in_again(PhotosAuthError("401 Unauthorized"))):
-            self.srv._discover_after_sign_in(old_api)
+            self.srv._discover_after_sign_in(old_api, self.srv._session_guard)
         self.assertIs(self.srv._api, newer)
         self.assertEqual(self._events("auth_state")[-1]["state"], "authenticated")
         self.assertTrue(self._last_caps()["canFavorite"])
@@ -2785,13 +2785,61 @@ class SyncProtocolV2Tests(unittest.TestCase):
                 patch("chitra_sync.server._is_auth_error", side_effect=sign_in_again_then_refused):
             self.srv._api = old_api
             self.srv._auth_ready.set()
-            self.srv._discover_after_sign_in(old_api)
+            self.srv._discover_after_sign_in(old_api, self.srv._session_guard)
             signing_in[0].join(timeout=10)
             self._discovered()
         self.assertIs(self.srv._api, newer)
         self.assertEqual([e["state"] for e in self._events("auth_state")], ["session_expired", "authenticated"])
         self.assertTrue(self.srv._auth_ready.is_set())
         self.assertTrue(self._last_caps()["canFavorite"])
+
+    def test_a_sign_in_started_during_a_failed_discovery_keeps_its_own_state(self) -> None:
+        # The new sign-in has claimed the session but not opened it (here: offline while it
+        # checks the saved session; equally waiting for a code). The old session's failed
+        # discovery is reported before that state, or not at all, never over it.
+        from pyicloud.exceptions import PyiCloudConnectionException
+        self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
+        old_api = _FakeService({"root": self.personal})
+        old_guard = self.srv._claim_session(old_api)
+        offline = _FakeService({"root": self.personal})
+
+        def unreachable() -> dict:
+            raise PyiCloudConnectionException("no network")
+        offline._validate_token = unreachable
+        self.srv._factory = lambda *a, **kw: offline
+        signing_in: list[threading.Thread] = []
+        done, waiting = threading.Event(), threading.Event()
+        real_lock = self.srv._session_lock
+
+        class TurnLock:
+            """The session lock, saying when someone has to wait for it."""
+            def __enter__(self) -> None:
+                if not real_lock.acquire(blocking=False):
+                    waiting.set()
+                    real_lock.acquire()
+
+            def __exit__(self, *exc: Any) -> None:
+                real_lock.release()
+        self.srv._session_lock = TurnLock()
+
+        def sign_in() -> None:
+            self.srv._do_auth_resume("")
+            done.set()
+
+        def sign_in_again_then_refused(exc: Exception) -> bool:
+            signing_in.append(threading.Thread(target=sign_in))
+            signing_in[0].start()
+            deadline = time.monotonic() + 10  # a guard against a hang, not a timing assertion
+            while not (done.is_set() or waiting.is_set()) and time.monotonic() < deadline:
+                time.sleep(0.001)
+            return True
+
+        with patch("chitra_sync.server._discover_libraries", side_effect=PhotosAuthError("401 Unauthorized")), \
+                patch("chitra_sync.server._is_auth_error", side_effect=sign_in_again_then_refused):
+            self.srv._api = old_api
+            self.srv._discover_after_sign_in(old_api, old_guard)
+            signing_in[0].join(timeout=10)
+        self.assertEqual([e["state"] for e in self._events("auth_state")][-1], "offline")
 
     def test_albums_are_offered_only_when_the_personal_library_can_take_one(self) -> None:
         self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})

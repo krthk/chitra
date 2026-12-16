@@ -61,6 +61,7 @@ class CloudKitHosts:
         self.lookup_errors: list[str] = []  # serverErrorCodes for the records of the next lookups
         self.asset_reply_omits_fields = False  # an accepted asset change comes back without its fields
         self.after_asset_change = lambda: None
+        self.zones_list_refused: set[str] = set()  # databases that answer zones/list 401
         session = real_session(cookie_dir, FakeTransport(self.answer))
         self.photos = SimpleNamespace(
             session=session, service_endpoint="https://ck.invalid/private", params={}, _shared_library=None,
@@ -73,6 +74,8 @@ class CloudKitHosts:
         _, database, endpoint = urlsplit(str(request.url)).path.split("/", 2)
         body = json.loads(request.body or b"{}")
         self.requests.append((database, "/" + endpoint, body))
+        if endpoint == "zones/list" and database in self.zones_list_refused:
+            return 401, json.dumps({"serverErrorCode": "AUTHENTICATION_FAILED"}).encode()
         if endpoint == "zones/list":
             reply: dict[str, Any] = {"zones": self.private_zones if database == "private" else self.shared_zones}
         elif endpoint == "records/modify" and self.modify_answers:
@@ -192,6 +195,16 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
 
     def events(self, name: str) -> list[dict[str, Any]]:
         return [e for e in _parse_events(self.out) if e.get("event") == name]
+
+    def test_a_refused_private_zones_list_ends_the_session_though_the_shared_one_answers(self) -> None:
+        self.hosts.zones_list_refused = {"private"}
+        self.srv._discover_after_sign_in(self.srv._api, self.srv._session_guard)
+        self.assertEqual(self.events("auth_state")[-1]["state"], "session_expired")
+        self.assertFalse(self.events("capabilities")[-1]["canAlbums"])
+        # The shared database alone may refuse (no Shared Library to list): the account's
+        # own library still opens.
+        self.hosts.zones_list_refused = {"shared"}
+        self.assertEqual(sorted(_discover_libraries(self.hosts.photos)), ["root", "shared:SharedSync-A"])
 
     def create_album(self, title: str) -> dict[str, Any]:
         self.srv.handle_command({"cmd": "album_create", "id": 2, "title": title})
