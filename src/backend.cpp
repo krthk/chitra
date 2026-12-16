@@ -870,6 +870,7 @@ CatalogFilter Backend::currentFilter() const {
     CatalogFilter f;
     f.sourceId = m_activeSourceId;
     f.favoritesOnly = (m_activeView == QLatin1String("favorites"));
+    f.mediaKinds = mediaKindForView(m_activeView);
     f.includeLocal = !m_hideLocalAssets;
     if (m_activeView == QLatin1String("album")) {
         f.albumSourceId = m_activeAlbumSourceId;
@@ -982,10 +983,12 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
 void Backend::applyCounts(const CatalogCounts &counts, bool assetsChanged) {
     const bool countsChanged = (counts.all != m_allCount)
         || (counts.favorites != m_favoritesCount)
-        || (counts.geo != m_geoCount);
+        || (counts.geo != m_geoCount)
+        || (counts.mediaKinds != m_mediaKindCounts);
     m_allCount = counts.all;
     m_favoritesCount = counts.favorites;
     m_geoCount = counts.geo;
+    m_mediaKindCounts = counts.mediaKinds;
     // A read started before the cutoff moved still counts photos that were seen since.
     const int newPhotos = counts.newestAddedMs > m_rowModel.newCutoffEpochMs() ? counts.newSince : 0;
     if (newPhotos != m_newPhotoCount || counts.newestAddedMs != m_newestAddedMs) {
@@ -1773,7 +1776,8 @@ void Backend::setView(const QString &view) {
         openMap();
         return;
     }
-    const QString normalized = (view == QLatin1String("favorites")) ? QStringLiteral("favorites") : QStringLiteral("all");
+    const QString normalized = (view == QLatin1String("favorites") || mediaKindForView(view) != 0)
+        ? view : QStringLiteral("all");
     if (m_activeView == normalized && m_activeAlbumId.isEmpty())
         return;
     const NavEntry leaving = captureNav();
@@ -3901,10 +3905,21 @@ QVariantMap Backend::backTarget() const {
     } else if (prev->view == QLatin1String("album")) {
         t.insert(QStringLiteral("kind"), QStringLiteral("album"));
         t.insert(QStringLiteral("title"), prev->albumTitle);
+    } else if (mediaKindForView(prev->view) != 0) {
+        t.insert(QStringLiteral("kind"), QStringLiteral("media"));
+        t.insert(QStringLiteral("view"), prev->view);
     } else {
         t.insert(QStringLiteral("kind"), prev->view == QLatin1String("favorites") ? QStringLiteral("favorites") : QStringLiteral("all"));
     }
     return t;
+}
+
+QVariantList Backend::mediaKindCounts() const {
+    QVariantList out;
+    out.reserve(kMediaKindCount);
+    for (int i = 0; i < kMediaKindCount; ++i)
+        out.append(i < m_mediaKindCounts.size() ? m_mediaKindCounts.at(i) : 0);
+    return out;
 }
 
 } // namespace chitra

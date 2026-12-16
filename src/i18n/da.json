@@ -295,5 +295,15 @@
   "Moved video to Recently Deleted": "Flyttede video til Senest slettet",
   "Could not delete photo from iCloud. Try again.": "Kunne ikke slette foto fra iCloud. Prøv igen.",
   "Could not delete video from iCloud. Try again.": "Kunne ikke slette video fra iCloud. Prøv igen.",
-  "Delete photo or video (when writes are enabled)": "Slet foto eller video (når skrivning er slået til)"
+  "Delete photo or video (when writes are enabled)": "Slet foto eller video (når skrivning er slået til)",
+  "Media Types": "Medietyper",
+  "Videos": "Videoer",
+  "Live Photos": "Live Photos",
+  "Portrait": "Portræt",
+  "Panoramas": "Panoramaer",
+  "Time-lapse": "Time-lapse",
+  "Slo-mo": "Slo-mo",
+  "Bursts": "Serier",
+  "Screenshots": "Skærmbilleder",
+  "Animated": "Animerede"
 }

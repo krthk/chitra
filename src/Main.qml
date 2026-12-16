@@ -39,8 +39,9 @@ ApplicationWindow {
     readonly property var activeCompressedView: compressedViewsLoader.item
     readonly property bool dialogTyping: signInDialog.opened || twoFactorDialog.opened || debugDialog.opened
                                          || accountDialog.opened || deleteDialog.opened
-    // Return and Space press the focused header control instead of opening a photo.
+    // Return and Space press the focused header control or sidebar row instead of opening a photo.
     readonly property bool headerControlFocused: syncHeaderControl.controlFocused || bannerActionBtn.activeFocus || newPhotosBadge.activeFocus
+                                                 || Boolean(activeFocusItem && activeFocusItem.objectName.startsWith("mediaType_"))
     readonly property bool typing: dialogTyping || help.opened || photoContextMenu.opened
                                    || (albumSortCombo.popup && albumSortCombo.popup.visible)
                                    || Boolean(activeMapView && activeMapView.searchInputFocused)
@@ -65,12 +66,37 @@ ApplicationWindow {
         gridList.positionViewAtBeginning()
     }
 
+    // Sidebar media types (Q28) in MediaKind bit order (catalogsnapshot.h): each row's
+    // count is backend.mediaKindCounts[i], and glyphs come from media.ttf
+    // (tools/build_media_glyphs.py).
+    readonly property var mediaTypes: {
+        const _lang = translator.language
+        return [
+            { view: "videos", glyph: "\ue001", label: qsTr("Videos") },
+            { view: "live", glyph: "\ue002", label: qsTr("Live Photos") },
+            { view: "portrait", glyph: "\ue003", label: qsTr("Portrait") },
+            { view: "panoramas", glyph: "\ue004", label: qsTr("Panoramas") },
+            { view: "timelapse", glyph: "\ue005", label: qsTr("Time-lapse") },
+            { view: "slomo", glyph: "\ue006", label: qsTr("Slo-mo") },
+            { view: "bursts", glyph: "\ue007", label: qsTr("Bursts") },
+            { view: "screenshots", glyph: "\ue008", label: qsTr("Screenshots") },
+            { view: "animated", glyph: "\ue009", label: qsTr("Animated") }
+        ]
+    }
+    readonly property bool hasMediaTypes: backend.mediaKindCounts.some(n => n > 0)
+    function mediaTypeTitle(view) {
+        const t = mediaTypes.find(m => m.view === view)
+        return t ? t.label : ""
+    }
+    readonly property bool inMediaType: mediaTypeTitle(backend.activeView) !== ""
+
     function backText(target) {
         const _lang = translator.language
         switch (target ? target.kind : "") {
         case "photo": return qsTr("Back to photo")
         case "places": return qsTr("Back to Places")
         case "favorites": return qsTr("Back to Favorites")
+        case "media": return qsTr("Back to %1").arg(mediaTypeTitle(target.view))
         case "album": return qsTr("Back to %1").arg(target.title)
         case "all": return qsTr("Back to All Photos")
         default: return qsTr("Back")
@@ -338,7 +364,7 @@ ApplicationWindow {
         onActivated: {
             if (backend.activeView !== "map")
                 backend.openMap()
-            else if (["all", "favorites", "album"].includes(backend.backTarget.kind))
+            else if (["all", "favorites", "media", "album"].includes(backend.backTarget.kind))
                 backend.goBack() // back to where you were in the grid
             else
                 backend.setView("all")
@@ -997,6 +1023,81 @@ ApplicationWindow {
                                 }
                             }
 
+                            // Media Types (Q28): one row per kind the library has.
+                            Label {
+                                objectName: "mediaTypesHeading"
+                                visible: win.hasMediaTypes
+                                Layout.topMargin: 10
+                                text: qsTr("Media Types")
+                                font.pixelSize: 11
+                                font.bold: true
+                                color: theme.colors.muted || theme.foreground
+                            }
+
+                            // A fixed model, so a count changing during sync keeps rows (and focus) alive;
+                            // a kind the library doesn't have hides its row.
+                            Repeater {
+                                model: win.mediaTypes
+                                delegate: Rectangle {
+                                    id: mediaTypeRow
+                                    required property var modelData
+                                    required property int index
+                                    readonly property int count: backend.mediaKindCounts[index] || 0
+                                    objectName: "mediaType_" + modelData.view
+                                    visible: count > 0
+                                    readonly property bool isActive: backend.activeView === modelData.view
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 34
+                                    radius: Math.min(4, theme.radius)
+                                    color: isActive ? theme.colors.selection : "transparent"
+                                    border.width: activeFocus ? 1 : 0
+                                    border.color: theme.accent
+                                    activeFocusOnTab: true
+
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: modelData.label
+                                    Accessible.onPressAction: open()
+
+                                    // Tab reaches each row; arrows stay with the grid (window shortcuts).
+                                    function open() { backend.setView(modelData.view) }
+                                    Keys.onReturnPressed: open()
+                                    Keys.onEnterPressed: open()
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 10
+                                        anchors.rightMargin: 10
+                                        spacing: 8
+                                        Text {
+                                            objectName: "mediaTypeIcon"
+                                            text: mediaTypeRow.modelData.glyph
+                                            font.family: mediaGlyphFont.name
+                                            font.pixelSize: 15
+                                            color: mediaTypeRow.isActive ? theme.foreground : (theme.colors.muted || theme.foreground)
+                                            Layout.preferredWidth: 15
+                                            Accessible.ignored: true
+                                        }
+                                        Label {
+                                            text: mediaTypeRow.modelData.label
+                                            Layout.fillWidth: true
+                                            elide: Text.ElideRight
+                                        }
+                                        Label {
+                                            text: {
+                                                const _lang = translator.language
+                                                return mediaTypeRow.count.toLocaleString(Qt.locale(), 'f', 0)
+                                            }
+                                            font.pixelSize: 12
+                                            color: mediaTypeRow.isActive ? theme.foreground : (theme.colors.muted || theme.foreground)
+                                        }
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        onClicked: mediaTypeRow.open()
+                                    }
+                                }
+                            }
+
                             // Album sort dropdown (applies to My Albums & Shared Albums)
                             RowLayout {
                                 id: albumSortRow
@@ -1582,7 +1683,9 @@ ApplicationWindow {
                                     textFormat: Text.PlainText
                                     text: backend.activeView === "album"
                                           ? backend.activeAlbumTitle
-                                          : (backend.activeView === "favorites" ? qsTr("Favorites") : qsTr("All Photos"))
+                                          : backend.activeView === "favorites" ? qsTr("Favorites")
+                                          : win.inMediaType ? win.mediaTypeTitle(backend.activeView)
+                                          : qsTr("All Photos")
                                     font.pixelSize: 16
                                     font.bold: true
                                     elide: Text.ElideRight

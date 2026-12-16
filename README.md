@@ -23,6 +23,9 @@ Cached photos remain available offline.
 - Browse a date-grouped grid with Years, Months, Days, and All Photos views,
   a switchable timeline scrubber rail, albums, folders, Shared Albums, and
   iCloud Shared Library support.
+- Find Videos, Live Photos, Portraits, Panoramas, Time-lapse, Slo-mo, Bursts,
+  Screenshots and Animated GIFs under Media Types in the sidebar, as iCloud
+  classifies them.
 - Jump to newly added photos with the new-photos badge. Seen markers clear when
   you leave the view or return to the window.
 - View HEIC images, zoom to image detail, and play videos and Live Photos.

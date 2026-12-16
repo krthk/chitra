@@ -1325,6 +1325,69 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // Q28: Media Types rows appear only for kinds the library has; a click or the keyboard
+    // opens one, and the grid then holds exactly those photos (checked by pixels too).
+    void mediaTypeRowsOpenTheirPhotos() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("media-types", "en", false, [](const QString &dataDir, const QString &rootDir) {
+            return seedMultiYearCatalog(dataDir, rootDir)
+                && execCatalog(dataDir, "UPDATE assets SET media_kinds = "
+                                            + QByteArray::number(chitra::MediaPanorama)
+                                            + " WHERE asset_id IN ('2019-03-0', '2019-03-1', '2019-03-2');"
+                                              "UPDATE assets SET media_kinds = "
+                                            + QByteArray::number(chitra::MediaScreenshot)
+                                            + " WHERE asset_id = '2020-01-0';");
+        }));
+        QTRY_VERIFY(named(ui.root, "mediaType_panoramas")->isVisible());
+        QVERIFY(named(ui.root, "mediaType_screenshots")->isVisible());
+        QVERIFY(named(ui.root, "mediaTypesHeading")->isVisible());
+        QVERIFY(!named(ui.root, "mediaType_portrait")->isVisible()); // no Portrait photos, no row
+        QVERIFY(!named(ui.root, "mediaType_videos")->isVisible());
+        QCOMPARE(named(ui.root, "mediaType_screenshots")->y() - named(ui.root, "mediaType_panoramas")->y(),
+                 named(ui.root, "mediaType_panoramas")->height() + named(ui.root, "mediaType_panoramas")->parentItem()->property("spacing").toReal());
+
+        click(ui.window, named(ui.root, "mediaType_panoramas"));
+        QCOMPARE(ui.backend->activeView(), QString("panoramas"));
+        QTRY_COMPARE(ui.backend->totalCount(), 3);
+        QCOMPARE(named(ui.root, "viewHeading")->property("text").toString(), QString("Panoramas"));
+        QVERIFY(named(ui.root, "mediaType_panoramas")->property("isActive").toBool());
+        ui.verifyTileRenderedColor("local:qa|2019-03-0", isRedPixel, "panorama tile red");
+        QVERIFY(ui.snapshot("panoramas"));
+
+        // Keyboard: Tab moves to the next row, Return opens it; Alt+Left goes back.
+        named(ui.root, "mediaType_panoramas")->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Tab);
+        QVERIFY(named(ui.root, "mediaType_screenshots")->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return);
+        QCOMPARE(ui.backend->activeView(), QString("screenshots"));
+        QTRY_COMPARE(ui.backend->totalCount(), 1);
+        QCOMPARE(ui.backend->rowModel()->assetAt(0).value("assetId").toString(), QString("2020-01-0"));
+        QCOMPARE(named(ui.root, "viewHeading")->property("text").toString(), QString("Screenshots"));
+        pressKey(ui.window, Qt::Key_Left, Qt::AltModifier);
+        QCOMPARE(ui.backend->activeView(), QString("panoramas"));
+        QTRY_COMPARE(ui.backend->totalCount(), 3);
+
+        // New counts keep the focused row alive (the rows' model is fixed), so focus stays put.
+        auto *screenshots = named(ui.root, "mediaType_screenshots");
+        screenshots->forceActiveFocus(Qt::TabFocusReason);
+        QVERIFY(addNewestPhoto(ui.dir.filePath("data"), "new-screenshot", 18, 5000));
+        QVERIFY(execCatalog(ui.dir.filePath("data"), "UPDATE assets SET media_kinds = "
+                                                         + QByteArray::number(chitra::MediaScreenshot)
+                                                         + " WHERE asset_id = 'new-screenshot';"));
+        pressKey(ui.window, Qt::Key_Return); // a full load, which reads the counts again
+        QCOMPARE(ui.backend->activeView(), QString("screenshots"));
+        QTRY_COMPARE(ui.backend->totalCount(), 2);
+        QTRY_COMPARE(screenshots->property("count").toInt(), 2);
+        QCOMPARE(named(ui.root, "mediaType_screenshots"), screenshots);
+        QVERIFY(screenshots->hasActiveFocus());
+        QCOMPARE(ui.backend->rowModel()->assetAt(0).value("assetId").toString(), QString("new-screenshot"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void newPhotosBadgeJumpsFromAnyView() {
         UiHarness ui;
         QVERIFY(ui.init("new-photos-jump", "en", false, seedOneNewPhoto));

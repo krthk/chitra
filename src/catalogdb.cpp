@@ -34,6 +34,11 @@ QString excludeNonLibrarySql(QLatin1String sourceIdColumn, bool includeLocal, bo
         .arg(sourceIdColumn);
 }
 
+// Keeps assets with any of the MediaKind bits in mediaKinds (an int, so inlined, not bound).
+QString mediaKindsSql(QLatin1String mediaKindsColumn, int mediaKinds) {
+    return QStringLiteral(" AND (%1 & %2) != 0").arg(mediaKindsColumn).arg(mediaKinds);
+}
+
 // How long a statement waits for chitra-sync's write lock. Reads never wait (WAL); a
 // write on this connection holds m_mutex while it waits, and with it every thumbnail
 // lookup and GUI-thread read, so writes that can be skipped or retried wait less.
@@ -380,6 +385,8 @@ QVector<QPair<int, int>> CatalogDb::loadDayCounts(const CatalogFilter &filter) c
             sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), filter.includeLocal, hasShared);
         if (filter.favoritesOnly)
             sql += QStringLiteral(" AND is_favorite = 1");
+        if (filter.mediaKinds != 0)
+            sql += mediaKindsSql(QLatin1String("media_kinds"), filter.mediaKinds);
         if (!filter.includeLocal && !filter.sourceId.isEmpty())
             sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), false, hasShared);
         sql += QStringLiteral(" GROUP BY local_day ORDER BY local_day DESC;");
@@ -462,6 +469,8 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
             sql += excludeNonLibrarySql(QLatin1String("a.source_id"), filter.includeLocal, hasShared);
         if (filter.favoritesOnly)
             sql += QStringLiteral(" AND a.is_favorite = 1");
+        if (filter.mediaKinds != 0)
+            sql += mediaKindsSql(QLatin1String("a.media_kinds"), filter.mediaKinds);
         if (!filter.includeLocal && !filter.sourceId.isEmpty())
             sql += excludeNonLibrarySql(QLatin1String("a.source_id"), false, hasShared);
     }
@@ -550,7 +559,8 @@ std::optional<LightAsset> CatalogDb::getAsset(const QString &sourceId, const QSt
     return result;
 }
 
-int CatalogDb::countAssets(const QString &sourceFilter, bool favoritesOnly, bool includeLocal) const {
+int CatalogDb::countAssets(const QString &sourceFilter, bool favoritesOnly, bool includeLocal,
+                           int mediaKinds) const {
     QMutexLocker locker(&m_mutex);
     if (!m_db)
         return 0;
@@ -563,6 +573,8 @@ int CatalogDb::countAssets(const QString &sourceFilter, bool favoritesOnly, bool
         sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), includeLocal, hasShared);
     if (favoritesOnly)
         sql += QStringLiteral(" AND is_favorite = 1");
+    if (mediaKinds != 0)
+        sql += mediaKindsSql(QLatin1String("media_kinds"), mediaKinds);
     if (!includeLocal && !sourceFilter.isEmpty())
         sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), false, hasShared);
     sql += QLatin1Char(';');
@@ -585,7 +597,7 @@ int CatalogDb::countAssets(const QString &sourceFilter, bool favoritesOnly, bool
 
 int CatalogDb::countAssetsForFilter(const CatalogFilter &filter) const {
     if (!filter.isAlbum())
-        return countAssets(filter.sourceId, filter.favoritesOnly, filter.includeLocal);
+        return countAssets(filter.sourceId, filter.favoritesOnly, filter.includeLocal, filter.mediaKinds);
 
     QMutexLocker locker(&m_mutex);
     if (!m_db)
@@ -813,6 +825,35 @@ bool CatalogDb::replaceAlbumAssets(const QString &sourceId, const QString &album
     }
     execSql(ok ? "COMMIT;" : "ROLLBACK;");
     return ok;
+}
+
+QVector<int> CatalogDb::countMediaKinds(bool includeLocal) const {
+    QMutexLocker locker(&m_mutex);
+    QVector<int> out(kMediaKindCount, 0);
+    if (!m_db)
+        return out;
+    // Runs on every catalog update, so it reads idx_assets_media_kinds (migration 008), which
+    // holds only visible photos with a kind; the planner won't pick a partial index for it.
+    // A library has a handful of kind combinations, so the bits are summed here.
+    QString sql = QStringLiteral(
+        "SELECT media_kinds, COUNT(*) FROM assets INDEXED BY idx_assets_media_kinds "
+        "WHERE media_kinds != 0 AND is_deleted = 0 AND is_hidden = 0");
+    sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), includeLocal, hasSharedAlbumsSourceLocked());
+    sql += QStringLiteral(" GROUP BY media_kinds;");
+    const QByteArray sqlUtf8 = sql.toUtf8();
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sqlUtf8.constData(), int(sqlUtf8.size()), &stmt, nullptr) != SQLITE_OK)
+        return out;
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        const int kinds = sqlite3_column_int(stmt, 0);
+        const int count = sqlite3_column_int(stmt, 1);
+        for (int i = 0; i < kMediaKindCount; ++i) {
+            if (kinds & (1 << i))
+                out[i] += count;
+        }
+    }
+    sqlite3_finalize(stmt);
+    return out;
 }
 
 int CatalogDb::countGeoAssets(bool includeLocal) const {
