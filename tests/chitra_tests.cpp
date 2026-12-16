@@ -5132,6 +5132,9 @@ private slots:
         uploads->addPaths({files + "/b.jpg"});
         QTRY_COMPARE(commands("upload_release").size(), 1);
         QTRY_VERIFY(shownIds(backend).contains("A_a"));
+        // a.jpg's window may also have closed on its own, before b.jpg is queued (its scan
+        // waits its turn on a busy thread pool), so wait for b.jpg's window to open.
+        QTRY_VERIFY(!uploads->undoText().isEmpty());
         QVERIFY(uploads->undo());
         QVERIFY(uploads->undoText().isEmpty());
         QTRY_COMPARE(shownIds(backend), QStringList({"A_a"}));
