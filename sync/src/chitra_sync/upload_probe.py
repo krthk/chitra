@@ -522,10 +522,23 @@ class UploadProbe:
         }
 
     def album_record(self) -> Any | None:
-        """The probe's album by its record name: a lookup, never behind like the listing."""
+        """The probe's album by its record name: a lookup, never behind like the listing.
+
+        None only when iCloud says the album is gone; any other answer raises, so cleanup
+        never takes a busy or incomplete reply for a deleted album.
+        """
         lookup = self.client.lookup(record_names=[self.album_id], zone_id=CKZoneIDReq(**self.lib.zone_id))
-        return next((r for r in lookup.records if getattr(r, "recordName", None) == self.album_id
-                     and getattr(r, "recordType", None) == "CPLAlbum"), None)
+        for record in lookup.records:
+            if getattr(record, "recordName", None) != self.album_id:
+                continue
+            code = getattr(record, "serverErrorCode", None)
+            if code == "NOT_FOUND" or getattr(record, "deleted", False) is True:
+                return None
+            if code:
+                raise RuntimeError(f"iCloud answered {code} for the album")
+            if getattr(record, "recordType", None) == "CPLAlbum":
+                return record
+        raise RuntimeError("iCloud's reply didn't include the album")
 
     def delete_album(self) -> bool | None:
         """Delete the probe's own album, found by its id and title. pyicloud can; Chitra can't yet."""
