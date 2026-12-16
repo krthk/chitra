@@ -45,18 +45,43 @@ jobs:
         with:
           persist-credentials: false
 
+      # The key never matches exactly: restore-keys picks the newest saved cache, and
+      # master saves a new one whenever setup had to download something the cache lacked
+      # (the base image moves, so which packages need downgrading to the snapshot moves too).
       - name: Restore pinned packages
         id: packages
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /var/cache/pacman/pkg
-          key: arch-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}
+          key: arch-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ github.run_id }}
+          restore-keys: arch-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
 
       - name: Install pinned Arch snapshot
-        run: ci/setup-arch.sh && echo "Arch snapshot $(cat /etc/chitra-ci-snapshot)"
+        id: setup
+        run: |
+          mkdir -p /var/cache/pacman/pkg
+          ls /var/cache/pacman/pkg > /tmp/pkgs-before.txt
+          ci/setup-arch.sh && echo "Arch snapshot $(cat /etc/chitra-ci-snapshot)"
+          ls /var/cache/pacman/pkg > /tmp/pkgs-after.txt
+          # Packages pacman had to download, i.e. that the restored cache lacked.
+          comm -13 /tmp/pkgs-before.txt /tmp/pkgs-after.txt | grep -v '\.sig$' > /tmp/pkgs-downloaded.txt || true
+          echo "Cache restored from: ${{ steps.packages.outputs.cache-matched-key || 'nothing' }}"
+          echo "Downloaded $(wc -l < /tmp/pkgs-downloaded.txt) packages not in the cache"
+          if [ -s /tmp/pkgs-downloaded.txt ]; then echo "downloaded=true" >> "$GITHUB_OUTPUT"; fi
+
+      # Records what a failed setup observed: whether the archive host answers at all.
+      - name: Probe the Arch archive after a failed setup
+        if: failure() && steps.setup.outcome == 'failure'
+        run: |
+          for i in 1 2 3; do
+            date -u +%T
+            curl -sS -I --max-time 15 -o /dev/null -w 'archive.archlinux.org: HTTP %{http_code}, connect %{time_connect}s, total %{time_total}s\n' \
+              "https://archive.archlinux.org/repos/$(tr -d '[:space:]' < ci/arch-snapshot)/core/os/x86_64/core.db" || true
+            sleep 5
+          done
 
       - name: Save pinned packages from master
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.packages.outputs.cache-hit != 'true' && matrix.profile == 'pr'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.setup.outputs.downloaded == 'true' && matrix.profile == 'pr'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /var/cache/pacman/pkg
