@@ -49,7 +49,6 @@ public:
     static constexpr qint64 kDisplayBudgetBytes = 48 * 1024 * 1024;
     void setThumbnailBudget(qint64 bytes);
     qint64 thumbnailBudget() const;
-    void clearThumbnailCache();
     // Drops thumbnails decoded for a square tile of this many device pixels.
     int dropThumbnailsOfSize(int tilePixels);
     void releaseDisplayCache();

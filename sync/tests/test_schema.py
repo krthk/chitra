@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import sqlite3
@@ -20,51 +21,25 @@ from chitra_sync.db import SyncDatabase
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SHARE_MIGRATIONS = REPO_ROOT / "share" / "migrations"
 
-# The schema exactly as v0.1 created it, before user_version was used.
-V01_SCHEMA = """
-CREATE TABLE sources (source_id TEXT PRIMARY KEY, kind TEXT NOT NULL, label TEXT NOT NULL,
-    config_json TEXT NOT NULL DEFAULT '{}', last_opened_epoch_ms INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE sync_zones (source_id TEXT NOT NULL, zone_name TEXT NOT NULL, sync_token TEXT,
-    total_remote_count INTEGER NOT NULL DEFAULT 0, initial_crawl_done INTEGER NOT NULL DEFAULT 0,
-    last_sync_epoch_ms INTEGER NOT NULL DEFAULT 0, %CRAWL%
-    PRIMARY KEY (source_id, zone_name));
-CREATE TABLE masters (source_id TEXT NOT NULL, master_id TEXT NOT NULL, filename TEXT NOT NULL DEFAULT '',
-    item_type TEXT NOT NULL DEFAULT 'image', width INTEGER NOT NULL DEFAULT 0, height INTEGER NOT NULL DEFAULT 0,
-    original_checksum TEXT NOT NULL DEFAULT '', thumb_checksum TEXT NOT NULL DEFAULT '',
-    medium_checksum TEXT NOT NULL DEFAULT '', resources_json TEXT NOT NULL DEFAULT '{}',
-    is_deleted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (source_id, master_id));
-CREATE TABLE assets (source_id TEXT NOT NULL, asset_id TEXT NOT NULL, zone_name TEXT NOT NULL DEFAULT '',
-    master_id TEXT NOT NULL DEFAULT '', capture_epoch_ms INTEGER NOT NULL DEFAULT 0,
-    tz_offset_sec INTEGER NOT NULL DEFAULT 0, local_day INTEGER NOT NULL DEFAULT 0,
-    added_epoch_ms INTEGER NOT NULL DEFAULT 0, is_favorite INTEGER NOT NULL DEFAULT 0,
-    is_hidden INTEGER NOT NULL DEFAULT 0, is_deleted INTEGER NOT NULL DEFAULT 0,
-    is_live_photo INTEGER NOT NULL DEFAULT 0, has_adjustments INTEGER NOT NULL DEFAULT 0,
-    edited_checksum TEXT NOT NULL DEFAULT '', local_path TEXT NOT NULL DEFAULT '',
-    PRIMARY KEY (source_id, asset_id));
-CREATE TABLE cache_entries (cache_key TEXT NOT NULL, tier TEXT NOT NULL, rel_path TEXT NOT NULL,
-    size_bytes INTEGER NOT NULL DEFAULT 0, last_access_epoch_ms INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (cache_key, tier));
-CREATE INDEX idx_assets_active_sort ON assets (is_deleted, is_hidden, capture_epoch_ms DESC, asset_id);
-INSERT INTO sources VALUES ('icloud', 'icloud', 'iCloud Photos', '{}', 1700000000000);
-INSERT INTO sync_zones (source_id, zone_name, sync_token, total_remote_count, initial_crawl_done)
-    VALUES ('icloud', 'PrimarySync', 'tok', 2, 1);
-INSERT INTO masters (source_id, master_id, filename, item_type, thumb_checksum, medium_checksum, resources_json)
-    VALUES ('icloud', 'M_img', 'IMG_1.HEIC', 'image', 't1', 'm1', '{}'),
-           ('icloud', 'M_vid', 'IMG_2.MOV', 'Movie', 'cs_vid_mp4', 'cs_vid_mp4',
-            '{"thumb_image": {"fileChecksum": "cs_poster_thumb"}}'),
-           ('icloud', 'M_bad', 'IMG_3.MOV', 'movie', 'keep_t', 'keep_m', 'not json');
+# A row in each table the data checks below read.
+SAMPLE_ROWS = """
+INSERT INTO masters (source_id, master_id, filename, item_type, thumb_checksum, medium_checksum)
+    VALUES ('icloud', 'M_img', 'IMG_1.HEIC', 'image', 't1', 'm1');
 INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, edited_checksum)
-    VALUES ('icloud', 'A_img', 'PrimarySync', 'M_img', 1700000000000, ''),
-           ('icloud', 'A_vid', 'PrimarySync', 'M_vid', 1700000001000, 'cs_vid_mp4'),
-           ('icloud', 'A_bad', 'PrimarySync', 'M_bad', 1700000002000, 'old');
+    VALUES ('icloud', 'A_img', 'PrimarySync', 'M_img', 1700000000000, 'e1');
 """
 
+# The version every v0.1 release shipped: 007_baseline.sql.
+V01 = 7
 
-def make_v01_db(path: Path, *, with_crawl_offset: bool = True) -> None:
+# A further step, as the next schema change would add one.
+NEXT_STEP = "ALTER TABLE assets ADD COLUMN next_step INTEGER NOT NULL DEFAULT 7;\n"
+
+
+def make_populated_db(path: Path) -> None:
+    schema.migrate(path)
     conn = sqlite3.connect(str(path))
-    conn.execute("PRAGMA journal_mode = WAL")
-    crawl = "crawl_offset INTEGER NOT NULL DEFAULT 0," if with_crawl_offset else ""
-    conn.executescript(V01_SCHEMA.replace("%CRAWL%", crawl))
+    conn.executescript(SAMPLE_ROWS)
     conn.commit()
     conn.close()
 
@@ -94,15 +69,36 @@ def data_dump(path: Path) -> list[tuple]:
     )
 
 
-def migration_set(tmp: Path, count: int | None = None, extra: dict[str, str] | None = None) -> list[schema.Migration]:
-    """The first ``count`` shipped migrations (all if None) plus ``extra`` files, loaded from a temp dir."""
-    folder = tmp / f"set-{count}-{len(extra or {})}-{time.monotonic_ns()}"
+def migration_set(tmp: Path, up_to: int | None = None, extra: dict[str, str] | None = None) -> list[schema.Migration]:
+    """The shipped migrations up to version ``up_to`` (all if None) plus ``extra`` files, from a temp dir."""
+    folder = tmp / f"set-{up_to}-{len(extra or {})}-{time.monotonic_ns()}"
     folder.mkdir()
-    for src in sorted(SHARE_MIGRATIONS.glob("*.sql"))[:count]:
-        (folder / src.name).write_bytes(src.read_bytes())
+    for src in sorted(SHARE_MIGRATIONS.glob("*.sql")):
+        if up_to is None or int(src.name[:3]) <= up_to:
+            (folder / src.name).write_bytes(src.read_bytes())
     for name, sql in (extra or {}).items():
         (folder / name).write_text(sql)
     return schema.load_migrations(folder)
+
+
+# The normalized schema of a catalog v0.1.1 created (see test_the_baseline_is_the_v01_schema).
+V01_SCHEMA_DIGEST = "3bd9e622f28481a6276a289a9c0ceeca380e107c0a3b6022b45128e3abb1b3a4"
+
+
+def normalized_schema(conn: sqlite3.Connection) -> dict:
+    """Columns, indexes, triggers and views, independent of how their DDL was written."""
+    out: dict = {}
+    for name, kind, table, sql in conn.execute(
+            "SELECT name, type, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name"):
+        if kind == "table":
+            out[name] = ["table", [list(r[1:6]) for r in conn.execute(f"PRAGMA table_xinfo('{name}')")]]
+        elif kind == "index":
+            info = next(r for r in conn.execute(f"PRAGMA index_list('{table}')") if r[1] == name)
+            columns = [list(r[1:]) for r in conn.execute(f"PRAGMA index_xinfo('{name}')") if r[5]]
+            out[name] = ["index", list(info[2:]), columns, " ".join((sql or "").split())]
+        else:
+            out[name] = [kind, " ".join(sql.split())]
+    return out
 
 
 class SharedSqlTests(unittest.TestCase):
@@ -122,10 +118,21 @@ class SharedSqlTests(unittest.TestCase):
     def test_loader_rejects_gaps_and_bad_names(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaisesRegex(schema.MigrationError, "without gaps"):
-                migration_set(Path(tmp), 1, {"003_gap.sql": "SELECT 1;"})
+                migration_set(Path(tmp), V01, {"009_gap.sql": "SELECT 1;"})
             with self.assertRaisesRegex(schema.MigrationError, "NNN_name.sql"):
-                migration_set(Path(tmp), 1, {"2_Bad.sql": "SELECT 1;"})
-        self.assertEqual(schema.parse_skip_if("-- x\n  -- skip-if: SELECT 1\nSELECT 2;\n"), ("SELECT 1",))
+                migration_set(Path(tmp), V01, {"2_Bad.sql": "SELECT 1;"})
+
+    def test_the_baseline_is_the_v01_schema(self) -> None:
+        # Every v0.1.0/v0.1.1 catalog was built by migrations 001-007, squashed into this
+        # baseline; the digest was taken from a catalog v0.1.1's own runner created. If this
+        # fails, the baseline was edited: v0.1 catalogs no longer match it, so put it back
+        # and make the change a new migration step.
+        first = schema.load_migrations()[0]
+        self.assertEqual(first.filename, f"{V01:03d}_baseline.sql")
+        conn = sqlite3.connect(":memory:")
+        conn.executescript(first.sql)
+        digest = hashlib.sha256(json.dumps(normalized_schema(conn), sort_keys=True).encode()).hexdigest()
+        self.assertEqual(digest, V01_SCHEMA_DIGEST)
 
 
 class MigrateTests(unittest.TestCase):
@@ -141,56 +148,87 @@ class MigrateTests(unittest.TestCase):
     def test_fresh_database_gets_every_step_without_backup(self) -> None:
         result = schema.migrate(self.db)
         self.assertEqual((result.from_version, result.to_version), (0, self.latest))
-        self.assertEqual(result.applied, tuple(range(1, self.latest + 1)))
+        self.assertEqual(result.applied, tuple(range(V01, self.latest + 1)))
         self.assertIsNone(result.backup_path)
         self.assertEqual(user_version(self.db), self.latest)
         self.assertEqual(query(self.db, "PRAGMA journal_mode")[0][0], "wal")
         self.assertFalse(schema.backup_dir_for(self.db).exists())
         self.assertFalse(schema.migrate(self.db).migrated)
 
-    def test_v01_database_at_version_zero_is_baselined_in_place(self) -> None:
-        make_v01_db(self.db)
-        result = schema.migrate(self.db)
-        self.assertEqual(result.skipped, (2,))
-        self.assertEqual(user_version(self.db), self.latest)
-        self.assertEqual(
-            data_dump(self.db),
-            [
-                ("a", "A_bad", "M_bad", "old", 1700000002000, ""),
-                ("a", "A_img", "M_img", "", 1700000000000, ""),
-                ("a", "A_vid", "M_vid", "cs_poster_thumb", 1700000001000, ""),
-                ("m", "M_bad", "video", "keep_t", "keep_m", "{}"),
-                ("m", "M_img", "image", "t1", "m1", "{}"),
-                ("m", "M_vid", "video", "cs_poster_thumb", "cs_poster_thumb", "{}"),
-            ],
-        )
-        self.assertEqual(query(self.db, "SELECT sync_token, crawl_offset FROM sync_zones"), [("tok", 0)])
-        assert result.backup_path is not None
-        self.assertEqual(user_version(result.backup_path), 0)
-        self.assertEqual(query(result.backup_path, "SELECT item_type FROM masters WHERE master_id = 'M_vid'"),
-                         [("Movie",)])
-        self.assertEqual(stat.S_IMODE(result.backup_path.stat().st_mode), 0o600)
-
-    def test_pre_crawl_offset_database_gets_the_column(self) -> None:
-        make_v01_db(self.db, with_crawl_offset=False)
-        result = schema.migrate(self.db)
-        self.assertEqual(result.applied, tuple(range(1, self.latest + 1)))
-        self.assertEqual(query(self.db, "SELECT crawl_offset FROM sync_zones"), [(0,)])
-
-    def test_partially_migrated_database_runs_only_the_rest(self) -> None:
-        schema.migrate(self.db, migrations=migration_set(self.tmp, 2))
+    def test_v01_catalog_upgrades_to_the_schema_a_new_catalog_gets(self) -> None:
+        # A catalog a v0.1 release made: the baseline, a synced zone and a photo.
+        schema.migrate(self.db, migrations=migration_set(self.tmp, V01))
         conn = sqlite3.connect(str(self.db))
-        conn.execute("INSERT INTO masters (source_id, master_id, item_type) VALUES ('icloud', 'M', 'movie')")
+        conn.executescript(SAMPLE_ROWS)
+        conn.execute(
+            "INSERT INTO sync_zones (source_id, zone_name, sync_token, initial_crawl_done, locations_backfilled)"
+            " VALUES ('icloud', 'PrimarySync', 'tok', 1, 1)"
+        )
         conn.commit()
         conn.close()
-        self.assertEqual(user_version(self.db), 2)
+        data_before = data_dump(self.db)
+
         result = schema.migrate(self.db)
-        self.assertEqual((result.from_version, result.applied), (2, tuple(range(3, self.latest + 1))))
+        self.assertEqual((result.from_version, result.applied), (V01, tuple(range(V01 + 1, self.latest + 1))))
         self.assertIsNotNone(result.backup_path)
-        self.assertEqual(query(self.db, "SELECT item_type FROM masters"), [("video",)])
+        self.assertEqual(data_dump(self.db), data_before)
+        self.assertEqual(
+            query(self.db, "SELECT zone_name, sync_token, initial_crawl_done FROM sync_zones"),
+            [("PrimarySync", "tok", 1)],
+        )
+        fresh = self.tmp / "fresh.db"
+        schema.migrate(fresh)
+        self.assertEqual(
+            [(t, n, tbl) for t, n, tbl, _ in schema_dump(self.db)],
+            [(t, n, tbl) for t, n, tbl, _ in schema_dump(fresh)],
+        )
+        for (table,) in query(fresh, "SELECT name FROM sqlite_master WHERE type = 'table'"):
+            self.assertEqual(
+                query(self.db, f"PRAGMA table_xinfo({table})"), query(fresh, f"PRAGMA table_xinfo({table})"), table
+            )
+
+    def test_upgrade_removes_only_the_retired_local_folder_rows(self) -> None:
+        schema.migrate(self.db, migrations=migration_set(self.tmp, V01))
+        conn = sqlite3.connect(str(self.db))
+        conn.executescript(
+            SAMPLE_ROWS
+            + """
+            INSERT INTO sources (source_id, kind, label) VALUES
+                ('icloud', 'icloud', 'iCloud Photos'), ('local:abc', 'local', 'Pictures');
+            INSERT INTO masters (source_id, master_id, thumb_checksum) VALUES ('local:abc', 'L_m', 'lt1');
+            INSERT INTO assets (source_id, asset_id, master_id, local_path) VALUES
+                ('local:abc', 'L_a', 'L_m', '/media/photos/a.jpg'),
+                ('local:abc', 'L_b', '', '/media/photos/b.jpg');
+            INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES
+                ('lt1', 'thumb', 'thumbs/lt/lt1.jpg'), ('local:abc|L_b', 'thumb', 'thumbs/lb.jpg'),
+                ('t1', 'thumb', 'thumbs/t1.jpg'), ('m1', 'display', 'display/m1.jpg');
+            """
+        )
+        conn.commit()
+        conn.close()
+        schema.migrate(self.db)
+        self.assertEqual(query(self.db, "SELECT source_id FROM sources"), [("icloud",)])
+        self.assertEqual(query(self.db, "SELECT source_id, asset_id FROM assets"), [("icloud", "A_img")])
+        self.assertEqual(query(self.db, "SELECT source_id, master_id FROM masters"), [("icloud", "M_img")])
+        # The cached thumbnails stay accounted for; ThumbnailCap evicts photo-less ones first.
+        self.assertEqual(query(self.db, "SELECT cache_key FROM cache_entries ORDER BY 1"),
+                         [("local:abc|L_b",), ("lt1",), ("m1",), ("t1",)])
+
+    def test_pre_release_catalog_is_refused_untouched(self) -> None:
+        conn = sqlite3.connect(str(self.db))
+        conn.execute("CREATE TABLE assets (asset_id TEXT)")
+        conn.execute(f"PRAGMA user_version = {V01 - 1}")
+        conn.close()
+        before = self.db.read_bytes()
+        with self.assertRaises(schema.MigrationError) as ctx:
+            schema.migrate(self.db)
+        self.assertIn("pre-release build", str(ctx.exception))
+        self.assertIn("Chitra 0.1.1", str(ctx.exception))
+        self.assertEqual(self.db.read_bytes(), before)
+        self.assertFalse(schema.backup_dir_for(self.db).exists())
 
     def test_media_kinds_step_marks_existing_videos_and_live_photos(self) -> None:
-        schema.migrate(self.db, migrations=migration_set(self.tmp, 7))
+        schema.migrate(self.db, migrations=migration_set(self.tmp, V01))
         conn = sqlite3.connect(str(self.db))
         conn.executescript(
             """
@@ -215,13 +253,22 @@ class MigrateTests(unittest.TestCase):
             query(self.db, "SELECT media_kinds_backfilled, media_kinds_backfill_rowid FROM sync_zones"), [(0, 0)]
         )
 
+    def test_next_step_runs_only_the_new_step_after_a_backup(self) -> None:
+        make_populated_db(self.db)
+        data_before = data_dump(self.db)
+        name = f"{self.latest + 1:03d}_next.sql"
+        result = schema.migrate(self.db, migrations=migration_set(self.tmp, None, {name: NEXT_STEP}))
+        self.assertEqual((result.from_version, result.applied), (self.latest, (self.latest + 1,)))
+        self.assertEqual(query(self.db, "SELECT next_step FROM assets"), [(7,)])
+        assert result.backup_path is not None
+        self.assertEqual(user_version(result.backup_path), self.latest)
+        self.assertEqual(data_dump(result.backup_path), data_before)
+        self.assertEqual(stat.S_IMODE(result.backup_path.stat().st_mode), 0o600)
+
     def test_failing_migration_rolls_back_and_keeps_bounded_backups(self) -> None:
-        make_v01_db(self.db)
-        schema.migrate(self.db)
+        make_populated_db(self.db)
         schema_before, data_before = schema_dump(self.db), data_dump(self.db)
-        next_num = self.latest + 1
-        broken_name = f"{next_num:03d}_broken.sql"
-        guard_name = f"{next_num:03d}_guard.sql"
+        broken_name = f"{self.latest + 1:03d}_broken.sql"
         broken = migration_set(self.tmp, None, {
             broken_name: "CREATE TABLE half_done (x);\n"
                          "UPDATE assets SET edited_checksum = 'clobbered';\n"
@@ -246,11 +293,6 @@ class MigrateTests(unittest.TestCase):
         self.assertEqual(len(kept), schema.MAX_BACKUPS)
         self.assertEqual(kept[-1], backups[-1])
         self.assertEqual(data_dump(kept[-1]), data_before)
-
-        bad_guard = migration_set(self.tmp, None, {guard_name: "-- skip-if: SELECT nope FROM nowhere\nSELECT 1;\n"})
-        with self.assertRaisesRegex(schema.MigrationError, guard_name):
-            schema.migrate(self.db, migrations=bad_guard)
-        self.assertEqual(user_version(self.db), self.latest)
 
     def test_too_new_database_is_never_written(self) -> None:
         schema.migrate(self.db)
@@ -288,7 +330,6 @@ class MigrateTests(unittest.TestCase):
         self.assertIn("newer version of Chitra", events[0]["message"])
 
     def test_loser_waits_for_the_lock_then_skips(self) -> None:
-        make_v01_db(self.db)
         # Hold the write lock as another process mid-migration would, then finish its job.
         winner = sqlite3.connect(str(self.db), autocommit=True)
         winner.execute("BEGIN IMMEDIATE")
@@ -305,8 +346,7 @@ class MigrateTests(unittest.TestCase):
         time.sleep(0.3)
         self.assertTrue(loser.is_alive(), "the loser must wait for the lock")
         for step in schema.load_migrations():
-            if not any(winner.execute(q).fetchone() for q in step.skip_if):
-                winner.executescript(step.sql)
+            winner.executescript(step.sql)
         winner.execute(f"PRAGMA user_version = {self.latest}")
         winner.execute("COMMIT")
         winner.close()
@@ -345,17 +385,18 @@ class MigrateTests(unittest.TestCase):
         self.assertEqual(user_version(self.db), self.latest)
 
     def test_concurrent_opens_migrate_once(self) -> None:
+        steps = migration_set(self.tmp, None, {f"{self.latest + 1:03d}_next.sql": NEXT_STEP})
         for fresh in (True, False):
             db = self.tmp / f"race-{fresh}.db"
             if not fresh:
-                make_v01_db(db)
+                make_populated_db(db)
             barrier = threading.Barrier(6)
             results: list[object] = []
 
             def run(db: Path = db, barrier: threading.Barrier = barrier) -> None:
                 barrier.wait()
                 try:
-                    results.append(schema.migrate(db))
+                    results.append(schema.migrate(db, migrations=steps))
                 except BaseException as exc:  # noqa: BLE001 - reported below
                     results.append(exc)
 
@@ -367,7 +408,7 @@ class MigrateTests(unittest.TestCase):
             errors = [r for r in results if isinstance(r, BaseException)]
             self.assertEqual(errors, [])
             self.assertEqual(sum(1 for r in results if r.migrated), 1)  # type: ignore[union-attr]
-            self.assertEqual(user_version(db), self.latest)
+            self.assertEqual(user_version(db), self.latest + 1)
             self.assertEqual(len(schema.list_backups(db)), 0 if fresh else 1)
 
 

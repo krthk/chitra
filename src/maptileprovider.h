@@ -66,8 +66,6 @@ public:
     void setTilesEnabled(bool enabled);
     bool tilesEnabled() const { return m_tilesEnabled.load(); }
 
-    void setCustomUrlTemplate(const QString &urlTemplate);
-    QString customUrlTemplate() const;
     bool hasCustomUrlTemplate() const;
 
     // Scales the decoded tile cache to ~3 full viewports at the display's physical resolution.

@@ -44,9 +44,8 @@ bool GridAsset::hasKey(std::string_view sourceId, std::string_view assetId) cons
 
 QByteArray GridAsset::packText(std::string_view sourceId, std::string_view assetId, std::string_view filename,
                                std::string_view thumbChecksum, std::string_view editedChecksum,
-                               std::string_view originalChecksum, std::string_view localPath) {
-    const std::string_view parts[] = {sourceId, assetId, filename, thumbChecksum,
-                                      editedChecksum, originalChecksum, localPath};
+                               std::string_view originalChecksum) {
+    const std::string_view parts[] = {sourceId, assetId, filename, thumbChecksum, editedChecksum, originalChecksum};
     qsizetype total = 0;
     for (const auto &p : parts)
         total += qsizetype(p.size()) + 1;
@@ -65,7 +64,7 @@ GridAsset GridAsset::fromLightAsset(const LightAsset &a) {
     GridAsset g;
     g.text = packText(view(a.sourceId.toUtf8()), view(a.assetId.toUtf8()), view(a.filename.toUtf8()),
                       view(a.thumbChecksum.toUtf8()), view(a.editedChecksum.toUtf8()),
-                      view(a.originalChecksum.toUtf8()), view(a.localPath.toUtf8()));
+                      view(a.originalChecksum.toUtf8()));
     g.captureEpochMs = a.captureEpochMs;
     g.addedEpochMs = a.addedEpochMs;
     g.localDay = a.localDay;
@@ -84,7 +83,6 @@ LightAsset GridAsset::toLightAsset() const {
     a.thumbChecksum = string(ThumbChecksum);
     a.editedChecksum = string(EditedChecksum);
     a.originalChecksum = string(OriginalChecksum);
-    a.localPath = string(LocalPath);
     a.captureEpochMs = captureEpochMs;
     a.addedEpochMs = addedEpochMs;
     a.localDay = localDay;

@@ -121,7 +121,7 @@ These budgets are **product requirements**, not aspirations. They are measured b
 
 | ID | Item | Status | Reason |
 |---|---|---|---|
-| — | **Local folder support** (browsing, watching, multiple roots) | Parked | Chitra is an iCloud client for now. Local folders need their own design: identity, metadata storage, deletes. Existing code is kept behind a flag (F0.7) |
+| — | **Local folder support** (browsing, watching, multiple roots) | Parked | Chitra is an iCloud client for now. Local folders need their own design: identity, metadata storage, deletes. The F0.7 prototype was removed in December 2026; git history has it |
 | F1.14 | Screenshots / XDG Pictures as a source | Parked | Depends on local folder support |
 | F1.15 | Multiple local folders, recursive & watched | Parked | Depends on local folder support |
 | F2.2 | Ratings, tags and Chitra-only albums | Parked (local only) | iCloud has no ratings or tags, and there's no Chitra-only data for iCloud photos. Might return as a **local-folders-only** feature |

@@ -81,7 +81,6 @@ public:
     // Offline place search across countries, states, and cities.
     QVariantList searchPlaces(const QString &query, int limit = 8);
 
-    void clearCache();
     void unload();
 
 private:

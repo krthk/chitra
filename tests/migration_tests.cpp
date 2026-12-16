@@ -18,44 +18,21 @@ using chitra::SchemaMigrations;
 
 namespace {
 
-// The schema exactly as v0.1 created it, before user_version was used.
-const char *kV01Schema = R"SQL(
-    CREATE TABLE sources (source_id TEXT PRIMARY KEY, kind TEXT NOT NULL, label TEXT NOT NULL,
-        config_json TEXT NOT NULL DEFAULT '{}', last_opened_epoch_ms INTEGER NOT NULL DEFAULT 0);
-    CREATE TABLE sync_zones (source_id TEXT NOT NULL, zone_name TEXT NOT NULL, sync_token TEXT,
-        total_remote_count INTEGER NOT NULL DEFAULT 0, initial_crawl_done INTEGER NOT NULL DEFAULT 0,
-        last_sync_epoch_ms INTEGER NOT NULL DEFAULT 0, %CRAWL%
-        PRIMARY KEY (source_id, zone_name));
-    CREATE TABLE masters (source_id TEXT NOT NULL, master_id TEXT NOT NULL, filename TEXT NOT NULL DEFAULT '',
-        item_type TEXT NOT NULL DEFAULT 'image', width INTEGER NOT NULL DEFAULT 0, height INTEGER NOT NULL DEFAULT 0,
-        original_checksum TEXT NOT NULL DEFAULT '', thumb_checksum TEXT NOT NULL DEFAULT '',
-        medium_checksum TEXT NOT NULL DEFAULT '', resources_json TEXT NOT NULL DEFAULT '{}',
-        is_deleted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (source_id, master_id));
-    CREATE TABLE assets (source_id TEXT NOT NULL, asset_id TEXT NOT NULL, zone_name TEXT NOT NULL DEFAULT '',
-        master_id TEXT NOT NULL DEFAULT '', capture_epoch_ms INTEGER NOT NULL DEFAULT 0,
-        tz_offset_sec INTEGER NOT NULL DEFAULT 0, local_day INTEGER NOT NULL DEFAULT 0,
-        added_epoch_ms INTEGER NOT NULL DEFAULT 0, is_favorite INTEGER NOT NULL DEFAULT 0,
-        is_hidden INTEGER NOT NULL DEFAULT 0, is_deleted INTEGER NOT NULL DEFAULT 0,
-        is_live_photo INTEGER NOT NULL DEFAULT 0, has_adjustments INTEGER NOT NULL DEFAULT 0,
-        edited_checksum TEXT NOT NULL DEFAULT '', local_path TEXT NOT NULL DEFAULT '',
-        PRIMARY KEY (source_id, asset_id));
-    CREATE TABLE cache_entries (cache_key TEXT NOT NULL, tier TEXT NOT NULL, rel_path TEXT NOT NULL,
-        size_bytes INTEGER NOT NULL DEFAULT 0, last_access_epoch_ms INTEGER NOT NULL DEFAULT 0,
-        PRIMARY KEY (cache_key, tier));
-    CREATE INDEX idx_assets_active_sort ON assets (is_deleted, is_hidden, capture_epoch_ms DESC, asset_id);
-    INSERT INTO sources VALUES ('icloud', 'icloud', 'iCloud Photos', '{}', 1700000000000);
-    INSERT INTO sync_zones (source_id, zone_name, sync_token, total_remote_count, initial_crawl_done)
-        VALUES ('icloud', 'PrimarySync', 'tok', 2, 1);
-    INSERT INTO masters (source_id, master_id, filename, item_type, thumb_checksum, medium_checksum, resources_json)
-        VALUES ('icloud', 'M_img', 'IMG_1.HEIC', 'image', 't1', 'm1', '{}'),
-               ('icloud', 'M_vid', 'IMG_2.MOV', 'movie', 'cs_vid_mp4', 'cs_vid_mp4',
-                '{"thumb_image": {"checksum": "cs_poster_thumb"}, "medium_image": {"fileChecksum": "cs_poster_med"}}'),
-               ('icloud', 'M_bad', 'IMG_3.MOV', 'movie', 'keep_t', 'keep_m', 'not json');
+// A row in each table dataDump() reads.
+const char *kSampleRows = R"SQL(
+    INSERT INTO masters (source_id, master_id, filename, item_type, thumb_checksum, medium_checksum)
+        VALUES ('icloud', 'M_img', 'IMG_1.HEIC', 'image', 't1', 'm1');
     INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, edited_checksum)
-        VALUES ('icloud', 'A_img', 'PrimarySync', 'M_img', 1700000000000, ''),
-               ('icloud', 'A_vid', 'PrimarySync', 'M_vid', 1700000001000, 'cs_vid_mp4'),
-               ('icloud', 'A_bad', 'PrimarySync', 'M_bad', 1700000002000, 'old');
+        VALUES ('icloud', 'A_img', 'PrimarySync', 'M_img', 1700000000000, 'e1');
+    INSERT INTO sync_zones (source_id, zone_name, sync_token, total_remote_count, initial_crawl_done)
+        VALUES ('icloud', 'PrimarySync', 'tok', 1, 1);
 )SQL";
+
+// The version every v0.1 release shipped: 007_baseline.sql.
+constexpr int kV01 = 7;
+
+// A further step, as the next schema change would add one.
+const QByteArray kNextStep = "ALTER TABLE assets ADD COLUMN next_step INTEGER NOT NULL DEFAULT 7;\n";
 
 bool execRaw(const QString &path, const QByteArray &sql) {
     sqlite3 *db = nullptr;
@@ -64,12 +41,6 @@ bool execRaw(const QString &path, const QByteArray &sql) {
     const bool ok = sqlite3_exec(db, sql.constData(), nullptr, nullptr, nullptr) == SQLITE_OK;
     sqlite3_close(db);
     return ok;
-}
-
-bool makeV01Database(const QString &path, bool withCrawlOffset = true) {
-    QByteArray sql(kV01Schema);
-    sql.replace("%CRAWL%", withCrawlOffset ? "crawl_offset INTEGER NOT NULL DEFAULT 0," : "");
-    return execRaw(path, "PRAGMA journal_mode = WAL;") && execRaw(path, sql);
 }
 
 // Rows of a query, each row's columns joined by '|'.
@@ -115,19 +86,19 @@ QStringList dataDump(const QString &path) {
 }
 
 int latestVersion() {
-    return SchemaMigrations::load(SchemaMigrations::defaultDirectory()).size();
+    return SchemaMigrations::load(SchemaMigrations::defaultDirectory()).last().version;
 }
 
 QString shareMigrations() {
     return QStringLiteral(CHITRA_SOURCE_DIR "/share/migrations");
 }
 
-// Copies the first `count` shipped migrations (all when -1) into dir, plus any extra files.
-bool writeMigrationSet(const QString &dir, int count, const QMap<QString, QByteArray> &extra = {}) {
+// Copies the shipped migrations up to version `upTo` (all when -1) into dir, plus any extra files.
+bool writeMigrationSet(const QString &dir, int upTo, const QMap<QString, QByteArray> &extra = {}) {
     QDir().mkpath(dir);
     const QStringList names = QDir(shareMigrations()).entryList({"*.sql"}, QDir::Files, QDir::Name);
-    for (int i = 0; i < names.size() && (count < 0 || i < count); ++i)
-        if (!QFile::copy(shareMigrations() + "/" + names[i], dir + "/" + names[i]))
+    for (const QString &name : names)
+        if ((upTo < 0 || name.left(3).toInt() <= upTo) && !QFile::copy(shareMigrations() + "/" + name, dir + "/" + name))
             return false;
     for (auto it = extra.begin(); it != extra.end(); ++it) {
         QFile f(dir + "/" + it.key());
@@ -135,6 +106,20 @@ bool writeMigrationSet(const QString &dir, int count, const QMap<QString, QByteA
             return false;
     }
     return true;
+}
+
+QString nextStepName() {
+    return QStringLiteral("%1_next.sql").arg(latestVersion() + 1, 3, 10, QLatin1Char('0'));
+}
+
+// A catalog at the shipped schema with sample rows.
+bool makePopulatedDatabase(const QString &path) {
+    {
+        CatalogDb db(path);
+        if (!db.open())
+            return false;
+    }
+    return execRaw(path, kSampleRows);
 }
 
 // Runs chitra-sync's migration runner on dbPath; returns its exit code (-2 if Python can't start).
@@ -155,6 +140,19 @@ int runPythonMigrate(const QString &dbPath, QString *output = nullptr) {
 }
 
 } // namespace
+
+// A v0.1 release catalog (schema kV01) holding kSampleRows, built in path's directory.
+bool makeV01Catalog(const QString &path) {
+    const QString v01Dir = QFileInfo(path).absolutePath() + QStringLiteral("/v01");
+    if (!writeMigrationSet(v01Dir, kV01))
+        return false;
+    {
+        CatalogDb db(path, v01Dir);
+        if (!db.open())
+            return false;
+    }
+    return userVersion(path) == kV01 && execRaw(path, kSampleRows);
+}
 
 class MigrationTests : public QObject {
     Q_OBJECT
@@ -180,17 +178,15 @@ private slots:
 
     void loaderRejectsGapsAndBadNames() {
         QTemporaryDir dir;
-        QVERIFY(writeMigrationSet(dir.path(), 1, {{"003_gap.sql", "SELECT 1;"}}));
+        QVERIFY(writeMigrationSet(dir.path(), kV01, {{"009_gap.sql", "SELECT 1;"}}));
         QString err;
         QVERIFY(SchemaMigrations::load(dir.path(), &err).isEmpty());
         QVERIFY(err.contains("without gaps"));
 
         QTemporaryDir bad;
-        QVERIFY(writeMigrationSet(bad.path(), 1, {{"2_Bad.sql", "SELECT 1;"}}));
+        QVERIFY(writeMigrationSet(bad.path(), kV01, {{"2_Bad.sql", "SELECT 1;"}}));
         QVERIFY(SchemaMigrations::load(bad.path(), &err).isEmpty());
         QVERIFY(err.contains("NNN_name.sql"));
-
-        QCOMPARE(SchemaMigrations::parseSkipIf("-- x\n  -- skip-if: SELECT 1\nSELECT 2;\n"), QStringList{"SELECT 1"});
     }
 
     void freshDatabaseGetsEveryStepWithoutBackup() {
@@ -202,7 +198,7 @@ private slots:
         QCOMPARE(db.migrationOutcome().status, MigrationOutcome::Status::Migrated);
         QCOMPARE(db.migrationOutcome().fromVersion, 0);
         QCOMPARE(db.migrationOutcome().toVersion, latestVersion());
-        QCOMPARE(db.migrationOutcome().skipped, QVector<int>{});
+        QCOMPARE(db.migrationOutcome().applied.first(), kV01); // the baseline, then every later step
         QVERIFY(db.migrationOutcome().backupPath.isEmpty());
         db.close();
 
@@ -218,97 +214,86 @@ private slots:
         QCOMPARE(again.migrationOutcome().status, MigrationOutcome::Status::UpToDate);
     }
 
-    void v01DatabaseAtVersionZeroIsBaselinedInPlace() {
+    void v01CatalogUpgradesToTheSchemaANewCatalogGets() {
         QTemporaryDir dir;
         const QString path = dir.filePath("catalog.db");
-        QVERIFY(makeV01Database(path, true));
-        QCOMPARE(userVersion(path), 0);
+        QVERIFY(makeV01Catalog(path));
+        const QStringList dataBefore = dataDump(path);
 
         CatalogDb db(path);
         QString err;
         QVERIFY2(db.open(&err), qPrintable(err));
-        const MigrationOutcome &outcome = db.migrationOutcome();
-        QCOMPARE(outcome.status, MigrationOutcome::Status::Migrated);
-        QCOMPARE(outcome.skipped, QVector<int>{2}); // crawl_offset already there
-        QVERIFY(QFileInfo::exists(outcome.backupPath));
-        QCOMPARE(db.listSources().size(), 1);
-        db.close();
-
-        QCOMPARE(userVersion(path), latestVersion());
-        // Data kept; 003 turned the legacy 'movie' rows into videos with poster checksums.
-        QCOMPARE(dataDump(path), QStringList({
-            "a|A_bad|M_bad|old|1700000002000|",
-            "a|A_img|M_img||1700000000000|",
-            "a|A_vid|M_vid|cs_poster_med|1700000001000|",
-            "m|M_bad|video|keep_t|keep_m|{}",
-            "m|M_img|image|t1|m1|{}",
-            "m|M_vid|video|cs_poster_thumb|cs_poster_med|{}",
-            "z|PrimarySync|tok|0|1|",
-        }));
-        // 001 filled in the index the Python side never created.
-        QCOMPARE(query(path, "SELECT count(*) FROM sqlite_master WHERE name = 'idx_assets_active_localday';"),
-                 QStringList{"1"});
-        // The backup is the untouched version-0 database.
-        QCOMPARE(userVersion(outcome.backupPath), 0);
-        QCOMPARE(query(outcome.backupPath, "SELECT item_type FROM masters WHERE master_id = 'M_vid';"),
-                 QStringList{"movie"});
-        QCOMPARE(QFile::permissions(outcome.backupPath) & (QFile::ReadGroup | QFile::ReadOther), QFile::Permissions());
-    }
-
-    void preCrawlOffsetDatabaseGetsTheColumn() {
-        QTemporaryDir dir;
-        const QString path = dir.filePath("catalog.db");
-        QVERIFY(makeV01Database(path, false));
-        CatalogDb db(path);
-        QVERIFY(db.open());
-        QVector<int> expected;
-        for (int v = 1; v <= latestVersion(); ++v)
-            expected.push_back(v);
-        QCOMPARE(db.migrationOutcome().applied, expected);
-        db.close();
-        QCOMPARE(query(path, "SELECT crawl_offset FROM sync_zones;"), QStringList{"0"});
-    }
-
-    void partiallyMigratedDatabaseRunsOnlyTheRest() {
-        QTemporaryDir dir;
-        const QString path = dir.filePath("catalog.db");
-        const QString firstTwo = dir.filePath("first-two");
-        QVERIFY(writeMigrationSet(firstTwo, 2));
-        {
-            CatalogDb db(path, firstTwo);
-            QVERIFY(db.open());
-            QCOMPARE(db.migrationOutcome().toVersion, 2);
-        }
-        QVERIFY(execRaw(path, "INSERT INTO masters (source_id, master_id, item_type) VALUES ('icloud', 'M', 'movie');"));
-        QCOMPARE(userVersion(path), 2);
-
-        CatalogDb db(path);
-        QVERIFY(db.open());
-        QCOMPARE(db.migrationOutcome().fromVersion, 2);
-        QVector<int> expected;
-        for (int v = 3; v <= latestVersion(); ++v)
-            expected.push_back(v);
-        QCOMPARE(db.migrationOutcome().applied, expected);
+        QCOMPARE(db.migrationOutcome().fromVersion, kV01);
+        QCOMPARE(db.migrationOutcome().applied.first(), kV01 + 1);
         QVERIFY(!db.migrationOutcome().backupPath.isEmpty());
         db.close();
-        QCOMPARE(query(path, "SELECT item_type FROM masters;"), QStringList{"video"});
+        QCOMPARE(dataDump(path), dataBefore);
+
+        const QString fresh = dir.filePath("fresh.db");
+        {
+            CatalogDb f(fresh);
+            QVERIFY(f.open());
+        }
+        for (const QString &table : query(fresh, "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name;")) {
+            const QByteArray info = "PRAGMA table_xinfo(" + table.toUtf8() + ");";
+            QCOMPARE(query(path, info.constData()), query(fresh, info.constData()));
+        }
+        const char *names = "SELECT type, name, tbl_name FROM sqlite_master ORDER BY type, name;";
+        QCOMPARE(query(path, names), query(fresh, names));
+    }
+
+    void preReleaseCatalogIsRefusedUntouched() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("catalog.db");
+        QVERIFY(execRaw(path, "CREATE TABLE assets (asset_id TEXT); PRAGMA user_version = 6;"));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray before = file.readAll();
+        file.close();
+
+        CatalogDb db(path);
+        QString err;
+        QVERIFY(!db.open(&err));
+        QCOMPARE(db.migrationOutcome().status, MigrationOutcome::Status::Failed);
+        QVERIFY2(err.contains("pre-release build") && err.contains("Chitra 0.1.1"), qPrintable(err));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), before);
+        QVERIFY(!QDir(SchemaMigrations::backupDirectory(path)).exists());
+    }
+
+    void nextStepRunsOnlyTheNewStepAfterABackup() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("catalog.db");
+        QVERIFY(makePopulatedDatabase(path));
+        const QStringList dataBefore = dataDump(path);
+        const QString next = dir.filePath("next");
+        QVERIFY(writeMigrationSet(next, -1, {{nextStepName(), kNextStep}}));
+
+        CatalogDb db(path, next);
+        QString err;
+        QVERIFY2(db.open(&err), qPrintable(err));
+        const MigrationOutcome &outcome = db.migrationOutcome();
+        QCOMPARE(outcome.fromVersion, latestVersion());
+        QCOMPARE(outcome.applied, QVector<int>{latestVersion() + 1});
+        db.close();
+        QCOMPARE(query(path, "SELECT next_step FROM assets;"), QStringList{"7"});
+        QCOMPARE(dataDump(path), dataBefore);
+        // The backup is the catalog as it was before the step.
+        QVERIFY(QFileInfo::exists(outcome.backupPath));
+        QCOMPARE(userVersion(outcome.backupPath), latestVersion());
+        QCOMPARE(dataDump(outcome.backupPath), dataBefore);
+        QCOMPARE(QFile::permissions(outcome.backupPath) & (QFile::ReadGroup | QFile::ReadOther), QFile::Permissions());
     }
 
     void failingMigrationRollsBackAndKeepsBackup() {
         QTemporaryDir dir;
         const QString path = dir.filePath("catalog.db");
-        QVERIFY(makeV01Database(path));
-        {
-            CatalogDb db(path);
-            QVERIFY(db.open());
-        }
+        QVERIFY(makePopulatedDatabase(path));
         const QStringList schemaBefore = schemaDump(path);
         const QStringList dataBefore = dataDump(path);
 
         // Next step changes data and adds a table before it fails; none of it may stick.
-        const int nextNum = latestVersion() + 1;
-        const QString brokenName = QStringLiteral("%1_broken.sql").arg(nextNum, 3, 10, QLatin1Char('0'));
-        const QString guardName = QStringLiteral("%1_guard.sql").arg(nextNum, 3, 10, QLatin1Char('0'));
+        const QString brokenName = QStringLiteral("%1_broken.sql").arg(latestVersion() + 1, 3, 10, QLatin1Char('0'));
         const QString broken = dir.filePath("broken");
         QVERIFY(writeMigrationSet(broken, -1, {{brokenName,
                                                "CREATE TABLE half_done (x);\n"
@@ -335,15 +320,6 @@ private slots:
         QCOMPARE(kept.size(), SchemaMigrations::kMaxBackups);
         QCOMPARE(kept.last(), backups.last());
         QCOMPARE(dataDump(kept.last()), dataBefore);
-
-        // A failing skip-if guard also fails cleanly.
-        const QString badGuard = dir.filePath("bad-guard");
-        QVERIFY(writeMigrationSet(badGuard, -1, {{guardName, "-- skip-if: SELECT nope FROM nowhere\nSELECT 1;\n"}}));
-        CatalogDb db(path, badGuard);
-        QString err;
-        QVERIFY(!db.open(&err));
-        QVERIFY2(err.contains(guardName), qPrintable(err));
-        QCOMPARE(userVersion(path), latestVersion());
     }
 
     void tooNewDatabaseIsNeverWritten() {
@@ -374,11 +350,13 @@ private slots:
     void concurrentOpensMigrateOnce() {
         QTemporaryDir dir;
         const QString path = dir.filePath("catalog.db");
-        QVERIFY(makeV01Database(path));
+        QVERIFY(makePopulatedDatabase(path));
+        const QString next = dir.filePath("next");
+        QVERIFY(writeMigrationSet(next, -1, {{nextStepName(), kNextStep}}));
         QList<QFuture<MigrationOutcome::Status>> runs;
         for (int i = 0; i < 6; ++i) {
-            runs << QtConcurrent::run([path] {
-                CatalogDb db(path);
+            runs << QtConcurrent::run([path, next] {
+                CatalogDb db(path, next);
                 return db.open() ? db.migrationOutcome().status : MigrationOutcome::Status::Failed;
             });
         }
@@ -390,7 +368,7 @@ private slots:
         }
         QCOMPARE(migrated, 1);
         QCOMPARE(SchemaMigrations::listBackups(path).size(), 1);
-        QCOMPARE(userVersion(path), latestVersion());
+        QCOMPARE(userVersion(path), latestVersion() + 1);
     }
 
     void walSwitchWaitsForAnotherWriter() {
@@ -417,35 +395,29 @@ private slots:
     }
 
     void pythonRunnerProducesTheSameDatabase() {
-        // Both runners on a fresh file and on a v0.1 file must end up byte-for-byte
-        // equal in schema and data, or the two processes disagree about the catalog.
+        // Both runners must create byte-for-byte equal schemas, or the two processes
+        // disagree about the catalog.
         QTemporaryDir dir;
-        for (const bool v01 : {false, true}) {
-            const QString cpp = dir.filePath(v01 ? "cpp-v01.db" : "cpp-fresh.db");
-            const QString py = dir.filePath(v01 ? "py-v01.db" : "py-fresh.db");
-            if (v01) {
-                QVERIFY(makeV01Database(cpp, false));
-                QVERIFY(makeV01Database(py, false));
-            }
-            QString out;
-            const int rc = runPythonMigrate(py, &out);
-            if (rc == -2)
-                QSKIP("chitra-sync's Python interpreter is not available");
-            QVERIFY2(rc == 0, qPrintable(out));
-            CatalogDb db(cpp);
-            QVERIFY(db.open());
-            db.close();
-            QCOMPARE(userVersion(py), userVersion(cpp));
-            QCOMPARE(schemaDump(py), schemaDump(cpp));
-            QCOMPARE(dataDump(py), dataDump(cpp));
-            QCOMPARE(SchemaMigrations::listBackups(py).size(), SchemaMigrations::listBackups(cpp).size());
-        }
+        const QString cpp = dir.filePath("cpp.db");
+        const QString py = dir.filePath("py.db");
+        QString out;
+        const int rc = runPythonMigrate(py, &out);
+        if (rc == -2)
+            QSKIP("chitra-sync's Python interpreter is not available");
+        QVERIFY2(rc == 0, qPrintable(out));
+        CatalogDb db(cpp);
+        QVERIFY(db.open());
+        db.close();
+        QCOMPARE(userVersion(py), userVersion(cpp));
+        QCOMPARE(schemaDump(py), schemaDump(cpp));
     }
 
+    // Both processes open a v0.1 catalog at once: one upgrades it, after one backup.
     void pythonAndCppRaceOnTheSameFile() {
         QTemporaryDir dir;
         const QString path = dir.filePath("catalog.db");
-        QVERIFY(makeV01Database(path));
+        QVERIFY(makeV01Catalog(path));
+        const QStringList dataBefore = dataDump(path);
         QFuture<int> python = QtConcurrent::run([path] { return runPythonMigrate(path); });
         CatalogDb db(path);
         QString err;
@@ -454,8 +426,10 @@ private slots:
         if (rc == -2)
             QSKIP("chitra-sync's Python interpreter is not available");
         QCOMPARE(rc, 0);
+        db.close();
         QCOMPARE(userVersion(path), latestVersion());
         QCOMPARE(SchemaMigrations::listBackups(path).size(), 1);
+        QCOMPARE(dataDump(path), dataBefore);
     }
 };
 

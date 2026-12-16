@@ -113,20 +113,6 @@ void MapTileProvider::setTilesEnabled(bool enabled) {
     }
 }
 
-void MapTileProvider::setCustomUrlTemplate(const QString &urlTemplate) {
-    QMutexLocker locker(&m_mutex);
-    const QString trimmed = urlTemplate.trimmed();
-    if (m_customUrlTemplate == trimmed)
-        return;
-    m_customUrlTemplate = trimmed;
-    m_memCache.clear();
-}
-
-QString MapTileProvider::customUrlTemplate() const {
-    QMutexLocker locker(&m_mutex);
-    return m_customUrlTemplate;
-}
-
 bool MapTileProvider::hasCustomUrlTemplate() const {
     QMutexLocker locker(&m_mutex);
     return !m_customUrlTemplate.isEmpty();

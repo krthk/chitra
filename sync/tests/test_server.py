@@ -384,7 +384,9 @@ class SyncServerTests(unittest.TestCase):
                 self.assertEqual(len(ready), 1)
                 self.assertTrue(ready[0]["rel_path"].startswith("preview-sources/"))
                 self.assertTrue((root / "cache" / ready[0]["rel_path"]).is_file())
-                self.assertEqual(srv.db.list_cache_entries_for_tiers(("thumb", "original")), [])
+                with srv.db._lock:
+                    self.assertEqual(srv.db._conn.execute(
+                        "SELECT 1 FROM cache_entries WHERE tier IN ('thumb', 'original')").fetchall(), [])
                 self.assertIs(srv._heap_for_tier("preview_source"), srv._heap_for_tier("thumb"))
                 srv._download_one("original-only", "preview_source")
                 self.assertEqual(original.download_calls, 0)
@@ -628,24 +630,6 @@ class SyncServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "catalog.db"
 
-            # Create a legacy sync_zones table WITHOUT crawl_offset to verify safe ALTER TABLE migration!
-            raw_conn = sqlite3.connect(str(db_path))
-            raw_conn.execute(
-                """
-                CREATE TABLE sync_zones (
-                    source_id TEXT NOT NULL,
-                    zone_name TEXT NOT NULL,
-                    sync_token TEXT,
-                    total_remote_count INTEGER NOT NULL DEFAULT 0,
-                    initial_crawl_done INTEGER NOT NULL DEFAULT 0,
-                    last_sync_epoch_ms INTEGER NOT NULL DEFAULT 0,
-                    PRIMARY KEY (source_id, zone_name)
-                )
-                """
-            )
-            raw_conn.commit()
-            raw_conn.close()
-
             out = io.StringIO()
             srv = SyncServer(
                 db_path=db_path,
@@ -865,101 +849,27 @@ class SyncServerTests(unittest.TestCase):
             finally:
                 srv.shutdown()
 
-    def test_startup_migrates_legacy_movies_purges_mp4s_preserves_heic_and_sweeps_temps(self) -> None:
+    def test_startup_sweeps_orphan_temp_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            db_path = Path(tmp) / "catalog.db"
             cache_dir = Path(tmp) / "cache"
-            sess_dir = Path(tmp) / "session"
-
-            # Seed a database with a legacy 'movie' master + MP4/MOV/HEIC/JPEG cache entries.
-            from chitra_sync.db import SyncDatabase
-
-            pre_db = SyncDatabase(db_path)
-            legacy_res = json.dumps({
-                "thumb": {"checksum": "cs_vid_mp4"},
-                "thumb_image": {"checksum": "cs_poster_thumb"},
-                "medium_image": {"checksum": "cs_poster_med"},
-            })
-            with pre_db._lock:
-                pre_db._conn.execute(
-                    """
-                    INSERT INTO masters (
-                        source_id, master_id, filename, item_type, width, height,
-                        original_checksum, thumb_checksum, medium_checksum, resources_json, is_deleted
-                    ) VALUES ('icloud', 'M_vid1', 'IMG_0001.MOV', 'movie', 1920, 1080, 'cs_orig', 'cs_vid_mp4', 'cs_vid_mp4', ?, 0)
-                    """,
-                    (legacy_res,),
-                )
-                pre_db._conn.execute(
-                    """
-                    INSERT INTO assets (
-                        source_id, asset_id, zone_name, master_id, capture_epoch_ms,
-                        tz_offset_sec, local_day, added_epoch_ms, is_favorite, is_hidden,
-                        is_deleted, is_live_photo, has_adjustments, edited_checksum, local_path
-                    ) VALUES ('icloud', 'A_vid1', 'PrimarySync', 'M_vid1', 1700000000000,
-                              0, 20231114, 1700000000000, 0, 0, 0, 0, 0, 'cs_vid_mp4', '')
-                    """
-                )
-                pre_db._conn.commit()
-
-            mp4_rel = sharded_rel_path("thumb", "cs_vid_mp4", "jpg")
-            mov_rel = sharded_rel_path("display", "cs_vid_mov", "jpg")
-            heic_rel = sharded_rel_path("display", "cs_heic_ok", "jpg")
-            jpg_rel = sharded_rel_path("thumb", "cs_jpg_ok", "jpg")
-
-            for rel, payload in (
-                (mp4_rel, b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00"),
-                (mov_rel, b"\x00\x00\x00\x14ftypqt  \x00\x00\x00\x00"),
-                (heic_rel, b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00"),
-                (jpg_rel, b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01"),
-            ):
-                p = cache_dir / rel
-                p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_bytes(payload)
-
-            pre_db.record_cache_entry("cs_vid_mp4", "thumb", mp4_rel, 16)
-            pre_db.record_cache_entry("cs_vid_mov", "display", mov_rel, 16)
-            pre_db.record_cache_entry("cs_heic_ok", "display", heic_rel, 16)
-            pre_db.record_cache_entry("cs_jpg_ok", "thumb", jpg_rel, 12)
-            # Pretend this catalog predates schema versioning, so migration 003 fixes the movie row.
-            with pre_db._lock:
-                pre_db._conn.execute("PRAGMA user_version = 0")
-                pre_db._conn.commit()
-            pre_db.close()
-
             orphan_tmp = cache_dir / "thumbs" / ".chitra_orphan_123"
             orphan_tmp.parent.mkdir(parents=True, exist_ok=True)
             orphan_tmp.write_bytes(b"partial")
+            kept = cache_dir / sharded_rel_path("thumb", "cs_jpg_ok", "jpg")
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            kept.write_bytes(b"\xff\xd8\xff\xe0")
 
-            # Starting SyncServer triggers one-time migrations & cleanup!
             srv = SyncServer(
-                db_path=db_path,
+                db_path=Path(tmp) / "catalog.db",
                 cache_dir=cache_dir,
-                session_dir=sess_dir,
+                session_dir=Path(tmp) / "session",
                 out_stream=io.StringIO(),
                 err_stream=io.StringIO(),
                 load_apple_id_fn=lambda: None,
             )
             try:
-                info = srv.db.lookup_asset_zone("A_vid1")
-                self.assertIsNotNone(info)
-                assert info is not None
-                self.assertEqual(info["item_type"], "video")
-                self.assertEqual(info["thumb_checksum"], "cs_poster_thumb")
-                self.assertEqual(info["medium_checksum"], "cs_poster_med")
-                self.assertEqual(info["edited_checksum"], "cs_poster_med")
-
-                # MP4 and QuickTime files + DB entries purged; HEIC and JPEG preserved!
-                self.assertFalse((cache_dir / mp4_rel).exists())
-                self.assertFalse((cache_dir / mov_rel).exists())
-                self.assertTrue((cache_dir / heic_rel).exists())
-                self.assertTrue((cache_dir / jpg_rel).exists())
                 self.assertFalse(orphan_tmp.exists())
-
-                remaining_keys = {
-                    (ck, t) for ck, t, _ in srv.db.list_cache_entries_for_tiers(("thumb", "display"))
-                }
-                self.assertEqual(remaining_keys, {("cs_heic_ok", "display"), ("cs_jpg_ok", "thumb")})
+                self.assertTrue(kept.exists())
             finally:
                 srv.shutdown()
 
@@ -1785,7 +1695,7 @@ class SyncServerTests(unittest.TestCase):
                         conn.close()
                         srv.shutdown()
 
-    def test_sync_user_albums_folders_shared_albums_and_location_backfill(self) -> None:
+    def test_sync_user_albums_folders_shared_albums_and_locations(self) -> None:
         import base64
         import sqlite3
 
@@ -1981,22 +1891,12 @@ class SyncServerTests(unittest.TestCase):
                             "SELECT COUNT(*) FROM album_assets WHERE album_id = 'alb-japan'").fetchone()[0], 0)
                 self.assertEqual(active_albums(), {"folder-trips", "alb-japan"})
 
-                # 6. Pre-v4 location backfill populates missing lat/lon and marks zone backfilled
-                conn.execute("UPDATE assets SET latitude = NULL, longitude = NULL WHERE asset_id = 'a-sf'")
-                conn.execute("UPDATE sync_zones SET locations_backfilled = 0, location_backfill_rowid = 0 WHERE zone_name = 'PrimarySync'")
-                conn.commit()
-                lib._changes = []
-                with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
-                    srv._run_sync("incremental")
+                # 6. The crawl stored the asset's coordinates.
                 lat_after, lon_after = conn.execute(
                     "SELECT latitude, longitude FROM assets WHERE source_id = 'icloud' AND asset_id = 'a-sf'"
                 ).fetchone()
                 self.assertAlmostEqual(lat_after, 37.7749, places=4)
                 self.assertAlmostEqual(lon_after, -122.4194, places=4)
-                done_flag = conn.execute(
-                    "SELECT locations_backfilled FROM sync_zones WHERE zone_name = 'PrimarySync'"
-                ).fetchone()[0]
-                self.assertEqual(done_flag, 1)
                 conn.close()
             finally:
                 srv.shutdown()

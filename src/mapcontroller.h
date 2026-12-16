@@ -189,7 +189,7 @@ public:
     Q_INVOKABLE void setDisplayMetrics(double viewportWidth, double viewportHeight, double devicePixelRatio);
 
     // Loads geotagged assets off the GUI thread (or reloads after sync updates locations).
-    void loadFromCatalog(bool includeLocal, bool autoFit = true);
+    void loadFromCatalog(bool autoFit = true);
     // Directly populates points in tests without spawning background DB reads.
     void setGeoAssetsForTest(QVector<GeoAsset> assets, bool autoFit = true);
     // Drops in-RAM geo index, tile model, & clusters when Map view closes or app hides.
@@ -208,7 +208,6 @@ public:
     Q_INVOKABLE void closeDrawer();
     void pruneDrawerAsset(const QString &compositeKey);
     Q_INVOKABLE void openDrawerPhoto(int index);
-    Q_INVOKABLE QStringList visibleCoverKeys() const;
     Q_INVOKABLE QVariantList searchPlaces(const QString &query) const;
     Q_INVOKABLE void jumpToPlace(double lat, double lon, double zoom);
 

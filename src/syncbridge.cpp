@@ -30,7 +30,7 @@ CacheTier parseTier(const QString &tierStr) {
 ICloudSource::ICloudSource(CatalogDb *db, CacheManager *cache,
                            const QString &sessionDir, const QString &syncExecutable,
                            bool icloudWrites, QObject *parent)
-    : PhotoSource(parent),
+    : QObject(parent),
       m_db(db),
       m_cache(cache),
       m_sessionDir(sessionDir),
@@ -450,11 +450,6 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
 
     if (event == QLatin1String("albums_updated")) {
         emit albumsChanged();
-        return;
-    }
-
-    if (event == QLatin1String("locations_updated")) {
-        emit locationsChanged();
         return;
     }
 

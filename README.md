@@ -283,7 +283,6 @@ and double-click to switch between fit and full detail.
 | `Alt+←` / `Alt+→`, mouse back/forward buttons | Go back or forward, as in a browser: to the photo you opened Places from, the grid position you jumped away from, the album you left |
 | `I` | Show or hide photo info (hold to peek) |
 | `S` | Toggle sidebar |
-| `O` | Add local folder (only with experimental local folders on) |
 | `D` | Diagnostics and cache usage |
 | `Esc` | Fit a zoomed photo, then close the viewer, or clear selection |
 | `?` | Show or hide shortcuts overlay |
@@ -303,7 +302,6 @@ Settings live in `~/.local/share/chitra/settings.ini`. They will move to `~/.con
 | `[icloud]` `writes=true` | `CHITRA_ICLOUD_WRITES=1` | Allow changes to iCloud: favoriting and moving a photo to Recently Deleted. Off by default |
 | | `CHITRA_OFFLINE=1` | Start offline without launching `chitra-sync` |
 | | `CHITRA_SYNC_BIN=/path/to/chitra-sync` | Override the path to the `chitra-sync` sidecar binary |
-| `[experimental]` `local_folders=true` | `CHITRA_EXPERIMENTAL_LOCAL_FOLDERS=1` | Browse local folders too (`O`, or `chitra /path/to/folder`). Unfinished and on hold |
 
 ## Troubleshooting and feedback
 

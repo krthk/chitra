@@ -1,0 +1,1 @@
+../../../../share/migrations/010_drop_retired_columns.sql

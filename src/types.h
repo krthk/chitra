@@ -16,7 +16,6 @@ enum AssetFlag : quint8 {
     FlagLivePhoto = 1 << 2,
     FlagEdited    = 1 << 3,
     FlagShared    = 1 << 4,
-    FlagLocal     = 1 << 5,
 };
 
 enum class CacheTier {
@@ -49,7 +48,6 @@ struct LightAsset {
     QString thumbChecksum;
     QString editedChecksum;
     QString originalChecksum;
-    QString localPath;
     qint64 captureEpochMs = 0;
     qint64 addedEpochMs = 0;
     int tzOffsetSec = 0;
@@ -64,7 +62,6 @@ struct LightAsset {
     bool isLivePhoto() const { return (flags & FlagLivePhoto) != 0; }
     bool isEdited() const { return (flags & FlagEdited) != 0; }
     bool isShared() const { return (flags & FlagShared) != 0; }
-    bool isLocal() const { return (flags & FlagLocal) != 0; }
 
     // Stable composite key for image provider URLs and cache lookups.
     QString compositeKey() const { return sourceId + QLatin1Char('|') + assetId; }
@@ -93,7 +90,7 @@ inline QString videoDurationText(int seconds) {
 
 struct SourceInfo {
     QString sourceId;
-    QString kind; // "icloud" | "local"
+    QString kind; // "icloud" | "icloud_shared"
     QString label;
     QString configJson;
     qint64 lastOpenedEpochMs = 0;
@@ -136,7 +133,6 @@ struct GeoAsset {
     bool isVideo() const { return (flags & FlagVideo) != 0; }
     bool isLivePhoto() const { return (flags & FlagLivePhoto) != 0; }
     bool isFavorite() const { return (flags & FlagFavorite) != 0; }
-    bool isLocal() const { return (flags & FlagLocal) != 0; }
     QString compositeKey() const { return sourceId + QLatin1Char('|') + assetId; }
 };
 
