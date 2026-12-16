@@ -299,7 +299,7 @@
   "Add Folder to iCloud": "Add Folder to iCloud",
   "Adding %Ln files to iCloud": { "one": "Adding %Ln file to iCloud", "other": "Adding %Ln files to iCloud" },
   "Adding photos to iCloud needs iCloud writes. Turn them on with writes = true under [icloud] in config.toml.": "Adding photos to iCloud needs iCloud writes. Turn them on with writes = true under [icloud] in config.toml.",
-  "Some settings in config.toml can't be used, so their defaults apply. Diagnostics (D) lists them.": "Some settings in config.toml can't be used, so their defaults apply. Diagnostics (D) lists them.",
+  "Check config.toml: Chitra can't use all of it. Diagnostics (D) has details.": "Check config.toml: Chitra can't use all of it. Diagnostics (D) has details.",
   "Adding to iCloud is unavailable": "Adding to iCloud is unavailable",
   "Add %Ln files from “%1” to iCloud?": { "one": "Add %Ln file from “%1” to iCloud?", "other": "Add %Ln files from “%1” to iCloud?" },
   "Add %Ln files to iCloud?": { "one": "Add %Ln file to iCloud?", "other": "Add %Ln files to iCloud?" },
