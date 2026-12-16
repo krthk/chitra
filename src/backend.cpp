@@ -2883,6 +2883,24 @@ QString Backend::resolveExportableFile(const LightAsset &asset) const {
     return m_cache.lookupPath(asset.compositeKey(), CacheTier::Original, false);
 }
 
+void Backend::exportViewerAsset() {
+    if (!m_viewerOpen)
+        return;
+    std::optional<LightAsset> target;
+    if (!m_mapViewerAssets.isEmpty()) {
+        target = currentViewerLightAsset();
+    } else if (m_rowModel.isLoaded(m_viewerIndex)) {
+        target = m_rowModel.assetDetail(m_viewerIndex);
+    }
+    if (!target)
+        return;
+    m_exportFailures.clear();
+    m_pendingExportAssets = {*target};
+    m_pickerPurpose = PickerPurpose::ExportSingleFile;
+    const QString suggestedName = sanitizeExportFilename(target->filename, target->assetId);
+    m_filePicker->saveFile(tr("Export Original"), suggestedName);
+}
+
 void Backend::exportCurrentOrSelected() {
     QVector<LightAsset> targets;
     if (m_viewerOpen && !m_mapViewerAssets.isEmpty()) {

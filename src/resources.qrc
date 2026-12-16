@@ -1,6 +1,7 @@
 <RCC>
     <qresource prefix="/">
         <file alias="Main.qml">Main.qml</file>
+        <file alias="PhotoContextMenu.qml">PhotoContextMenu.qml</file>
         <file alias="SyncStatus.qml">SyncStatus.qml</file>
         <file alias="HeartIcon.qml">HeartIcon.qml</file>
         <file alias="SyncIcon.qml">SyncIcon.qml</file>

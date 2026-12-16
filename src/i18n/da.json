@@ -268,5 +268,17 @@
   "Your credentials go directly to Apple and your password is never stored on disk. Chitra is read-only by default and collects no telemetry.": "Dine oplysninger sendes direkte til Apple, og din adgangskode gemmes aldrig på disken. Chitra er skrivebeskyttet som standard og indsamler ingen telemetri.",
   "iCloud sync process error. Open Diagnostics (D) for details.": "Fejl i iCloud-synkroniseringsprocessen. Åbn Diagnostik (D) for detaljer.",
   "iCloud sync stopped unexpectedly (code %1). Open Diagnostics (D) for details.": "iCloud-synkronisering stoppede uventet (kode %1). Åbn Diagnostik (D) for detaljer.",
-  "iCloud sync unavailable": "iCloud-synkronisering ikke tilgængelig"
+  "iCloud sync unavailable": "iCloud-synkronisering ikke tilgængelig",
+  "Context menu": "Genvejsmenu",
+  "Open": "Åbn",
+  "Get Info": "Vis info",
+  "Hide Info": "Skjul info",
+  "Export Original…": "Eksportér original…",
+  "Export %Ln Originals…": { "one": "Eksportér %Ln original…", "other": "Eksportér %Ln originaler…" },
+  "Select": "Vælg",
+  "Deselect": "Fravælg",
+  "Clear Selection": "Ryd markering",
+  "Actual Size": "Faktisk størrelse",
+  "Zoom to Fit": "Tilpas til vindue",
+  "Open context menu": "Åbn genvejsmenu"
 }

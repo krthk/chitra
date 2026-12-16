@@ -124,7 +124,7 @@ public:
     // when that day hasn't loaded yet; -1 when the view is empty.
     int indexNear(const AssetLocator &locator) const;
     // Linear scan; prefer findAsset.
-    int indexForKey(const QString &compositeKey) const;
+    Q_INVOKABLE int indexForKey(const QString &compositeKey) const;
     GridRow rowAt(int row) const;
 
     Q_INVOKABLE QVariantMap assetAt(int flatIndex) const;

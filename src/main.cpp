@@ -111,9 +111,26 @@ int main(int argc, char *argv[]) {
         for (int i = 0; i < keys.size(); ++i) {
             QTimer::singleShot(800 + i * 300, &app, [&engine, key = QKeySequence(keys[i])] {
                 for (QObject *shortcut : engine.rootObjects().constFirst()->findChildren<QObject *>()) {
-                    if (qstrcmp(shortcut->metaObject()->className(), "QQuickShortcut") == 0
-                        && shortcut->property("enabled").toBool()
-                        && QKeySequence(shortcut->property("sequence").toString()) == key) {
+                    if (qstrcmp(shortcut->metaObject()->className(), "QQuickShortcut") != 0
+                        || !shortcut->property("enabled").toBool())
+                        continue;
+                    bool matched = QKeySequence(shortcut->property("sequence").toString()) == key;
+                    if (!matched) {
+                        for (const QVariant &seq : shortcut->property("sequences").toList()) {
+                            if (seq.metaType().id() == QMetaType::Int) {
+                                const auto bindings = QKeySequence::keyBindings(
+                                    static_cast<QKeySequence::StandardKey>(seq.toInt()));
+                                if (bindings.contains(key)) {
+                                    matched = true;
+                                    break;
+                                }
+                            } else if (QKeySequence(seq.toString()) == key) {
+                                matched = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (matched) {
                         QMetaObject::invokeMethod(shortcut, "activated");
                         break;
                     }

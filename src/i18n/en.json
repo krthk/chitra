@@ -268,5 +268,17 @@
   "Your credentials go directly to Apple and your password is never stored on disk. Chitra is read-only by default and collects no telemetry.": "Your credentials go directly to Apple and your password is never stored on disk. Chitra is read-only by default and collects no telemetry.",
   "iCloud sync process error. Open Diagnostics (D) for details.": "iCloud sync process error. Open Diagnostics (D) for details.",
   "iCloud sync stopped unexpectedly (code %1). Open Diagnostics (D) for details.": "iCloud sync stopped unexpectedly (code %1). Open Diagnostics (D) for details.",
-  "iCloud sync unavailable": "iCloud sync unavailable"
+  "iCloud sync unavailable": "iCloud sync unavailable",
+  "Context menu": "Context menu",
+  "Open": "Open",
+  "Get Info": "Get Info",
+  "Hide Info": "Hide Info",
+  "Export Original…": "Export Original…",
+  "Export %Ln Originals…": { "one": "Export %Ln Original…", "other": "Export %Ln Originals…" },
+  "Select": "Select",
+  "Deselect": "Deselect",
+  "Clear Selection": "Clear Selection",
+  "Actual Size": "Actual Size",
+  "Zoom to Fit": "Zoom to Fit",
+  "Open context menu": "Open context menu"
 }
