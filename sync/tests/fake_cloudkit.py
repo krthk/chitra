@@ -331,6 +331,10 @@ class FakeZone:
             return {"assetSubtype": 0, "assetSubtypeV2": 3}  # Screenshot
         if key % 23 == 4:
             return {"assetSubtype": 0, "assetSubtypeV2": 0, "burstFlags": 16}  # Burst
+        if key % 17 == 5:
+            return {"assetSubtype": 0, "assetSubtypeV2": 0, "adjustmentRenderType": 26626}  # Portrait
+        if key % 17 == 6:  # an edit without the Portrait bit
+            return {"assetSubtype": 0, "assetSubtypeV2": 0, "adjustmentRenderType": 26624}
         return {"assetSubtype": 0, "assetSubtypeV2": 0}
 
     def expected_media_kinds(self, key: int) -> int:
@@ -340,6 +344,7 @@ class FakeZone:
         sub = self.subtype_fields(key)
         kinds |= {1: 8, 3: 128, 100: 32, 101: 16}.get(sub["assetSubtypeV2"], 0)
         kinds |= 64 if sub.get("burstFlags") else 0
+        kinds |= 4 if sub.get("adjustmentRenderType", 0) & 2 else 0
         kinds |= 256 if self.is_gif(key) else 0
         return kinds
 

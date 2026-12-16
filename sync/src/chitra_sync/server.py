@@ -420,8 +420,8 @@ def _extract_duration_ms(asset_rec: Any) -> int:
     return ms if 0 < ms <= MAX_VIDEO_DURATION_MS else 0
 
 
-# assets.media_kinds bits, one per sidebar media type (docs/architecture.md). The UI reads
-# the same values from catalogdb.h; never renumber a bit, add new ones at the top.
+# assets.media_kinds bits, one per sidebar media type (docs/architecture.md). The UI's
+# MediaKind enum (src/catalogsnapshot.h) mirrors them; never renumber a bit, add new ones at the top.
 MEDIA_VIDEO = 1 << 0
 MEDIA_LIVE = 1 << 1
 MEDIA_PORTRAIT = 1 << 2
@@ -439,6 +439,9 @@ GIF_ITEM_TYPE = "com.compuserve.gif"
 # CPLAsset assetSubtypeV2 values, read from the members of iCloud's own smart albums
 # (Panoramas, Screenshots, Slo-mo, Time-lapse). Live Photos are 2, known already.
 _SUBTYPE_KINDS = {1: MEDIA_PANORAMA, 3: MEDIA_SCREENSHOT, 100: MEDIA_SLOMO, 101: MEDIA_TIMELAPSE}
+# Portrait has no subtype. Every member of iCloud's DEPTH (Portrait) smart album sampled had
+# this bit of adjustmentRenderType set, and no non-member did (owner decision Q28).
+_PORTRAIT_RENDER_BIT = 0x2
 
 
 def _int_field(record: Any, name: str) -> int:
@@ -457,6 +460,8 @@ def _asset_record_kinds(asset_rec: Any) -> int:
     kinds = _SUBTYPE_KINDS.get(subtype, 0)
     if _int_field(asset_rec, "burstFlags"):
         kinds |= MEDIA_BURST
+    if _int_field(asset_rec, "adjustmentRenderType") & _PORTRAIT_RENDER_BIT:
+        kinds |= MEDIA_PORTRAIT
     return kinds
 
 

@@ -340,13 +340,18 @@ members carry the value below. Bits are never renumbered; new ones go on top.
 |---|---|---|
 | `1 << 0` | Videos | master `itemType` is a movie |
 | `1 << 1` | Live Photos | the Live Photo detection sync already does |
-| `1 << 2` | Portrait | iCloud's `DEPTH` smart album (reserved until sync stores it) |
+| `1 << 2` | Portrait | `adjustmentRenderType & 0x2` (iCloud's `DEPTH` smart album; see below) |
 | `1 << 3` | Panoramas | `assetSubtypeV2` (or `assetSubtype`) = 1 |
 | `1 << 4` | Time-lapse | `assetSubtypeV2` = 101 |
 | `1 << 5` | Slo-mo | `assetSubtypeV2` = 100 |
 | `1 << 6` | Bursts | `burstFlags` is non-zero |
 | `1 << 7` | Screenshots | `assetSubtypeV2` = 3 |
 | `1 << 8` | Animated | master `itemType` = `com.compuserve.gif` (GIFs) |
+
+Portrait has no subtype or documented field. In probes of two libraries, every sampled
+member of the `DEPTH` smart album had bit `0x2` of `adjustmentRenderType` set and no
+non-member did, so sync uses that bit (owner decision Q28). If Apple changes it, the
+Portrait row shows the wrong photos until sync follows.
 
 iCloud's Animated album also holds Live Photos with a Loop or Bounce effect; no record
 field marks those exactly, so Chitra's Animated shows GIFs only. Selfies are not

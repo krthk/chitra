@@ -54,6 +54,11 @@ class MediaKindParsingTests(unittest.TestCase):
             (_rec(assetSubtype=0, assetSubtypeV2=2), 0),  # Live Photo: known from the master
             (_rec(burstFlags=16), S.MEDIA_BURST),
             (_rec(burstFlags=20, burstFlagsExt=32), S.MEDIA_BURST),
+            # Portrait: values seen on DEPTH members, then the same values without the bit.
+            *[(_rec(adjustmentRenderType=v), S.MEDIA_PORTRAIT)
+              for v in (26626, 27138, 33282, 16386, 18946, 32770, 66050)],
+            *[(_rec(adjustmentRenderType=v), 0) for v in (26624, 27136, 33280, 16384, 32768, 0)],
+            (_rec(assetSubtypeV2=1, adjustmentRenderType=2), S.MEDIA_PANORAMA | S.MEDIA_PORTRAIT),
             (_rec(assetSubtype=1), S.MEDIA_PANORAMA),  # older records without V2
             (_rec(assetSubtypeV2=999), 0),  # an unknown subtype is no media type
             (_rec(assetSubtypeV2="3"), S.MEDIA_SCREENSHOT),
@@ -80,8 +85,8 @@ class MediaKindParsingTests(unittest.TestCase):
             row = S._asset_to_row(FakeAsset(zone, key), "PrimarySync")
             self.assertEqual(row.media_kinds, zone.expected_media_kinds(key), key)
             seen |= row.media_kinds
-        # The fixture covers every bit sync derives today.
-        every = (S.MEDIA_VIDEO | S.MEDIA_LIVE | S.MEDIA_PANORAMA | S.MEDIA_TIMELAPSE
+        # The fixture covers every bit.
+        every = (S.MEDIA_VIDEO | S.MEDIA_LIVE | S.MEDIA_PORTRAIT | S.MEDIA_PANORAMA | S.MEDIA_TIMELAPSE
                  | S.MEDIA_SLOMO | S.MEDIA_BURST | S.MEDIA_SCREENSHOT | S.MEDIA_ANIMATED)
         self.assertEqual(seen, every)
 
@@ -143,7 +148,7 @@ class MediaKindSyncTests(unittest.TestCase):
     def test_changed_record_updates_its_media_kinds(self) -> None:
         zone = FakeZone(count=60, video_every=12)
         self.sync_once(zone)
-        key = 5  # a plain photo
+        key = 8  # a plain photo
         self.assertEqual(zone.expected_media_kinds(key), 0)
         original = zone.subtype_fields
         zone.subtype_fields = lambda k: {"assetSubtype": 0, "assetSubtypeV2": 3} if k == key else original(k)

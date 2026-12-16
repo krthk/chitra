@@ -310,5 +310,9 @@ gain Edited. Rows that wait on other work arrive with it: Pinned saved searches
 (after search, #14), On This Computer (#26, #28), On This Day (#32), Hidden and
 Recently Deleted (#23, #24), Duplicates (#30) and Library Health (#31). Recently
 Viewed is not offered.
+Follow-ups decided the same day: Portrait comes from bit `0x2` of
+`adjustmentRenderType` (it matched `DEPTH` membership exactly in samples of two
+libraries); upgraded catalogs keep the one-off `records/lookup` backfill rather than a
+re-crawl; Recently Added keeps the grid's capture-date order.
 
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.
