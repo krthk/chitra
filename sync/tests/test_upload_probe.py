@@ -16,9 +16,11 @@ import unittest
 from unittest.mock import patch
 import zlib
 
+import requests
+
 from pyicloud.common.cloudkit.models import CKRecord
 from pyicloud.services.photos.client import PhotosCloudKitClient
-from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError
+from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError, PhotosServiceException
 from pyicloud.services.photos.models import PhotosPutAssetResult, PhotosPutAssetStatus
 from pyicloud.services.photos.service import BasePhotoAlbum, PhotoAlbum, PhotoLibrary
 
@@ -76,6 +78,9 @@ class FakeICloud:
         self.album_listing_lag = 0  # listings that still miss a new album
         self.album_delete_fails = False
         self.delete_fails = set()
+        self.fail_after_storing = {}  # suffix or "album" -> raised once iCloud has stored it
+        self.lookups_fail = None  # raised by the album listing and Recently Added
+        self.malformed_read_back = set()  # suffixes whose read-back the probe can't parse
 
     # --- pyicloud's PhotosCloudKitClient.upload_file ---
     def upload_file(self, path, *, zone_name, import_group=None):
@@ -107,7 +112,17 @@ class FakeICloud:
         self.assets[asset_id] = {"name": p.name, "deleted": False, "tag": 1, "master": master, "suffix": suffix,
                                  "live": False, "mtime": int(p.stat().st_mtime * 1000)}
         self.by_checksum[checksum] = asset_id
+        if suffix in self.fail_after_storing:
+            raise self.fail_after_storing[suffix]
         return self._result(asset_id, master, 200)
+
+    # --- PhotoLibrary.recently_added(), newest first ---
+    def recently_added(self):
+        if self.lookups_fail:
+            raise self.lookups_fail
+        self.log.append(("recently_added",))
+        return SimpleNamespace(photos=(SimpleNamespace(id=a, filename=rec["name"])
+                                       for a, rec in reversed(self.assets.items()) if not rec["deleted"]))
 
     @staticmethod
     def _result(asset_id, master, status):
@@ -128,10 +143,13 @@ class FakeICloud:
             id=result.cplAsset, asset_id=result.cplAsset, master_id=rec["master"], filename=rec["name"],
             item_type="movie" if video else "image", dimensions=(96, 64), is_live_photo=rec["live"],
             created=dt.datetime.fromtimestamp(when_ms / 1000, dt.timezone.utc), added_date=None,
-            asset_record={"fields": {"timeZoneOffset": {"value": probe.EMBEDDED_TZ_SEC if embedded else 0},
-                                     "isDeleted": {"value": int(rec["deleted"])},
-                                     **({"duration": {"value": 1000}} if video else {})}},
-            master_record={"fields": {"itemType": {"value": uti}}}, versions={})
+            # Typed records, as pyicloud hands them over.
+            asset_record=_record(result.cplAsset, "CPLAsset", rec["tag"],
+                                 timeZoneOffset=probe.EMBEDDED_TZ_SEC if embedded else 0, isDeleted=int(rec["deleted"]),
+                                 **({"duration": 1000} if video else {})),
+            master_record=["not a record"] if rec["suffix"] in self.malformed_read_back else CKRecord(
+                recordName=rec["master"], recordType="CPLMaster", fields={"itemType": {"type": "STRING", "value": uti}}),
+            versions={})
 
     # --- CloudKit records/lookup and records/modify ---
     def lookup(self, *, record_names, zone_id, desired_keys=None):
@@ -175,9 +193,13 @@ class FakeICloud:
         album_id = f"NEWALBUM{len(self.albums)}"
         self.albums[album_id] = {"title": title, "deleted": False, "listed_after": self.album_listing_lag}
         self.log.append(("album_create", album_id))
+        if "album" in self.fail_after_storing:
+            raise self.fail_after_storing["album"]
         return SimpleNamespace(id=album_id, name=title)
 
     def _fetch_album_records(self):
+        if self.lookups_fail:
+            raise self.lookups_fail
         records = []
         for album_id, alb in self.albums.items():
             if alb.get("listed_after", 0) > 0:
@@ -186,6 +208,7 @@ class FakeICloud:
             name = base64.b64encode(alb["title"].encode()).decode()
             records.append(CKRecord(recordName=album_id, recordType="CPLAlbum", recordChangeTag="1", fields={
                 "albumNameEnc": {"type": "ENCRYPTED_BYTES", "value": name},
+                "albumType": {"type": "INT64", "value": 0},
                 "isDeleted": {"type": "INT64", "value": int(alb["deleted"])}}))
         return records
 
@@ -271,6 +294,85 @@ class UploadProbeTests(unittest.TestCase):
         self.assertEqual(report["cleanup"], {"assets_created": 8, "assets_moved_to_recently_deleted": 8,
                                              "assets_left": [], "album_created": True, "album_deleted": True,
                                              "manual": []})
+
+    def test_a_step_that_hits_something_unexpected_fails_alone_with_its_traceback_logged(self):
+        self.icloud.malformed_read_back = {".png"}
+        report = self.run_probe()
+        self.assertIsNone(report["stopped"])
+        failed = self.step(report, "read_back:png")
+        self.assertFalse(failed["ok"])
+        self.assertTrue(failed["unexpected"])
+        self.assertTrue(failed["error"].startswith("AttributeError"))
+        self.assertTrue(self.step(report, "read_back:gif")["ok"])  # the run went on
+        log = "\n".join(self.lines)
+        self.assertIn("Traceback in read_back:png:\nTraceback (most recent call last):", log)
+        self.assertIn("AttributeError", log)
+        self.assertNotIn("NEWASSET", log)  # record names scrubbed, as in the report
+        self.assertNotIn(os.path.expanduser("~") + os.sep, log)
+        self.assertTrue(report["ok"], report["cleanup"])
+
+    def test_an_album_made_despite_an_error_is_found_and_deleted(self):
+        self.icloud.fail_after_storing["album"] = PhotosServiceException(
+            "Album creation outcome is uncertain; refresh before retrying")
+        report = self.run_probe()
+        create = self.step(report, "album_create")
+        self.assertFalse(create["ok"])
+        self.assertEqual((create["found_after_error"], create["ack_gaps"]), (1, []))
+        self.assertTrue(self.icloud.albums["NEWALBUM1"]["deleted"])
+        self.assertTrue(report["cleanup"]["album_created"] and report["cleanup"]["album_deleted"])
+        self.assertEqual(report["cleanup"]["manual"], [])
+        self.assertIn("Traceback in album_create", "\n".join(self.lines))
+
+    def test_what_a_doubted_reply_lacked_is_named_without_values(self):
+        self.icloud.fail_after_storing["album"] = PhotosServiceException("Album creation outcome is uncertain")
+        listing = self.icloud._fetch_album_records
+
+        def without_is_deleted():  # as real accounts list albums (#263)
+            records = listing()
+            for r in records:
+                if r.recordName == "NEWALBUM1" and not r.fields.get_value("isDeleted"):
+                    r.fields.pop("isDeleted")
+            return records
+        self.icloud._fetch_album_records = without_is_deleted
+        report = self.run_probe()
+        self.assertEqual(self.step(report, "album_create")["ack_gaps"], ["isDeleted"])
+        self.assertTrue(report["cleanup"]["album_deleted"])
+
+    def test_an_album_that_cant_be_looked_for_after_an_error_is_left_to_the_owner(self):
+        self.icloud.fail_after_storing["album"] = PhotosServiceException("Album creation outcome is uncertain")
+        self.icloud.lookups_fail = PhotosApiError("listing unavailable")
+        report = self.run_probe()
+        self.assertIsNone(self.step(report, "album_create")["found_after_error"])
+        self.assertFalse(report["cleanup"]["album_created"])
+        self.assertIn("Look for an album “Chitra upload probe 0a1b2c3d”", " ".join(report["cleanup"]["manual"]))
+        self.assertFalse(report["ok"])
+
+    def test_an_upload_with_an_unclear_outcome_is_found_and_deleted(self):
+        self.icloud.fail_after_storing[".png"] = requests.Timeout("read timed out")
+        report = self.run_probe()
+        upload = self.step(report, "upload:png")
+        self.assertFalse(upload["ok"])
+        self.assertTrue(upload["found_after_error"])
+        self.assertIn("upload:png", report["stopped"])  # no network: the run stops, cleanup runs
+        self.assertEqual(self.icloud.deleted(), self.icloud.new_assets())
+        self.assertEqual(report["cleanup"]["assets_left"], [])
+        self.assertEqual(report["cleanup"]["manual"], [])
+
+    def test_an_upload_that_cant_be_looked_for_is_left_to_the_owner(self):
+        self.icloud.fail_after_storing[".png"] = PhotosApiError("putAsset reply unreadable")
+        self.icloud.lookups_fail = PhotosApiError("index unavailable")
+        report = self.run_probe()
+        self.assertIsNone(self.step(report, "upload:png")["found_after_error"])
+        self.assertIn("“chitra-probe-0a1b2c3d-no-exif.png”", " ".join(report["cleanup"]["manual"]))
+        self.assertFalse(report["ok"])
+
+    def test_a_refused_upload_is_not_looked_for(self):
+        self.icloud.reject[".webp"] = "Unsupported"
+        self.icloud.fail_on[("upload", ".mp4")] = PhotosAuthError("401 Unauthorized")
+        report = self.run_probe()
+        self.assertNotIn("found_after_error", self.step(report, "upload:webp"))
+        self.assertNotIn("found_after_error", self.step(report, "upload:mp4"))
+        self.assertNotIn(("recently_added",), self.icloud.log)
 
     def test_the_photo_joins_the_album_before_it_is_read_back_as_the_upload_queue_does(self):
         self.run_probe()
