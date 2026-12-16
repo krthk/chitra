@@ -83,6 +83,8 @@ add_custom_command(
   COMMENT "Building the demo sample library"
   VERBATIM)
 add_custom_target(chitra_demo ALL DEPENDS "${CHITRA_DEMO_DIR}/catalog.db")
+# `cmake --build build --target chitra` alone must leave `build/chitra --demo` working.
+add_dependencies(chitra chitra_demo)
 target_link_options(chitra PRIVATE $<$<CONFIG:Debug>:-rdynamic>)
 
 if(BUILD_TESTING)

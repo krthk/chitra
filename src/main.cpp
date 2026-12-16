@@ -59,25 +59,30 @@ int main(int argc, char *argv[]) {
     // Demo mode (#178) lives in a temporary folder of its own; declared before Backend so
     // it outlives everything that writes there, and goes (with the folder) last.
     const QStringList arguments = app.arguments();
-    chitra::Backend::Options options = chitra::Backend::defaultOptions();
-    options.openSignIn = arguments.contains(QStringLiteral("--sign-in"));
     std::unique_ptr<chitra::demo::Session> demo;
+    chitra::Backend::Options options;
+    QString demoFailure;
     if (arguments.contains(QStringLiteral("--demo"))) {
+        // Built from scratch: the demo reads nothing of the real library, not even its settings.
+        const QString sample = chitra::demo::findSampleLibrary(QCoreApplication::applicationDirPath());
         demo = std::make_unique<chitra::demo::Session>();
-        QString error;
-        if (!demo->start(options.sampleLibrary, &error)) {
-            std::fprintf(stderr, "chitra: %s\n", qPrintable(error));
-            return 1;
+        if (demo->start(sample, &demoFailure)) {
+            options.demo = true;
+            options.sampleLibrary = sample;
+            options.dataDir = demo->dataDir();
+            options.cacheDir = demo->cacheDir();
+            // No sidecar, so no Apple and no iCloud writes; the map stays on its offline basemap.
+            options.autoStartICloud = false;
+        } else {
+            // The window the user came from has closed: open normal Chitra and say why.
+            std::fprintf(stderr, "chitra: %s\n", qPrintable(demoFailure));
+            demo.reset();
         }
-        options.demo = true;
-        options.openSignIn = false;
-        options.dataDir = demo->dataDir();
-        options.cacheDir = demo->cacheDir();
-        options.sessionDir.clear();
-        // No sidecar, so no Apple and no iCloud writes; the map stays on its offline basemap.
-        options.syncExecutable.clear();
-        options.autoStartICloud = false;
-        options.icloudWrites = false;
+    }
+    if (!demo) {
+        options = chitra::Backend::defaultOptions();
+        options.openSignIn = arguments.contains(QStringLiteral("--sign-in"));
+        options.demoFailure = demoFailure;
     }
     chitra::Backend backend(options);
     QStringList relaunchArguments;

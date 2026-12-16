@@ -4042,7 +4042,8 @@ ApplicationWindow {
             visible: !win.sidebarOpen
             anchors.left: parent.left
             anchors.leftMargin: 12
-            y: 7
+            // Level with the page headers, which the demo banner pushes down.
+            y: 7 + (demoBanner.visible ? demoBanner.height : 0)
             width: 34
             Accessible.name: qsTr("Show sidebar")
             ToolTip.visible: hovered
@@ -4877,6 +4878,8 @@ ApplicationWindow {
 
                 SecondaryButton {
                     objectName: "clearCacheButton"
+                    // The demo's sample media can't be downloaded again.
+                    visible: !backend.demoMode
                     text: qsTr("Clear Cache")
                     onClicked: backend.clearOriginalsCache()
                 }

@@ -6772,6 +6772,14 @@ private slots:
         missing.leaveSampleLibrary();
         QCOMPARE(none.count(), 0);
         QVERIFY(!missing.sampleLibraryAvailable());
+        QVERIFY(missing.errorMessage().isEmpty());
+
+        // `--demo` that couldn't start falls back to normal Chitra and says why.
+        opts.dataDir = dir.filePath("data-failed");
+        opts.demoFailure = QStringLiteral("disk full");
+        chitra::Backend failed(opts);
+        QVERIFY(failed.errorMessage().contains("sample library") && failed.errorMessage().contains("disk full"));
+        opts.demoFailure.clear();
 
         opts.dataDir = dir.filePath("data2");
         opts.sampleLibrary = chitra::demo::findSampleLibrary(QCoreApplication::applicationDirPath());

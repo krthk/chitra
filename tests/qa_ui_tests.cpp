@@ -1208,6 +1208,73 @@ private slots:
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(!ui.backend->viewerOpen());
 
+        // Export Original hands out the bundled file, byte for byte, without a network.
+        const QString exported = ui.dir.filePath("exported.jpg");
+        ui.picker.enqueueSaveFile(exported);
+        QTest::keyClick(ui.window, Qt::Key_S, Qt::ControlModifier);
+        QTRY_VERIFY(QFileInfo(exported).size() > 0);
+        {
+            QFile a(exported), b(newest.at(0).second);
+            QVERIFY(a.open(QIODevice::ReadOnly) && b.open(QIODevice::ReadOnly));
+            QCOMPARE(a.readAll(), b.readAll());
+        }
+
+        // The video and a Live Photo play their bundled clips.
+        const auto keyWhere = [&](const char *where) {
+            sqlite3 *db = nullptr;
+            sqlite3_open_v2(QDir(ui.dir.filePath("data")).filePath("catalog.db").toUtf8().constData(),
+                            &db, SQLITE_OPEN_READONLY, nullptr);
+            sqlite3_stmt *stmt = nullptr;
+            sqlite3_prepare_v2(db, QByteArray("SELECT asset_id FROM assets WHERE ") + where + " LIMIT 1", -1, &stmt, nullptr);
+            const QString id = sqlite3_step(stmt) == SQLITE_ROW
+                ? QString::fromUtf8(reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0))) : QString();
+            sqlite3_finalize(stmt);
+            sqlite3_close(db);
+            return "icloud|" + id;
+        };
+        ui.backend->openViewerForKeys({keyWhere("media_kinds & 1")});
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QTRY_VERIFY(ui.backend->viewerMediaUrl().contains("/cache/demo/"));
+        QQuickItem *player = nullptr;
+        QTRY_VERIFY((player = named(ui.root, "videoPlayerView")) != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(player->property("durationMs").toInt() > 0, 5000);
+        QVERIFY(!player->property("hasError").toBool());
+        QVERIFY(ui.backend->viewerMediaError().isEmpty());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+        ui.backend->openViewerForKeys({keyWhere("is_live_photo = 1")});
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QTest::keyClick(ui.window, Qt::Key_Space, Qt::ShiftModifier);
+        QTRY_VERIFY(ui.backend->viewerLivePlaying());
+        QTRY_VERIFY((player = named(ui.root, "videoPlayerView")) != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(player->property("durationMs").toInt() > 0, 5000);
+        QVERIFY(!player->property("hasError").toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->viewerLivePlaying(), 8000);
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+
+        // The sample media can't be downloaded again, so nothing clears it.
+        pressKey(ui.window, Qt::Key_D);
+        auto *diagnostics = ui.window->findChild<QObject *>("debugDialog");
+        QTRY_VERIFY(diagnostics && diagnostics->property("opened").toBool());
+        settle(ui.window);
+        QVERIFY(!named(ui.root, "clearCacheButton")->isVisible());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!diagnostics->property("opened").toBool());
+        ui.backend->clearOriginalsCache();
+        QTest::qWait(200);
+        QVERIFY(QFileInfo::exists(newest.at(0).second));
+        QCOMPARE(QDir(ui.dir.filePath("cache/demo")).entryList(QDir::Files).size(), 54);
+
+        // With the sidebar hidden, its button sits below the banner, level with the headers.
+        ui.window->setProperty("sidebarOpen", false);
+        auto *showSidebar = named(ui.root, "showSidebarButton");
+        QTRY_VERIFY(showSidebar->isVisible());
+        settle(ui.window);
+        QVERIFY(showSidebar->mapToScene(QPointF(0, 0)).y() >= banner->mapToScene(QPointF(0, banner->height())).y());
+        ui.window->setProperty("sidebarOpen", true);
+        QTRY_VERIFY(!showSidebar->isVisible());
+
         // The way out, by keyboard: normal Chitra at its sign-in dialog, without --demo.
         QSignalSpy relaunch(ui.backend.get(), &chitra::Backend::relaunchRequested);
         leave->forceActiveFocus(Qt::TabFocusReason);

@@ -165,6 +165,8 @@ public:
         // This process is the demo: dataDir and cacheDir are its temporary folder.
         bool demo = false;
         bool openSignIn = false;
+        // Why `--demo` fell back to a normal launch; shown as an error.
+        QString demoFailure;
     };
 
     // Reads icloud.writes once at startup: CHITRA_ICLOUD_WRITES wins over the [icloud] writes

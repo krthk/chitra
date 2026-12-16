@@ -495,6 +495,9 @@ void Backend::initialize(bool autoStartICloud) {
     if (m_loader)
         m_loader->startAlbumsRead();
 
+    if (!m_opts.demoFailure.isEmpty())
+        setError(tr("Could not open the sample library: %1").arg(m_opts.demoFailure));
+
     if (autoStartICloud) {
         if (!m_opts.syncExecutable.isEmpty()) {
             m_icloudSource->start(true);
@@ -1648,7 +1651,8 @@ void Backend::scheduleCacheLimitEnforce() {
 // and the oldest thumbnails only when they are over their share. Under the limit,
 // a pass is one read of cache_entries on its own connection and one statvfs.
 void Backend::runCacheLimitEnforce() {
-    if (!m_db.isOpen())
+    // The demo's media can't be fetched again: nothing of it is ever evicted.
+    if (!m_db.isOpen() || m_opts.demo)
         return;
     if (m_budgetEnforceRunning) {
         m_budgetEnforcePending = true;
@@ -1718,7 +1722,7 @@ void Backend::runCacheLimitEnforce() {
 }
 
 void Backend::clearOriginalsCache() {
-    if (!m_db.isOpen())
+    if (!m_db.isOpen() || m_opts.demo)
         return;
     auto locker = std::make_shared<QEventLoopLocker>();
     QPointer<Backend> self(this);

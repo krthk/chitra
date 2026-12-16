@@ -374,5 +374,6 @@
   "Sample library": "Sample library",
   "Closes the sample library and opens Chitra to sign in": "Closes the sample library and opens Chitra to sign in",
   "Explore Sample Library": "Explore Sample Library",
-  "Opens a sample library without signing in. Nothing in it is kept.": "Opens a sample library without signing in. Nothing in it is kept."
+  "Opens a sample library without signing in. Nothing in it is kept.": "Opens a sample library without signing in. Nothing in it is kept.",
+  "Could not open the sample library: %1": "Could not open the sample library: %1"
 }

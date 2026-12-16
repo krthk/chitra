@@ -131,6 +131,21 @@ class DemoModeTests(unittest.TestCase):
         self.assertTrue((self.root / "sidecar-started").exists())
         self.assertLess(png_colors(shot), 3000)
 
+    def test_demo_that_cannot_start_opens_normal_chitra(self):
+        """Entering the demo from the start screen closes that window first, so a demo that
+        can't make its folder must still leave the user a window, saying why."""
+        shot = self.root / "fallback.png"
+        env = self.env(shot, 500)
+        # A file, not a folder: nothing can be made in it, even as root (CI containers).
+        not_a_folder = self.root / "not-a-folder"
+        not_a_folder.write_text("")
+        env["TMPDIR"] = str(not_a_folder)
+        result = subprocess.run([BINARY, "--demo"], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("temporary folder", result.stderr)
+        self.assertTrue(shot.exists())
+        self.assertTrue((self.root / "data/chitra/catalog.db").exists())
+
     def test_help_lists_demo(self):
         result = subprocess.run([BINARY, "--help"], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0)

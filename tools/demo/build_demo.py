@@ -75,13 +75,16 @@ def build(out: Path) -> dict:
             (media / entry["file"]).write_bytes(still)
             rel = f"demo/{entry['file']}"
             thumb_ck = f"demoth_{entry['sha256'][:20]}"
+            original_ck = f"demoor_{entry['sha256'][:20]}"
+            # The file Export and drag hand out is the bundled one, so its name says what it is.
+            filename = str(Path(qa_showcase._asset_filename(idx, entry)).with_suffix(".MP4" if kind == "video" else ".JPG"))
             capture = int(entry["capture_epoch_ms"])
             db.execute(
                 "INSERT INTO masters (source_id, master_id, filename, item_type, width, height, "
                 "original_checksum, thumb_checksum, medium_checksum, resources_json, is_deleted) "
                 "VALUES ('icloud', ?, ?, ?, ?, ?, ?, ?, '', '{}', 0)",
-                (f"m-{asset_id}", qa_showcase._asset_filename(idx, entry), "video" if kind == "video" else "image",
-                 int(entry["width"]), int(entry["height"]), f"demoor_{entry['sha256'][:20]}", thumb_ck))
+                (f"m-{asset_id}", filename, "video" if kind == "video" else "image",
+                 int(entry["width"]), int(entry["height"]), original_ck, thumb_ck))
             db.execute(
                 "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, "
                 "tz_offset_sec, local_day, added_epoch_ms, is_favorite, is_hidden, is_deleted, "
@@ -91,16 +94,19 @@ def build(out: Path) -> dict:
                  capture, int(bool(entry.get("favorite"))), int(kind == "live"), entry.get("latitude"),
                  entry.get("longitude"), int(entry.get("duration_ms", 0)) if kind == "video" else 0,
                  qa_showcase._media_kinds(entry)))
-            # The still serves as both the grid thumbnail and the full-screen image.
-            for key, tier in ((thumb_ck, "thumb"), (f"icloud|{asset_id}", "display")):
-                db.execute("INSERT OR REPLACE INTO cache_entries (cache_key, tier, rel_path, size_bytes, "
-                           "last_access_epoch_ms) VALUES (?, ?, ?, ?, ?)", (key, tier, rel, len(still), newest))
+            # The still serves as the grid thumbnail, the full-screen image and (for photos and
+            # Live Photos) the original; a video's original is its clip.
+            entries = [(thumb_ck, "thumb", rel, len(still)), (f"icloud|{asset_id}", "display", rel, len(still))]
             if kind in ("video", "live"):
                 clip = entry["video_file"]
                 shutil.copyfile(pack / clip, media / clip)
-                db.execute("INSERT OR REPLACE INTO cache_entries (cache_key, tier, rel_path, size_bytes, "
-                           "last_access_epoch_ms) VALUES (?, 'video', ?, ?, ?)",
-                           (f"icloud|{asset_id}", f"demo/{clip}", (media / clip).stat().st_size, newest))
+                clip_size = (media / clip).stat().st_size
+                entries.append((f"icloud|{asset_id}", "video", f"demo/{clip}", clip_size))
+            entries.append((original_ck, "original", f"demo/{clip}", clip_size) if kind == "video"
+                           else (original_ck, "original", rel, len(still)))
+            db.executemany("INSERT OR REPLACE INTO cache_entries (cache_key, tier, rel_path, size_bytes, "
+                           "last_access_epoch_ms) VALUES (?, ?, ?, ?, ?)",
+                           [(key, tier, path, size, newest) for key, tier, path, size in entries])
             if entry.get("album") in albums:
                 albums[entry["album"]].append((asset_id, capture))
 
