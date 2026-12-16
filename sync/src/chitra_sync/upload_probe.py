@@ -288,13 +288,16 @@ class UploadProbe:
         from .writes import create_album
 
         started = self.clock()
+        gaps: list[list[str]] = []
         try:
-            self.album_id = create_album(self.lib, self.album_title)
+            self.album_id = create_album(self.lib, self.album_title, recovered=gaps.append)
         except Exception as exc:
             self.failed("album_create", started, exc)
             return
         self._name(self.album_id, "album")
-        self.step("album_create", started, True)
+        # ack_gaps: the fields pyicloud checks that iCloud's reply lacked or had otherwise, the
+        # album then found stored as sent (#263). Names only.
+        self.step("album_create", started, True, **({"ack_gaps": gaps[0]} if gaps else {}))
 
         started = self.clock()
         try:
@@ -348,12 +351,13 @@ class UploadProbe:
         if not self.album_id or not asset_id:
             self.step(f"album_add:{label}", started, False, error="no album or no new asset")
             return
+        busy: list[str] = []  # each time iCloud was too busy to take it, and it was sent again (#267)
         try:
-            add_to_album(self.lib, asset_id, self.album_id)
+            add_to_album(self.lib, asset_id, self.album_id, on_busy=busy.append)
         except Exception as exc:
-            self.failed(f"album_add:{label}", started, exc)
+            self.failed(f"album_add:{label}", started, exc, **({"busy": busy} if busy else {}))
             return
-        self.step(f"album_add:{label}", started, True)
+        self.step(f"album_add:{label}", started, True, **({"busy": busy} if busy else {}))
 
     def read_back(self, sample: Sample, result: Any, uploaded_ms: int, step: str | None = None) -> Any | None:
         from .server import _asset_to_row
@@ -518,6 +522,25 @@ class UploadProbe:
             "manual": self.manual,
         }
 
+    def album_record(self) -> Any | None:
+        """The probe's album by its record name: a lookup, never behind like the listing.
+
+        None only when iCloud says the album is gone; any other answer raises, so cleanup
+        never takes a busy or incomplete reply for a deleted album.
+        """
+        lookup = self.client.lookup(record_names=[self.album_id], zone_id=CKZoneIDReq(**self.lib.zone_id))
+        for record in lookup.records:
+            if getattr(record, "recordName", None) != self.album_id:
+                continue
+            code = getattr(record, "serverErrorCode", None)
+            if code == "NOT_FOUND" or getattr(record, "deleted", False) is True:
+                return None
+            if code:
+                raise RuntimeError(f"iCloud answered {code} for the album")
+            if getattr(record, "recordType", None) == "CPLAlbum":
+                return record
+        raise RuntimeError("iCloud's reply didn't include the album")
+
     def delete_album(self) -> bool | None:
         """Delete the probe's own album, found by its id and title. pyicloud can; Chitra can't yet."""
         if self.album_id is None:
@@ -525,7 +548,7 @@ class UploadProbe:
         started = self.clock()
         manual = f"Delete the album “{self.album_title}” by hand (in Photos or on icloud.com)."
         try:
-            record = self.album_records().get(self.album_id)
+            record = self.album_record()
             album = self.lib._convert_record_to_album(record) if record is not None else None
             if album is None or getattr(album, "name", None) != self.album_title:
                 # Already gone, or not the album the probe made: never delete anything else.
@@ -536,12 +559,12 @@ class UploadProbe:
                 return gone
             if not album.delete():
                 raise RuntimeError("iCloud did not acknowledge the album deletion")
-            gone = self.poll(lambda: not self._album_live(self.album_records().get(self.album_id)))
+            gone = self.poll(lambda: not self._album_live(self.album_record()))
         except Exception as exc:
             self.step("cleanup:album", started, False, error=self.scrub(exc))
             self.manual.append(manual)
             return False
-        self.step("cleanup:album", started, gone, unlisted=gone)
+        self.step("cleanup:album", started, gone)
         if not gone:
             self.manual.append(manual)
         return gone

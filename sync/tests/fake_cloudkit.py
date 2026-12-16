@@ -43,7 +43,7 @@ class Fault(Exception):
 
 class FakeTransport(BaseAdapter):
     """Answers requests in order from (status, body) pairs, or with what a function returns
-    for each request; an exception is raised instead."""
+    for each request; an exception is raised instead. A third item adds response headers."""
 
     def __init__(self, *answers: Any) -> None:
         super().__init__()
@@ -59,7 +59,8 @@ class FakeTransport(BaseAdapter):
         if isinstance(answer, Exception):
             raise answer
         resp = requests.Response()
-        resp.status_code, body = answer
+        resp.status_code, body, *headers = answer
+        resp.headers.update(*headers)
         resp.raw = io.BytesIO(body)
         resp.headers["Content-Length"] = str(len(body))
         resp.url = request.url or ""

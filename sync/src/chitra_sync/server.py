@@ -66,7 +66,7 @@ from .probe import (
 from .redact import redact_email, redact_text
 from .sessionguard import SessionGuard
 from .uploads import PERSONAL_ZONE, Uploader
-from .writes import album_title_ok, create_album, delete_asset, set_favorite
+from .writes import RETRYABLE_RECORD_ERRORS, album_title_ok, busy_code, create_album, delete_asset, set_favorite
 
 # Immediately prefetch thumbnails for the newest items as the first crawl page arrives
 # so the initial viewport fills right away while older years backfill in the background.
@@ -74,7 +74,6 @@ EAGER_THUMB_PREFETCH = 80
 CRAWL_PAGE_SIZE = 100
 DB_COMMIT_BATCH_SIZE = 200
 LOOKUP_BATCH_ASSETS = 25
-RETRYABLE_RECORD_ERRORS = frozenset({"THROTTLED", "TRY_AGAIN_LATER", "ZONE_BUSY"})
 PINNED_HEAD_ASSET_LIMIT = 80
 MAX_LIVE_ASSET_CACHE = 200
 MAX_SHARED_STREAM_URL_CACHE = 12000
@@ -690,6 +689,11 @@ def _is_auth_error(exc: Exception) -> bool:
         return False
     if isinstance(exc, (PyiCloudAuthRequiredException, PhotosAuthError)):
         return True
+    # CloudKit's own answer before pyicloud's text, which says "Authentication required for
+    # Account." for any 409 (and 421, 450, 500): CloudKit's 409 is a busy zone or a conflicting
+    # write, never the session (#267).
+    if getattr(exc, "status", None) == 409 or busy_code(exc):
+        return False
     msg = str(exc).lower()
     return "401" in msg or "authentication" in msg or "unauthorized" in msg
 
@@ -709,6 +713,9 @@ def _is_transient_error(exc: Exception) -> bool:
     status = getattr(exc, "status", None)
     return (
         isinstance(exc, PhotosRateLimited)
+        or busy_code(exc) is not None
+        # CloudKit's 409 is a busy or conflicting zone, never a stale token (that is a 400).
+        or status == 409
         or (isinstance(status, int) and status >= 500)
         # pyicloud reports "no answer at all" as a PhotosApiError without a status.
         or isinstance(exc.__cause__, (requests.ConnectionError, requests.Timeout))
@@ -756,6 +763,7 @@ class SyncServer:
         self._out_lock = previous._out_lock if previous else threading.Lock()
         self._retired = False
         self._session_guard: SessionGuard | None = None
+        self._api_guard: SessionGuard | None = None  # the claim the open session (_api) signed in under
         self._state_lock = threading.Lock()
         self._lib_lock = threading.Lock()
         self._stop_event = threading.Event()
@@ -769,6 +777,10 @@ class SyncServer:
         self._icloud_writes = previous._icloud_writes if previous else False
         self._favorite_lock = threading.Lock()
         self._favorite_thread: threading.Thread | None = None
+        self._discovery_thread: threading.Thread | None = None
+        # A session opening and an older session's failure being reported take turns, so the
+        # failure can't land after the new session's "authenticated" (see _discover_after_sign_in).
+        self._session_lock = threading.Lock()
         self._favorite_busy = False
         self._delete_thread: threading.Thread | None = None
         self._album_create_busy = False  # under _favorite_lock, like the other writes
@@ -952,6 +964,11 @@ class SyncServer:
 
     def _emit_capabilities(self) -> None:
         self._emit({"event": "capabilities", **self.capabilities()})
+
+    def _emit_adp_blocked(self) -> None:
+        self._auth_ready.clear()
+        self._emit_auth_state({"event": "auth_state", "state": "adp_blocked", "apple_id": self._apple_id,
+                               "hint": "Advanced Data Protection blocked Photos web access."})
 
     def _emit_session_expired(self) -> None:
         self._auth_ready.clear()
@@ -1219,7 +1236,9 @@ class SyncServer:
     def _claim_session(self, api: Any) -> SessionGuard | None:
         """Make ``api`` the only session that may save itself; None once signed out."""
         guard = SessionGuard(api)
-        with self._state_lock:
+        # Under the session lock: an older session's discovery reports its failure before
+        # anything this sign-in reports (needs_2fa, offline...), never after.
+        with self._session_lock, self._state_lock:
             previous, self._session_guard = self._session_guard, guard
             self._unverified_api = self._mismatched_api = None
         if previous is not None:
@@ -1267,26 +1286,69 @@ class SyncServer:
         successor._emit_sync_progress("", 0, 0, "idle", force=True)
         return successor
 
-    def _open_session(self, api: Any, *, replace_library: bool = False) -> None:
-        """Last step of every sign-in: go online, unless this library is someone else's."""
-        mine = self.db.claim_library(_account_id(api), redact_email(self._apple_id), replace=replace_library)
-        with self._state_lock:
-            self._api = api if mine else None
-            self._mismatched_api = None if mine else api
-            self._unverified_api = None
-            self._libraries.clear()
-            self._shared_stream_lib = None
-            self._shared_stream_albums.clear()
-            self._shared_stream_service = None
-            self._shared_stream_urls.clear()
-        if mine:
-            self._auth_ready.set()
-        else:
-            self._auth_ready.clear()
-        self._emit_auth_state({"event": "auth_state", "state": "authenticated" if mine else "account_mismatch",
-                               "apple_id": self._apple_id, "hint": ""})
+    def _open_session(self, api: Any, guard: SessionGuard | None, *, replace_library: bool = False) -> None:
+        """Last step of every sign-in: go online, unless this library is someone else's.
+
+        ``guard`` is the claim the sign-in started under; a newer sign-in has taken over if
+        it isn't current any more, and this one opens nothing.
+        """
+        with self._session_lock:  # a newer sign-in claims the session before this, or after it
+            with self._state_lock:
+                if self._session_guard is not guard or self._retired:
+                    return
+            mine = self.db.claim_library(_account_id(api), redact_email(self._apple_id), replace=replace_library)
+            with self._state_lock:
+                self._api = api if mine else None
+                self._api_guard = guard if mine else None
+                self._mismatched_api = None if mine else api
+                self._unverified_api = None
+                self._libraries.clear()
+                self._shared_stream_lib = None
+                self._shared_stream_albums.clear()
+                self._shared_stream_service = None
+                self._shared_stream_urls.clear()
+            if mine:
+                self._auth_ready.set()
+            else:
+                self._auth_ready.clear()
+            self._emit_auth_state({"event": "auth_state", "state": "authenticated" if mine else "account_mismatch",
+                                   "apple_id": self._apple_id, "hint": ""})
         if mine:
             self._uploader.kick()
+            # canAlbums waits for the libraries, which a paused library never syncs to open.
+            discovery = threading.Thread(target=self._discover_after_sign_in, daemon=True, name="chitra-discovery")
+            self._discovery_thread = discovery
+            discovery.start()
+
+    def _discover_after_sign_in(self) -> None:
+        """Open the libraries; a failure that ends the session ends it as a sync's would."""
+        try:
+            self._ensure_libraries()
+        except Exception as exc:
+            if not self._report_discovery_failure(exc):
+                # offline or a glitch: the next sync or write tries again, and reports it
+                self._log(f"Library discovery after sign-in failed: {exc}")
+
+    def _report_discovery_failure(self, exc: Exception) -> bool:
+        """End the session a discovery failed for, if ``exc`` says to; whether it did.
+
+        Only while that session is still current and no newer sign-in has started: that one
+        has its own state to report, and the check and the report take turns with it.
+        """
+        if not (isinstance(exc, PyiCloudPCSTimeoutException) or _is_auth_error(exc)):
+            return False
+        api, guard = getattr(exc, "chitra_session", (None, None))
+        with self._session_lock:
+            with self._state_lock:
+                current = (api is not None and self._api is api and self._api_guard is guard
+                           and self._session_guard is guard and not self._retired)
+            if not current:
+                return True  # not this session's to report
+            if isinstance(exc, PyiCloudPCSTimeoutException):
+                self._emit_adp_blocked()
+            else:
+                self._emit_session_expired()
+        return True
 
     def _do_clear_library(self) -> SyncServer | None:
         """The user chose to replace the other account's library with the new one's."""
@@ -1310,7 +1372,7 @@ class SyncServer:
             self.db.clear_icloud_library()
             self._delete_cached_files()
             self._emit({"event": "library_cleared"})
-            self._open_session(api, replace_library=True)
+            self._open_session(api, self._session_guard, replace_library=True)
             self._clearing = False
         except Exception as exc:
             if self._stop_event.is_set():
@@ -1388,7 +1450,7 @@ class SyncServer:
                     return
                 _configure_session_pool(candidate)
                 self._log(f"Resumed cached iCloud session for {resolved}")
-                self._open_session(candidate)
+                self._open_session(candidate, guard)
                 return
         except PyiCloudPCSTimeoutException as exc:
             state, hint = "adp_blocked", redact_text(f"Advanced Data Protection web access timed out: {exc}")
@@ -1466,22 +1528,25 @@ class SyncServer:
             return
 
         if getattr(api, "requires_2fa", False):
-            with self._state_lock:
-                self._api = None
-                self._unverified_api = api
-            self._emit_auth_state({
-                "event": "auth_state",
-                "state": "needs_2fa",
-                "apple_id": apple_id,
-                "hint": "Enter the 6-digit code sent to your trusted Apple device.",
-            })
+            with self._session_lock:  # a newer sign-in claims before this, clearing it, or after
+                with self._state_lock:
+                    if self._session_guard is not guard or self._retired:
+                        return
+                    self._api = None
+                    self._unverified_api = api
+                self._emit_auth_state({
+                    "event": "auth_state",
+                    "state": "needs_2fa",
+                    "apple_id": apple_id,
+                    "hint": "Enter the 6-digit code sent to your trusted Apple device.",
+                })
             return
 
-        self._open_session(api)
+        self._open_session(api, guard)
 
     def _do_auth_2fa(self, code: str) -> None:
         with self._state_lock:
-            api = self._unverified_api
+            api, guard = self._unverified_api, self._session_guard
         if api is None:
             self._auth_ready.clear()
             self._emit_auth_state({"event": "auth_state", "state": "needs_login", "hint": "Sign in first."})
@@ -1510,7 +1575,7 @@ class SyncServer:
             self._emit_auth_state({"event": "auth_state", "state": "needs_2fa", "apple_id": self._apple_id, "hint": ""})
             return
 
-        self._open_session(api)
+        self._open_session(api, guard)
 
     def _start_sync(self, *, mode: str) -> None:
         with self._state_lock:
@@ -1572,12 +1637,21 @@ class SyncServer:
                 with self._state_lock:
                     if self._libraries:
                         return dict(self._libraries)
-            with self._state_lock:
-                api = self._api
-            if api is None:
-                return {}
+            while True:
+                libs = self._discover_for_current_session()
+                if libs is not None:
+                    return libs
+
+    def _discover_for_current_session(self) -> dict[str, Any] | None:
+        """Discover and publish the current session's libraries; None if a sign-in replaced it
+        meanwhile, so the caller (a sync, say) discovers again for the new one."""
+        with self._state_lock:
+            api, guard = self._api, self._api_guard
+        if api is None:
+            return {}
+        before = self.capabilities()
+        try:  # every request discovery makes, hasattr(v, "all") included (#266)
             photos = api.photos
-            before = self.capabilities()
             libs = _discover_libraries(photos)
             shared_stream = getattr(photos, "_shared_library", None)
             if shared_stream is None:
@@ -1590,12 +1664,21 @@ class SyncServer:
                 for k, v in libs.items()
                 if type(v).__name__ != "PhotoStreamLibrary" and hasattr(v, "all")
             }
+        except Exception as exc:
             with self._state_lock:
-                self._libraries = cloudkit_libs
-                self._shared_stream_lib = shared_stream
-            if self.capabilities() != before:  # the libraries decide canAlbums
-                self._emit_capabilities()
-            return dict(cloudkit_libs)
+                replaced = self._api is not api
+            if replaced:  # an old session's failure: discover again, for the session now open
+                return None
+            exc.chitra_session = (api, guard)  # type: ignore[attr-defined]  # whose failure it is
+            raise
+        with self._state_lock:
+            if self._api is not api:  # signed in again meanwhile: these are the old session's
+                return None
+            self._libraries = cloudkit_libs
+            self._shared_stream_lib = shared_stream
+        if self.capabilities() != before:  # the libraries decide canAlbums
+            self._emit_capabilities()
+        return dict(cloudkit_libs)
 
     def _get_shared_stream_library(self) -> Any | None:
         with self._state_lock:
@@ -1829,8 +1912,12 @@ class SyncServer:
             lib = self._uploader._personal_library()
             if lib is None:
                 raise ValueError("iCloud library unavailable")
-            album_id = create_album(lib, reply["title"], authorize=lambda: self._api is api
-                                    and self.capabilities()["canAlbums"] and not self._stop_event.is_set())
+            album_id = create_album(
+                lib, reply["title"],
+                authorize=lambda: self._api is api and self.capabilities()["canAlbums"]
+                and not self._stop_event.is_set(),
+                recovered=lambda gaps: self._log("Album create: iCloud's reply lacked or differed in "
+                                                 f"{', '.join(gaps)}; found the album stored as sent"))
             if self._retired:  # signed out meanwhile: this catalog is someone else's now
                 return
             self.db.add_created_album(album_id, reply["title"])
@@ -1906,22 +1993,8 @@ class SyncServer:
         try:
             try:
                 libs = self._ensure_libraries(force_refresh=True)
-            except PyiCloudPCSTimeoutException:
-                self._auth_ready.clear()
-                self._emit_auth_state({
-                    "event": "auth_state",
-                    "state": "adp_blocked",
-                    "apple_id": self._apple_id,
-                    "hint": "Advanced Data Protection blocked Photos web access.",
-                })
-                return
-            except PyiCloudAuthRequiredException:
-                self._emit_session_expired()
-                return
             except Exception as exc:
-                if _is_auth_error(exc):
-                    self._emit_session_expired()
-                else:
+                if not self._report_discovery_failure(exc):
                     self._emit({"event": "error", "code": "network", "message": redact_text(f"Sync discovery failed: {exc}")})
                 return
 

@@ -5,6 +5,8 @@ The New Album tests elsewhere stand in for the library, so pyicloud's own checks
 there and a zone id pyicloud refuses went unnoticed. These run them.
 """
 
+import base64
+import datetime as dt
 import io
 import json
 from pathlib import Path
@@ -13,6 +15,7 @@ import time
 from types import SimpleNamespace
 from typing import Any
 import unittest
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from fake_cloudkit import FakeTransport, real_session
@@ -20,14 +23,18 @@ from pyicloud.services.photos.client import PhotosCloudKitClient
 from pyicloud.services.photos.service import PhotoLibrary
 
 from chitra_sync import server as server_mod
+from chitra_sync import writes as writes_mod
 from chitra_sync.probe import _discover_libraries
 from chitra_sync.server import SyncServer
-from test_server import _parse_events
+from test_server import _FakeAsset, _parse_events
 
 # Apple names the zone's owner in every zones/list answer, the account's own zones too.
 OWNER = "_synthetic_owner"
 OTHER_OWNER = "_synthetic_other_owner"
 PERSONAL = {"zoneName": "PrimarySync", "zoneType": "REGULAR_CUSTOM_ZONE"}
+# What CloudKit answered the live probe's album add straight after its upload (#267).
+BUSY = (409, {"serverErrorCode": "TRY_AGAIN_LATER", "reason": "Sync zone CAS Op-Lock failed. There was a "
+              "concurrent write and this operation was rejected. Retry request..."})
 
 
 def _zone(name: str, owner: str, token: str) -> dict[str, Any]:
@@ -43,6 +50,18 @@ class CloudKitHosts:
                               _zone("SharedSync-A", OWNER, "tok-shared-a")]
         self.shared_zones = [_zone("SharedSync-B", OTHER_OWNER, "tok-shared-b")]
         self.requests: list[tuple[str, str, dict[str, Any]]] = []  # (database, endpoint, body)
+        self.albums: dict[str, dict[str, Any]] = {}  # CPLAlbum records, by name
+        # Fields iCloud leaves out of album records, in replies and listings alike.
+        self.album_fields_omitted: set[str] = set()
+        self.on_album_create = lambda: None  # e.g. another device makes an album meanwhile
+        self.album_create_lost = False  # the reply comes back, but the album never lists
+        self.album_create_error = ""  # a serverErrorCode for the create
+        self.modify_answers: list[tuple[int, dict[str, Any]]] = []  # for the next modifies, instead of taking them
+        self.assets: dict[str, dict[str, Any]] = {}  # CPLAsset records, by name
+        self.lookup_errors: list[str] = []  # serverErrorCodes for the records of the next lookups
+        self.asset_reply_omits_fields = False  # an accepted asset change comes back without its fields
+        self.after_asset_change = lambda: None
+        self.zones_list_refused: set[str] = set()  # databases that answer zones/list 401
         session = real_session(cookie_dir, FakeTransport(self.answer))
         self.photos = SimpleNamespace(
             session=session, service_endpoint="https://ck.invalid/private", params={}, _shared_library=None,
@@ -55,22 +74,74 @@ class CloudKitHosts:
         _, database, endpoint = urlsplit(str(request.url)).path.split("/", 2)
         body = json.loads(request.body or b"{}")
         self.requests.append((database, "/" + endpoint, body))
+        if endpoint == "zones/list" and database in self.zones_list_refused:
+            return 401, json.dumps({"serverErrorCode": "AUTHENTICATION_FAILED"}).encode()
         if endpoint == "zones/list":
             reply: dict[str, Any] = {"zones": self.private_zones if database == "private" else self.shared_zones}
+        elif endpoint == "records/modify" and self.modify_answers:
+            status, reply = self.modify_answers.pop(0)
+            return status, json.dumps(reply).encode(), {"Content-Type": "application/json"}
+        elif endpoint == "records/lookup":
+            # By name, as stored: never behind, unlike the album listing's index.
+            stored = {**self.assets, **self.albums}
+            error = self.lookup_errors.pop(0) if self.lookup_errors else None
+            reply = {"records": [{"recordName": r["recordName"], "serverErrorCode": error} if error else
+                                 stored.get(r["recordName"]) or {"recordName": r["recordName"],
+                                                                 "serverErrorCode": "NOT_FOUND"}
+                                 for r in body["records"]]}
         elif endpoint == "records/modify":
             # Accepted as sent, with the change tag CloudKit gives a saved record.
-            reply = {"records": [{**op["record"], "recordChangeTag": "tag-1"} for op in body["operations"]]}
+            records = []
+            for op in body["operations"]:
+                record = {**op["record"], "recordChangeTag": "tag-1"}
+                if record["recordType"] == "CPLAlbum":
+                    self.on_album_create()
+                    if self.album_create_error:
+                        record = {"recordName": record["recordName"], "serverErrorCode": self.album_create_error}
+                    elif self.album_create_lost:
+                        record = {**record, "fields": {}}
+                    else:
+                        record = self.add_album(record)
+                elif record["recordType"] == "CPLAsset":
+                    stored = self.assets[record["recordName"]]
+                    record = stored | {"recordChangeTag": "tag-1", "fields": stored["fields"] | record["fields"]}
+                    self.assets[record["recordName"]] = record
+                    self.after_asset_change()
+                    if self.asset_reply_omits_fields:
+                        record = {**record, "fields": {}}
+                records.append(record)
+            reply = {"records": records}
         elif endpoint == "changes/zone":
             reply = {"zones": [{"zoneID": z["zoneID"], "syncToken": "tok-next", "moreComing": False, "records": []}
                                for z in body["zones"]]}
         elif endpoint == "records/query":
-            reply = {"records": []}
+            listing = body["query"]["recordType"] == "CPLAlbumByPositionLive"
+            reply = {"records": list(self.albums.values()) if listing else []}
         else:
             return 404, b"{}"
         return 200, json.dumps(reply).encode()
 
+    def add_album(self, record: dict[str, Any]) -> dict[str, Any]:
+        record = {**record, "fields": {k: v for k, v in record["fields"].items()
+                                       if k not in self.album_fields_omitted}}
+        self.albums[record["recordName"]] = record
+        return record
+
+    def album(self, name: str, title: str) -> None:
+        """An album made elsewhere (another device, or a create whose reply was lost)."""
+        self.add_album({"recordName": name, "recordType": "CPLAlbum", "recordChangeTag": "tag-0", "fields": {
+            "albumNameEnc": {"type": "ENCRYPTED_BYTES", "value": base64.b64encode(title.encode()).decode()},
+            "albumType": {"type": "INT64", "value": 0}, "isDeleted": {"type": "INT64", "value": 0}}})
+
+    def asset(self, name: str) -> None:
+        self.assets[name] = {"recordName": name, "recordType": "CPLAsset", "recordChangeTag": "tag-0", "fields": {
+            "isFavorite": {"type": "INT64", "value": 0}, "isDeleted": {"type": "INT64", "value": 0}}}
+
     def sent(self, endpoint: str) -> list[tuple[str, dict[str, Any]]]:
         return [(db, body) for db, ep, body in self.requests if ep == endpoint]
+
+    def album_listings(self) -> int:
+        return sum(b["query"]["recordType"] == "CPLAlbumByPositionLive" for _, b in self.sent("/records/query"))
 
 
 class LibraryDiscoveryTests(unittest.TestCase):
@@ -111,9 +182,11 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         root = Path(self._tmp.name)
         self.hosts = CloudKitHosts(str(root / "cookies"))
+        self.root = root
         self.out = io.StringIO()
+        self.err = io.StringIO()
         self.srv = SyncServer(db_path=root / "catalog.db", cache_dir=root / "cache", session_dir=root / "session",
-                              out_stream=self.out, err_stream=io.StringIO())
+                              out_stream=self.out, err_stream=self.err)
         self.addCleanup(self.srv.shutdown)
         self.srv.db.claim_library("", "synthetic")
         self.srv._api = SimpleNamespace(photos=self.hosts.photos)
@@ -123,16 +196,35 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
     def events(self, name: str) -> list[dict[str, Any]]:
         return [e for e in _parse_events(self.out) if e.get("event") == name]
 
+    def test_a_refused_private_zones_list_ends_the_session_though_the_shared_one_answers(self) -> None:
+        self.hosts.zones_list_refused = {"private"}
+        self.srv._discover_after_sign_in()
+        self.assertEqual(self.events("auth_state")[-1]["state"], "session_expired")
+        self.assertFalse(self.events("capabilities")[-1]["canAlbums"])
+        # The shared database alone may refuse (no Shared Library to list): the account's
+        # own library still opens.
+        self.hosts.zones_list_refused = {"shared"}
+        self.assertEqual(sorted(_discover_libraries(self.hosts.photos)), ["root", "shared:SharedSync-A"])
+
+    def create_album(self, title: str) -> dict[str, Any]:
+        self.srv.handle_command({"cmd": "album_create", "id": 2, "title": title})
+        deadline = time.monotonic() + 5  # a guard against a hang, not a timing assertion
+        while not self.events("album_created") and time.monotonic() < deadline:
+            time.sleep(0.01)
+        (reply,) = self.events("album_created")
+        return reply
+
+    def album_titles(self) -> list[tuple[str, str]]:
+        with self.srv.db._lock:
+            return [tuple(r) for r in self.srv.db._conn.execute(
+                "SELECT album_id, title FROM albums ORDER BY album_id")]
+
     def test_new_album_is_offered_and_created_in_the_personal_library(self) -> None:
         self.assertFalse(self.events("capabilities")[-1]["canAlbums"])  # not opened yet
         self.srv._ensure_libraries()
         self.assertTrue(self.events("capabilities")[-1]["canAlbums"])
 
-        self.srv.handle_command({"cmd": "album_create", "id": 2, "title": "Trip"})
-        deadline = time.monotonic() + 5  # a guard against a hang, not a timing assertion
-        while not self.events("album_created") and time.monotonic() < deadline:
-            time.sleep(0.01)
-        (reply,) = self.events("album_created")
+        reply = self.create_album("Trip")
         self.assertTrue(reply["ok"], reply)
         ((database, body),) = self.hosts.sent("/records/modify")
         self.assertEqual(database, "private")
@@ -144,6 +236,228 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
             row = self.srv.db._conn.execute("SELECT zone_name, title FROM albums WHERE album_id = ?",
                                             (reply["album_id"],)).fetchone()
         self.assertEqual(tuple(row), ("PrimarySync", "Trip"))
+
+    def test_an_album_icloud_lists_without_isdeleted_is_created_and_takes_the_files(self) -> None:
+        # As on real accounts (#263): pyicloud requires isDeleted == 0 in the reply, iCloud omits it.
+        self.hosts.album_fields_omitted = {"isDeleted"}
+        self.hosts.album("EARLIER", "Trip")  # an album of the same name from before
+        self.srv._ensure_libraries()
+        reply = self.create_album("Trip")
+        self.assertTrue(reply["ok"], reply)
+        creates = [b for _, b in self.hosts.sent("/records/modify")]
+        self.assertEqual(len(creates), 1)  # never retried
+        (op,) = creates[0]["operations"]
+        self.assertEqual(reply["album_id"], op["record"]["recordName"])
+        self.assertEqual(self.album_titles(), [(reply["album_id"], "Trip")])
+        self.assertTrue(self.events("albums_updated"))
+        # What the reply lacked, by field name and nothing else.
+        self.assertIn("reply lacked or differed in isDeleted; found the album stored as sent", self.err.getvalue())
+        self.assertNotIn(reply["album_id"], self.err.getvalue())
+
+        # Files dropped on it join it in iCloud. Only the upload itself is stood in for.
+        lib = self.srv._libraries["root"]
+        lib._client.upload_file = lambda path, *, zone_name, **kw: SimpleNamespace(
+            cplAsset="A_new", cplMaster="M_new", is_duplicate=False)
+        lib._hydrate_uploaded_asset = lambda result: _FakeAsset(
+            "A_new", "a.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc))
+        photo = self.root / "a.jpg"
+        photo.write_bytes(b"synthetic")
+        self.srv.handle_command({"cmd": "upload", "id": 3, "album_id": reply["album_id"],
+                                 "files": [{"path": str(photo)}]})
+        self.assertTrue(self.events("upload_queued")[-1]["ok"])
+        self.srv._uploader.join(timeout=10)
+        self.assertIsNone(self.srv._uploader._thread)
+        self.assertEqual((self.events("upload_state")[-1]["state"], self.events("upload_state")[-1].get("code")),
+                         ("done", None))
+        _, relation = self.hosts.sent("/records/modify")[-1]
+        self.assertEqual(relation["zoneID"], PERSONAL)
+        (op,) = relation["operations"]
+        self.assertEqual((op["record"]["recordType"], op["record"]["fields"]["containerId"]["value"]),
+                         ("CPLContainerRelation", reply["album_id"]))
+        with self.srv.db._lock:
+            members = self.srv.db._conn.execute("SELECT asset_id FROM album_assets WHERE album_id = ?",
+                                                (reply["album_id"],)).fetchall()
+        self.assertEqual([tuple(m) for m in members], [("A_new",)])
+
+    def wait_for(self, event: str) -> dict[str, Any]:
+        deadline = time.monotonic() + 10  # a guard against a hang, not a timing assertion
+        while not self.events(event) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return self.events(event)[-1]
+
+    def test_an_album_add_icloud_turns_down_as_busy_is_sent_again_and_the_photo_joins(self) -> None:
+        self.srv._ensure_libraries()
+        album = self.create_album("Trip")
+        lib = self.srv._libraries["root"]
+        lib._client.upload_file = lambda path, *, zone_name, **kw: SimpleNamespace(
+            cplAsset="A_new", cplMaster="M_new", is_duplicate=False)
+        lib._hydrate_uploaded_asset = lambda result: _FakeAsset(
+            "A_new", "a.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc))
+        photo = self.root / "a.jpg"
+        photo.write_bytes(b"synthetic")
+        self.hosts.modify_answers = [BUSY]  # straight after the upload, as the live probe saw
+        with patch.object(writes_mod, "BUSY_BACKOFF_S", (0, 0, 0)):
+            self.srv.handle_command({"cmd": "upload", "id": 3, "album_id": album["album_id"],
+                                     "files": [{"path": str(photo)}]})
+            self.srv._uploader.join(timeout=10)
+        self.assertIsNone(self.srv._uploader._thread)
+        state = self.events("upload_state")[-1]
+        self.assertEqual((state["state"], state.get("code")), ("done", None))
+        relations = [b for _, b in self.hosts.sent("/records/modify")
+                     if b["operations"][0]["record"]["recordType"] == "CPLContainerRelation"]
+        self.assertEqual(len(relations), 2)  # turned down once, then taken
+        with self.srv.db._lock:
+            members = self.srv.db._conn.execute("SELECT asset_id FROM album_assets WHERE album_id = ?",
+                                                (album["album_id"],)).fetchall()
+        self.assertEqual([tuple(m) for m in members], [("A_new",)])
+        self.assertEqual(self.events("auth_state"), [])
+        self.assertIn("iCloud was busy (TRY_AGAIN_LATER)", self.err.getvalue())
+
+    def test_favorite_and_delete_icloud_turns_down_as_busy_never_end_the_session(self) -> None:
+        self.srv._ensure_libraries()
+        self.srv._upsert_asset_batch([server_mod._asset_to_row(
+            _FakeAsset("A1", "a.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)), "PrimarySync")])
+        per_record = (200, {"records": [{"recordName": "A1", "serverErrorCode": "ZONE_BUSY"}]})
+        cases = [  # (what CloudKit answers the writes, whether the write goes through)
+            ([BUSY], True), ([per_record], True), ([BUSY] * 4, False)]
+        for answers, taken in cases:
+            for cmd, event in (("set_favorite", "favorite_result"), ("delete_asset", "delete_result")):
+                with self.subTest(cmd=cmd, answers=len(answers), taken=taken):
+                    self.hosts.asset("A1")
+                    self.hosts.modify_answers = list(answers)
+                    self.out.seek(0)
+                    self.out.truncate()
+                    with patch.object(writes_mod, "BUSY_BACKOFF_S", (0, 0, 0)):
+                        self.srv.handle_command({"cmd": cmd, "id": 4, "asset_id": "A1", "source_id": "icloud",
+                                                 "favorite": True})
+                        result = self.wait_for(event)
+                    self.assertEqual(result["ok"], taken, result)
+                    self.assertEqual(self.hosts.modify_answers, [])
+                    self.assertEqual(self.events("auth_state"), [])
+                    self.assertTrue(self.srv._auth_ready.is_set())
+
+    def test_a_lookup_busy_for_its_record_is_sent_again(self) -> None:
+        self.srv._ensure_libraries()
+        self.srv._upsert_asset_batch([server_mod._asset_to_row(
+            _FakeAsset("A1", "a.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)), "PrimarySync")])
+        self.hosts.asset("A1")
+        self.hosts.requests.clear()
+        # Busy (in a 200 reply) before the delete; then the reply leaves isDeleted out, and the
+        # read confirming it is busy too.
+        self.hosts.lookup_errors = ["ZONE_BUSY"]
+        self.hosts.asset_reply_omits_fields = True
+        self.hosts.after_asset_change = lambda: self.hosts.lookup_errors.append("THROTTLED")
+        with patch.object(writes_mod, "BUSY_BACKOFF_S", (0, 0, 0)):
+            self.srv.handle_command({"cmd": "delete_asset", "id": 5, "asset_id": "A1", "source_id": "icloud"})
+            result = self.wait_for("delete_result")
+        self.assertTrue(result["ok"], result)
+        self.assertEqual([ep for _, ep, _ in self.hosts.requests],
+                         ["/records/lookup", "/records/lookup", "/records/modify", "/records/lookup", "/records/lookup"])
+        with self.srv.db._lock:
+            deleted = self.srv.db._conn.execute("SELECT is_deleted FROM assets WHERE asset_id = 'A1'").fetchone()[0]
+        self.assertEqual(deleted, 1)
+
+    def test_pyicloud_calls_a_busy_zone_an_authentication_error_and_the_sidecar_does_not(self) -> None:
+        self.srv._ensure_libraries()
+        self.hosts.modify_answers = [BUSY]
+        with patch.object(writes_mod, "BUSY_BACKOFF_S", ()), self.assertRaises(Exception) as caught:
+            writes_mod.add_to_album(self.srv._libraries["root"], "A1", "ALBUM")
+        exc = caught.exception
+        self.assertIn("Authentication required for Account.", str(exc))  # pyicloud's rewrite
+        self.assertFalse(server_mod._is_auth_error(exc))
+        # A sync that meets it tries again next time, rather than recrawling or signing out.
+        self.assertTrue(server_mod._is_transient_error(exc))
+
+    def test_a_refused_session_still_ends_it(self) -> None:
+        self.srv._ensure_libraries()
+        self.srv._upsert_asset_batch([server_mod._asset_to_row(
+            _FakeAsset("A1", "a.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)), "PrimarySync")])
+        for status in (401, 421):
+            with self.subTest(status):
+                self.hosts.asset("A1")
+                self.hosts.modify_answers = [(status, {"reason": "Unauthorized"})]
+                self.srv._auth_ready.set()
+                self.out.seek(0)
+                self.out.truncate()
+                self.srv.handle_command({"cmd": "set_favorite", "id": 4, "asset_id": "A1", "source_id": "icloud",
+                                         "favorite": True})
+                self.assertFalse(self.wait_for("favorite_result")["ok"])
+                self.assertEqual(self.events("auth_state")[-1]["state"], "session_expired")
+                self.assertEqual(self.hosts.modify_answers, [])  # sent once: never retried
+
+    def test_an_unclear_reply_is_settled_by_the_record_name_sent(self) -> None:
+        cases = {  # name: (arrange, created)
+            # Same title, made elsewhere meanwhile: the listing can't tell the two apart; the name can.
+            "another album with the title": (lambda h: setattr(h, "on_album_create", lambda: h.album("OTHER", "Trip")),
+                                             True),
+            "not stored": (lambda h: setattr(h, "album_create_lost", True), False),
+            "not stored, another with the title": (lambda h: (setattr(h, "album_create_lost", True), setattr(
+                h, "on_album_create", lambda: h.album("OTHER", "Trip"))), False),
+        }
+        for name, (arrange, created) in cases.items():
+            with self.subTest(name):
+                self.hosts.albums.clear()
+                self.hosts.album_create_lost = False
+                self.hosts.on_album_create = lambda: None
+                self.hosts.album_fields_omitted = {"isDeleted"}
+                arrange(self.hosts)
+                self.srv._ensure_libraries()
+                self.hosts.requests.clear()
+                self.out.seek(0)
+                self.out.truncate()
+                with self.srv.db._lock:
+                    self.srv.db._conn.execute("DELETE FROM albums")
+                    self.srv.db._conn.commit()
+                reply = self.create_album("Trip")
+                (sent,) = [b["operations"][0]["record"]["recordName"] for _, b in self.hosts.sent("/records/modify")]
+                if created:
+                    self.assertEqual((reply["ok"], reply["album_id"]), (True, sent))
+                    self.assertEqual(self.album_titles(), [(sent, "Trip")])
+                else:
+                    self.assertEqual((reply["ok"], reply["code"]), (False, "album_create_failed"))
+                    self.assertEqual(self.album_titles(), [])
+                    self.assertFalse(self.events("albums_updated"))
+                lookups = [[r["recordName"] for r in b["records"]] for _, b in self.hosts.sent("/records/lookup")]
+                self.assertEqual(lookups, [[sent]])
+                self.assertEqual(self.hosts.album_listings(), 0)
+
+    def test_a_busy_lookup_settling_an_unclear_create_is_sent_again(self) -> None:
+        # The album is stored; the reply lacks isDeleted, and the lookup settling it is busy.
+        for busy, created in ((["ZONE_BUSY"], True), (["THROTTLED"] * 4, False)):
+            with self.subTest(busy=busy):
+                self.hosts.albums.clear()
+                self.hosts.album_fields_omitted = {"isDeleted"}
+                self.srv._ensure_libraries()
+                self.hosts.requests.clear()
+                self.out.seek(0)
+                self.out.truncate()
+                self.hosts.lookup_errors = list(busy)
+                with patch.object(writes_mod, "BUSY_BACKOFF_S", (0, 0, 0)):
+                    reply = self.create_album("Trip")
+                self.assertEqual(reply["ok"], created, reply)
+                self.assertEqual(len(self.hosts.sent("/records/modify")), 1)  # the create, once
+                self.assertEqual(len(self.hosts.sent("/records/lookup")), 2 if created else 4)  # busy, then found; or every try
+
+    def test_the_create_is_the_one_pyicloud_sends(self) -> None:
+        # The sidecar sends it itself, to know the record name (#263); an update to pyicloud's
+        # request must show up here, not as albums a newer iCloud refuses.
+        lib = _discover_libraries(self.hosts.photos)["root"]
+        with patch("os.urandom", return_value=bytes(range(16))), \
+                patch("pyicloud.services.photos.service._new_album_position", return_value=1_900_000_000_000), \
+                patch.object(writes_mod, "_new_album_position", return_value=1_900_000_000_000):
+            lib.create_album_correlated("Trip")
+            writes_mod.create_album(lib, "Trip")
+        pyicloud_sent, chitra_sent = [body for _, body in self.hosts.sent("/records/modify")]
+        self.assertEqual(chitra_sent, pyicloud_sent)
+
+    def test_a_rejected_create_is_not_looked_for(self) -> None:
+        self.hosts.album_create_error = "BAD_REQUEST"
+        self.srv._ensure_libraries()
+        self.hosts.requests.clear()
+        reply = self.create_album("Trip")
+        self.assertEqual((reply["ok"], reply["code"]), (False, "album_create_failed"))
+        self.assertEqual([ep for _, ep, _ in self.hosts.requests], ["/records/modify"])
+        self.assertEqual(self.album_titles(), [])
 
     def test_a_catalog_synced_before_continues_from_its_token(self) -> None:
         # As an earlier sidecar left it: every per-zone key is the zone's name alone.

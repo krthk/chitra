@@ -26,6 +26,7 @@ from pyicloud.exceptions import (
     PyiCloudTrustedDeviceVerificationException,
 )
 from pyicloud.services.photos.constants import PRIMARY_ZONE, DirectionEnum
+from pyicloud.services.photos.exceptions import PhotosAuthError
 from pyicloud.services.photos.service import PhotoLibrary
 
 from .redact import redact_email, redact_path, redact_text
@@ -292,6 +293,10 @@ def _discover_libraries(photos: Any) -> dict[str, Any]:
             zones_resp = client.zones_list()
         except (PyiCloudPCSTimeoutException, PyiCloudAuthRequiredException):
             raise
+        except PhotosAuthError:
+            if scope_label == "private":  # the session is refused; the shared database may just be empty
+                raise
+            continue
         except Exception:
             continue
         for zone in getattr(zones_resp, "zones", []) or []:
