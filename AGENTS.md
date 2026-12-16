@@ -260,9 +260,10 @@ Rules that keep this cheap and honest:
   are intentional exceptions).
 - Give interactive QML items a stable `objectName` so UI tests can find them
   (`objectName` is for tests, not accessibility: also set `Accessible.*`).
-- Settings currently live in `~/.local/share/chitra/settings.ini`, with `CHITRA_*`
-  env overrides; they move to `~/.config/chitra/config.toml` with F0.4 (issue #6).
-  Offer new behaviour toggles there rather than inventing a new mechanism.
+- User settings live in `~/.config/chitra/config.toml` with `CHITRA_*` env overrides;
+  add one by adding an entry to `config::schema()` (`src/config.cpp`) and the README
+  table. `settings.ini` in the data directory holds the app's own state only. Offer
+  new behaviour toggles in `config.toml` rather than inventing a new mechanism.
 - Sidecar protocol (stdio JSON lines) changes must update `docs/sync-protocol.md`
   (and `architecture.md` §6 if the summary changes) and both ends' contract tests.
   New iCloud write actions bind to the sidecar's capability flags

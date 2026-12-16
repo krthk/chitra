@@ -374,4 +374,20 @@ A sample library shipped with the app, opened in a process of its own.
   existing capability flags; the demo doesn't pretend to write.
 - **No Flatpak.** There is no Flatpak package, so it isn't a target for this.
 
+**Q31. Preferences window and reading config.toml (#6, F0.4)?** ✅ **Decided (2026-12-16):**
+- **Window: an in-window sheet.** Preferences is a modal sheet inside the main window, like
+  Diagnostics, loaded on first open (no memory or startup modules until then). It opens
+  with `Ctrl+,` and a gear button, has a sections column (no search until there are about
+  12 settings or more), builds its controls from the settings schema and labels settings
+  that apply only after a restart. Diagnostics' cache-limit control moves to its Storage
+  section. Rejected: a separate top-level window (awkward under tiling Hyprland) and a
+  full-window settings view.
+- **Reading: toml++.** `config.toml` is read with the toml++ library rather than an
+  in-tree parser, so TOML syntax is a library's job. Saving stays Chitra's own: it
+  changes only the line it sets, so comments and order survive.
+- Not answered, so the recommended defaults apply until the owner says otherwise:
+  timeline style, heatmap pin and album sort stay app state in `settings.ini`; settings
+  for features that don't exist yet arrive with those features; `chitra config
+  --print-defaults` is a follow-up issue.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

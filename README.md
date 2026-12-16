@@ -188,7 +188,7 @@ Chitra requires Qt 6 (6.4 or newer; 6.9+ recommended), SQLite 3, Python 3.12 or 
 and [`uv`](https://docs.astral.sh/uv/). On Arch Linux or Omarchy:
 
 ```bash
-sudo pacman -S --needed git base-devel cmake sqlite \
+sudo pacman -S --needed git base-devel cmake sqlite tomlplusplus \
   qt6-base qt6-declarative qt6-svg qt6-wayland qt6-imageformats \
   qt6-multimedia qt6-multimedia-ffmpeg \
   kimageformats libheif libde265 python uv
@@ -311,13 +311,26 @@ and double-click to switch between fit and full detail.
 
 ## Configuration
 
-Settings live in `~/.local/share/chitra/settings.ini`. They will move to `~/.config/chitra/config.toml` ([#6](https://github.com/krthk/chitra/issues/6)).
+Settings live in `~/.config/chitra/config.toml` (or under `$XDG_CONFIG_HOME`), a
+TOML file you can edit by hand and keep with your dotfiles. An environment variable
+wins over the file, and the file wins over the default. Chitra applies the cache limit
+as soon as you save; the other settings take effect at the next start.
+A setting Chitra can't use is listed in Diagnostics (`D`) and keeps its default; a
+file with a TOML syntax error isn't used until it's fixed, and the settings in force
+stay. Changing the cache limit in Diagnostics saves to the same file, changing only
+that line. Settings from older versions' `settings.ini` move there
+on the first start.
+
+```toml
+[cache]
+limit_gb = 20
+```
 
 | Setting | Environment variable | What it does |
 |---|---|---|
-| `[cache]` `limit_gb=20` | | A fixed cache limit instead of Auto. If the disk runs low, Chitra still uses less |
-| `[cache]` `prepare_previews=false` | | Disable background low-res preview preparation for uncached photos |
-| `[icloud]` `writes=true` | `CHITRA_ICLOUD_WRITES=1` | Allow changes to iCloud: favoriting, moving a photo to Recently Deleted, and adding photos. Off by default |
+| `[cache]` `limit_gb = 20` | | A fixed cache limit in GB instead of Auto. If the disk runs low, Chitra still uses less |
+| `[cache]` `prepare_previews = false` | | Disable background low-res preview preparation for uncached photos |
+| `[icloud]` `writes = true` | `CHITRA_ICLOUD_WRITES=1` | Allow changes to iCloud: favoriting, moving a photo to Recently Deleted, and adding photos. Off by default |
 | | `CHITRA_OFFLINE=1` | Start offline without launching `chitra-sync` |
 | | `CHITRA_SYNC_BIN=/path/to/chitra-sync` | Override the path to the `chitra-sync` sidecar binary |
 

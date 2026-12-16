@@ -33,6 +33,7 @@ class CloudKit:
         self.failure = None
         self.empty_reply = False
         self.omit_fields_in_modify = False
+        self.lookup_failures = []  # raised by the next lookups, in order
         self.before_modify = lambda: None
 
     def record(self):
@@ -42,6 +43,8 @@ class CloudKit:
 
     def lookup(self, *, record_names, zone_id):
         self.calls.append(("lookup", record_names, zone_id))
+        if self.lookup_failures:
+            raise self.lookup_failures.pop(0)
         return SimpleNamespace(records=[self.record()])
 
     def modify(self, *, operations, zone_id, atomic):
@@ -314,6 +317,16 @@ class DeleteWritesTests(unittest.TestCase):
         self.assertTrue(self.send()["ok"])
         self.assertTrue(self.local_deleted())
         self.assertEqual([c[0] for c in self.cloud.calls], ["lookup", "modify", "lookup"])
+
+    def test_a_busy_confirmation_lookup_is_sent_again_not_the_delete(self):
+        self.cloud.omit_fields_in_modify = True
+        busy = PhotosApiError("Authentication required for Account. (409)", status=409,
+                              payload={"serverErrorCode": "TRY_AGAIN_LATER"})
+        self.cloud.before_modify = lambda: self.cloud.lookup_failures.append(busy)  # the lookup after it is busy
+        with patch("chitra_sync.writes.BUSY_BACKOFF_S", (0, 0, 0)):
+            self.assertTrue(self.send()["ok"])
+        self.assertTrue(self.local_deleted())
+        self.assertEqual([c[0] for c in self.cloud.calls], ["lookup", "modify", "lookup", "lookup"])
 
     def test_record_conflict_refetches_and_retries_once(self):
         self.cloud.conflicts = 1

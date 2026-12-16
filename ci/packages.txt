@@ -9,6 +9,8 @@ ccache
 dbus
 sqlite
 qt6-base
+# build-only: config.toml is read with toml++, compiled in from its headers
+tomlplusplus
 qt6-declarative
 qt6-svg
 qt6-wayland

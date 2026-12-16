@@ -4,6 +4,7 @@
 
 #include <QColor>
 #include <QDate>
+#include <QFileSystemWatcher>
 #include <QElapsedTimer>
 #include <QHash>
 #include <QImage>
@@ -27,6 +28,7 @@
 #include "cachemanager.h"
 #include "catalogloader.h"
 #include "catalogdb.h"
+#include "config.h"
 #include "dragout.h"
 #include "filepicker.h"
 #include "infopanel.h"
@@ -155,9 +157,8 @@ public:
         QString sessionDir;
         QString syncExecutable;
         bool autoStartICloud = true;
-        // icloud.writes (F0.6): the switch every iCloud write sits behind. The sidecar
-        // combines it with session health into the capabilities the UI offers.
-        bool icloudWrites = false;
+        // The user's settings (config.toml, F0.4). Empty: defaults and environment only.
+        QString configPath;
         // Today's date; tests set it to move Recently Added's window. Empty: the system clock.
         std::function<QDate()> today;
         // The sample library `chitra --demo` opens (demo::findSampleLibrary); empty if missing.
@@ -169,10 +170,8 @@ public:
         QString demoFailure;
     };
 
-    // Reads icloud.writes once at startup: CHITRA_ICLOUD_WRITES wins over the [icloud] writes
-    // key in dataDir/settings.ini. Defaults to off.
-    static bool readICloudWritesFlag(const QString &dataDir);
-    // The real data, cache and session folders, the installed sidecar and sample library.
+    // The real data, cache and session folders, config.toml, the installed sidecar and
+    // sample library.
     static Options defaultOptions();
 
     explicit Backend(QObject *parent = nullptr);
@@ -539,6 +538,13 @@ private:
     void applyCacheStats(const ThumbnailDiskUsage &usage, const CacheLimit &limit);
     void failPendingTransfersForSource(const QString &sourceId);
     void appendDebugLog(const QString &line);
+    // config.toml: saves a setting changed in the app (off the GUI thread), and applies
+    // the file when it changes on disk.
+    void saveSetting(const QString &id, const QVariant &value);
+    void watchConfig();
+    void reloadConfig();
+    void applyConfig(const config::Values &values);
+    void reportConfigWarnings(const QStringList &warnings);
     void updateActiveMonthForRow(int rowIndex);
     void rebuildSummariesIfActive();
     void setNotice(const QString &msg);
@@ -710,6 +716,19 @@ private:
     int m_thumbFiles = 0;
     int m_thumbKeptSinceDay = 0;
     std::optional<qint64> m_cacheLimitFixedBytes; // unset: Auto
+    // config.toml couldn't be read at startup, so the user's cache limit isn't known yet:
+    // until it is, only the low-disk guard evicts (enforcedLimitBytes).
+    bool m_cacheLimitUnknown = false;
+    std::optional<qint64> enforcedLimitBytes() const;
+    // icloud.writes (F0.6): the switch every iCloud write sits behind, read at startup. The
+    // sidecar combines it with session health into the capabilities the UI offers.
+    bool m_icloudWrites = false;
+    config::Values m_config;
+    std::unique_ptr<config::Writer> m_configWriter; // null without a config path
+    QFileSystemWatcher m_configWatcher;
+    QTimer m_configDebounce;
+    QStringList m_configWarnings; // shown once per distinct set
+    quint64 m_configGeneration = 0; // the newest read or in-app change of config.toml
     CacheLimit m_cacheLimit;                      // from the last pass; 0 until then
     std::atomic<bool> m_stopping{false};
     qint64 m_thumbBudgetBytes = ThumbImageProvider::kDefaultThumbBudgetBytes;

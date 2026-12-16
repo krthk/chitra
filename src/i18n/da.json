@@ -301,7 +301,8 @@
   "Add": "Tilføj",
   "Add Folder to iCloud": "Tilføj mappe til iCloud",
   "Adding %Ln files to iCloud": { "one": "Tilføjer %Ln fil til iCloud", "other": "Tilføjer %Ln filer til iCloud" },
-  "Adding photos to iCloud needs iCloud writes. Turn them on with writes=true under [icloud] in settings.ini.": "Du skal slå ændringer i iCloud til for at tilføje fotos. Angiv writes=true under [icloud] i settings.ini.",
+  "Adding photos to iCloud needs iCloud writes. Turn them on with writes = true under [icloud] in config.toml.": "Du skal slå ændringer i iCloud til for at tilføje fotos. Angiv writes = true under [icloud] i config.toml.",
+  "Check config.toml: Chitra can't use all of it. Diagnostics (D) has details.": "Tjek config.toml: Chitra kan ikke bruge det hele. Diagnostik (D) har detaljer.",
   "Adding to iCloud is unavailable": "Tilføjelse til iCloud er ikke tilgængelig",
   "Add %Ln files from “%1” to iCloud?": { "one": "Vil du tilføje %Ln fil fra “%1” til iCloud?", "other": "Vil du tilføje %Ln filer fra “%1” til iCloud?" },
   "Add %Ln files to iCloud?": { "one": "Vil du tilføje %Ln fil til iCloud?", "other": "Vil du tilføje %Ln filer til iCloud?" },
@@ -371,5 +372,6 @@
   "Closes the sample library and opens Chitra to sign in": "Lukker eksempelbiblioteket og åbner Chitra, så du kan logge ind",
   "Explore Sample Library": "Udforsk eksempelbibliotek",
   "Opens a sample library without signing in. Nothing in it is kept.": "Åbner et eksempelbibliotek uden at logge ind. Intet i det gemmes.",
-  "Could not open the sample library: %1": "Kunne ikke åbne eksempelbiblioteket: %1"
+  "Could not open the sample library: %1": "Kunne ikke åbne eksempelbiblioteket: %1",
+  "Couldn't save the setting to config.toml. Diagnostics (D) has details.": "Kunne ikke gemme indstillingen i config.toml. Diagnostik (D) har detaljer."
 }

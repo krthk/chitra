@@ -1,8 +1,10 @@
-"""Single-asset CloudKit writes. Never force-update a record or retry transport errors."""
+"""Single-asset CloudKit writes. Never force-update a record or retry transport errors; only a
+write CloudKit turned down as busy is sent again."""
 
 import base64
 import os
-from typing import Any, Callable
+import time
+from typing import Any, Callable, TypeVar
 
 from pyicloud.common.cloudkit.models import CKModifyOperation, CKWriteRecord, CKZoneID, CKZoneIDReq
 from pyicloud.services.photos.constants import AlbumTypeEnum
@@ -15,9 +17,56 @@ def _new_album_id() -> str:
     """A new album's record name, chosen as pyicloud chooses it."""
     return os.urandom(16).hex().upper()
 
+# CloudKit turned the request down, writing nothing, because the zone or service was busy, and
+# asks for a retry. Right after an upload a relation write can meet "Sync zone CAS Op-Lock
+# failed" (409 TRY_AGAIN_LATER, #267).
+RETRYABLE_RECORD_ERRORS = frozenset({"THROTTLED", "TRY_AGAIN_LATER", "ZONE_BUSY"})
+BUSY_BACKOFF_S = (0.5, 1.0, 2.0)  # the waits between tries; the last try's failure stands
+
+_T = TypeVar("_T")
+
+
+def busy_code(exc: BaseException) -> str | None:
+    """The code CloudKit gave for turning a request, or a record in it, down as busy."""
+    payload = getattr(exc, "payload", None)
+    if not isinstance(payload, dict):
+        return None
+    entries = [payload, *(r for r in payload.get("records") or [] if isinstance(r, dict))]
+    return next((e["serverErrorCode"] for e in entries if e.get("serverErrorCode") in RETRYABLE_RECORD_ERRORS), None)
+
+
+def _ignore(code: str) -> None:
+    del code
+
+
+def _while_busy(write: Callable[[], _T], on_busy: Callable[[str], None]) -> _T:
+    """Run a write, and again after a short wait each time CloudKit was too busy to take it."""
+    for delay in BUSY_BACKOFF_S:
+        try:
+            return write()
+        except PhotosApiError as exc:
+            code = busy_code(exc)
+            if code is None:
+                raise
+            on_busy(code)
+        time.sleep(delay)
+    return write()
+
+
+def _lookup(client: Any, name: str, zone: CKZoneIDReq) -> Any:
+    """Look one record up. iCloud can answer 200 and mark the record itself busy: that raises
+    as busy, to be sent again like a busy 409."""
+    response = client.lookup(record_names=[name], zone_id=zone)
+    for record in response.records:
+        code = getattr(record, "serverErrorCode", None)
+        if code in RETRYABLE_RECORD_ERRORS:
+            raise PhotosApiError(f"records/lookup: {code}",
+                                 payload={"records": [{"recordName": name, "serverErrorCode": code}]})
+    return response
+
 
 def _record(client: Any, asset_id: str, zone: CKZoneIDReq, *, allow_deleted: bool = False) -> Any:
-    response = client.lookup(record_names=[asset_id], zone_id=zone)
+    response = _lookup(client, asset_id, zone)
     for record in response.records:
         if (getattr(record, "recordName", None) == asset_id
                 and getattr(record, "recordType", None) == "CPLAsset"):
@@ -39,11 +88,14 @@ def _conflict(payload: Any) -> bool:
 
 def _update_int_field(library: Any, asset_id: str, field_name: str, expected_value: int,
                       *, authorize: Callable[[], bool] = lambda: True) -> None:
-    """Look up a fresh CPLAsset and update a single INT64 field in its actual library zone."""
+    """Look up a fresh CPLAsset and update a single INT64 field in its actual library zone.
+
+    Each request CloudKit turns down as busy is sent again on its own: a read after an
+    accepted write must not start the write over (it may have deleted the record)."""
     zone = CKZoneIDReq(**library.zone_id)
     client = library.all._client
     for attempt in range(2):
-        record = _record(client, asset_id, zone)
+        record = _while_busy(lambda: _record(client, asset_id, zone), _ignore)
         operation = CKModifyOperation(
             operationType="update",
             record=CKWriteRecord(
@@ -54,10 +106,13 @@ def _update_int_field(library: Any, asset_id: str, field_name: str, expected_val
                 fields={field_name: {"type": "INT64", "value": expected_value}},
             ),
         )
-        try:
+
+        def write(operation: CKModifyOperation = operation) -> Any:
             if not authorize():
                 raise ValueError("iCloud writes unavailable")
-            response = client.modify(operations=[operation], zone_id=zone, atomic=True)
+            return client.modify(operations=[operation], zone_id=zone, atomic=True)
+        try:
+            response = _while_busy(write, _ignore)
             # Typed clients raise PhotosApiError for per-record errors. Also reject a
             # malformed/empty response rather than assuming the write reached iCloud.
             records = [r for r in response.records
@@ -68,7 +123,8 @@ def _update_int_field(library: Any, asset_id: str, field_name: str, expected_val
             confirmed = record_field_value(records[0], field_name)
             if confirmed is None:
                 confirmed = record_field_value(
-                    _record(client, asset_id, zone, allow_deleted=(field_name == "isDeleted")),
+                    _while_busy(lambda: _record(client, asset_id, zone, allow_deleted=(field_name == "isDeleted")),
+                                _ignore),
                     field_name,
                 )
             if confirmed != expected_value:
@@ -106,7 +162,8 @@ def create_album(library: Any, title: str, *, authorize: Callable[[], bool] = la
     out (isDeleted, #263), and then can't say which album it made. A reply with everything
     pyicloud checks is the album. Otherwise the record is looked up by that name and must be
     a live album with this title (``recovered`` hears what the reply lacked, by field name);
-    anything else fails. Never retried, since the album may exist.
+    anything else fails. The create is never sent again, since the album may exist; the
+    lookup is, while iCloud is too busy for it.
     """
     if not library.correlated_album_creation_available:
         raise ValueError("This library can't take a new album")
@@ -133,8 +190,8 @@ def create_album(library: Any, title: str, *, authorize: Callable[[], bool] = la
                   and getattr(r, "recordType", None) == "CPLAlbum"), None)
     gaps = _album_ack_gaps(reply, title) if reply is not None else ["recordName"]
     if gaps:
-        stored = next((r for r in library._client.lookup(record_names=[album_id], zone_id=zone).records
-                       if getattr(r, "recordName", None) == album_id
+        found = _while_busy(lambda: _lookup(library._client, album_id, zone), _ignore)
+        stored = next((r for r in found.records if getattr(r, "recordName", None) == album_id
                        and getattr(r, "recordType", None) == "CPLAlbum"), None)
         if (stored is None or decode_encrypted_text(stored, "albumNameEnc") != title
                 or record_field_value(stored, "albumType") not in (None, AlbumTypeEnum.ALBUM.value)
@@ -144,11 +201,12 @@ def create_album(library: Any, title: str, *, authorize: Callable[[], bool] = la
     return album_id
 
 
-def add_to_album(library: Any, asset_id: str, album_id: str,
-                 *, authorize: Callable[[], bool] = lambda: True) -> None:
+def add_to_album(library: Any, asset_id: str, album_id: str, *, authorize: Callable[[], bool] = lambda: True,
+                 on_busy: Callable[[str], None] = lambda code: None) -> None:
     """Make an asset a member of a user album: one CPLContainerRelation, as Photos writes it.
 
-    A relation that already exists (the photo was in the album) counts as done.
+    A relation that already exists (the photo was in the album) counts as done. ``on_busy``
+    hears each time CloudKit was too busy to take it, before it is sent again.
     """
     zone = CKZoneIDReq(**library.zone_id)
     client = library.all._client
@@ -164,16 +222,19 @@ def add_to_album(library: Any, asset_id: str, album_id: str,
                     "position": {"type": "INT64", "value": 1024}},
         ),
     )
-    if not authorize():
-        raise ValueError("iCloud writes unavailable")
-    try:
-        response = client.modify(operations=[operation], zone_id=zone, atomic=True)
-    except PhotosApiError as exc:
-        if _conflict(exc.payload):
-            return
-        raise
-    if not any(getattr(r, "recordName", None) == name for r in response.records):
-        raise ValueError("iCloud did not acknowledge the album change")
+
+    def write() -> None:
+        if not authorize():
+            raise ValueError("iCloud writes unavailable")
+        try:
+            response = client.modify(operations=[operation], zone_id=zone, atomic=True)
+        except PhotosApiError as exc:
+            if _conflict(exc.payload):
+                return
+            raise
+        if not any(getattr(r, "recordName", None) == name for r in response.records):
+            raise ValueError("iCloud did not acknowledge the album change")
+    _while_busy(write, on_busy)
 
 
 def set_favorite(library: Any, asset_id: str, favorite: bool,

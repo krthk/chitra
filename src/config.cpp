@@ -1,0 +1,482 @@
+#include "config.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QMutexLocker>
+#include <QSaveFile>
+#include <QSet>
+#include <QMap>
+#include <QSettings>
+#include <QStringDecoder>
+
+#include <cmath>
+#include <optional>
+
+// Header-only, in this file alone: ~120 KB of binary and nothing to install, where the
+// distribution's shared library would add a runtime package. Formatters aren't needed:
+// saving edits the user's text rather than printing a TOML document.
+#define TOML_HEADER_ONLY 1
+#define TOML_ENABLE_FORMATTERS 0
+#include <toml++/toml.hpp>
+
+namespace chitra::config {
+
+const QVector<Setting> &schema() {
+    static const QVector<Setting> settings = {
+        // A fixed cache limit in GB instead of Auto (Q20). Unset or 0: Auto.
+        {QStringLiteral("cache.limit_gb"), Type::Number, QVariant(), 0, nullptr},
+        // Background preparation of small previews for uncached photos (Q22).
+        {QStringLiteral("cache.prepare_previews"), Type::Bool, true, 0, nullptr},
+        // The switch every iCloud write sits behind (F0.6). Off by default.
+        {QStringLiteral("icloud.writes"), Type::Bool, false, 0, "CHITRA_ICLOUD_WRITES"},
+    };
+    return settings;
+}
+
+const Setting *find(const QString &id) {
+    for (const Setting &s : schema())
+        if (s.id == id)
+            return &s;
+    return nullptr;
+}
+
+namespace {
+
+const QString kName = QStringLiteral("config.toml");
+
+QString fromStd(std::string_view s) {
+    return QString::fromUtf8(s.data(), qsizetype(s.size()));
+}
+
+// The file as toml++ reads it, or the syntax error that stops it. TOML syntax is the
+// library's job; Chitra only decides what the settings in it mean.
+struct Parsed {
+    std::optional<toml::table> doc;
+    QString error; // "config.toml line N: …" when doc is empty
+};
+
+Parsed parse(const QString &text) {
+    const QByteArray utf8 = text.toUtf8();
+    try {
+        return {toml::parse(std::string_view(utf8.constData(), size_t(utf8.size()))), {}};
+    } catch (const toml::parse_error &e) {
+        return {std::nullopt, QStringLiteral("%1 line %2: %3")
+                                  .arg(kName).arg(e.source().begin.line).arg(fromStd(e.description()))};
+    }
+}
+
+// A TOML value as the settings compare it: integers count as numbers.
+QVariant toVariant(const toml::node &node) {
+    if (const auto b = node.value_exact<bool>())
+        return *b;
+    if (const auto i = node.value_exact<int64_t>())
+        return double(*i);
+    if (const auto d = node.value_exact<double>())
+        return std::isfinite(*d) ? QVariant(*d) : QVariant(QStringLiteral("nan"));
+    if (const auto s = node.value_exact<std::string>())
+        return fromStd(*s);
+    return {}; // an array, table or date
+}
+
+// value made valid for setting, or an error. Numbers below the minimum are refused rather
+// than clamped, so a typo doesn't silently become a different limit.
+std::optional<QVariant> validate(const Setting &setting, const QVariant &value, QString *error) {
+    switch (setting.type) {
+    case Type::Bool:
+        if (value.typeId() == QMetaType::Bool)
+            return value;
+        *error = QStringLiteral("%1 must be true or false").arg(setting.id);
+        return std::nullopt;
+    case Type::Number:
+        if (value.typeId() != QMetaType::Double) {
+            *error = QStringLiteral("%1 must be a number").arg(setting.id);
+            return std::nullopt;
+        }
+        if (value.toDouble() < setting.min) {
+            *error = QStringLiteral("%1 must be at least %2").arg(setting.id).arg(setting.min);
+            return std::nullopt;
+        }
+        return value;
+    }
+    return std::nullopt;
+}
+
+struct FileValues {
+    bool readable = true; // false: a syntax error, so nothing in the file is used
+    QHash<QString, QVariant> valid; // ids the file sets to a usable value
+    QSet<QString> present; // ids the file sets at all, usable or not
+    QStringList warnings;
+};
+
+FileValues parseFile(const QString &text) {
+    FileValues out;
+    const Parsed parsed = parse(text);
+    if (!parsed.doc) {
+        out.readable = false;
+        out.warnings << parsed.error + QStringLiteral("; Chitra can't read the file until this is fixed");
+        return out;
+    }
+    QMap<qint64, QStringList> byLine; // warnings in file order (toml++ keeps keys sorted)
+    const auto warn = [&](const toml::key &key, const QString &msg) {
+        byLine[qint64(key.source().begin.line)] << QStringLiteral("%1 line %2: %3").arg(kName).arg(key.source().begin.line).arg(msg);
+    };
+    for (auto &&[tableKey, tableNode] : *parsed.doc) {
+        const QString table = fromStd(tableKey.str());
+        const toml::table *t = tableNode.as_table();
+        if (!t) {
+            warn(tableKey, QStringLiteral("unknown setting %1, ignored").arg(table));
+            continue;
+        }
+        for (auto &&[key, node] : *t) {
+            const QString id = table + u'.' + fromStd(key.str());
+            const Setting *setting = find(id);
+            if (!setting) {
+                warn(key, QStringLiteral("unknown setting %1, ignored").arg(id));
+                continue;
+            }
+            out.present.insert(id);
+            QString error;
+            if (const auto v = validate(*setting, toVariant(node), &error))
+                out.valid.insert(id, *v);
+            else
+                warn(key, error + QStringLiteral("; using the default"));
+        }
+    }
+    for (const QStringList &warnings : std::as_const(byLine))
+        out.warnings << warnings;
+    return out;
+}
+
+bool envBool(const QString &raw) {
+    const QString v = raw.trimmed().toLower();
+    return v == u"1" || v == u"true" || v == u"yes" || v == u"on";
+}
+
+QString serialize(const Setting &setting, const QVariant &value) {
+    switch (setting.type) {
+    case Type::Bool:
+        return value.toBool() ? QStringLiteral("true") : QStringLiteral("false");
+    case Type::Number: {
+        const double d = value.toDouble();
+        if (d == std::floor(d) && std::abs(d) < 1e15)
+            return QString::number(qint64(d));
+        return QString::number(d, 'g', 17);
+    }
+    }
+    return {};
+}
+
+bool isDefault(const Setting &setting, const QVariant &value) {
+    if (value.isNull())
+        return true;
+    return value == setting.defaultValue;
+}
+
+// Whether text, read back, gives id the value (null: the default). Every edit is checked
+// this way before it is saved, so an edit that wouldn't count is never saved or trusted.
+bool holds(const QString &text, const QString &id, const QVariant &value) {
+    const Setting *setting = find(id);
+    const FileValues file = parseFile(text);
+    const QVariant want = isDefault(*setting, value) ? setting->defaultValue : value;
+    return file.readable && file.valid.value(id, setting->defaultValue) == want;
+}
+
+// Index in line of a toml++ column: 1-based, counted in code points.
+qsizetype indexOf(const QString &line, toml::source_index column) {
+    qsizetype i = 0;
+    for (toml::source_index c = 1; c < column && i < line.size(); ++c)
+        i += line.at(i).isHighSurrogate() && i + 1 < line.size() ? 2 : 1;
+    return i;
+}
+
+// What settings.ini held, read the way the code before config.toml read it, so a moved
+// value means what it meant there. Null when the value is the default.
+QVariant fromIni(const Setting &setting, const QVariant &raw) {
+    switch (setting.type) {
+    case Type::Bool:
+        return raw.toBool();
+    case Type::Number: {
+        bool ok = false;
+        const double d = raw.toString().toDouble(&ok);
+        return ok && d > 0 ? QVariant(d) : QVariant();
+    }
+    }
+    return {};
+}
+
+bool saveText(const QString &path, const QString &text, QString *error) {
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QSaveFile file(path); // follows a symlinked config.toml (dotfiles) to its target
+    if (!file.open(QIODevice::WriteOnly) || file.write(text.toUtf8()) < 0 || !file.commit()) {
+        if (error)
+            *error = QStringLiteral("Couldn't save %1: %2").arg(path, file.errorString());
+        return false;
+    }
+    return true;
+}
+
+} // namespace
+
+Values resolve(const QString &text) {
+    const FileValues file = parseFile(text);
+    Values out;
+    out.warnings = file.warnings;
+    out.readFailed = !file.readable;
+    for (const Setting &setting : schema()) {
+        QVariant value = file.valid.value(setting.id, setting.defaultValue);
+        if (setting.env && qEnvironmentVariableIsSet(setting.env)) {
+            const QString env = qEnvironmentVariable(setting.env);
+            if (setting.type == Type::Bool && !env.trimmed().isEmpty())
+                value = envBool(env);
+        }
+        out.values.insert(setting.id, value);
+    }
+    return out;
+}
+
+QString withValue(const QString &text, const QString &id, const QVariant &value) {
+    const Setting *setting = find(id);
+    const Parsed parsed = parse(text);
+    if (!setting || !parsed.doc)
+        return text; // a file Chitra can't read is never edited
+    const bool remove = isDefault(*setting, value);
+    const qsizetype dot = id.indexOf(u'.');
+    const QString table = id.left(dot), key = id.mid(dot + 1);
+    const std::string tableName = table.toStdString(), keyName = key.toStdString();
+    QStringList lines = text.split(u'\n');
+
+    const toml::node *tableNode = parsed.doc->get(tableName);
+    if (!tableNode) {
+        if (remove)
+            return text;
+        QString out = text;
+        if (!out.isEmpty() && !out.endsWith(u'\n'))
+            out += u'\n';
+        if (!out.trimmed().isEmpty())
+            out += u'\n';
+        return out + u'[' + table + QStringLiteral("]\n") + key + QStringLiteral(" = ")
+            + serialize(*setting, value) + u'\n';
+    }
+    const toml::table *t = tableNode->as_table();
+    if (!t || t->is_inline())
+        return text; // cache = … already: a line or [cache] of ours would redefine it
+
+    // Set already: replace its value, or remove its line(s) for the default.
+    if (const auto it = t->find(keyName); it != t->end()) {
+        const toml::source_region where = it->second.source();
+        const qsizetype first = qsizetype(it->first.source().begin.line) - 1;
+        const qsizetype begin = qsizetype(where.begin.line) - 1, end = qsizetype(where.end.line) - 1;
+        if (remove) {
+            lines.remove(first, end - first + 1);
+        } else {
+            const QString tail = lines.at(end).mid(indexOf(lines.at(end), where.end.column));
+            lines[begin] = lines.at(begin).left(indexOf(lines.at(begin), where.begin.column))
+                + serialize(*setting, value) + tail;
+            lines.remove(begin + 1, end - begin);
+        }
+        return lines.join(u'\n');
+    }
+    if (remove)
+        return text;
+
+    // Not set: a line after the table's last setting, written the way those are (a header
+    // table, or dotted keys such as cache.prepare_previews = false).
+    qsizetype after = -1;
+    for (auto &&[k, node] : *t)
+        if (!node.is_table() || node.as_table()->is_inline())
+            after = qMax(after, qsizetype(node.source().end.line));
+    const qsizetype headerLine = qsizetype(t->source().begin.line) - 1;
+    const bool header = lines.value(headerLine).trimmed().startsWith(u'[');
+    if (header)
+        after = qMax(after, headerLine + 1);
+    if (after < 0)
+        return text;
+    lines.insert(after, (header ? key : id) + QStringLiteral(" = ") + serialize(*setting, value));
+    return lines.join(u'\n');
+}
+
+QString readText(const QString &path, QString *error) {
+    QFile file(path);
+    if (!file.exists()) {
+        // Missing for good, or only out of reach behind a folder that can't be entered
+        // (any of them, up to the first that exists): the latter is a read failure, never
+        // "no settings". (A link to nothing fails to open below.)
+        QFileInfo dir(QFileInfo(path).absolutePath());
+        while (!dir.exists() && dir.absolutePath() != dir.absoluteFilePath())
+            dir = QFileInfo(dir.absolutePath());
+        if (error && dir.exists() && !dir.isExecutable())
+            *error = QStringLiteral("Couldn't read %1: a folder on its path can't be opened").arg(path);
+        return {};
+    }
+    if (!file.open(QIODevice::ReadOnly)) {
+        if (error)
+            *error = QStringLiteral("Couldn't read %1: %2").arg(path, file.errorString());
+        return {};
+    }
+    const QByteArray bytes = file.readAll();
+    if (file.error() != QFileDevice::NoError) { // a partial read must never be saved over the file
+        if (error)
+            *error = QStringLiteral("Couldn't read %1: %2").arg(path, file.errorString());
+        return {};
+    }
+    // Text that isn't UTF-8 would come back with replacement characters, and a save would
+    // write those over what the user had. Stateless: a sequence cut off at the end of the
+    // file is an error too, rather than bytes quietly left out.
+    QStringDecoder utf8(QStringDecoder::Utf8, QStringDecoder::Flag::Stateless);
+    QString text = utf8(bytes);
+    if (utf8.hasError()) {
+        if (error)
+            *error = QStringLiteral("Couldn't read %1: it isn't UTF-8 text").arg(path);
+        return {};
+    }
+    return text;
+}
+
+Values load(const QString &path, const QString &iniPath) {
+    QString readError;
+    const QString original = readText(path, &readError);
+    const FileValues file = parseFile(original);
+    // A file that exists but can't be read, or has a syntax error, is never written over.
+    const bool canSave = readError.isEmpty() && file.readable;
+    QString text = original;
+    QStringList moved; // settings.ini keys config.toml now decides
+    QHash<QString, QVariant> fromOld; // what settings.ini holds that config.toml doesn't set
+    QStringList log, warnings;
+    if (!readError.isEmpty())
+        warnings << readError;
+    bool movedOk = false;
+    if (!iniPath.isEmpty() && QFileInfo::exists(iniPath)) {
+        QSettings ini(iniPath, QSettings::IniFormat);
+        for (const Setting &setting : schema()) {
+            const QString key = QString(setting.id).replace(u'.', u'/');
+            if (!ini.contains(key))
+                continue;
+            moved << key;
+            // A line the user wrote for it decides, even one with a mistake in it.
+            if (file.present.contains(setting.id))
+                continue;
+            const QVariant value = fromIni(setting, ini.value(key));
+            fromOld.insert(setting.id, value);
+            if (canSave)
+                text = withValue(text, setting.id, value);
+        }
+        // Not when the file can't be read or has a syntax error: that is reported already.
+        if (canSave && !moved.isEmpty()) {
+            bool safe = true;
+            for (auto it = fromOld.cbegin(); it != fromOld.cend(); ++it)
+                safe = safe && holds(text, it.key(), it.value());
+            QString saveError;
+            if (!safe)
+                warnings << QStringLiteral("Couldn't add settings from settings.ini to %1 safely; "
+                                           "settings.ini keeps them for now").arg(kName);
+            else if (text == original || saveText(path, text, &saveError))
+                movedOk = true;
+            else
+                warnings << saveError + QStringLiteral("; settings.ini keeps its settings for now");
+        }
+        if (movedOk) {
+            for (const QString &key : std::as_const(moved))
+                ini.remove(key);
+            ini.sync();
+            // config.toml decides now either way; the old keys are removed again next time.
+            if (ini.status() != QSettings::NoError)
+                warnings << QStringLiteral("Couldn't remove the settings moved to %1 from settings.ini; "
+                                           "Chitra tries again at the next start").arg(kName);
+            else
+                log << QStringLiteral("Moved settings from settings.ini to %1: %2")
+                           .arg(kName, moved.join(QStringLiteral(", ")).replace(u'/', u'.'));
+        }
+    }
+    Values out = resolve(movedOk ? text : original);
+    // Not moved yet, though config.toml was read: settings.ini's values still apply, so a
+    // fixed cache limit doesn't turn into Auto (and evict) over a permission problem. A
+    // file that can't be read decides nothing, and neither does settings.ini meanwhile: it
+    // could say what config.toml since changed (writes = true turned off), so the defaults
+    // apply and the old keys wait. The environment still wins.
+    if (!movedOk && canSave) {
+        for (auto it = fromOld.cbegin(); it != fromOld.cend(); ++it) {
+            const Setting *setting = find(it.key());
+            if (!setting->env || qEnvironmentVariable(setting->env).trimmed().isEmpty())
+                out.values.insert(it.key(), isDefault(*setting, it.value()) ? setting->defaultValue : it.value());
+        }
+    }
+    out.readFailed = !canSave;
+    out.log = log;
+    out.warnings = warnings + out.warnings;
+    return out;
+}
+
+void Writer::set(const QString &id, const QVariant &value) {
+    QMutexLocker lock(&m_pendingMutex);
+    m_pending.insert(id, value);
+}
+
+bool Writer::flush(QString *error) {
+    QMutexLocker fileLock(&m_fileMutex);
+    return flushLocked(error);
+}
+
+Values Writer::reload() {
+    // Under the same lock as saves: a read never sees the file halfway through a save or
+    // before a change the app has already made, and the settings.ini move never races one.
+    QMutexLocker fileLock(&m_fileMutex);
+    QString error;
+    flushLocked(&error);
+    Values out = load(m_path, m_iniPath);
+    // A choice made in the app that couldn't be saved yet still stands.
+    QMutexLocker lock(&m_pendingMutex);
+    for (auto it = m_pending.cbegin(); it != m_pending.cend(); ++it) {
+        const Setting *setting = find(it.key());
+        if (!setting->env || qEnvironmentVariable(setting->env).trimmed().isEmpty())
+            out.values.insert(it.key(), isDefault(*setting, it.value()) ? setting->defaultValue : it.value());
+    }
+    return out;
+}
+
+bool Writer::flushLocked(QString *error) {
+    QHash<QString, QVariant> pending;
+    {
+        QMutexLocker lock(&m_pendingMutex);
+        pending.swap(m_pending);
+    }
+    if (pending.isEmpty())
+        return true;
+    QString readError;
+    const QString before = readText(m_path, &readError);
+    QString text = before;
+    bool safe = true;
+    for (auto it = pending.cbegin(); it != pending.cend(); ++it) {
+        text = withValue(text, it.key(), it.value());
+        safe = safe && holds(text, it.key(), it.value());
+    }
+    if (readError.isEmpty() && safe && (text == before || saveText(m_path, text, error))) {
+        // The choice is in config.toml now: an old settings.ini key for it, left by a move
+        // that couldn't finish, must not bring the old value back.
+        bool retired = true;
+        if (!m_iniPath.isEmpty() && QFileInfo::exists(m_iniPath)) {
+            QSettings ini(m_iniPath, QSettings::IniFormat);
+            for (auto it = pending.cbegin(); it != pending.cend(); ++it)
+                ini.remove(QString(it.key()).replace(u'.', u'/'));
+            ini.sync();
+            retired = ini.status() == QSettings::NoError;
+        }
+        if (retired)
+            return true;
+        if (error)
+            *error = QStringLiteral("Couldn't save the setting: settings.ini can't be changed");
+    } else if (error && !readError.isEmpty()) {
+        *error = readError;
+    } else if (error && !safe) {
+        *error = QStringLiteral("Couldn't save the setting: Chitra can't safely edit %1 "
+                                "(is there a mistake in it?)").arg(kName);
+    }
+    // Kept for the next save, unless a newer value for the same setting came meanwhile.
+    QMutexLocker lock(&m_pendingMutex);
+    for (auto it = pending.cbegin(); it != pending.cend(); ++it)
+        if (!m_pending.contains(it.key()))
+            m_pending.insert(it.key(), it.value());
+    return false;
+}
+
+} // namespace chitra::config
