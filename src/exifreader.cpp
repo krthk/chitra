@@ -23,6 +23,8 @@ enum Tag : quint16 {
     TagFocalLength = 0x920A,
     TagFocalLength35mm = 0xA405,
     TagLensModel = 0xA434,
+    TagDateTimeOriginal = 0x9003,
+    TagOffsetTimeOriginal = 0x9011,
 };
 
 enum Type : quint16 { TypeShort = 3, TypeLong = 4, TypeRational = 5, TypeAscii = 2, TypeSRational = 10 };
@@ -112,6 +114,8 @@ void readIfd(const Tiff &t, quint32 ifd, ExifInfo &out, int depth) {
         case TagMake: out.make = t.ascii(e); break;
         case TagModel: out.model = t.ascii(e); break;
         case TagLensModel: out.lensModel = t.ascii(e); break;
+        case TagDateTimeOriginal: out.dateTimeOriginal = t.ascii(e); break;
+        case TagOffsetTimeOriginal: out.offsetTimeOriginal = t.ascii(e); break;
         case TagExposureTime: out.exposureTime = t.number(e); break;
         case TagFNumber: out.fNumber = t.number(e); break;
         case TagIso: out.iso = int(t.number(e)); break;

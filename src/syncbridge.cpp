@@ -133,6 +133,39 @@ void ICloudSource::finishDelete(bool ok) {
     emit deleteFinished(ok);
 }
 
+int ICloudSource::upload(const QJsonArray &files, bool hold, const QString &albumId) {
+    if (!m_icloudWrites || !m_capabilities.upload || !isRunning() || files.isEmpty()
+        || (!albumId.isEmpty() && !m_capabilities.albums))
+        return 0;
+    const int id = m_nextId;
+    QJsonObject args{{QStringLiteral("files"), files}, {QStringLiteral("hold"), hold}};
+    if (!albumId.isEmpty())
+        args.insert(QStringLiteral("album_id"), albumId);
+    sendCommand(QStringLiteral("upload"), args);
+    return id;
+}
+
+void ICloudSource::sendUploadIds(const QString &cmd, const QList<qint64> &uploadIds) {
+    if (uploadIds.isEmpty() || !isRunning())
+        return;
+    QJsonArray ids;
+    for (qint64 id : uploadIds)
+        ids.append(id);
+    sendCommand(cmd, {{QStringLiteral("upload_ids"), ids}});
+}
+
+void ICloudSource::releaseUploads(const QList<qint64> &uploadIds) {
+    sendUploadIds(QStringLiteral("upload_release"), uploadIds);
+}
+
+void ICloudSource::retryUploads(const QList<qint64> &uploadIds) {
+    sendUploadIds(QStringLiteral("upload_retry"), uploadIds);
+}
+
+void ICloudSource::discardUploads(const QList<qint64> &uploadIds) {
+    sendUploadIds(QStringLiteral("upload_discard"), uploadIds);
+}
+
 bool ICloudSource::requestVideoStream(const QString &assetId) {
     if (!m_videoStreaming || !isRunning())
         return false;
@@ -404,6 +437,28 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
         return;
     }
 
+    if (event == QLatin1String("upload_queued")) {
+        QList<qint64> ids;
+        for (const QJsonValue &u : obj.value(QStringLiteral("uploads")).toArray())
+            ids.push_back(u.toObject().value(QStringLiteral("upload_id")).toInteger());
+        emit uploadQueued(obj.value(QStringLiteral("id")).toInt(), obj.value(QStringLiteral("ok")).toBool(false),
+                          obj.value(QStringLiteral("code")).toString(), ids);
+        return;
+    }
+
+    if (event == QLatin1String("upload_state")) {
+        const qint64 id = obj.value(QStringLiteral("upload_id")).toInteger();
+        if (id <= 0)
+            return;
+        const QString state = obj.value(QStringLiteral("state")).toString();
+        const QString assetId = obj.value(QStringLiteral("asset_id")).toString();
+        if (!assetId.isEmpty() && (state == QLatin1String("done") || state == QLatin1String("duplicate")))
+            emit uploadReplaced(id, assetId);
+        emit uploadStateChanged(id, state, obj.value(QStringLiteral("code")).toString(),
+                                obj.value(QStringLiteral("path")).toString());
+        return;
+    }
+
     if (event == QLatin1String("delete_result")) {
         if (!m_deleteRequest || obj.value(QStringLiteral("id")).toInt(-1) != m_deleteRequest)
             return;
@@ -439,7 +494,7 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
     }
 
     if (event == QLatin1String("catalog_batch")) {
-        emit catalogChanged();
+        emit catalogChanged(obj.value(QStringLiteral("deleted")).toInt() > 0);
         return;
     }
 

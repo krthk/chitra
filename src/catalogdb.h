@@ -7,6 +7,7 @@
 #include <QString>
 #include <QStringList>
 #include <QVector>
+#include <tuple>
 
 #include <functional>
 #include <optional>
@@ -47,6 +48,11 @@ public:
     // Asset queries (indexed, ordered capture_epoch_ms DESC).
     QVector<LightAsset> loadLightAssets(const QString &sourceFilter = QString(), bool favoritesOnly = false) const;
     std::optional<LightAsset> getAsset(const QString &sourceId, const QString &assetId) const;
+    // The file an upload placeholder (source 'upload', asset id 'u<upload_id>') stands for;
+    // empty once the upload has landed or was discarded.
+    QString uploadPath(const QString &placeholderId) const;
+    // Every row of the upload queue: (upload_id, path, state, error_code).
+    QVector<std::tuple<qint64, QString, QString, QString>> pendingUploads() const;
     int countAssets(const QString &sourceFilter = QString(), bool favoritesOnly = false) const;
     // Library-wide count of each MediaKind bit, in bit order (kMediaKindCount entries).
     QVector<int> countMediaKinds() const;

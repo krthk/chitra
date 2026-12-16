@@ -42,18 +42,25 @@ void PortalFilePicker::pickDirectory(const QString &title) {
     QVariantMap options;
     options.insert(QStringLiteral("directory"), true);
     options.insert(QStringLiteral("modal"), true);
-    startRequest(QStringLiteral("OpenFile"), title, options, false);
+    startRequest(QStringLiteral("OpenFile"), title, options, Mode::Directory);
+}
+
+void PortalFilePicker::openFiles(const QString &title) {
+    QVariantMap options;
+    options.insert(QStringLiteral("multiple"), true);
+    options.insert(QStringLiteral("modal"), true);
+    startRequest(QStringLiteral("OpenFile"), title, options, Mode::Files);
 }
 
 void PortalFilePicker::saveFile(const QString &title, const QString &suggestedName) {
     QVariantMap options;
     options.insert(QStringLiteral("current_name"), suggestedName);
     options.insert(QStringLiteral("modal"), true);
-    startRequest(QStringLiteral("SaveFile"), title, options, true);
+    startRequest(QStringLiteral("SaveFile"), title, options, Mode::Save);
 }
 
 void PortalFilePicker::startRequest(const QString &method, const QString &title,
-                                    const QVariantMap &options, bool isSave) {
+                                    const QVariantMap &options, Mode mode) {
     // Ignore overlapping picker requests while a portal dialog is already active.
     if (!m_pendingPath.isEmpty())
         return;
@@ -72,7 +79,7 @@ void PortalFilePicker::startRequest(const QString &method, const QString &title,
     sender.replace(QLatin1Char('.'), QLatin1Char('_'));
 
     m_pendingPath = QStringLiteral("/org/freedesktop/portal/desktop/request/%1/%2").arg(sender, token);
-    m_pendingIsSave = isSave;
+    m_pendingMode = mode;
 
     QVariantMap opts = options;
     opts.insert(QStringLiteral("handle_token"), token);
@@ -121,7 +128,7 @@ void PortalFilePicker::startRequest(const QString &method, const QString &title,
 }
 
 void PortalFilePicker::onPortalResponse(uint response, const QVariantMap &results) {
-    const bool isSave = m_pendingIsSave;
+    const Mode mode = m_pendingMode;
     cleanupPending(false);
 
     if (response != 0) {
@@ -135,16 +142,22 @@ void PortalFilePicker::onPortalResponse(uint response, const QVariantMap &result
         return;
     }
 
-    const QString localPath = QUrl(uris.constFirst()).toLocalFile();
-    if (localPath.isEmpty()) {
-        emit failed(tr("Selected location is not a local file path."));
-        return;
+    QStringList localPaths;
+    for (const QString &uri : uris) {
+        const QString path = QUrl(uri).toLocalFile();
+        if (path.isEmpty()) {
+            emit failed(tr("Selected location is not a local file path."));
+            return;
+        }
+        localPaths << path;
     }
 
-    if (isSave)
-        emit savePathPicked(localPath);
+    if (mode == Mode::Files)
+        emit filesPicked(localPaths);
+    else if (mode == Mode::Save)
+        emit savePathPicked(localPaths.constFirst());
     else
-        emit directoryPicked(localPath);
+        emit directoryPicked(localPaths.constFirst());
 }
 
 void PortalFilePicker::cleanupPending(bool closeRemote) {

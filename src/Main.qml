@@ -38,7 +38,7 @@ ApplicationWindow {
     readonly property var activeMapView: mapViewLoader.item
     readonly property var activeCompressedView: compressedViewsLoader.item
     readonly property bool dialogTyping: signInDialog.opened || twoFactorDialog.opened || debugDialog.opened
-                                         || accountDialog.opened || deleteDialog.opened
+                                         || accountDialog.opened || deleteDialog.opened || uploadConfirmDialog.opened
     // Return and Space press the focused header control or sidebar row instead of opening a photo.
     readonly property bool headerControlFocused: syncHeaderControl.controlFocused || bannerActionBtn.activeFocus || newPhotosBadge.activeFocus
                                                  || activeFocusItem instanceof SidebarViewRow
@@ -443,6 +443,12 @@ ApplicationWindow {
     }
     Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.refreshNow() }
     Shortcut { sequence: "Shift+R"; enabled: !win.typing; onActivated: backend.toggleSyncPaused() }
+    // Adding photos to iCloud (F3.7, Q29). Each way in refuses with the reason when uploads are off.
+    // Uploads go to the open album, otherwise the Library (Q29).
+    function uploadAlbum() { return backend.activeView === "album" ? backend.activeAlbumId : "" }
+    Shortcut { sequence: "Ctrl+Shift+I"; enabled: !win.typing; onActivated: backend.uploads.importFiles(win.uploadAlbum()) }
+    Shortcut { sequences: [StandardKey.Paste]; enabled: !win.typing; onActivated: backend.uploads.paste(win.uploadAlbum()) }
+    Shortcut { sequences: [StandardKey.Undo]; enabled: !win.typing && backend.uploads.undoText !== ""; onActivated: backend.uploads.undo() }
     Shortcut {
         sequence: "P"
         enabled: !win.typing && !backend.viewerOpen
@@ -785,6 +791,23 @@ ApplicationWindow {
                     { id: "clearSelection", text: qsTr("Clear Selection"), shortcut: "Esc" }
                 ]
             }
+            const importItems = [
+                { separator: true },
+                { id: "import", visible: backend.canUpload, text: qsTr("Import…"), shortcut: "Ctrl+Shift+I" },
+                { id: "importFolder", visible: backend.canUpload, text: qsTr("Import Folder…") },
+                { id: "paste", visible: backend.canUpload, text: qsTr("Paste"), shortcut: "Ctrl+V" }
+            ]
+            if (photoContextMenu.targetCompositeKey.startsWith("upload|")) {
+                // A file waiting to upload: nothing in iCloud to favorite, copy or export yet.
+                const failedUpload = backend.uploads.tileStates[photoContextMenu.targetCompositeKey.slice(7)] === "failed"
+                return [
+                    { id: "open", text: qsTr("Open"), shortcut: "Enter" },
+                    { id: "info", text: infoText, shortcut: "I" },
+                    { separator: true },
+                    { id: "retryUpload", visible: failedUpload, text: qsTr("Retry Upload") },
+                    { id: "discardUpload", visible: failedUpload, destructive: true, text: qsTr("Discard Upload") }
+                ].concat(importItems)
+            }
             const fav = backend.favoriteTarget
             const del = backend.deleteTarget
             const selected = photoContextMenu.targetFlatIndex >= 0 && backend.isSelected(photoContextMenu.targetFlatIndex)
@@ -813,7 +836,7 @@ ApplicationWindow {
                     text: qsTr("Delete…"),
                     shortcut: "Del"
                 }
-            ]
+            ].concat(importItems)
         }
 
         if (photoContextMenu.contextKind === "viewer") {
@@ -933,6 +956,20 @@ ApplicationWindow {
                 backend.toggleSelected(resolvedIdx)
         } else if (actionId === "clearSelection") {
             backend.clearSelection()
+        } else if (actionId === "import") {
+            backend.uploads.importFiles(win.uploadAlbum())
+        } else if (actionId === "importFolder") {
+            backend.uploads.importFolder(win.uploadAlbum())
+        } else if (actionId === "paste") {
+            backend.uploads.paste(win.uploadAlbum())
+        } else if (actionId === "retryUpload" || actionId === "discardUpload") {
+            const uploadId = backend.uploads.uploadIdForAsset(photoContextMenu.targetCompositeKey.slice(7))
+            if (uploadId > 0) {
+                if (actionId === "retryUpload")
+                    backend.uploads.retry([uploadId])
+                else
+                    backend.uploads.discard([uploadId])
+            }
         } else if (actionId === "delete") {
             if (gridSingle) {
                 if (resolvedIdx < 0)
@@ -945,6 +982,129 @@ ApplicationWindow {
                     return
             }
             win.promptDeleteCurrent()
+        }
+    }
+
+    // Files and folders dropped anywhere on the window go to iCloud (F3.7). A drag that started
+    // in Chitra (photos dragged out of the grid) has a source and is turned away, so a photo
+    // dropped back never uploads twice.
+    DropArea {
+        id: uploadDrop
+        objectName: "uploadDropArea"
+        anchors.fill: parent
+        z: 40
+        property int itemCount: 0
+        // The sidebar album under the pointer, if any: {albumId, title, kind}.
+        property var sidebarTarget: null
+        readonly property bool openAlbumShared: backend.activeView === "album"
+                                                && backend.sharedAlbums.some(a => a.albumId === backend.activeAlbumId)
+        function albumAt(x, y) {
+            for (const list of [userAlbumsListView, sharedAlbumsListView]) {
+                if (!list.visible)
+                    continue
+                const p = list.mapFromItem(uploadDrop, x, y)
+                if (p.x < 0 || p.y < 0 || p.x >= list.width || p.y >= list.height)
+                    continue
+                const row = list.itemAt(p.x, p.y + list.contentY)
+                if (row)
+                    return { albumId: row.modelData.albumId, title: row.modelData.title,
+                             kind: list === sharedAlbumsListView ? "shared" : (row.modelData.kind || "album"),
+                             expanded: !!row.modelData.expanded }
+            }
+            return null
+        }
+        function track(x, y) {
+            const t = albumAt(x, y)
+            if ((t ? t.albumId : "") !== (sidebarTarget ? sidebarTarget.albumId : ""))
+                sidebarTarget = t
+            // Hovering a closed folder opens it, so its albums can take the drop.
+            if (sidebarTarget && sidebarTarget.kind === "folder" && !sidebarTarget.expanded)
+                folderOpenTimer.restart()
+            else
+                folderOpenTimer.stop()
+        }
+        Timer {
+            id: folderOpenTimer
+            interval: 600
+            onTriggered: {
+                const t = uploadDrop.sidebarTarget
+                if (uploadDrop.containsDrag && t && t.kind === "folder" && !t.expanded) {
+                    backend.toggleAlbumFolder(t.albumId)
+                    uploadDrop.sidebarTarget = null
+                }
+            }
+        }
+        // Files are always copied, never moved: the source keeps its originals. An image
+        // dragged out of a web page (no file) is taken only to say why it can't be added.
+        onEntered: drag => {
+            const image = drag.formats.some(f => f.startsWith("image/"))
+            if (drag.source || !(drag.supportedActions & Qt.CopyAction) || !(drag.hasUrls || image)) {
+                drag.accepted = false
+                return
+            }
+            itemCount = drag.hasUrls ? drag.urls.length : 1
+            drag.accept(Qt.CopyAction)
+            track(drag.x, drag.y)
+        }
+        onPositionChanged: drag => track(drag.x, drag.y)
+        onExited: {
+            sidebarTarget = null
+            folderOpenTimer.stop()
+        }
+        onDropped: drop => {
+            const target = sidebarTarget
+            sidebarTarget = null
+            folderOpenTimer.stop()
+            if (drop.source || !(drop.supportedActions & Qt.CopyAction))
+                return
+            drop.accept(Qt.CopyAction)
+            // A shared album or a folder says why it can't take the files, and nothing is sent.
+            if (drop.hasUrls)
+                backend.uploads.addUrls(drop.urls, target ? target.albumId : win.uploadAlbum())
+            else
+                backend.uploads.dropWithoutFiles()
+        }
+        Rectangle {
+            objectName: "uploadDropHint"
+            visible: uploadDrop.containsDrag
+            anchors.fill: parent
+            anchors.margins: 6
+            color: "transparent"
+            radius: theme.radius
+            border.width: 2
+            border.color: theme.accent
+            Rectangle {
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 20
+                width: dropHintLabel.implicitWidth + 28
+                height: 40
+                radius: Math.max(6, Math.min(12, theme.radius + 4))
+                color: theme.accent
+                Label {
+                    id: dropHintLabel
+                    objectName: "uploadDropHintLabel"
+                    anchors.centerIn: parent
+                    font.pixelSize: 13
+                    font.bold: true
+                    color: theme.accentForeground
+                    textFormat: Text.PlainText
+                    text: {
+                        const t = uploadDrop.sidebarTarget
+                        if (!backend.canUpload)
+                            return qsTr("Adding to iCloud is unavailable")
+                        if ((t && t.kind === "shared") || (!t && uploadDrop.openAlbumShared))
+                            return qsTr("Shared albums can’t take photos from Chitra yet.")
+                        if (t && t.kind === "folder")
+                            return qsTr("Folders hold albums, not photos. Drop on an album inside it.")
+                        const album = t ? t.title : (win.uploadAlbum() !== "" ? backend.activeAlbumTitle : "")
+                        if (album !== "" && !backend.canAlbums)
+                            return qsTr("Adding to albums is unavailable")
+                        return album !== "" ? qsTr("Drop to add %Ln items to “%1”", "", uploadDrop.itemCount).arg(album)
+                                            : qsTr("Drop to add %Ln items to iCloud Photos", "", uploadDrop.itemCount)
+                    }
+                }
+            }
         }
     }
 
@@ -1311,6 +1471,7 @@ ApplicationWindow {
                             }
 
                             ListView {
+                                id: userAlbumsListView
                                 objectName: "userAlbumsList"
                                 visible: backend.userAlbums.length > 0
                                 interactive: false
@@ -1326,6 +1487,8 @@ ApplicationWindow {
                                     readonly property bool isFolder: modelData.kind === "folder"
                                     readonly property bool isActiveAlbum: backend.activeView === "album"
                                                                           && backend.activeAlbumId === modelData.albumId
+                                    readonly property bool isDropTarget: !isFolder && uploadDrop.containsDrag && uploadDrop.sidebarTarget !== null
+                                                                         && uploadDrop.sidebarTarget.albumId === modelData.albumId
                                     readonly property string coverKey: modelData.coverKey || ""
                                     property int thumbRetryRev: 0
                                     onCoverKeyChanged: thumbRetryRev = 0
@@ -1333,6 +1496,8 @@ ApplicationWindow {
                                     height: 34
                                     radius: Math.min(4, theme.radius)
                                     color: isActiveAlbum ? theme.colors.selection : "transparent"
+                                    border.width: isDropTarget ? 2 : 0
+                                    border.color: theme.accent
 
                                     Accessible.role: Accessible.Button
                                     Accessible.name: modelData.title
@@ -1411,11 +1576,19 @@ ApplicationWindow {
 
                                     MouseArea {
                                         anchors.fill: parent
-                                        onClicked: {
-                                            if (userAlbumDelegate.isFolder)
+                                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                        onClicked: mouse => {
+                                            if (mouse.button === Qt.RightButton) {
+                                                if (!userAlbumDelegate.isFolder && backend.canUpload && backend.canAlbums) {
+                                                    const p = mapToItem(null, mouse.x, mouse.y)
+                                                    albumContextMenu.albumId = userAlbumDelegate.modelData.albumId
+                                                    albumContextMenu.openAt(p.x, p.y, false, null)
+                                                }
+                                            } else if (userAlbumDelegate.isFolder) {
                                                 backend.toggleAlbumFolder(userAlbumDelegate.modelData.albumId)
-                                            else
+                                            } else {
                                                 backend.openAlbum(userAlbumDelegate.modelData.sourceId, userAlbumDelegate.modelData.albumId)
+                                            }
                                         }
                                     }
                                 }
@@ -1433,6 +1606,7 @@ ApplicationWindow {
                             }
 
                             ListView {
+                                id: sharedAlbumsListView
                                 objectName: "sharedAlbumsList"
                                 visible: backend.sharedAlbums.length > 0
                                 interactive: false
@@ -1810,6 +1984,17 @@ ApplicationWindow {
                                     visible: backend.totalCount > 0
                                     text: backend.selectedCount > 1 ? qsTr("Export Selected") : qsTr("Export")
                                     onClicked: backend.exportCurrentOrSelected()
+                                }
+
+                                SecondaryButton {
+                                    objectName: "importButton"
+                                    visible: backend.canUpload
+                                    text: qsTr("Import…")
+                                    Accessible.description: qsTr("Add photos and videos from this computer to iCloud")
+                                    ToolTip.visible: hovered
+                                    ToolTip.delay: 400
+                                    ToolTip.text: qsTr("Add photos and videos to iCloud (Ctrl+Shift+I)")
+                                    onClicked: backend.uploads.importFiles(win.uploadAlbum())
                                 }
 
                                 SecondaryButton {
@@ -2325,23 +2510,17 @@ ApplicationWindow {
                                                     }
                                                 }
 
-                                                Loader {
-                                                    active: Boolean(tile.tileData && tile.tileData.isFavorite)
+                                                // One corner badge: a placeholder's upload state, or a favorite's heart
+                                                // (a placeholder is never a favorite). Its components are shared by every
+                                                // tile, so a tile without a badge costs one inactive Loader.
+                                                TileCornerBadge {
+                                                    uploadState: tile.tileData && tile.tileData.sourceId === "upload"
+                                                        ? (backend.uploads.tileStates[tile.tileData.assetId] || "waiting") : ""
+                                                    active: uploadState !== "" || Boolean(tile.tileData && tile.tileData.isFavorite)
                                                     anchors.bottom: parent.bottom
                                                     anchors.right: parent.right
                                                     anchors.margins: 5
-                                                    sourceComponent: Rectangle {
-                                                        width: 20
-                                                        height: 20
-                                                        radius: 10
-                                                        color: "#B3000000"
-                                                        Label {
-                                                            anchors.centerIn: parent
-                                                            text: "♥"
-                                                            font.pixelSize: 11
-                                                            color: "#FFFFFF"
-                                                        }
-                                                    }
+                                                    sourceComponent: uploadState !== "" ? tileUploadBadge : tileFavoriteBadge
                                                 }
 
                                                 // Drag-out (#2): a plain drag past the threshold drags this photo, or
@@ -2350,6 +2529,8 @@ ApplicationWindow {
                                                 DragHandler {
                                                     id: tileDrag
                                                     target: null
+                                                    // A file waiting to upload is already on this computer.
+                                                    enabled: !(tile.tileData && tile.tileData.sourceId === "upload")
                                                     onActiveChanged: {
                                                         if (active && tile.flatIdx >= 0) {
                                                             dragOutGhost.begin(tile.tileData ? tile.tileData.thumbUrl : "",
@@ -3762,6 +3943,51 @@ ApplicationWindow {
             }
         }
 
+        // Undo for a batch on its way to iCloud (Q29): nothing is sent until it closes.
+        Rectangle {
+            id: uploadUndoToast
+            objectName: "uploadUndoToast"
+            visible: backend.uploads.undoText !== ""
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: noticeToast.visible ? noticeToast.top : parent.bottom
+            anchors.bottomMargin: noticeToast.visible ? 8 : 20
+            z: 20
+            width: Math.min(parent.width - 48, undoRow.implicitWidth + 24)
+            height: Math.max(40, undoRow.implicitHeight + 14)
+            radius: Math.max(6, Math.min(12, theme.radius + 4))
+            color: theme.colors.lighter_background || theme.background
+            border.width: 1
+            border.color: theme.colors.selection || theme.accent
+            HoverHandler {
+                onHoveredChanged: backend.uploads.holdUndo(hovered)
+            }
+
+            RowLayout {
+                id: undoRow
+                anchors.fill: parent
+                anchors.leftMargin: 14
+                anchors.rightMargin: 10
+                spacing: 12
+                Label {
+                    objectName: "uploadUndoText"
+                    Layout.fillWidth: true
+                    font.pixelSize: 13
+                    color: theme.foreground
+                    textFormat: Text.PlainText
+                    text: backend.uploads.undoText
+                }
+                SecondaryButton {
+                    objectName: "uploadUndoButton"
+                    implicitHeight: 28
+                    leftPadding: 10
+                    rightPadding: 10
+                    text: qsTr("Undo")
+                    Accessible.description: qsTr("Don’t add these files (Ctrl+Z)")
+                    onClicked: backend.uploads.undo()
+                }
+            }
+        }
+
         // Window-level floating toast pill for transient notices/errors (visible in both Grid and Viewer)
         Rectangle {
             id: noticeToast
@@ -4188,6 +4414,82 @@ ApplicationWindow {
         }
     }
 
+    // Folders and batches over 50 ask before anything goes to iCloud (Q29).
+    Dialog {
+        id: uploadConfirmDialog
+        objectName: "uploadConfirmDialog"
+        anchors.centerIn: Overlay.overlay
+        contentWidth: 420
+        modal: true
+        closePolicy: Popup.CloseOnEscape
+        enter: null
+        exit: null
+        title: qsTr("Add to iCloud")
+        Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        Connections {
+            target: backend.uploads
+            function onConfirmChanged() {
+                if (backend.uploads.confirmText !== "")
+                    uploadConfirmDialog.open()
+                else
+                    uploadConfirmDialog.close()
+            }
+        }
+        onOpened: uploadConfirmAddButton.forceActiveFocus(Qt.TabFocusReason)
+        onRejected: backend.uploads.confirm(false)
+
+        contentItem: ColumnLayout {
+            spacing: 12
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+            Label {
+                objectName: "uploadConfirmText"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                font.pixelSize: 13
+                font.bold: true
+                textFormat: Text.PlainText
+                text: backend.uploads.confirmText
+            }
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                font.pixelSize: 13
+                color: theme.colors.muted || theme.foreground
+                textFormat: Text.PlainText
+                text: qsTr("They upload to your iCloud Photos library and appear on your devices. The files on this computer stay where they are.")
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 4
+                spacing: 10
+                Item { Layout.fillWidth: true }
+                SecondaryButton {
+                    objectName: "uploadConfirmCancelButton"
+                    text: qsTr("Cancel")
+                    focusPolicy: Qt.StrongFocus
+                    Keys.onReturnPressed: clicked()
+                    Keys.onEnterPressed: clicked()
+                    onClicked: uploadConfirmDialog.reject()
+                }
+                PrimaryButton {
+                    id: uploadConfirmAddButton
+                    objectName: "uploadConfirmAddButton"
+                    text: qsTr("Add")
+                    focusPolicy: Qt.StrongFocus
+                    Keys.onReturnPressed: clicked()
+                    Keys.onEnterPressed: clicked()
+                    onClicked: backend.uploads.confirm(true)
+                }
+            }
+        }
+    }
+
     // Confirm moving one iCloud photo or video to Recently Deleted (F2.4).
     Dialog {
         id: deleteDialog
@@ -4540,6 +4842,8 @@ ApplicationWindow {
                             { keys: "T", action: qsTr("Switch timeline style") },
                             { keys: "F", action: qsTr("Toggle favorite photo or video (when writes are enabled)") },
                             { keys: "Del / Backspace", action: qsTr("Delete photo or video (when writes are enabled)") },
+                            { keys: "Ctrl+Shift+I / Ctrl+V", action: qsTr("Add photos to iCloud, or paste them (when writes are enabled)") },
+                            { keys: "Ctrl+Z", action: qsTr("Take back the files just added") },
                             { keys: "I", action: qsTr("Show or hide photo info; hold to peek") },
                             { keys: "Menu / Shift+F10", action: qsTr("Open context menu") },
                             { keys: "S", action: qsTr("Toggle sidebar") },
@@ -4574,6 +4878,52 @@ ApplicationWindow {
         }
     }
 
+    // A grid tile's corner badge and the two badges it shows, shared by every tile.
+    component TileCornerBadge: Loader {
+        property string uploadState
+    }
+    Component {
+        id: tileUploadBadge
+        Rectangle {
+            objectName: "tileUploadBadge"
+            readonly property string uploadState: (parent as TileCornerBadge)?.uploadState ?? ""
+            readonly property bool failed: uploadState === "failed"
+            width: 20
+            height: 20
+            radius: 10
+            color: failed ? (theme.colors.red || theme.accent) : "#B3000000"
+            Accessible.role: Accessible.StaticText
+            Accessible.name: failed ? qsTr("Upload failed")
+                : uploadState === "uploading" ? qsTr("Uploading")
+                : uploadState === "paused" ? qsTr("Upload paused") : qsTr("Waiting to upload")
+            Label {
+                anchors.centerIn: parent
+                text: parent.failed ? "!" : "↑"
+                font.pixelSize: 12
+                font.bold: true
+                color: "#FFFFFF"
+                opacity: parent.uploadState === "uploading" || parent.failed ? 1
+                       : parent.uploadState === "paused" ? 0.45 : 0.75
+                Accessible.ignored: true
+            }
+        }
+    }
+    Component {
+        id: tileFavoriteBadge
+        Rectangle {
+            width: 20
+            height: 20
+            radius: 10
+            color: "#B3000000"
+            Label {
+                anchors.centerIn: parent
+                text: "♥"
+                font.pixelSize: 11
+                color: "#FFFFFF"
+            }
+        }
+    }
+
     PhotoContextMenu {
         id: photoContextMenu
         parent: Overlay.overlay
@@ -4585,6 +4935,29 @@ ApplicationWindow {
         property int multiCount: 0
         items: opened ? win.buildContextMenuItems() : []
         onTriggered: function(actionId) { win.handleContextMenuAction(actionId) }
+    }
+
+    // An album's own ways in (Q29): its sidebar row's context menu.
+    PhotoContextMenu {
+        id: albumContextMenu
+        objectName: "albumContextMenu"
+        parent: Overlay.overlay
+        themeObj: theme
+        rightToLeft: win.rightToLeft
+        property string albumId: ""
+        items: [
+            { id: "addPhotos", text: qsTr("Add Photos…") },
+            { id: "addFolder", text: qsTr("Add Folder…") },
+            { id: "pasteIntoAlbum", text: qsTr("Paste into Album") }
+        ]
+        onTriggered: function(actionId) {
+            if (actionId === "addPhotos")
+                backend.uploads.importFiles(albumId)
+            else if (actionId === "addFolder")
+                backend.uploads.importFolder(albumId)
+            else if (actionId === "pasteIntoAlbum")
+                backend.uploads.paste(albumId)
+        }
     }
 
     // The mouse's back and forward side buttons, anywhere in the window, as in a browser.

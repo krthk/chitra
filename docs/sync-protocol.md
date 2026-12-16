@@ -41,8 +41,9 @@ A change that would break an older peer (renaming or removing anything, changing
 field's meaning) needs a new major design, not a version bump. Any change here must also
 update both ends' contract tests: `AccountMismatchTests` in `sync/tests/test_accounts.py`, `FavoriteWritesTests` in `sync/tests/test_writes.py`, `UploadQueueTests` in `sync/tests/test_uploads.py`, `SyncProtocolV2Tests` and `SyncPauseTests` in
 `sync/tests/test_server.py`, and `syncProtocolV2CapabilitiesComeFromTheSidecar` and
-`pauseSyncStopsCatalogSyncAndSurvivesRestart` in `tests/chitra_tests.cpp`, and
-`favoritePhotoAndVideoWriteAndRollback` and `otherAccountKeepsOrClearsTheLibrary` in `tests/qa_ui_tests.cpp`.
+`pauseSyncStopsCatalogSyncAndSurvivesRestart` and `uploadsShowAtOnceWaitForUndoAndRetryFailures` in
+`tests/chitra_tests.cpp`, and `favoritePhotoAndVideoWriteAndRollback`, `otherAccountKeepsOrClearsTheLibrary`
+and `uploadDropPasteImportAndUndoInTheWindow` in `tests/qa_ui_tests.cpp`.
 
 ## Commands (`chitra` → `chitra-sync`)
 
@@ -89,7 +90,7 @@ returns; pending lookups are coalesced rather than spawning unbounded workers.
 | `cancel_fetches` | `tier`, `asset_ids` | Drop queued downloads the UI no longer needs |
 | `set_favorite` | `source_id`: `icloud`, `asset_id`, `favorite` (bool) | v5. Favorite/unfavorite one photo or video; see write rules below |
 | `delete_asset` | `source_id`: `icloud`, `asset_id` | v7. Soft-delete one photo or video to iCloud Recently Deleted (`CPLAsset.isDeleted = 1`, never expunged) |
-| `upload` | `files` (each: `path`, and optional ints `capture_ms`, `tz_offset_sec`, `width`, `height`), `hold` (bool) | v8. Queue files for upload to the Personal library; see [Uploads](#uploads-v8). Replies `upload_queued` |
+| `upload` | `files` (each: `path`, and optional ints `capture_ms`, `tz_offset_sec`, `width`, `height`), `hold` (bool), optional `album_id` | v8. Queue files for upload to the Personal library, and into a user album with `album_id` (needs `canAlbums`); see [Uploads](#uploads-v8). Replies `upload_queued` |
 | `upload_release` | `upload_ids` | v8. The Undo window closed: held files may upload |
 | `upload_retry` | `upload_ids` | v8. Queue failed uploads again |
 | `upload_discard` | `upload_ids` | v8. Forget held, queued or failed uploads (Undo, Discard; never the one uploading). The files are untouched |
@@ -128,12 +129,12 @@ requests, and stops requesting further batches while hidden, paused or offline.
 | `hello` | `id`, `protocol` (the sidecar's version), `ok` | Handshake reply |
 | `favorite_result` | `id`, `source_id`, `asset_id`, `favorite`, `ok` (bool), `code` on failure | v5. One terminal result for `set_favorite`; replies echo the request identity and desired state |
 | `delete_result` | `id`, `source_id`, `asset_id`, `ok` (bool), `code` on failure | v7. One terminal result for `delete_asset`; replies echo the request identity |
-| `upload_queued` | `id`, `ok`, `uploads` (`upload_id`, `path` each, in order) or `code` (`invalid_request`, `writes_unavailable`) | v8. Reply to `upload`. Nothing is queued unless `ok` |
+| `upload_queued` | `id`, `ok`, `uploads` (`upload_id`, `path` each, in order) or `code` (`invalid_request`, `writes_unavailable`, `album_unavailable`) | v8. Reply to `upload`. Nothing is queued unless `ok` |
 | `upload_state` | `upload_id`, `path`, `state`, `code` (optional), `asset_id` (with `done` and `duplicate`) | v8. One upload changed state; see [Uploads](#uploads-v8) |
 | `capabilities` | `canFavorite`, `canHide`, `canDelete`, `canUpload`, `canAlbums` (bools) | v2. The writes the UI may offer right now. See below |
 | `auth_state` | `state`: `authenticated` \| `needs_login` \| `needs_2fa` \| `adp_blocked` \| `session_expired` \| `offline` \| `account_mismatch` \| `clearing_library` (both v6), `apple_id`, `hint` | Session state for the sign-in, 2FA and status UI. `authenticated` makes the UI start an incremental sync |
 | `sync_progress` | `zone`, `synced`, `total`, `phase`: `crawl` \| `changes` \| `albums` \| `idle` | Status-bar progress, throttled. `idle` ends a sync, including one that failed |
-| `catalog_batch` | `inserted`, `updated`, `deleted` | Committed catalog changes: a reload signal, coalesced to at most one per second (architecture.md §6) |
+| `catalog_batch` | `inserted`, `updated`, `deleted` | Committed catalog changes: a reload signal, coalesced to at most one per second (architecture.md §6). With `deleted` > 0 the UI rereads the whole view, since a new row may reuse a deleted row's rowid |
 | `library_cleared` | — | v6. Every iCloud row and cached file of the old account is gone; drop what is in memory and reload. Sent before `authenticated` |
 | `albums_updated` | — | Album metadata or membership changed. Initial/full sync publishes user album/folder and Shared Album titles before photo crawling; counts, members and covers may still be incomplete |
 | `asset_ready` | `source_id`, `asset_id`, `tier`, `cache_key`, `rel_path` | A download is in the cache at `rel_path` (relative to the cache root; the UI rejects paths that escape it) |
@@ -173,8 +174,8 @@ A capability is true only when all of these hold:
    else `writes` under `[icloud]` in `settings.ini`; off by default) and sends it with `hello`.
 2. **The session is usable**: signed in, not expired, not offline, not blocked by
    Advanced Data Protection.
-3. **The sidecar implements that write.** `canFavorite`, `canDelete` and `canUpload` are
-   implemented today. Hide and albums remain false. `WRITE_SUPPORT` in `server.py`
+3. **The sidecar implements that write.** `canFavorite`, `canDelete`, `canUpload` and
+   `canAlbums` (adding uploads to a user album) are implemented today. Hide remains false. `WRITE_SUPPORT` in `server.py`
    declares the implemented commands.
 
 When it is sent: after every `hello`, and right after every `auth_state` event. So the UI
@@ -243,6 +244,13 @@ pending work survives restarts, crashes and lost sessions.
   with an `asset_ready` like any download, so nothing downloads again. A file changed
   since it was sent isn't kept. If the read-back fails, `done` comes without the records
   and the sidecar starts an incremental sync to bring the photo in.
+- **Albums**: with `album_id`, each placeholder is also a member of that album (an
+  `album_assets` row of the `upload` source), and after upload the photo joins the album in
+  iCloud (a `CPLContainerRelation`, then an `albums_updated`). The album must be a live user
+  album of the Personal library: shared albums, folders and deleted albums refuse the whole
+  command with `album_unavailable`. A photo that iCloud stored but that couldn't join the
+  album is still `done` (or `duplicate`), with `code` `album_failed`. A duplicate joins the
+  album too.
 - **Duplicates**: a file iCloud already holds is not stored twice; `duplicate` names the
   existing asset. This is also what makes a retry safe after an unclear outcome (a
   timeout after iCloud stored the file, or a crash): the file comes back as a duplicate.

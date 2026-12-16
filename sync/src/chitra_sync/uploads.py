@@ -49,10 +49,19 @@ class Uploader:
         if files is None or type(msg.get("hold", False)) is not bool:
             self._s._emit({**reply, "ok": False, "code": "invalid_request"})
             return
-        if not self._s.capabilities()["canUpload"]:
+        album_id = msg.get("album_id")
+        if album_id is not None and (not isinstance(album_id, str) or not album_id):
+            self._s._emit({**reply, "ok": False, "code": "invalid_request"})
+            return
+        caps = self._s.capabilities()
+        if not caps["canUpload"] or (album_id and not caps["canAlbums"]):
             self._s._emit({**reply, "ok": False, "code": "writes_unavailable"})
             return
-        rows = self._s.db.enqueue_uploads(files, hold=msg.get("hold", False))
+        if album_id and not self._s.db.upload_album(album_id):
+            # Shared albums, folders and smart albums can't take photos; nor can a deleted album.
+            self._s._emit({**reply, "ok": False, "code": "album_unavailable"})
+            return
+        rows = self._s.db.enqueue_uploads(files, hold=msg.get("hold", False), album_id=album_id)
         self._s._emit({**reply, "ok": True,
                        "uploads": [{"upload_id": r["upload_id"], "path": r["path"]} for r in rows]})
         self._catalog_changed(inserted=len(rows))
@@ -179,9 +188,10 @@ class Uploader:
                 seeded = self._seed_cache(catalog_row, path, sent)
             # Through the server, so a favorite or delete confirmed meanwhile isn't undone.
             self._s._upsert_asset_batch([catalog_row])
+        album_code = self._add_to_album(row, lib, asset_id if asset is not None else "", api)
         self._s.db.remove_uploads([row["upload_id"]])
         self._catalog_changed(inserted=int(asset is not None), deleted=1)
-        self._state(row, "duplicate" if duplicate else "done", asset_id=asset_id)
+        self._state(row, "duplicate" if duplicate else "done", album_code, asset_id=asset_id)
         if seeded is not None:
             # Lets the UI keep the cache within its budget, as after any download.
             cache_key, rel_path = seeded
@@ -191,6 +201,30 @@ class Uploader:
             # Without the records the placeholder would leave a gap until the next sync: ask for one.
             self._s._sync_after_upload()
         return True
+
+
+    def _add_to_album(self, row: dict[str, Any], lib: Any, asset_id: str, api: Any) -> str:
+        """Put the photo (new, or the one iCloud already had) in the upload's album.
+
+        Returns "" or album_failed: the photo is in iCloud either way, so the upload is done.
+        """
+        from .writes import add_to_album
+
+        album_id = row.get("album_id")
+        if not album_id:
+            return ""
+        if not asset_id:  # not read back: the photo is in iCloud, but not known well enough to add
+            return "album_failed"
+        try:
+            add_to_album(lib, asset_id, album_id, authorize=lambda: self._s._api is api
+                         and self._s.capabilities()["canAlbums"] and not self._s._stop_event.is_set())
+        except Exception as exc:
+            self._s._log(f"Upload: could not add to the album: {exc}")
+            return "album_failed"
+        self._s.db.add_album_member(album_id, asset_id)
+        if self._s.db.refresh_album_summaries("icloud", [album_id])[0] > 0:
+            self._s._emit({"event": "albums_updated"})
+        return ""
 
     def _interrupted(self, row: dict[str, Any], exc: Exception, api: Any, *,
                      otherwise: str | None = None) -> bool:

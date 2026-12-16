@@ -48,8 +48,16 @@ problems show a prominent recovery action in the same menu.
 
 **Chitra is read-only by default.** Enable iCloud writes in [Configuration](#configuration)
 to favorite or unfavorite photos and videos with `F` or the viewer's heart,
-including in Shared Libraries. Hiding, deleting and uploading are planned behind
-the same switch. See the [roadmap and scope](docs/product.md) for non-goals.
+including in Shared Libraries, and to move them to Recently Deleted. The same switch
+lets you add photos and videos to iCloud: drop files or folders anywhere on the
+window, paste with `Ctrl+V`, or choose **Import…** (`Ctrl+Shift+I`). They go to the open
+album, otherwise the Library; drop on a sidebar album, or use its right-click menu
+(**Add Photos…**, **Add Folder…**, **Paste into Album**), to add to that album. They appear at
+once at their capture date and upload one at a time; `Ctrl+Z` takes a batch back
+within 5 seconds, and folders or more than 50 files ask first. Progress and failed
+uploads (with Retry and Discard) are in the sidebar's iCloud menu, and the queue
+survives restarts and lost connections. Hiding is planned behind the same switch.
+See the [roadmap and scope](docs/product.md) for non-goals.
 
 ## Getting started
 
@@ -276,6 +284,9 @@ and double-click to switch between fit and full detail.
 | `Ctrl+S` | Export original photo(s) |
 | `F` | Favorite/unfavorite the current photo or video (iCloud writes enabled) |
 | `Del` / `Backspace` | Move the current photo or video to iCloud Recently Deleted after confirmation (iCloud writes enabled) |
+| `Ctrl+Shift+I` / drop files on the window | Add photos and videos to iCloud (iCloud writes enabled) |
+| `Ctrl+V` | Add the copied photo or files to iCloud (iCloud writes enabled) |
+| `Ctrl+Z` | Take back the files just added, before they upload |
 | `Right-click` / `Menu` / `Shift+F10` | Open context menu on a photo in the gallery or viewer |
 | `R` | Refresh library (incremental sync) |
 | `Shift+R` | Pause or resume library updates (also in the sidebar's iCloud menu) |
@@ -299,7 +310,7 @@ Settings live in `~/.local/share/chitra/settings.ini`. They will move to `~/.con
 | `[cache]` `limit_gb=20` | | A fixed cache limit instead of Auto. If the disk runs low, Chitra still uses less |
 | `[cache]` `prepare_previews=false` | | Disable background low-res preview preparation for uncached photos |
 | `[map]` `tile_url=…` | `CHITRA_MAP_TILE_URL` | Use your own map tile server instead of the bundled map |
-| `[icloud]` `writes=true` | `CHITRA_ICLOUD_WRITES=1` | Allow changes to iCloud: favoriting and moving a photo to Recently Deleted. Off by default |
+| `[icloud]` `writes=true` | `CHITRA_ICLOUD_WRITES=1` | Allow changes to iCloud: favoriting, moving a photo to Recently Deleted, and adding photos. Off by default |
 | | `CHITRA_OFFLINE=1` | Start offline without launching `chitra-sync` |
 | | `CHITRA_SYNC_BIN=/path/to/chitra-sync` | Override the path to the `chitra-sync` sidecar binary |
 

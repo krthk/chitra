@@ -96,9 +96,10 @@ PROTOCOL_VERSION = 8
 # The iCloud writes the UI can offer, in the order of the `capabilities` event.
 CAPABILITY_KEYS = ("canFavorite", "canHide", "canDelete", "canUpload", "canAlbums")
 # Which writes this sidecar has a command for. A capability is only ever reported true
-# for a write it can actually perform (favorite #23, single-asset delete #24, upload #236;
-# hide and albums remain unavailable).
-WRITE_SUPPORT: dict[str, bool] = {key: key in ("canFavorite", "canDelete", "canUpload") for key in CAPABILITY_KEYS}
+# for a write it can actually perform (favorite #23, single-asset delete #24, upload #236,
+# adding uploads to an album #237; hide remains unavailable).
+WRITE_SUPPORT: dict[str, bool] = {key: key in ("canFavorite", "canDelete", "canUpload", "canAlbums")
+                                  for key in CAPABILITY_KEYS}
 
 # F0.8b scale limits (measured with sync/tests/scale_harness.py at 300k assets).
 # Each crawl page after the first starts this many ranks before the last one stored,

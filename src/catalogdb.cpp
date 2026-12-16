@@ -345,7 +345,7 @@ QVector<QPair<int, int>> CatalogDb::loadDayCounts(const CatalogFilter &filter) c
             "SELECT a.local_day, COUNT(*) "
             "FROM album_assets aa "
             "CROSS JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id "
-            "WHERE aa.source_id = ?3 AND aa.album_id = ?4 AND a.is_deleted = 0 AND a.is_hidden = 0 "
+            "WHERE aa.source_id IN (?3, 'upload') AND aa.album_id = ?4 AND a.is_deleted = 0 AND a.is_hidden = 0 "
             "GROUP BY a.local_day ORDER BY a.local_day DESC;");
     } else {
         const bool hasShared = hasSharedAlbumsSourceLocked();
@@ -407,6 +407,7 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
         "FROM assets a "
         "LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id ");
     if (filter.isAlbum()) {
+        // Files waiting to upload into the album are members too, as 'upload' placeholders.
         // An album reads its memberships first and each asset by primary key; CROSS JOIN
         // keeps SQLite from walking the whole library index instead (see listAlbums).
         sql = QStringLiteral(
@@ -418,7 +419,7 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
             "FROM album_assets aa "
             "CROSS JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id "
             "LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id "
-            "WHERE aa.source_id = ?3 AND aa.album_id = ?4 AND a.is_deleted = 0 AND a.is_hidden = 0");
+            "WHERE aa.source_id IN (?3, 'upload') AND aa.album_id = ?4 AND a.is_deleted = 0 AND a.is_hidden = 0");
         if (afterRowid >= 0)
             sql += QStringLiteral(" AND a.rowid > ?2");
     } else {
@@ -518,6 +519,37 @@ std::optional<LightAsset> CatalogDb::getAsset(const QString &sourceId, const QSt
     return result;
 }
 
+QString CatalogDb::uploadPath(const QString &placeholderId) const {
+    QMutexLocker locker(&m_mutex);
+    bool ok = false;
+    const qint64 uploadId = placeholderId.startsWith(QLatin1Char('u')) ? placeholderId.mid(1).toLongLong(&ok) : 0;
+    if (!m_db || !ok)
+        return {};
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "SELECT path FROM upload_queue WHERE upload_id = ?1;", -1, &stmt, nullptr) != SQLITE_OK)
+        return {};
+    sqlite3_bind_int64(stmt, 1, uploadId);
+    QString path;
+    if (sqlite3_step(stmt) == SQLITE_ROW)
+        path = QString::fromUtf8(reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0)));
+    sqlite3_finalize(stmt);
+    return path;
+}
+
+QVector<std::tuple<qint64, QString, QString, QString>> CatalogDb::pendingUploads() const {
+    QMutexLocker locker(&m_mutex);
+    QVector<std::tuple<qint64, QString, QString, QString>> out;
+    sqlite3_stmt *stmt = nullptr;
+    if (!m_db || sqlite3_prepare_v2(m_db, "SELECT upload_id, path, state, error_code FROM upload_queue ORDER BY upload_id;",
+                                    -1, &stmt, nullptr) != SQLITE_OK)
+        return out;
+    const auto text = [stmt](int col) { return QString::fromUtf8(reinterpret_cast<const char *>(sqlite3_column_text(stmt, col))); };
+    while (sqlite3_step(stmt) == SQLITE_ROW)
+        out.push_back({sqlite3_column_int64(stmt, 0), text(1), text(2), text(3)});
+    sqlite3_finalize(stmt);
+    return out;
+}
+
 int CatalogDb::countAssets(const QString &sourceFilter, bool favoritesOnly) const {
     CatalogFilter filter;
     filter.sourceId = sourceFilter;
@@ -573,7 +605,7 @@ int CatalogDb::countAlbumAssets(const CatalogFilter &filter) const {
     const char *sql =
         "SELECT COUNT(*) FROM album_assets aa "
         "CROSS JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id "
-        "WHERE aa.source_id = ?1 AND aa.album_id = ?2 AND a.is_deleted = 0 AND a.is_hidden = 0;";
+        "WHERE aa.source_id IN (?1, 'upload') AND aa.album_id = ?2 AND a.is_deleted = 0 AND a.is_hidden = 0;";
     sqlite3_stmt *stmt = nullptr;
     if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
         return 0;

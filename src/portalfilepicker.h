@@ -18,18 +18,20 @@ public:
 
     void pickDirectory(const QString &title) override;
     void saveFile(const QString &title, const QString &suggestedName) override;
+    void openFiles(const QString &title) override;
 
 private slots:
     void onPortalResponse(uint response, const QVariantMap &results);
 
 private:
+    enum class Mode { Directory, Save, Files };
     void startRequest(const QString &method, const QString &title,
-                      const QVariantMap &options, bool isSave);
+                      const QVariantMap &options, Mode mode);
     void cleanupPending(bool closeRemote = false);
 
     QDBusServiceWatcher m_watcher;
     QString m_pendingPath;
-    bool m_pendingIsSave = false;
+    Mode m_pendingMode = Mode::Directory;
     int m_tokenCounter = 0;
 };
 
