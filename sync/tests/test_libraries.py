@@ -83,6 +83,11 @@ class CloudKitHosts:
         elif endpoint == "changes/zone":
             reply = {"zones": [{"zoneID": z["zoneID"], "syncToken": "tok-next", "moreComing": False, "records": []}
                                for z in body["zones"]]}
+        elif endpoint == "records/lookup":
+            # By name, as stored: never behind, unlike the album listing's index.
+            reply = {"records": [self.albums.get(r["recordName"]) or {"recordName": r["recordName"],
+                                                                       "serverErrorCode": "NOT_FOUND"}
+                                 for r in body["records"]]}
         elif endpoint == "records/query":
             listing = body["query"]["recordType"] == "CPLAlbumByPositionLive"
             reply = {"records": list(self.albums.values()) if listing else []}
@@ -206,7 +211,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.assertEqual(self.album_titles(), [(reply["album_id"], "Trip")])
         self.assertTrue(self.events("albums_updated"))
         # What the reply lacked, by field name and nothing else.
-        self.assertIn("lacks or differs in: isDeleted)", self.err.getvalue())
+        self.assertIn("reply lacked or differed in isDeleted; found the album stored as sent", self.err.getvalue())
         self.assertNotIn(reply["album_id"], self.err.getvalue())
 
         # Files dropped on it join it in iCloud. Only the upload itself is stood in for.
@@ -234,29 +239,41 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
                                                 (reply["album_id"],)).fetchall()
         self.assertEqual([tuple(m) for m in members], [("A_new",)])
 
-    def test_an_unclear_reply_fails_unless_exactly_one_new_album_has_the_title(self) -> None:
-        cases = {
-            "not listed": lambda h: setattr(h, "album_create_lost", True),
-            "two new with the title": lambda h: setattr(h, "on_album_create", lambda: h.album("OTHER", "Trip")),
-            "only another title": lambda h: (setattr(h, "album_create_lost", True),
-                                             setattr(h, "on_album_create", lambda: h.album("OTHER", "Trips"))),
+    def test_an_unclear_reply_is_settled_by_the_record_name_sent(self) -> None:
+        cases = {  # name: (arrange, created)
+            # Same title, made elsewhere meanwhile: the listing can't tell the two apart; the name can.
+            "another album with the title": (lambda h: setattr(h, "on_album_create", lambda: h.album("OTHER", "Trip")),
+                                             True),
+            "not stored": (lambda h: setattr(h, "album_create_lost", True), False),
+            "not stored, another with the title": (lambda h: (setattr(h, "album_create_lost", True), setattr(
+                h, "on_album_create", lambda: h.album("OTHER", "Trip"))), False),
         }
-        for name, arrange in cases.items():
+        for name, (arrange, created) in cases.items():
             with self.subTest(name):
                 self.hosts.albums.clear()
-                self.hosts.requests.clear()
                 self.hosts.album_create_lost = False
                 self.hosts.on_album_create = lambda: None
                 self.hosts.album_fields_omitted = {"isDeleted"}
                 arrange(self.hosts)
                 self.srv._ensure_libraries()
+                self.hosts.requests.clear()
                 self.out.seek(0)
                 self.out.truncate()
+                with self.srv.db._lock:
+                    self.srv.db._conn.execute("DELETE FROM albums")
+                    self.srv.db._conn.commit()
                 reply = self.create_album("Trip")
-                self.assertEqual((reply["ok"], reply["code"]), (False, "album_create_failed"))
-                self.assertEqual(len(self.hosts.sent("/records/modify")), 1)  # never retried
-                self.assertEqual(self.album_titles(), [])
-                self.assertFalse(self.events("albums_updated"))
+                (sent,) = [b["operations"][0]["record"]["recordName"] for _, b in self.hosts.sent("/records/modify")]
+                if created:
+                    self.assertEqual((reply["ok"], reply["album_id"]), (True, sent))
+                    self.assertEqual(self.album_titles(), [(sent, "Trip")])
+                else:
+                    self.assertEqual((reply["ok"], reply["code"]), (False, "album_create_failed"))
+                    self.assertEqual(self.album_titles(), [])
+                    self.assertFalse(self.events("albums_updated"))
+                lookups = [[r["recordName"] for r in b["records"]] for _, b in self.hosts.sent("/records/lookup")]
+                self.assertEqual(lookups, [[sent]])
+                self.assertEqual(self.hosts.album_listings(), 0)
 
     def test_a_rejected_create_is_not_looked_for(self) -> None:
         self.hosts.album_create_error = "BAD_REQUEST"
@@ -264,7 +281,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.hosts.requests.clear()
         reply = self.create_album("Trip")
         self.assertEqual((reply["ok"], reply["code"]), (False, "album_create_failed"))
-        self.assertEqual(self.hosts.album_listings(), 1)  # the listing before the create only
+        self.assertEqual([ep for _, ep, _ in self.hosts.requests], ["/records/modify"])
         self.assertEqual(self.album_titles(), [])
 
     def test_a_catalog_synced_before_continues_from_its_token(self) -> None:
