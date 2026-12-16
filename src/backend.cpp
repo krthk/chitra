@@ -141,7 +141,7 @@ void Backend::initialize(bool autoStartICloud) {
                                            : config::load(m_opts.configPath, iniPath);
     m_icloudWrites = m_config.value(QStringLiteral("icloud.writes")).toBool();
     m_cacheLimitFixedBytes = cachelimit::fixedBytes(m_config.value(QStringLiteral("cache.limit_gb")));
-    m_cacheLimitUnknown = m_config.readFailed && !m_cacheLimitFixedBytes; // settings.ini may still say
+    m_cacheLimitUnknown = m_config.readFailed;
     for (const QString &line : std::as_const(m_config.log))
         appendDebugLog(line);
     if (!m_opts.configPath.isEmpty()) {
@@ -1640,6 +1640,12 @@ CacheLimit cacheLimitFor(const std::optional<qint64> &fixedBytes, const QString 
 }
 } // namespace
 
+// While config.toml can't be read, the user's limit isn't known and Auto could be far
+// below it: only the low-disk guard evicts, under the largest limit there can be.
+std::optional<qint64> Backend::enforcedLimitBytes() const {
+    return m_cacheLimitUnknown ? cachelimit::fixedBytes(cachelimit::kMaxFixedGb) : m_cacheLimitFixedBytes;
+}
+
 void Backend::scheduleCacheLimitEnforce() {
     if (!m_budgetTimer.isActive())
         m_budgetTimer.start();
@@ -1650,7 +1656,7 @@ void Backend::scheduleCacheLimitEnforce() {
 // a pass is one read of cache_entries on its own connection and one statvfs.
 void Backend::runCacheLimitEnforce() {
     // The demo's media can't be fetched again: nothing of it is ever evicted.
-    if (!m_db.isOpen() || m_opts.demo || m_cacheLimitUnknown)
+    if (!m_db.isOpen() || m_opts.demo)
         return;
     if (m_budgetEnforceRunning) {
         m_budgetEnforcePending = true;
@@ -1662,7 +1668,7 @@ void Backend::runCacheLimitEnforce() {
     QPointer<Backend> self(this);
     const QString dbPath = m_db.dbPath();
     const QString cacheRoot = m_cache.cacheRoot();
-    const std::optional<qint64> fixedLimit = m_cacheLimitFixedBytes;
+    const std::optional<qint64> fixedLimit = enforcedLimitBytes();
     const QString settingsPath = QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini"));
     const std::atomic<bool> *stopping = &m_stopping; // ~Backend waits for m_ioPool
     m_ioPool.start([self, locker, dbPath, cacheRoot, settingsPath, fixedLimit, stopping] {
@@ -1726,7 +1732,7 @@ void Backend::clearOriginalsCache() {
     QPointer<Backend> self(this);
     const QString dbPath = m_db.dbPath();
     const QString cacheRoot = m_cache.cacheRoot();
-    const std::optional<qint64> fixedLimit = m_cacheLimitFixedBytes;
+    const std::optional<qint64> fixedLimit = enforcedLimitBytes();
     m_ioPool.start([self, locker, dbPath, cacheRoot, fixedLimit] {
         if (!self)
             return;
@@ -1753,7 +1759,7 @@ void Backend::refreshCacheStats() {
     QPointer<Backend> self(this);
     const QString dbPath = m_db.dbPath();
     const QString cacheRoot = m_cache.cacheRoot();
-    const std::optional<qint64> fixedLimit = m_cacheLimitFixedBytes;
+    const std::optional<qint64> fixedLimit = enforcedLimitBytes();
     m_ioPool.start([self, locker, dbPath, cacheRoot, fixedLimit] {
         const ThumbnailDiskUsage usage = ThumbnailCap::measure(dbPath);
         const CacheLimit limit = cacheLimitFor(fixedLimit, cacheRoot, usage);
@@ -3664,7 +3670,8 @@ void Backend::saveSetting(const QString &id, const QVariant &value) {
             if (!self)
                 return;
             if (!saved) {
-                self->setError(error);
+                self->appendDebugLog(error);
+                self->setError(tr("Couldn't save the setting to config.toml. Diagnostics (D) has details."));
                 return;
             }
             // Read the file again once saved: a read this change discarded may have carried

@@ -387,5 +387,6 @@
   "Set by %1 in the environment, so it can't be changed here.": "Set by %1 in the environment, so it can't be changed here.",
   "Storage": "Storage",
   "Takes effect the next time Chitra starts.": "Takes effect the next time Chitra starts.",
-  "iCloud": "iCloud"
+  "iCloud": "iCloud",
+  "Couldn't save the setting to config.toml. Diagnostics (D) has details.": "Couldn't save the setting to config.toml. Diagnostics (D) has details."
 }

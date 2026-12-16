@@ -420,20 +420,23 @@ parsing, validation and saving all read it. Precedence is **environment variable
   so it is a build dependency only. A value Chitra can't use (wrong type, out of range,
   unknown key) is logged to Diagnostics with its line number, the setting falls back to
   its default, and a notice says so. A syntax error means none of the file is used: like
-  a file that can't be read, the settings in force stay (at startup, nothing is evicted
-  until the cache limit is known). The app always starts.
+  a file that can't be read (a folder anywhere on its path that can't be entered, or text
+  that isn't UTF-8, counts too), the settings in force stay. At startup that means the
+  defaults, with the cache evicted only by the low-disk guard until the limit is known.
+  The app always starts.
 - **Saving.** A setting changed in the app is saved off the GUI thread by changing only
   that line (toml++ says where its value is), or adding one under its table, so comments
   and order survive; a value equal to the default removes the line. Saves go through a
   temporary file and rename (`QSaveFile`, which follows a symlinked file), so an
   interrupted save leaves the old file whole. A file with a syntax error is never
   edited, and an edit is saved only if reading the result back gives the setting its new
-  value. A save from the app also retires that setting's old `settings.ini` key. Saves
-  and reloads take turns, and a value not saved yet still counts.
+  value. A save from the app also retires that setting's old `settings.ini` key, and
+  fails (to be retried) if it can't. Saves and reloads take turns, and a value not saved
+  yet still counts. The toast says the save failed; Diagnostics has the details.
 - **Live edits.** A watch on the file and its directory (editors save by renaming a new
   file over the old one) reloads it off the GUI thread; only the newest read is applied,
   and none that started before a change made in the app. A file that can't be read keeps
-  the settings in force; if it can't be read at startup, nothing is evicted until it can.
+  the settings in force.
   The cache limit applies at once (Preferences and Diagnostics follow it); the other
   settings at the next start, which Preferences says.
 - **Preferences.** `PreferencesSheet.qml`, an in-window sheet (Q31) that Main.qml
@@ -447,9 +450,12 @@ parsing, validation and saving all read it. Precedence is **environment variable
   `settings.ini` move into `config.toml` once: keys the file doesn't set yet are added,
   and each leaves `settings.ini` only after the file holding it is saved (a line the user
   already wrote for it, even one of the wrong type, decides). If the save fails, the
-  result wouldn't read back as those values, or the file can't be read or has a syntax
-  error, nothing is removed and the old values still apply; the move is tried again
-  whenever the file changes. `settings.ini` keeps internal state only.
+  result wouldn't read back as those values, nothing is removed and the old values still
+  apply. If the file can't be read or has a syntax error, nothing is removed either, but
+  the old values don't apply meanwhile: the file may have changed them since (an old
+  `writes = true` must not come back). If `settings.ini` can't be changed after a move,
+  a warning says so. The move is tried again whenever the file changes.
+  `settings.ini` keeps internal state only.
 
 > **Important CloudKit Rule:** Signed asset download URLs from `cvws.icloud-content.com` expire. `MASTERS` stores `recordName` and file checksums, **never** persisted signed URLs. On any `4xx` fetch failure, `chitra-sync` re-queries `records/lookup` for fresh URLs and retries once.
 

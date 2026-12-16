@@ -299,11 +299,14 @@ QString withValue(const QString &text, const QString &id, const QVariant &value)
 QString readText(const QString &path, QString *error) {
     QFile file(path);
     if (!file.exists()) {
-        // Missing for good, or only out of reach in a folder it can't enter: the latter is
-        // a read failure, never "no settings". (A link to nothing fails to open below.)
-        const QFileInfo dir(QFileInfo(path).absolutePath());
+        // Missing for good, or only out of reach behind a folder that can't be entered
+        // (any of them, up to the first that exists): the latter is a read failure, never
+        // "no settings". (A link to nothing fails to open below.)
+        QFileInfo dir(QFileInfo(path).absolutePath());
+        while (!dir.exists() && dir.absolutePath() != dir.absoluteFilePath())
+            dir = QFileInfo(dir.absolutePath());
         if (error && dir.exists() && !dir.isExecutable())
-            *error = QStringLiteral("Couldn't read %1: its folder can't be opened").arg(path);
+            *error = QStringLiteral("Couldn't read %1: a folder on its path can't be opened").arg(path);
         return {};
     }
     if (!file.open(QIODevice::ReadOnly)) {
@@ -386,9 +389,12 @@ Values load(const QString &path, const QString &iniPath) {
         }
     }
     Values out = resolve(movedOk ? text : original);
-    // Not moved yet: settings.ini's values still apply, so a fixed cache limit doesn't
-    // turn into Auto (and evict) over a permission problem. The environment still wins.
-    if (!movedOk) {
+    // Not moved yet, though config.toml was read: settings.ini's values still apply, so a
+    // fixed cache limit doesn't turn into Auto (and evict) over a permission problem. A
+    // file that can't be read decides nothing, and neither does settings.ini meanwhile: it
+    // could say what config.toml since changed (writes = true turned off), so the defaults
+    // apply and the old keys wait. The environment still wins.
+    if (!movedOk && canSave) {
         for (auto it = fromOld.cbegin(); it != fromOld.cend(); ++it) {
             const Setting *setting = find(it.key());
             if (!setting->env || qEnvironmentVariable(setting->env).trimmed().isEmpty())
