@@ -1278,12 +1278,20 @@ class SyncServer:
         successor._emit_sync_progress("", 0, 0, "idle", force=True)
         return successor
 
-    def _open_session(self, api: Any, *, replace_library: bool = False) -> None:
-        """Last step of every sign-in: go online, unless this library is someone else's."""
+    def _open_session(self, api: Any, guard: SessionGuard | None, *, replace_library: bool = False) -> None:
+        """Last step of every sign-in: go online, unless this library is someone else's.
+
+        ``guard`` is the claim the sign-in started under; a newer sign-in has taken over if
+        it isn't current any more, and this one opens nothing.
+        """
+        with self._state_lock:
+            if self._session_guard is not guard or self._retired:
+                return
         mine = self.db.claim_library(_account_id(api), redact_email(self._apple_id), replace=replace_library)
         with self._session_lock:
             with self._state_lock:
-                guard = self._session_guard
+                if self._session_guard is not guard or self._retired:
+                    return
                 self._api = api if mine else None
                 self._mismatched_api = None if mine else api
                 self._unverified_api = None
@@ -1311,17 +1319,32 @@ class SyncServer:
         try:
             self._ensure_libraries()
         except Exception as exc:
-            with self._session_lock:  # no sign-in starts or opens between this check and the report
-                with self._state_lock:
-                    current = self._api is api and self._session_guard is guard and not self._retired
-                if not current:  # a sign-in started, or signed out, meanwhile: not this session's to report
-                    return
-                if isinstance(exc, PyiCloudPCSTimeoutException):
-                    self._emit_adp_blocked()
-                elif _is_auth_error(exc):
-                    self._emit_session_expired()
-                else:  # offline or a glitch: the next sync or write tries again, and reports it
-                    self._log(f"Library discovery after sign-in failed: {exc}")
+            if not self._report_discovery_failure(api, guard, exc):
+                # offline or a glitch: the next sync or write tries again, and reports it
+                self._log(f"Library discovery after sign-in failed: {exc}")
+
+    def _current_session(self) -> tuple[Any, SessionGuard | None]:
+        with self._state_lock:
+            return self._api, self._session_guard
+
+    def _report_discovery_failure(self, api: Any, guard: SessionGuard | None, exc: Exception) -> bool:
+        """End the session a discovery failed for, if ``exc`` says to; whether it did.
+
+        Only while that session is still current: a sign-in that started meanwhile has its own
+        state to report, and the check and the report take turns with it.
+        """
+        if not (isinstance(exc, PyiCloudPCSTimeoutException) or _is_auth_error(exc)):
+            return False
+        with self._session_lock:
+            with self._state_lock:
+                current = self._api is api and self._session_guard is guard and not self._retired
+            if not current:
+                return True  # not this session's to report
+            if isinstance(exc, PyiCloudPCSTimeoutException):
+                self._emit_adp_blocked()
+            else:
+                self._emit_session_expired()
+        return True
 
     def _do_clear_library(self) -> SyncServer | None:
         """The user chose to replace the other account's library with the new one's."""
@@ -1345,7 +1368,7 @@ class SyncServer:
             self.db.clear_icloud_library()
             self._delete_cached_files()
             self._emit({"event": "library_cleared"})
-            self._open_session(api, replace_library=True)
+            self._open_session(api, self._session_guard, replace_library=True)
             self._clearing = False
         except Exception as exc:
             if self._stop_event.is_set():
@@ -1423,7 +1446,7 @@ class SyncServer:
                     return
                 _configure_session_pool(candidate)
                 self._log(f"Resumed cached iCloud session for {resolved}")
-                self._open_session(candidate)
+                self._open_session(candidate, guard)
                 return
         except PyiCloudPCSTimeoutException as exc:
             state, hint = "adp_blocked", redact_text(f"Advanced Data Protection web access timed out: {exc}")
@@ -1512,11 +1535,11 @@ class SyncServer:
             })
             return
 
-        self._open_session(api)
+        self._open_session(api, guard)
 
     def _do_auth_2fa(self, code: str) -> None:
         with self._state_lock:
-            api = self._unverified_api
+            api, guard = self._unverified_api, self._session_guard
         if api is None:
             self._auth_ready.clear()
             self._emit_auth_state({"event": "auth_state", "state": "needs_login", "hint": "Sign in first."})
@@ -1545,7 +1568,7 @@ class SyncServer:
             self._emit_auth_state({"event": "auth_state", "state": "needs_2fa", "apple_id": self._apple_id, "hint": ""})
             return
 
-        self._open_session(api)
+        self._open_session(api, guard)
 
     def _start_sync(self, *, mode: str) -> None:
         with self._state_lock:
@@ -1607,32 +1630,40 @@ class SyncServer:
                 with self._state_lock:
                     if self._libraries:
                         return dict(self._libraries)
-            with self._state_lock:
-                api = self._api
-            if api is None:
-                return {}
-            photos = api.photos
-            before = self.capabilities()
-            libs = _discover_libraries(photos)
-            shared_stream = getattr(photos, "_shared_library", None)
-            if shared_stream is None:
-                for candidate in libs.values():
-                    if type(candidate).__name__ == "PhotoStreamLibrary":
-                        shared_stream = candidate
-                        break
-            cloudkit_libs = {
-                k: v
-                for k, v in libs.items()
-                if type(v).__name__ != "PhotoStreamLibrary" and hasattr(v, "all")
-            }
-            with self._state_lock:
-                if self._api is not api:  # signed in again meanwhile: these are the old session's
-                    return {}
-                self._libraries = cloudkit_libs
-                self._shared_stream_lib = shared_stream
-            if self.capabilities() != before:  # the libraries decide canAlbums
-                self._emit_capabilities()
-            return dict(cloudkit_libs)
+            while True:
+                libs = self._discover_for_current_session()
+                if libs is not None:
+                    return libs
+
+    def _discover_for_current_session(self) -> dict[str, Any] | None:
+        """Discover and publish the current session's libraries; None if a sign-in replaced it
+        meanwhile, so the caller (a sync, say) discovers again for the new one."""
+        with self._state_lock:
+            api = self._api
+        if api is None:
+            return {}
+        photos = api.photos
+        before = self.capabilities()
+        libs = _discover_libraries(photos)
+        shared_stream = getattr(photos, "_shared_library", None)
+        if shared_stream is None:
+            for candidate in libs.values():
+                if type(candidate).__name__ == "PhotoStreamLibrary":
+                    shared_stream = candidate
+                    break
+        cloudkit_libs = {
+            k: v
+            for k, v in libs.items()
+            if type(v).__name__ != "PhotoStreamLibrary" and hasattr(v, "all")
+        }
+        with self._state_lock:
+            if self._api is not api:  # signed in again meanwhile: these are the old session's
+                return None
+            self._libraries = cloudkit_libs
+            self._shared_stream_lib = shared_stream
+        if self.capabilities() != before:  # the libraries decide canAlbums
+            self._emit_capabilities()
+        return dict(cloudkit_libs)
 
     def _get_shared_stream_library(self) -> Any | None:
         with self._state_lock:
@@ -1945,18 +1976,11 @@ class SyncServer:
             self._favorite_overrides.clear()
             self._deleted_overrides.clear()
         try:
+            api, guard = self._current_session()
             try:
                 libs = self._ensure_libraries(force_refresh=True)
-            except PyiCloudPCSTimeoutException:
-                self._emit_adp_blocked()
-                return
-            except PyiCloudAuthRequiredException:
-                self._emit_session_expired()
-                return
             except Exception as exc:
-                if _is_auth_error(exc):
-                    self._emit_session_expired()
-                else:
+                if not self._report_discovery_failure(api, guard, exc):
                     self._emit({"event": "error", "code": "network", "message": redact_text(f"Sync discovery failed: {exc}")})
                 return
 
