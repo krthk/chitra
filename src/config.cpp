@@ -8,6 +8,7 @@
 #include <QSaveFile>
 #include <QSet>
 #include <QSettings>
+#include <QStringDecoder>
 
 #include <cmath>
 #include <optional>
@@ -227,9 +228,9 @@ void readValue(const QString &line, qsizetype pos, Line *out, Span *span) {
         static const QRegularExpression token(QStringLiteral(R"(^[^\s#]+)"));
         const QString word = token.match(rest.toString()).captured(0); // matchView needs Qt 6.5
         end = pos + word.size();
-        // TOML's grammar: an underscore sits between two digits.
+        // TOML's grammar: an underscore sits between two digits, and no leading zeros.
         static const QRegularExpression number(
-            QStringLiteral(R"(^[+-]?\d+(_\d+)*(\.\d+(_\d+)*)?([eE][+-]?\d+(_\d+)*)?$)"));
+            QStringLiteral(R"(^[+-]?(0|[1-9]\d*(_\d+)*)(\.\d+(_\d+)*)?([eE][+-]?\d+(_\d+)*)?$)"));
         if (word == u"true" || word == u"false") {
             out->value = word == u"true";
         } else if (number.match(word).hasMatch()) {
@@ -537,6 +538,10 @@ QString withValue(const QString &text, const QString &id, const QVariant &value)
         lines.insert(insertAt, id + QStringLiteral(" = ") + serialize(*setting, value));
         return lines.join(u'\n');
     }
+    // A value already named like the table (cache = { … }): a [table] would redefine it.
+    for (qsizetype i = 0; i < scanned.size() && scanned.at(i).kind != Line::Table; ++i)
+        if (scanned.at(i).kind == Line::Value && scanned.at(i).id == table)
+            return text;
     QString out = text;
     if (!out.isEmpty() && !out.endsWith(u'\n'))
         out += u'\n';
@@ -547,8 +552,14 @@ QString withValue(const QString &text, const QString &id, const QVariant &value)
 
 QString readText(const QString &path, QString *error) {
     QFile file(path);
-    if (!file.exists())
+    if (!file.exists()) {
+        // Missing for good, or only out of reach in a folder it can't enter: the latter is
+        // a read failure, never "no settings". (A link to nothing fails to open below.)
+        const QFileInfo dir(QFileInfo(path).absolutePath());
+        if (error && dir.exists() && !dir.isExecutable())
+            *error = QStringLiteral("Couldn't read %1: its folder can't be opened").arg(path);
         return {};
+    }
     if (!file.open(QIODevice::ReadOnly)) {
         if (error)
             *error = QStringLiteral("Couldn't read %1: %2").arg(path, file.errorString());
@@ -560,7 +571,16 @@ QString readText(const QString &path, QString *error) {
             *error = QStringLiteral("Couldn't read %1: %2").arg(path, file.errorString());
         return {};
     }
-    return QString::fromUtf8(bytes);
+    // Text that isn't UTF-8 would come back with replacement characters, and a save would
+    // write those over what the user had.
+    QStringDecoder utf8(QStringDecoder::Utf8);
+    QString text = utf8(bytes);
+    if (utf8.hasError()) {
+        if (error)
+            *error = QStringLiteral("Couldn't read %1: it isn't UTF-8 text").arg(path);
+        return {};
+    }
+    return text;
 }
 
 Values load(const QString &path, const QString &iniPath) {
@@ -635,13 +655,21 @@ bool Writer::flush(QString *error) {
     return flushLocked(error);
 }
 
-Values Writer::reload(const QString &iniPath) {
+Values Writer::reload() {
     // Under the same lock as saves: a read never sees the file halfway through a save or
     // before a change the app has already made, and the settings.ini move never races one.
     QMutexLocker fileLock(&m_fileMutex);
     QString error;
     flushLocked(&error);
-    return load(m_path, iniPath);
+    Values out = load(m_path, m_iniPath);
+    // A choice made in the app that couldn't be saved yet still stands.
+    QMutexLocker lock(&m_pendingMutex);
+    for (auto it = m_pending.cbegin(); it != m_pending.cend(); ++it) {
+        const Setting *setting = find(it.key());
+        if (!setting->env || qEnvironmentVariable(setting->env).trimmed().isEmpty())
+            out.values.insert(it.key(), isDefault(*setting, it.value()) ? setting->defaultValue : it.value());
+    }
+    return out;
 }
 
 bool Writer::flushLocked(QString *error) {
@@ -660,8 +688,17 @@ bool Writer::flushLocked(QString *error) {
         text = withValue(text, it.key(), it.value());
         safe = safe && holds(text, it.key(), it.value());
     }
-    if (readError.isEmpty() && safe && (text == before || saveText(m_path, text, error)))
+    if (readError.isEmpty() && safe && (text == before || saveText(m_path, text, error))) {
+        // The choice is in config.toml now: an old settings.ini key for it, left by a move
+        // that couldn't finish, must not bring the old value back.
+        if (!m_iniPath.isEmpty() && QFileInfo::exists(m_iniPath)) {
+            QSettings ini(m_iniPath, QSettings::IniFormat);
+            for (auto it = pending.cbegin(); it != pending.cend(); ++it)
+                ini.remove(QString(it.key()).replace(u'.', u'/'));
+            ini.sync();
+        }
         return true;
+    }
     if (error && !readError.isEmpty())
         *error = readError;
     else if (error && !safe)

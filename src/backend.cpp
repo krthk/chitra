@@ -143,7 +143,7 @@ void Backend::initialize(bool autoStartICloud) {
     for (const QString &line : std::as_const(m_config.log))
         appendDebugLog(line);
     if (!m_opts.configPath.isEmpty()) {
-        m_configWriter = std::make_unique<config::Writer>(m_opts.configPath);
+        m_configWriter = std::make_unique<config::Writer>(m_opts.configPath, iniPath);
         // Edits on disk apply live where they can. Editors save by writing a new file and
         // renaming it over the old one, which only the directory watch sees.
         QDir().mkpath(QFileInfo(m_opts.configPath).absolutePath());
@@ -3640,10 +3640,10 @@ void Backend::reloadConfig() {
     const quint64 generation = ++m_configGeneration;
     QPointer<Backend> self(this);
     config::Writer *writer = m_configWriter.get(); // ~Backend waits for m_ioPool
-    m_ioPool.start([self, generation, writer, ini = QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini"))] {
+    m_ioPool.start([self, generation, writer] {
         // load() again, not just a read: settings a failed startup move left in
         // settings.ini keep applying, and move once the file can be saved.
-        config::Values values = writer->reload(ini);
+        config::Values values = writer->reload();
         QMetaObject::invokeMethod(qApp, [self, generation, values = std::move(values)] {
             if (self && self->m_configGeneration == generation)
                 self->applyConfig(values);

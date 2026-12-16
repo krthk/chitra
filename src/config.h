@@ -66,19 +66,22 @@ QString readText(const QString &path, QString *error = nullptr);
 // serialised and the newest value always wins.
 class Writer {
 public:
-    explicit Writer(const QString &path) : m_path(path) {}
+    // iniPath: settings.ini, whose old key for a setting a save supersedes.
+    Writer(const QString &path, const QString &iniPath) : m_path(path), m_iniPath(iniPath) {}
     const QString &path() const { return m_path; }
     void set(const QString &id, const QVariant &value);
     // False with error set when the file couldn't be read or saved, or an edit wouldn't
     // count as written (it would land inside an unfinished value); the values wait.
     bool flush(QString *error = nullptr);
-    // load(path, iniPath) after saving what is pending, serialised with saves.
-    Values reload(const QString &iniPath);
+    // load(path, iniPath) after saving what is pending, serialised with saves. Values
+    // still waiting to be saved count over what the file says.
+    Values reload();
 
 private:
     bool flushLocked(QString *error);
 
     const QString m_path;
+    const QString m_iniPath;
     QMutex m_pendingMutex;
     QHash<QString, QVariant> m_pending;
     QMutex m_fileMutex;

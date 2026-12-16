@@ -2799,7 +2799,7 @@ private slots:
         QCOMPARE(v.value("icloud.writes"), QVariant(false));
         QCOMPARE(v.warnings.size(), 2);
         QVERIFY(config::resolve("[cache]\nlimit_gb = -1\n").warnings.first().contains("must be at least 0"));
-        for (const char *typo : {"1_", "1__0", "_1", "1._5"}) { // TOML: an underscore between digits
+        for (const char *typo : {"1_", "1__0", "_1", "1._5", "01", "01.5", "0_1", "00"}) { // TOML: an underscore between digits, no leading zeros
             v = config::resolve(QString("[cache]\nlimit_gb = %1\n").arg(typo));
             QVERIFY2(v.value("cache.limit_gb").isNull() && v.warnings.size() == 1, typo);
         }
@@ -2901,7 +2901,7 @@ private slots:
         const QString path = dir.filePath("config/chitra/config.toml");
         QVERIFY(QFile::link(dotfiles, path));
 
-        config::Writer writer(path);
+        config::Writer writer(path, QString());
         writer.set("cache.limit_gb", 3.0);
         writer.set("cache.limit_gb", 4.0); // the newest value wins
         QVERIFY(writer.flush());
@@ -2927,6 +2927,41 @@ private slots:
         QVERIFY(!writer.flush(&error));
         QVERIFY2(error.contains("can't safely edit"), qPrintable(error));
         QCOMPARE(config::readText(path), QString(unfinished));
+
+        // A choice that couldn't be saved yet still counts when the file is read again.
+        { QFile f(path); QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate)); f.write("[cache]\nlimit_gb = 4\n"); }
+        QVERIFY(QFile::setPermissions(dir.filePath("dotfiles"), QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+        writer.set("cache.limit_gb", 9.0);
+        QCOMPARE(writer.reload().value("cache.limit_gb").toDouble(), 9.0);
+        QVERIFY(QFile::setPermissions(dir.filePath("dotfiles"), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QCOMPARE(writer.reload().value("cache.limit_gb").toDouble(), 9.0); // and now it's saved
+        QCOMPARE(config::readText(path), QString("[cache]\nlimit_gb = 9\n"));
+    }
+
+    // Only a file that is really missing reads as "no settings": one that can't be reached
+    // or decoded is a read failure, which is never saved over.
+    void configReadFailuresAreNeverEmptyFiles() {
+        namespace config = chitra::config;
+        QTemporaryDir dir;
+        QString error;
+        QCOMPARE(config::readText(dir.filePath("none.toml"), &error), QString());
+        QVERIFY(error.isEmpty());
+        QVERIFY(QFile::link(dir.filePath("gone.toml"), dir.filePath("link.toml")));
+        config::readText(dir.filePath("link.toml"), &error); // a link to nothing
+        QVERIFY(!error.isEmpty());
+        error.clear();
+        QVERIFY(QDir().mkpath(dir.filePath("closed")));
+        QVERIFY(write(dir.filePath("closed/config.toml"), "[cache]\nlimit_gb = 9\n"));
+        QVERIFY(QFile::setPermissions(dir.filePath("closed"), QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+        config::readText(dir.filePath("closed/config.toml"), &error);
+        QVERIFY(QFile::setPermissions(dir.filePath("closed"), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY2(error.contains("folder can't be opened"), qPrintable(error));
+        error.clear();
+        QVERIFY(write(dir.filePath("latin1.toml"), "# caf\xe9\n[cache]\nlimit_gb = 9\n"));
+        config::readText(dir.filePath("latin1.toml"), &error);
+        QVERIFY2(error.contains("UTF-8"), qPrintable(error));
+        const config::Values v = config::load(dir.filePath("latin1.toml"), QString());
+        QVERIFY(v.readFailed);
     }
 
     // An upgrade moves the user's settings from settings.ini into config.toml once, never
@@ -3009,6 +3044,33 @@ private slots:
         QVERIFY2(v.warnings.join('\n').contains("safely"), qPrintable(v.warnings.join('\n')));
         QCOMPARE(config::readText(path4), QString("[map]\nnotes = \"\"\"\nunfinished\n"));
         QCOMPARE(QSettings(ini4, QSettings::IniFormat).value("cache/limit_gb").toInt(), 20);
+
+        // A value already named like the table (an inline table) can't take a [cache] after
+        // it: the move isn't made and settings.ini keeps the key.
+        QTemporaryDir inlineDir;
+        const QString ini5 = inlineDir.filePath("settings.ini"), path5 = inlineDir.filePath("config.toml");
+        { QSettings s(ini5, QSettings::IniFormat); s.setValue("cache/limit_gb", 20); }
+        QVERIFY(write(path5, "cache = { prepare_previews = false }\n"));
+        QCOMPARE(config::withValue("cache = { prepare_previews = false }\n", "cache.limit_gb", 2.0),
+                 QString("cache = { prepare_previews = false }\n"));
+        v = config::load(path5, ini5);
+        QCOMPARE(v.value("cache.limit_gb").toDouble(), 20.0);
+        QCOMPARE(config::readText(path5), QString("cache = { prepare_previews = false }\n"));
+        QCOMPARE(QSettings(ini5, QSettings::IniFormat).value("cache/limit_gb").toInt(), 20);
+
+        // A save from the app supersedes the old key a move couldn't finish with, even a
+        // reset to the default that leaves config.toml as it was.
+        QTemporaryDir resetDir;
+        const QString ini6 = resetDir.filePath("settings.ini"), path6 = resetDir.filePath("config.toml");
+        { QSettings s(ini6, QSettings::IniFormat); s.setValue("cache/limit_gb", 20); s.setValue("ui/heatmap_pinned", true); }
+        QVERIFY(write(path6, "# mine\n"));
+        config::Writer writer(path6, ini6);
+        writer.set("cache.limit_gb", QVariant()); // Auto
+        QVERIFY(writer.flush());
+        QVERIFY(!QSettings(ini6, QSettings::IniFormat).contains("cache/limit_gb"));
+        QVERIFY(QSettings(ini6, QSettings::IniFormat).contains("ui/heatmap_pinned"));
+        QVERIFY(writer.reload().value("cache.limit_gb").isNull());
+        QCOMPARE(config::readText(path6), QString("# mine\n"));
 
         // The user's choice written with a quoted key is still the user's choice.
         QTemporaryDir quoted;
