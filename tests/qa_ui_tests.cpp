@@ -7502,6 +7502,10 @@ private slots:
                                         "SELECT source_id, 'tail', asset_id FROM assets;");
         };
         QVERIFY(ui.init("timeline-tail-selection-" + view + "-" + granularity, "en", false, seed));
+        // Switching views reloads the catalog off the GUI thread. Every row is in every view
+        // here, so a visible tile can't tell the two apart; wait for the load, or End lands on
+        // the old rows and the reload puts the grid back at the top.
+        QSignalSpy loaded(ui.backend.get(), &chitra::Backend::catalogUpdated);
         if (view == "album") {
             ui.backend->openAlbum("icloud", "tail");
             QTRY_COMPARE(ui.backend->activeAlbumId(), QString("tail"));
@@ -7509,6 +7513,8 @@ private slots:
             ui.backend->setView(view);
         }
         QTRY_COMPARE(ui.backend->activeView(), view);
+        if (view != "all")
+            QTRY_VERIFY(loaded.count() > 0);
         QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0"));
         pressChar(ui.window, granularity == "days" ? '3' : '4');
         QTRY_COMPARE(ui.backend->gridGranularity(), granularity);
