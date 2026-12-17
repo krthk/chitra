@@ -17,41 +17,46 @@ TESTS = Path(__file__).resolve().parent
 SOURCES = TESTS.parent / "src" / "chitra_sync"
 
 
-def _holds_lock(expr: ast.expr) -> bool:
-    """``with x._lock:`` or ``with x._write() as cur:``."""
-    if isinstance(expr, ast.Call):
-        expr = expr.func
-        return isinstance(expr, ast.Attribute) and expr.attr == "_write"
-    return isinstance(expr, ast.Attribute) and expr.attr == "_lock"
+def _locked_database(expr: ast.expr) -> str | None:
+    """The database whose lock ``with x._lock:`` or ``with x._write() as cur:`` holds: ``x``."""
+    if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute) and expr.func.attr == "_write":
+        return ast.unparse(expr.func.value)
+    if isinstance(expr, ast.Attribute) and expr.attr == "_lock":
+        return ast.unparse(expr.value)
+    return None
 
 
-def _is_shared_conn(node: ast.AST, in_db_module: bool) -> bool:
+def _shared_conn_database(node: ast.AST, in_db_module: bool) -> str | None:
+    """The database ``x`` of a shared connection ``x._conn``, or None for any other node."""
     if not (isinstance(node, ast.Attribute) and node.attr == "_conn"):
-        return False
+        return None
     owner = node.value
     if in_db_module and isinstance(owner, ast.Name) and owner.id == "self":
-        return True
+        return "self"
     # A server's database (``srv.db``, ``self.server.db``): its threads may be running.
     # A bare SyncDatabase in a single-threaded test is not shared.
-    return isinstance(owner, ast.Attribute) and owner.attr == "db"
+    if isinstance(owner, ast.Attribute) and owner.attr == "db":
+        return ast.unparse(owner)
+    return None
 
 
 def unlocked_uses(path: Path) -> list[str]:
     in_db_module = path == SOURCES / "db.py"
     found: list[str] = []
 
-    def visit(node: ast.AST, locked: bool, function: str) -> None:
+    def visit(node: ast.AST, locked: frozenset[str], function: str) -> None:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             function = node.name
         if isinstance(node, ast.With):
-            locked = locked or any(_holds_lock(item.context_expr) for item in node.items)
+            locked |= {db for item in node.items if (db := _locked_database(item.context_expr))}
+        database = _shared_conn_database(node, in_db_module)
         # SyncDatabase.__init__ sets the connection up before any thread can see it.
-        if _is_shared_conn(node, in_db_module) and not locked and function != "__init__":
+        if database and database not in locked and function != "__init__":
             found.append(f"{path.relative_to(TESTS.parent)}:{node.lineno}")
         for child in ast.iter_child_nodes(node):
             visit(child, locked, function)
 
-    visit(ast.parse(path.read_text(), str(path)), False, "")
+    visit(ast.parse(path.read_text(), str(path)), frozenset(), "")
     return found
 
 
