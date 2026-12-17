@@ -48,6 +48,7 @@
   "Could not load photo.": "Kunne ikke indlæse foto.",
   "Could not load video.": "Kunne ikke indlæse video.",
   "Could not open file chooser: %1": "Kunne ikke åbne filvælger: %1",
+  "No file chooser is available. Install xdg-desktop-portal and a backend for your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, then try again.": "Der er ingen filvælger. Installer xdg-desktop-portal og en backend til dit skrivebord, fx xdg-desktop-portal-gtk eller xdg-desktop-portal-kde, og prøv så igen.",
   "Could not play this video.": "Kunne ikke afspille denne video.",
   "Could not prepare the photos for dragging.": "Kunne ikke gøre fotoene klar til at trække.",
   "Could not upgrade the photo library: %1. Nothing was changed.": "Kunne ikke opgradere fotobiblioteket: %1. Intet blev ændret.",

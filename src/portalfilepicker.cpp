@@ -6,6 +6,8 @@
 #include <QDBusMessage>
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
+#include <QGuiApplication>
+#include <QWindow>
 #include <QUrl>
 
 namespace chitra {
@@ -17,14 +19,45 @@ constexpr auto kPortalPath = "/org/freedesktop/portal/desktop";
 constexpr auto kFileChooserIface = "org.freedesktop.portal.FileChooser";
 constexpr auto kRequestIface = "org.freedesktop.portal.Request";
 
+// The app's own top-level window: the focused one, or the one a popup belongs to.
+QString parentWindowHandle() {
+    QWindow *window = QGuiApplication::focusWindow();
+    if (!window)
+        return {};
+    while (window->transientParent())
+        window = window->transientParent();
+    return portalParentWindow(QGuiApplication::platformName(), window->winId());
+}
+
+// No portal on the bus, or one without a file chooser backend for this desktop.
+bool noFileChooser(const QDBusError &error) {
+    switch (error.type()) {
+    case QDBusError::ServiceUnknown:
+    case QDBusError::UnknownObject:
+    case QDBusError::UnknownInterface:
+    case QDBusError::UnknownMethod:
+        return true;
+    default:
+        return false;
+    }
+}
+
 } // namespace
 
+QString portalParentWindow(const QString &platformName, WId window) {
+    if (platformName != QLatin1String("xcb") || window == 0)
+        return {};
+    return QStringLiteral("x11:%1").arg(window, 0, 16);
+}
+
 PortalFilePicker::PortalFilePicker(QObject *parent)
+    : PortalFilePicker(QDBusConnection::sessionBus(), QString::fromLatin1(kPortalService), parent) {}
+
+PortalFilePicker::PortalFilePicker(const QDBusConnection &bus, const QString &service, QObject *parent)
     : FilePicker(parent),
-      m_watcher(QString::fromLatin1(kPortalService),
-                QDBusConnection::sessionBus(),
-                QDBusServiceWatcher::WatchForUnregistration,
-                this) {
+      m_bus(bus),
+      m_service(service),
+      m_watcher(service, bus, QDBusServiceWatcher::WatchForUnregistration, this) {
     // Survive a portal that exits or restarts mid-dialog without leaving the app hung.
     connect(&m_watcher, &QDBusServiceWatcher::serviceUnregistered, this, [this](const QString &) {
         if (!m_pendingPath.isEmpty()) {
@@ -65,7 +98,7 @@ void PortalFilePicker::startRequest(const QString &method, const QString &title,
     if (!m_pendingPath.isEmpty())
         return;
 
-    QDBusConnection bus = QDBusConnection::sessionBus();
+    QDBusConnection &bus = m_bus;
     if (!bus.isConnected()) {
         emit failed(tr("Desktop portal D-Bus session is unavailable."));
         return;
@@ -84,7 +117,7 @@ void PortalFilePicker::startRequest(const QString &method, const QString &title,
     QVariantMap opts = options;
     opts.insert(QStringLiteral("handle_token"), token);
 
-    bus.connect(QString::fromLatin1(kPortalService),
+    bus.connect(m_service,
                 m_pendingPath,
                 QString::fromLatin1(kRequestIface),
                 QStringLiteral("Response"),
@@ -92,11 +125,11 @@ void PortalFilePicker::startRequest(const QString &method, const QString &title,
                 SLOT(onPortalResponse(uint, QVariantMap)));
 
     QDBusMessage msg = QDBusMessage::createMethodCall(
-        QString::fromLatin1(kPortalService),
+        m_service,
         QString::fromLatin1(kPortalPath),
         QString::fromLatin1(kFileChooserIface),
         method);
-    msg << QString() << title << opts;
+    msg << parentWindowHandle() << title << opts;
 
     const QString expectedPath = m_pendingPath;
     auto *watcher = new QDBusPendingCallWatcher(bus.asyncCall(msg), this);
@@ -108,19 +141,23 @@ void PortalFilePicker::startRequest(const QString &method, const QString &title,
 
         QDBusPendingReply<QDBusObjectPath> reply = *w;
         if (reply.isError()) {
-            const QString err = reply.error().message();
+            const QDBusError error = reply.error();
             cleanupPending(false);
-            emit failed(tr("Could not open file chooser: %1").arg(err));
+            emit failed(noFileChooser(error)
+                            ? tr("No file chooser is available. Install xdg-desktop-portal and a backend for "
+                                 "your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, "
+                                 "then try again.")
+                            : tr("Could not open file chooser: %1").arg(error.message()));
             return;
         }
         const QString returnedPath = reply.value().path();
         if (!returnedPath.isEmpty() && returnedPath != m_pendingPath) {
-            QDBusConnection bus = QDBusConnection::sessionBus();
-            bus.disconnect(QString::fromLatin1(kPortalService), m_pendingPath,
+            QDBusConnection &bus = m_bus;
+            bus.disconnect(m_service, m_pendingPath,
                            QString::fromLatin1(kRequestIface), QStringLiteral("Response"),
                            this, SLOT(onPortalResponse(uint, QVariantMap)));
             m_pendingPath = returnedPath;
-            bus.connect(QString::fromLatin1(kPortalService), m_pendingPath,
+            bus.connect(m_service, m_pendingPath,
                         QString::fromLatin1(kRequestIface), QStringLiteral("Response"),
                         this, SLOT(onPortalResponse(uint, QVariantMap)));
         }
@@ -162,9 +199,9 @@ void PortalFilePicker::onPortalResponse(uint response, const QVariantMap &result
 
 void PortalFilePicker::cleanupPending(bool closeRemote) {
     if (!m_pendingPath.isEmpty()) {
-        QDBusConnection bus = QDBusConnection::sessionBus();
+        QDBusConnection &bus = m_bus;
         bus.disconnect(
-            QString::fromLatin1(kPortalService),
+            m_service,
             m_pendingPath,
             QString::fromLatin1(kRequestIface),
             QStringLiteral("Response"),
@@ -172,7 +209,7 @@ void PortalFilePicker::cleanupPending(bool closeRemote) {
             SLOT(onPortalResponse(uint, QVariantMap)));
         if (closeRemote && bus.isConnected()) {
             QDBusMessage closeMsg = QDBusMessage::createMethodCall(
-                QString::fromLatin1(kPortalService),
+                m_service,
                 m_pendingPath,
                 QString::fromLatin1(kRequestIface),
                 QStringLiteral("Close"));
