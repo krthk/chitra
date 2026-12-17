@@ -3,9 +3,11 @@
 #pragma once
 
 #include <QCache>
+#include <QHash>
 #include <QImage>
 #include <QMutex>
 #include <QQuickAsyncImageProvider>
+#include <QSet>
 #include <QThreadPool>
 
 #include <functional>
@@ -58,6 +60,17 @@ public:
     qint64 thumbnailCacheBytes() const;
     qint64 displayCacheBytes() const;
 
+    // Neighbour prefetch (F1.2): decodes the viewer's neighbours' display images
+    // (`urls`, nearest first) into the viewer cache at the size the viewer last asked
+    // for, so stepping onto one shows it at once. One neighbour at a time, behind every
+    // other image, so the photo on screen never waits for them. A neighbour with no
+    // display image on disk is asked of the sidecar at normal priority, which it serves
+    // after anything the user waits for. Each call replaces the last one's window:
+    // queued decodes are dropped and downloads asked for photos that left it are
+    // cancelled, except `currentKey`'s (the photo now on screen). Call with no urls to
+    // stop.
+    void prefetchDisplay(const QStringList &urls, const QString &currentKey);
+
     struct ResponseState;
 
 private:
@@ -82,6 +95,9 @@ private:
                                        const QSize &requestedSize);
 
     QString resolveDiskPath(const LightAsset &asset, CacheTier tier) const;
+    void runPrefetch();
+    void queuePrefetchLocked(const QString &imageId);
+    void forgetPrefetchFetches(const QString &sourceId);
 
     CatalogDb *m_db = nullptr;
     CacheManager *m_cache = nullptr;
@@ -96,6 +112,14 @@ private:
 
     QMutex m_waitMutex;
     QMultiHash<QString, WaiterEntry> m_waiters;
+
+    // Neighbour prefetch, guarded by m_prefetchMutex.
+    QMutex m_prefetchMutex;
+    QSize m_viewerRequestSize;              // requested size of the newest viewer image
+    QHash<QString, QString> m_prefetchWanted; // composite key -> image id, the current window
+    QStringList m_prefetchQueue;            // image ids still to decode, nearest first
+    QSet<QString> m_prefetchFetching;       // composite keys asked of the sidecar
+    bool m_prefetchRunning = false;         // a pool thread is working through the queue
 };
 
 } // namespace chitra

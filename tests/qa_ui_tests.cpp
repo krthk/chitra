@@ -7152,6 +7152,73 @@ private slots:
         QVERIFY(ui.snapshot("switched"));
     }
 
+    // F1.2: the neighbours are read ahead under the very key the viewer's Image asks
+    // for, so the next photo comes from memory: its file on disk turned black after it
+    // was read ahead, and the step still shows its own color.
+    void viewerStepsOntoNeighboursReadAhead() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        const QList<QColor> colors = {QColor("#c02030"), QColor("#208050"), QColor("#2040c0")};
+        QString cacheRoot;
+        QVERIFY(ui.init("viewer-read-ahead", "en", false, [&](const QString &dataDir, const QString &rootDir) {
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open() || !db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}))
+                return false;
+            cacheRoot = QDir(rootDir).filePath("cache");
+            QVector<chitra::LightAsset> assets;
+            QHash<QString, QString> files;
+            for (int i = 0; i < colors.size(); ++i) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = QString("n%1").arg(i);
+                a.filename = a.assetId + ".png";
+                a.thumbChecksum = QString("thumb+/=%1").arg(i); // the URL's revision needs escaping
+                a.localDay = 20240615;
+                a.captureEpochMs = QDateTime(QDate(2024, 6, 15), QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch() - i * 1000;
+                a.width = 400;
+                a.height = 300;
+                const QString png = QDir(rootDir).filePath(a.assetId + ".png");
+                if (!saveSolidPng(png, colors.at(i), 400, 300))
+                    return false;
+                files.insert(a.assetId, png);
+                assets.push_back(a);
+            }
+            return fixtures::seedAssets(db, "icloud", assets, files);
+        }));
+        auto *provider = static_cast<chitra::ThumbImageProvider *>(ui.engine.imageProvider("chitra"));
+        QVERIFY(provider);
+        QTRY_VERIFY(ui.visibleTile("icloud|n0"));
+        doubleClick(ui.window, ui.visibleTile("icloud|n0"));
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        auto *zoom = named(ui.root, "viewerZoom");
+        auto *img = named(ui.root, "viewerImage");
+        QVERIFY(zoom && img);
+        QTRY_VERIFY(img->property("showingCurrent").toBool());
+        // n0 on screen, n1 and n2 read ahead, all three at full size (and whatever the
+        // viewer asked for before it was laid out).
+        QTRY_VERIFY(provider->displayCacheBytes() >= qint64(3 * 400 * 300 * 4));
+        for (int i = 1; i < colors.size(); ++i) {
+            QVERIFY(saveSolidPng(QDir(cacheRoot).filePath(chitra::CacheManager::shardedRelPath(
+                                     chitra::CacheTier::Display, QString("icloud|n%1").arg(i), "png")),
+                                 Qt::black, 400, 300));
+        }
+        const auto centreColor = [&] {
+            const QPointF p = zoom->mapToScene(QPointF(zoom->width() / 2, zoom->height() / 2));
+            return ui.window->grabWindow().pixelColor((p * ui.window->devicePixelRatio()).toPoint());
+        };
+        for (int i = 1; i < colors.size(); ++i) {
+            QTest::keyClick(ui.window, Qt::Key_Right);
+            QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("n%1").arg(i));
+            QTRY_VERIFY(img->property("showingCurrent").toBool());
+            settle(ui.window);
+            QCOMPARE(centreColor().rgb(), colors.at(i).rgb());
+        }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void viewerRefitsAfterContentSizeProbe_data() {
         QTest::addColumn<int>("catalogWidth");
         QTest::addColumn<int>("catalogHeight");

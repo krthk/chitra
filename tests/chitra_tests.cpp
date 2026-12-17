@@ -4112,6 +4112,241 @@ private slots:
         QCOMPARE(provider->memoryCacheBytes(), qint64(0));
     }
 
+    // F1.2: the viewer reads the photos one and two steps either side ahead, in the
+    // order it steps through (library, album, filtered view or a Places list), so
+    // stepping onto one shows it from memory. Videos are skipped; a neighbour not on
+    // disk is asked of the sidecar at normal priority, nearest first, once stepping
+    // pauses; jumping away cancels it, but never the photo on screen.
+    void viewerPrefetchesItsNeighbours() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QDir().mkpath(opts.dataDir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        const QString cacheRoot = QDir(dir.filePath("cache")).absolutePath();
+        // p0 newest. p3 is a video and p6-p8 have nothing on disk; p1, p4, p5 and p9 are
+        // favorites; the album holds p0, p2, p4, p5 and p9.
+        const auto colorOf = [](int i) { return QColor::fromHsv(i * 36, 220, 230); };
+        const auto onDisk = [](int i) { return i != 3 && (i < 6 || i > 8); };
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            QVector<chitra::LightAsset> assets;
+            QHash<QString, QString> files;
+            for (int i = 0; i < 10; ++i) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = QString("p%1").arg(i);
+                a.filename = a.assetId + ".png";
+                a.localDay = 20260301;
+                a.captureEpochMs = 1772366400000LL - i * 1000;
+                a.width = 400;
+                a.height = 300;
+                if (i == 3)
+                    a.flags |= chitra::FlagVideo;
+                if (i == 1 || i == 4 || i == 5 || i == 9)
+                    a.flags |= chitra::FlagFavorite;
+                if (onDisk(i)) {
+                    const QString png = dir.filePath(a.assetId + ".png");
+                    QVERIFY(writeTestImage(png, colorOf(i), 400, 300));
+                    files.insert(a.assetId, png);
+                }
+                assets.push_back(a);
+            }
+            QVERIFY(fixtures::seedAssets(db, "icloud", assets, files));
+            QVERIFY(db.upsertAlbum({"icloud", "alb", "PrimarySync", "album", "Trip", "", 0, true, "p0", 5}));
+            QVERIFY(db.replaceAlbumAssets("icloud", "alb", {"p0", "p2", "p4", "p5", "p9"}));
+        }
+
+        const QString logPath = dir.filePath("sidecar_cmds.jsonl");
+        const QString fakeSync = dir.filePath("fake-sync");
+        QVERIFY(write(fakeSync, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "log_path = ") + QJsonDocument(QJsonArray{logPath}).toJson(QJsonDocument::Compact).mid(1).chopped(1) + QByteArray("\n"
+            "def emit(o): sys.stdout.write(json.dumps(o) + '\\n'); sys.stdout.flush()\n"
+            "for raw in sys.stdin:\n"
+            "    msg = json.loads(raw)\n"
+            "    with open(log_path, 'a') as f: f.write(json.dumps(msg) + '\\n')\n"
+            "    cmd = msg.get('cmd')\n"
+            "    if cmd == 'hello':\n"
+            "        emit({'event': 'hello', 'id': msg.get('id'), 'ok': True})\n"
+            "    elif cmd == 'auth_resume':\n"
+            "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com', 'hint': ''})\n"
+            "    elif cmd == 'shutdown':\n"
+            "        emit({'event': 'shutdown', 'ok': True})\n"
+            "        break\n")));
+        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        opts.autoStartICloud = true;
+        opts.syncExecutable = fakeSync;
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QTRY_COMPARE(backend.totalCount(), 10);
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        std::unique_ptr<chitra::ThumbImageProvider> provider(backend.createImageProvider());
+        const auto detach = qScopeGuard([&] { backend.detachImageProvider(); });
+
+        // The viewer asks for its photo at the window's size; the read-ahead follows it.
+        const QSize viewSize(200, 150);
+        const qint64 imageBytes = 200 * 150 * 4;
+        const auto displayId = [](int i) { return QString("display/icloud%7Cp%1?r=0").arg(i); };
+        const auto showCurrent = [&] {
+            const QString current = backend.viewerAsset().value("assetId").toString();
+            auto response = requestImage(provider.get(), displayId(current.mid(1).toInt()), viewSize);
+            QVERIFY(response->errorString().isEmpty());
+        };
+        // Which photos are in memory: each display file on disk turns black, so only a
+        // photo read ahead still comes back in its own color.
+        const auto displayFile = [&](int i) {
+            return QDir(cacheRoot).filePath(chitra::CacheManager::shardedRelPath(
+                chitra::CacheTier::Display, QString("icloud|p%1").arg(i), "png"));
+        };
+        const auto near = [](const QColor &a, const QColor &b) {
+            return qAbs(a.red() - b.red()) <= 2 && qAbs(a.green() - b.green()) <= 2 && qAbs(a.blue() - b.blue()) <= 2;
+        };
+        const auto checkPrefetched = [&](const QList<int> &ahead, const QList<int> &notAhead) {
+            // The photo on screen and the neighbours read ahead.
+            QTRY_COMPARE(provider->displayCacheBytes(), imageBytes * (1 + ahead.size()));
+            for (int i = 0; i < 10; ++i) {
+                if (onDisk(i))
+                    QVERIFY(writeTestImage(displayFile(i), Qt::black, 400, 300));
+            }
+            for (int i : ahead) {
+                auto response = requestImage(provider.get(), displayId(i), viewSize);
+                QVERIFY(response->errorString().isEmpty());
+                const QImage img = response->textureFactory()->image();
+                QCOMPARE(img.size(), viewSize);
+                QVERIFY2(near(img.pixelColor(100, 75), colorOf(i)), qPrintable(QString("p%1 was not read ahead").arg(i)));
+            }
+            for (int i : notAhead) {
+                auto response = requestImage(provider.get(), displayId(i), viewSize);
+                QVERIFY(response->errorString().isEmpty());
+                QVERIFY2(near(response->textureFactory()->image().pixelColor(100, 75), Qt::black),
+                         qPrintable(QString("p%1 was read ahead").arg(i)));
+            }
+            for (int i = 0; i < 10; ++i) {
+                if (onDisk(i))
+                    QVERIFY(writeTestImage(displayFile(i), colorOf(i), 400, 300));
+            }
+        };
+        const auto logged = [&] {
+            QList<QJsonObject> out;
+            QFile f(logPath);
+            if (f.open(QIODevice::ReadOnly)) {
+                for (const QByteArray &line : f.readAll().split('\n')) {
+                    if (!line.trimmed().isEmpty())
+                        out.push_back(QJsonDocument::fromJson(line).object());
+                }
+            }
+            return out;
+        };
+        // "fetch display p8 normal", "cancel display p8", ... in the order sent.
+        const auto commands = [&](const QString &tier, int from = 0) {
+            QStringList out;
+            const QList<QJsonObject> all = logged();
+            for (int n = from; n < all.size(); ++n) {
+                const QJsonObject &m = all.at(n);
+                const QString cmd = m.value("cmd").toString();
+                if ((cmd != "fetch_assets" && cmd != "cancel_fetches") || m.value("tier").toString() != tier)
+                    continue;
+                QStringList ids;
+                for (const QJsonValue &id : m.value("asset_ids").toArray())
+                    ids.push_back(id.toString());
+                out.push_back(QString("%1 %2 %3 %4").arg(cmd == "fetch_assets" ? "fetch" : "cancel",
+                                                          m.value("tier").toString(), ids.join(','),
+                                                          m.value("priority").toString()).trimmed());
+            }
+            return out;
+        };
+
+        // Library order: p2's neighbours are p1, p4 and p0; p3 is a video.
+        backend.openViewer(2);
+        showCurrent();
+        if (QTest::currentTestFailed())
+            return;
+        checkPrefetched({1, 4, 0}, {5, 9});
+        if (QTest::currentTestFailed())
+            return;
+
+        // Five quick steps (a held arrow key) read ahead only where they stop: p7, whose
+        // neighbours p8 and p6 are fetched nearest first, after the photo on screen.
+        // Jumping away cancels both (in either order).
+        const auto displayCommands = [&](int from) { return commands("display", from); };
+        int mark = logged().size();
+        for (int n = 0; n < 5; ++n)
+            backend.stepViewer(1);
+        QCOMPARE(backend.viewerAsset().value("assetId").toString(), QString("p7"));
+        const QStringList atP7 = {"fetch display p3 high", "fetch display p4 high", "fetch display p5 high",
+                                  "fetch display p6 high", "fetch display p7 high",
+                                  "fetch display p8 normal", "fetch display p6 normal"};
+        QTRY_COMPARE(displayCommands(mark), atP7);
+        backend.openViewer(0);
+        QTRY_COMPARE(displayCommands(mark).size(), atP7.size() + 3);
+        QStringList jumped = displayCommands(mark);
+        QCOMPARE(jumped.mid(0, atP7.size() + 1), atP7 + QStringList{"fetch display p0 high"});
+        jumped = jumped.mid(atP7.size() + 1);
+        jumped.sort();
+        QCOMPARE(jumped, QStringList({"cancel display p6", "cancel display p8"}));
+
+        // Stepping onto a neighbour being fetched keeps its download: the viewer waits for
+        // it now. p7 comes into reach, p6 stays, and closing the viewer cancels both.
+        mark = logged().size();
+        backend.openViewer(7);
+        const QStringList stepped = {"fetch display p7 high", "fetch display p8 normal", "fetch display p6 normal"};
+        QTRY_COMPARE(displayCommands(mark), stepped);
+        backend.stepViewer(1);
+        const QStringList onP8 = stepped + QStringList{"fetch display p8 high", "fetch display p7 normal"};
+        QTRY_COMPARE(displayCommands(mark), onP8);
+        backend.closeViewer();
+        QTRY_COMPARE(displayCommands(mark).size(), onP8.size() + 2);
+        QStringList closed = displayCommands(mark).mid(onP8.size());
+        closed.sort();
+        QCOMPARE(closed, QStringList({"cancel display p6", "cancel display p7"}));
+        QCOMPARE(provider->displayCacheBytes(), qint64(0));
+
+        // An album steps through its own photos: p0, p2, p4, p5, p9.
+        backend.openAlbum("icloud", "alb");
+        QTRY_COMPARE(backend.totalCount(), 5);
+        backend.openViewer(2);
+        QCOMPARE(backend.viewerAsset().value("assetId").toString(), QString("p4"));
+        showCurrent();
+        if (QTest::currentTestFailed())
+            return;
+        checkPrefetched({5, 2, 9, 0}, {1});
+        if (QTest::currentTestFailed())
+            return;
+        backend.closeViewer();
+
+        // So does a filtered view: the favorites p1, p4, p5 and p9.
+        backend.setView("favorites");
+        QTRY_COMPARE(backend.totalCount(), 4);
+        backend.openViewer(1);
+        QCOMPARE(backend.viewerAsset().value("assetId").toString(), QString("p4"));
+        showCurrent();
+        if (QTest::currentTestFailed())
+            return;
+        checkPrefetched({5, 1, 9}, {2, 0});
+        if (QTest::currentTestFailed())
+            return;
+        backend.closeViewer();
+
+        // And a Places list, in the order it was given.
+        backend.openViewerForKeys({"icloud|p9", "icloud|p0", "icloud|p5", "icloud|p2"}, 1);
+        QCOMPARE(backend.viewerAsset().value("assetId").toString(), QString("p0"));
+        showCurrent();
+        if (QTest::currentTestFailed())
+            return;
+        checkPrefetched({5, 9, 2}, {1, 4});
+        if (QTest::currentTestFailed())
+            return;
+        backend.closeViewer();
+
+        // The video was never read ahead: its data only when it was on screen, its still never.
+        for (const QString &command : commands("video"))
+            QVERIFY2(command.endsWith(" high") || command.startsWith("cancel"), qPrintable(command));
+        QVERIFY(!commands("display").contains("fetch display p3 normal"));
+    }
+
     // F0.8c: once the heap has no room, blocks of 64 KiB and up get their own mapping
     // (and go back to the OS when freed) instead of growing the heap, even after a big
     // block was freed, which raises glibc's default threshold. Checked in a fresh
