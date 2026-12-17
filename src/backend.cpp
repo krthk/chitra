@@ -141,6 +141,9 @@ void Backend::initialize(bool autoStartICloud) {
     m_config = m_opts.configPath.isEmpty() ? config::resolve(QString())
                                            : config::load(m_opts.configPath, iniPath);
     m_icloudWrites = m_config.value(QStringLiteral("icloud.writes")).toBool();
+    // Open straight in the chosen view: set before the first catalog load, so there is no
+    // switch to show and no second load.
+    setGridGranularity(m_config.value(QStringLiteral("grid.default_view")).toString());
     m_cacheLimitFixedBytes = cachelimit::fixedBytes(m_config.value(QStringLiteral("cache.limit_gb")));
     m_cacheLimitUnknown = m_config.readFailed;
     for (const QString &line : std::as_const(m_config.log))
