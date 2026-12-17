@@ -59,8 +59,7 @@ ApplicationWindow {
             return
         }
         const button = syncHeaderControl.applicationMenuButton
-        const position = button.mapToItem(Overlay.overlay, win.rightToLeft ? button.width : 0, button.height + 6)
-        applicationMenu.openAt(position.x, position.y, fromKeyboard, button)
+        applicationMenu.openAt(win.rightToLeft ? button.width : 0, button.height + 6, fromKeyboard, button)
     }
 
     function restoreApplicationMenuFocus() {
@@ -5164,7 +5163,14 @@ ApplicationWindow {
     PhotoContextMenu {
         id: applicationMenu
         objectName: "applicationMenu"
-        parent: Overlay.overlay
+        // Exclude the opener from outside-press dismissal: its own click toggles the menu.
+        // Popup still draws its content in the window overlay.
+        parent: syncHeaderControl.applicationMenuButton
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+        function clampPosition() {
+            x = win.rightToLeft ? anchorX - width : anchorX
+            y = anchorY
+        }
         themeObj: theme
         rightToLeft: win.rightToLeft
         menuName: qsTr("Chitra menu")

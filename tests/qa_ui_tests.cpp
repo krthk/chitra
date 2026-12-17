@@ -2912,6 +2912,10 @@ private slots:
         QTRY_VERIFY(button->hasActiveFocus());
         click(ui.window, button);
         QTRY_VERIFY(menu->property("opened").toBool());
+        click(ui.window, button);
+        QTRY_VERIFY(!menu->property("opened").toBool()); // A second brand click dismisses it.
+        click(ui.window, button);
+        QTRY_VERIFY(menu->property("opened").toBool());
         QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier,
                           QPoint(ui.window->width() - 8, ui.window->height() - 8));
         QTRY_VERIFY(!menu->property("opened").toBool());
