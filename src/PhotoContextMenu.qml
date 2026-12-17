@@ -1,4 +1,4 @@
-// Themed context menu for photo tiles and the viewer (F1.10).
+// Shared themed action popup for photo tiles, albums, and the application menu.
 // Built on Popup (already loaded by Main.qml) so it adds zero startup modules,
 // follows the live Omarchy theme and RTL layout, and supports full keyboard navigation.
 
@@ -16,6 +16,7 @@ Popup {
     property bool rightToLeft: false
     // Array of { id, text, shortcut?, enabled?, visible?, destructive?, separator? }.
     property var items: []
+    property string menuName: qsTr("Context menu")
 
     signal triggered(string actionId)
 
@@ -296,7 +297,7 @@ Popup {
         LayoutMirroring.enabled: root.rightToLeft
         LayoutMirroring.childrenInherit: true
         Accessible.role: Accessible.PopupMenu
-        Accessible.name: qsTr("Context menu")
+        Accessible.name: root.menuName
 
         Keys.onShortcutOverride: function(event) {
             if (event.key === Qt.Key_Up || event.key === Qt.Key_Down
