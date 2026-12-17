@@ -379,7 +379,6 @@ struct ExportHarness {
             "        os._exit(3)\n"
             "def follow():\n"
             "    with control.open() as f:\n"
-            "        f.seek(0, 2)\n"
             "        while True:\n"
             "            line = f.readline()\n"
             "            if line:\n"
@@ -516,7 +515,6 @@ struct DownloadHarness {
                 "        emit({'event': 'auth_state', 'state': rest[0], 'apple_id': 'test@example.com', 'hint': ''})\n"
                 "def follow():\n"
                 "    with (here / 'control').open() as f:\n"
-                "        f.seek(0, 2)\n"
                 "        while True:\n"
                 "            line = f.readline()\n"
                 "            if line:\n"
@@ -8222,6 +8220,33 @@ private slots:
         QCOMPARE(h.dragLaunches, 0);
         QVERIFY(QGuiApplication::clipboard()->image().isNull());
         QCOMPARE(backend.noticeMessage(), QString());
+
+        // #318: a download refused under a session a newer sign-in is replacing is queued again,
+        // with no event, until that sign-in reports. One that fails still ends the copy...
+        QVERIFY(write(h.dir.filePath("auth"), "resuming"));
+        backend.copyAssetToClipboard(2); // lib-video
+        QTRY_VERIFY(h.fetches().contains("video lib-video"));
+        backend.retryAuth();
+        QCOMPARE(backend.authState(), QString("resuming"));
+        QCOMPARE(backend.errorMessage(), QString()); // still waiting, for the sign-in under way
+        QVERIFY(h.sidecar("auth needs_login"));
+        QVERIFY(h.waitForAuth("needs_login"));
+        QCOMPARE(backend.errorMessage(), QString("iCloud is offline or signed out."));
+
+        // ...and one that opens a session delivers it.
+        backend.copyAssetToClipboard(1);
+        QTRY_COMPARE(backend.errorMessage(), gone); // signed out: ends at once, as before
+        QVERIFY(h.sidecar("auth authenticated"));
+        QVERIFY(h.waitForAuth("authenticated"));
+        backend.clearNotice();
+        const int sent = h.fetches().count("video lib-video");
+        backend.copyAssetToClipboard(2);
+        QTRY_COMPARE(h.fetches().count("video lib-video"), sent + 1);
+        backend.retryAuth();
+        QVERIFY(h.sidecar("auth authenticated"));
+        QVERIFY(h.waitForAuth("authenticated"));
+        QVERIFY(h.sidecar("ready icloud lib-video video"));
+        QTRY_COMPARE(backend.noticeMessage(), QString("Copied video to clipboard"));
     }
 
     // #178: the sample library is the curated CC0 pack, opened offline and read-only.
