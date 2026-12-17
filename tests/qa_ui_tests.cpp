@@ -3489,6 +3489,124 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // #283: a choice setting is a group of options: the one in force is marked, Left and Right
+    // (mirrored in RTL) move the choice and the focus, Reset puts the default back, and the
+    // environment locks it.
+    void preferencesChoiceSetting_data() {
+        preferencesSheet_data();
+    }
+
+    void preferencesChoiceSetting() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        const bool rtl = language == "ar";
+        const QByteArray savedEnv = qgetenv("CHITRA_DRAG_FORMAT");
+        qunsetenv("CHITRA_DRAG_FORMAT");
+        const auto restoreEnv = qScopeGuard([&] {
+            if (!savedEnv.isNull())
+                qputenv("CHITRA_DRAG_FORMAT", savedEnv);
+        });
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init(QString::fromLatin1(QTest::currentDataTag()), language, light, seedMultiYearCatalog));
+        const QString configPath = ui.dir.filePath("config/chitra/config.toml");
+        const auto saved = [&] { QFile f(configPath); return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray(); };
+        const auto format = [&] {
+            for (const QVariant &entry : ui.backend->settings())
+                if (entry.toMap().value("id") == "drag.format")
+                    return entry.toMap().value("value").toString();
+            return QString();
+        };
+
+        pressKey(ui.window, Qt::Key_Comma, Qt::ControlModifier);
+        auto *dialog = ui.window->findChild<QObject *>("preferencesDialog");
+        QTRY_VERIFY(dialog && dialog->property("opened").toBool());
+        auto *sheet = named(ui.root, "preferencesSheet");
+        QVERIFY(sheet);
+        QVERIFY(sheet->setProperty("sectionIndex", 2)); // Sharing
+        settle(ui.window);
+        auto *autoOption = named(ui.root, "settingChoice_drag.format_auto");
+        auto *jpegOption = named(ui.root, "settingChoice_drag.format_jpeg");
+        auto *originalOption = named(ui.root, "settingChoice_drag.format_original");
+        auto *reset = named(ui.root, "settingReset_drag.format");
+        QVERIFY(autoOption && jpegOption && originalOption && reset);
+        QVERIFY(autoOption->isVisible() && jpegOption->isVisible() && originalOption->isVisible());
+        QVERIFY(autoOption->property("chosen").toBool());
+        QVERIFY(!reset->isVisible());
+        QVERIFY(!named(ui.root, "settingRestartNote_drag.format")->isVisible()); // applies at once
+        // Reading order: Automatic first, mirrored in RTL.
+        QCOMPARE(autoOption->mapToScene(QPointF()).x() < jpegOption->mapToScene(QPointF()).x(), !rtl);
+        QCOMPARE(jpegOption->mapToScene(QPointF()).x() < originalOption->mapToScene(QPointF()).x(), !rtl);
+        auto *iface = QAccessible::queryAccessibleInterface(jpegOption);
+        QVERIFY(iface);
+        QCOMPARE(iface->role(), QAccessible::RadioButton);
+        QCOMPARE(iface->text(QAccessible::Name), QString("JPEG"));
+        QVERIFY(ui.snapshot("preferences-choice"));
+
+        // Keyboard: the arrow toward the end of the row chooses the next option and takes the focus.
+        autoOption->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, rtl ? Qt::Key_Left : Qt::Key_Right);
+        QTRY_COMPARE(format(), QString("jpeg"));
+        QTRY_VERIFY(jpegOption->hasActiveFocus());
+        QTRY_COMPARE(saved(), QByteArray("[drag]\nformat = \"jpeg\"\n"));
+        QVERIFY(jpegOption->property("chosen").toBool() && !autoOption->property("chosen").toBool());
+        QTRY_VERIFY(reset->isVisible());
+        pressKey(ui.window, rtl ? Qt::Key_Left : Qt::Key_Right);
+        QTRY_COMPARE(format(), QString("original"));
+        pressKey(ui.window, rtl ? Qt::Key_Left : Qt::Key_Right); // the end: stays
+        QCOMPARE(format(), QString("original"));
+        QVERIFY(originalOption->hasActiveFocus());
+
+        // Mouse on an option, then Reset puts the default back, removes the line and keeps the focus on the group.
+        click(ui.window, jpegOption);
+        QTRY_COMPARE(format(), QString("jpeg"));
+        click(ui.window, reset);
+        QTRY_COMPARE(format(), QString("auto"));
+        QTRY_VERIFY(!saved().contains("format"));
+        QTRY_VERIFY(autoOption->hasActiveFocus());
+        QVERIFY(!reset->isVisible());
+
+        // An edit in config.toml shows too (it is live).
+        {
+            QFile config(configPath);
+            QVERIFY(config.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QVERIFY(config.write("[drag]\nformat = \"original\"\n") > 0);
+        }
+        QTRY_VERIFY(originalOption->property("chosen").toBool());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void preferencesChoiceLockedByEnvironment() {
+        const QByteArray savedEnv = qgetenv("CHITRA_DRAG_FORMAT");
+        qputenv("CHITRA_DRAG_FORMAT", "jpeg");
+        const auto restoreEnv = qScopeGuard([&] {
+            if (savedEnv.isNull())
+                qunsetenv("CHITRA_DRAG_FORMAT");
+            else
+                qputenv("CHITRA_DRAG_FORMAT", savedEnv);
+        });
+        UiHarness ui;
+        QVERIFY(ui.init("preferences-choice-locked", "en", false, seedMultiYearCatalog));
+        pressKey(ui.window, Qt::Key_Comma, Qt::ControlModifier);
+        auto *dialog = ui.window->findChild<QObject *>("preferencesDialog");
+        QTRY_VERIFY(dialog && dialog->property("opened").toBool());
+        auto *sheet = named(ui.root, "preferencesSheet");
+        QVERIFY(sheet && sheet->setProperty("sectionIndex", 2));
+        settle(ui.window);
+        auto *jpegOption = named(ui.root, "settingChoice_drag.format_jpeg");
+        auto *originalOption = named(ui.root, "settingChoice_drag.format_original");
+        QVERIFY(jpegOption && originalOption);
+        QVERIFY(jpegOption->property("chosen").toBool()); // the environment's value
+        QVERIFY(!originalOption->isEnabled());
+        QVERIFY(named(ui.root, "settingLockedNote_drag.format")->isVisible());
+        QVERIFY(!named(ui.root, "settingReset_drag.format")->isVisible());
+        click(ui.window, originalOption);
+        QVERIFY(jpegOption->property("chosen").toBool()); // a click changes nothing
+    }
+
     // #279: a reset for each setting away from its default and for its section, by keyboard
     // and mouse, removing the lines and keeping the rest of config.toml; none for a setting
     // the environment sets. "Open config file" creates a missing file from defaultsText()

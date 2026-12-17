@@ -475,9 +475,9 @@ When launched in daemon mode (`chitra-sync serve --db <path> --cache-dir <path>`
 
 The full contract, **Sync Protocol v7**, with every command, event, field and the compatibility rules, is in [sync-protocol.md](sync-protocol.md). In short:
 
-- Commands: `hello`, `auth_resume`, `auth_login`, `auth_2fa`, `sign_out`, `clear_library`, `sync_start`, `sync_stop`, `fetch_assets`, `cancel_fetches`, `set_favorite`, `delete_asset`, `shutdown`. Writes use a fresh CloudKit change tag, retry one record conflict, and persist only acknowledged changes.
+- Commands: `hello`, `auth_resume`, `auth_login`, `auth_2fa`, `sign_out`, `clear_library`, `sync_start`, `sync_stop`, `libraries_open`, `fetch_assets`, `cancel_fetches`, `set_favorite`, `delete_asset`, `shutdown`. Writes use a fresh CloudKit change tag, retry one record conflict, and persist only acknowledged changes.
 - **Favorite (v5) & Delete (v7).** Favorite overlays one pending heart without mutating the shared snapshot or writing SQLite; failure, auth loss, sidecar exit or timeout rolls it back. Delete asks for confirmation first, updates `CPLAsset.isDeleted = 1` (moving to iCloud Recently Deleted, never expunging), and triggers a verify reload after CloudKit confirms. The sidecar preserves confirmed writes against stale reads within an active sync; the next sync reads server state anew. Shared Libraries support both writes; Shared Albums remain read-only.
-- **Pause Sync (v3).** The UI keeps the pause (`icloud/sync_paused` in `settings.ini`): while paused it sends no `sync_start` (sign-in, focus, `R`), and pausing sends `sync_stop`, which ends the running sync at its next checkpoint. On-demand downloads keep working, so the grid still fills in.
+- **Pause Sync (v3).** The UI keeps the pause (`icloud/sync_paused` in `settings.ini`): while paused it sends no `sync_start` (sign-in, focus, `R`), and pausing sends `sync_stop`, which ends the running sync at its next checkpoint. While paused with writes on and `canAlbums` off, focus and `R` send `libraries_open` (v9) instead, which only opens the libraries a failed discovery after sign-in left closed. On-demand downloads keep working, so the grid still fills in.
 - Events: `hello`, `capabilities`, `auth_state`, `sync_progress`, `catalog_batch`, `albums_updated`, `favorite_result`, `delete_result`, `asset_ready`, `asset_progress`, `asset_failed`, `shutdown`, `error`.
 - Prototype video playback adds `open_video`/`close_video` and
   `video_stream_ready`/`video_stream_failed`, gated by `hello.video_streaming`.
@@ -646,7 +646,10 @@ session (#318): every sign-in ends with an `auth_state`. Cached media opens eith
 Drag-out hands other apps a file they can use, not necessarily the original: HEIC, RAW,
 edited photos and Live Photo stills go out as iCloud's display JPEG (the viewer's image,
 with edits) named `<name>.jpg`; unedited JPEG/PNG/GIF/WebP photos as their original; videos
-as the cached original, else the playback copy. Linux has no file promises (XDS is X11-only
+as the cached original, else the playback copy. The `drag.format` setting (#283) changes the
+photo part: `jpeg` sends the display rendition for every photo (a JPEG, except when iCloud
+serves the HEIC itself, which keeps its real extension rather than being converted), `original` the original file under
+its own name (a missing one downloads like any other); videos are unaffected. Linux has no file promises (XDS is X11-only
 and ignored by browsers), so the system drag starts only once every file is on disk; until
 then an in-window placeholder follows the pointer and the busy cursor follows it outside.
 Releasing early keeps the downloads going and says to drag again. Staged batches live under
