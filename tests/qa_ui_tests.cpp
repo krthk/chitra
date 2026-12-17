@@ -9626,12 +9626,26 @@ private slots:
         QVERIFY(!show->property("paused").toBool());
         QVERIFY(timer->property("running").toBool());
 
-        // The window's own shortcuts wait while it runs.
+        // The window's own shortcuts wait while it runs, the grid's jumps, selection and
+        // Go to Date included.
+        const int viewerBefore = ui.backend->viewerIndex();
         pressKey(ui.window, Qt::Key_S);
         pressKey(ui.window, Qt::Key_I);
+        pressKey(ui.window, Qt::Key_G);
+        pressKey(ui.window, Qt::Key_G);
+        pressKey(ui.window, Qt::Key_G, Qt::ShiftModifier);
+        pressKey(ui.window, Qt::Key_BracketLeft);
+        pressKey(ui.window, Qt::Key_BracketRight);
+        pressKey(ui.window, Qt::Key_A, Qt::ControlModifier);
+        pressKey(ui.window, Qt::Key_G, Qt::ControlModifier);
         QCOMPARE(ui.window->property("sidebarOpen").toBool(), sidebarBefore);
         QVERIFY(ui.backend->slideshowRunning());
         QCOMPARE(shownKey(), QString("icloud|s3"));
+        QCOMPARE(ui.backend->viewerIndex(), viewerBefore);
+        QCOMPARE(ui.backend->focusedIndex(), viewerBefore);
+        QCOMPARE(ui.backend->selectedCount(), 0);
+        QVERIFY(!ui.window->property("goToDateSheet").value<QObject *>()
+                || !ui.window->property("goToDateSheet").value<QObject *>()->property("visible").toBool());
 
         // On to the end, and round to the start.
         fireInterval();
