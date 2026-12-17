@@ -81,6 +81,54 @@ class I18nChecksTest(unittest.TestCase):
                 self.assertIn(expected, joined, f"missed {expected!r} in:\n{joined}")
             self.assertEqual(len(problems), 8, problems)
 
+    def test_qml_lint_catches_extra_props_templates_replace_arrays_defaults_and_qstranslate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp)
+            (src / "StrictCases.qml").write_text(
+                "\n".join([
+                    'import QtQuick',
+                    'Item {',
+                    '    property string label: "Default label literal"',
+                    '    property string title: ""',
+                    '    property string text: qsTr("Translated default")',
+                    '    property alias placeholderText: inner.placeholderText',
+                    '    property var shortcuts: [{ keys: "R", action: "Hardcoded shortcut" }]',
+                    '    property var prefs: ({ help: "Hardcoded help", autoHint: "Hardcoded auto", unit: "MiB" })',
+                    '    InfoRow { label: qsTr("Status"); value: "Hardcoded info" }',
+                    '    Slider { value: "Not an InfoRow" }',
+                    '    Text { text: qsTranslate("Menu", "Unsupported translate") }',
+                    '    Text { text: `Template literal text` }',
+                    '    Text { text: `${enabled ? "Template branch" : qsTr("OK")}` }',
+                    '    Text { text: `${qsTr("Clean template")}` }',
+                    '    Text { text: qsTr("State: %1").replace("%1", "Hardcoded replacement") }',
+                    '    Text { text: qsTr("State: %1").replace("%1", qsTr("Done")) }',
+                    '    Text { text: ["Array element text"][0] }',
+                    '    Text { text: labels["Subscript key"] }',
+                    '}',
+                ]),
+                encoding="utf-8",
+            )
+            problems = i18n.check_qml_literals(src)
+            joined = "\n".join(problems)
+            for expected in (
+                "Default label literal",
+                "Hardcoded shortcut",
+                "Hardcoded help",
+                "Hardcoded auto",
+                "MiB",
+                "Hardcoded info",
+                "Menu",
+                "Unsupported translate",
+                "Template literal text",
+                "Template branch",
+                "Hardcoded replacement",
+                "Array element text",
+            ):
+                self.assertIn(expected, joined, f"missed {expected!r} in:\n{joined}")
+            for allowed in ("Not an InfoRow", "Translated default", "Clean template", "Done", "Subscript key"):
+                self.assertNotIn(allowed, joined, f"false positive for {allowed!r} in:\n{joined}")
+            self.assertEqual(len(problems), 12, problems)
+
     def test_catalog_check_catches_missing_key_placeholder_and_desktop_comment(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

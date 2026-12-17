@@ -5201,9 +5201,9 @@ private slots:
         const auto restore = qScopeGuard([savedDefault] { QLocale::setDefault(savedDefault); });
 
         QTemporaryDir dir;
-        chitra::CatalogDb db(dir.filePath("catalog.db"));
-        QVERIFY(db.open());
-        QVERIFY(db.upsertSource({QStringLiteral("icloud"), QStringLiteral("icloud"), QStringLiteral("iCloud"), QStringLiteral("{}"), 0, 0}));
+        QVERIFY(QDir().mkpath(dir.filePath("data")));
+        QVERIFY(QDir().mkpath(dir.filePath("cache")));
+        const QString dbPath = dir.filePath("data/catalog.db");
         chitra::LightAsset a;
         a.sourceId = QStringLiteral("icloud");
         a.assetId = QStringLiteral("p1");
@@ -5213,38 +5213,51 @@ private slots:
         a.captureEpochMs = QDateTime(QDate(2026, 12, 5), QTime(14, 30), QTimeZone::UTC).toMSecsSinceEpoch();
         a.addedEpochMs = QDateTime(QDate(2026, 12, 6), QTime(9, 0), QTimeZone::UTC).toMSecsSinceEpoch();
         a.localDay = 20261205;
-        QVERIFY(fixtures::seedAssets(db, QStringLiteral("icloud"), {a}));
-        QVERIFY(db.upsertAlbum({QStringLiteral("icloud"), QStringLiteral("alb-1"), QStringLiteral("PrimarySync"),
-                                QStringLiteral("album"), QStringLiteral("Trips"), QString(), 0, true, a.assetId, 1}));
-        QVERIFY(execSql(dir.filePath("catalog.db"),
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({QStringLiteral("icloud"), QStringLiteral("icloud"), QStringLiteral("iCloud"), QStringLiteral("{}"), 0, 0}));
+            QVERIFY(fixtures::seedAssets(db, QStringLiteral("icloud"), {a}));
+            QVERIFY(db.upsertAlbum({QStringLiteral("icloud"), QStringLiteral("alb-1"), QStringLiteral("PrimarySync"),
+                                    QStringLiteral("album"), QStringLiteral("Trips"), QString(), 0, true, a.assetId, 1}));
+        }
+        QVERIFY(execSql(dbPath,
                         "INSERT INTO album_assets (source_id, album_id, asset_id) VALUES ('icloud', 'alb-1', 'p1');"));
 
         QLocale::setDefault(QLocale(QStringLiteral("en_US")));
-        chitra::InfoPanel panel(&db, nullptr, {});
-        panel.setSubject(a, {}, true);
-        QTRY_VERIFY(panel.details().value(QStringLiteral("ready")).toBool());
-        QCOMPARE(panel.details().value(QStringLiteral("albums")).toString(), QString("Trips"));
-        const QString enDate = panel.details().value(QStringLiteral("dateText")).toString();
+        chitra::Backend::Options opts = backendOptions(dir);
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QTRY_COMPARE(backend.totalCount(), 1);
+        backend.openViewer(0);
+        chitra::InfoPanel *info = backend.info();
+        QTRY_VERIFY(info->details().value(QStringLiteral("ready")).toBool());
+        QCOMPARE(info->details().value(QStringLiteral("albums")).toString(), QString("Trips"));
+        const QString enDate = info->details().value(QStringLiteral("dateText")).toString();
+        const QString enViewerDate = backend.viewerAsset().value(QStringLiteral("dateText")).toString();
 
         // Simulate thumbnailArrived() evicting m_fetched right before a live language change:
-        // published fetched fields (ready, albums) must stay intact while dateText reformats.
-        panel.thumbnailArrived(a.compositeKey());
+        // Backend::reformatDates() emits viewerChanged() without resetting the Info subject, so
+        // published fetched fields (ready, albums) stay intact while both viewer and Info dates reformat.
+        info->thumbnailArrived(a.compositeKey());
         QLocale::setDefault(QLocale(QStringLiteral("ja_JP")));
-        panel.reformatDates();
-        const QString jaDate = panel.details().value(QStringLiteral("dateText")).toString();
+        backend.reformatDates();
+        const QString jaDate = info->details().value(QStringLiteral("dateText")).toString();
+        const QString jaViewerDate = backend.viewerAsset().value(QStringLiteral("dateText")).toString();
         QVERIFY2(jaDate != enDate, qPrintable(enDate + " vs " + jaDate));
         QVERIFY2(jaDate.contains(QStringLiteral("2026")), qPrintable(jaDate));
-        QVERIFY(panel.details().value(QStringLiteral("ready")).toBool());
-        QCOMPARE(panel.details().value(QStringLiteral("albums")).toString(), QString("Trips"));
+        QVERIFY2(jaViewerDate != enViewerDate, qPrintable(enViewerDate + " vs " + jaViewerDate));
+        QVERIFY(info->details().value(QStringLiteral("ready")).toBool());
+        QCOMPARE(info->details().value(QStringLiteral("albums")).toString(), QString("Trips"));
 
         chitra::LightAsset b = a;
         b.assetId = QStringLiteral("p2");
         b.captureEpochMs = QDateTime(QDate(2026, 12, 10), QTime(10, 0), QTimeZone::UTC).toMSecsSinceEpoch();
-        panel.setSelection({a, b});
-        const QString jaRange = panel.details().value(QStringLiteral("dateRange")).toString();
+        info->setSelection({a, b});
+        const QString jaRange = info->details().value(QStringLiteral("dateRange")).toString();
         QLocale::setDefault(QLocale(QStringLiteral("de_DE")));
-        panel.reformatDates();
-        const QString deRange = panel.details().value(QStringLiteral("dateRange")).toString();
+        info->reformatDates();
+        const QString deRange = info->details().value(QStringLiteral("dateRange")).toString();
         QVERIFY2(deRange != jaRange, qPrintable(jaRange + " vs " + deRange));
     }
 
@@ -5317,10 +5330,19 @@ private slots:
         QTRY_COMPARE(backend.authHint(),
                      QString("Enable Settings → [Your Name] → iCloud → Access iCloud Data on the Web, then retry."));
 
-        // Switch back to Danish and verify structured error translation + unknown-code fallback.
+        // Switch back to Danish and verify structured error translation + live retranslation + fallback.
         QVERIFY(write(langFile, "da\n"));
         QTRY_COMPARE(translator.language(), QString("da"));
         backend.signIn(QStringLiteral("a@example.com"), QStringLiteral("bad"));
+        QTRY_COMPARE(backend.errorMessage(), QString("Forkert Apple-konto-e-mail eller adgangskode."));
+
+        // Live language switch retranslates an active sidecar auth error too.
+        QVERIFY(write(langFile, "en\n"));
+        QTRY_COMPARE(translator.language(), QString("en"));
+        QTRY_COMPARE(backend.errorMessage(), QString("Incorrect Apple Account email or password."));
+
+        QVERIFY(write(langFile, "da\n"));
+        QTRY_COMPARE(translator.language(), QString("da"));
         QTRY_COMPARE(backend.errorMessage(), QString("Forkert Apple-konto-e-mail eller adgangskode."));
 
         backend.signIn(QStringLiteral("a@example.com"), QStringLiteral("other"));

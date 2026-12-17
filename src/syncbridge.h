@@ -60,6 +60,7 @@ public:
     static QString localizedAuthHint(const QString &hintCode, const QString &fallback);
     static QString localizedError(const QString &reason, const QString &fallback);
     QString retranslateAuthHint();
+    QString retranslateLastError() const;
 
     void start(bool autoResume = true);
     void stop();
@@ -158,6 +159,8 @@ private:
     QString m_authHint;
     QString m_authHintCode;
     QString m_authHintFallback;
+    QString m_lastErrorReason;
+    QString m_lastErrorFallback;
     QString m_appleId;
     bool m_icloudWrites = false;
     bool m_syncPaused = false;

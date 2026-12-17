@@ -631,6 +631,7 @@ class SavedAppleIdTests(AccountTestCase):
         self.assertEqual(self.session_files(), [])
 
     def test_auth_errors_and_hints_emit_structured_codes(self) -> None:
+        self.use_keyring("working")
         import requests
         from pyicloud.exceptions import (
             PyiCloudAccountLockedException,

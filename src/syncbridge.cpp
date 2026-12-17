@@ -591,8 +591,9 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
     if (event == QLatin1String("error")) {
         if (obj.value(QStringLiteral("code")).toString().startsWith(QLatin1String("schema_")))
             m_schemaErrorReported = true;
-        const QString reason = obj.value(QStringLiteral("reason")).toString();
-        const QString message = localizedError(reason, obj.value(QStringLiteral("message")).toString());
+        m_lastErrorReason = obj.value(QStringLiteral("reason")).toString();
+        m_lastErrorFallback = obj.value(QStringLiteral("message")).toString();
+        const QString message = localizedError(m_lastErrorReason, m_lastErrorFallback);
         if (!message.isEmpty())
             emit errorOccurred(message);
     }
@@ -633,6 +634,10 @@ QString ICloudSource::localizedError(const QString &reason, const QString &fallb
 QString ICloudSource::retranslateAuthHint() {
     m_authHint = localizedAuthHint(m_authHintCode, m_authHintFallback);
     return m_authHint;
+}
+
+QString ICloudSource::retranslateLastError() const {
+    return localizedError(m_lastErrorReason, m_lastErrorFallback);
 }
 
 } // namespace chitra

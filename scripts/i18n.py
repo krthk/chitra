@@ -19,10 +19,18 @@ QML_TEXT_PROPS = frozenset({
     "title",
     "placeholderText",
     "label",
+    "action",
+    "help",
+    "autoHint",
+    "unit",
     "Accessible.name",
     "Accessible.description",
     "ToolTip.text",
 })
+# Properties that hold user-visible text only on specific QML components.
+SCOPED_QML_TEXT_PROPS = {
+    "InfoRow": frozenset({"value"}),
+}
 PLACEHOLDER_RE = re.compile(r"%L?(?:[1-9][0-9]?|n)")
 ESCAPE_RE = re.compile(r"\\(?:u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|.)")
 
@@ -32,8 +40,9 @@ ALLOWED_QML_LITERALS = frozenset({
     "Natural Earth · GeoNames",
 })
 
+# Only translation calls extracted by englishCatalogListsEveryString() in chitra_tests.cpp.
+TRANSLATION_CALLS = frozenset({"qsTr", "tr"})
 # Non-display helper/key functions whose string arguments are never user-facing UI text.
-TRANSLATION_CALLS = frozenset({"qsTr", "qsTranslate", "QT_TR_NOOP", "tr"})
 NON_UI_ARG_CALLS = frozenset({
     "toLocaleString",
     "toLocaleDateString",
@@ -44,9 +53,25 @@ NON_UI_ARG_CALLS = frozenset({
     "includes",
     "split",
     "match",
-    "replace",
     "property",
     "setting",
+})
+# Calls where only the first argument is non-display (e.g. search pattern), while later
+# arguments (replacement text) are rendered verbatim.
+FIRST_ARG_ONLY_NON_UI_CALLS = frozenset({"replace", "replaceAll"})
+NON_VALUE_KEYWORDS = frozenset({
+    "return",
+    "typeof",
+    "case",
+    "in",
+    "of",
+    "else",
+    "yield",
+    "await",
+    "throw",
+    "new",
+    "delete",
+    "void",
 })
 COMPARISON_OPS = frozenset({"==", "===", "!=", "!=="})
 
@@ -81,11 +106,42 @@ def _needs_translation(value: str) -> bool:
 
 
 def _tokenize_qml(source: str) -> list[tuple[str, str, int]]:
-    """Tokenize QML while stripping // and /* */ comments only outside quoted strings."""
+    """Tokenize QML while stripping // and /* */ comments only outside strings/templates."""
     tokens: list[tuple[str, str, int]] = []
     n = len(source)
     i = 0
     line = 1
+    tpl_brace_stack: list[int] = []
+
+    def scan_template_chunk() -> None:
+        nonlocal i, line
+        chunk_start = i
+        chunk_line = line
+        while i < n:
+            ch = source[i]
+            if ch == "`":
+                if i > chunk_start:
+                    tokens.append(("TPL", "`" + source[chunk_start:i] + "`", chunk_line))
+                i += 1
+                return
+            if ch == "$" and i + 1 < n and source[i + 1] == "{":
+                if i > chunk_start:
+                    tokens.append(("TPL", "`" + source[chunk_start:i] + "`", chunk_line))
+                tokens.append(("PUNCT", "${", line))
+                tpl_brace_stack.append(0)
+                i += 2
+                return
+            if ch == "\\" and i + 1 < n:
+                if source[i + 1] == "\n":
+                    line += 1
+                i += 2
+            else:
+                if ch == "\n":
+                    line += 1
+                i += 1
+        if i > chunk_start:
+            tokens.append(("TPL", "`" + source[chunk_start:i] + "`", chunk_line))
+
     while i < n:
         c = source[i]
         if c == "\n":
@@ -105,6 +161,9 @@ def _tokenize_qml(source: str) -> list[tuple[str, str, int]]:
                     line += 1
                 i += 1
             i = min(n, i + 2)
+        elif c == "`":
+            i += 1
+            scan_template_chunk()
         elif c in ("'", '"'):
             start = i
             start_line = line
@@ -132,6 +191,20 @@ def _tokenize_qml(source: str) -> list[tuple[str, str, int]]:
             while i < n and (source[i].isalnum() or source[i] == "."):
                 i += 1
             tokens.append(("NUM", source[start:i], line))
+        elif c == "{" and tpl_brace_stack:
+            tpl_brace_stack[-1] += 1
+            tokens.append(("PUNCT", "{", line))
+            i += 1
+        elif c == "}" and tpl_brace_stack:
+            if tpl_brace_stack[-1] > 0:
+                tpl_brace_stack[-1] -= 1
+                tokens.append(("PUNCT", "}", line))
+                i += 1
+            else:
+                tpl_brace_stack.pop()
+                tokens.append(("PUNCT", "}", line))
+                i += 1
+                scan_template_chunk()
         else:
             for op in ("===", "!==", "==", "!=", "&&", "||", "<=", ">=", "=>"):
                 if source.startswith(op, i):
@@ -196,7 +269,7 @@ def _scan_binding(
         depth = 0
         j = i
         while j < n:
-            if tokens[j][0] == "PUNCT" and tokens[j][1] == "{":
+            if tokens[j][0] == "PUNCT" and tokens[j][1] in ("{", "${"):
                 depth += 1
             elif tokens[j][0] == "PUNCT" and tokens[j][1] == "}":
                 depth -= 1
@@ -225,7 +298,7 @@ def _scan_binding(
                     if bracket == 0:
                         break
                     bracket -= 1
-                elif val == "{":
+                elif val in ("{", "${"):
                     brace += 1
                 elif val == "}":
                     if brace == 0:
@@ -245,19 +318,46 @@ def _scan_binding(
             j += 1
         end = j
 
-    # Walk tokens in [i, end) and inspect string literals in value positions.
-    call_stack: list[str] = []
+    # Walk tokens in [i, end) and inspect string/template literals in value positions.
+    # call_stack entries: [callee_name, arg_index, bracket_depth_at_call, brace_depth_at_call]
+    call_stack: list[list[object]] = []
+    bracket_is_subscript: list[bool] = []
+    brace_depth = 0
     k = i
     while k < end:
         kind, val, lineno = tokens[k]
         if kind == "PUNCT" and val == "(":
             prev_k = _prev_sig(tokens, k)
             callee = tokens[prev_k][1] if prev_k >= i and tokens[prev_k][0] == "IDENT" else ""
-            call_stack.append(callee)
+            call_stack.append([callee, 0, len(bracket_is_subscript), brace_depth])
         elif kind == "PUNCT" and val == ")" and call_stack:
             call_stack.pop()
-        elif kind == "STR":
-            in_ignored_call = any(c in TRANSLATION_CALLS or c in NON_UI_ARG_CALLS for c in call_stack)
+        elif kind == "PUNCT" and val == "," and call_stack:
+            top = call_stack[-1]
+            if len(bracket_is_subscript) == top[2] and brace_depth == top[3]:
+                top[1] = int(top[1]) + 1
+        elif kind == "PUNCT" and val == "[":
+            prev_k = _prev_sig(tokens, k)
+            is_sub = prev_k >= i and (
+                (tokens[prev_k][0] == "IDENT" and tokens[prev_k][1] not in NON_VALUE_KEYWORDS)
+                or (tokens[prev_k][0] == "PUNCT" and tokens[prev_k][1] in (")", "]"))
+            )
+            bracket_is_subscript.append(is_sub)
+        elif kind == "PUNCT" and val == "]" and bracket_is_subscript:
+            bracket_is_subscript.pop()
+        elif kind == "PUNCT" and val in ("{", "${"):
+            brace_depth += 1
+        elif kind == "PUNCT" and val == "}" and brace_depth > 0:
+            brace_depth -= 1
+        elif kind in ("STR", "TPL"):
+            in_ignored_call = False
+            for callee, arg_idx, _, _ in call_stack:
+                if callee in TRANSLATION_CALLS or callee in NON_UI_ARG_CALLS:
+                    in_ignored_call = True
+                    break
+                if callee in FIRST_ARG_ONLY_NON_UI_CALLS and arg_idx == 0:
+                    in_ignored_call = True
+                    break
             if not in_ignored_call:
                 prev_k = _prev_sig(tokens, k)
                 next_k = _next_sig(tokens, k)
@@ -265,9 +365,10 @@ def _scan_binding(
                     (prev_k >= i and tokens[prev_k][0] == "OP" and tokens[prev_k][1] in COMPARISON_OPS)
                     or (next_k < end and tokens[next_k][0] == "OP" and tokens[next_k][1] in COMPARISON_OPS)
                 )
-                is_subscript = prev_k >= i and tokens[prev_k][0] == "PUNCT" and tokens[prev_k][1] == "["
+                is_subscript = bool(bracket_is_subscript and bracket_is_subscript[-1])
                 is_object_key = (
-                    next_k < end and tokens[next_k][0] == "PUNCT" and tokens[next_k][1] == ":"
+                    kind == "STR"
+                    and next_k < end and tokens[next_k][0] == "PUNCT" and tokens[next_k][1] == ":"
                     and prev_k >= i and tokens[prev_k][0] == "PUNCT" and tokens[prev_k][1] in ("{", ",")
                 )
                 if not (is_comparison or is_subscript or is_object_key):
@@ -285,8 +386,32 @@ def check_qml_literals(src_dir: Path) -> list[str]:
     for path in sorted(src_dir.glob("*.qml")):
         tokens = _tokenize_qml(path.read_text(encoding="utf-8"))
         n = len(tokens)
+        type_stack: list[str] = []
         i = 0
         while i < n:
+            if tokens[i][0] == "PUNCT" and tokens[i][1] in ("{", "${"):
+                enclosing = ""
+                if tokens[i][1] == "{":
+                    prev_i = _prev_sig(tokens, i)
+                    if prev_i >= 0 and tokens[prev_i][0] == "IDENT":
+                        enclosing = tokens[prev_i][1]
+                        # For `component InfoRow: RowLayout {`, associate the body with InfoRow.
+                        p2 = _prev_sig(tokens, prev_i)
+                        if p2 >= 0 and tokens[p2][0] == "PUNCT" and tokens[p2][1] == ":":
+                            p3 = _prev_sig(tokens, p2)
+                            p4 = _prev_sig(tokens, p3) if p3 >= 0 else -1
+                            if (
+                                p3 >= 0 and tokens[p3][0] == "IDENT"
+                                and p4 >= 0 and tokens[p4][0] == "IDENT" and tokens[p4][1] == "component"
+                            ):
+                                enclosing = tokens[p3][1]
+                type_stack.append(enclosing)
+                i += 1
+                continue
+            if tokens[i][0] == "PUNCT" and tokens[i][1] == "}" and type_stack:
+                type_stack.pop()
+                i += 1
+                continue
             if tokens[i][0] == "IDENT":
                 # Match either `prop:` or `Qualifier.prop:` (e.g. `Accessible.name:`).
                 prop_name = tokens[i][1]
@@ -301,17 +426,23 @@ def check_qml_literals(src_dir: Path) -> list[str]:
                     if dotted in QML_TEXT_PROPS:
                         prop_name = dotted
                         colon_idx = i + 3
-                if (
+                current_type = type_stack[-1] if type_stack else ""
+                is_checked_prop = (
                     prop_name in QML_TEXT_PROPS
+                    or prop_name in SCOPED_QML_TEXT_PROPS.get(current_type, ())
+                )
+                if (
+                    is_checked_prop
                     and colon_idx < n
                     and tokens[colon_idx][0] == "PUNCT"
                     and tokens[colon_idx][1] == ":"
                 ):
                     prev_i = _prev_sig(tokens, i)
-                    # Skip `property string text: ...` declarations and ternary `:`.
-                    is_decl = prev_i >= 0 and tokens[prev_i][0] == "IDENT" and tokens[prev_i][1] in ("string", "var", "alias")
+                    # Skip `property alias` bindings and member accesses (`obj.text:`).
+                    # Keep `property string label: "..."` defaults so hardcoded defaults are caught.
+                    is_alias_decl = prev_i >= 0 and tokens[prev_i][0] == "IDENT" and tokens[prev_i][1] == "alias"
                     is_member = prev_i >= 0 and tokens[prev_i][0] == "PUNCT" and tokens[prev_i][1] == "."
-                    if not is_decl and not is_member:
+                    if not is_alias_decl and not is_member:
                         i = _scan_binding(tokens, colon_idx + 1, prop_name, path.name, problems)
                         continue
             i += 1
