@@ -228,6 +228,10 @@ class _FakeLibrary:
         self._changes = changes or []
         self.iter_changes_called = 0
 
+    @property
+    def _client(self) -> Any:  # pyicloud's library and its All Photos album share one client
+        return self.all._client
+
     def iter_changes(self, *, since: str | None = None):
         del since
         self.iter_changes_called += 1
