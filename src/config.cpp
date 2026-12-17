@@ -25,11 +25,14 @@ namespace chitra::config {
 const QVector<Setting> &schema() {
     static const QVector<Setting> settings = {
         // A fixed cache limit in GB instead of Auto (Q20). Unset or 0: Auto.
-        {QStringLiteral("cache.limit_gb"), Type::Number, QVariant(), 0, nullptr, true},
+        {QStringLiteral("cache.limit_gb"), Type::Number, QVariant(), 0, nullptr, true,
+         "A fixed cache limit in GB instead of Auto. 0 is Auto. If the disk runs low, Chitra still uses less."},
         // Background preparation of small previews for uncached photos (Q22).
-        {QStringLiteral("cache.prepare_previews"), Type::Bool, true, 0, nullptr},
+        {QStringLiteral("cache.prepare_previews"), Type::Bool, true, 0, nullptr, false,
+         "Prepare small previews of photos that aren't cached yet, in the background."},
         // The switch every iCloud write sits behind (F0.6). Off by default.
-        {QStringLiteral("icloud.writes"), Type::Bool, false, 0, "CHITRA_ICLOUD_WRITES"},
+        {QStringLiteral("icloud.writes"), Type::Bool, false, 0, "CHITRA_ICLOUD_WRITES", false,
+         "Allow changes to iCloud: favoriting, moving a photo to Recently Deleted, and adding photos."},
     };
     return settings;
 }
@@ -231,6 +234,31 @@ Values resolve(const QString &text) {
                 value = envBool(env);
         }
         out.values.insert(setting.id, value);
+    }
+    return out;
+}
+
+QString defaultsText() {
+    QString out = QStringLiteral(
+        "# Chitra settings: every setting, commented out at its default.\n"
+        "# Uncomment a line to change that setting. Lines left commented follow Chitra's\n"
+        "# defaults, including any it changes in a later version.\n"
+        "# An environment variable, where a setting has one, wins over this file.\n");
+    QString table;
+    for (const Setting &setting : schema()) {
+        const qsizetype dot = setting.id.indexOf(u'.');
+        if (const QString t = setting.id.left(dot); t != table) {
+            table = t;
+            out += QStringLiteral("\n[%1]\n").arg(table);
+        }
+        out += u'\n';
+        if (setting.help)
+            out += QStringLiteral("# %1\n").arg(QString::fromUtf8(setting.help));
+        if (setting.env)
+            out += QStringLiteral("# Environment variable: %1\n").arg(QString::fromLatin1(setting.env));
+        // Without a default (Auto) the line shows the value that means the same.
+        const QVariant shown = setting.defaultValue.isNull() ? QVariant(setting.min) : setting.defaultValue;
+        out += QStringLiteral("#%1 = %2\n").arg(setting.id.mid(dot + 1), serialize(setting, shown));
     }
     return out;
 }

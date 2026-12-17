@@ -258,6 +258,24 @@ class DemoModeTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertIn("--demo", result.stdout)
 
+    def test_config_print_defaults_prints_and_exits_without_starting(self):
+        before = {n: tree(self.root / n) for n in ("data", "cache", "config", "home")}
+        result = subprocess.run([BINARY, "config", "--print-defaults"], env=self.env(self.root / "none.png", 0),
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("[icloud]", result.stdout)
+        self.assertIn("CHITRA_ICLOUD_WRITES", result.stdout)
+        self.assertFalse((self.root / "none.png").exists(), "no window was opened")
+        self.assertEqual(before, {n: tree(self.root / n) for n in before}, "nothing was created")
+        bad = subprocess.run([BINARY, "config"], env=self.env(self.root / "none.png", 0),
+                             capture_output=True, text=True, timeout=30)
+        self.assertEqual(bad.returncode, 2)
+        self.assertIn("--print-defaults", bad.stderr)
+
+    def test_help_lists_config_print_defaults(self):
+        result = subprocess.run([BINARY, "--help"], capture_output=True, text=True, timeout=30)
+        self.assertIn("config --print-defaults", result.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
