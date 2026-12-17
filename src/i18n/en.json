@@ -370,7 +370,6 @@
   "Closes the sample library and opens Chitra to sign in": "Closes the sample library and opens Chitra to sign in",
   "Explore Sample Library": "Explore Sample Library",
   "Opens a sample library without signing in. Nothing in it is kept.": "Opens a sample library without signing in. Nothing in it is kept.",
-  "Could not open the sample library: %1": "Could not open the sample library: %1",
   "%1 in %2": "%1 in %2",
   "Allow changes to iCloud": "Allow changes to iCloud",
   "Auto keeps it to a tenth of the disk, less when the disk is nearly full.": "Auto keeps it to a tenth of the disk, less when the disk is nearly full.",

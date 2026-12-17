@@ -7637,13 +7637,6 @@ private slots:
         QVERIFY(!missing.sampleLibraryAvailable());
         QVERIFY(missing.errorMessage().isEmpty());
 
-        // `--demo` that couldn't start falls back to normal Chitra and says why.
-        opts.dataDir = dir.filePath("data-failed");
-        opts.demoFailure = QStringLiteral("disk full");
-        chitra::Backend failed(opts);
-        QVERIFY(failed.errorMessage().contains("sample library") && failed.errorMessage().contains("disk full"));
-        opts.demoFailure.clear();
-
         opts.dataDir = dir.filePath("data2");
         opts.sampleLibrary = chitra::demo::findSampleLibrary(QCoreApplication::applicationDirPath());
         chitra::Backend normal(opts);
@@ -7694,6 +7687,100 @@ private slots:
                 QCOMPARE(qEnvironmentVariable("XDG_CACHE_HOME"), realCache);
         }
         QVERIFY(!QFileInfo::exists(realCache));
+    }
+
+    // Empty or catalog-only chitra/demo directories earlier in XDG data search order must not
+    // hide a complete sample library (catalog.db + media/) later in XDG_DATA_DIRS.
+    void demoFindSampleLibrarySkipsIncompleteDataDir() {
+        const bool hadDataHome = qEnvironmentVariableIsSet("XDG_DATA_HOME");
+        const QByteArray savedDataHome = qgetenv("XDG_DATA_HOME");
+        const bool hadDataDirs = qEnvironmentVariableIsSet("XDG_DATA_DIRS");
+        const QByteArray savedDataDirs = qgetenv("XDG_DATA_DIRS");
+        const auto restore = qScopeGuard([&] {
+            if (hadDataHome)
+                qputenv("XDG_DATA_HOME", savedDataHome);
+            else
+                qunsetenv("XDG_DATA_HOME");
+            if (hadDataDirs)
+                qputenv("XDG_DATA_DIRS", savedDataDirs);
+            else
+                qunsetenv("XDG_DATA_DIRS");
+        });
+
+        QTemporaryDir root;
+        const QString appDir = root.filePath("isolated/bin");
+        const QString emptyDir = root.filePath("home-data/chitra/demo");
+        const QString catalogOnly = root.filePath("partial-data/chitra/demo");
+        const QString valid = root.filePath("sys-data/chitra/demo");
+        QVERIFY(QDir().mkpath(appDir));
+        QVERIFY(QDir().mkpath(emptyDir));
+        QVERIFY(QDir().mkpath(catalogOnly));
+        QVERIFY(QDir().mkpath(QDir(valid).filePath("media")));
+
+        auto touch = [](const QString &path) {
+            QFile f(path);
+            return f.open(QIODevice::WriteOnly);
+        };
+        QVERIFY(touch(QDir(catalogOnly).filePath("catalog.db")));
+        QVERIFY(touch(QDir(valid).filePath("catalog.db")));
+        QVERIFY(touch(QDir(valid).filePath("media/photo.jpg")));
+
+        qputenv("XDG_DATA_HOME", root.filePath("home-data").toUtf8());
+        qputenv("XDG_DATA_DIRS",
+                (root.filePath("partial-data") + ':' + root.filePath("sys-data")).toUtf8());
+        QCOMPARE(chitra::demo::findSampleLibrary(appDir), QDir(valid).canonicalPath());
+    }
+
+    // If copying the sample catalog or media fails after XDG_CACHE_HOME is redirected,
+    // Session::start() must restore XDG_CACHE_HOME, remove its temporary folder and leave
+    // the real cache directory untouched.
+    void demoSessionCleansUpAfterCopyFailure() {
+        const bool hadCacheHome = qEnvironmentVariableIsSet("XDG_CACHE_HOME");
+        const QByteArray savedCacheHome = qgetenv("XDG_CACHE_HOME");
+        const bool hadTmpDir = qEnvironmentVariableIsSet("TMPDIR");
+        const QByteArray savedTmpDir = qgetenv("TMPDIR");
+        const auto restore = qScopeGuard([&] {
+            if (hadCacheHome)
+                qputenv("XDG_CACHE_HOME", savedCacheHome);
+            else
+                qunsetenv("XDG_CACHE_HOME");
+            if (hadTmpDir)
+                qputenv("TMPDIR", savedTmpDir);
+            else
+                qunsetenv("TMPDIR");
+        });
+
+        QTemporaryDir outer;
+        const QString tmpRoot = outer.filePath("tmp");
+        const QString realCache = outer.filePath("real-cache");
+        const QString noCatalog = outer.filePath("broken-no-catalog");
+        const QString noMedia = outer.filePath("broken-no-media");
+        QVERIFY(QDir().mkpath(tmpRoot));
+        QVERIFY(QDir().mkpath(noCatalog));
+        QVERIFY(QDir().mkpath(noMedia));
+        QFile f(QDir(noMedia).filePath("catalog.db"));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.close();
+
+        qputenv("TMPDIR", tmpRoot.toUtf8());
+        for (const QString &brokenSample : {noCatalog, noMedia}) {
+            for (const bool set : {true, false}) {
+                if (set)
+                    qputenv("XDG_CACHE_HOME", realCache.toUtf8());
+                else
+                    qunsetenv("XDG_CACHE_HOME");
+                chitra::demo::Session session;
+                QString error;
+                QVERIFY(!session.start(brokenSample, &error));
+                QVERIFY(!error.isEmpty());
+                QVERIFY(session.root().isEmpty());
+                QVERIFY(QDir(tmpRoot).entryList(QDir::NoDotAndDotDot | QDir::AllEntries).isEmpty());
+                QCOMPARE(qEnvironmentVariableIsSet("XDG_CACHE_HOME"), set);
+                if (set)
+                    QCOMPARE(qEnvironmentVariable("XDG_CACHE_HOME"), realCache);
+                QVERIFY(!QFileInfo::exists(realCache));
+            }
+        }
     }
 
 };
