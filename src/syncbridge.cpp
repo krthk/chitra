@@ -292,18 +292,10 @@ void ICloudSource::requestAsset(const QString &assetId, CacheTier tier, bool hig
 }
 
 void ICloudSource::requestAssets(const QStringList &assetIds, CacheTier tier, bool highPriority) {
-    if (assetIds.isEmpty())
+    // Backend::requestAssetFromSource ends requests that can't arrive, under each asset's own
+    // source; this side can't tell a Shared Album photo from a library one.
+    if (assetIds.isEmpty() || !isStarted())
         return;
-    // A sidecar still starting takes the command (QProcess buffers it, as for hello and
-    // auth_resume in start()); a failed start fails every waiter through workStopped.
-    // Only a sidecar that isn't there at all is offline.
-    if (m_process.state() == QProcess::NotRunning) {
-        for (const QString &id : assetIds) {
-            if (!id.isEmpty())
-                emit assetFailed(sourceId(), id, tier, QStringLiteral("iCloud sync is offline."));
-        }
-        return;
-    }
     QJsonArray ids;
     for (const QString &id : assetIds) {
         if (!id.isEmpty())
