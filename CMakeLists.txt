@@ -104,19 +104,22 @@ file(MAKE_DIRECTORY "${CHITRA_TEST_REPORTS}")
 function(chitra_qt_test name)
   add_test(NAME ${name} COMMAND ${name} -o -,txt -o "${CHITRA_TEST_REPORTS}/${name}.xml,junitxml")
 endfunction()
-add_executable(chitra_tests tests/chitra_tests.cpp src/resources.qrc)
+add_executable(chitra_tests tests/chitra_tests.cpp tests/throw_trace.cpp src/resources.qrc)
 target_link_libraries(chitra_tests PRIVATE chitra_core Qt6::Test)
 if(LIBHEIF_FOUND)
   # The HEIC grid fixtures are encoded with libheif; the app itself never links it.
   target_link_libraries(chitra_tests PRIVATE PkgConfig::LIBHEIF)
 endif()
-target_link_options(chitra_tests PRIVATE $<$<CONFIG:Debug>:-rdynamic>)
+# -rdynamic names our own frames in backtraces (tests/throw_trace.cpp prints one when an
+# allocation fails, #345), in every build type: CI runs Release.
+target_link_options(chitra_tests PRIVATE -rdynamic)
 target_compile_definitions(chitra_tests PRIVATE CHITRA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 add_dependencies(chitra_tests chitra_demo)
 chitra_qt_test(chitra_tests)
 set_tests_properties(chitra_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
-add_executable(chitra_ui_tests tests/qa_ui_tests.cpp src/resources.qrc)
+add_executable(chitra_ui_tests tests/qa_ui_tests.cpp tests/throw_trace.cpp src/resources.qrc)
+target_link_options(chitra_ui_tests PRIVATE -rdynamic)
 # QuickTest only for qWaitForPolish; the app doesn't link it.
 target_link_libraries(chitra_ui_tests PRIVATE chitra_core Qt6::Test Qt6::QuickTest)
 add_dependencies(chitra_ui_tests chitra_demo)
