@@ -1,4 +1,4 @@
-# Sync Protocol v8 (`chitra` ↔ `chitra-sync`)
+# Sync Protocol v9 (`chitra` ↔ `chitra-sync`)
 
 The contract between the UI process (`chitra`, `src/syncbridge.cpp`) and the sidecar
 (`chitra-sync serve`, `sync/src/chitra_sync/server.py`). The UI never talks to Apple;
@@ -27,6 +27,7 @@ the sidecar's scale behaviour are in [architecture.md §6](architecture.md#6-sid
 | 6 | `clear_library`; `library_cleared`; the `account_mismatch` and `clearing_library` states |
 | 7 | `delete_asset`; correlated `delete_result`; `canDelete` capability |
 | 8 | `upload`, `upload_release`, `upload_retry`, `upload_discard`; `upload_queued`, `upload_state`; `canUpload` capability |
+| 9 | `libraries_open` |
 
 Versions only **add** commands, events and fields. Both ends ignore events, commands'
 extra fields and event fields they don't know, so either side can be older:
@@ -40,8 +41,8 @@ extra fields and event fields they don't know, so either side can be older:
 A change that would break an older peer (renaming or removing anything, changing a
 field's meaning) needs a new major design, not a version bump. Any change here must also
 update both ends' contract tests: `AccountMismatchTests` in `sync/tests/test_accounts.py`, `FavoriteWritesTests` in `sync/tests/test_writes.py`, `UploadQueueTests` in `sync/tests/test_uploads.py`, `SyncProtocolV2Tests` and `SyncPauseTests` in
-`sync/tests/test_server.py`, and `syncProtocolV2CapabilitiesComeFromTheSidecar` and
-`pauseSyncStopsCatalogSyncAndSurvivesRestart` and `uploadsShowAtOnceWaitForUndoAndRetryFailures` in
+`sync/tests/test_server.py`, and `syncProtocolV2CapabilitiesComeFromTheSidecar`,
+`pauseSyncStopsCatalogSyncAndSurvivesRestart`, `pausedFocusOpensTheLibrariesButNeverSyncs` and `uploadsShowAtOnceWaitForUndoAndRetryFailures` in
 `tests/chitra_tests.cpp`, and `favoritePhotoAndVideoWriteAndRollback`, `otherAccountKeepsOrClearsTheLibrary`
 and `uploadDropPasteImportAndUndoInTheWindow` in `tests/qa_ui_tests.cpp`.
 
@@ -86,6 +87,7 @@ returns; pending lookups are coalesced rather than spawning unbounded workers.
 | `clear_library` | — | v6. Answers `account_mismatch`: replace the old account's library with the new account's. See below. Ignored in any other state |
 | `sync_start` | `mode`: `incremental` \| `full` | Start a sync unless one is running; ignored while signed out. One that arrives while a stopped sync winds down runs right after it |
 | `sync_stop` | — | v3. Stop the running sync at its next checkpoint (an interrupted crawl resumes from there on the next `sync_start`), then `sync_progress` `idle`. Drops a `sync_start` queued behind an earlier stop. Downloads are unaffected. A no-op when nothing runs |
+| `libraries_open` | — | v9. Open the libraries again if the Personal library isn't open, without a sync: no `sync_progress`, no saved position, and the pause stays. While paused, window focus and `R` send it instead of `sync_start`, only when signed in with writes on and `canAlbums` off. Ignored while signed out or the session isn't usable, once the Personal library is open, and while a discovery (sign-in's, a sync's, a download's or a write's) is under way: that one's result stands for it. A refused session ends as a sync's would; any other failure waits for the next `libraries_open`, sync or write |
 | `fetch_assets` | `tier`: `thumb` \| `preview_source` \| `display` \| `original` \| `video`, `asset_ids`, `priority`: `high` \| `normal` | Queue downloads (see the download queue in architecture.md §6). `high`: the user waits for it (the viewer, an export, thumbnails on screen). `normal`: background thumbnails and the viewer's read-ahead of its neighbours. A `normal` `display`/`original`/`video` fetch starts only while another viewer worker stays free |
 | `cancel_fetches` | `tier`, `asset_ids` | Drop queued downloads the UI no longer needs |
 | `set_favorite` | `source_id`: `icloud`, `asset_id`, `favorite` (bool) | v5. Favorite/unfavorite one photo or video; see write rules below |
@@ -187,7 +189,8 @@ A capability is true only when all of these hold:
 4. **For `canAlbums` only: the Personal library can take a new album.** pyicloud answers
    this for the opened `PrimarySync` library (`correlated_album_creation_available`), with
    no request. The sidecar opens its libraries right after signing in, whether or not
-   library updates are paused; until then `canAlbums` stays false.
+   library updates are paused; until then `canAlbums` stays false. If that fails (offline,
+   a timeout), the next sync opens them, or while paused the next `libraries_open`.
 
 When it is sent: after every `hello`, right after every `auth_state` event, and whenever
 opening the libraries changes a flag (in practice `canAlbums`, just after signing in). So the UI

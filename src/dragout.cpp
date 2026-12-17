@@ -82,13 +82,21 @@ QString lookupOriginal(const LightAsset &asset, const CacheManager &cache) {
 
 } // namespace
 
+Format formatFromSetting(const QString &value) {
+    if (value == QLatin1String("jpeg"))
+        return Format::Jpeg;
+    if (value == QLatin1String("original"))
+        return Format::Original;
+    return Format::Auto;
+}
+
 bool isWebFriendlyImage(const QString &suffix) {
     const QString s = normalizedSuffix(suffix);
     return s == QLatin1String("jpg") || s == QLatin1String("png") || s == QLatin1String("gif")
         || s == QLatin1String("webp");
 }
 
-Source resolveSource(const LightAsset &asset, const CacheManager &cache) {
+Source resolveSource(const LightAsset &asset, const CacheManager &cache, Format format) {
     Source s;
     const QString name = sanitizeExportFilename(asset.filename, asset.assetId);
     if (asset.isVideo()) {
@@ -103,7 +111,9 @@ Source resolveSource(const LightAsset &asset, const CacheManager &cache) {
         return s;
     }
 
-    if (!asset.isEdited() && isWebFriendlyImage(QFileInfo(name).suffix())) {
+    const bool original = format == Format::Original
+        || (format == Format::Auto && !asset.isEdited() && isWebFriendlyImage(QFileInfo(name).suffix()));
+    if (original) {
         s.fileName = name;
         s.fetchTier = CacheTier::Original;
         s.path = lookupOriginal(asset, cache);

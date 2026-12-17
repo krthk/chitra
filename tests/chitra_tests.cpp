@@ -2638,6 +2638,183 @@ private slots:
         QCOMPARE(resolveSource(cloud("evil", "../../etc/IMG.HEIC"), cache).fileName, QString("IMG.jpg"));
     }
 
+    // #283: drag.format decides which file a photo hands over; a video is the same in every
+    // format. Checked on the bytes and the real format of the staged file, for an edited
+    // photo (whose original differs from what it shows), an unedited JPEG, a HEIC and a video.
+    void dragOutFormatSettingHandsOverTheChosenFile() {
+        using chitra::CacheTier;
+        const auto jpegBytes = [](QRgb color, int size) {
+            QImage img(size, size, QImage::Format_RGB32);
+            img.fill(color);
+            QByteArray bytes;
+            QBuffer buffer(&bytes);
+            buffer.open(QIODevice::WriteOnly);
+            img.save(&buffer, "JPG");
+            return bytes;
+        };
+        const QByteArray editedDisplay = jpegBytes(0xffd02040, 40); // what the photo shows, with the edit
+        const QByteArray editedOriginal = jpegBytes(0xff2040d0, 48); // what the camera made
+        const QByteArray plainDisplay = jpegBytes(0xff20d040, 32);
+        const QByteArray plainOriginal = jpegBytes(0xff20d040, 64);
+        const QByteArray heicDisplay = jpegBytes(0xffd0d020, 36);
+        const QByteArray heicOriginal = QByteArray::fromHex("0000001866747970686569630000000068656963") + "pixels";
+        const QByteArray videoOriginal = QByteArray::fromHex("0000001466747970717420200000000071742020") + "frames";
+        QVERIFY(editedDisplay != editedOriginal && plainDisplay != plainOriginal);
+
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(dir.filePath("data")));
+        QVERIFY(QDir().mkpath(dir.filePath("cache")));
+        {
+            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            QVector<chitra::LightAsset> assets;
+            const char *rows[][3] = {{"edited", "IMG_E.JPG", "orig_e"}, {"plain", "IMG_P.JPG", "orig_p"},
+                                     {"heic", "IMG_H.HEIC", "orig_h"}, {"video", "CLIP.MOV", "orig_v"},
+                                     {"odd", "IMG_O.HEIC", "orig_o"}};
+            qint64 capture = 1760000040000LL;
+            for (const auto &row : rows) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = row[0];
+                a.filename = row[1];
+                a.originalChecksum = row[2];
+                a.captureEpochMs = capture -= 1000;
+                a.localDay = 20251009;
+                if (a.assetId == "video")
+                    a.flags = chitra::FlagVideo;
+                assets.push_back(a);
+            }
+            QVERIFY(fixtures::seedAssets(db, "icloud", assets));
+            QVERIFY(execSql(dir.filePath("data/catalog.db"),
+                            "UPDATE assets SET has_adjustments = 1, edited_checksum = 'edit_cs' WHERE asset_id = 'edited';"));
+            chitra::CacheManager cache(&db, dir.filePath("cache"));
+            QVERIFY(!cache.storeBytes("edit_cs", CacheTier::Display, "jpg", editedDisplay).isEmpty());
+            QVERIFY(!cache.storeBytes("orig_e", CacheTier::Original, "JPG", editedOriginal).isEmpty());
+            QVERIFY(!cache.storeBytes("icloud|plain", CacheTier::Display, "jpg", plainDisplay).isEmpty());
+            QVERIFY(!cache.storeBytes("orig_p", CacheTier::Original, "JPG", plainOriginal).isEmpty());
+            QVERIFY(!cache.storeBytes("icloud|heic", CacheTier::Display, "jpg", heicDisplay).isEmpty());
+            QVERIFY(!cache.storeBytes("orig_h", CacheTier::Original, "HEIC", heicOriginal).isEmpty());
+            QVERIFY(!cache.storeBytes("orig_v", CacheTier::Original, "MOV", videoOriginal).isEmpty());
+            // iCloud sometimes serves the HEIC itself as the display rendition.
+            QVERIFY(!cache.storeBytes("icloud|odd", CacheTier::Display, "jpg", heicOriginal).isEmpty());
+        }
+
+        chitra::Backend::Options opts = backendOptions(dir);
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QCOMPARE(backend.totalCount(), 5);
+        QList<QList<QUrl>> launched;
+        backend.setDragLauncher([&](const QList<QUrl> &urls, const QImage &) { launched.push_back(urls); });
+
+        struct Handed {
+            QString name;
+            QByteArray bytes;
+            QString format; // sniffed from the file itself
+        };
+        const auto drag = [&](int index) {
+            const int before = launched.size();
+            backend.beginDragOut(index);
+            if (!QTest::qWaitFor([&] { return launched.size() > before; }, 5000))
+                return Handed{};
+            const QString path = launched.last().value(0).toLocalFile();
+            // Only a staged copy counts, never the cache's own file.
+            if (!path.startsWith(backend.dragStagingRoot() + "/"))
+                return Handed{};
+            return Handed{QFileInfo(path).fileName(), readFile(path), chitra::dragout::sniffImageSuffix(path)};
+        };
+        const auto check = [&](const QString &what, int index, const QString &name, const QByteArray &bytes,
+                               const QString &format) {
+            const Handed h = drag(index);
+            QVERIFY2(!h.name.isEmpty(), qPrintable(what + ": no staged drag"));
+            QCOMPARE(h.name, name);
+            QVERIFY2(h.bytes == bytes, qPrintable(what + ": handed over other bytes"));
+            QCOMPARE(h.format, format);
+        };
+        const auto formatInForce = [&] {
+            for (const QVariant &entry : backend.settings())
+                if (entry.toMap().value("id") == "drag.format")
+                    return entry.toMap().value("value");
+            return QVariant();
+        };
+        const auto setFormat = [&](const char *value) {
+            backend.setSetting("drag.format", value);
+            QTRY_COMPARE(formatInForce(), QVariant(value));
+        };
+        const auto expectAll = [&](const char *format, const QByteArray &edited, const QString &editedName,
+                                   const QByteArray &plain, const QString &plainName, const QByteArray &heic,
+                                   const QString &heicName, const QString &heicFormat) {
+            const QString f = QString::fromLatin1(format);
+            check(f + " edited", 0, editedName, edited, "jpg");
+            check(f + " unedited", 1, plainName, plain, "jpg");
+            check(f + " heic", 2, heicName, heic, heicFormat);
+            // A video never changes; its extension is not the oracle, its bytes are.
+            const Handed v = drag(3);
+            QCOMPARE(v.name, QString("CLIP.MOV"));
+            QVERIFY2(v.bytes == videoOriginal, qPrintable(f + " video"));
+            // The display rendition is handed over as it is, never relabeled as a JPEG: here
+            // iCloud supplied a HEIC, so the file keeps what it is.
+            if (QString(format) != "original")
+                check(f + " heic rendition", 4, "IMG_O.heic", heicOriginal, "heic");
+        };
+
+        // Default: today's behavior.
+        QCOMPARE(formatInForce(), QVariant("auto"));
+        expectAll("auto", editedDisplay, "IMG_E.jpg", plainOriginal, "IMG_P.JPG", heicDisplay, "IMG_H.jpg", "jpg");
+
+        setFormat("jpeg"); // every photo as iCloud's display JPEG
+        expectAll("jpeg", editedDisplay, "IMG_E.jpg", plainDisplay, "IMG_P.jpg", heicDisplay, "IMG_H.jpg", "jpg");
+
+        setFormat("original"); // the camera's files: the edit is not in them
+        expectAll("original", editedOriginal, "IMG_E.JPG", plainOriginal, "IMG_P.JPG", heicOriginal, "IMG_H.HEIC", "heic");
+
+        // A value the setting doesn't have is refused and changes nothing.
+        backend.setSetting("drag.format", "png");
+        QCOMPARE(formatInForce(), QVariant("original"));
+        backend.setSetting("drag.format", QVariant()); // reset: back to today's behavior
+        QTRY_COMPARE(formatInForce(), QVariant("auto"));
+        check("reset", 0, "IMG_E.jpg", editedDisplay, "jpg");
+    }
+
+    // #283: an original that isn't cached is fetched as an original, never as the display JPEG.
+    void dragOutFormatPicksWhatToDownload() {
+        using chitra::CacheTier;
+        using chitra::dragout::Format;
+        using chitra::dragout::resolveSource;
+        QTemporaryDir dir;
+        chitra::CatalogDb db(dir.filePath("catalog.db"));
+        QVERIFY(db.open());
+        chitra::CacheManager cache(&db, dir.filePath("cache"));
+        chitra::LightAsset heic;
+        heic.sourceId = "icloud";
+        heic.assetId = "heic";
+        heic.filename = "IMG_1.HEIC";
+        heic.originalChecksum = "orig";
+
+        auto s = resolveSource(heic, cache, Format::Original);
+        QVERIFY(s.path.isEmpty());
+        QCOMPARE(s.fetchTier, CacheTier::Original);
+        QCOMPARE(s.fileName, QString("IMG_1.HEIC"));
+        s = resolveSource(heic, cache, Format::Jpeg);
+        QCOMPARE(s.fetchTier, CacheTier::Display);
+        QCOMPARE(s.fileName, QString("IMG_1.jpg"));
+        QCOMPARE(resolveSource(heic, cache).fetchTier, CacheTier::Display); // Auto
+
+        chitra::LightAsset video = heic;
+        video.assetId = "vid";
+        video.filename = "CLIP.MOV";
+        video.flags = chitra::FlagVideo;
+        for (const Format format : {Format::Auto, Format::Jpeg, Format::Original}) {
+            s = resolveSource(video, cache, format);
+            QCOMPARE(s.fetchTier, CacheTier::Video);
+            QCOMPARE(s.fileName, QString("CLIP.MOV"));
+        }
+        QCOMPARE(chitra::dragout::formatFromSetting("jpeg"), Format::Jpeg);
+        QCOMPARE(chitra::dragout::formatFromSetting("original"), Format::Original);
+        QCOMPARE(chitra::dragout::formatFromSetting("auto"), Format::Auto);
+        QCOMPARE(chitra::dragout::formatFromSetting(""), Format::Auto);
+    }
+
     void dragOutStagingNamesFilesAndPreview() {
         using namespace chitra::dragout;
         QTemporaryDir dir;
@@ -3142,6 +3319,69 @@ private slots:
             qunsetenv("CHITRA_ICLOUD_WRITES");
         else
             qputenv("CHITRA_ICLOUD_WRITES", saved);
+    }
+
+    // #283: a choice setting accepts only its listed words, from config.toml and the
+    // environment, and a wrong one warns and keeps the default.
+    void configChoiceSettingsValidateTheirWords() {
+        namespace config = chitra::config;
+        const QByteArray saved = qgetenv("CHITRA_DRAG_FORMAT");
+        qunsetenv("CHITRA_DRAG_FORMAT");
+
+        const config::Setting *drag = config::find("drag.format");
+        QVERIFY(drag && drag->type == config::Type::Choice);
+        QCOMPARE(drag->choices, QStringList({"auto", "jpeg", "original"}));
+        QCOMPARE(config::resolve(QString()).value("drag.format"), QVariant("auto"));
+        QCOMPARE(config::resolve("[drag]\nformat = \"original\"\n").value("drag.format"), QVariant("original"));
+
+        for (const char *bad : {"[drag]\nformat = \"png\"\n", "[drag]\nformat = \"JPEG\"\n", "[drag]\nformat = 1\n",
+                                "[drag]\nformat = true\n"}) {
+            const config::Values v = config::resolve(bad);
+            QCOMPARE(v.value("drag.format"), QVariant("auto"));
+            QCOMPARE(v.warnings.size(), 1);
+            QVERIFY2(v.warnings.first().contains("drag.format must be one of auto, jpeg, original; using the default"),
+                     qPrintable(v.warnings.first()));
+            QVERIFY(v.warnings.first().contains("line 2"));
+        }
+
+        // The environment wins over the file, and a bad word is ignored with a warning.
+        qputenv("CHITRA_DRAG_FORMAT", "jpeg");
+        QCOMPARE(config::resolve("[drag]\nformat = \"original\"\n").value("drag.format"), QVariant("jpeg"));
+        qputenv("CHITRA_DRAG_FORMAT", "gif");
+        config::Values v = config::resolve("[drag]\nformat = \"original\"\n");
+        QCOMPARE(v.value("drag.format"), QVariant("original"));
+        QVERIFY(v.warnings.join('\n').contains("CHITRA_DRAG_FORMAT must be one of"));
+        QVERIFY(!config::setByEnvironment(*drag)); // nothing usable in it, so nothing is locked
+        {
+            QTemporaryDir dir;
+            chitra::Backend backend(backendOptions(dir), new FakeFilePicker);
+            const auto lockedBy = [&] {
+                for (const QVariant &entry : backend.settings())
+                    if (entry.toMap().value("id") == "drag.format")
+                        return entry.toMap().value("lockedBy").toString();
+                return QStringLiteral("missing");
+            };
+            QCOMPARE(lockedBy(), QString());
+            backend.setSetting("drag.format", "jpeg"); // not refused as locked
+            QTRY_VERIFY(readFile(dir.filePath("config/chitra/config.toml")).contains("format = \"jpeg\""));
+            qputenv("CHITRA_DRAG_FORMAT", "ORIGINAL ");
+            QVERIFY(config::setByEnvironment(*drag));
+            QCOMPARE(lockedBy(), QString("CHITRA_DRAG_FORMAT"));
+            QCOMPARE(config::resolve(QString()).value("drag.format"), QVariant("original"));
+        }
+        if (saved.isNull())
+            qunsetenv("CHITRA_DRAG_FORMAT");
+        else
+            qputenv("CHITRA_DRAG_FORMAT", saved);
+
+        // Saving writes a quoted word; the default removes the line again.
+        QString text = config::withValue(QString(), "drag.format", QVariant("jpeg"));
+        QCOMPARE(text, QString("[drag]\nformat = \"jpeg\"\n"));
+        QCOMPARE(config::resolve(text).value("drag.format"), QVariant("jpeg"));
+        text = config::withValue(text, "drag.format", QVariant("original"));
+        QCOMPARE(text, QString("[drag]\nformat = \"original\"\n"));
+        QVERIFY(!config::withValue(text, "drag.format", QVariant("auto")).contains("format"));
+        QVERIFY(config::defaultsText().contains("\n#format = \"auto\"\n"));
     }
 
     // #270: `chitra config --print-defaults`. The text may be left in place as config.toml
@@ -3649,11 +3889,11 @@ private slots:
             QCOMPARE(backend.authState(), QString("authenticated"));
             QVERIFY(changed.count() >= 1);
 
-            // The handshake names the current version (v8) and carries the switch.
+            // The handshake names the current version (v9) and carries the switch.
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
             QCOMPARE(sent.first().value("cmd").toString(), QString("hello"));
-            QCOMPARE(sent.first().value("protocol").toInt(), 8);
+            QCOMPARE(sent.first().value("protocol").toInt(), 9);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(true));
 
             backend.signOut();
@@ -3675,7 +3915,7 @@ private slots:
             QTRY_COMPARE(backend.authState(), QString("authenticated"));
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
-            QCOMPARE(sent.first().value("protocol").toInt(), 8);
+            QCOMPARE(sent.first().value("protocol").toInt(), 9);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(false));
         }
 
@@ -3915,6 +4155,110 @@ private slots:
             QTRY_COMPARE(commands("sync_start").size(), 1);
             QCOMPARE(commands("sync_start").first().value("mode").toString(), QString("incremental"));
             QCOMPARE(QSettings(settingsPath, QSettings::IniFormat).value("icloud/sync_paused").toBool(), false);
+        }
+    }
+
+    // #269: while paused, focus and R open the libraries a failed discovery left closed, so
+    // canAlbums turns on without a catalog sync; once it is on they send nothing.
+    void pausedFocusOpensTheLibrariesButNeverSyncs() {
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(dir.filePath("data")));
+        QVERIFY(QDir().mkpath(dir.filePath("cache")));
+        const QString fakeSync = dir.filePath("fake-sync");
+        const QString logPath = fakeSync + ".commands";
+        // The first libraries_open finds iCloud still unreachable; the next one opens them.
+        QVERIFY(write(fakeSync, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "KEYS = ['canFavorite', 'canHide', 'canDelete', 'canUpload', 'canAlbums']\n"
+            "def emit(obj):\n"
+            "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
+            "    sys.stdout.flush()\n"
+            "def caps():\n"
+            "    emit({'event': 'capabilities', 'canFavorite': True, 'canHide': False, 'canDelete': True,\n"
+            "          'canUpload': True, 'canAlbums': opens >= 2})\n"
+            "opens = 0\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    with open(sys.argv[0] + '.commands', 'a') as f:\n"
+            "        f.write(json.dumps(msg) + '\\n')\n"
+            "    cmd = msg.get('cmd')\n"
+            "    if cmd == 'hello':\n"
+            "        emit({'event': 'hello', 'id': msg.get('id'), 'protocol': 9, 'ok': True})\n"
+            "        emit(dict({'event': 'capabilities'}, **{k: False for k in KEYS}))\n"
+            "    elif cmd == 'auth_resume':\n"
+            "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com', 'hint': ''})\n"
+            "        caps()\n"
+            "    elif cmd == 'libraries_open':\n"
+            "        opens += 1\n"
+            "        if opens >= 2:\n"
+            "            caps()\n"
+            "    elif cmd == 'shutdown':\n"
+            "        break\n")));
+        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const auto commands = [&logPath](const QString &name) {
+            QList<QJsonObject> out;
+            for (const QByteArray &line : readFile(logPath).split('\n')) {
+                const QJsonObject obj = QJsonDocument::fromJson(line).object();
+                if (obj.value("cmd").toString() == name)
+                    out << obj;
+            }
+            return out;
+        };
+        // Commands reach the sidecar in order: once this auth_resume is logged, everything
+        // sent before it is logged too. Then wait out "resuming", or the next step sends nothing.
+        int resumes = 1;
+        const auto sent = [&](chitra::Backend &backend, const QString &name) {
+            backend.retryAuth();
+            ++resumes;
+            [&] { QTRY_COMPARE(commands("auth_resume").size(), resumes); }();
+            [&] { QTRY_COMPARE(backend.authState(), QString("authenticated")); }();
+            return commands(name).size();
+        };
+
+        chitra::Backend::Options opts = backendOptions(dir);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = fakeSync;
+        QSettings(dir.filePath("data/settings.ini"), QSettings::IniFormat).setValue("icloud/sync_paused", true);
+        QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
+        FakeFilePicker picker;
+        {
+            chitra::Backend backend(opts, &picker);
+            QVERIFY(backend.syncPaused());
+            QTRY_COMPARE(backend.authState(), QString("authenticated"));
+            QTRY_VERIFY(backend.canUpload());
+            QCOMPARE(sent(backend, "libraries_open"), 0); // signing in opens them by itself
+
+            backend.onWindowActivated(); // still offline: albums stay off
+            QCOMPARE(sent(backend, "libraries_open"), 1);
+            QVERIFY(!backend.canAlbums());
+
+            backend.refreshNow(); // back online, R opens them
+            QTRY_VERIFY(backend.canAlbums());
+            QCOMPARE(commands("libraries_open").size(), 2);
+
+            backend.refreshNow(); // open: nothing more to ask for
+            QCOMPARE(sent(backend, "libraries_open"), 2);
+            QCOMPARE(commands("sync_start").size(), 0);
+            QVERIFY(backend.syncPaused());
+
+            backend.setSyncPaused(false); // resuming syncs, as before
+            QTRY_COMPARE(commands("sync_start").size(), 1);
+            QCOMPARE(commands("libraries_open").size(), 2);
+        }
+
+        // With writes off, open libraries can't turn anything on: paused focus sends nothing.
+        QVERIFY(QFile::remove(logPath));
+        QSettings(dir.filePath("data/settings.ini"), QSettings::IniFormat).setValue("icloud/sync_paused", true);
+        QVERIFY(writeConfig(opts, ""));
+        {
+            chitra::Backend backend(opts, &picker);
+            QTRY_COMPARE(backend.authState(), QString("authenticated"));
+            resumes = 1;
+            backend.onWindowActivated();
+            backend.refreshNow();
+            QCOMPARE(sent(backend, "libraries_open"), 0);
+            QCOMPARE(commands("sync_start").size(), 0);
         }
     }
 
