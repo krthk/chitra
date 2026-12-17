@@ -450,8 +450,10 @@ parsing, validation and saving all read it. Precedence is **environment variable
   the line, even one that spells out the default. *Open config file* (Q34) runs
   `config::Writer::createDefaults` on the I/O pool, under the save lock: a missing file
   is written beside its place and `link()`ed in, so it appears whole and never replaces
-  a file (one that appears meanwhile included); then the GUI thread hands the URL to
-  `QDesktopServices` (`Options::openUrl` in tests).
+  a file (one that appears meanwhile included). Settings still waiting to be saved go
+  into the file, new or not, before it is opened, and it is read and watched at once
+  (behind a dotfiles symlink it can sit outside the watched folder). Then the GUI thread
+  hands the URL to `QDesktopServices` (`Options::openUrl` in tests).
 - **Moving from `settings.ini`.** At startup, user settings an older Chitra kept in
   `settings.ini` move into `config.toml` once: keys the file doesn't set yet are added,
   and each leaves `settings.ini` only after the file holding it is saved (a line the user
@@ -630,6 +632,16 @@ One export ends in one message that counts every photo, however its files finish
 download, write error). A failed export stays on screen until it is dismissed or the next
 action; another export's success is added below it. When the iCloud session ends or the
 sidecar stops, photos still downloading count as failed, so an export never waits forever.
+
+Every download the UI asks for goes through `Backend::requestAssetFromSource`, which decides
+whether it can arrive (#161). Without a sidecar nothing can. Without a usable session
+(`needs_login`, `session_expired`, `offline`, `account_mismatch`…) the sidecar holds queued
+fetches until the next sign-in: thumbnails may wait for that and arrive with it, but a drag,
+a copy, the viewer's still, original or video, and an export end at once with the reason,
+under the asset's own source (`icloud` or `icloud_shared`). Requests sent while the session
+is `resuming` wait for it; if it turns out to be gone, those same callers end then. So does a
+download the sidecar queued again, without an event, because a newer sign-in replaced its
+session (#318): every sign-in ends with an `auth_state`. Cached media opens either way.
 
 Drag-out hands other apps a file they can use, not necessarily the original: HEIC, RAW,
 edited photos and Live Photo stills go out as iCloud's display JPEG (the viewer's image,

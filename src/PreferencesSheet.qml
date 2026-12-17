@@ -109,7 +109,8 @@ Item {
     onVisibleChanged: if (!visible) openError = ""
     Connections {
         target: root.backendRef
-        function onConfigFileOpenFailed(message: string) { root.openError = message }
+        // One that comes back after the sheet closed belongs to no attempt shown any more.
+        function onConfigFileOpenFailed(message: string) { if (root.visible) root.openError = message }
     }
 
     function focusSections() {
