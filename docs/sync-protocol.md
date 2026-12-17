@@ -230,7 +230,7 @@ pending work survives restarts, crashes and lost sessions.
   `upload_discard` (Undo). Nothing reaches iCloud while held. A hold that outlives its UI
   (a crash or a quit) is released by the next `hello`: the user never undid it.
 - **Accepted files**: absolute paths to existing files ending in `.jpg`, `.jpeg`, `.png`,
-  `.gif`, `.heic`, `.heif`, `.tif`, `.tiff`, `.dng`, `.webp`, `.mov`, `.mp4` or `.m4v`
+  `.heic`, `.heif`, `.dng`, `.webp`, `.mov`, `.mp4` or `.m4v` (iCloud refuses GIF and TIFF)
   (`.mov`, `.mp4` and `.m4v` are videos). The optional numbers must be in range
   (`tz_offset_sec` within ±18 h, `capture_ms` within ±10¹³, sizes within 0…2³¹−1). One unusable file or field refuses the whole
   command (`invalid_request`); the UI filters first. Without `canUpload` the reply is

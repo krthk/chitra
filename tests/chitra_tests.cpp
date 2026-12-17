@@ -5106,6 +5106,8 @@ private slots:
         QVERIFY(write(root + "/day 2/IMG_2.jpg", tinyJpeg()));
         QVERIFY(write(root + "/day 2/clip.MOV", "not really a video"));
         QVERIFY(write(root + "/notes.txt", "hello"));
+        QVERIFY(write(root + "/anim.gif", "GIF89a")); // iCloud refuses GIF and TIFF with 415 (#235)
+        QVERIFY(write(root + "/scan.TIFF", "II*"));
         QVERIFY(write(root + "/.thumbnails/t.jpg", tinyJpeg()));
         QVERIFY(write(root + "/.hidden.jpg", tinyJpeg()));
 
@@ -5115,7 +5117,7 @@ private slots:
         for (const auto &f : scan.files)
             names << QDir(root).relativeFilePath(f.path);
         QCOMPARE(names, QStringList({"IMG_1.JPG", "day 2/IMG_2.jpg", "day 2/clip.MOV"})); // each once
-        QCOMPARE(scan.skipped, QStringList({"notes.txt"}));
+        QCOMPARE(scan.skipped, QStringList({"anim.gif", "notes.txt", "scan.TIFF"}));
 
         const chitra::uploads::File &shot = scan.files.at(0);
         QCOMPARE(shot.captureMs, QDateTime(QDate(2025, 9, 12), QTime(12, 30, 5), QTimeZone::UTC).toMSecsSinceEpoch());

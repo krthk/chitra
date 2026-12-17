@@ -184,6 +184,9 @@ class UploadQueueTests(unittest.TestCase):
         good = self.file("a.jpg")
         for files in ([], [{"path": "relative.jpg"}], [{"path": str(self.files / "missing.jpg")}],
                       [{"path": self.file("notes.txt")}], [{"path": good}, {"path": str(self.files)}],
+                      # iCloud's putAsset refuses these with 415 (live probe, #235)
+                      [{"path": self.file("anim.gif")}], [{"path": self.file("scan.tif")}],
+                      [{"path": self.file("scan.TIFF")}],
                       [{"path": good, "capture_ms": "2025"}], [{"path": good, "tz_offset_sec": 86400}],
                       [{"path": good, "width": 2**63}], [{"path": good, "capture_ms": 10**18}], [good], "a.jpg"):
             with self.subTest(files=files):
