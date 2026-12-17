@@ -132,6 +132,8 @@ PRIO_VIEWER_OR_EXPORT = 0
 PRIO_VIEWPORT_THUMB = 1
 PRIO_EAGER_NEWEST = 2
 PRIO_BACKGROUND = 3
+# Tiers served by the viewer's own workers.
+VIEWER_TIERS = ("display", "original", "video")
 
 # Video container brands under ISO BMFF 'ftyp' box (excludes HEIC/HEIF: heic/mif1/heix/msf1).
 VIDEO_FTYP_BRANDS = (b"mp42", b"isom", b"iso2", b"mp41", b"qt  ", b"M4V ")
@@ -1145,11 +1147,10 @@ class SyncServer:
             tier = str(msg.get("tier") or "thumb")
             asset_ids = [str(x) for x in (msg.get("asset_ids") or []) if x]
             priority = str(msg.get("priority") or "normal")
-            if tier in ("display", "original", "video"):
-                prio = PRIO_VIEWER_OR_EXPORT
-            elif priority == "high":
-                prio = PRIO_VIEWPORT_THUMB
+            if priority == "high":
+                prio = PRIO_VIEWER_OR_EXPORT if tier in VIEWER_TIERS else PRIO_VIEWPORT_THUMB
             else:
+                # Background thumbnails, and the viewer's neighbours read ahead (F1.2).
                 prio = PRIO_BACKGROUND
             self._queue_fetches(tier=tier, asset_ids=asset_ids, priority=prio)
             return
@@ -3316,6 +3317,9 @@ class SyncServer:
                     self._fetch_state[key] = st
                     heapq.heappush(target_heap, (priority, order, next(self._dl_seq), aid, tier, st.gen))
                 elif st.active:
+                    # Already running, so nothing moves up; but if the user now waits for
+                    # it (stepped onto a neighbour read ahead), uploads wait for it too.
+                    st.prio = min(st.prio, priority)
                     if st.cancelled:
                         # Cancelled mid-download and wanted again: the worker may already be
                         # abandoning it, so queue it once more when it finishes.
@@ -3374,6 +3378,13 @@ class SyncServer:
                     >= max(1, THUMB_DOWNLOAD_WORKERS - 1)):
                 # One existing thumbnail worker remains available for a newly
                 # visible photo even when preparation CDN reads are stalled.
+                return None
+            if (viewer_only and head[0] >= PRIO_EAGER_NEWEST and head_state is not None
+                    and not head_state.active and head_state.gen == head[5]
+                    and sum(st.active and st.prio >= PRIO_EAGER_NEWEST
+                            for (_, tier), st in self._fetch_state.items() if tier in VIEWER_TIERS)
+                    >= max(1, VIEWER_DOWNLOAD_WORKERS - 1)):
+                # Read-ahead leaves a viewer worker free for the photo the user steps to.
                 return None
             _prio, _order, _seq, aid, tier, gen = heapq.heappop(heap)
             st = self._fetch_state.get((aid, tier))

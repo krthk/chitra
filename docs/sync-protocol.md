@@ -86,7 +86,7 @@ returns; pending lookups are coalesced rather than spawning unbounded workers.
 | `clear_library` | — | v6. Answers `account_mismatch`: replace the old account's library with the new account's. See below. Ignored in any other state |
 | `sync_start` | `mode`: `incremental` \| `full` | Start a sync unless one is running; ignored while signed out. One that arrives while a stopped sync winds down runs right after it |
 | `sync_stop` | — | v3. Stop the running sync at its next checkpoint (an interrupted crawl resumes from there on the next `sync_start`), then `sync_progress` `idle`. Drops a `sync_start` queued behind an earlier stop. Downloads are unaffected. A no-op when nothing runs |
-| `fetch_assets` | `tier`: `thumb` \| `preview_source` \| `display` \| `original` \| `video`, `asset_ids`, `priority`: `high` \| `normal` | Queue downloads (see the download queue in architecture.md §6) |
+| `fetch_assets` | `tier`: `thumb` \| `preview_source` \| `display` \| `original` \| `video`, `asset_ids`, `priority`: `high` \| `normal` | Queue downloads (see the download queue in architecture.md §6). `high`: the user waits for it (the viewer, an export, thumbnails on screen). `normal`: background thumbnails and the viewer's read-ahead of its neighbours, served after every `high` request and, for `display`/`original`/`video`, on one viewer worker at most |
 | `cancel_fetches` | `tier`, `asset_ids` | Drop queued downloads the UI no longer needs |
 | `set_favorite` | `source_id`: `icloud`, `asset_id`, `favorite` (bool) | v5. Favorite/unfavorite one photo or video; see write rules below |
 | `delete_asset` | `source_id`: `icloud`, `asset_id` | v7. Soft-delete one photo or video to iCloud Recently Deleted (`CPLAsset.isDeleted = 1`, never expunged) |
@@ -238,9 +238,9 @@ pending work survives restarts, crashes and lost sessions.
 - **Order and pace**: one file at a time, oldest first, into the Personal library
   (`PrimarySync`), even for Shared Library users. Only while `canUpload` holds. The next
   file waits, still `queued` and with no new `upload_state`, while the user waits for a
-  download: `display`, `original` or `video` fetches, or thumbnails asked for with
-  `priority: "high"`, queued or running. It starts once they finish or are cancelled.
-  The file already uploading always finishes; `normal` fetches never hold the queue.
+  download: any fetch asked for with `priority: "high"`, queued or running. It starts
+  once they finish or are cancelled. The file already uploading always finishes;
+  `normal` fetches (background thumbnails, the viewer's read-ahead) never hold the queue.
 - **States** (`upload_state.state`): `uploading`; `done` and `duplicate` (with the
   `asset_id` iCloud holds; the row and placeholder are gone); `failed` (with `code`
   `upload_failed` or `file_missing`; waits for `upload_retry` or `upload_discard`);

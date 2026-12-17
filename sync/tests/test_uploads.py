@@ -618,6 +618,33 @@ class UploadQueueTests(unittest.TestCase):
         self.assertEqual(self.icloud.calls, [(path, "PrimarySync")])
         self.assertEqual(self.server.fetches_pending(), 3)  # still downloading
 
+    def test_viewer_read_ahead_doesnt_hold_uploads(self):
+        _gate, running = self.hold_downloads()
+        # The viewer's neighbours (F1.2): display images asked for at normal priority.
+        self.fetch(["N1"], tier="display", priority="normal")
+        self.wait_until(lambda: running == ["N1"], "the read-ahead to start")
+        self.assertFalse(self.server.onscreen_fetches_pending())
+        path = self.file("a.jpg")
+        self.upload(path)
+        self.assertEqual(self.icloud.calls, [(path, "PrimarySync")])
+
+    def test_viewer_read_ahead_leaves_a_worker_for_the_photo_on_screen(self):
+        _gate, running = self.hold_downloads()
+        self.fetch(["N1", "N2", "N3", "N4"], tier="display", priority="normal")
+        self.wait_until(lambda: running == ["N1"], "the read-ahead to start")
+        # The user steps somewhere else: that photo starts at once, beside the one neighbour.
+        self.fetch(["OPEN"], tier="display")
+        self.wait_until(lambda: "OPEN" in running, "the photo on screen to start")
+        self.assertEqual(running, ["N1", "OPEN"])
+
+    def test_stepping_onto_a_neighbour_being_read_ahead_holds_uploads(self):
+        _gate, running = self.hold_downloads()
+        self.fetch(["N1"], tier="display", priority="normal")
+        self.wait_until(lambda: running == ["N1"], "the read-ahead to start")
+        self.fetch(["N1"], tier="display")  # now on screen
+        self.assertTrue(self.server.onscreen_fetches_pending())
+        self.assertEqual(running, ["N1"])  # the download already running carries on
+
     def test_cancelled_on_screen_downloads_let_the_upload_go(self):
         _gate, running = self.hold_downloads()
         # Background thumbnails take every thumbnail worker, so the visible one stays queued.
