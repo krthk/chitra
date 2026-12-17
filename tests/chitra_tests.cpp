@@ -6313,6 +6313,23 @@ private slots:
             QVERIFY(f.write("[cache]\nlimit_gb = 11\n") > 0);
         }
         QTRY_COMPARE(backend.cacheLimitGb(), 11);
+
+        // The target made by someone else after startup, outside the watch: opening it
+        // still has it read and watched.
+        QTemporaryDir other;
+        auto otherOpts = backendOptions(other);
+        QVERIFY(QDir().mkpath(otherOpts.dataDir));
+        QVERIFY(QDir().mkpath(QFileInfo(otherOpts.configPath).absolutePath()));
+        QVERIFY(QDir().mkpath(other.filePath("dotfiles")));
+        QVERIFY(QFile::link(other.filePath("dotfiles/chitra.toml"), otherOpts.configPath));
+        otherOpts.openUrl = opts.openUrl;
+        chitra::Backend later(otherOpts, new FakeFilePicker);
+        QVERIFY(write(other.filePath("dotfiles/chitra.toml"), "[cache]\nlimit_gb = 5\n"));
+        later.openConfigFile();
+        QTRY_COMPARE(opened.size(), 2);
+        QTRY_COMPARE(later.cacheLimitGb(), 5);
+        QVERIFY(write(other.filePath("dotfiles/chitra.toml"), "[cache]\nlimit_gb = 6\n"));
+        QTRY_COMPARE(later.cacheLimitGb(), 6);
     }
 
     void configAppliesLiveAndSavesFromTheApp() {
