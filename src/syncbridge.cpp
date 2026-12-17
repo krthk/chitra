@@ -318,20 +318,17 @@ void ICloudSource::requestAssets(const QStringList &assetIds, CacheTier tier, bo
     });
 }
 
-void ICloudSource::cancelAssetRequests(const QStringList &assetIds, CacheTier tier, bool normalOnly) {
+void ICloudSource::cancelAssetRequests(const QStringList &assetIds, CacheTier tier) {
     emit assetRequestsCancelled(assetIds, tier);
     if (m_process.state() == QProcess::NotRunning || assetIds.isEmpty())
         return;
     QJsonArray ids;
     for (const QString &id : assetIds)
         ids.append(id);
-    QJsonObject args{
+    sendCommand(QStringLiteral("cancel_fetches"), {
         {QStringLiteral("tier"), cacheTierName(tier)},
         {QStringLiteral("asset_ids"), ids},
-    };
-    if (normalOnly)
-        args.insert(QStringLiteral("priority"), QStringLiteral("normal"));
-    sendCommand(QStringLiteral("cancel_fetches"), args);
+    });
 }
 
 void ICloudSource::sendCommand(const QString &cmd, const QJsonObject &extra) {

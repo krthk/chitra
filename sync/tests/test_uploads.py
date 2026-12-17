@@ -22,7 +22,7 @@ from pyicloud.services.photos.models import PhotosPutAssetResult
 from pyicloud.services.photos.service import PhotoLibrary
 
 from chitra_sync import uploads as uploads_mod
-from chitra_sync.server import SyncServer
+from chitra_sync.server import PRIO_VIEWER_OR_EXPORT, SyncServer
 from test_server import _FakeAsset, _parse_events
 
 
@@ -648,38 +648,27 @@ class UploadQueueTests(unittest.TestCase):
         self.assertTrue(self.server.onscreen_fetches_pending())
         self.assertEqual(running, ["N1"])  # the download already running carries on
 
-    def test_withdrawing_read_ahead_leaves_fetches_someone_waits_for(self):
+    def test_reading_ahead_the_photo_just_left_doesnt_hold_uploads(self):
         _gate, running = self.hold_downloads()
-        self.fetch(["A", "B"], tier="display")  # both viewer workers busy
-        self.wait_until(lambda: len(running) == 2, "the downloads to start")
-        self.fetch(["CLIP"], tier="display")  # a clipboard copy the user waits for
-        self.fetch(["CLIP", "N"], tier="display", priority="normal")  # the viewer's neighbours
-        self.server.handle_command({"cmd": "cancel_fetches", "tier": "display", "asset_ids": ["CLIP", "N", "A"],
-                                    "priority": "normal"})
-        self.assertEqual(sorted(aid for aid, _ in self.server._fetch_state), ["A", "B", "CLIP"])
+        self.fetch(["X"], tier="display")  # on screen
+        self.wait_until(lambda: running == ["X"], "the download to start")
+        # The user steps on, and X is now the previous photo: read ahead, no longer waited for.
+        self.server.handle_command({"cmd": "cancel_fetches", "tier": "display", "asset_ids": ["X"]})
+        self.fetch(["X"], tier="display", priority="normal")
+        self.assertFalse(self.server.onscreen_fetches_pending())
+        path = self.file("a.jpg")
+        self.upload(path)
+        self.assertEqual(self.icloud.calls, [(path, "PrimarySync")])
 
-    def test_viewer_read_ahead_keeps_its_nearest_first_order(self):
+    def test_stepping_back_onto_a_photo_queued_again_keeps_it_first(self):
         _gate, running = self.hold_downloads()
-        # Newest capture first is for background thumbnails; p5 is the newest here.
-        newest = {"p8": 8, "p6": 6, "p9": 9, "p5": 10}
-        self.server.db.lookup_assets_zone_batch = lambda ids: {i: {"capture_epoch_ms": newest[i]} for i in ids}
-        self.fetch(["p8", "p6", "p9", "p5"], tier="display", priority="normal")
-        self.wait_until(lambda: running, "the read-ahead to start")
-        self.assertEqual(running, ["p8"])
-
-    def test_viewer_read_ahead_waits_for_thumbnails_on_screen(self):
-        _gate, running = self.hold_downloads()
-        # Background thumbnails take every thumbnail worker, so the visible one stays queued.
-        self.fetch([f"B{i}" for i in range(6)], priority="normal")
-        self.wait_until(lambda: len(running) == 6, "the downloads to start")
-        self.fetch(["V"])
-        self.fetch(["N1"], tier="display", priority="normal")
-        # A viewer worker is free, but the thumbnail on screen comes first: once the next
-        # request (the photo on screen) is running, the read-ahead still hasn't started.
-        self.fetch(["OPEN"], tier="display")
-        self.wait_until(lambda: "OPEN" in running, "the photo on screen to start")
-        self.assertNotIn("N1", running)
+        self.fetch(["X"], tier="display")
+        self.wait_until(lambda: running == ["X"], "the download to start")
+        self.server.handle_command({"cmd": "cancel_fetches", "tier": "display", "asset_ids": ["X"]})
+        self.fetch(["X"], tier="display", priority="normal")  # read ahead: queued again after this run
+        self.fetch(["X"], tier="display")  # and back on screen before that run ends
         self.assertTrue(self.server.onscreen_fetches_pending())
+        self.assertEqual(self.server._fetch_state[("X", "display")].requeue_prio, PRIO_VIEWER_OR_EXPORT)
 
     def test_cancelled_on_screen_downloads_let_the_upload_go(self):
         _gate, running = self.hold_downloads()
