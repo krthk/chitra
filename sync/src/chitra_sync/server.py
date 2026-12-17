@@ -1157,7 +1157,10 @@ class SyncServer:
         if cmd == "cancel_fetches":
             tier = str(msg.get("tier") or "thumb")
             asset_ids = [str(x) for x in (msg.get("asset_ids") or []) if x]
-            self._cancel_fetches(tier=tier, asset_ids=asset_ids)
+            # "normal" withdraws only normal demand (the viewer's read-ahead): a fetch someone
+            # asked for at high priority (the photo on screen, a copy, a drag) carries on.
+            normal_only = msg.get("priority") == "normal"
+            self._cancel_fetches(tier=tier, asset_ids=asset_ids, normal_only=normal_only)
             return
 
         self._emit({"event": "error", "id": req_id, "code": "unknown_cmd", "message": f"Unknown command: {cmd}"})
@@ -3303,14 +3306,17 @@ class SyncServer:
         ids = list(dict.fromkeys(a for a in asset_ids if a))
         if not ids:
             return
-        if priority >= PRIO_EAGER_NEWEST and order_ms is None:
+        # Background thumbnails go newest capture first; the viewer's read-ahead keeps the
+        # order it was asked in, nearest neighbour first.
+        newest_first = priority >= PRIO_EAGER_NEWEST and tier not in VIEWER_TIERS
+        if newest_first and order_ms is None:
             infos = self.db.lookup_assets_zone_batch(ids)
             order_ms = {aid: int((infos.get(aid) or {}).get("capture_epoch_ms") or 0) for aid in ids}
         target_heap = self._heap_for_tier(tier)
         with self._dl_cond:
             for aid in ids:
                 key = (aid, tier)
-                order = -int((order_ms or {}).get(aid, 0)) if priority >= PRIO_EAGER_NEWEST else 0
+                order = -int((order_ms or {}).get(aid, 0)) if newest_first else 0
                 st = self._fetch_state.get(key)
                 if st is None:
                     st = _Fetch(gen=next(self._dl_gen), prio=priority)
@@ -3336,12 +3342,12 @@ class SyncServer:
         if tier in ("thumb", "preview_source"):
             self._wake_resolver()
 
-    def _cancel_fetches(self, *, tier: str, asset_ids: list[str]) -> None:
+    def _cancel_fetches(self, *, tier: str, asset_ids: list[str], normal_only: bool = False) -> None:
         with self._dl_cond:
             for aid in asset_ids:
                 key = (aid, tier)
                 st = self._fetch_state.get(key)
-                if st is None:
+                if st is None or (normal_only and st.prio < PRIO_EAGER_NEWEST):
                     continue
                 if st.active:
                     st.cancelled = True
@@ -3381,10 +3387,12 @@ class SyncServer:
                 return None
             if (viewer_only and head[0] >= PRIO_EAGER_NEWEST and head_state is not None
                     and not head_state.active and head_state.gen == head[5]
-                    and sum(st.active and st.prio >= PRIO_EAGER_NEWEST
-                            for (_, tier), st in self._fetch_state.items() if tier in VIEWER_TIERS)
-                    >= max(1, VIEWER_DOWNLOAD_WORKERS - 1)):
-                # Read-ahead leaves a viewer worker free for the photo the user steps to.
+                    and (self._onscreen_fetches_locked()
+                         or sum(st.active and st.prio >= PRIO_EAGER_NEWEST
+                                for (_, tier), st in self._fetch_state.items() if tier in VIEWER_TIERS)
+                         >= max(1, VIEWER_DOWNLOAD_WORKERS - 1))):
+                # Read-ahead waits while the user waits for anything (the viewer, an export,
+                # thumbnails on screen), and leaves a viewer worker free for the next step.
                 return None
             _prio, _order, _seq, aid, tier, gen = heapq.heappop(heap)
             st = self._fetch_state.get((aid, tier))

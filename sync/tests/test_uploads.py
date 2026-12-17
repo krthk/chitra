@@ -645,6 +645,39 @@ class UploadQueueTests(unittest.TestCase):
         self.assertTrue(self.server.onscreen_fetches_pending())
         self.assertEqual(running, ["N1"])  # the download already running carries on
 
+    def test_withdrawing_read_ahead_leaves_fetches_someone_waits_for(self):
+        _gate, running = self.hold_downloads()
+        self.fetch(["A", "B"], tier="display")  # both viewer workers busy
+        self.wait_until(lambda: len(running) == 2, "the downloads to start")
+        self.fetch(["CLIP"], tier="display")  # a clipboard copy the user waits for
+        self.fetch(["CLIP", "N"], tier="display", priority="normal")  # the viewer's neighbours
+        self.server.handle_command({"cmd": "cancel_fetches", "tier": "display", "asset_ids": ["CLIP", "N", "A"],
+                                    "priority": "normal"})
+        self.assertEqual(sorted(aid for aid, _ in self.server._fetch_state), ["A", "B", "CLIP"])
+
+    def test_viewer_read_ahead_keeps_its_nearest_first_order(self):
+        _gate, running = self.hold_downloads()
+        # Newest capture first is for background thumbnails; p5 is the newest here.
+        newest = {"p8": 8, "p6": 6, "p9": 9, "p5": 10}
+        self.server.db.lookup_assets_zone_batch = lambda ids: {i: {"capture_epoch_ms": newest[i]} for i in ids}
+        self.fetch(["p8", "p6", "p9", "p5"], tier="display", priority="normal")
+        self.wait_until(lambda: running, "the read-ahead to start")
+        self.assertEqual(running, ["p8"])
+
+    def test_viewer_read_ahead_waits_for_thumbnails_on_screen(self):
+        _gate, running = self.hold_downloads()
+        # Background thumbnails take every thumbnail worker, so the visible one stays queued.
+        self.fetch([f"B{i}" for i in range(6)], priority="normal")
+        self.wait_until(lambda: len(running) == 6, "the downloads to start")
+        self.fetch(["V"])
+        self.fetch(["N1"], tier="display", priority="normal")
+        # A viewer worker is free, but the thumbnail on screen comes first: once the next
+        # request (the photo on screen) is running, the read-ahead still hasn't started.
+        self.fetch(["OPEN"], tier="display")
+        self.wait_until(lambda: "OPEN" in running, "the photo on screen to start")
+        self.assertNotIn("N1", running)
+        self.assertTrue(self.server.onscreen_fetches_pending())
+
     def test_cancelled_on_screen_downloads_let_the_upload_go(self):
         _gate, running = self.hold_downloads()
         # Background thumbnails take every thumbnail worker, so the visible one stays queued.
