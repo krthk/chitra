@@ -538,5 +538,13 @@
   "Select every photo in the view": "इस दृश्य की सभी फ़ोटो चुनें",
   "%1, %2": "%1, %2",
   "%1, favorite": "%1, पसंदीदा",
-  "%1, selected": "%1, चयनित"
+  "%1, selected": "%1, चयनित",
+  "Slideshow": "स्लाइडशो",
+  "Esc ends the slideshow, Left and Right step, Space pauses.": "Esc स्लाइडशो समाप्त करता है, बाएँ और दाएँ तीर आगे-पीछे जाते हैं, Space रोकता है।",
+  "None of these photos can be shown right now.": "इनमें से कोई भी फ़ोटो अभी नहीं दिखाई जा सकती।",
+  "Paused": "रुका हुआ",
+  "Slideshow: Esc ends, ← → step, Space pauses": "स्लाइडशो: Esc समाप्त, ← → आगे-पीछे, Space रोकें",
+  "Time per photo": "प्रति फ़ोटो समय",
+  "How long each photo stays on screen in a slideshow (Shift+S).": "स्लाइडशो (Shift+S) में हर फ़ोटो स्क्रीन पर कितनी देर रहती है।",
+  "seconds": "सेकंड"
 }

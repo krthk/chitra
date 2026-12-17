@@ -65,6 +65,7 @@ ApplicationWindow {
     readonly property var activeCompressedView: compressedViewsLoader.item
     readonly property var preferencesSheet: preferencesLoader.item
     readonly property var goToDateSheet: goToDateLoader.item
+    readonly property var activeSlideshow: slideshowLoader.item
     readonly property bool dialogTyping: signInDialog.opened || twoFactorDialog.opened || debugDialog.opened
                                          || preferencesDialog.opened || aboutDialog.visible || goToDateDialog.opened
                                          || accountDialog.opened || deleteDialog.opened || uploadConfirmDialog.opened
@@ -520,6 +521,26 @@ ApplicationWindow {
     Shortcut { sequence: "?"; enabled: !win.dialogTyping && !applicationMenu.opened; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequence: "Q"; enabled: !win.typing; onActivated: Qt.quit() }
     Shortcut { sequence: "S"; enabled: !win.typing; onActivated: win.sidebarOpen = !win.sidebarOpen }
+    // Slideshow (F1.18), loaded only while it runs; it takes the keys until it ends.
+    Shortcut {
+        sequence: "Shift+S"
+        enabled: !win.typing && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
+        onActivated: backend.startSlideshow()
+    }
+    Loader {
+        id: slideshowLoader
+        objectName: "slideshowLoader"
+        active: backend.slideshowRunning
+        source: "qrc:/SlideshowView.qml"
+        onLoaded: {
+            viewerZoom.resetToFit() // a zoomed photo's detail tiles are no use behind it
+            const show = win.activeSlideshow
+            show.backendRef = backend
+            show.hostWindow = win
+            show.themeObj = Qt.binding(() => theme)
+            show.start()
+        }
+    }
     // Tap I to show or hide photo info; hold it to peek (InfoPanel sees the release).
     Shortcut { sequence: "I"; autoRepeat: false; enabled: !win.typing && !win.inMap; onActivated: backend.info.keyPressed() }
     Shortcut {
@@ -3555,7 +3576,7 @@ ApplicationWindow {
                                     id: viewerThumb
                                     objectName: "viewerThumb"
                                     property string loadedKey: ""
-                                    readonly property url expectedSource: backend.viewerOpen && backend.viewerAsset.thumbUrl
+                                    readonly property url expectedSource: backend.viewerOpen && !backend.slideshowRunning && backend.viewerAsset.thumbUrl
                                             ? (backend.viewerAsset.thumbUrl
                                                + (viewerZoom.viewerThumbRetryRev > 0 ? "&v=" + viewerZoom.viewerThumbRetryRev : ""))
                                             : ""
@@ -3585,7 +3606,8 @@ ApplicationWindow {
                                     id: viewerImage
                                     objectName: "viewerImage"
                                     property string loadedKey: ""
-                                    readonly property url expectedSource: backend.viewerOpen && backend.viewerAsset.displayUrl
+                                    // A slideshow draws the photo itself: don't decode it twice.
+                                    readonly property url expectedSource: backend.viewerOpen && !backend.slideshowRunning && backend.viewerAsset.displayUrl
                                             ? (backend.viewerAsset.displayUrl
                                                + (viewerZoom.viewerImageRetryRev > 0 ? "&v=" + viewerZoom.viewerImageRetryRev : ""))
                                             : ""
@@ -5318,6 +5340,7 @@ ApplicationWindow {
                             { keys: "I", action: qsTr("Show or hide photo info; hold to peek") },
                             { keys: "Menu / Shift+F10", action: qsTr("Open context menu") },
                             { keys: "S", action: qsTr("Toggle sidebar") },
+                            { keys: "Shift+S", action: qsTr("Slideshow: Esc ends, ← → step, Space pauses") },
                             { keys: "D", action: qsTr("Diagnostics and cache") },
                             { keys: "Ctrl+,", action: qsTr("Preferences") },
                             { keys: "Esc", action: qsTr("Fit photo, close viewer, or clear selection") },

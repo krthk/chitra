@@ -439,5 +439,13 @@
   "Select every photo in the view": "Выбрать все фото в этом виде",
   "%1, %2": "%1, %2",
   "%1, favorite": "%1, избранное",
-  "%1, selected": "%1, выбрано"
+  "%1, selected": "%1, выбрано",
+  "Slideshow": "Слайд-шоу",
+  "Esc ends the slideshow, Left and Right step, Space pauses.": "Esc завершает слайд-шоу, Влево и Вправо листают, Пробел ставит на паузу.",
+  "None of these photos can be shown right now.": "Ни одну из этих фотографий сейчас нельзя показать.",
+  "Paused": "Пауза",
+  "Slideshow: Esc ends, ← → step, Space pauses": "Слайд-шоу: Esc — выход, ← → — листать, Пробел — пауза",
+  "Time per photo": "Время на фото",
+  "How long each photo stays on screen in a slideshow (Shift+S).": "Сколько времени каждое фото остаётся на экране в слайд-шоу (Shift+S).",
+  "seconds": "секунд"
 }

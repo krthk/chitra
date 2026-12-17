@@ -70,6 +70,12 @@ Item {
                     "all": qsTr("All Photos")
                 }
             },
+            "slideshow.interval_s": {
+                section: "slideshow",
+                title: qsTr("Time per photo"),
+                help: qsTr("How long each photo stays on screen in a slideshow (Shift+S)."),
+                unit: qsTr("seconds")
+            },
             "drag.format": {
                 section: "sharing",
                 title: qsTr("File handed over when dragging a photo out"),
@@ -89,7 +95,8 @@ Item {
             { id: "icloud", title: qsTr("iCloud") },
             { id: "sharing", title: qsTr("Sharing") },
             { id: "viewer", title: qsTr("Viewer") },
-            { id: "view", title: qsTr("View") }
+            { id: "view", title: qsTr("View") },
+            { id: "slideshow", title: qsTr("Slideshow") }
         ]
     }
     property int sectionIndex: 0
@@ -463,7 +470,7 @@ Item {
                                     enabled: !row.locked && !row.isAuto
                                     editable: true
                                     from: row.shown.from !== undefined ? row.shown.from : Math.max(0, Math.ceil(row.setting.min || 0))
-                                    to: row.shown.to !== undefined ? row.shown.to : 100000
+                                    to: row.shown.to !== undefined ? row.shown.to : (row.setting.max || 100000)
                                     Accessible.name: row.shown.unit ? qsTr("%1 in %2").arg(row.shown.title).arg(row.shown.unit) : row.shown.title
                                     onValueModified: root.backendRef.setSetting(row.modelData, value)
                                     // Follows the setting (an edit in config.toml, or Auto's own

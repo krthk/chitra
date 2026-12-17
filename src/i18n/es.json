@@ -439,5 +439,13 @@
   "Select every photo in the view": "Seleccionar todas las fotos de la vista",
   "%1, %2": "%1, %2",
   "%1, favorite": "%1, favorito",
-  "%1, selected": "%1, seleccionado"
+  "%1, selected": "%1, seleccionado",
+  "Slideshow": "Presentación",
+  "Esc ends the slideshow, Left and Right step, Space pauses.": "Esc termina la presentación, Izquierda y Derecha pasan de foto, Espacio pausa.",
+  "None of these photos can be shown right now.": "Ninguna de estas fotos se puede mostrar ahora.",
+  "Paused": "En pausa",
+  "Slideshow: Esc ends, ← → step, Space pauses": "Presentación: Esc termina, ← → pasan de foto, Espacio pausa",
+  "Time per photo": "Tiempo por foto",
+  "How long each photo stays on screen in a slideshow (Shift+S).": "Cuánto tiempo permanece cada foto en pantalla en una presentación (Shift+S).",
+  "seconds": "segundos"
 }

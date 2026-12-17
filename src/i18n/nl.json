@@ -538,5 +538,13 @@
   "Select every photo in the view": "Alle foto's in de weergave selecteren",
   "%1, %2": "%1, %2",
   "%1, favorite": "%1, favoriet",
-  "%1, selected": "%1, geselecteerd"
+  "%1, selected": "%1, geselecteerd",
+  "Slideshow": "Diavoorstelling",
+  "Esc ends the slideshow, Left and Right step, Space pauses.": "Esc beëindigt de diavoorstelling, Links en Rechts bladeren, Spatie pauzeert.",
+  "None of these photos can be shown right now.": "Geen van deze foto's kan nu worden getoond.",
+  "Paused": "Gepauzeerd",
+  "Slideshow: Esc ends, ← → step, Space pauses": "Diavoorstelling: Esc beëindigt, ← → bladeren, Spatie pauzeert",
+  "Time per photo": "Tijd per foto",
+  "How long each photo stays on screen in a slideshow (Shift+S).": "Hoe lang elke foto in een diavoorstelling op het scherm blijft (Shift+S).",
+  "seconds": "seconden"
 }

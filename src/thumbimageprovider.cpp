@@ -613,9 +613,15 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
         });
         return response;
     }
+    // A viewer or slideshow image is the photo or nothing: a stand-in would pass for a photo
+    // (the viewer then keeps its thumbnail, a slideshow skips it). Tiles get the placeholder.
+    const bool photoOrNothing = tier == CacheTier::Display;
     if (!assetOpt) {
-        postToResponse(state, [size = state->requestedSize](AsyncPhotoResponse *resp) {
-            resp->deliver(makePlaceholder(size, false));
+        postToResponse(state, [size = state->requestedSize, photoOrNothing](AsyncPhotoResponse *resp) {
+            if (photoOrNothing)
+                resp->fail(QStringLiteral("No such photo"));
+            else
+                resp->deliver(makePlaceholder(size, false));
         });
         return response;
     }
@@ -627,11 +633,15 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
     if (asset.sourceId == QLatin1String("upload")) {
         const QString path = asset.isVideo() ? QString() : m_db->uploadPath(asset.assetId);
         if (path.isEmpty()) {
-            postToResponse(state, [size = state->requestedSize, video = asset.isVideo()](AsyncPhotoResponse *resp) {
-                resp->deliver(makePlaceholder(size, video));
+            postToResponse(state, [size = state->requestedSize, video = asset.isVideo(), photoOrNothing](AsyncPhotoResponse *resp) {
+                if (photoOrNothing)
+                    resp->fail(QStringLiteral("No still to show"));
+                else
+                    resp->deliver(makePlaceholder(size, video));
             });
         } else {
-            m_pool.start(new DecodeRunnable(state, path, memKey, &m_memMutex, memCache, false),
+            m_pool.start(new DecodeRunnable(state, path, memKey, &m_memMutex, memCache, false, nullptr, QString(),
+                                            photoOrNothing),
                          tier == CacheTier::Display ? 2 : 0);
         }
         return response;
@@ -840,6 +850,21 @@ void ThumbImageProvider::onAssetFailed(const QString &sourceId, const QString &a
             continue;
         postToResponse(entry.state, [errMsg](AsyncPhotoResponse *resp) { resp->fail(errMsg); });
     }
+}
+
+bool ThumbImageProvider::hasLiveWaiter(const QString &sourceId, const QString &assetId, CacheTier tier) const {
+    const QString waitKey = cacheTierName(tier) + QLatin1Char('|') + sourceId + QLatin1Char('|') + assetId;
+    QMutexLocker lock(&m_waitMutex);
+    for (auto it = m_waiters.constFind(waitKey); it != m_waiters.cend() && it.key() == waitKey; ++it) {
+        const auto &state = it.value().state;
+        if (!state || state->cancelled.loadAcquire() != 0)
+            continue;
+        // A response Qt deleted without cancelling it waits for nothing either.
+        QMutexLocker responseLock(&state->responseLock);
+        if (state->response)
+            return true;
+    }
+    return false;
 }
 
 QStringList ThumbImageProvider::failAllWaitersForSource(const QString &sourceId) {

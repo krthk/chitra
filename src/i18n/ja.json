@@ -439,5 +439,13 @@
   "Select every photo in the view": "表示中のすべての写真を選択",
   "%1, %2": "%1、%2",
   "%1, favorite": "%1、お気に入り",
-  "%1, selected": "%1、選択済み"
+  "%1, selected": "%1、選択済み",
+  "Slideshow": "スライドショー",
+  "Esc ends the slideshow, Left and Right step, Space pauses.": "Escでスライドショーを終了、左右キーで移動、Spaceで一時停止します。",
+  "None of these photos can be shown right now.": "これらの写真はいずれも現在表示できません。",
+  "Paused": "一時停止中",
+  "Slideshow: Esc ends, ← → step, Space pauses": "スライドショー：Escで終了、← →で移動、Spaceで一時停止",
+  "Time per photo": "写真ごとの表示時間",
+  "How long each photo stays on screen in a slideshow (Shift+S).": "スライドショー（Shift+S）で各写真を画面に表示する時間。",
+  "seconds": "秒"
 }

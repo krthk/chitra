@@ -716,6 +716,7 @@ Following `omarchy-make-app` conventions:
   - `F`: toggle the current photo/video’s iCloud favorite (write switch and capability required)
   - `R`: manual refresh (`changes/zone` sync)
   - `S`: toggle sidebar
+  - `Shift+S`: fullscreen slideshow (`SlideshowView.qml`, loaded only while it runs). It steps the viewer, so it follows the viewer's order and photos and leaves the grid on the last one shown; the next photo loads behind the one on screen and replaces it only once decoded. Display images are the photo or nothing (the provider fails rather than draw a placeholder for them), so a photo with no still is skipped; when every other photo fails, the one on screen stays and the search runs again each interval. What happens on each event (interval, photo ready or failed, keys, catalog changes) is one function of a small state in `slideshow.mjs`, tested directly. While it runs, `IdleInhibitor` holds idle off through `xdg-desktop-portal`'s Inhibit interface, without waiting for or needing the portal
   - `?`: shortcut help overlay
   - `Q`: quit
 

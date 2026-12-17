@@ -35,6 +35,8 @@ public:
                       CacheTier tier, const QString &localPath);
     void onAssetFailed(const QString &sourceId, const QString &assetId,
                        CacheTier tier, const QString &reason);
+    // Whether an image that hasn't been cancelled still waits for this download.
+    bool hasLiveWaiter(const QString &sourceId, const QString &assetId, CacheTier tier) const;
     QStringList failAllWaitersForSource(const QString &sourceId);
     QStringList failWaitersForSourceTier(const QString &sourceId, CacheTier tier,
                                          const QString &reason);
@@ -115,7 +117,7 @@ private:
     QCache<QString, QImage> m_memCache;     // grid thumbnails
     QCache<QString, QImage> m_displayCache; // viewer images
 
-    QMutex m_waitMutex;
+    mutable QMutex m_waitMutex;
     QMultiHash<QString, WaiterEntry> m_waiters;
 
     // Neighbour read-ahead, guarded by m_prefetchMutex. Taken before m_memMutex when both

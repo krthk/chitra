@@ -31,6 +31,9 @@ Cached photos remain available offline.
 - Jump to newly added photos with the new-photos badge. Seen markers clear when
   you leave the view or return to the window.
 - View HEIC images, zoom to image detail, and play videos and Live Photos.
+- Play a fullscreen slideshow of the view, album or Places photos you're in with
+  `Shift+S`, crossfading from one photo to the next. Chitra asks the desktop portal to
+  keep the screen awake while it runs.
 - Explore photo locations and search places using a bundled offline map.
 - Inspect camera, exposure, location and file information.
 - Copy photos, drag media into other apps, or export originals.
@@ -311,6 +314,7 @@ and double-click to switch between fit and full detail.
 | `Alt+←` / `Alt+→`, mouse back/forward buttons | Go back or forward, as in a browser: to the photo you opened Places from, the grid position you jumped away from, the album you left |
 | `I` | Show or hide photo info (hold to peek) |
 | `S` | Toggle sidebar |
+| `Shift+S` | Slideshow from the current photo, in the view's order (`Esc` ends, `←` `→` step, `Space` pauses) |
 | `D` | Diagnostics and cache usage |
 | `Ctrl+,` | Preferences |
 | `Esc` | Fit a zoomed photo, then close the viewer, or clear selection |
@@ -326,7 +330,8 @@ sidebar). The Chitra menu also opens Keyboard Shortcuts, Diagnostics and About C
 Settings live in `~/.config/chitra/config.toml` (or under `$XDG_CONFIG_HOME`), a
 TOML file you can also edit by hand and keep with your dotfiles. An environment variable
 wins over the file, and the file wins over the default. Chitra applies the cache limit
-as soon as you save; the other settings take effect at the next start.
+and the slideshow interval as soon as you save; the other settings take effect at the
+next start.
 A setting Chitra can't use is listed in Diagnostics (`D`) and keeps its default; a
 file with a TOML syntax error isn't used until it's fixed, and the settings in force
 stay. Preferences saves to the same file, changing only the line of the setting you
@@ -351,6 +356,7 @@ and uncomment only what you change: the rest keeps following Chitra's defaults.
 |---|---|---|
 | `[cache]` `limit_gb = 20` | | A fixed cache limit in GB instead of Auto. If the disk runs low, Chitra still uses less |
 | `[cache]` `prepare_previews = false` | | Disable background low-res preview preparation for uncached photos |
+| `[slideshow]` `interval_s = 10` | | Seconds each photo stays on screen in a slideshow (`Shift+S`): 5 by default, from 1 to 600 |
 | `[icloud]` `writes = true` | `CHITRA_ICLOUD_WRITES=1` | Allow changes to iCloud: favoriting, moving a photo to Recently Deleted, and adding photos. Off by default |
 | `[viewer]` `videos_start_muted = true` | `CHITRA_VIDEOS_START_MUTED=1` | Start videos and Live Photos muted. If you mute or unmute in the viewer (`M`), that choice lasts until you quit |
 | `[grid]` `default_view = "months"` | `CHITRA_GRID_VIEW=months` | The grid view Chitra opens in: `years`, `months`, `days` (default) or `all`. Keys `1`-`4` switch views afterwards without changing it. Applies at the next start |

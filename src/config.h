@@ -33,7 +33,8 @@ struct Setting {
     const char *env = nullptr; // overrides the file when set
     bool live = false; // applies as soon as it changes; otherwise at the next start
     const char *help = nullptr; // one sentence, printed above the setting by defaultsText()
-    QStringList choices; // Choice only: the valid values; defaultValue is one of them
+    QStringList choices = {}; // Choice only: the valid values; defaultValue is one of them
+    double max = 0; // Number only: the largest valid value; 0: no limit
 };
 
 const QVector<Setting> &schema();

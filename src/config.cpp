@@ -54,6 +54,9 @@ const QVector<Setting> &schema() {
          "The grid view Chitra opens in: years, months, days or all (every photo in one dense grid). "
          "Keys 1-4 switch views afterwards without changing this.",
          {QStringLiteral("years"), QStringLiteral("months"), QStringLiteral("days"), QStringLiteral("all")}},
+        // How long each photo of a slideshow (F1.18, Shift+S) stays on screen.
+        {QStringLiteral("slideshow.interval_s"), Type::Number, 5.0, 1, nullptr, true,
+         "Seconds each photo stays on screen in a slideshow (Shift+S), from 1 to 600.", {}, 600},
     };
     return settings;
 }
@@ -128,6 +131,10 @@ std::optional<QVariant> validate(const Setting &setting, const QVariant &value, 
         }
         if (value.toDouble() < setting.min) {
             *error = QStringLiteral("%1 must be at least %2").arg(setting.id).arg(setting.min);
+            return std::nullopt;
+        }
+        if (setting.max > 0 && value.toDouble() > setting.max) {
+            *error = QStringLiteral("%1 must be at most %2").arg(setting.id).arg(setting.max);
             return std::nullopt;
         }
         return value;

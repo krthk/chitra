@@ -439,5 +439,13 @@
   "Select every photo in the view": "Sélectionner toutes les photos de la vue",
   "%1, %2": "%1, %2",
   "%1, favorite": "%1, favori",
-  "%1, selected": "%1, sélectionné"
+  "%1, selected": "%1, sélectionné",
+  "Slideshow": "Diaporama",
+  "Esc ends the slideshow, Left and Right step, Space pauses.": "Esc termine le diaporama, Gauche et Droite font défiler, Espace met en pause.",
+  "None of these photos can be shown right now.": "Aucune de ces photos ne peut être affichée pour le moment.",
+  "Paused": "En pause",
+  "Slideshow: Esc ends, ← → step, Space pauses": "Diaporama : Esc termine, ← → font défiler, Espace met en pause",
+  "Time per photo": "Durée par photo",
+  "How long each photo stays on screen in a slideshow (Shift+S).": "Durée d’affichage de chaque photo dans un diaporama (Shift+S).",
+  "seconds": "secondes"
 }

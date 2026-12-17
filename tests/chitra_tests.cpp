@@ -1,4 +1,5 @@
 #include <QMimeData>
+#include <QMutex>
 #include <QClipboard>
 #include <QAbstractItemModelTester>
 #include <QColorSpace>
@@ -16,6 +17,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJSEngine>
 #include <QJSValue>
 #include <QLocalServer>
 #include <QLocalSocket>
@@ -250,10 +252,10 @@ public:
     }
 };
 
-// xdg-desktop-portal's FileChooser as a test answers it, on the session bus under a name of
-// its own, so no real portal (and no real dialog) is ever involved. Until start() there is no
-// portal at all; without a file chooser it answers as xdg-desktop-portal does when no backend
-// for the desktop provides one.
+// xdg-desktop-portal's FileChooser and Inhibit as a test answers them, on the session bus under
+// a name of its own, so no real portal (and no real dialog or inhibition) is ever involved.
+// Until start() there is no portal at all; without a file chooser it answers as
+// xdg-desktop-portal does when no backend for the desktop provides one.
 class FakePortal : public QDBusVirtualObject {
 public:
     // A per-process name, apart from parallel test runs. Empty without a session bus.
@@ -274,7 +276,13 @@ public:
 
     bool start() {
         return m_bus.registerService(m_service)
-            && m_bus.registerVirtualObject(QStringLiteral("/org/freedesktop/portal/desktop"), this);
+            && m_bus.registerVirtualObject(QStringLiteral("/org/freedesktop/portal/desktop"), this,
+                                           QDBusConnection::SubPath);
+    }
+    // The portal crashes: gone from the bus, with every inhibition it held.
+    void stop() {
+        m_bus.unregisterObject(QStringLiteral("/org/freedesktop/portal/desktop"), QDBusConnection::UnregisterTree);
+        m_bus.unregisterService(m_service);
     }
 
     bool fileChooser = true;
@@ -282,8 +290,44 @@ public:
     QStringList uris;
     QList<QDBusMessage> calls;
 
+    // Inhibit calls, answered at once unless holdInhibit (then by answerHeldInhibits), and the
+    // request objects closed since. Messages arrive on the bus's thread.
+    bool holdInhibit = false;
+    QList<QDBusMessage> inhibits() const { QMutexLocker lock(&m_mutex); return m_inhibits; }
+    QStringList closed() const { QMutexLocker lock(&m_mutex); return m_closed; }
+    int heldInhibits() const { QMutexLocker lock(&m_mutex); return int(m_held.size()); }
+    void answerHeldInhibits() {
+        QMutexLocker lock(&m_mutex);
+        for (const QDBusMessage &message : std::as_const(m_held))
+            m_bus.send(message.createReply(QVariant::fromValue(QDBusObjectPath(requestPath(message)))));
+        m_held.clear();
+    }
+    // The request object a call's handle_token names, as xdg-desktop-portal makes it.
+    static QString requestPath(const QDBusMessage &message) {
+        const QVariantMap options = qdbus_cast<QVariantMap>(message.arguments().value(2));
+        const QString sender = message.service().mid(1).replace(QLatin1Char('.'), QLatin1Char('_'));
+        return QStringLiteral("/org/freedesktop/portal/desktop/request/%1/%2")
+            .arg(sender, options.value(QStringLiteral("handle_token")).toString());
+    }
+
     QString introspect(const QString &) const override { return {}; }
     bool handleMessage(const QDBusMessage &message, const QDBusConnection &connection) override {
+        if (message.interface() == QLatin1String("org.freedesktop.portal.Request")
+            && message.member() == QLatin1String("Close")) {
+            QMutexLocker lock(&m_mutex);
+            m_closed << message.path();
+            connection.send(message.createReply());
+            return true;
+        }
+        if (message.interface() == QLatin1String("org.freedesktop.portal.Inhibit")) {
+            QMutexLocker lock(&m_mutex);
+            m_inhibits << message;
+            if (holdInhibit)
+                m_held << message;
+            else
+                connection.send(message.createReply(QVariant::fromValue(QDBusObjectPath(requestPath(message)))));
+            return true;
+        }
         if (message.interface() != QLatin1String("org.freedesktop.portal.FileChooser"))
             return false;
         if (!fileChooser) {
@@ -292,10 +336,7 @@ public:
             return true;
         }
         calls << message;
-        const QVariantMap options = qdbus_cast<QVariantMap>(message.arguments().value(2));
-        const QString sender = message.service().mid(1).replace(QLatin1Char('.'), QLatin1Char('_'));
-        const QString request = QStringLiteral("/org/freedesktop/portal/desktop/request/%1/%2")
-                                    .arg(sender, options.value(QStringLiteral("handle_token")).toString());
+        const QString request = requestPath(message);
         connection.send(message.createReply(QVariant::fromValue(QDBusObjectPath(request))));
         QDBusMessage answer = QDBusMessage::createSignal(request, QStringLiteral("org.freedesktop.portal.Request"),
                                                          QStringLiteral("Response"));
@@ -309,6 +350,10 @@ public:
 private:
     QString m_service;
     QDBusConnection m_bus;
+    mutable QMutex m_mutex;
+    QList<QDBusMessage> m_inhibits;
+    QList<QDBusMessage> m_held;
+    QStringList m_closed;
 };
 
 chitra::Backend::Options backendOptions(const QTemporaryDir &dir) {
@@ -3134,6 +3179,388 @@ private slots:
         QCOMPARE(portal.options(1).value("modal").toBool(), true);
     }
 
+    // F1.18: a slideshow holds idle off through the portal while it runs, and lets go on every
+    // way out: stopped, the viewer closed under it, stopped before the portal answered, the
+    // app quitting. A portal that crashes leaves nothing to release; without one the
+    // slideshow runs anyway. It steps the viewer, shows a video's still without its clip, and
+    // ends on the last photo shown.
+    void slideshowHoldsOffIdleAndReleasesItOnEveryExit() {
+        const QString service = FakePortal::serviceName();
+        if (service.isEmpty())
+            QSKIP("no session bus");
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("data"));
+        const QString photo = dir.filePath("photo.png");
+        const QString clip = dir.filePath("clip.mp4");
+        QVERIFY(writeTestImage(photo, Qt::red));
+        QVERIFY(write(clip, "fake-mp4"));
+        {
+            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+            QVERIFY(db.open());
+            chitra::SourceInfo icloud{"icloud", "icloud", "iCloud Photos", "{}", 0, 0};
+            QVERIFY(db.upsertSource(icloud));
+            QVector<chitra::LightAsset> assets;
+            QHash<QString, QString> files;
+            for (int i = 0; i < 4; ++i) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = i == 3 ? QString("vid") : QString("p%1").arg(i);
+                a.filename = a.assetId + (i == 3 ? ".mp4" : ".png");
+                a.captureEpochMs = 1760000010000LL - i * 1000;
+                a.localDay = 20251009;
+                a.flags = i == 3 ? chitra::FlagVideo : chitra::FlagNone;
+                files.insert(a.assetId, i == 3 ? clip : photo);
+                assets << a;
+            }
+            QVERIFY(fixtures::seedAssets(db, "icloud", assets, files));
+        }
+        chitra::Backend::Options opts = backendOptions(dir);
+        opts.idlePortalService = service;
+        FakePortal portal(service);
+        QVERIFY(portal.start());
+        {
+            chitra::Backend backend(opts);
+            QTRY_COMPARE(backend.totalCount(), 4);
+
+            // From the grid: at the focused photo, without a step in history.
+            backend.setFocusedIndex(1);
+            const bool couldGoBack = backend.canGoBack();
+            backend.startSlideshow();
+            QVERIFY(backend.slideshowRunning());
+            QVERIFY(backend.viewerOpen());
+            QCOMPARE(backend.viewerAsset().value("compositeKey").toString(), QString("icloud|p1"));
+            QCOMPARE(backend.canGoBack(), couldGoBack);
+            QTRY_VERIFY(backend.idleInhibited());
+            QCOMPARE(portal.inhibits().size(), 1);
+            const QDBusMessage inhibit = portal.inhibits().at(0);
+            QCOMPARE(inhibit.member(), QString("Inhibit"));
+            QCOMPARE(inhibit.arguments().value(1).toUInt(), 8u); // idle
+            QVERIFY(!qdbus_cast<QVariantMap>(inhibit.arguments().value(2)).value("reason").toString().isEmpty());
+            QCOMPARE(backend.viewerAssetAt(3).value("compositeKey").toString(), QString("icloud|vid"));
+            QVERIFY(backend.viewerAssetAt(4).isEmpty());
+
+            // The slideshow steps the viewer; a video shows its still, with no clip to play.
+            backend.stepViewer(2);
+            QCOMPARE(backend.viewerAsset().value("compositeKey").toString(), QString("icloud|vid"));
+            QVERIFY(backend.viewerMediaUrl().isEmpty());
+            backend.stopSlideshow();
+            QVERIFY(!backend.slideshowRunning());
+            QVERIFY(!backend.viewerOpen());
+            QCOMPARE(backend.focusedIndex(), 3);
+            QCOMPARE(backend.canGoBack(), couldGoBack);
+            QTRY_COMPARE(portal.closed().size(), 1);
+            QCOMPARE(portal.closed().at(0), FakePortal::requestPath(inhibit));
+            QVERIFY(!backend.idleInhibited());
+
+            // From the viewer: it stays open after, and the video's clip comes back.
+            backend.openViewer(3);
+            QVERIFY(!backend.viewerMediaUrl().isEmpty());
+            backend.startSlideshow();
+            QVERIFY(backend.viewerMediaUrl().isEmpty());
+            QTRY_VERIFY(backend.idleInhibited());
+            backend.stopSlideshow();
+            QVERIFY(backend.viewerOpen());
+            QVERIFY(!backend.viewerMediaUrl().isEmpty());
+            QTRY_COMPARE(portal.closed().size(), 2);
+
+            // Whatever closes the viewer ends the slideshow in it.
+            backend.startSlideshow();
+            QTRY_VERIFY(backend.idleInhibited());
+            backend.closeViewer();
+            QVERIFY(!backend.slideshowRunning());
+            QTRY_COMPARE(portal.closed().size(), 3);
+
+            // Stopped before the portal answered: what it grants is released when it arrives.
+            portal.holdInhibit = true;
+            backend.startSlideshow();
+            QTRY_COMPARE(portal.heldInhibits(), 1);
+            backend.stopSlideshow();
+            portal.answerHeldInhibits();
+            QTRY_COMPARE(portal.closed().size(), 4);
+            QCOMPARE(portal.closed().last(), FakePortal::requestPath(portal.inhibits().last()));
+            QVERIFY(!backend.idleInhibited());
+            portal.holdInhibit = false;
+
+            // The portal crashes mid-slideshow: its inhibition went with it, nothing hangs.
+            backend.startSlideshow();
+            QTRY_VERIFY(backend.idleInhibited());
+            portal.stop();
+            QTRY_VERIFY(!backend.idleInhibited());
+            QVERIFY(backend.slideshowRunning());
+            backend.stopSlideshow();
+
+            // No portal: the slideshow runs all the same.
+            backend.startSlideshow();
+            QVERIFY(backend.slideshowRunning());
+            QVERIFY(backend.viewerOpen());
+            backend.stopSlideshow();
+            QVERIFY(!backend.viewerOpen());
+
+            // Quitting mid-slideshow lets go too.
+            QVERIFY(portal.start());
+            backend.startSlideshow();
+            QTRY_VERIFY(backend.idleInhibited());
+            QCOMPARE(portal.closed().size(), 4);
+        }
+        QTRY_COMPARE(portal.closed().size(), 5);
+        QCOMPARE(portal.closed().last(), FakePortal::requestPath(portal.inhibits().last()));
+        QCOMPARE(portal.inhibits().size(), 6);
+    }
+
+    // F1.18: every rule of the slideshow (what is shown, what is next, whether it is ready) is
+    // one function of its state and an event (slideshow.mjs), driven here directly by the
+    // scenarios in slideshow_scenarios.mjs.
+    void slideshowDecidesEachEventFromItsState() {
+        QJSEngine engine;
+        const QJSValue logic = engine.importModule(QStringLiteral(":/slideshow.mjs"));
+        QVERIFY2(!logic.isError(), qPrintable(logic.toString()));
+        const QJSValue scenarios = engine.importModule(QFINDTESTDATA("../tests/slideshow_scenarios.mjs"));
+        QVERIFY2(!scenarios.isError(), qPrintable(scenarios.toString()));
+        const QJSValue run = scenarios.property("run");
+        QVERIFY(run.isCallable());
+        const QJSValue problems = run.call({logic});
+        QVERIFY2(!problems.isError(), qPrintable(problems.toString()));
+        QStringList failures;
+        for (int i = 0; i < problems.property("length").toInt(); ++i)
+            failures << problems.property(i).toString();
+        QVERIFY2(failures.isEmpty(), qPrintable(failures.join('\n')));
+    }
+
+    // #325 review: two images of the same photo share its download (the viewer's and a
+    // slideshow's, a grid tile's and a copy's). One no longer shown cancels it only when
+    // nothing else waits for it.
+    void aCancelledImageLeavesASharedDownloadRunning() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("data"));
+        {
+            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+            QVERIFY(db.open() && db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            chitra::LightAsset a;
+            a.sourceId = "icloud";
+            a.assetId = "far";
+            a.filename = "far.jpg";
+            a.captureEpochMs = 1760000010000LL;
+            a.localDay = 20251009;
+            QVERIFY(fixtures::seedAssets(db, "icloud", {a}));
+        }
+        const QString log = dir.filePath("commands.log");
+        const QString fakeSync = dir.filePath("fake-sync");
+        QVERIFY(write(fakeSync, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "def emit(obj):\n"
+            "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
+            "    sys.stdout.flush()\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    cmd = msg.get('cmd')\n"
+            "    if cmd in ('fetch_assets', 'cancel_fetches'):\n"
+            "        with open('") + log.toUtf8() + QByteArray("', 'a') as f:\n"
+            "            f.write(cmd + ' ' + msg.get('tier', '') + '\\n')\n"
+            "    if cmd == 'hello':\n"
+            "        emit({'event': 'hello', 'id': msg.get('id'), 'ok': True})\n"
+            "    elif cmd == 'auth_resume':\n"
+            "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com', 'hint': ''})\n"
+            "    elif cmd == 'shutdown':\n"
+            "        break\n")));
+        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        chitra::Backend::Options opts = backendOptions(dir);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = fakeSync;
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        std::unique_ptr<chitra::ThumbImageProvider> provider(backend.createImageProvider());
+        const auto detach = qScopeGuard([&] { backend.detachImageProvider(); });
+        const auto logged = [&] {
+            QFile f(log);
+            return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()).split('\n', Qt::SkipEmptyParts)
+                                               : QStringList();
+        };
+
+        std::unique_ptr<QQuickImageResponse> viewer(provider->requestImageResponse("display/icloud%7Cfar?r=0", QSize(64, 64)));
+        std::unique_ptr<QQuickImageResponse> slideshow(provider->requestImageResponse("display/icloud%7Cfar?r=0", QSize(64, 64)));
+        QTRY_VERIFY(logged().contains("fetch_assets display"));
+        slideshow->cancel();
+        QCoreApplication::processEvents(); // the cancellation reaches the backend
+        QTest::qWait(50);
+        QVERIFY2(!logged().contains("cancel_fetches display"), qPrintable(logged().join(", ")));
+        viewer->cancel(); // the last one: the download stops
+        QTRY_VERIFY2(logged().contains("cancel_fetches display"), qPrintable(logged().join(", ")));
+        QCOMPARE(logged().count("cancel_fetches display"), 1);
+
+        // A response deleted without being cancelled waits for nothing: cancelling the one
+        // left still stops the download.
+        std::unique_ptr<QQuickImageResponse> gone(provider->requestImageResponse("display/icloud%7Cfar?r=0", QSize(64, 64)));
+        std::unique_ptr<QQuickImageResponse> kept(provider->requestImageResponse("display/icloud%7Cfar?r=0", QSize(64, 64)));
+        QTRY_COMPARE(logged().count("fetch_assets display"), 2);
+        gone.reset();
+        kept->cancel();
+        QTRY_VERIFY2(logged().count("cancel_fetches display") == 2, qPrintable(logged().join(", ")));
+    }
+
+    // F1.18 (#325 review): on Places, Shift+S does nothing on the map itself; from a photo
+    // opened there it plays that place's list, in its order, wrapping round.
+    void slideshowPlaysAPlacesListButNotTheMap() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("data"));
+        const QString photo = dir.filePath("photo.png");
+        QVERIFY(writeTestImage(photo, Qt::red));
+        {
+            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+            QVERIFY(db.open() && db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            QVector<chitra::LightAsset> assets;
+            for (int i = 0; i < 3; ++i) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = QString("p%1").arg(i);
+                a.filename = a.assetId + ".png";
+                a.captureEpochMs = 1760000010000LL - i * 1000;
+                a.localDay = 20251009;
+                assets << a;
+            }
+            QVERIFY(fixtures::seedAssets(db, "icloud", assets, {{"p0", photo}, {"p1", photo}, {"p2", photo}}));
+        }
+        FakeFilePicker picker;
+        chitra::Backend backend(backendOptions(dir), &picker);
+        QTRY_COMPARE(backend.totalCount(), 3);
+        const auto keyAt = [&](int i) { return backend.viewerAssetAt(i).value("compositeKey").toString(); };
+        const auto viewerKey = [&] { return backend.viewerAsset().value("compositeKey").toString(); };
+
+        backend.openMap();
+        QCOMPARE(backend.activeView(), QString("map"));
+        backend.startSlideshow();
+        QVERIFY(!backend.slideshowRunning());
+        QVERIFY(!backend.viewerOpen());
+
+        backend.openViewerForKeys({"icloud|p2", "icloud|p0", "icloud|p1"}, 0);
+        QCOMPARE(backend.viewerTotalCount(), 3);
+        QCOMPARE(QStringList({keyAt(0), keyAt(1), keyAt(2)}), QStringList({"icloud|p2", "icloud|p0", "icloud|p1"}));
+        QVERIFY(backend.viewerAssetAt(3).isEmpty());
+        QVERIFY(backend.viewerAssetAt(-1).isEmpty());
+        backend.startSlideshow();
+        QVERIFY(backend.slideshowRunning());
+        // The steps the slideshow takes: on through the list, then back round to its start.
+        backend.stepViewer(1);
+        QCOMPARE(viewerKey(), QString("icloud|p0"));
+        backend.stepViewer(1);
+        QCOMPARE(viewerKey(), QString("icloud|p1"));
+        backend.stepViewer(-2);
+        QCOMPARE(viewerKey(), QString("icloud|p2"));
+        backend.stopSlideshow();
+        QVERIFY(!backend.slideshowRunning());
+        QVERIFY(backend.viewerOpen()); // it was open before: it stays, on the last photo
+        QCOMPARE(viewerKey(), QString("icloud|p2"));
+        QCOMPARE(backend.viewerTotalCount(), 3);
+    }
+
+    // #325 review: a slideshow ends with the viewer it runs in, also when a sync empties the
+    // view and the viewer closes on its own; and a clip that finishes downloading after the
+    // slideshow started (asked for by the viewer before it) isn't played behind it.
+    void slideshowEndsWithItsViewAndIgnoresALateClip() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("data"));
+        const QString photo = dir.filePath("photo.png");
+        QVERIFY(writeTestImage(photo, Qt::red));
+        {
+            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+            QVERIFY(db.open() && db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            chitra::LightAsset vid;
+            vid.sourceId = "icloud";
+            vid.assetId = "vid";
+            vid.filename = "vid.mov";
+            vid.captureEpochMs = 1760000010000LL;
+            vid.localDay = 20251009;
+            vid.flags = chitra::FlagVideo;
+            chitra::LightAsset still = vid;
+            still.assetId = "p0";
+            still.filename = "p0.png";
+            still.captureEpochMs -= 1000;
+            still.flags = chitra::FlagNone;
+            QVERIFY(fixtures::seedAssets(db, "icloud", {vid, still}, {{"p0", photo}}));
+        }
+        // Acts on lines appended to a control file: "clip" lands vid's video, "batch" says
+        // the catalog changed, "mark N" reports N synced (a marker that the lines before it
+        // were handled).
+        const QString control = dir.filePath("control");
+        const QString fakeSync = dir.filePath("fake-sync");
+        QVERIFY(write(control, ""));
+        QVERIFY(write(fakeSync, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys, threading, time\n"
+            "from pathlib import Path\n"
+            "args = sys.argv[1:]\n"
+            "cache_dir = Path(args[args.index('--cache-dir') + 1])\n"
+            "control = Path(__file__).with_name('control')\n"
+            "def emit(obj):\n"
+            "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
+            "    sys.stdout.flush()\n"
+            "def act(cmd, arg=''):\n"
+            "    if cmd == 'clip':\n"
+            "        rel = 'video/00/00/vid.mov'\n"
+            "        (cache_dir / rel).parent.mkdir(parents=True, exist_ok=True)\n"
+            "        (cache_dir / rel).write_bytes(b'late-clip')\n"
+            "        emit({'event': 'asset_ready', 'asset_id': 'vid', 'tier': 'video', 'cache_key': 'icloud|vid', 'rel_path': rel})\n"
+            "    elif cmd == 'batch':\n"
+            "        emit({'event': 'catalog_batch', 'inserted': 0, 'updated': 0, 'deleted': 2})\n"
+            "    elif cmd == 'mark':\n"
+            "        emit({'event': 'sync_progress', 'phase': 'idle', 'synced': int(arg), 'total': int(arg)})\n"
+            "def follow():\n"
+            "    with control.open() as f:\n"
+            "        while True:\n"
+            "            line = f.readline()\n"
+            "            if line:\n"
+            "                act(*line.split())\n"
+            "            else:\n"
+            "                time.sleep(0.01)\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    cmd = msg.get('cmd')\n"
+            "    if cmd == 'hello':\n"
+            "        threading.Thread(target=follow, daemon=True).start()\n"
+            "        emit({'event': 'hello', 'id': msg.get('id'), 'ok': True})\n"
+            "    elif cmd == 'auth_resume':\n"
+            "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com', 'hint': ''})\n"
+            "    elif cmd == 'shutdown':\n"
+            "        break\n")));
+        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const auto sidecar = [&](const QByteArray &line) {
+            QFile f(control);
+            return f.open(QIODevice::WriteOnly | QIODevice::Append) && f.write(line + '\n') == line.size() + 1;
+        };
+        chitra::Backend::Options opts = backendOptions(dir);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = fakeSync;
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        QTRY_COMPARE(backend.totalCount(), 2);
+
+        // The viewer asks for the video's clip; a slideshow starts before it lands.
+        backend.openViewer(0);
+        QCOMPARE(backend.viewerAsset().value("compositeKey").toString(), QString("icloud|vid"));
+        QVERIFY(backend.viewerMediaLoading());
+        backend.startSlideshow();
+        QVERIFY(backend.slideshowRunning());
+        QVERIFY(!backend.viewerMediaLoading());
+        QVERIFY(sidecar("clip") && sidecar("mark 7"));
+        QTRY_COMPARE(backend.syncSynced(), 7);
+        QVERIFY(backend.viewerMediaUrl().isEmpty());
+        QVERIFY(backend.slideshowRunning());
+        backend.stopSlideshow();
+        QVERIFY(backend.viewerOpen());
+        backend.closeViewer();
+
+        // From the grid; then a sync removes every photo in the view.
+        backend.startSlideshow();
+        QVERIFY(backend.slideshowRunning() && backend.viewerOpen());
+        QVERIFY(execSql(dir.filePath("data/catalog.db"), "UPDATE assets SET is_deleted = 1;"));
+        QVERIFY(sidecar("batch"));
+        QTRY_COMPARE(backend.totalCount(), 0);
+        QTRY_VERIFY(!backend.viewerOpen());
+        QVERIFY(!backend.slideshowRunning());
+    }
+
     // #183, export's side: no portal leaves the selection unexported with the fix named, and
     // exporting again once a portal is there writes the files.
     void exportWithoutAPortalSaysWhatToInstallAndWorksOnRetry() {
@@ -4274,6 +4701,11 @@ private slots:
         QVERIFY2(v.warnings.at(4).contains("unknown setting map.tiles_enabled"), qPrintable(v.warnings.at(4)));
         QCOMPARE(config::resolve("[cache]\nlimit_gb = \"20\"\n").value("cache.limit_gb"), QVariant());
         QCOMPARE(config::resolve("[cache]\nlimit_gb = nan\n").value("cache.limit_gb"), QVariant());
+        // The slideshow interval has a ceiling too, the one Preferences offers.
+        v = config::resolve("[slideshow]\ninterval_s = 601\n");
+        QCOMPARE(v.value("slideshow.interval_s"), QVariant(5.0));
+        QVERIFY(v.warnings.size() == 1 && v.warnings.first().contains("slideshow.interval_s must be at most 600"));
+        QCOMPARE(config::resolve("[slideshow]\ninterval_s = 600\n").value("slideshow.interval_s"), QVariant(600.0));
 
         // A syntax error: nothing in the file is used, and the read failed.
         v = config::resolve("[icloud]\nwrites = true\n[cache]\nlimit_gb = 2 GB\n");
@@ -6040,6 +6472,95 @@ private slots:
 
     // F1.2: signed out, a neighbour not on disk can't download. The read-ahead is only a
     // guess, so it asks for nothing and logs no failure (the log keeps 200 lines).
+    // A slideshow reads its own next photo ahead, at the screen's size: the viewer's
+    // read-ahead of both neighbours would only download and decode more.
+    void slideshowLeavesTheViewersReadAheadOff() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QDir().mkpath(opts.dataDir);
+        {
+            chitra::CatalogDb db(QDir(opts.dataDir).filePath("catalog.db"));
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            QVector<chitra::LightAsset> assets;
+            QHash<QString, QString> files;
+            for (int i = 0; i < 4; ++i) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = QString("s%1").arg(i);
+                a.filename = a.assetId + ".png";
+                a.localDay = 20260301;
+                a.captureEpochMs = 1772366400000LL - i * 1000;
+                a.width = 400;
+                a.height = 300;
+                assets.push_back(a);
+            }
+            const QString png = dir.filePath("s1.png"); // only s1 is on disk
+            QVERIFY(writeTestImage(png, Qt::red, 400, 300));
+            files.insert("s1", png);
+            QVERIFY(fixtures::seedAssets(db, "icloud", assets, files));
+        }
+        const QString logPath = dir.filePath("sidecar_cmds.jsonl");
+        const QString fakeSync = dir.filePath("fake-sync");
+        QVERIFY(write(fakeSync, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "log_path = ") + QJsonDocument(QJsonArray{logPath}).toJson(QJsonDocument::Compact).mid(1).chopped(1) + QByteArray("\n"
+            "def emit(o): sys.stdout.write(json.dumps(o) + '\\n'); sys.stdout.flush()\n"
+            "for raw in sys.stdin:\n"
+            "    msg = json.loads(raw)\n"
+            "    with open(log_path, 'a') as f: f.write(json.dumps(msg) + '\\n')\n"
+            "    cmd = msg.get('cmd')\n"
+            "    if cmd == 'hello':\n"
+            "        emit({'event': 'hello', 'id': msg.get('id'), 'ok': True})\n"
+            "    elif cmd == 'auth_resume':\n"
+            "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com', 'hint': ''})\n"
+            "    elif cmd == 'shutdown':\n"
+            "        emit({'event': 'shutdown', 'ok': True})\n"
+            "        break\n")));
+        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        opts.autoStartICloud = true;
+        opts.syncExecutable = fakeSync;
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QTRY_COMPARE(backend.totalCount(), 4);
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        std::unique_ptr<chitra::ThumbImageProvider> provider(backend.createImageProvider());
+        const auto detach = qScopeGuard([&] { backend.detachImageProvider(); });
+        const auto fetched = [&](const char *assetId) {
+            QFile log(logPath);
+            if (!log.open(QIODevice::ReadOnly))
+                return false;
+            for (const QByteArray &line : log.readAll().split('\n')) {
+                const QJsonObject msg = QJsonDocument::fromJson(line).object();
+                if (msg.value("cmd") == "fetch_assets" && msg.value("tier") == "display"
+                    && msg.value("asset_ids").toArray().contains(QString::fromLatin1(assetId)))
+                    return true;
+            }
+            return false;
+        };
+
+        // The viewer on s1, then a slideshow from it: s0 and s2 are not read ahead.
+        backend.openViewer(1);
+        backend.startSlideshow();
+        QVERIFY(backend.slideshowRunning());
+        QVERIFY(requestImage(provider.get(), "display/icloud%7Cs1?r=0", QSize(200, 150))->errorString().isEmpty());
+        QTest::qWait(300); // past the settle delay
+        QVERIFY(!fetched("s0") && !fetched("s2"));
+
+        // The slideshow moves the viewer on to s2, which it fetches; s3 is not read ahead.
+        backend.stepViewer(1);
+        QTRY_VERIFY(fetched("s2"));
+        QTest::qWait(300);
+        QVERIFY(!fetched("s3"));
+
+        // Without a slideshow, a step reads the neighbours ahead (the control).
+        backend.stopSlideshow();
+        backend.stepViewer(-1);
+        QVERIFY(requestImage(provider.get(), "display/icloud%7Cs1?r=0", QSize(200, 150))->errorString().isEmpty());
+        QTRY_VERIFY(fetched("s0"));
+    }
+
     void viewerReadAheadStaysQuietWhenNothingCanDownload() {
         QTemporaryDir dir;
         auto opts = backendOptions(dir);
@@ -8442,6 +8963,45 @@ private slots:
         QCOMPARE(catalogRows(dbPath, "cache_entries"), 0);
     }
 
+    // A viewer or slideshow image is the photo or nothing (#325 review): a video waiting to
+    // upload, a queued file that is gone or unreadable, and a photo no longer in the catalog
+    // fail at the display tier, so a slideshow skips them instead of showing a gray square.
+    // Grid tiles keep their placeholder.
+    void displayImagesFailRatherThanShowAPlaceholder() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(write(dir.filePath("broken.png"), "not an image"));
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+        }
+        QVERIFY(execSql(dbPath, ("INSERT INTO sources (source_id, kind, label) VALUES ('upload', 'upload', 'Uploads');"
+                                 "INSERT INTO upload_queue (upload_id, path, state, created_ms) VALUES"
+                                 " (1, '" + dir.filePath("gone.png") + "', 'queued', 1),"
+                                 " (2, '" + dir.filePath("broken.png") + "', 'queued', 1),"
+                                 " (3, '" + dir.filePath("clip.mov") + "', 'queued', 1);"
+                                 "INSERT INTO masters (source_id, master_id, filename, item_type) VALUES"
+                                 " ('upload', 'u1', 'gone.png', 'image'), ('upload', 'u2', 'broken.png', 'image'),"
+                                 " ('upload', 'u3', 'clip.mov', 'video');"
+                                 "INSERT INTO assets (source_id, asset_id, master_id, local_day) VALUES"
+                                 " ('upload', 'u1', 'u1', 20250912), ('upload', 'u2', 'u2', 20250912),"
+                                 " ('upload', 'u3', 'u3', 20250912);").toUtf8()));
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        std::unique_ptr<chitra::ThumbImageProvider> provider(backend.createImageProvider());
+        const auto detach = qScopeGuard([&] { backend.detachImageProvider(); });
+        for (const char *id : {"upload%7Cu1", "upload%7Cu2", "upload%7Cu3", "icloud%7Cnever-synced"}) {
+            auto display = requestImage(provider.get(), QStringLiteral("display/%1?r=0").arg(id), QSize(64, 64));
+            QVERIFY2(!display->errorString().isEmpty(), id);
+            QVERIFY2(!display->textureFactory(), id);
+            auto thumb = requestImage(provider.get(), QStringLiteral("thumb/%1?r=0").arg(id), QSize(64, 64));
+            const std::unique_ptr<QQuickTextureFactory> tile(thumb->textureFactory()); // the caller's to delete
+            QVERIFY2(thumb->errorString().isEmpty() && tile, id);
+        }
+    }
+
     // A file waiting to upload is a placeholder asset of the 'upload' source (migration 011,
     // written by the sidecar): the grid shows it at its capture date among the library's
     // photos, and the sidebar never lists the source itself.
@@ -9555,6 +10115,95 @@ private slots:
                      qPrintable(QStringLiteral("%1: diff %2").arg(name).arg(meanAbsDiff(region, oracle.copy(r)))));
         }
 #endif
+    }
+
+    // #325 review: starting a slideshow drops the viewer's video and zoomed original, but a
+    // download a copy to the clipboard still waits for carries on. After the region decoder
+    // tests: asking for an original loads libheif, which they check JPEGs never do.
+    void slideshowKeepsACopysDownloadAndDropsTheViewers() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("data"));
+        {
+            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+            QVERIFY(db.open() && db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            chitra::LightAsset vid;
+            vid.sourceId = "icloud";
+            vid.assetId = "vid";
+            vid.filename = "vid.mov";
+            vid.captureEpochMs = 1760000010000LL;
+            vid.localDay = 20251009;
+            vid.flags = chitra::FlagVideo;
+            chitra::LightAsset pic = vid;
+            pic.assetId = "pic";
+            pic.filename = "pic.jpg";
+            pic.captureEpochMs -= 1000;
+            pic.flags = chitra::FlagNone;
+            QVERIFY(fixtures::seedAssets(db, "icloud", {vid, pic}));
+        }
+        const QString log = dir.filePath("commands.log");
+        const QString fakeSync = dir.filePath("fake-sync");
+        QVERIFY(write(fakeSync, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "def emit(obj):\n"
+            "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
+            "    sys.stdout.flush()\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    cmd = msg.get('cmd')\n"
+            "    if cmd in ('fetch_assets', 'cancel_fetches'):\n"
+            "        with open('") + log.toUtf8() + QByteArray("', 'a') as f:\n"
+            "            f.write(cmd + ' ' + msg.get('tier', '') + '\\n')\n"
+            "    if cmd == 'hello':\n"
+            "        emit({'event': 'hello', 'id': msg.get('id'), 'ok': True})\n"
+            "    elif cmd == 'auth_resume':\n"
+            "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com', 'hint': ''})\n"
+            "    elif cmd == 'shutdown':\n"
+            "        break\n")));
+        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        chitra::Backend::Options opts = backendOptions(dir);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = fakeSync;
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        QTRY_COMPARE(backend.totalCount(), 2);
+        const auto logged = [&] {
+            QFile f(log);
+            return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()).split('\n', Qt::SkipEmptyParts)
+                                               : QStringList();
+        };
+
+        // The viewer's video is downloading, and a copy of it waits for the same download.
+        backend.openViewer(0);
+        QTRY_VERIFY(logged().contains("fetch_assets video"));
+        QVERIFY(backend.viewerMediaLoading());
+        backend.copyAssetToClipboard();
+        backend.startSlideshow();
+        QVERIFY(backend.slideshowRunning());
+        QVERIFY(!backend.viewerMediaLoading());
+        backend.stopSlideshow();
+        backend.closeViewer();
+
+        // The zoomed photo's original: the slideshow doesn't need it, so it stops. Its request
+        // is logged after anything the slideshow above sent.
+        backend.openViewer(1);
+        backend.requestViewerOriginal();
+        QTRY_VERIFY(backend.viewerOriginalLoading());
+        QTRY_VERIFY(logged().contains("fetch_assets original"));
+        QVERIFY2(!logged().contains("cancel_fetches video"), qPrintable(logged().join(", ")));
+        backend.startSlideshow();
+        QVERIFY(!backend.viewerOriginalLoading());
+        QTRY_VERIFY2(logged().contains("cancel_fetches original"), qPrintable(logged().join(", ")));
+        backend.stopSlideshow();
+        backend.closeViewer();
+
+        // Without the copy (a newer one, of the photo, replaced it), the video's download stops.
+        backend.copyAssetToClipboard(1);
+        backend.openViewer(0);
+        QTRY_VERIFY(backend.viewerMediaLoading());
+        backend.startSlideshow();
+        QTRY_VERIFY2(logged().contains("cancel_fetches video"), qPrintable(logged().join(", ")));
     }
 
     // #10: zoom asks for the unedited original once. Edited photos never do, and a failure
