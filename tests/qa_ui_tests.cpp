@@ -8254,7 +8254,7 @@ private slots:
         click(ui.window, named(rail, "timelineStyleToggle"));
         QTRY_COMPARE(ui.backend->timelineStyle(), QString("heatmap"));
         QTRY_VERIFY(named(rail, "heatmapMonth_2019_3") != nullptr);
-        QVERIFY(inViewport(named(rail, "heatmapMonth_2019_3"), rail));
+        QTRY_VERIFY(inViewport(named(rail, "heatmapMonth_2019_3"), rail));
 
         // Direct 1-click on March 2019 cell jumps straight to March 2019 and paints red tile pixels.
         click(ui.window, named(rail, "heatmapMonth_2019_3"));
