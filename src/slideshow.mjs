@@ -153,8 +153,15 @@ export function next(state, ev, ctx) {
                 s.failures = 0
                 park(s, ctx.viewerIndex + s.dir, ctx, out)
             }
-        } else if (s.shownKey !== "" && s.failures % searchBatch === 0) {
-            park(s, s.wanted + s.dir, ctx, out)
+        } else if (s.failures % searchBatch === 0) {
+            // With nothing on screen yet, a batch that all failed ends the slideshow rather
+            // than leave the screen black through a long search (offline, in a big library
+            // with few photos on disk). With a photo on screen, the search goes on a batch
+            // per interval.
+            if (s.shownKey === "")
+                out.push({ stop: "nothing" })
+            else
+                park(s, s.wanted + s.dir, ctx, out)
         } else {
             want(s, s.wanted + s.dir, s.dir, ctx, out)
         }

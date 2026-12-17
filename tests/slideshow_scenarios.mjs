@@ -76,14 +76,19 @@ export function run(L) {
     t.expect(t.ev({ type: "arrow", dir: -1 }), "timer:off load:b", "back from the shown one")
 
     // Failures with nothing on screen don't wait for intervals; a view where nothing
-    // loads ends.
+    // loads ends, and so does a first batch that all failed (offline, few on disk).
     const many = []
     for (let i = 0; i < 120; ++i) many.push("p" + i)
     t = scenario("nothing shown", many)
     t.ev({ type: "start" })
-    for (let i = 0; i < 119; ++i)
+    for (let i = 0; i < L.searchBatch - 1; ++i)
         t.expect(t.failed("p" + i), "load:p" + (i + 1), "failure " + i)
-    t.expect(t.failed("p119"), "stop:nothing", "last failure")
+    t.expect(t.failed("p" + (L.searchBatch - 1)), "stop:nothing", "a whole batch failed")
+
+    t = scenario("nothing in a small view", ["a", "b", "c"])
+    t.ev({ type: "start" })
+    t.failed("a"); t.failed("b")
+    t.expect(t.failed("c"), "stop:nothing", "every photo failed")
 
     // With a photo on screen, a long run of failures is searched a batch per interval;
     // when only that photo loads, it stays and the search starts again each interval.
