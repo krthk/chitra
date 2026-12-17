@@ -4389,11 +4389,10 @@ private slots:
         QCOMPARE(provider->memoryCacheBytes(), qint64(0));
     }
 
-    // F1.2: the viewer reads the photos one and two steps either side ahead, in the
+    // F1.2: once the viewer settles, it reads the next and previous photos ahead, in the
     // order it steps through (library, album, filtered view or a Places list), so
     // stepping onto one shows it from memory. Videos are skipped; a neighbour not on
-    // disk is asked of the sidecar at normal priority, nearest first, once stepping
-    // pauses; jumping away cancels it, but never the photo on screen.
+    // disk is asked of the sidecar at normal priority, and the read-ahead never cancels.
     void viewerPrefetchesItsNeighbours() {
         QTemporaryDir dir;
         auto opts = backendOptions(dir);
@@ -4538,72 +4537,62 @@ private slots:
             return out;
         };
 
-        // Library order: p2's neighbours are p1, p4 and p0; p3 is a video.
+        // Library order: p1's neighbours p2 and p0, and nothing farther.
+        backend.openViewer(1);
+        showCurrent();
+        if (QTest::currentTestFailed())
+            return;
+        checkPrefetched({2, 0}, {4, 5});
+        if (QTest::currentTestFailed())
+            return;
+        backend.closeViewer();
+        // p2's next is p3, a video: only p1 is read ahead.
         backend.openViewer(2);
         showCurrent();
         if (QTest::currentTestFailed())
             return;
-        checkPrefetched({1, 4, 0}, {5, 9});
+        checkPrefetched({1}, {0, 4});
         if (QTest::currentTestFailed())
             return;
 
         // Five quick steps (a held arrow key) read ahead only where they stop: p7, whose
-        // neighbours p8 and p6 are fetched nearest first, after the photo on screen.
-        // Jumping away withdraws that demand: a normal-priority cancel, which leaves any
-        // fetch someone asked for at high priority alone (see test_uploads.py).
+        // neighbours p8 and p6 are fetched after the photo on screen. Jumping away, stepping
+        // and closing cancel none of them: they download behind everything the user waits
+        // for, and a step onto one asks for it at high priority.
         const auto displayCommands = [&](int from) { return commands("display", from); };
-        int mark = logged().size();
+        const int mark = logged().size();
         for (int n = 0; n < 5; ++n)
             backend.stepViewer(1);
         QCOMPARE(backend.viewerAsset().value("assetId").toString(), QString("p7"));
-        const QStringList atP7 = {"fetch display p3 high", "fetch display p4 high", "fetch display p5 high",
-                                  "fetch display p6 high", "fetch display p7 high",
-                                  "fetch display p8 normal", "fetch display p6 normal"};
-        QTRY_COMPARE(displayCommands(mark), atP7);
-        backend.openViewer(0);
-        QTRY_COMPARE(displayCommands(mark), atP7 + QStringList({"fetch display p0 high", "cancel display p8 normal",
-                                                                "cancel display p6 normal"}));
-
-        // Stepping onto a neighbour being fetched: the viewer asks for it at high priority
-        // first, so withdrawing the read-ahead's demand leaves it downloading. p7 comes into
-        // reach, p6 stays, and closing the viewer withdraws both.
-        mark = logged().size();
+        QStringList expected = {"fetch display p3 high", "fetch display p4 high", "fetch display p5 high",
+                                "fetch display p6 high", "fetch display p7 high",
+                                "fetch display p8 normal", "fetch display p6 normal"};
+        QTRY_COMPARE(displayCommands(mark), expected);
+        backend.openViewer(0); // p1, its only neighbour, is on disk
+        expected += "fetch display p0 high";
+        QTRY_COMPARE(displayCommands(mark), expected);
         backend.openViewer(7);
-        const QStringList stepped = {"fetch display p7 high", "fetch display p8 normal", "fetch display p6 normal"};
-        QTRY_COMPARE(displayCommands(mark), stepped);
-        backend.stepViewer(1);
-        const QStringList onP8 = stepped + QStringList{"fetch display p8 high", "cancel display p8 normal",
-                                                       "fetch display p7 normal", "fetch display p6 normal"};
-        QTRY_COMPARE(displayCommands(mark), onP8);
+        expected += QStringList{"fetch display p7 high", "fetch display p8 normal", "fetch display p6 normal"};
+        QTRY_COMPARE(displayCommands(mark), expected);
+        backend.stepViewer(1); // p8: p9 is on disk, p7 isn't
+        expected += QStringList{"fetch display p8 high", "fetch display p7 normal"};
+        QTRY_COMPARE(displayCommands(mark), expected);
         backend.closeViewer();
-        QTRY_COMPARE(displayCommands(mark), onP8 + QStringList({"cancel display p7 normal", "cancel display p6 normal"}));
         QCOMPARE(provider->displayCacheBytes(), qint64(0));
-
-        // Hiding the window drops the read-ahead with the caches, and showing it again
-        // reads ahead again.
-        mark = logged().size();
-        backend.openViewer(7);
-        QTRY_COMPARE(displayCommands(mark), stepped);
-        backend.releaseMemory();
-        const QStringList hidden = stepped + QStringList{"cancel display p8 normal", "cancel display p6 normal"};
-        QTRY_COMPARE(displayCommands(mark), hidden);
-        backend.onWindowActivated();
-        QTRY_COMPARE(displayCommands(mark), hidden + QStringList({"fetch display p8 normal", "fetch display p6 normal"}));
-        backend.closeViewer();
+        QTest::qWait(300); // past the settle delay: nothing more is asked for
+        QCOMPARE(displayCommands(mark), expected);
 
         // An album steps through its own photos: p0, p2, p4, p5, p7, p9.
         backend.openAlbum("icloud", "alb");
         QTRY_COMPARE(backend.totalCount(), 6);
-        mark = logged().size();
         backend.openViewer(2);
         QCOMPARE(backend.viewerAsset().value("assetId").toString(), QString("p4"));
         showCurrent();
         if (QTest::currentTestFailed())
             return;
-        checkPrefetched({5, 2, 0}, {1, 9});
+        checkPrefetched({5, 2}, {0, 1});
         if (QTest::currentTestFailed())
             return;
-        QTRY_COMPARE(displayCommands(mark), QStringList({"fetch display p4 high", "fetch display p7 normal"}));
         backend.closeViewer();
 
         // So does a filtered view: the favorites p1, p4, p5 and p9.
@@ -4614,7 +4603,7 @@ private slots:
         showCurrent();
         if (QTest::currentTestFailed())
             return;
-        checkPrefetched({5, 1, 9}, {2, 0});
+        checkPrefetched({5, 1}, {9, 2});
         if (QTest::currentTestFailed())
             return;
         backend.closeViewer();
@@ -4625,22 +4614,20 @@ private slots:
         showCurrent();
         if (QTest::currentTestFailed())
             return;
-        checkPrefetched({5, 9, 2}, {1, 4});
+        checkPrefetched({9, 5}, {2, 1});
         if (QTest::currentTestFailed())
             return;
         backend.closeViewer();
 
-        // A sync that empties the view closes the viewer by itself: its read-ahead and
-        // decoded images go with it.
+        // A sync that empties the view closes the viewer by itself, and its decoded
+        // images go with it, as when the user closes it.
         backend.openAlbum("icloud", "alb");
         QTRY_COMPARE(backend.totalCount(), 6);
-        mark = logged().size();
         backend.openViewer(2);
         showCurrent();
         if (QTest::currentTestFailed())
             return;
-        QTRY_COMPARE(displayCommands(mark), QStringList({"fetch display p4 high", "fetch display p7 normal"}));
-        QTRY_VERIFY(provider->displayCacheBytes() > imageBytes);
+        QTRY_COMPARE(provider->displayCacheBytes(), 3 * imageBytes);
         {
             chitra::CatalogDb db(dbPath);
             QVERIFY(db.open());
@@ -4649,8 +4636,6 @@ private slots:
         backend.refreshNow();
         QTRY_VERIFY(!backend.viewerOpen());
         QCOMPARE(provider->displayCacheBytes(), qint64(0));
-        QTRY_COMPARE(displayCommands(mark), QStringList({"fetch display p4 high", "fetch display p7 normal",
-                                                         "cancel display p7 normal"}));
 
         // The video was never read ahead: its data only when it was on screen, its still never.
         for (const QString &command : commands("video"))
@@ -4659,9 +4644,9 @@ private slots:
     }
 
     // F1.2: with images so big that only two fit in the viewer cache, the read-ahead
-    // keeps the next photo beside the one on screen and reads nothing farther, rather
-    // than decoding all four neighbours and leaving the farthest ones in memory.
-    void viewerReadAheadKeepsTheNearestWhenImagesAreLarge() {
+    // keeps the next photo beside the one on screen and doesn't read the previous one,
+    // which would push the photo on screen out of memory.
+    void viewerReadAheadKeepsThePhotoOnScreenWhenImagesAreLarge() {
         QTemporaryDir dir;
         auto opts = backendOptions(dir);
         QDir().mkpath(opts.dataDir);

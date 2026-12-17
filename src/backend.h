@@ -514,8 +514,8 @@ private:
     QString resolveVideoFile(const LightAsset &asset) const;
     void prepareViewerMedia();
     void noteViewerPhoto();
-    void prefetchViewerNeighbours();
-    void stopViewerPrefetch();
+    void readViewerNeighboursAhead();
+    void dropViewerReadAhead();
     void resetViewerZoomFetch();
     void scheduleViewerContentProbe();
     static QString viewerTierPath(const CacheManager &cache, const LightAsset &asset, CacheTier tier);
@@ -523,8 +523,7 @@ private:
     void cancelViewerVideoRequest();
     void cancelActiveViewportThumbs();
     void requestAssetFromSource(const QString &sourceId, const QString &assetId, CacheTier tier, bool highPriority);
-    void cancelAssetFromSource(const QString &sourceId, const QString &assetId, CacheTier tier,
-                               bool normalOnly = false);
+    void cancelAssetFromSource(const QString &sourceId, const QString &assetId, CacheTier tier);
     // One export command: cached files, downloads and copy errors end in a single message.
     struct ExportRun {
         int total = 0;
@@ -696,7 +695,7 @@ private:
     QTimer m_reloadCoalesceTimer;
     QTimer m_budgetTimer;
     QTimer m_noticeTimer;
-    QTimer m_viewerPrefetchTimer; // reads the neighbours ahead once stepping pauses
+    QTimer m_viewerPrefetchTimer; // reads the neighbours ahead once the viewer settles
     QThreadPool m_ioPool;
     std::unique_ptr<CatalogLoader> m_loader;
     int m_loadGeneration = 0;

@@ -7945,16 +7945,16 @@ private slots:
         QVERIFY(ui.snapshot("switched"));
     }
 
-    // F1.2: the neighbours are read ahead under the very key the viewer's Image asks
-    // for, so the next photo comes from memory: its file on disk turned black after it
-    // was read ahead, and the step still shows its own color.
+    // F1.2: the next photo is read ahead under the very key the viewer's Image asks for,
+    // so it comes from memory: its file on disk turned black after it was read ahead, and
+    // the step still shows its own color.
     void viewerStepsOntoNeighboursReadAhead() {
         UiHarness ui;
         const auto failureShot = qScopeGuard([&] {
             if (QTest::currentTestFailed())
                 ui.snapshot("failure");
         });
-        const QList<QColor> colors = {QColor("#c02030"), QColor("#208050"), QColor("#2040c0")};
+        const QList<QColor> colors = {QColor("#c02030"), QColor("#208050")};
         QString cacheRoot;
         QVERIFY(ui.init("viewer-read-ahead", "en", false, [&](const QString &dataDir, const QString &rootDir) {
             chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
@@ -7990,26 +7990,22 @@ private slots:
         auto *img = named(ui.root, "viewerImage");
         QVERIFY(zoom && img);
         QTRY_VERIFY(img->property("showingCurrent").toBool());
-        // n0 on screen, n1 and n2 read ahead, all three at full size (and whatever the
-        // viewer asked for before it was laid out).
-        QTRY_VERIFY(provider->displayCacheBytes() >= qint64(3 * 400 * 300 * 4));
-        for (int i = 1; i < colors.size(); ++i) {
-            QVERIFY(saveSolidPng(QDir(cacheRoot).filePath(chitra::CacheManager::shardedRelPath(
-                                     chitra::CacheTier::Display, QString("icloud|n%1").arg(i), "png")),
-                                 Qt::black, 400, 300));
-        }
+        // n0 on screen and n1 read ahead, both at full size (and whatever the viewer
+        // asked for before it was laid out).
+        QTRY_VERIFY(provider->displayCacheBytes() >= qint64(2 * 400 * 300 * 4));
+        QVERIFY(saveSolidPng(QDir(cacheRoot).filePath(chitra::CacheManager::shardedRelPath(
+                                 chitra::CacheTier::Display, QStringLiteral("icloud|n1"), "png")),
+                             Qt::black, 400, 300));
         const auto centreColor = [&] {
             const QPointF p = zoom->mapToScene(QPointF(zoom->width() / 2, zoom->height() / 2));
             const QImage frame = grabScene(ui.window);
             return frame.pixelColor((p * frame.devicePixelRatio()).toPoint());
         };
-        for (int i = 1; i < colors.size(); ++i) {
-            QTest::keyClick(ui.window, Qt::Key_Right);
-            QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("n%1").arg(i));
-            QTRY_VERIFY(img->property("showingCurrent").toBool());
-            settle(ui.window);
-            QCOMPARE(centreColor().rgb(), colors.at(i).rgb());
-        }
+        QTest::keyClick(ui.window, Qt::Key_Right);
+        QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("n1"));
+        QTRY_VERIFY(img->property("showingCurrent").toBool());
+        settle(ui.window);
+        QCOMPARE(centreColor().rgb(), colors.at(1).rgb());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

@@ -206,11 +206,11 @@ void Backend::initialize(bool autoStartICloud) {
             emit noticeChanged();
         }
     });
-    // Neighbours are read ahead only once stepping pauses: longer than a held arrow key
-    // repeats, so a run through many photos never asks for the ones it passes (F1.2).
+    // The neighbours are read ahead only once the viewer settles: longer than a held arrow
+    // key repeats, so a run through many photos never asks for the ones it passes (F1.2).
     m_viewerPrefetchTimer.setSingleShot(true);
     m_viewerPrefetchTimer.setInterval(100);
-    connect(&m_viewerPrefetchTimer, &QTimer::timeout, this, &Backend::prefetchViewerNeighbours);
+    connect(&m_viewerPrefetchTimer, &QTimer::timeout, this, &Backend::readViewerNeighboursAhead);
     reportConfigWarnings(m_config.warnings);
 
     QString err;
@@ -458,6 +458,8 @@ void Backend::initialize(bool autoStartICloud) {
                                 requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Display, true);
                             noteViewerPhoto();
                             prepareViewerMedia();
+                        } else {
+                            dropViewerReadAhead(); // a neighbour may be the one deleted
                         }
                         emit viewerChanged();
                     }
@@ -539,11 +541,11 @@ ThumbImageProvider *Backend::createImageProvider() {
                 },
                 Qt::QueuedConnection);
         },
-        [this](const QString &sourceId, const QString &assetId, CacheTier tier, bool normalOnly) {
+        [this](const QString &sourceId, const QString &assetId, CacheTier tier) {
             QMetaObject::invokeMethod(
                 this,
-                [this, sourceId, assetId, tier, normalOnly] {
-                    cancelAssetFromSource(sourceId, assetId, tier, normalOnly);
+                [this, sourceId, assetId, tier] {
+                    cancelAssetFromSource(sourceId, assetId, tier);
                 },
                 Qt::QueuedConnection);
         });
@@ -594,7 +596,7 @@ void Backend::setThumbnailViewport(int tiles, int tilePixels) {
 
 void Backend::releaseMemory() {
     m_previewWindowHidden = true;
-    stopViewerPrefetch(); // reads ahead again when the window comes back
+    dropViewerReadAhead(); // the next step reads ahead again
     if (m_previews)
         m_previews->setEnabled(false);
     if (m_imageProvider)
@@ -891,10 +893,9 @@ void Backend::requestAssetFromSource(const QString &sourceId, const QString &ass
         src->requestAsset(assetId, tier, highPriority);
 }
 
-void Backend::cancelAssetFromSource(const QString &sourceId, const QString &assetId, CacheTier tier,
-                                    bool normalOnly) {
+void Backend::cancelAssetFromSource(const QString &sourceId, const QString &assetId, CacheTier tier) {
     if (ICloudSource *src = sourceForId(sourceId))
-        src->cancelAssetRequests({assetId}, tier, normalOnly);
+        src->cancelAssetRequests({assetId}, tier);
 }
 
 void Backend::scheduleCatalogReload() {
@@ -1054,6 +1055,8 @@ void Backend::applyCounts(const CatalogCounts &counts, bool assetsChanged) {
     const bool prevViewerOpen = m_viewerOpen;
     const RemapResult remap = remapKeysAfterReload(assetsChanged);
 
+    if (prevViewerOpen && assetsChanged)
+        dropViewerReadAhead(); // the neighbours may have changed
     if (prevViewerOpen && m_viewerOpen && m_viewer.key != prevViewerKey)
         noteViewerPhoto();
     else if (prevViewerOpen && !m_viewerOpen)
@@ -1104,7 +1107,7 @@ Backend::RemapResult Backend::remapKeysAfterReload(bool assetsChanged) {
             m_viewerOpen = false;
             m_viewerIndex = -1;
             m_viewer = {};
-            stopViewerPrefetch();
+            // As closeViewer() does: its decoded images are tens of MB each.
             if (m_imageProvider)
                 m_imageProvider->releaseDisplayCache();
         }
@@ -2065,7 +2068,7 @@ void Backend::closeViewer() {
     m_viewerDisplayH = 0;
     setViewerImageError({});
     clearViewerMedia(true);
-    stopViewerPrefetch();
+    dropViewerReadAhead();
     // Full-size viewer images are tens of MB each; reopening decodes from the disk cache.
     if (m_imageProvider)
         m_imageProvider->releaseDisplayCache();
@@ -2130,6 +2133,7 @@ void Backend::noteViewerPhoto() {
     m_viewerDisplayH = 0;
     // The previous photo's open HEIC and decoded tiles (up to 64 MiB) are no use now.
     m_ioPool.start([] { region::releaseCaches(); });
+    dropViewerReadAhead();
     if (m_viewerOpen) {
         scheduleViewerContentProbe();
         m_viewerPrefetchTimer.start();
@@ -2138,14 +2142,16 @@ void Backend::noteViewerPhoto() {
     emit viewerOriginalChanged();
 }
 
-// The photos one and two steps either side, in the order the viewer steps through
-// (the grid's sort, album or filter, or the Places list). Videos are skipped: the
-// player replaces their still, and their data is far too big to fetch on a guess.
-void Backend::prefetchViewerNeighbours() {
-    if (!m_viewerOpen || !m_imageProvider || m_previewWindowHidden)
+// Once the viewer has settled on a photo: the next and previous photos, in the order the
+// viewer steps through (the grid's sort, album or filter, or the Places list), from what is
+// already in memory. Videos are skipped: the player replaces their still, and their data
+// is far too big to fetch on a guess.
+void Backend::readViewerNeighboursAhead() {
+    const auto current = currentViewerLightAsset();
+    if (!current || !m_imageProvider)
         return;
     QVector<ThumbImageProvider::DisplayPrefetch> neighbours;
-    for (const int delta : {1, -1, 2, -2}) {
+    for (const int delta : {1, -1}) {
         const int i = m_viewerIndex + delta;
         std::optional<LightAsset> asset;
         if (!m_mapViewerAssets.isEmpty()) {
@@ -2157,13 +2163,14 @@ void Backend::prefetchViewerNeighbours() {
         if (asset && !asset->isVideo())
             neighbours.push_back({viewerImageUrl(*asset, QStringLiteral("display")), std::move(*asset)});
     }
-    m_imageProvider->prefetchDisplay(neighbours);
+    m_imageProvider->prefetchDisplay(viewerImageUrl(*current, QStringLiteral("display")), neighbours);
 }
 
-void Backend::stopViewerPrefetch() {
+// The one place the read-ahead pair is dropped: every step, reload, close and hide.
+void Backend::dropViewerReadAhead() {
     m_viewerPrefetchTimer.stop();
     if (m_imageProvider)
-        m_imageProvider->prefetchDisplay({});
+        m_imageProvider->prefetchDisplay({}, {});
 }
 
 void Backend::scheduleViewerContentProbe() {
@@ -3490,8 +3497,6 @@ void Backend::retireSeenPhotos() {
 void Backend::onWindowActivated() {
     retireSeenPhotos();
     updateRecentCutoff();
-    if (m_previewWindowHidden && m_viewerOpen)
-        m_viewerPrefetchTimer.start();
     m_previewWindowHidden = false;
     if (m_previews)
         m_previews->setEnabled(!m_syncPaused && m_previewStorageAvailable && m_authState == QLatin1String("authenticated"));

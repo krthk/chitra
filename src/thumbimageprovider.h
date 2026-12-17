@@ -3,7 +3,6 @@
 #pragma once
 
 #include <QCache>
-#include <QHash>
 #include <QImage>
 #include <QMutex>
 #include <QQuickAsyncImageProvider>
@@ -23,9 +22,8 @@ class ThumbImageProvider : public QQuickAsyncImageProvider {
 public:
     using FetchCallback = std::function<void(const QString &sourceId, const QString &assetId,
                                              CacheTier tier, bool highPriority)>;
-    // `normalOnly`: withdraw only demand made at normal priority (see prefetchDisplay).
     using CancelCallback = std::function<void(const QString &sourceId, const QString &assetId,
-                                              CacheTier tier, bool normalOnly)>;
+                                              CacheTier tier)>;
 
     ThumbImageProvider(CatalogDb *db, CacheManager *cache,
                        FetchCallback fetchCb, CancelCallback cancelCb);
@@ -60,22 +58,19 @@ public:
     qint64 thumbnailCacheBytes() const;
     qint64 displayCacheBytes() const;
 
-    // Neighbour read-ahead (F1.2): decodes the viewer's neighbours' display images
-    // (nearest first, each with the URL the viewer will ask for it by) into the viewer
-    // cache at the size the viewer last asked for, so stepping onto one shows it at once.
-    // One at a time, behind every other image, so the photo on screen never waits; and
-    // only as many as fit beside it in the cache, so a far neighbour never pushes out a
-    // near one. A neighbour with no display image on disk is fetched at normal priority.
-    // Each call replaces the last one's window: queued decodes are dropped, and the
-    // read-ahead withdraws its own demand for photos that left it (a normal-priority
-    // cancel, which leaves alone any fetch someone asked for at high priority: the photo
-    // on screen, a clipboard copy, a drag). Call with none to stop.
+    // Neighbour read-ahead (F1.2). Once the viewer settles on the photo at `currentUrl`, the
+    // backend names its next and previous photos, each with the URL the viewer will ask for
+    // it by. One at a time, behind every other image, each is decoded from the disk cache at
+    // the size the viewer last asked for, so stepping onto it shows it at once. One that
+    // isn't on disk is only fetched, at normal priority; the read-ahead never cancels
+    // anything. A decode is kept only if the viewer is still on the same photo at the same
+    // size, and only if it fits beside the photo on screen and the other neighbour, so it
+    // never evicts them. Each call replaces the pair; call with none to drop it.
     struct DisplayPrefetch {
         QString url;
         LightAsset asset;
-        bool fetched = false; // asked of the sidecar for this read-ahead
     };
-    void prefetchDisplay(const QVector<DisplayPrefetch> &neighbours);
+    void prefetchDisplay(const QString &currentUrl, const QVector<DisplayPrefetch> &neighbours);
 
     struct ResponseState;
 
@@ -101,8 +96,10 @@ private:
                                        const QSize &requestedSize);
 
     QString resolveDiskPath(const LightAsset &asset, CacheTier tier) const;
+    void startPrefetchLocked();
     void runPrefetch();
-    void restartPrefetchLocked();
+    void readAhead(const DisplayPrefetch &item, const QSize &requested, quint64 gen);
+    qint64 keptBesidePrefetchLocked(const QString &memKey, const QSize &target);
 
     CatalogDb *m_db = nullptr;
     CacheManager *m_cache = nullptr;
@@ -118,16 +115,15 @@ private:
     QMutex m_waitMutex;
     QMultiHash<QString, WaiterEntry> m_waiters;
 
-    // Neighbour read-ahead, guarded by m_prefetchMutex. Taken before m_memMutex when
-    // both are held, so a decode lands in the cache only while its window is current.
+    // Neighbour read-ahead, guarded by m_prefetchMutex. Taken before m_memMutex when both
+    // are held, so a decode lands in the cache only while its pair is still wanted.
     QMutex m_prefetchMutex;
-    QSize m_viewerRequestSize;                       // requested size of the newest viewer image
-    quint64 m_prefetchGen = 0;                       // bumped by every new window
-    QVector<DisplayPrefetch> m_prefetchWindow;       // the current window, nearest first
-    QVector<DisplayPrefetch> m_prefetchQueue;        // still to read, nearest first
-    qint64 m_prefetchWindowBytes = 0;                // decoded bytes the window already holds
-    bool m_prefetchFull = false;                     // the cache can't take a farther neighbour
-    bool m_prefetchRunning = false;                  // a pool thread works through the queue
+    QSize m_viewerRequestSize;             // the size the viewer last asked a display image at
+    quint64 m_prefetchGen = 0;             // bumped whenever the pair is replaced or dropped
+    QString m_prefetchCurrent;             // image id of the photo on screen
+    QVector<DisplayPrefetch> m_prefetchPair; // next, then previous
+    int m_prefetchNext = 0;                // the next of the pair to read
+    bool m_prefetchRunning = false;        // a read is queued or running on the pool
 };
 
 } // namespace chitra
