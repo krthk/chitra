@@ -242,7 +242,8 @@ and disables leak detection for framework process-lifetime allocations. Its buil
 run 1.5–2× slower, so each test suite gets a 360 s hang guard instead of the usual
 180 s (`suite_timeout` in `scripts/qa.py`; release gets 600 s). The guard catches
 hangs, not slowness: if a suite's normal time on CI nears it, trim or split the
-suite rather than raising it again (#247). The UI binary runs as two CTest
+suite rather than raising it again (#247). The suites run one after another on a CI
+runner, so the whole `tests` step gets four times the guard (`step_timeout`). The UI binary runs as two CTest
 partitions (#334), discovered from Qt's function list; every function and all its
 data rows run once. Both retain the profile's original hang guard, and their
 separate JUnit reports fold into the same core journeys. Direct focused invocations
