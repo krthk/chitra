@@ -42,7 +42,7 @@ const QVector<Setting> &schema() {
         // Whether videos and Live Photos open without sound. The viewer's mute toggle still
         // wins for the rest of the session.
         {QStringLiteral("viewer.videos_start_muted"), Type::Bool, false, 0, "CHITRA_VIDEOS_START_MUTED", true,
-         "Start videos and Live Photos muted. The viewer's mute button still works."},
+         "Start videos and Live Photos muted. If you mute or unmute in the viewer, that choice lasts until you quit."},
     };
     return settings;
 }

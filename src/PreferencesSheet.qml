@@ -57,7 +57,7 @@ Item {
             "viewer.videos_start_muted": {
                 section: "viewer",
                 title: qsTr("Start videos muted"),
-                help: qsTr("Videos and Live Photos open without sound. Muting or unmuting in the viewer still works until you quit.")
+                help: qsTr("Videos and Live Photos open without sound. If you mute or unmute in the viewer, that choice lasts until you quit.")
             }
         }
     }

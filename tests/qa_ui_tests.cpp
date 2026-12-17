@@ -3155,6 +3155,12 @@ private slots:
         QCOMPARE(shown, schemaIds);
         QVERIFY(sheet->setProperty("sectionIndex", 0));
         QVERIFY(ui.snapshot("preferences-storage"));
+        QVERIFY(sheet->setProperty("sectionIndex", 2));
+        settle(ui.window);
+        QVERIFY(named(ui.root, "settingToggle_viewer.videos_start_muted")->isVisible());
+        QVERIFY(ui.snapshot("preferences-viewer"));
+        QVERIFY(sheet->setProperty("sectionIndex", 0));
+        settle(ui.window);
 
         // Down moves to iCloud; the arrow toward the settings enters them.
         pressKey(ui.window, Qt::Key_Down);
@@ -5423,6 +5429,13 @@ private slots:
         QTRY_COMPARE(audioMuted(), int(!startsMuted));
         // Changing the setting while a clip plays leaves that clip alone.
         ui.backend->setSetting("viewer.videos_start_muted", startsMuted);
+        QTest::qWait(100);
+        QCOMPARE(audioMuted(), int(!startsMuted));
+        ui.backend->setSetting("viewer.videos_start_muted", !startsMuted);
+        // Signals that fire while a clip plays (download progress, copying it) don't re-sample.
+        ui.backend->setSetting("viewer.videos_start_muted", startsMuted);
+        emit ui.backend->viewerMediaChanged();
+        emit ui.backend->viewerChanged();
         QTest::qWait(100);
         QCOMPARE(audioMuted(), int(!startsMuted));
         ui.backend->setSetting("viewer.videos_start_muted", !startsMuted);

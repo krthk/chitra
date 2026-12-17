@@ -404,5 +404,5 @@
   "iCloud Photos for Linux": "iCloud-fotos til Linux",
   "Viewer": "Fremviser",
   "Start videos muted": "Start videoer uden lyd",
-  "Videos and Live Photos open without sound. Muting or unmuting in the viewer still works until you quit.": "Videoer og Live Photos åbner uden lyd. Slå lyden fra eller til i fremviseren virker stadig, indtil du afslutter."
+  "Videos and Live Photos open without sound. If you mute or unmute in the viewer, that choice lasts until you quit.": "Videoer og Live Photos åbner uden lyd. Hvis du slår lyden fra eller til i fremviseren, gælder det valg, indtil du afslutter."
 }

@@ -40,13 +40,21 @@ ApplicationWindow {
         videoMuted = muted
         videoMuteChosen = true
     }
-    function sampleVideoMute() {
+    property string videoMuteSampledFor: ""
+    // Once per clip: when the viewer steps to another asset, and (forced) when a player loads,
+    // which also covers replaying the same Live Photo. Signals that fire during a clip (download
+    // progress, favorite) never reach the setting.
+    function sampleVideoMute(forced) {
+        const id = backend.viewerAsset.assetId || ""
+        if (!forced && id === videoMuteSampledFor)
+            return
+        videoMuteSampledFor = id
         if (!videoMuteChosen)
             videoMuted = backend.videosStartMuted
     }
     Connections {
         target: backend
-        function onViewerMediaUrlChanged() { win.sampleVideoMute() }
+        function onViewerChanged() { win.sampleVideoMute(false) }
     }
 
     readonly property bool viewerIsVideo: backend.viewerOpen && Boolean(backend.viewerAsset.isVideo)
@@ -3611,7 +3619,7 @@ ApplicationWindow {
                                     const p = win.activeVideoPlayer
                                     if (!p)
                                         return
-                                    win.sampleVideoMute()
+                                    win.sampleVideoMute(true)
                                     p.mediaSource = Qt.binding(() => backend.viewerMediaUrl)
                                     p.livePhotoMode = Qt.binding(() => win.viewerIsLivePhoto)
                                     p.muted = Qt.binding(() => win.videoMuted)
