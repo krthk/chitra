@@ -110,7 +110,7 @@ class FavoriteWritesTests(unittest.TestCase):
         self.row = _asset_to_row(self.asset, "PrimarySync")
         self.server.db.upsert_asset_batch([self.row])
         self.cloud = CloudKit()
-        self.library = SimpleNamespace(zone_id=dict(PRIMARY_ZONE), all=SimpleNamespace(_client=self.cloud))
+        self.library = SimpleNamespace(zone_id=dict(PRIMARY_ZONE), _client=self.cloud)
         self.server._libraries = {"primary": self.library}
         self.server._auth_ready.set()
         self.server.handle_command({"cmd": "hello", "id": 1, "icloud_writes": True})
@@ -287,7 +287,7 @@ class DeleteWritesTests(unittest.TestCase):
         self.row = _asset_to_row(self.asset, "PrimarySync")
         self.server.db.upsert_asset_batch([self.row])
         self.cloud = CloudKit()
-        self.library = SimpleNamespace(zone_id=dict(PRIMARY_ZONE), all=SimpleNamespace(_client=self.cloud))
+        self.library = SimpleNamespace(zone_id=dict(PRIMARY_ZONE), _client=self.cloud)
         self.server._libraries = {"primary": self.library}
         self.server._auth_ready.set()
         self.server.handle_command({"cmd": "hello", "id": 1, "icloud_writes": True})
