@@ -266,6 +266,7 @@ void CatalogLoader::deliver() {
 }
 
 bool CatalogLoader::waitAndDeliver(int timeoutMs) {
+    Message first;
     {
         QMutexLocker locker(&m_queueMutex);
         const QDeadlineTimer deadline(timeoutMs);
@@ -273,8 +274,11 @@ bool CatalogLoader::waitAndDeliver(int timeoutMs) {
             if (!m_queueCond.wait(&m_queueMutex, deadline))
                 return false;
         }
+        first = m_queue.dequeue();
     }
-    deliver();
+    // Each later message has its own queued deliver(): they arrive through the event loop.
+    if (m_handler)
+        m_handler(std::move(first));
     return true;
 }
 

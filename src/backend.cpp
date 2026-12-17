@@ -927,8 +927,8 @@ void Backend::reloadCatalog(ReloadKind kind) {
         m_pendingReload = ReloadKind::None;
         m_loadInFlight = true;
         m_snapshotComplete = false;
-        m_awaitingFirstPart = true;
-        m_pendingDateJump.reset(); // typed for the view being left
+        if (!std::exchange(m_awaitingFirstPart, true))
+            emit viewLoadingChanged();
         m_loader->startFullLoad(m_loadGeneration, currentFilter(), m_rowModel.newCutoffEpochMs(), m_recentSinceMs);
         return;
     }
@@ -984,9 +984,8 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
         reconcileFavoriteWrite();
         rebuildSummariesIfActive();
         m_awaitingFirstPart = false;
-        if (m_pendingDateJump)
-            jumpToDate(*std::exchange(m_pendingDateJump, std::nullopt)); // the later request wins
-        else if (m_navPending.active)
+        emit viewLoadingChanged();
+        if (m_navPending.active)
             resolveNavPending(m_snapshotComplete);
         else
             emit scrollToRowRequested(0);
@@ -1030,6 +1029,8 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
         break;
     case CatalogLoader::Message::Kind::Failed:
         m_loadInFlight = false;
+        if (std::exchange(m_awaitingFirstPart, false))
+            emit viewLoadingChanged();
         appendDebugLog(QStringLiteral("Catalog read failed: %1").arg(msg.error));
         if (m_favoriteAcknowledged)
             clearFavoriteWrite();
@@ -2639,20 +2640,19 @@ QVariantMap Backend::describeDate(const QString &text) const {
 }
 
 bool Backend::goToDate(const QString &text) {
-    const DateQuery query = parseDateQuery(text, QLocale());
-    if (!query.isValid())
-        return false;
-    if (m_awaitingFirstPart)
-        m_pendingDateJump = query;
-    else
-        jumpToDate(query);
-    return true;
-}
-
-void Backend::jumpToDate(const DateQuery &query) {
     const QLocale locale;
-    // A notice, unless an error (an export's failures) is up: it would replace it unread.
+    const DateQuery query = parseDateQuery(text, locale);
+    if (!query.isValid() || m_awaitingFirstPart)
+        return false;
+    // The last jump's notice no longer applies. A new one waits while an error (an export's
+    // failures) is up: it would replace the error unread.
+    if (!m_dateNotice.isEmpty() && m_noticeMessage == m_dateNotice) {
+        m_noticeTimer.stop();
+        m_noticeMessage.clear();
+        emit noticeChanged();
+    }
     const auto notify = [this](const QString &message) {
+        m_dateNotice = message;
         if (m_errorMessage.isEmpty() && m_exportFailures.isEmpty())
             setNotice(message);
     };
@@ -2660,7 +2660,7 @@ void Backend::jumpToDate(const DateQuery &query) {
     const int index = m_rowModel.indexOnOrAfterDay(query.firstLocalDay(), &earlier);
     if (index < 0) {
         notify(tr("No photos here have a date."));
-        return;
+        return true;
     }
     recordNavigation();
     // Years and Months have no single photo to focus: open the day, as a month card does.
@@ -2671,7 +2671,7 @@ void Backend::jumpToDate(const DateQuery &query) {
     if (row > 0 && m_rowModel.rowAt(row - 1).isHeader)
         --row; // the day's heading at the top
     // The grid prioritises the thumbnails it then shows (viewportPrioTimer), as after any jump.
-    emit navigationPositionRequested(row, 0, 0);
+    emit navigationPositionRequested(row, 0, 0, true);
 
     const int day = m_rowModel.localDayAt(index);
     if (day < query.firstLocalDay() || day > query.lastLocalDay()) {
@@ -2680,6 +2680,7 @@ void Backend::jumpToDate(const DateQuery &query) {
         notify(earlier ? tr("No photos from %1 or later. Showing the closest earlier day, %2.").arg(asked, landed)
                        : tr("No photos from %1. Showing the next day with photos, %2.").arg(asked, landed));
     }
+    return true;
 }
 
 void Backend::setGridGranularity(const QString &granularity) {
@@ -4063,7 +4064,7 @@ void Backend::resolveNavPending(bool loadDone) {
         if (compressed) {
             // Years/Months summarise the whole snapshot: wait for all of it.
             if (loadDone) {
-                emit navigationPositionRequested(-1, p.topYear, p.topMonth);
+                emit navigationPositionRequested(-1, p.topYear, p.topMonth, false);
                 p.scrolled = true;
             }
         } else {
@@ -4076,7 +4077,7 @@ void Backend::resolveNavPending(bool loadDone) {
                 if (row > 0 && m_rowModel.rowAt(row - 1).isHeader)
                     --row; // the day's heading, as it was on screen
             }
-            emit navigationPositionRequested(row, 0, 0);
+            emit navigationPositionRequested(row, 0, 0, false);
             p.scrolled = true;
         }
     }

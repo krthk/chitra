@@ -2501,7 +2501,9 @@ private slots:
         QCOMPARE(focusedId(), idOn(20250315));
         QCOMPARE(backend.focusedIndex(), 0);
         QVERIFY(!backend.noticeMessage().isEmpty());
-        backend.clearNotice();
+        // The next jump replaces that notice: one that lands on its day clears it.
+        QVERIFY(backend.goToDate("2024-06-10"));
+        QVERIFY(backend.noticeMessage().isEmpty());
         // An error that is up stays up: the notice would replace it unread.
         backend.reportPlaybackError("boom");
         const QString error = backend.errorMessage();
@@ -2524,11 +2526,11 @@ private slots:
         QVERIFY(!backend.describeDate("").value("error").toBool());
         QVERIFY(backend.describeDate("Jul 2024").value("valid").toBool());
 
-        // Back retraces the jumps: before 2019, the newest photo; before that, 2024.
+        // Back retraces the jumps: before 2019, 10 June 2024; before that, the newest photo.
+        backend.goBack();
+        QTRY_COMPARE(focusedId(), idOn(20240610));
         backend.goBack();
         QTRY_COMPARE(focusedId(), idOn(20250315));
-        backend.goBack();
-        QTRY_COMPARE(focusedId(), idOn(20240210));
 
         // All Photos (no headings): the row holding the photo.
         backend.setGridGranularity("all");
@@ -2547,11 +2549,16 @@ private slots:
 
         // Recently Added and Edited: their own photos, by capture date.
         backend.setGridGranularity("days");
-        // Typed before the view's photos arrive (the old view's still show): it waits for them.
+        // Until the view's first photos arrive the old view's still show: no jump into those.
         backend.setView("recent");
+        QVERIFY(backend.viewLoading());
+        const int positionsBefore = positions.count();
+        QVERIFY(!backend.goToDate("2024-07"));
+        QCOMPARE(positions.count(), positionsBefore);
+        QTRY_VERIFY(!backend.viewLoading());
+        QCOMPARE(backend.totalCount(), 3);
         QVERIFY(backend.goToDate("2024-07"));
-        QTRY_COMPARE(backend.totalCount(), 3);
-        QTRY_COMPARE(focusedId(), idOn(20241105));
+        QCOMPARE(focusedId(), idOn(20241105));
         QVERIFY(backend.goToDate("2024-11-06"));
         QCOMPARE(focusedId(), idOn(20250301));
         QVERIFY(backend.goToDate("June 2024"));
@@ -2581,6 +2588,28 @@ private slots:
         QVERIFY(!backend.noticeMessage().isEmpty());
     }
 
+    // A view whose photos have no date: go to date says so, and nothing moves.
+    void backendGoToDateWithOnlyUndatedPhotos() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(seedICloudCatalog(dbPath, syncRows("undated", QDate(2024, 5, 1), 2, 2)));
+        QVERIFY(execSql(dbPath, "UPDATE assets SET local_day = 0;"));
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QTRY_COMPARE(backend.rowModel()->loadedCount(), 4);
+        backend.setFocusedIndex(1);
+        QSignalSpy positions(&backend, &chitra::Backend::navigationPositionRequested);
+        QVERIFY(!backend.canGoBack());
+
+        QVERIFY(backend.goToDate("2024"));
+        QCOMPARE(backend.focusedIndex(), 1);
+        QCOMPARE(positions.count(), 0);
+        QVERIFY(!backend.canGoBack());
+        QCOMPARE(backend.noticeMessage(), QString("No photos here have a date."));
+    }
+
     // Go to date during a startup load, onto a photo that hasn't loaded yet: the Info panel
     // and favorite/delete hear about it once it has, and leaving before then still lets
     // Back return to it.
@@ -2596,7 +2625,8 @@ private slots:
             chitra::Backend backend(opts, &picker);
             chitra::PhotoRowModel *model = backend.rowModel();
             QCOMPARE(model->totalAssets(), int(rows.size()));
-            QVERIFY(model->loadedCount() < model->totalAssets()); // the rest arrive in chunks
+            // The rest arrive in chunks, through the event loop once the constructor returns.
+            QVERIFY(model->loadedCount() < model->totalAssets());
             QSignalSpy focus(&backend, &chitra::Backend::focusChanged);
 
             QVERIFY(backend.goToDate("2022-07-01"));

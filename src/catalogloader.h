@@ -68,8 +68,9 @@ public:
     // Work for older generations stops at its next row and posts nothing more.
     void cancelBefore(int generation) { m_minGeneration.store(generation); }
 
-    // Blocks the calling (GUI) thread until a message is queued, then delivers the queue.
-    // Only for startup, before the window exists. Returns false on timeout.
+    // Blocks the calling (GUI) thread until a message is queued, then delivers that one
+    // message; the rest follow through the event loop. Only for startup, before the window
+    // exists. Returns false on timeout.
     bool waitAndDeliver(int timeoutMs);
 
 private:

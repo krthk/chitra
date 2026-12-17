@@ -29,7 +29,6 @@
 #include "catalogloader.h"
 #include "catalogdb.h"
 #include "config.h"
-#include "datequery.h"
 #include "dragout.h"
 #include "filepicker.h"
 #include "infopanel.h"
@@ -90,6 +89,9 @@ class Backend : public QObject {
     // Some of them have not been on screen yet (see markNewestSeen).
     Q_PROPERTY(bool hasUnseenNewPhotos READ hasUnseenNewPhotos NOTIFY newPhotosChanged)
     Q_PROPERTY(bool viewerOpen READ viewerOpen NOTIFY viewerChanged)
+    // A view switch shows the old view's photos until the new view's first part arrives
+    // (a moment); go to date waits for it, so a jump always runs on the photos on screen.
+    Q_PROPERTY(bool viewLoading READ viewLoading NOTIFY viewLoadingChanged)
     Q_PROPERTY(bool dragOutPreparing READ dragOutPreparing NOTIFY dragOutChanged)
     Q_PROPERTY(int dragOutCount READ dragOutCount NOTIFY dragOutChanged)
     Q_PROPERTY(int viewerIndex READ viewerIndex NOTIFY viewerChanged)
@@ -231,6 +233,7 @@ public:
     int newPhotoCount() const { return m_newPhotoCount; }
     bool hasUnseenNewPhotos() const { return m_newPhotoCount > 0 && m_newestAddedMs > m_seenAddedMs; }
     bool viewerOpen() const { return m_viewerOpen; }
+    bool viewLoading() const { return m_awaitingFirstPart; }
     int viewerIndex() const { return m_viewerIndex; }
     int viewerTotalCount() const { return m_mapViewerAssets.isEmpty() ? m_rowModel.totalAssets() : int(m_mapViewerAssets.size()); }
     QVariantMap viewerAsset() const;
@@ -346,7 +349,8 @@ public:
     // {valid, error, text}, text being the date understood or why it isn't one.
     Q_INVOKABLE QVariantMap describeDate(const QString &text) const;
     // Focuses the first photo on or after the date (else the newest older one, with a notice)
-    // as one history step, in Days when Years or Months is showing. False if it isn't a date.
+    // as one history step, in Days when Years or Months is showing. False if it isn't a
+    // date or the view is still loading.
     Q_INVOKABLE bool goToDate(const QString &text);
     Q_INVOKABLE void toggleTimelineStyle();
     Q_INVOKABLE void openFocused();
@@ -427,6 +431,7 @@ signals:
     void viewerContentChanged();
     void viewerOriginalChanged();
     void focusChanged();
+    void viewLoadingChanged();
     void selectionChanged();
     void authChanged();
     // main() quits, then starts Chitra again with these arguments.
@@ -451,8 +456,9 @@ signals:
     void scrollToRowRequested(int rowIndex);
     void navigationChanged();
     // Back/Forward restoring a grid position: put `row` at the top, or in Years/Months
-    // (row -1) scroll to year/month.
-    void navigationPositionRequested(int row, int year, int month);
+    // (row -1) scroll to year/month. Go to date also sets dateJump: the timeline rail then
+    // shows the focused photo's month, which a sparse final screen may not have at its top.
+    void navigationPositionRequested(int row, int year, int month, bool dateJump);
 
 private:
     SyncCapabilities syncCapabilities() const {
@@ -508,7 +514,6 @@ private:
     AssetLocator viewportTopLocator() const;
     void commitNavigation(const NavEntry &leaving, bool jump = false);
     void stepHistory(int delta);
-    void jumpToDate(const DateQuery &query);
     bool navEntryReachable(const NavEntry &e) const;
     void restoreNav(const NavEntry &target, const NavEntry &leaving);
     // Applies the restored grid position as far as the loaded snapshot allows.
@@ -730,10 +735,8 @@ private:
         int topMonth = 0;
     };
     NavPending m_navPending;
-    // A view switch shows the old view's photos until the new view's first part arrives:
-    // a go-to-date typed meanwhile waits for it.
     bool m_awaitingFirstPart = false;
-    std::optional<DateQuery> m_pendingDateJump;
+    QString m_dateNotice; // go to date's last notice, replaced by its next jump
     QString m_activeMonthLabel;
     QString m_gridGranularity = QStringLiteral("days");
     QString m_timelineStyle = QStringLiteral("fisheye");

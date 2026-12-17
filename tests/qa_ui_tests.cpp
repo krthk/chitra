@@ -2905,6 +2905,15 @@ private slots:
         QCoreApplication::processEvents();
         settle(ui.window);
         QVERIFY2(ui.visibleTile(above), qPrintable(above + " scrolled out of view"));
+        // Nor may a month picked on the timeline rail put March back on the rail.
+        auto *gridArea = named(ui.root, "gridArea");
+        QVERIFY(QMetaObject::invokeMethod(gridArea, "jumpGridToYearMonth", Q_ARG(QVariant, 2019),
+                                          Q_ARG(QVariant, 3), Q_ARG(QVariant, QString())));
+        QCOMPARE(focusedKey(), QString("icloud|2019-03-0"));
+        ui.backend->moveFocusRow(-1);
+        QCOMPARE(focusedKey(), above);
+        QCoreApplication::processEvents();
+        QCOMPARE(gridArea->property("activeMonth").toInt(), 4);
         pressKey(ui.window, Qt::Key_Down);
         QCOMPARE(focusedKey(), QString("icloud|2019-03-0"));
         pressKey(ui.window, Qt::Key_Right);
@@ -7628,6 +7637,13 @@ private slots:
             if (keyboardSelection)
                 pressChar(ui.window, 'X'); // clear the selection for the mouse path
         }
+        // Go to date lands on 2018 in the same final screen: the rail shows 2018 too.
+        pressKey(ui.window, Qt::Key_G, Qt::ControlModifier);
+        typeText(ui.window, "2018-01-01");
+        pressKey(ui.window, Qt::Key_Return);
+        QCOMPARE(ui.backend->rowModel()->compositeKeyAt(ui.backend->focusedIndex()), QString("icloud|2018-01-0"));
+        QTRY_COMPARE(rail->property("activeYear").toInt(), 2018);
+        QCOMPARE(rail->property("activeMonth").toInt(), 1);
         pressKey(ui.window, Qt::Key_Home);
         ui.verifyTileRenderedColor("icloud|2026-12-0", isGreenPixel, "newest photo after selection and scroll");
         QTRY_COMPARE(area->property("activeYear").toInt(), 2026);

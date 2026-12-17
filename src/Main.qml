@@ -366,7 +366,7 @@ ApplicationWindow {
 
     Connections {
         target: backend
-        function onNavigationPositionRequested(row, year, month) {
+        function onNavigationPositionRequested(row, year, month, dateJump) {
             if (gridArea.isCompressedView) {
                 Qt.callLater(() => {
                     if (win.activeCompressedView)
@@ -381,9 +381,13 @@ ApplicationWindow {
             // Again once delegates have laid out, as for a timeline jump.
             gridArea.jumpRow = row
             Qt.callLater(() => {
-                if (!gridArea.isCompressedView && gridArea.jumpRow === row && row < gridList.count)
+                if (gridArea.jumpRow !== row)
+                    return // the keys moved on, and set the month themselves
+                if (!gridArea.isCompressedView && row < gridList.count)
                     gridList.positionViewAtIndex(row, ListView.Beginning)
                 gridArea.updateActiveMonth()
+                if (dateJump)
+                    gridArea.updateActiveMonthFromFocus()
                 viewportPrioTimer.restart()
             })
         }
@@ -558,7 +562,7 @@ ApplicationWindow {
     Shortcut { sequence: "D"; enabled: !win.typing; onActivated: debugDialog.opened ? debugDialog.close() : debugDialog.open() }
     // Closing it again with Ctrl+, is the sheet's own shortcut: a modal sheet blocks this one.
     Shortcut { sequence: "Ctrl+,"; enabled: !win.typing; onActivated: preferencesDialog.open() }
-    Shortcut { sequence: "Ctrl+G"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0; onActivated: goToDateDialog.open() }
+    Shortcut { sequence: "Ctrl+G"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && !backend.viewLoading && backend.totalCount > 0; onActivated: goToDateDialog.open() }
     Shortcut { sequence: "1"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0; onActivated: backend.gridGranularity = "years" }
     Shortcut { sequence: "2"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0; onActivated: backend.gridGranularity = "months" }
     Shortcut { sequence: "3"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0; onActivated: backend.gridGranularity = "days" }
@@ -2331,7 +2335,9 @@ ApplicationWindow {
                                     viewportPrioTimer.restart()
                                     jumpRow = row
                                     Qt.callLater(() => {
-                                        if (gridArea.jumpRow === row && row < gridList.count)
+                                        if (gridArea.jumpRow !== row)
+                                            return // the keys moved on, and set the month themselves
+                                        if (row < gridList.count)
                                             gridList.positionViewAtIndex(row, ListView.Beginning)
                                         activeYear = year
                                         activeMonth = month
@@ -2350,7 +2356,9 @@ ApplicationWindow {
                                     viewportPrioTimer.restart()
                                     jumpRow = row
                                     Qt.callLater(() => {
-                                        if (gridArea.jumpRow === row && row < gridList.count)
+                                        if (gridArea.jumpRow !== row)
+                                            return // the keys moved on, and set the month themselves
+                                        if (row < gridList.count)
                                             gridList.positionViewAtIndex(row, ListView.Beginning)
                                         updateActiveMonth()
                                         viewportPrioTimer.restart()

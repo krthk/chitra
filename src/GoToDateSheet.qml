@@ -126,7 +126,7 @@ Item {
                 objectName: "goToDateButton"
                 primary: true
                 text: qsTr("Go")
-                enabled: root.reading.valid
+                enabled: root.reading.valid && !!root.backendRef && !root.backendRef.viewLoading
                 onClicked: root.go()
             }
         }
