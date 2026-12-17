@@ -88,7 +88,7 @@ returns; pending lookups are coalesced rather than spawning unbounded workers.
 | `sync_start` | `mode`: `incremental` \| `full` | Start a sync unless one is running; ignored while signed out. One that arrives while a stopped sync winds down runs right after it |
 | `sync_stop` | — | v3. Stop the running sync at its next checkpoint (an interrupted crawl resumes from there on the next `sync_start`), then `sync_progress` `idle`. Drops a `sync_start` queued behind an earlier stop. Downloads are unaffected. A no-op when nothing runs |
 | `libraries_open` | — | v9. Open the libraries again if the Personal library isn't open, without a sync: no `sync_progress`, no saved position, and the pause stays. While paused, window focus and `R` send it instead of `sync_start`, only when signed in with writes on and `canAlbums` off. Ignored while signed out or the session isn't usable, once the Personal library is open, and while a discovery (sign-in's, a sync's, a download's or a write's) is under way: that one's result stands for it. A refused session ends as a sync's would; any other failure waits for the next `libraries_open`, sync or write |
-| `fetch_assets` | `tier`: `thumb` \| `preview_source` \| `display` \| `original` \| `video`, `asset_ids`, `priority`: `high` \| `normal` | Queue downloads (see the download queue in architecture.md §6) |
+| `fetch_assets` | `tier`: `thumb` \| `preview_source` \| `display` \| `original` \| `video`, `asset_ids`, `priority`: `high` \| `normal` | Queue downloads (see the download queue in architecture.md §6). `high`: the user waits for it (the viewer, an export, thumbnails on screen). `normal`: background thumbnails and the viewer's read-ahead of its neighbours. A `normal` `display`/`original`/`video` fetch starts only while another viewer worker stays free; a `normal` `display` fetch is dropped while two are already waiting or running |
 | `cancel_fetches` | `tier`, `asset_ids` | Drop queued downloads the UI no longer needs |
 | `set_favorite` | `source_id`: `icloud`, `asset_id`, `favorite` (bool) | v5. Favorite/unfavorite one photo or video; see write rules below |
 | `delete_asset` | `source_id`: `icloud`, `asset_id` | v7. Soft-delete one photo or video to iCloud Recently Deleted (`CPLAsset.isDeleted = 1`, never expunged) |
@@ -242,9 +242,9 @@ pending work survives restarts, crashes and lost sessions.
 - **Order and pace**: one file at a time, oldest first, into the Personal library
   (`PrimarySync`), even for Shared Library users. Only while `canUpload` holds. The next
   file waits, still `queued` and with no new `upload_state`, while the user waits for a
-  download: `display`, `original` or `video` fetches, or thumbnails asked for with
-  `priority: "high"`, queued or running. It starts once they finish or are cancelled.
-  The file already uploading always finishes; `normal` fetches never hold the queue.
+  download: any fetch asked for with `priority: "high"`, queued or running. It starts
+  once they finish or are cancelled. The file already uploading always finishes;
+  `normal` fetches (background thumbnails, the viewer's read-ahead) never hold the queue.
 - **States** (`upload_state.state`): `uploading`; `done` and `duplicate` (with the
   `asset_id` iCloud holds; the row and placeholder are gone); `failed` (with `code`
   `upload_failed` or `file_missing`; waits for `upload_retry` or `upload_discard`);

@@ -134,6 +134,11 @@ PRIO_VIEWER_OR_EXPORT = 0
 PRIO_VIEWPORT_THUMB = 1
 PRIO_EAGER_NEWEST = 2
 PRIO_BACKGROUND = 3
+# Tiers served by the viewer's own workers.
+VIEWER_TIERS = ("display", "original", "video")
+# Display downloads the viewer's read-ahead may have waiting or running at once. It never
+# cancels them, so stepping quickly past photos that aren't on disk can't pile up more.
+READ_AHEAD_DOWNLOADS = 2
 
 # Video container brands under ISO BMFF 'ftyp' box (excludes HEIC/HEIF: heic/mif1/heix/msf1).
 VIDEO_FTYP_BRANDS = (b"mp42", b"isom", b"iso2", b"mp41", b"qt  ", b"M4V ")
@@ -1239,11 +1244,10 @@ class SyncServer:
             tier = str(msg.get("tier") or "thumb")
             asset_ids = [str(x) for x in (msg.get("asset_ids") or []) if x]
             priority = str(msg.get("priority") or "normal")
-            if tier in ("display", "original", "video"):
-                prio = PRIO_VIEWER_OR_EXPORT
-            elif priority == "high":
-                prio = PRIO_VIEWPORT_THUMB
+            if priority == "high":
+                prio = PRIO_VIEWER_OR_EXPORT if tier in VIEWER_TIERS else PRIO_VIEWPORT_THUMB
             else:
+                # Background thumbnails, and the viewer's neighbours read ahead (F1.2).
                 prio = PRIO_BACKGROUND
             self._queue_fetches(tier=tier, asset_ids=asset_ids, priority=prio)
             return
@@ -3525,15 +3529,34 @@ class SyncServer:
                 order = -int((order_ms or {}).get(aid, 0)) if priority >= PRIO_EAGER_NEWEST else 0
                 st = self._fetch_state.get(key)
                 if st is None:
+                    if (
+                        tier == "display"
+                        and priority >= PRIO_BACKGROUND
+                        and self._read_ahead_downloads_locked() >= READ_AHEAD_DOWNLOADS
+                    ):
+                        continue
                     st = _Fetch(gen=next(self._dl_gen), prio=priority)
                     self._fetch_state[key] = st
                     heapq.heappush(target_heap, (priority, order, next(self._dl_seq), aid, tier, st.gen))
                 elif st.active:
+                    if st.cancelled and priority >= PRIO_EAGER_NEWEST and tier in VIEWER_TIERS:
+                        # The viewer read ahead a photo it just left: let the worker abandon
+                        # it rather than hold it for a guess, so the next step finds it free.
+                        continue
                     if st.cancelled:
                         # Cancelled mid-download and wanted again: the worker may already be
-                        # abandoning it, so queue it once more when it finishes.
+                        # abandoning it, so queue it once more when it finishes. Whoever
+                        # wanted it before is gone: it is as urgent as this request.
                         st.cancelled = False
-                        st.requeue_prio = priority if st.requeue_prio is None else min(priority, st.requeue_prio)
+                        st.prio = priority
+                        st.requeue_prio = priority
+                    else:
+                        # Already running, so nothing moves up; but if the user now waits
+                        # for it (stepped onto a neighbour read ahead), uploads wait for it
+                        # too, and so does a queuing again after a refused session.
+                        st.prio = min(st.prio, priority)
+                        if st.requeue_prio is not None:
+                            st.requeue_prio = min(st.requeue_prio, priority)
                 elif priority < st.prio:
                     # Supersede the queued entry; the old heap entry becomes stale.
                     st.gen = next(self._dl_gen)
@@ -3544,6 +3567,14 @@ class SyncServer:
             self._dl_cond.notify_all()
         if tier in ("thumb", "preview_source"):
             self._wake_resolver()
+
+    def _read_ahead_downloads_locked(self) -> int:
+        """Display downloads waiting or running at background priority: the viewer's read-ahead."""
+        return sum(
+            1
+            for (_, tier), st in self._fetch_state.items()
+            if tier == "display" and st.prio >= PRIO_BACKGROUND and not st.cancelled
+        )
 
     def _cancel_fetches(self, *, tier: str, asset_ids: list[str]) -> None:
         with self._dl_cond:
@@ -3587,6 +3618,13 @@ class SyncServer:
                     >= max(1, THUMB_DOWNLOAD_WORKERS - 1)):
                 # One existing thumbnail worker remains available for a newly
                 # visible photo even when preparation CDN reads are stalled.
+                return None
+            if (viewer_only and head[0] >= PRIO_EAGER_NEWEST and head_state is not None
+                    and not head_state.active and head_state.gen == head[5]
+                    and sum(st.active for (_, tier), st in self._fetch_state.items() if tier in VIEWER_TIERS)
+                    >= max(1, VIEWER_DOWNLOAD_WORKERS - 1)):
+                # Read-ahead never takes the last free viewer worker: the photo the user
+                # steps to always finds one.
                 return None
             _prio, _order, _seq, aid, tier, gen = heapq.heappop(heap)
             st = self._fetch_state.get((aid, tier))

@@ -147,7 +147,7 @@ add_test(NAME chitra_ui_tests_hidpi
     videoAndLivePhotoViewerPlayback demoModeShowsSamplesReadOnly
     uploadDropPasteImportAndUndoInTheWindow icloudAuthSyncBannerAndMediaBadges mapZoomControlsAlignAndWork
     mapViewClusterZoomDrawerAndViewerRoundTrip mapViewLightThemeBasemap
-    infoDrawerMapRequestsOnlyTilesAroundThePhoto)
+    infoDrawerMapRequestsOnlyTilesAroundThePhoto viewerStepsOntoNeighboursReadAhead)
 set_tests_properties(chitra_ui_tests_hidpi PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_SCALE_FACTOR=2")
 
 # Single instance (F0.5): real second processes on a private session bus.

@@ -706,7 +706,9 @@ private:
 
     // Viewer: open the newest photo, step forward 20 times and back 20 times.
     // Each step is timed from the call to the first frame showing the new
-    // display image (read from the display cache, not memory, on the way forward).
+    // display image. The pause between steps lets the viewer read the next one
+    // ahead (F1.2), as stepping at a reading pace does; back steps find theirs
+    // still in memory.
     void nextViewerStep() {
         if (m_stage != Stage::Viewer)
             return;

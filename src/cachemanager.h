@@ -58,6 +58,10 @@ public:
     // EXIF auto-transform, optional target downscale, and Display P3 -> sRGB color conversion.
     static QImage decodeImage(const QString &filePath, const QSize &targetSize = QSize(),
                               Qt::AspectRatioMode scaleMode = Qt::KeepAspectRatioByExpanding);
+    // Bytes decodeImage() with the same arguments would decode to, from the file's header
+    // (4 per pixel); -1 if the header can't be read.
+    static qint64 decodedBytes(const QString &filePath, const QSize &targetSize,
+                               Qt::AspectRatioMode scaleMode = Qt::KeepAspectRatioByExpanding);
 
     // Derived, persistent preview; callers run decoding/writes off the GUI thread.
     // Maximum edge 192 px, JPEG quality 60. Never participates in larger-image eviction.
