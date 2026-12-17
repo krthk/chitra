@@ -176,6 +176,24 @@ class ReplacedSessionTests(unittest.TestCase):
         self.assertTrue(self.new_lib.all.get_at_calls)
         self.assertEqual(self.srv.db.count_zone_assets("PrimarySync"), len(self.assets))
 
+    def test_a_sign_in_while_a_sync_runs_gets_its_sync(self) -> None:
+        # Nothing fails: the old session's sync finishes, and the sync_start that came with
+        # the sign-in, dropped while it ran, still syncs under the new session.
+        album, signed_in = self.old_lib.all, []
+        real = album._get_photos_at
+
+        def sign_in_first(offset: int, direction: Any, page_size: int) -> Any:
+            if not signed_in:
+                signed_in.append(True)
+                self._sign_in_again()
+                self.srv.handle_command({"id": 3, "cmd": "sync_start", "mode": "incremental"})
+            yield from real(offset, direction, page_size)
+        album._get_photos_at = sign_in_first
+        self._sync()
+        self._assert_new_session_signed_in()
+        self.assertEqual(self._events("error"), [])
+        self.assertEqual(self.new_lib.iter_changes_called, 1)  # the incremental sync it asked for
+
     def test_a_sync_refused_under_the_current_session_ends_it(self) -> None:
         self._refuse_crawl(lambda: None)
         self._sync()

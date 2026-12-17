@@ -895,9 +895,8 @@ class SyncServer:
         self._sync_running = False
         self._sync_next_mode: str | None = None
         self._sync_paused = False  # the user paused library updates (sync_stop until sync_start)
-        # The running sync's session and mode, for _sync_lost_session. Only the sync thread uses them.
+        # The running sync's session, for _sync_lost_session and _sync_loop. Only the sync thread uses it.
         self._sync_session: Session = (None, None)
-        self._sync_mode = "incremental"
 
         self._api: Any = None  # the open session; set only by _open_session
         self._unverified_api: Any = None  # signed in, waiting for the 2FA code
@@ -1777,28 +1776,24 @@ class SyncServer:
         Either way the sync stops at its next checkpoint, so a refused session is asked
         nothing more (the album pass after the photo zones, say). A refusal ends the session
         if it is still current. Under a session a newer sign-in has replaced, it ends nothing,
-        and no failure (offline, say) is an error of the new session. If the newer session is already open, the sync runs again under it, since
-        the `sync_start` that came with it found this one running; otherwise that session's
-        sign-in starts the next sync.
+        and no failure (offline, say) is an error of the new session: _sync_loop runs the
+        sync again under that one.
         """
         refused = _is_refusal(exc)
         session = getattr(exc, "chitra_session", self._sync_session)  # a discovery's own session
         if refused:
             self._report_refused(session, exc)
-        with self._state_lock:
-            # A sign-in since (even one just after the report above) sent a sync_start that
-            # found this sync running and was dropped: run again for it.
-            api, guard = session
-            replaced = self._api is not None and (self._api is not api or self._api_guard is not guard)
-            if not (refused or replaced):
-                return False
-            if self._sync_cancel.is_set():  # paused, or already stopping for this
-                return True
-            self._sync_cancel.set()
-            if replaced:
-                next_mode = self._sync_next_mode
-                self._sync_next_mode = "full" if "full" in (self._sync_mode, next_mode) else self._sync_mode
+        else:
+            with self._state_lock:
+                if not self._replaced_locked(session):
+                    return False
+        self._sync_cancel.set()
         return True
+
+    def _replaced_locked(self, session: Session) -> bool:
+        """Whether a sign-in has opened a newer session than ``session``; hold _state_lock."""
+        api, guard = session
+        return self._api is not None and (self._api is not api or self._api_guard is not guard)
 
     def _sync_loop(self, mode: str) -> None:
         try:
@@ -1808,6 +1803,11 @@ class SyncServer:
                     # Decide and clear _sync_running under one lock, or a sync_start in
                     # between would queue a run nobody picks up.
                     next_mode, self._sync_next_mode = self._sync_next_mode, None
+                    # A sign-in since sent a sync_start that found this run going and was
+                    # dropped: run again under its session, in full if a full run was cut short.
+                    if self._replaced_locked(self._sync_session) and not self._sync_paused:
+                        rerun = mode if self._sync_cancel.is_set() else "incremental"
+                        next_mode = "full" if "full" in (rerun, next_mode) else rerun
                     # A run queued while the session is refused waits for the sign-in's sync.
                     if next_mode is None or self._stop_event.is_set() or not self._auth_ready.is_set():
                         self._sync_running = False
@@ -2182,7 +2182,7 @@ class SyncServer:
             self._deleted_overrides.clear()
         try:
             # Before the first request: a sign-in during this sync opens a newer session.
-            self._sync_session, self._sync_mode = self._current_session(), mode
+            self._sync_session = self._current_session()
             try:
                 # The libraries may be a sign-in's since: this sync's requests are their session's.
                 libs, shared_lib, self._sync_session = self._session_libraries(force_refresh=True)
