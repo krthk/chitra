@@ -478,6 +478,45 @@ class PerfDebtTests(TempRepoTestCase):
         self.assertIn("## Accepted regressions since the anchor", out)
         self.assertIn("rss_steady_mb +14%, why", out)
 
+    def run_api(self, existing_issues: list[dict]) -> list[tuple[str, str, dict | None]]:
+        """Run main() against a mocked GitHub API; return the (method, url, payload) writes."""
+        import importlib.util
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location("qa_perf_debt", SCRIPTS_DIR / "qa_perf_debt.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        calls = []
+
+        def fake_api(method, url, token, payload=None):
+            calls.append((method, url, payload))
+            if method == "GET":
+                return [dict(i, title=mod.benchlib.perf_debt_issue(self.anchor, "x", [], [])["title"]) for i in existing_issues]
+            return {"number": 7}
+
+        argv = ["qa_perf_debt.py", "--repo", "o/r", "--head", "HEAD", str(self.evidence("drift", 14.0))]
+        with mock.patch.object(mod, "api", fake_api), mock.patch.object(sys, "argv", argv), \
+                mock.patch.dict(os.environ, {"GITHUB_TOKEN": "t", "GIT_DIR": str(self.repo / ".git")}):
+            self.assertEqual(mod.main(), 0)
+        return [c for c in calls if c[0] != "GET"]
+
+    def test_update_keeps_human_triage_and_labels(self):
+        human = "## Triage\n\n- Size: size:S\n- Owner note: do not close\n"
+        for body in (human, human + "\nold CI text without markers\n"):
+            [(method, url, payload)] = self.run_api([{"number": 113, "body": body}])
+            self.assertEqual((method, url), ("PATCH", "https://api.github.com/repos/o/r/issues/113"))
+            self.assertEqual(list(payload), ["body"])  # never labels, type or title
+            self.assertTrue(payload["body"].startswith(body.rstrip()))
+            self.assertIn("| rss_steady_mb | 150 | 171 | +14.0% |", payload["body"])
+        [(_, _, payload)] = self.run_api([{"number": 113, "body": payload["body"] + "\n\nLater note."}])
+        self.assertTrue(payload["body"].endswith("Later note."))
+        self.assertEqual(payload["body"].count("rss_steady_mb | 150"), 1)
+
+    def test_new_alert_has_type_size_and_intent(self):
+        [(method, _, payload)] = self.run_api([])
+        self.assertEqual(method, "POST")
+        self.assertEqual(payload["type"], "Task")
+        self.assertEqual(payload["labels"], ["perf-debt", "P2", "size:S"])
+
     def test_small_drift_or_pr_results_do_nothing(self):
         self.assertIn("no metric drifted", self.run_dry(self.evidence("drift", 4.0)))
         self.assertIn("no drift-mode bench results", self.run_dry(self.evidence("pr", 13.0)))

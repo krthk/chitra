@@ -8,7 +8,9 @@ recorded on master since the anchor (squash merges carry the PR body).
   qa_perf_debt.py --repo OWNER/NAME --head SHA EVIDENCE_DIR [--dry-run]
 
 EVIDENCE_DIR holds the bench jobs' artifacts (bench.json + bench-compare.json,
-found recursively). --dry-run prints the issue instead of calling the API.
+found recursively). An update rewrites only the delimited CI-owned block of the
+issue body and never its title, Type or labels; a body without the block gets it appended.
+--dry-run prints the issue instead of calling the API.
 Standard library only.
 """
 from __future__ import annotations
@@ -86,10 +88,12 @@ def main() -> int:
     query = urllib.parse.urlencode({"labels": LABEL, "state": "open", "per_page": 100})
     existing = next((i for i in api("GET", f"{base}/issues?{query}", token) if i["title"] == issue["title"]), None)
     if existing:
-        api("PATCH", f"{base}/issues/{existing['number']}", token, {"body": issue["body"]})
+        # Only the body, and only the CI-owned block of it: triage text, Type and labels are the humans'.
+        body = benchlib.merge_perf_debt_body(existing.get("body") or "", issue["body"])
+        api("PATCH", f"{base}/issues/{existing['number']}", token, {"body": body})
         print(f"perf-debt: updated #{existing['number']}")
     else:
-        created = api("POST", f"{base}/issues", token, {**issue, "labels": [LABEL, "P2"]})
+        created = api("POST", f"{base}/issues", token, {**issue, "type": "Task", "labels": [LABEL, "P2", "size:S"]})
         print(f"perf-debt: opened #{created['number']}")
     return 0
 
