@@ -48,6 +48,9 @@ public:
     QString sourceId() const { return QStringLiteral("icloud"); }
 
     bool isRunning() const { return m_process.state() == QProcess::Running; }
+    // Running, or still starting: a starting sidecar takes commands (QProcess buffers them, and
+    // a failed start ends every request through workStopped).
+    bool isStarted() const { return m_process.state() != QProcess::NotRunning; }
     QString authState() const { return m_authState; }
     QString authHint() const { return m_authHint; }
     QString appleId() const { return m_appleId; }
