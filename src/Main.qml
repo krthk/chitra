@@ -79,6 +79,7 @@ ApplicationWindow {
                                    || Boolean(activeMapView && activeMapView.searchInputFocused)
 
     property bool applicationDialogFromMenu: false
+    property bool applicationMenuFromKeyboard: false
     onSidebarOpenChanged: {
         if (!sidebarOpen) {
             // Hidden QML items keep focus. Preserve focus outside the sidebar, but hand
@@ -99,6 +100,7 @@ ApplicationWindow {
             return
         }
         const button = syncHeaderControl.applicationMenuButton
+        applicationMenuFromKeyboard = !!fromKeyboard
         applicationMenu.openAt(win.rightToLeft ? button.width : 0, button.height + 6, fromKeyboard, button)
     }
 
@@ -106,7 +108,8 @@ ApplicationWindow {
         if (!applicationDialogFromMenu)
             return
         applicationDialogFromMenu = false
-        if (sidebarOpen)
+        // Only a keyboard user gets the focus ring back; after a mouse click it would linger.
+        if (sidebarOpen && applicationMenuFromKeyboard)
             syncHeaderControl.applicationMenuButton.forceActiveFocus(Qt.PopupFocusReason)
         else
             gridList.forceActiveFocus(Qt.PopupFocusReason)
