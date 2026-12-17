@@ -343,7 +343,7 @@ and uncomment only what you change: the rest keeps following Chitra's defaults.
 | `[cache]` `limit_gb = 20` | | A fixed cache limit in GB instead of Auto. If the disk runs low, Chitra still uses less |
 | `[cache]` `prepare_previews = false` | | Disable background low-res preview preparation for uncached photos |
 | `[icloud]` `writes = true` | `CHITRA_ICLOUD_WRITES=1` | Allow changes to iCloud: favoriting, moving a photo to Recently Deleted, and adding photos. Off by default |
-| `[drag]` `format = "jpeg"` | `CHITRA_DRAG_FORMAT=jpeg` | The file other apps get when you drag a photo out: `auto` (default: the original when browsers and chat apps accept it, else a JPEG), `jpeg` (always a JPEG, with edits) or `original` (always the original file, without edits). Videos always go out as they are |
+| `[drag]` `format = "jpeg"` | `CHITRA_DRAG_FORMAT=jpeg` | The file other apps get when you drag a photo out: `auto` (default: the original when browsers and chat apps accept it, else a JPEG), `jpeg` (always iCloud's JPEG rendition, with edits) or `original` (always the original file, without edits). Videos always go out as they are |
 | | `CHITRA_OFFLINE=1` | Start offline without launching `chitra-sync` |
 | | `CHITRA_SYNC_BIN=/path/to/chitra-sync` | Override the path to the `chitra-sync` sidecar binary |
 

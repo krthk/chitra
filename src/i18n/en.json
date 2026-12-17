@@ -400,7 +400,7 @@
   "Couldn't open %1. Is there an app for text files?": "Couldn't open %1. Is there an app for text files?",
   "Sharing": "Sharing",
   "File handed over when dragging a photo out": "File handed over when dragging a photo out",
-  "Automatic gives other apps the original when browsers and chat apps accept it (JPEG, PNG, GIF, WebP), else a JPEG. JPEG always hands over a JPEG with your edits. Original always hands over the original file, without edits. Videos are always handed over as they are.": "Automatic gives other apps the original when browsers and chat apps accept it (JPEG, PNG, GIF, WebP), else a JPEG. JPEG always hands over a JPEG with your edits. Original always hands over the original file, without edits. Videos are always handed over as they are.",
+  "Automatic gives other apps the original when browsers and chat apps accept it (JPEG, PNG, GIF, WebP), else iCloud's JPEG version. JPEG always hands over iCloud's JPEG version, with your edits; on rare occasions iCloud supplies a HEIC instead, which keeps its own name. Original always hands over the original file, without edits. Videos are always handed over as they are.": "Automatic gives other apps the original when browsers and chat apps accept it (JPEG, PNG, GIF, WebP), else iCloud's JPEG version. JPEG always hands over iCloud's JPEG version, with your edits; on rare occasions iCloud supplies a HEIC instead, which keeps its own name. Original always hands over the original file, without edits. Videos are always handed over as they are.",
   "Automatic": "Automatic",
   "JPEG": "JPEG",
   "Original": "Original"

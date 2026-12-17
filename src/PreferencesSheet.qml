@@ -57,7 +57,7 @@ Item {
             "drag.format": {
                 section: "sharing",
                 title: qsTr("File handed over when dragging a photo out"),
-                help: qsTr("Automatic gives other apps the original when browsers and chat apps accept it (JPEG, PNG, GIF, WebP), else a JPEG. JPEG always hands over a JPEG with your edits. Original always hands over the original file, without edits. Videos are always handed over as they are."),
+                help: qsTr("Automatic gives other apps the original when browsers and chat apps accept it (JPEG, PNG, GIF, WebP), else iCloud's JPEG version. JPEG always hands over iCloud's JPEG version, with your edits; on rare occasions iCloud supplies a HEIC instead, which keeps its own name. Original always hands over the original file, without edits. Videos are always handed over as they are."),
                 choiceLabels: {
                     "auto": qsTr("Automatic"),
                     "jpeg": qsTr("JPEG"),

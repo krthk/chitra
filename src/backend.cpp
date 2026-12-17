@@ -3623,7 +3623,7 @@ void Backend::appendDebugLog(const QString &line) {
 QVariantList Backend::settings() const {
     QVariantList out;
     for (const config::Setting &setting : config::schema()) {
-        const bool locked = setting.env && !qEnvironmentVariable(setting.env).trimmed().isEmpty();
+        const bool locked = config::setByEnvironment(setting);
         out << QVariantMap{
             {QStringLiteral("id"), setting.id},
             {QStringLiteral("type"), setting.type == config::Type::Bool     ? QStringLiteral("bool")
@@ -3642,7 +3642,7 @@ QVariantList Backend::settings() const {
 
 void Backend::setSetting(const QString &id, const QVariant &value) {
     const config::Setting *setting = config::find(id);
-    if (!setting || (setting->env && !qEnvironmentVariable(setting->env).trimmed().isEmpty()))
+    if (!setting || config::setByEnvironment(*setting))
         return;
     // A reset (null) always reaches the file, even when the value in force is the default
     // already: it removes a line that spells the default out.

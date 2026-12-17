@@ -42,7 +42,7 @@ const QVector<Setting> &schema() {
         // What a drag-out hands to other apps (#283); videos always go out as they are.
         {QStringLiteral("drag.format"), Type::Choice, QStringLiteral("auto"), 0, "CHITRA_DRAG_FORMAT", true,
          "The file other apps get when you drag a photo out: auto (the original when browsers and chat apps "
-         "accept it, else a JPEG), jpeg (always a JPEG, with edits) or original (always the original file, "
+         "accept it, else iCloud's JPEG version), jpeg (always iCloud's JPEG version, with edits) or original (always the original file, "
          "without edits). Videos always go out as they are.",
          {QStringLiteral("auto"), QStringLiteral("jpeg"), QStringLiteral("original")}},
     };
@@ -54,6 +54,15 @@ const Setting *find(const QString &id) {
         if (s.id == id)
             return &s;
     return nullptr;
+}
+
+bool setByEnvironment(const Setting &setting) {
+    if (!setting.env)
+        return false;
+    const QString env = qEnvironmentVariable(setting.env).trimmed();
+    if (env.isEmpty())
+        return false;
+    return setting.type != Type::Choice || setting.choices.contains(env.toLower());
 }
 
 namespace {
@@ -505,7 +514,7 @@ Values load(const QString &path, const QString &iniPath) {
     if (!movedOk && canSave) {
         for (auto it = fromOld.cbegin(); it != fromOld.cend(); ++it) {
             const Setting *setting = find(it.key());
-            if (!setting->env || qEnvironmentVariable(setting->env).trimmed().isEmpty())
+            if (!setByEnvironment(*setting))
                 out.values.insert(it.key(), isDefault(*setting, it.value()) ? setting->defaultValue : it.value());
         }
     }
@@ -536,7 +545,7 @@ Values Writer::reload() {
     QMutexLocker lock(&m_pendingMutex);
     for (auto it = m_pending.cbegin(); it != m_pending.cend(); ++it) {
         const Setting *setting = find(it.key());
-        if (!setting->env || qEnvironmentVariable(setting->env).trimmed().isEmpty())
+        if (!setByEnvironment(*setting))
             out.values.insert(it.key(), isDefault(*setting, it.value()) ? setting->defaultValue : it.value());
     }
     return out;

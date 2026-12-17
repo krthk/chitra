@@ -2500,7 +2500,8 @@ private slots:
             QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
             QVector<chitra::LightAsset> assets;
             const char *rows[][3] = {{"edited", "IMG_E.JPG", "orig_e"}, {"plain", "IMG_P.JPG", "orig_p"},
-                                     {"heic", "IMG_H.HEIC", "orig_h"}, {"video", "CLIP.MOV", "orig_v"}};
+                                     {"heic", "IMG_H.HEIC", "orig_h"}, {"video", "CLIP.MOV", "orig_v"},
+                                     {"odd", "IMG_O.HEIC", "orig_o"}};
             qint64 capture = 1760000040000LL;
             for (const auto &row : rows) {
                 chitra::LightAsset a;
@@ -2525,12 +2526,14 @@ private slots:
             QVERIFY(!cache.storeBytes("icloud|heic", CacheTier::Display, "jpg", heicDisplay).isEmpty());
             QVERIFY(!cache.storeBytes("orig_h", CacheTier::Original, "HEIC", heicOriginal).isEmpty());
             QVERIFY(!cache.storeBytes("orig_v", CacheTier::Original, "MOV", videoOriginal).isEmpty());
+            // iCloud sometimes serves the HEIC itself as the display rendition.
+            QVERIFY(!cache.storeBytes("icloud|odd", CacheTier::Display, "jpg", heicOriginal).isEmpty());
         }
 
         chitra::Backend::Options opts = backendOptions(dir);
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
-        QCOMPARE(backend.totalCount(), 4);
+        QCOMPARE(backend.totalCount(), 5);
         QList<QList<QUrl>> launched;
         backend.setDragLauncher([&](const QList<QUrl> &urls, const QImage &) { launched.push_back(urls); });
 
@@ -2579,6 +2582,10 @@ private slots:
             const Handed v = drag(3);
             QCOMPARE(v.name, QString("CLIP.MOV"));
             QVERIFY2(v.bytes == videoOriginal, qPrintable(f + " video"));
+            // The display rendition is handed over as it is, never relabeled as a JPEG: here
+            // iCloud supplied a HEIC, so the file keeps what it is.
+            if (QString(format) != "original")
+                check(f + " heic rendition", 4, "IMG_O.heic", heicOriginal, "heic");
         };
 
         // Default: today's behavior.
@@ -3174,6 +3181,24 @@ private slots:
         config::Values v = config::resolve("[drag]\nformat = \"original\"\n");
         QCOMPARE(v.value("drag.format"), QVariant("original"));
         QVERIFY(v.warnings.join('\n').contains("CHITRA_DRAG_FORMAT must be one of"));
+        QVERIFY(!config::setByEnvironment(*drag)); // nothing usable in it, so nothing is locked
+        {
+            QTemporaryDir dir;
+            chitra::Backend backend(backendOptions(dir), new FakeFilePicker);
+            const auto lockedBy = [&] {
+                for (const QVariant &entry : backend.settings())
+                    if (entry.toMap().value("id") == "drag.format")
+                        return entry.toMap().value("lockedBy").toString();
+                return QStringLiteral("missing");
+            };
+            QCOMPARE(lockedBy(), QString());
+            backend.setSetting("drag.format", "jpeg"); // not refused as locked
+            QTRY_VERIFY(readFile(dir.filePath("config/chitra/config.toml")).contains("format = \"jpeg\""));
+            qputenv("CHITRA_DRAG_FORMAT", "ORIGINAL ");
+            QVERIFY(config::setByEnvironment(*drag));
+            QCOMPARE(lockedBy(), QString("CHITRA_DRAG_FORMAT"));
+            QCOMPARE(config::resolve(QString()).value("drag.format"), QVariant("original"));
+        }
         if (saved.isNull())
             qunsetenv("CHITRA_DRAG_FORMAT");
         else

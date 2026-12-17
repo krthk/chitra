@@ -39,6 +39,10 @@ struct Setting {
 const QVector<Setting> &schema();
 const Setting *find(const QString &id);
 
+// Whether the environment sets this setting, which then wins over config.toml and can't be
+// changed in the app. An empty variable doesn't count, nor does a word a Choice doesn't have.
+bool setByEnvironment(const Setting &setting);
+
 struct Values {
     QHash<QString, QVariant> values; // effective value of every schema id
     QStringList warnings; // one line per problem, e.g. "config.toml line 3: …"
