@@ -5327,9 +5327,19 @@ private slots:
         QFETCH(bool, startsMuted);
         const QString ffmpegBin = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
         QVERIFY2(!ffmpegBin.isEmpty(), "ffmpeg is required (dependency of qt6-multimedia-ffmpeg)");
-        if (!env.isEmpty())
+        // The row decides the environment, whatever the caller exported; put it back afterwards.
+        const bool hadEnv = qEnvironmentVariableIsSet("CHITRA_VIDEOS_START_MUTED");
+        const QByteArray oldEnv = qgetenv("CHITRA_VIDEOS_START_MUTED");
+        if (env.isEmpty())
+            qunsetenv("CHITRA_VIDEOS_START_MUTED");
+        else
             qputenv("CHITRA_VIDEOS_START_MUTED", env);
-        const auto restoreEnv = qScopeGuard([] { qunsetenv("CHITRA_VIDEOS_START_MUTED"); });
+        const auto restoreEnv = qScopeGuard([&] {
+            if (hadEnv)
+                qputenv("CHITRA_VIDEOS_START_MUTED", oldEnv);
+            else
+                qunsetenv("CHITRA_VIDEOS_START_MUTED");
+        });
 
         UiHarness ui;
         ui.configText = config;
