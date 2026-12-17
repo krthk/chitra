@@ -226,29 +226,30 @@ def album_relation(library: Any, asset_id: str, album_id: str) -> CKModifyOperat
 
 
 def add_to_album(library: Any, asset_id: str, album_id: str, *, authorize: Callable[[], bool] = lambda: True,
-                 on_busy: Callable[[str], None] = lambda code: None) -> None:
+                 on_busy: Callable[[str], None] = lambda code: None) -> bool:
     """Make an asset a member of a user album (``album_relation``).
 
-    A relation that already exists (the photo was in the album) counts as done. ``on_busy``
-    hears each time CloudKit was too busy to take it, before it is sent again.
+    A relation that already exists (the photo was in the album) counts as done, and returns
+    True. ``on_busy`` hears each time CloudKit was too busy to take it, before it is sent again.
     """
     zone = CKZoneIDReq(**library.zone_id)
     client = library.all._client
     operation = album_relation(library, asset_id, album_id)
     name = operation.record.recordName
 
-    def write() -> None:
+    def write() -> bool:
         if not authorize():
             raise ValueError("iCloud writes unavailable")
         try:
             response = client.modify(operations=[operation], zone_id=zone, atomic=True)
         except PhotosApiError as exc:
             if _conflict(exc.payload):
-                return
+                return True
             raise
         if not any(getattr(r, "recordName", None) == name for r in response.records):
             raise ValueError("iCloud did not acknowledge the album change")
-    _while_busy(write, on_busy)
+        return False
+    return _while_busy(write, on_busy)
 
 
 def set_favorite(library: Any, asset_id: str, favorite: bool,

@@ -203,11 +203,12 @@ is strictly opt-in and only runs `chitra probe --recheck --json` with redacted o
 the only check that writes to iCloud, so only the owner starts it. It reuses the cached
 session, uploads the synthetic files in `fixtures/upload-probe/` (made unique per run) to
 the Personal library, checks duplicates, read-back records, Live Photo pairing and a test
-album, then moves its photos to Recently Deleted and deletes its album. Its photo joins the
-album straight after the upload, as the upload queue does; if iCloud refuses, the probe tries
-again after the read-back, changing one thing per try (the same request, the record without
-`zoneID`, a non-atomic batch that names the record's own error), and once more at the end of
-the run, and records each try's code and timing under `album_add`. It writes a
+album, then moves its photos to Recently Deleted and deletes its album. It adds its photo to
+the album straight after the upload; if iCloud refuses, it adds it after the read-back as the
+upload queue does (resends included), then changes one thing per try (the record without
+`zoneID`, a non-atomic batch that names the record's own error), and tries once more at the
+end of the run. It stops at the first that iCloud takes, and records each try's code and timing
+under `album_add`. It writes a
 redacted `upload-probe.json` (no Apple ID, record names or real dates) and lists anything
 it could not clean up. After an album create or upload whose outcome is unclear, it looks
 for the album or file by its run-unique name, for as long as it waits for a new album to

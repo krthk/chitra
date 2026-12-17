@@ -362,7 +362,8 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
             _FakeAsset("A1", "a.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)), "PrimarySync")])
         per_record = (200, {"records": [{"recordName": "A1", "serverErrorCode": "ZONE_BUSY"}]})
         cases = [  # (what CloudKit answers the writes, whether the write goes through)
-            ([BUSY], True), ([per_record], True), ([BUSY] * 4, False)]
+            ([BUSY], True), ([per_record], True), ([BUSY] * 4, False),
+            ([atomic_error("A1")], True), ([atomic_error("A1")] * 4, False)]  # #274
         for answers, taken in cases:
             for cmd, event in (("set_favorite", "favorite_result"), ("delete_asset", "delete_result")):
                 with self.subTest(cmd=cmd, answers=len(answers), taken=taken):
