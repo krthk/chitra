@@ -146,6 +146,25 @@ class ReplacedSessionTests(unittest.TestCase):
         self._assert_session_ended()
         self.assertFalse(self.new_lib.all.get_at_calls)
 
+    def test_a_sign_in_just_after_a_refusal_ends_the_session_still_syncs(self) -> None:
+        # The refusal ends the old session; the user signs in again before the sync stops,
+        # and the UI's sync_start finds the old sync still running.
+        report, signed_in = self.srv._report_refused, []
+
+        def report_then_sign_in(session: Any, exc: Exception) -> bool:
+            ended = report(session, exc)
+            if not signed_in:
+                signed_in.append(True)
+                self._sign_in_again()
+                self.srv.handle_command({"id": 3, "cmd": "sync_start", "mode": "incremental"})
+            return ended
+        self._refuse_crawl(lambda: None)
+        with patch.object(self.srv, "_report_refused", side_effect=report_then_sign_in):
+            self._sync()
+        self.assertEqual(self._states(), ["authenticated", "session_expired", "authenticated"])
+        self.assertTrue(self.new_lib.all.get_at_calls)  # synced under the new session
+        self.assertEqual(self.srv.db.count_zone_assets("PrimarySync"), len(self.assets))
+
     def test_a_paused_sync_refused_under_a_replaced_session_stays_paused(self) -> None:
         def pause_then_sign_in() -> None:
             self.srv.handle_command({"id": 3, "cmd": "sync_stop"})

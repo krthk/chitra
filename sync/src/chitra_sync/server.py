@@ -1718,14 +1718,13 @@ class SyncServer:
         if not _is_refusal(exc):
             return False
         session = getattr(exc, "chitra_session", self._sync_session)  # a discovery's own session
-        if self._report_refused(session, exc):
-            with self._state_lock:
-                self._sync_cancel.set()  # the session ended: ask iCloud nothing more under it
-            return True
+        self._report_refused(session, exc)
         with self._state_lock:
             if self._sync_cancel.is_set():  # paused, or already stopping for this
                 return True
             self._sync_cancel.set()
+            # A sign-in since (even one just after the report above) sent a sync_start that
+            # found this sync running and was dropped: run again for it.
             api, guard = session
             if self._api is not None and (self._api is not api or self._api_guard is not guard):
                 next_mode = self._sync_next_mode
