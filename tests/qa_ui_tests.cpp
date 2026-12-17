@@ -9896,7 +9896,7 @@ private slots:
         };
         const QByteArray script = QStringLiteral(
             "#!/usr/bin/env python3\n"
-            "import json, pathlib, shutil, sys, threading, time\n"
+            "import json, os, pathlib, shutil, sys, threading, time\n"
             "cache_dir = pathlib.Path(sys.argv[sys.argv.index('--cache-dir') + 1])\n"
             "gates = {'slow-prev': pathlib.Path(%1), 'slow-none': pathlib.Path(%2)}\n"
             "files = {'slow-prev': pathlib.Path(%3), 'slow-none': pathlib.Path(%4)}\n"
@@ -9918,7 +9918,11 @@ private slots:
             "    rel = f'display/00/00/{aid}.png'\n"
             "    dst = cache_dir / rel\n"
             "    dst.parent.mkdir(parents=True, exist_ok=True)\n"
-            "    shutil.copyfile(files[aid], dst)\n"
+            // Atomically, as the sidecar does: the viewer's read-ahead and its own request each
+            // deliver the photo, and the second copy mustn't truncate a file being decoded.
+            "    tmp = dst.with_name(f'{dst.name}.{threading.get_ident()}.tmp')\n"
+            "    shutil.copyfile(files[aid], tmp)\n"
+            "    os.replace(tmp, dst)\n"
             "    emit({'event': 'asset_ready', 'source_id': 'icloud', 'asset_id': aid, 'tier': 'display',\n"
             "          'cache_key': f'icloud|{aid}', 'rel_path': rel})\n"
             "for raw in sys.stdin:\n"
