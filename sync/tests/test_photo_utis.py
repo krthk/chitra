@@ -19,6 +19,10 @@ def _token(name: str) -> dict:
     return {"downloadURL": f"https://cvws.icloud-content.com/{name}", "size": 1000}
 
 
+def _fingerprint(name: str) -> dict:
+    return _field(f"fp-{name}")
+
+
 def _field(value: object) -> dict:
     return {"value": value}
 
@@ -33,8 +37,11 @@ def _asset(filename: str, uti: str, *, video: bool = False) -> PhotoAsset:
         "resOriginalHeight": _field(480),
         "resJPEGThumbRes": _field(_token("jpeg-thumb")),
         "resJPEGThumbFileType": _field("public.jpeg"),
+        "resJPEGThumbFingerprint": _fingerprint("thumb"),
         "resJPEGMedRes": _field(_token("jpeg-med")),
         "resJPEGMedFileType": _field("public.jpeg"),
+        "resJPEGMedFingerprint": _fingerprint("med"),
+        "resOriginalFingerprint": _fingerprint("original"),
     }
     if video:
         master_fields["resVidSmallRes"] = _field(_token("vid-small"))
@@ -72,7 +79,10 @@ class PhotoUtiTests(unittest.TestCase):
                 self.assertEqual(row.item_type, "image")
                 self.assertFalse(row.media_kinds & S.MEDIA_VIDEO)
                 self.assertEqual(row.duration_ms, 0)
-                self.assertTrue(row.thumb_checksum is not None)
+                self.assertEqual(
+                    (row.thumb_checksum, row.medium_checksum, row.edited_checksum, row.original_checksum),
+                    ("fp-thumb", "fp-med", "fp-med", "fp-original"),
+                )
                 self.assertIn("thumb", asset.versions)
                 self.assertIn("medium", asset.versions)
                 self.assertEqual(_url_for_tier(asset, row, "thumb"), "https://cvws.icloud-content.com/jpeg-thumb")
