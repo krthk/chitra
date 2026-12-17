@@ -542,5 +542,11 @@
   "Open application menu": "Abrir o menu da aplicação",
   "Preferences…": "Definições…",
   "About Chitra": "Acerca do Chitra",
-  "iCloud Photos for Linux": "Fotografias em iCloud para Linux"
+  "iCloud Photos for Linux": "Fotografias em iCloud para Linux",
+  "Sharing": "Partilha",
+  "File handed over when dragging a photo out": "Ficheiro entregue ao arrastar uma fotografia para fora",
+  "Automatic gives other apps the original when browsers and chat apps accept it (JPEG, PNG, GIF, WebP), else iCloud's JPEG version. JPEG always hands over iCloud's JPEG version, with your edits; on rare occasions iCloud supplies a HEIC instead, which keeps its own name. Original always hands over the original file, without edits. Videos are always handed over as they are.": "Automático entrega às outras apps o original quando os navegadores e as apps de conversa o aceitam (JPEG, PNG, GIF, WebP); caso contrário, a versão JPEG do iCloud. JPEG entrega sempre a versão JPEG do iCloud, com as suas edições; em casos raros, o iCloud fornece um HEIC em vez disso, que mantém o seu próprio nome. Original entrega sempre o ficheiro original, sem edições. Os vídeos são sempre entregues tal como estão.",
+  "Automatic": "Automático",
+  "JPEG": "JPEG",
+  "Original": "Original"
 }

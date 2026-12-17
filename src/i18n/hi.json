@@ -509,5 +509,11 @@
   "Open application menu": "ऐप्लिकेशन मेनू खोलें",
   "Preferences…": "प्राथमिकताएँ…",
   "About Chitra": "Chitra के बारे में",
-  "iCloud Photos for Linux": "Linux के लिए iCloud फ़ोटो"
+  "iCloud Photos for Linux": "Linux के लिए iCloud फ़ोटो",
+  "Sharing": "साझा करना",
+  "File handed over when dragging a photo out": "फ़ोटो को बाहर खींचने पर दी जाने वाली फ़ाइल",
+  "Automatic gives other apps the original when browsers and chat apps accept it (JPEG, PNG, GIF, WebP), else iCloud's JPEG version. JPEG always hands over iCloud's JPEG version, with your edits; on rare occasions iCloud supplies a HEIC instead, which keeps its own name. Original always hands over the original file, without edits. Videos are always handed over as they are.": "स्वचालित विकल्प अन्य ऐप्स को मूल फ़ाइल देता है जब ब्राउज़र और चैट ऐप्स उसे स्वीकार करते हैं (JPEG, PNG, GIF, WebP), अन्यथा iCloud का JPEG संस्करण। JPEG हमेशा आपके संपादनों के साथ iCloud का JPEG संस्करण देता है; कभी-कभार iCloud इसके बजाय HEIC देता है, जो अपना नाम बनाए रखता है। मूल हमेशा बिना संपादन के मूल फ़ाइल देता है। वीडियो हमेशा जैसे हैं वैसे ही दिए जाते हैं।",
+  "Automatic": "स्वचालित",
+  "JPEG": "JPEG",
+  "Original": "मूल"
 }
