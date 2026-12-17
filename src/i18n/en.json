@@ -397,5 +397,8 @@
   "Opens config.toml in your text editor": "Opens config.toml in your text editor",
   "This session has no config.toml.": "This session has no config.toml.",
   "Couldn't create %1. Diagnostics (D) has details.": "Couldn't create %1. Diagnostics (D) has details.",
-  "Couldn't open %1. Is there an app for text files?": "Couldn't open %1. Is there an app for text files?"
+  "Couldn't open %1. Is there an app for text files?": "Couldn't open %1. Is there an app for text files?",
+  "Viewer": "Viewer",
+  "Start videos muted": "Start videos muted",
+  "Videos and Live Photos open without sound. Muting or unmuting in the viewer still works until you quit.": "Videos and Live Photos open without sound. Muting or unmuting in the viewer still works until you quit."
 }

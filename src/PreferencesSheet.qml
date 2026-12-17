@@ -53,6 +53,11 @@ Item {
                 section: "icloud",
                 title: qsTr("Allow changes to iCloud"),
                 help: qsTr("Favorite photos, move them to Recently Deleted and add new ones. Off by default.")
+            },
+            "viewer.videos_start_muted": {
+                section: "viewer",
+                title: qsTr("Start videos muted"),
+                help: qsTr("Videos and Live Photos open without sound. Muting or unmuting in the viewer still works until you quit.")
             }
         }
     }
@@ -60,7 +65,8 @@ Item {
         const _lang = root.languageKey
         return [
             { id: "storage", title: qsTr("Storage") },
-            { id: "icloud", title: qsTr("iCloud") }
+            { id: "icloud", title: qsTr("iCloud") },
+            { id: "viewer", title: qsTr("Viewer") }
         ]
     }
     property int sectionIndex: 0

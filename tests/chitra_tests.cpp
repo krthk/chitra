@@ -2954,6 +2954,7 @@ private slots:
         QVERIFY(v.warnings.isEmpty());
         QCOMPARE(v.value("icloud.writes"), QVariant(false));
         QCOMPARE(v.value("cache.prepare_previews"), QVariant(true));
+        QCOMPARE(v.value("viewer.videos_start_muted"), QVariant(false));
         QVERIFY(v.value("cache.limit_gb").isNull()); // Auto
 
         const QString text = "# mine\n[icloud]\nwrites = true\n";

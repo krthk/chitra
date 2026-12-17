@@ -39,6 +39,10 @@ const QVector<Setting> &schema() {
         // The switch every iCloud write sits behind (F0.6). Off by default.
         {QStringLiteral("icloud.writes"), Type::Bool, false, 0, "CHITRA_ICLOUD_WRITES", false,
          "Allow changes to iCloud: favoriting, moving a photo to Recently Deleted, and adding photos."},
+        // Whether videos and Live Photos open without sound. The viewer's mute toggle still
+        // wins for the rest of the session.
+        {QStringLiteral("viewer.videos_start_muted"), Type::Bool, false, 0, "CHITRA_VIDEOS_START_MUTED", true,
+         "Start videos and Live Photos muted. The viewer's mute button still works."},
     };
     return settings;
 }

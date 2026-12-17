@@ -397,5 +397,8 @@
   "Opens config.toml in your text editor": "Åbner config.toml i din teksteditor",
   "This session has no config.toml.": "Denne session har ingen config.toml.",
   "Couldn't create %1. Diagnostics (D) has details.": "Kunne ikke oprette %1. Diagnostik (D) har detaljer.",
-  "Couldn't open %1. Is there an app for text files?": "Kunne ikke åbne %1. Er der en app til tekstfiler?"
+  "Couldn't open %1. Is there an app for text files?": "Kunne ikke åbne %1. Er der en app til tekstfiler?",
+  "Viewer": "Fremviser",
+  "Start videos muted": "Start videoer uden lyd",
+  "Videos and Live Photos open without sound. Muting or unmuting in the viewer still works until you quit.": "Videoer og Live Photos åbner uden lyd. Slå lyden fra eller til i fremviseren virker stadig, indtil du afslutter."
 }
