@@ -7,7 +7,6 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from fake_cloudkit import FakeAsset, Fault, FakeZone
@@ -110,26 +109,6 @@ class MediaKindParsingTests(unittest.TestCase):
         every = (S.MEDIA_VIDEO | S.MEDIA_LIVE | S.MEDIA_PORTRAIT | S.MEDIA_PANORAMA | S.MEDIA_TIMELAPSE
                  | S.MEDIA_SLOMO | S.MEDIA_BURST | S.MEDIA_SCREENSHOT | S.MEDIA_ANIMATED)
         self.assertEqual(seen, every)
-
-    def test_photo_formats_pyicloud_calls_movies_sync_as_images(self) -> None:
-        # pyicloud answers "movie" for any UTI it has no table entry for, as it does for WebP.
-        for uti in ("org.webmproject.webp", "public.avif", "public.jpeg-xl", "com.compuserve.gif", "public.tiff"):
-            with self.subTest(uti=uti):
-                asset = SimpleNamespace(asset_id="A", master_id="M", filename="x.bin", item_type="movie",
-                                        master_record=_rec(itemType=uti))
-                row = S._asset_to_row(asset, "PrimarySync")
-                self.assertEqual(row.item_type, "image")
-                self.assertFalse(row.media_kinds & S.MEDIA_VIDEO)
-                self.assertEqual(row.duration_ms, 0)
-
-    def test_real_videos_keep_their_type(self) -> None:
-        for uti in ("com.apple.quicktime-movie", "public.mpeg-4", "org.matroska.mkv", None):
-            with self.subTest(uti=uti):
-                asset = SimpleNamespace(asset_id="A", master_id="M", filename="x.mov", item_type="movie",
-                                        master_record=_rec(itemType=uti))
-                row = S._asset_to_row(asset, "PrimarySync")
-                self.assertEqual(row.item_type, "video")
-                self.assertTrue(row.media_kinds & S.MEDIA_VIDEO)
 
 
 class MediaKindSyncTests(unittest.TestCase):

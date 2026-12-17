@@ -43,6 +43,7 @@ from pyicloud.exceptions import (
 )
 from pyicloud.services.photos.constants import AlbumTypeEnum, DirectionEnum
 from pyicloud.services.photos.exceptions import PhotosAuthError, PhotosRateLimited
+from pyicloud.services.photos.service import PhotoAsset
 
 from .db import (
     ALBUM_RELATIONS_ZONE_KEY,
@@ -272,28 +273,22 @@ def _normalize_item_type(raw_type: Any) -> str:
     return "image"
 
 
-# pyicloud calls every asset it cannot place a "movie", so photo formats missing from its
-# UTI table (and whose extension it does not list) sync as videos. These UTIs are photos.
-_IMAGE_UTIS = frozenset({
-    "org.webmproject.webp",
-    "public.avif",
-    "public.jpeg-xl",
-    "com.compuserve.gif",
-    "public.tiff",
-    "com.microsoft.bmp",
-    "public.jpeg-2000",
-    "com.adobe.photoshop-image",
-})
-
-
-def _asset_item_type(asset: Any, master_rec: Any) -> str:
-    """"image" or "video" for an asset: pyicloud's answer, unless the master's UTI is a known photo format."""
-    item_type = _normalize_item_type(getattr(asset, "item_type", "image"))
-    if item_type == "video":
-        for field in ("itemType", "resOriginalFileType"):
-            if str(_field_val(master_rec, field, "") or "").strip().lower() in _IMAGE_UTIS:
-                return "image"
-    return item_type
+# pyicloud calls every asset it cannot place a "movie", and then offers its video resources
+# (no "thumb"/"medium" JPEGs), so photo formats missing from its UTI table synced and
+# downloaded as videos (#275). Teach it these photo UTIs once, on the class that every
+# library, album and Shared Stream asset (a PhotoAsset subclass) reads them from.
+_PHOTO_UTI_EXTENSIONS = {
+    "org.webmproject.webp": ".WEBP",
+    "public.avif": ".AVIF",
+    "public.jpeg-xl": ".JXL",
+    "com.compuserve.gif": ".GIF",
+    "public.tiff": ".TIFF",
+    "com.microsoft.bmp": ".BMP",
+    "public.jpeg-2000": ".JP2",
+    "com.adobe.photoshop-image": ".PSD",
+}
+PhotoAsset.ITEM_TYPES.update(dict.fromkeys(_PHOTO_UTI_EXTENSIONS, "image"))
+PhotoAsset.FILE_TYPE_EXTENSIONS.update(_PHOTO_UTI_EXTENSIONS)
 
 
 def _extract_record_download_url(record: Any, field_name: str) -> str | None:
@@ -566,7 +561,7 @@ def _asset_to_row(asset: Any, zone_name: str, source_id: str = "icloud") -> Asse
     width = int(dims[0] or 0) if len(dims) >= 2 else 0
     height = int(dims[1] or 0) if len(dims) >= 2 else 0
 
-    item_type = _asset_item_type(asset, master_rec)
+    item_type = _normalize_item_type(getattr(asset, "item_type", "image"))
     is_fav = bool(_field_val(asset_rec, "isFavorite", False))
     is_hidden = bool(_field_val(asset_rec, "isHidden", False))
     is_deleted = bool(_field_val(asset_rec, "isDeleted", False))
@@ -3938,7 +3933,7 @@ class SyncServer:
         asset_rec = getattr(asset, "asset_record", None)
         if not asset_rec:
             return []
-        is_video = _asset_item_type(asset, getattr(asset, "master_record", None) or {}) == "video"
+        is_video = _normalize_item_type(getattr(asset, "item_type", "image")) == "video"
         fields = (
             ("resVidMedRes", "resVidFullRes", "resVidSmallRes")
             if is_video
