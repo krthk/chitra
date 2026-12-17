@@ -482,5 +482,8 @@
   "Automatic gives other apps the original when browsers and chat apps accept it (JPEG, PNG, GIF, WebP), else iCloud's JPEG version. JPEG always hands over iCloud's JPEG version, with your edits; on rare occasions iCloud supplies a HEIC instead, which keeps its own name. Original always hands over the original file, without edits. Videos are always handed over as they are.": "「自動」會在瀏覽器和聊天 App 接受時（JPEG、PNG、GIF、WebP）向其他 App 提供原始檔，否則提供 iCloud 的 JPEG 版本。「JPEG」一律提供包含您編輯內容的 iCloud JPEG 版本；在極少數情況下 iCloud 會改為提供 HEIC 檔案，並保留其本身的名稱。「原始檔」一律提供未經編輯的原始檔案。影片一律依原樣提供。",
   "Automatic": "自動",
   "JPEG": "JPEG",
-  "Original": "原始檔"
+  "Original": "原始檔",
+  "View": "檢視",
+  "Grid view at startup": "啟動時的格狀檢視",
+  "The view Chitra opens in. Keys 1-4 switch views afterwards without changing this.": "Chitra 開啟時使用的檢視。之後按 1-4 鍵切換檢視不會變更此設定。"
 }

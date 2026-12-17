@@ -416,5 +416,8 @@
   "Automatic gives other apps the original when browsers and chat apps accept it (JPEG, PNG, GIF, WebP), else iCloud's JPEG version. JPEG always hands over iCloud's JPEG version, with your edits; on rare occasions iCloud supplies a HEIC instead, which keeps its own name. Original always hands over the original file, without edits. Videos are always handed over as they are.": "Automatique transmet l’original aux autres apps lorsque les navigateurs et les apps de messagerie l’acceptent (JPEG, PNG, GIF, WebP), sinon la version JPEG d’iCloud. JPEG transmet toujours la version JPEG d’iCloud, avec vos modifications ; dans de rares cas, iCloud fournit plutôt un fichier HEIC, qui conserve son propre nom. Original transmet toujours le fichier original, sans modifications. Les vidéos sont toujours transmises telles quelles.",
   "Automatic": "Automatique",
   "JPEG": "JPEG",
-  "Original": "Original"
+  "Original": "Original",
+  "View": "Affichage",
+  "Grid view at startup": "Affichage de la grille au démarrage",
+  "The view Chitra opens in. Keys 1-4 switch views afterwards without changing this.": "L'affichage dans lequel Chitra s'ouvre. Les touches 1-4 changent ensuite d'affichage sans modifier ce réglage."
 }
