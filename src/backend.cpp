@@ -526,8 +526,11 @@ ThumbImageProvider *Backend::createImageProvider() {
                 this,
                 [this, sourceId, assetId, tier, highPriority] {
                     // The viewer's read-ahead (the only normal-priority display request) is a
-                    // guess: when nothing can download, it has no failure to report.
-                    if (tier == CacheTier::Display && !highPriority && !downloadCanArrive(tier))
+                    // guess: none when nothing can download (no failure to report), and none
+                    // for a neighbour the viewer has moved away from since it was asked for.
+                    if (tier == CacheTier::Display && !highPriority
+                        && (!downloadCanArrive(tier) || !m_imageProvider
+                            || !m_imageProvider->wantsReadAhead(sourceId, assetId)))
                         return;
                     requestAssetFromSource(sourceId, assetId, tier, highPriority);
                 },
@@ -1984,6 +1987,7 @@ void Backend::openViewerAt(int flatIndex) {
     cancelActiveViewportThumbs();
     m_viewerOpen = true;
     m_viewerIndex = flatIndex;
+    m_viewerStepDirection = 1;
     m_focusedIndex = flatIndex;
 
     const GridAsset &a = m_rowModel.assetRef(flatIndex);
@@ -2167,7 +2171,8 @@ void Backend::readViewerNeighboursAhead() {
     if (!current || !m_imageProvider || !m_mapViewerAssets.isEmpty())
         return;
     QVector<ThumbImageProvider::DisplayPrefetch> neighbours;
-    for (const int delta : {1, -1}) {
+    // The way the user is stepping first: with large images only that one fits.
+    for (const int delta : {m_viewerStepDirection, -m_viewerStepDirection}) {
         const int i = m_viewerIndex + delta;
         if (!m_rowModel.isLoaded(i))
             continue;
@@ -2292,6 +2297,7 @@ void Backend::requestViewerOriginal() {
 void Backend::stepViewer(int delta) {
     if (!m_viewerOpen)
         return;
+    m_viewerStepDirection = delta < 0 ? -1 : 1;
     if (!m_mapViewerAssets.isEmpty()) {
         const int next = qBound(0, m_viewerIndex + delta, int(m_mapViewerAssets.size()) - 1);
         if (next == m_viewerIndex)

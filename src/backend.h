@@ -701,6 +701,7 @@ private:
     QTimer m_budgetTimer;
     QTimer m_noticeTimer;
     QTimer m_viewerPrefetchTimer; // reads the neighbours ahead once the viewer settles
+    int m_viewerStepDirection = 1; // +1 or -1: the way the user last stepped
     QThreadPool m_ioPool;
     std::unique_ptr<CatalogLoader> m_loader;
     int m_loadGeneration = 0;

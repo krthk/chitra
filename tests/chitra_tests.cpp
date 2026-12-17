@@ -1386,6 +1386,45 @@ private slots:
         QCOMPARE(decoded.colorSpace(), QColorSpace(QColorSpace::SRgb));
     }
 
+    // F1.2: the viewer's read-ahead decides from the header whether a neighbour fits beside
+    // the photo on screen, so the estimate must match the decoded image, whatever its shape,
+    // EXIF rotation, scaling and aspect mode.
+    void cacheManagerEstimatesTheBytesItDecodes() {
+        QTemporaryDir dir;
+        QList<QString> files;
+        for (const QSize &size : {QSize(400, 300), QSize(300, 400), QSize(120, 90)}) {
+            const QString png = dir.filePath(QStringLiteral("%1x%2.png").arg(size.width()).arg(size.height()));
+            QVERIFY(writeTestImage(png, QColor(40, 120, 200), size.width(), size.height()));
+            files << png;
+        }
+        QByteArray jpeg;
+        {
+            QBuffer buf(&jpeg);
+            QVERIFY(buf.open(QIODevice::WriteOnly));
+            QVERIFY(zoomPattern(400, 240).save(&buf, "JPEG", 90));
+        }
+        for (int exif : {1, 6, 8}) {
+            const QString path = dir.filePath(QStringLiteral("o%1.jpg").arg(exif));
+            QVERIFY(write(path, jpegWithExifOrientation(jpeg, exif)));
+            files << path;
+        }
+        for (const QString &file : std::as_const(files)) {
+            for (const QSize &target : {QSize(), QSize(200, 200), QSize(250, 100), QSize(1000, 1000)}) {
+                for (Qt::AspectRatioMode mode : {Qt::KeepAspectRatioByExpanding, Qt::KeepAspectRatio}) {
+                    const QImage img = chitra::CacheManager::decodeImage(file, target, mode);
+                    QVERIFY(!img.isNull());
+                    QVERIFY2(chitra::CacheManager::decodedBytes(file, target, mode) == img.sizeInBytes(),
+                             qPrintable(QStringLiteral("%1 at %2x%3, mode %4")
+                                            .arg(QFileInfo(file).fileName())
+                                            .arg(target.width())
+                                            .arg(target.height())
+                                            .arg(int(mode))));
+                }
+            }
+        }
+        QCOMPARE(chitra::CacheManager::decodedBytes(dir.filePath("missing.png"), QSize(200, 200)), qint64(-1));
+    }
+
     void cacheManagerDecodesAWebPOriginal() {
         // WebP photos sync as photos (#275); the viewer and exports decode them through this path.
         // qt6-imageformats is a runtime dependency, so the plugin must exist.
@@ -4882,7 +4921,9 @@ private slots:
         QVERIFY2(thumbs <= P::kMinThumbBudgetBytes && thumbs > P::kMinThumbBudgetBytes - 480000,
                  qPrintable(QString::number(thumbs)));
 
-        // A new tile size drops what was decoded for the old one.
+        // A new tile size drops what was decoded for the old one, also under a revision that
+        // is percent-encoded ("%2B" isn't read as a placeholder when the cache key is made).
+        QVERIFY(requestImage(provider.get(), "thumb/icloud%7Cp1?r=a%2Bb", QSize(300, 300))->errorString().isEmpty());
         backend.setThumbnailViewport(10, 120);
         QCOMPARE(provider->thumbnailCacheBytes(), qint64(0));
         auto again = requestImage(provider.get(), "thumb/icloud%7Cp0?r=0", QSize(120, 120));
@@ -5091,6 +5132,13 @@ private slots:
         backend.stepViewer(1); // p8: p9 is on disk, p7 isn't
         expected += QStringList{"fetch display p8 high", "fetch display p7 normal"};
         QTRY_COMPARE(displayCommands(mark), expected);
+        // A read-ahead download still on its way to the sidecar when the viewer closes is
+        // dropped. With no events run, the pool's request for p6 waits until after the close.
+        chitra::LightAsset p6;
+        p6.sourceId = "icloud";
+        p6.assetId = "p6";
+        provider->prefetchDisplay("image://chitra/display/icloud%7Cp8?r=0", {{"image://chitra/display/icloud%7Cp6?r=0", p6}});
+        QThread::msleep(200);
         backend.closeViewer();
         QCOMPARE(provider->displayCacheBytes(), qint64(0));
         QTest::qWait(300); // past the settle delay: nothing more is asked for
@@ -5178,13 +5226,15 @@ private slots:
     }
 
     // F1.2: with images so big that only two fit in the viewer cache, the read-ahead
-    // keeps the next photo beside the one on screen and doesn't read the previous one,
-    // which would push the photo on screen out of memory.
+    // keeps the photo the user is stepping towards beside the one on screen, and doesn't
+    // read the one behind, which would push either out of memory.
     void viewerReadAheadKeepsThePhotoOnScreenWhenImagesAreLarge() {
         QTemporaryDir dir;
         auto opts = backendOptions(dir);
         QDir().mkpath(opts.dataDir);
         const QSize big(2600, 2000); // 20.8 MB decoded: under half the 48 MiB cache
+        // b4 is a little taller, so the cache's size tells whether it is in memory.
+        const auto sizeOf = [&](int i) { return i == 4 ? QSize(2600, 2010) : big; };
         const auto colorOf = [](int i) { return QColor::fromHsv(i * 60, 220, 230); };
         {
             chitra::CatalogDb db(QDir(opts.dataDir).filePath("catalog.db"));
@@ -5199,10 +5249,10 @@ private slots:
                 a.filename = a.assetId + ".png";
                 a.localDay = 20260301;
                 a.captureEpochMs = 1772366400000LL - i * 1000;
-                a.width = big.width();
-                a.height = big.height();
+                a.width = sizeOf(i).width();
+                a.height = sizeOf(i).height();
                 const QString png = dir.filePath(a.assetId + ".png");
-                QVERIFY(writeTestImage(png, colorOf(i), big.width(), big.height()));
+                QVERIFY(writeTestImage(png, colorOf(i), a.width, a.height));
                 files.insert(a.assetId, png);
                 assets.push_back(a);
             }
@@ -5218,16 +5268,26 @@ private slots:
         backend.openViewer(2);
         QVERIFY(requestImage(provider.get(), "display/icloud%7Cb2?r=0", big)->errorString().isEmpty());
         QTRY_COMPARE(provider->displayCacheBytes(), 2 * imageBytes);
-        // b3 is the one in memory; b1, b4 and b0 come from disk, here turned black.
-        for (int i : {0, 1, 3, 4}) {
-            QVERIFY(writeTestImage(QDir(dir.filePath("cache")).filePath(chitra::CacheManager::shardedRelPath(
-                                       chitra::CacheTier::Display, QString("icloud|b%1").arg(i), "png")),
-                                   Qt::black, big.width(), big.height()));
-        }
+        // b3 is the one read ahead: its file on disk, here turned black, isn't read again.
+        const auto paintDisplayFile = [&](int i, const QColor &color) {
+            return writeTestImage(QDir(dir.filePath("cache")).filePath(chitra::CacheManager::shardedRelPath(
+                                      chitra::CacheTier::Display, QString("icloud|b%1").arg(i), "png")),
+                                  color, sizeOf(i).width(), sizeOf(i).height());
+        };
+        QVERIFY(paintDisplayFile(3, Qt::black));
+        backend.stepViewer(1);
         auto next = requestImage(provider.get(), "display/icloud%7Cb3?r=0", big);
         QCOMPARE(next->textureFactory()->image().pixelColor(10, 10).rgb(), colorOf(3).rgb());
-        auto previous = requestImage(provider.get(), "display/icloud%7Cb1?r=0", big);
-        QCOMPARE(previous->textureFactory()->image().pixelColor(10, 10).rgb(), QColor(Qt::black).rgb());
+        // Stepping forward, b4 comes in beside b3 and takes the place of b2, the one behind,
+        // which isn't read back (that would push b3 or b4 out).
+        const qint64 b4Bytes = qint64(sizeOf(4).width()) * sizeOf(4).height() * 4;
+        QTRY_COMPARE(provider->displayCacheBytes(), imageBytes + b4Bytes);
+        QVERIFY(paintDisplayFile(4, Qt::black));
+        QVERIFY(paintDisplayFile(2, Qt::black));
+        auto ahead = requestImage(provider.get(), "display/icloud%7Cb4?r=0", big);
+        QCOMPARE(ahead->textureFactory()->image().pixelColor(10, 10).rgb(), colorOf(4).rgb());
+        auto behind = requestImage(provider.get(), "display/icloud%7Cb2?r=0", big);
+        QCOMPARE(behind->textureFactory()->image().pixelColor(10, 10).rgb(), QColor(Qt::black).rgb());
         backend.closeViewer();
     }
 

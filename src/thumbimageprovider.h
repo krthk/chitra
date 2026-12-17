@@ -59,18 +59,21 @@ public:
     qint64 displayCacheBytes() const;
 
     // Neighbour read-ahead (F1.2). Once the viewer settles on the photo at `currentUrl`, the
-    // backend names its next and previous photos, each with the URL the viewer will ask for
-    // it by. One at a time, behind every other image, each is decoded from the disk cache at
-    // the size the viewer last asked for, so stepping onto it shows it at once. One that
-    // isn't on disk is only fetched, at normal priority; the read-ahead never cancels
-    // anything. A decode is kept only if the viewer is still on the same photo at the same
-    // size, and only if it fits beside the photo on screen and the other neighbour, so it
-    // never evicts them. Each call replaces the pair; call with none to drop it.
+    // backend names its neighbours, the one the user is stepping towards first, each with
+    // the URL the viewer will ask for it by. One at a time, behind every other image, each
+    // is decoded from the disk cache at the size the viewer last asked for, so stepping
+    // onto it shows it at once. One that isn't on disk is only fetched, at normal priority;
+    // the read-ahead never cancels anything. A decode is kept only if the viewer is still on
+    // the same photo at the same size, and only if it fits beside the photo on screen (and,
+    // for the second, beside the first), so it never evicts them. Each call replaces the
+    // pair; call with none to drop it.
     struct DisplayPrefetch {
         QString url;
         LightAsset asset;
     };
     void prefetchDisplay(const QString &currentUrl, const QVector<DisplayPrefetch> &neighbours);
+    // Whether the asset is one of the pair, so a fetch it asked for is still worth sending.
+    bool wantsReadAhead(const QString &sourceId, const QString &assetId);
 
     struct ResponseState;
 
@@ -121,7 +124,7 @@ private:
     QSize m_viewerRequestSize;             // the size the viewer last asked a display image at
     quint64 m_prefetchGen = 0;             // bumped whenever the pair is replaced or dropped
     QString m_prefetchCurrent;             // image id of the photo on screen
-    QVector<DisplayPrefetch> m_prefetchPair; // next, then previous
+    QVector<DisplayPrefetch> m_prefetchPair; // ahead, then behind
     int m_prefetchNext = 0;                // the next of the pair to read
     bool m_prefetchRunning = false;        // a read is queued or running on the pool
 };

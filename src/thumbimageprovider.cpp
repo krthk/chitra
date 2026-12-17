@@ -15,6 +15,7 @@
 #include "catalogdb.h"
 #include "regiondecoder.h"
 
+#include <algorithm>
 #include <functional>
 
 namespace chitra {
@@ -311,10 +312,10 @@ QSize targetSizeFor(CacheTier tier, const QSize &requestedSize) {
 }
 
 QString memKeyFor(const ImageId &id, const QSize &targetSize) {
+    // One arg() call: a later one would read a percent-encoded revision (%2B) as a placeholder.
     return QStringLiteral("%1|%2|%3|%4x%5")
-        .arg(id.tierStr, id.key, id.queryPart)
-        .arg(targetSize.width())
-        .arg(targetSize.height());
+        .arg(id.tierStr, id.key, id.queryPart, QString::number(targetSize.width()),
+             QString::number(targetSize.height()));
 }
 
 // The id Qt hands the provider for `url` (QQuickPixmap drops the scheme and host).
@@ -433,6 +434,13 @@ void ThumbImageProvider::prefetchDisplay(const QString &currentUrl,
     startPrefetchLocked();
 }
 
+bool ThumbImageProvider::wantsReadAhead(const QString &sourceId, const QString &assetId) {
+    QMutexLocker lock(&m_prefetchMutex);
+    return std::any_of(m_prefetchPair.cbegin(), m_prefetchPair.cend(), [&](const DisplayPrefetch &n) {
+        return n.asset.sourceId == sourceId && n.asset.assetId == assetId;
+    });
+}
+
 void ThumbImageProvider::startPrefetchLocked() {
     if (m_prefetchRunning || m_prefetchNext >= m_prefetchPair.size())
         return;
@@ -463,17 +471,18 @@ void ThumbImageProvider::runPrefetch() {
     startPrefetchLocked();
 }
 
-// Bytes to keep beside the neighbour cached as `memKey`: the photo on screen
-// and the pair's other neighbour, if in the viewer cache, each marked recently used so an
-// insert evicts older photos first. A photo on screen still loading is counted as the
-// biggest the cache takes. Called with m_prefetchMutex and m_memMutex held.
+// Bytes to keep beside the neighbour cached as `memKey`: the photo on screen and, for
+// the neighbour behind, the one ahead (the way the user is stepping wins), if in the viewer
+// cache, each marked recently used so an insert evicts older photos first. A photo on
+// screen still loading is counted as the biggest the cache takes. Called with
+// m_prefetchMutex and m_memMutex held.
 qint64 ThumbImageProvider::keptBesidePrefetchLocked(const QString &memKey, const QSize &target) {
     const QImage *current = m_displayCache.object(memKeyFor(parseImageId(m_prefetchCurrent), target));
     qint64 kept = current ? current->sizeInBytes() : m_displayCache.maxCost() / 2;
     for (const DisplayPrefetch &n : std::as_const(m_prefetchPair)) {
         const QString key = memKeyFor(parseImageId(imageIdForUrl(n.url)), target);
         if (key == memKey)
-            continue;
+            break;
         if (const QImage *img = m_displayCache.object(key))
             kept += img->sizeInBytes();
     }
