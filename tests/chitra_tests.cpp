@@ -2,6 +2,12 @@
 #include <QClipboard>
 #include <QAbstractItemModelTester>
 #include <QColorSpace>
+#include <QDBusConnection>
+#include <QDBusError>
+#include <QDBusMessage>
+#include <QDBusMetaType>
+#include <QDBusObjectPath>
+#include <QDBusVirtualObject>
 #include <QDir>
 #include <QDirIterator>
 #include <QElapsedTimer>
@@ -59,6 +65,7 @@
 #include "cli.h"
 #include "demo.h"
 #include "filepicker.h"
+#include "portalfilepicker.h"
 #include "guiwatchdog.h"
 #include <QResource>
 #include "basemap.h"
@@ -234,6 +241,67 @@ public:
         else
             emit cancelled();
     }
+};
+
+// xdg-desktop-portal's FileChooser as a test answers it, on the session bus under a name of
+// its own, so no real portal (and no real dialog) is ever involved. Until start() there is no
+// portal at all; without a file chooser it answers as xdg-desktop-portal does when no backend
+// for the desktop provides one.
+class FakePortal : public QDBusVirtualObject {
+public:
+    // A per-process name, apart from parallel test runs. Empty without a session bus.
+    static QString serviceName() {
+        if (!QDBusConnection::sessionBus().isConnected())
+            return {};
+        return QStringLiteral("org.chitra.Test.Portal.p%1").arg(QCoreApplication::applicationPid());
+    }
+
+    explicit FakePortal(const QString &service)
+        : m_service(service),
+          m_bus(QDBusConnection::connectToBus(QDBusConnection::SessionBus, QStringLiteral("fake-") + service)) {}
+    ~FakePortal() override {
+        m_bus.unregisterObject(QStringLiteral("/org/freedesktop/portal/desktop"));
+        m_bus.unregisterService(m_service);
+        QDBusConnection::disconnectFromBus(m_bus.name());
+    }
+
+    bool start() {
+        return m_bus.registerService(m_service)
+            && m_bus.registerVirtualObject(QStringLiteral("/org/freedesktop/portal/desktop"), this);
+    }
+
+    bool fileChooser = true;
+    uint response = 0; // 0 picked, 1 cancelled
+    QStringList uris;
+    QList<QDBusMessage> calls;
+
+    QString introspect(const QString &) const override { return {}; }
+    bool handleMessage(const QDBusMessage &message, const QDBusConnection &connection) override {
+        if (message.interface() != QLatin1String("org.freedesktop.portal.FileChooser"))
+            return false;
+        if (!fileChooser) {
+            connection.send(message.createErrorReply(
+                QDBusError::UnknownMethod, QStringLiteral("No such interface “org.freedesktop.portal.FileChooser”")));
+            return true;
+        }
+        calls << message;
+        const QVariantMap options = qdbus_cast<QVariantMap>(message.arguments().value(2));
+        const QString sender = message.service().mid(1).replace(QLatin1Char('.'), QLatin1Char('_'));
+        const QString request = QStringLiteral("/org/freedesktop/portal/desktop/request/%1/%2")
+                                    .arg(sender, options.value(QStringLiteral("handle_token")).toString());
+        connection.send(message.createReply(QVariant::fromValue(QDBusObjectPath(request))));
+        QDBusMessage answer = QDBusMessage::createSignal(request, QStringLiteral("org.freedesktop.portal.Request"),
+                                                         QStringLiteral("Response"));
+        answer << response << QVariantMap{{QStringLiteral("uris"), uris}};
+        connection.send(answer);
+        return true;
+    }
+
+    QVariantMap options(int call) const { return qdbus_cast<QVariantMap>(calls.at(call).arguments().value(2)); }
+
+private:
+    QString m_service;
+    QDBusConnection m_bus;
 };
 
 chitra::Backend::Options backendOptions(const QTemporaryDir &dir) {
@@ -2070,6 +2138,107 @@ private slots:
         QCOMPARE(backend.viewerTotalCount(), 3);
         QCOMPARE(backend.viewerIndex(), 1);
         QCOMPARE(viewerKey(), key(6));
+    }
+
+    // #183: the portal is told which window to open its dialog over. On X11 that is the
+    // window's id in hex; Wayland would need an xdg-foreign handle (see portalParentWindow).
+    void portalParentWindowNamesTheX11Window() {
+        QCOMPARE(chitra::portalParentWindow("xcb", 0x3a00007), QString("x11:3a00007"));
+        QCOMPARE(chitra::portalParentWindow("xcb", 0), QString());
+        QCOMPARE(chitra::portalParentWindow("wayland", 42), QString());
+        QCOMPARE(chitra::portalParentWindow("offscreen", 42), QString());
+    }
+
+    // #183: against a stand-in portal. With no portal, or a portal without a file chooser
+    // backend, the picker says what to install; it then cancels and picks normally once one
+    // is there, without restarting the app.
+    void portalPickerExplainsAMissingPortalAndRecovers() {
+        const QString service = FakePortal::serviceName();
+        if (service.isEmpty())
+            QSKIP("no session bus");
+        QTemporaryDir dir;
+        chitra::PortalFilePicker picker(QDBusConnection::sessionBus(), service);
+        QSignalSpy failed(&picker, &chitra::FilePicker::failed);
+        QSignalSpy cancelled(&picker, &chitra::FilePicker::cancelled);
+        QSignalSpy saved(&picker, &chitra::FilePicker::savePathPicked);
+        const auto explainsTheFix = [](const QString &message) {
+            return message.contains("xdg-desktop-portal ") && message.contains("xdg-desktop-portal-gtk")
+                && !message.contains("org.freedesktop");
+        };
+
+        picker.pickDirectory("Choose Export Folder");
+        QTRY_COMPARE(failed.size(), 1);
+        QVERIFY2(explainsTheFix(failed.at(0).at(0).toString()), qPrintable(failed.at(0).at(0).toString()));
+
+        FakePortal portal(service);
+        portal.fileChooser = false;
+        QVERIFY(portal.start());
+        picker.saveFile("Export Original", "a.jpg");
+        QTRY_COMPARE(failed.size(), 2);
+        QVERIFY2(explainsTheFix(failed.at(1).at(0).toString()), qPrintable(failed.at(1).at(0).toString()));
+
+        // A backend is installed; the user tries again.
+        portal.fileChooser = true;
+        portal.response = 1;
+        picker.saveFile("Export Original", "a.jpg");
+        QTRY_COMPARE(cancelled.size(), 1);
+        portal.response = 0;
+        portal.uris = {QUrl::fromLocalFile(dir.filePath("a.jpg")).toString()};
+        picker.saveFile("Export Original", "a.jpg");
+        QTRY_COMPARE(saved.size(), 1);
+        QCOMPARE(saved.at(0).at(0).toString(), dir.filePath("a.jpg"));
+        QCOMPARE(failed.size(), 2);
+        QCOMPARE(cancelled.size(), 1);
+
+        QCOMPARE(portal.calls.size(), 2);
+        const QDBusMessage &call = portal.calls.last();
+        QCOMPARE(call.member(), QString("SaveFile"));
+        QCOMPARE(call.arguments().value(1).toString(), QString("Export Original"));
+        QCOMPARE(portal.options(1).value("current_name").toString(), QString("a.jpg"));
+        QCOMPARE(portal.options(1).value("modal").toBool(), true);
+    }
+
+    // #183, export's side: no portal leaves the selection unexported with the fix named, and
+    // exporting again once a portal is there writes the files.
+    void exportWithoutAPortalSaysWhatToInstallAndWorksOnRetry() {
+        const QString service = FakePortal::serviceName();
+        if (service.isEmpty())
+            QSKIP("no session bus");
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("photos") && QDir(dir.path()).mkpath("exports"));
+        {
+            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+            QVERIFY(QDir().mkpath(dir.filePath("data")) && db.open());
+            QVector<chitra::LightAsset> assets;
+            QHash<QString, QString> files;
+            for (const char *id : {"red", "blue"}) {
+                chitra::LightAsset a = lightAsset(id, 20261209, 1765000000000LL);
+                a.filename = QStringLiteral("%1.png").arg(id);
+                files.insert(a.assetId, dir.filePath("photos/" + a.filename));
+                QVERIFY(writeTestImage(files.value(a.assetId), id == QLatin1String("red") ? Qt::red : Qt::blue));
+                assets << a;
+            }
+            QVERIFY(fixtures::seedAssets(db, QStringLiteral("icloud"), assets, files));
+        }
+        FakePortal portal(service);
+        chitra::PortalFilePicker picker(QDBusConnection::sessionBus(), service);
+        chitra::Backend backend(backendOptions(dir), &picker);
+        QTRY_COMPARE(backend.totalCount(), 2);
+        backend.toggleSelected(0);
+        backend.toggleSelected(1);
+
+        backend.exportCurrentOrSelected();
+        QTRY_VERIFY2(backend.errorMessage().contains("xdg-desktop-portal"), qPrintable(backend.errorMessage()));
+        QVERIFY(QDir(dir.filePath("exports")).isEmpty());
+
+        QVERIFY(portal.start());
+        portal.uris = {QUrl::fromLocalFile(dir.filePath("exports")).toString()};
+        backend.exportCurrentOrSelected();
+        QTRY_COMPARE(QDir(dir.filePath("exports")).entryList(QDir::Files),
+                     QStringList({"blue.png", "red.png"}));
+        QCOMPARE(portal.calls.size(), 1);
+        QCOMPARE(portal.calls.first().member(), QString("OpenFile"));
+        QCOMPARE(portal.options(0).value("directory").toBool(), true);
     }
 
     void backendBatchExportHandlesDuplicateFilenames() {
@@ -5550,6 +5719,52 @@ private slots:
         QTest::qWait(50);
         QVERIFY(!QFile::exists(dir.filePath("upload.commands")));
         QCOMPARE(backend.totalCount(), 0);
+    }
+
+    // #183, import's side: Add Photos and Add Folder without a portal name the fix and send
+    // nothing; Add Photos again once a portal is there uploads the picked file.
+    void importWithoutAPortalSaysWhatToInstallAndWorksOnRetry() {
+        const QString service = FakePortal::serviceName();
+        if (service.isEmpty())
+            QSKIP("no session bus");
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString script = dir.filePath("upload.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        opts.autoStartICloud = true;
+        opts.syncExecutable = script;
+        QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
+        QVERIFY(write(dir.filePath("a.jpg"), tinyJpeg()));
+        const auto uploadedFiles = [&] {
+            QStringList out;
+            for (const QByteArray &line : readFile(script.left(script.size() - 3) + ".commands").split('\n')) {
+                const QJsonObject o = QJsonDocument::fromJson(line).object();
+                if (o.value("cmd").toString() == "upload")
+                    for (const QJsonValue &f : o.value("files").toArray())
+                        out << f.toObject().value("path").toString();
+            }
+            return out;
+        };
+
+        FakePortal portal(service);
+        chitra::PortalFilePicker picker(QDBusConnection::sessionBus(), service);
+        chitra::Backend backend(opts, &picker);
+        QTRY_VERIFY(backend.canUpload());
+        for (const bool folder : {false, true}) {
+            backend.clearNotice();
+            folder ? backend.uploads()->importFolder() : backend.uploads()->importFiles();
+            QTRY_VERIFY2(backend.errorMessage().contains("xdg-desktop-portal"), qPrintable(backend.errorMessage()));
+        }
+
+        QVERIFY(portal.start());
+        portal.uris = {QUrl::fromLocalFile(dir.filePath("a.jpg")).toString()};
+        backend.uploads()->importFiles();
+        QTRY_COMPARE(uploadedFiles().size(), 1);
+        QCOMPARE(portal.calls.size(), 1);
+        QCOMPARE(portal.options(0).value("multiple").toBool(), true);
     }
 
     // F0.4: config.toml is read at startup (after moving an old settings.ini's settings

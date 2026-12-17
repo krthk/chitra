@@ -2,18 +2,27 @@
 
 #pragma once
 
+#include <QDBusConnection>
 #include <QDBusObjectPath>
 #include <QDBusServiceWatcher>
 #include <QVariantMap>
+#include <qwindowdefs.h>
 
 #include "filepicker.h"
 
 namespace chitra {
 
+// The portal's parent_window for a window, so the dialog opens over Chitra: "x11:<hex id>"
+// on X11. Wayland needs an xdg-foreign export, which Qt offers only as private API, so it
+// gets "" and the portal places the dialog itself.
+QString portalParentWindow(const QString &platformName, WId window);
+
 class PortalFilePicker : public FilePicker {
     Q_OBJECT
 public:
     explicit PortalFilePicker(QObject *parent = nullptr);
+    // Tests talk to a fake portal of their own instead of the desktop's.
+    PortalFilePicker(const QDBusConnection &bus, const QString &service, QObject *parent = nullptr);
     ~PortalFilePicker() override;
 
     void pickDirectory(const QString &title) override;
@@ -29,6 +38,8 @@ private:
                       const QVariantMap &options, Mode mode);
     void cleanupPending(bool closeRemote = false);
 
+    QDBusConnection m_bus;
+    QString m_service;
     QDBusServiceWatcher m_watcher;
     QString m_pendingPath;
     Mode m_pendingMode = Mode::Directory;
