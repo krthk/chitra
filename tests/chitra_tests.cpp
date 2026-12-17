@@ -38,6 +38,7 @@
 #include <sqlite3.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <atomic>
 #include <cstdio>
 #include <unistd.h>
 
@@ -548,6 +549,36 @@ QByteArray syncUpsertSql(const QVector<SyncRow> &rows) {
     }
     return sql + "COMMIT;\n";
 }
+
+// Counts the database pages (SQLite page-cache hits and misses) that statements read on
+// connections opened while it exists: a deterministic measure of how many b-tree pages
+// a query walked, so a query that looks up every table row shows up without timing it.
+class PageReadCounter {
+public:
+    PageReadCounter() { sqlite3_auto_extension(reinterpret_cast<void (*)()>(&attach)); }
+    ~PageReadCounter() { sqlite3_cancel_auto_extension(reinterpret_cast<void (*)()>(&attach)); }
+    PageReadCounter(const PageReadCounter &) = delete;
+    PageReadCounter &operator=(const PageReadCounter &) = delete;
+    // Pages read since the last take().
+    qint64 take() { return s_pages.exchange(0); }
+
+private:
+    static int attach(sqlite3 *db, const char **, const void *) {
+        sqlite3_trace_v2(db, SQLITE_TRACE_STMT | SQLITE_TRACE_PROFILE, &trace, nullptr);
+        return SQLITE_OK;
+    }
+    // Resets the connection's counters when a statement starts and adds them up when it ends.
+    static int trace(unsigned type, void *, void *stmt, void *) {
+        sqlite3 *db = sqlite3_db_handle(static_cast<sqlite3_stmt *>(stmt));
+        int hit = 0, miss = 0, high = 0;
+        sqlite3_db_status(db, SQLITE_DBSTATUS_CACHE_HIT, &hit, &high, 1);
+        sqlite3_db_status(db, SQLITE_DBSTATUS_CACHE_MISS, &miss, &high, 1);
+        if (type == SQLITE_TRACE_PROFILE)
+            s_pages += hit + miss;
+        return 0;
+    }
+    static inline std::atomic<qint64> s_pages{0};
+};
 
 bool execSql(const QString &dbPath, const QByteArray &sql) {
     sqlite3 *db = nullptr;
@@ -4816,6 +4847,105 @@ private slots:
         QVERIFY2(streamMs < 15.0 && daysMs < 15.0 && countMs < 15.0,
                  qPrintable(QStringLiteral("album stream %1 ms, day counts %2 ms, count %3 ms")
                                 .arg(streamMs).arg(daysMs).arg(countMs)));
+    }
+
+    // #51: library views leave out Shared Albums. Testing each row's source_id made the
+    // startup counts look up every library row in the table, since their covering indexes
+    // have no source_id (at 300k, the geo count went from ~5 ms to ~200 ms). The counts must
+    // read about as many pages as a library without Shared Albums, and give the same numbers.
+    void libraryCountsSkipSharedAlbumsWithoutReadingEveryRow() {
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db");
+        {
+            chitra::CatalogDb schema(dbPath);
+            QVERIFY(schema.open());
+        }
+        // Library rows go in out of day and latitude order, as a synced library's do, so
+        // following an index visits the table's pages in no particular order. The Shared
+        // Albums share some of the library's days and have a day of their own.
+        QVERIFY(execSql(dbPath,
+            "BEGIN;"
+            "INSERT INTO sources (source_id, kind, label) VALUES ('icloud', 'icloud', 'iCloud Photos'),"
+            "  ('icloud_shared', 'icloud_shared', 'Shared Albums');"
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < 20000) "
+            "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, local_day, "
+            "  added_epoch_ms, is_favorite, is_hidden, is_deleted, has_adjustments, latitude, longitude, media_kinds) "
+            "SELECT 'icloud', printf('p%05d', i), 'PrimarySync', '', 1600000000000 + ((i * 7919) % 3000) * 86400000 + i, "
+            "  20200000 + (i * 7919) % 3000, 1700000000000 + i * 1000, i % 13 = 0, i % 97 = 0, i % 89 = 0, i % 17 = 0, "
+            "  CASE WHEN i % 3 != 0 THEN (i * 31) % 170 - 85.0 END, CASE WHEN i % 3 != 0 THEN (i * 17) % 350 - 175.0 END, "
+            "  (CASE WHEN i % 11 = 0 THEN 1 ELSE 0 END) | (CASE WHEN i % 7 = 0 THEN 2 ELSE 0 END) FROM n;"
+            "WITH RECURSIVE n(j) AS (SELECT 0 UNION ALL SELECT j + 1 FROM n WHERE j + 1 < 40) "
+            "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, local_day, "
+            "  added_epoch_ms, is_favorite, is_hidden, is_deleted, has_adjustments, latitude, longitude, media_kinds) "
+            "SELECT 'icloud_shared', printf('s%02d', j), 'SharedStream:s', '', 1600000000000 + j, "
+            "  CASE WHEN j < 30 THEN 20200000 + j * 5 ELSE 20209999 END, 1720000000000 + j, j % 4 = 0, 0, j = 39, "
+            "  j % 5 = 0, CASE WHEN j % 2 = 0 THEN 10.0 END, CASE WHEN j % 2 = 0 THEN 20.0 END, j % 3 FROM n;"
+            "COMMIT;"));
+
+        PageReadCounter pages;
+        chitra::CatalogDb db(dbPath);
+        QVERIFY(db.open());
+        struct Counts {
+            QVector<QPair<int, int>> days, favoriteDays, videoDays;
+            int all = 0, favorites = 0, videos = 0, recent = 0, edited = 0, geo = 0;
+            QVector<int> kinds;
+            qint64 pagesRead = 0;
+        };
+        auto read = [&] {
+            chitra::CatalogFilter favorites;
+            favorites.favoritesOnly = true;
+            chitra::CatalogFilter videos;
+            videos.mediaKinds = chitra::MediaVideo;
+            chitra::CatalogFilter recent;
+            recent.addedSinceMs = 1700000000000LL + 15000 * 1000;
+            chitra::CatalogFilter edited;
+            edited.editedOnly = true;
+            Counts c;
+            pages.take();
+            c.days = db.loadDayCounts({});
+            c.favoriteDays = db.loadDayCounts(favorites);
+            c.videoDays = db.loadDayCounts(videos);
+            c.all = db.countAssetsForFilter({});
+            c.favorites = db.countAssetsForFilter(favorites);
+            c.videos = db.countAssetsForFilter(videos);
+            c.recent = db.countAssetsForFilter(recent);
+            c.edited = db.countAssetsForFilter(edited);
+            c.geo = db.countGeoAssets();
+            c.kinds = db.countMediaKinds();
+            c.pagesRead = pages.take();
+            return c;
+        };
+        auto compare = [](const Counts &got, const Counts &want) {
+            QCOMPARE(got.days, want.days);
+            QCOMPARE(got.favoriteDays, want.favoriteDays);
+            QCOMPARE(got.videoDays, want.videoDays);
+            QCOMPARE(got.all, want.all);
+            QCOMPARE(got.favorites, want.favorites);
+            QCOMPARE(got.videos, want.videos);
+            QCOMPARE(got.recent, want.recent);
+            QCOMPARE(got.edited, want.edited);
+            QCOMPARE(got.geo, want.geo);
+            QCOMPARE(got.kinds, want.kinds);
+        };
+
+        const Counts withShared = read();
+        QVERIFY(execSql(dbPath, "DELETE FROM assets WHERE source_id = 'icloud_shared';"));
+        const Counts sharedEmpty = read();
+        QVERIFY(execSql(dbPath, "DELETE FROM sources WHERE source_id = 'icloud_shared';"));
+        const Counts library = read();
+
+        // The fixture exercises every count, and none of them includes a Shared Album photo.
+        QVERIFY(library.days.size() > 1000);
+        QVERIFY(library.favorites > 0 && library.videos > 0 && library.recent > 0 && library.edited > 0);
+        QVERIFY(library.geo > 0 && library.kinds.value(0) > 0 && library.kinds.value(1) > 0);
+        compare(withShared, library);
+        compare(sharedEmpty, library);
+
+        // Reading every library row costs tens of thousands of pages here; leaving out 40
+        // Shared Album photos costs a few pages per photo per count.
+        QVERIFY2(withShared.pagesRead < library.pagesRead + 4000,
+                 qPrintable(QStringLiteral("library counts read %1 pages with Shared Albums, %2 without")
+                                .arg(withShared.pagesRead).arg(library.pagesRead)));
     }
 
     // chitra-sync writes the catalog in transactions while the UI reads it. The image
