@@ -38,8 +38,10 @@ Cached photos remain available offline.
 - Cache thumbnails and download full-size media on demand. Automatic cache limits
   adapt to disk space; adjust them in Diagnostics (`D`).
 - Follow the live Omarchy theme in light or dark mode (and your desktop's
-  light/dark scheme and system locale on other Linux desktops). English and
-  Danish translations are included.
+  light/dark scheme and system locale on other Linux desktops). Translations are
+  included for Arabic, Chinese (Simplified & Traditional), Danish, Dutch,
+  English, French, German, Hindi, Italian, Japanese, Korean, Portuguese
+  (Portugal & Brazil), Russian, and Spanish.
 
 Chitra is built in C++17 and Qt 6 Quick, with a Python sidecar for iCloud access.
 It is designed for large libraries and refreshes on window focus or an explicit

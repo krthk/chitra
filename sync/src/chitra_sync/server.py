@@ -1054,7 +1054,8 @@ class SyncServer:
     def _emit_adp_blocked(self) -> None:
         self._auth_ready.clear()
         self._emit_auth_state({"event": "auth_state", "state": "adp_blocked", "apple_id": self._apple_id,
-                               "hint": "Advanced Data Protection blocked Photos web access."})
+                               "hint": "Advanced Data Protection blocked Photos web access.",
+                               "hint_code": "adp_blocked"})
 
     def _emit_session_expired(self) -> None:
         self._auth_ready.clear()
@@ -1545,7 +1546,7 @@ class SyncServer:
         return successor
 
     def _do_auth_resume(self, apple_id: str) -> None:
-        state, hint = "session_expired", ""
+        state, hint, hint_code = "session_expired", "", ""
         guard: SessionGuard | None = None
         try:
             resolved = apple_id or (self._load_apple_id() or "")
@@ -1572,7 +1573,9 @@ class SyncServer:
                 self._open_session(candidate, guard)
                 return
         except PyiCloudPCSTimeoutException as exc:
-            state, hint = "adp_blocked", redact_text(f"Advanced Data Protection web access timed out: {exc}")
+            state = "adp_blocked"
+            hint = redact_text(f"Advanced Data Protection web access timed out: {exc}")
+            hint_code = "adp_blocked"
         except PyiCloudConnectionException as exc:
             state = "offline"
             self._log(f"Offline during auth_resume: {exc}")
@@ -1582,12 +1585,17 @@ class SyncServer:
         if guard is not None and self._session_guard is not guard:
             return  # a newer sign-in took over while this one waited for the network
         self._auth_ready.clear()
-        self._emit_auth_state({"event": "auth_state", "state": state, "apple_id": self._apple_id, "hint": hint})
+        payload: dict[str, Any] = {"event": "auth_state", "state": state, "apple_id": self._apple_id, "hint": hint}
+        if hint_code:
+            payload["hint_code"] = hint_code
+        self._emit_auth_state(payload)
 
     def _do_auth_login(self, apple_id: str, password: str) -> None:
         if not apple_id or not password:
             self._auth_ready.clear()
-            self._emit_auth_state({"event": "auth_state", "state": "needs_login", "hint": "Apple ID and password required."})
+            self._emit_auth_state({"event": "auth_state", "state": "needs_login",
+                                   "hint": "Apple ID and password required.",
+                                   "hint_code": "credentials_required"})
             return
         self._apple_id = apple_id
         self._auth_ready.clear()
@@ -1608,26 +1616,32 @@ class SyncServer:
                 "state": "adp_blocked",
                 "apple_id": apple_id,
                 "hint": "Enable Settings → [Your Name] → iCloud → Access iCloud Data on the Web, then retry.",
+                "hint_code": "adp_web_access",
             })
             return
         except PyiCloudAccountLockedException:
-            self._emit({"event": "error", "code": "auth", "message": "This Apple Account is locked. Unlock it at iforgot.apple.com, then try again."})
+            self._emit({"event": "error", "code": "auth", "reason": "account_locked",
+                        "message": "This Apple Account is locked. Unlock it at iforgot.apple.com, then try again."})
             self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
             return
         except (PyiCloudSecurityKeyException, PyiCloudSecurityKeyTimeoutException):
-            self._emit({"event": "error", "code": "auth", "message": "Hardware security keys are not yet supported for iCloud sign-in."})
+            self._emit({"event": "error", "code": "auth", "reason": "security_keys_unsupported",
+                        "message": "Hardware security keys are not yet supported for iCloud sign-in."})
             self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
             return
         except PyiCloudServiceNotActivatedException:
-            self._emit({"event": "error", "code": "auth", "message": "iCloud Photos is not enabled on this Apple Account."})
+            self._emit({"event": "error", "code": "auth", "reason": "photos_not_enabled",
+                        "message": "iCloud Photos is not enabled on this Apple Account."})
             self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
             return
         except PyiCloudConnectionException:
-            self._emit({"event": "error", "code": "auth", "message": "Could not reach Apple's iCloud servers. Check your internet connection and retry."})
+            self._emit({"event": "error", "code": "auth", "reason": "icloud_unreachable",
+                        "message": "Could not reach Apple's iCloud servers. Check your internet connection and retry."})
             self._emit_auth_state({"event": "auth_state", "state": "offline", "apple_id": apple_id, "hint": ""})
             return
         except PyiCloudFailedLoginException:
-            self._emit({"event": "error", "code": "auth", "message": "Incorrect Apple Account email or password."})
+            self._emit({"event": "error", "code": "auth", "reason": "invalid_credentials",
+                        "message": "Incorrect Apple Account email or password."})
             self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
             return
         except Exception as exc:
@@ -1642,7 +1656,8 @@ class SyncServer:
             self._log(f"Could not save Apple ID: {exc}")
 
         if getattr(api, "requires_2sa", False) and not getattr(api, "requires_2fa", False):
-            self._emit({"event": "error", "code": "auth", "message": "Legacy two-step verification (2SA) is not supported. Upgrade your Apple Account to two-factor authentication (2FA)."})
+            self._emit({"event": "error", "code": "auth", "reason": "legacy_2sa_unsupported",
+                        "message": "Legacy two-step verification (2SA) is not supported. Upgrade your Apple Account to two-factor authentication (2FA)."})
             self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
             return
 
@@ -1658,6 +1673,7 @@ class SyncServer:
                     "state": "needs_2fa",
                     "apple_id": apple_id,
                     "hint": "Enter the 6-digit code sent to your trusted Apple device.",
+                    "hint_code": "enter_2fa_code",
                 })
             return
 
@@ -1668,16 +1684,23 @@ class SyncServer:
             api, guard = self._unverified_api, self._session_guard
         if api is None:
             self._auth_ready.clear()
-            self._emit_auth_state({"event": "auth_state", "state": "needs_login", "hint": "Sign in first."})
+            self._emit_auth_state({"event": "auth_state", "state": "needs_login",
+                                   "hint": "Sign in first.", "hint_code": "sign_in_first"})
             return
         try:
             ok = bool(api.validate_2fa_code(code))
             if not ok:
-                self._emit({"event": "error", "code": "auth", "message": "Invalid 2FA verification code."})
+                self._emit({"event": "error", "code": "auth", "reason": "invalid_2fa_code",
+                            "message": "Invalid 2FA verification code."})
                 self._emit_auth_state({"event": "auth_state", "state": "needs_2fa", "apple_id": self._apple_id, "hint": ""})
                 return
             if not getattr(api, "is_trusted_session", False):
                 api.trust_session()
+        except PyiCloudConnectionException:
+            self._emit({"event": "error", "code": "auth", "reason": "icloud_unreachable",
+                        "message": "Could not reach Apple's iCloud servers. Check your internet connection and retry."})
+            self._emit_auth_state({"event": "auth_state", "state": "needs_2fa", "apple_id": self._apple_id, "hint": ""})
+            return
         except (
             PyiCloudTrustedDeviceVerificationException,
             PyiCloudTrustedDevicePromptException,

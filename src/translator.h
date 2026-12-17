@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QDate>
+#include <QDateTime>
 #include <QFileSystemWatcher>
 #include <QHash>
 #include <QJsonValue>
@@ -29,8 +31,13 @@ public:
                       int n = -1) const override;
 
     static QString readLanguage(const QString &path);
+    static QString detectLanguageForLocale(const QLocale &locale, const QString &catalogDirectory);
     static QString pluralCategory(const QString &language, long long count);
     static QLocale formatLocale(const QString &language);
+    static bool yearPrecedesMonth(const QLocale &locale);
+    static QString formatYearMonth(const QLocale &locale, const QDate &date, bool full = false);
+    static QString formatYearMonthRange(const QLocale &locale, const QDate &start, const QDate &end, bool full = false);
+    Q_INVOKABLE QString formatYearMonth(const QDateTime &dateTime, bool full = false) const;
 
 signals:
     void changed();

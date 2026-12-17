@@ -3664,7 +3664,9 @@ private slots:
         auto *resetIface = QAccessible::queryAccessibleInterface(resetPreviews);
         QVERIFY(resetIface);
         QCOMPARE(resetIface->role(), QAccessible::Button);
-        QCOMPARE(resetIface->text(QAccessible::Name), QString("Reset Prepare previews in the background to its default"));
+        QCOMPARE(resetIface->text(QAccessible::Name),
+                 QCoreApplication::translate("PreferencesSheet", "Reset %1 to its default")
+                     .arg(QCoreApplication::translate("PreferencesSheet", "Prepare previews in the background")));
         QVERIFY(ui.snapshot("preferences-reset"));
 
         // Keyboard: back from the switch to its reset; Space resets it, the line goes, the
@@ -3726,8 +3728,9 @@ private slots:
         ui.openerWorks = false;
         openButton->forceActiveFocus(Qt::TabFocusReason);
         pressKey(ui.window, Qt::Key_Return);
-        QTRY_VERIFY2(footer->property("text").toString().contains("Couldn't open " + configPath),
-                     qPrintable(footer->property("text").toString()));
+        const QString expectedOpenErr = QCoreApplication::translate(
+            "chitra::Backend", "Couldn't open %1. Is there an app for text files?").arg(configPath);
+        QTRY_COMPARE(footer->property("text").toString(), expectedOpenErr);
         QCOMPARE(ui.openedUrls.size(), 2);
         QCOMPARE(QString::fromUtf8(saved()), chitra::config::defaultsText());
         QVERIFY(ui.snapshot("preferences-open-failed"));
@@ -4534,7 +4537,8 @@ private slots:
         QVERIFY(photoTile);
         QCOMPARE(named(photoTile, "tileMediaGlyph")->property("text").toString(), QString(QChar(0xe000)));
         QVERIFY(!named(photoTile, "tileKindBadge")->isVisible());
-        QVERIFY(findItem(liveTile, [](QQuickItem *i) { return i->isVisible() && i->property("text").toString() == "LIVE"; }));
+        const QString liveLabel = QCoreApplication::translate("Main", "LIVE");
+        QVERIFY(findItem(liveTile, [&](QQuickItem *i) { return i->isVisible() && i->property("text").toString() == liveLabel; }));
 
         // A video with a known runtime shows it beside its glyph, bottom-left,
         // inside the tile and clear of the favorite heart in the bottom-right corner.
@@ -8243,7 +8247,6 @@ private slots:
     void backForwardReturnsFromPlacesToThePhoto() {
         QFETCH(QString, language);
         QFETCH(bool, light);
-        const bool danish = language == QLatin1String("da");
         UiHarness ui;
         const auto failureShot = qScopeGuard([&] {
             if (QTest::currentTestFailed())
@@ -8268,7 +8271,7 @@ private slots:
         auto *viewerBack = named(ui.root, "viewerBackButton");
         QVERIFY(viewerBack);
         QCOMPARE(viewerBack->property("text").toString(),
-                 danish ? QString("Tilbage til Alle fotos") : QString("Back to All Photos"));
+                 QCoreApplication::translate("Main", "Back to All Photos"));
 
         // Its map in the info drawer goes to Places, which offers the way back to the photo.
         QTest::keyClick(ui.window, Qt::Key_I);
@@ -8278,7 +8281,8 @@ private slots:
         QVERIFY(!ui.backend->viewerOpen());
         QQuickItem *chip = nullptr;
         QTRY_VERIFY((chip = named(ui.root, "mapBackChip")) && chip->isVisible());
-        QCOMPARE(chip->property("text").toString(), danish ? QString("Tilbage til foto") : QString("Back to photo"));
+        QCOMPARE(chip->property("text").toString(),
+                 QCoreApplication::translate("Main", "Back to photo"));
         // Starts the top bar, before the heading: on the left, or the right in right-to-left.
         const QRectF chipRect = chip->mapRectToScene(QRectF(0, 0, chip->width(), chip->height()));
         auto *heading = named(ui.root, "mapHeading");
@@ -9914,7 +9918,7 @@ private slots:
         };
         const Case cases[] = {
             {"dark-da-ltr", "da", false, false, "Video er ikke cachet i offlinetilstand."},
-            {"light-ar-rtl", "ar", true, true, "Video not cached while offline."},
+            {"light-ar-rtl", "ar", true, true, "الفيديو غير مخزن مؤقتًا أثناء عدم الاتصال."},
         };
 
         for (const Case &c : cases) {

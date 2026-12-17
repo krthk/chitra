@@ -680,6 +680,8 @@ private:
     bool m_syncPaused = false;
 
     QString m_errorMessage;
+    bool m_errorFromICloud = false;
+    bool m_reformattingDates = false;
     QString m_noticeMessage;
     QStringList m_debugLogs;
 

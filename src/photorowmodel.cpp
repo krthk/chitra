@@ -1,6 +1,7 @@
 #include "photorowmodel.h"
 
 #include "heropicker.h"
+#include "translator.h"
 
 #include <QDate>
 #include <QDateTime>
@@ -628,7 +629,7 @@ QString PhotoRowModel::fullMonthLabel(int year, int month) const {
     if (cached != m_fullMonthLabelCache.constEnd())
         return cached.value();
     const QDate d(year, month, 1);
-    const QString label = d.isValid() ? QLocale().toString(d, QStringLiteral("MMMM yyyy")) : tr("Unknown Date");
+    const QString label = d.isValid() ? Translator::formatYearMonth(QLocale(), d, true) : tr("Unknown Date");
     m_fullMonthLabelCache.insert(ym, label);
     return label;
 }
@@ -922,7 +923,7 @@ QString PhotoRowModel::formatMonthLabel(int year, int month) const {
 
     const QDate bucketDate(year, month, 1);
     const QString label = bucketDate.isValid()
-        ? QLocale().toString(bucketDate, QStringLiteral("MMM yyyy"))
+        ? Translator::formatYearMonth(QLocale(), bucketDate, false)
         : QStringLiteral("?");
     m_monthLabelCache.insert(ym, label);
     return label;
