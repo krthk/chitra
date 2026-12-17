@@ -351,8 +351,8 @@
   "Discard Upload": "捨棄上傳",
   "Don’t add these files (Ctrl+Z)": "不要加入這些檔案（Ctrl+Z）",
   "iCloud didn’t accept this file.": "iCloud 未接受此檔案。",
-  "Import…": "輸入…",
-  "Import Folder…": "輸入資料夾…",
+  "Import…": "匯入…",
+  "Import Folder…": "匯入資料夾…",
   "%Ln files couldn’t be uploaded": {
     "other": "%Ln 個檔案無法上傳"
   },
