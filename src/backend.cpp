@@ -7,6 +7,7 @@
 #include <QPixmap>
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QDesktopServices>
 #include <QDir>
 #include <QEventLoopLocker>
 #include <QFile>
@@ -3639,16 +3640,52 @@ void Backend::setSetting(const QString &id, const QVariant &value) {
     const config::Setting *setting = config::find(id);
     if (!setting || (setting->env && !qEnvironmentVariable(setting->env).trimmed().isEmpty()))
         return;
+    // A reset (null) always reaches the file, even when the value in force is the default
+    // already: it removes a line that spells the default out.
+    const bool reset = value.isNull();
     if (id == QLatin1String("cache.limit_gb")) { // applies at once, as Diagnostics shows
-        setCacheLimitGb(value.isNull() ? 0 : qRound(value.toDouble()));
+        if (reset && cacheLimitGb() == 0)
+            saveSetting(id, QVariant()); // Auto already (limit_gb = 0)
+        else
+            setCacheLimitGb(reset ? 0 : qRound(value.toDouble()));
         return;
     }
-    const QVariant requested = value.isNull() ? setting->defaultValue : value;
+    const QVariant requested = reset ? setting->defaultValue : value;
     const QVariant wanted = setting->type == config::Type::Bool ? QVariant(requested.toBool())
                                                                  : QVariant(requested.toDouble());
-    if (wanted == m_config.value(id))
+    if (!reset && wanted == m_config.value(id))
         return;
     saveSetting(id, wanted == setting->defaultValue ? QVariant() : wanted);
+}
+
+void Backend::openConfigFile() {
+    if (!m_configWriter) {
+        emit configFileOpenFailed(tr("This session has no config.toml."));
+        return;
+    }
+    QPointer<Backend> self(this);
+    config::Writer *writer = m_configWriter.get(); // ~Backend waits for m_ioPool
+    m_ioPool.start([self, writer] {
+        QString error;
+        const config::Created created = writer->createDefaults(&error);
+        QMetaObject::invokeMethod(qApp, [self, created, error, path = writer->path()] {
+            if (!self)
+                return;
+            if (created == config::Created::Failed) {
+                self->appendDebugLog(error);
+                emit self->configFileOpenFailed(tr("Couldn't create %1. Diagnostics (D) has details.").arg(path));
+                return;
+            }
+            if (created == config::Created::New)
+                self->appendDebugLog(QStringLiteral("Created %1 with every setting at its default").arg(path));
+            // On the GUI thread, as QDesktopServices expects: it only hands the URL on.
+            const QUrl url = QUrl::fromLocalFile(path);
+            if (!(self->m_opts.openUrl ? self->m_opts.openUrl(url) : QDesktopServices::openUrl(url))) {
+                self->appendDebugLog(QStringLiteral("Couldn't open %1: no app took it").arg(path));
+                emit self->configFileOpenFailed(tr("Couldn't open %1. Is there an app for text files?").arg(path));
+            }
+        }, Qt::QueuedConnection);
+    });
 }
 
 void Backend::saveSetting(const QString &id, const QVariant &value) {

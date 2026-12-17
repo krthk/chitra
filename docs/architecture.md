@@ -445,7 +445,13 @@ parsing, validation and saving all read it. Precedence is **environment variable
   once, and the environment variable overriding it) and saves through
   `backend.setSetting`, the same path as above. Labels, help and sections live in the
   sheet, since translations need literal strings; a UI test checks every schema entry
-  has its row.
+  has its row. A setting away from its default, and a section with one, offer a reset
+  (built from the schema too), which sends `setSetting(id, null)`: that always removes
+  the line, even one that spells out the default. *Open config file* (Q34) runs
+  `config::Writer::createDefaults` on the I/O pool, under the save lock: a missing file
+  is written beside its place and `link()`ed in, so it appears whole and never replaces
+  a file (one that appears meanwhile included); then the GUI thread hands the URL to
+  `QDesktopServices` (`Options::openUrl` in tests).
 - **Moving from `settings.ini`.** At startup, user settings an older Chitra kept in
   `settings.ini` move into `config.toml` once: keys the file doesn't set yet are added,
   and each leaves `settings.ini` only after the file holding it is saved (a line the user

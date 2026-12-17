@@ -449,6 +449,9 @@ struct UiHarness {
     // without Hyprland. Omarchy sets 0.4, and the touchpad recordings were made there.
     // Use a factor other than 1: init waits until the theme has read it.
     qreal hyprlandTouchpadScrollFactor = 0;
+    // What the app asked to open in another app (config.toml); nothing is really opened.
+    QList<QUrl> openedUrls;
+    bool openerWorks = true;
 
     ~UiHarness() {
         if (backend) {
@@ -514,6 +517,10 @@ struct UiHarness {
         options.sampleLibrary = chitra::demo::findSampleLibrary(QCoreApplication::applicationDirPath());
         options.demo = demo;
         options.openSignIn = openSignIn;
+        options.openUrl = [this](const QUrl &url) {
+            openedUrls << url;
+            return openerWorks;
+        };
         backend = std::make_unique<chitra::Backend>(options, &picker);
         modelTester = std::make_unique<QAbstractItemModelTester>(
             backend->rowModel(), QAbstractItemModelTester::FailureReportingMode::QtTest);
@@ -2933,6 +2940,138 @@ private slots:
                 click(ui.window, named(ui.root, "preferencesCloseButton"));
             QTRY_VERIFY2(!dialog->property("visible").toBool(), qPrintable(QString::number(route)));
         }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #279: a reset for each setting away from its default and for its section, by keyboard
+    // and mouse, removing the lines and keeping the rest of config.toml; none for a setting
+    // the environment sets. "Open config file" creates a missing file from defaultsText()
+    // and hands it to the opener (a stub here), and says so when that fails.
+    void preferencesResetAndOpenConfig_data() {
+        preferencesSheet_data();
+    }
+
+    void preferencesResetAndOpenConfig() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        const bool rtl = language == "ar";
+        const QByteArray savedEnv = qgetenv("CHITRA_ICLOUD_WRITES");
+        qputenv("CHITRA_ICLOUD_WRITES", "1");
+        const auto restoreEnv = qScopeGuard([&] {
+            if (savedEnv.isNull())
+                qunsetenv("CHITRA_ICLOUD_WRITES");
+            else
+                qputenv("CHITRA_ICLOUD_WRITES", savedEnv);
+        });
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init(QString::fromLatin1(QTest::currentDataTag()), language, light, seedMultiYearCatalog));
+        const QString configPath = ui.dir.filePath("config/chitra/config.toml");
+        const auto saved = [&] { QFile f(configPath); return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray(); };
+        {
+            QFile config(configPath);
+            QVERIFY(config.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QVERIFY(config.write("# mine\n[cache]\nlimit_gb = 12\nprepare_previews = false # off\n\n"
+                                 "# writes\n[icloud]\nwrites = false\n") > 0);
+        }
+        QTRY_COMPARE(ui.backend->cacheLimitGb(), 12);
+
+        pressKey(ui.window, Qt::Key_Comma, Qt::ControlModifier);
+        auto *dialog = ui.window->findChild<QObject *>("preferencesDialog");
+        QTRY_VERIFY(dialog && dialog->property("opened").toBool());
+        auto *sheet = named(ui.root, "preferencesSheet");
+        auto *sections = named(ui.root, "preferencesSections");
+        QTRY_VERIFY(sections->hasActiveFocus());
+        settle(ui.window);
+        auto *resetLimit = named(ui.root, "settingReset_cache.limit_gb");
+        auto *resetPreviews = named(ui.root, "settingReset_cache.prepare_previews");
+        auto *resetSection = named(ui.root, "preferencesResetSection");
+        auto *previews = named(ui.root, "settingToggle_cache.prepare_previews");
+        auto *autoBox = named(ui.root, "settingAuto_cache.limit_gb");
+        QVERIFY(resetLimit && resetPreviews && resetSection && previews && autoBox);
+        QTRY_VERIFY(resetLimit->isVisible());
+        QVERIFY(resetPreviews->isVisible());
+        QVERIFY(resetSection->isVisible());
+        // Between the title and the control, mirrored in RTL.
+        QCOMPARE(resetPreviews->mapToScene(QPointF()).x() < previews->mapToScene(QPointF()).x(), !rtl);
+        auto *resetIface = QAccessible::queryAccessibleInterface(resetPreviews);
+        QVERIFY(resetIface);
+        QCOMPARE(resetIface->role(), QAccessible::Button);
+        QCOMPARE(resetIface->text(QAccessible::Name), QString("Reset Prepare previews in the background to its default"));
+        QVERIFY(ui.snapshot("preferences-reset"));
+
+        // Keyboard: back from the switch to its reset; Space resets it, the line goes, the
+        // rest stays, the switch has the focus, and the restart label still says when.
+        previews->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Backtab, Qt::ShiftModifier);
+        QTRY_VERIFY(resetPreviews->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Space);
+        QTRY_COMPARE(saved(), QByteArray("# mine\n[cache]\nlimit_gb = 12\n\n# writes\n[icloud]\nwrites = false\n"));
+        QTRY_VERIFY(previews->property("on").toBool());
+        QVERIFY(!resetPreviews->isVisible());
+        QVERIFY(previews->hasActiveFocus());
+        QVERIFY(named(ui.root, "settingRestartNote_cache.prepare_previews")->isVisible());
+
+        // Mouse: the cache limit is back to Auto at once.
+        click(ui.window, resetLimit);
+        QTRY_COMPARE(ui.backend->cacheLimitGb(), 0);
+        QTRY_VERIFY(autoBox->property("on").toBool());
+        QTRY_COMPARE(saved(), QByteArray("# mine\n[cache]\n\n# writes\n[icloud]\nwrites = false\n"));
+        QVERIFY(!resetLimit->isVisible());
+        QVERIFY(!resetSection->isVisible()); // nothing left to reset here
+
+        // The section's reset, by keyboard: first after the sections, Return resets them all
+        // and the focus goes to the first setting.
+        click(ui.window, previews);
+        click(ui.window, autoBox);
+        QTRY_VERIFY(saved().contains("prepare_previews = false"));
+        QTRY_VERIFY(saved().contains("limit_gb = "));
+        QTRY_VERIFY(resetSection->isVisible());
+        sections->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Tab);
+        QTRY_VERIFY(resetSection->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE(saved(), QByteArray("# mine\n[cache]\n\n# writes\n[icloud]\nwrites = false\n"));
+        QTRY_COMPARE(ui.backend->cacheLimitGb(), 0);
+        QVERIFY(!resetSection->isVisible());
+        QTRY_VERIFY(autoBox->hasActiveFocus());
+        QVERIFY(dialog->property("opened").toBool()); // Return didn't close the sheet
+
+        // iCloud: the environment sets writes, so neither it nor the section offers a reset.
+        click(ui.window, named(ui.root, "preferencesSection_icloud"));
+        QTRY_COMPARE(sheet->property("sectionIndex").toInt(), 1);
+        settle(ui.window);
+        QVERIFY(named(ui.root, "settingLockedNote_icloud.writes")->isVisible());
+        QVERIFY(!named(ui.root, "settingReset_icloud.writes")->isVisible());
+        QVERIFY(!resetSection->isVisible());
+
+        // Open config file, with none there: created from defaultsText(), then opened.
+        QVERIFY(QFile::remove(configPath));
+        auto *openButton = named(ui.root, "preferencesOpenConfig");
+        auto *footer = named(ui.root, "preferencesFooterNote");
+        QVERIFY(openButton && footer);
+        const QString footerText = footer->property("text").toString();
+        click(ui.window, openButton);
+        QTRY_COMPARE(ui.openedUrls.size(), 1);
+        QCOMPARE(ui.openedUrls.first(), QUrl::fromLocalFile(configPath));
+        QCOMPARE(QString::fromUtf8(saved()), chitra::config::defaultsText());
+        // By keyboard, with no app to take it: the footer says so until the sheet closes.
+        ui.openerWorks = false;
+        openButton->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY2(footer->property("text").toString().contains("Couldn't open " + configPath),
+                     qPrintable(footer->property("text").toString()));
+        QCOMPARE(ui.openedUrls.size(), 2);
+        QCOMPARE(QString::fromUtf8(saved()), chitra::config::defaultsText());
+        QVERIFY(ui.snapshot("preferences-open-failed"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        pressKey(ui.window, Qt::Key_Comma, Qt::ControlModifier);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QCOMPARE(footer->property("text").toString(), footerText);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

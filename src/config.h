@@ -70,6 +70,14 @@ Values load(const QString &path, const QString &iniPath);
 // can't be read.
 QString readText(const QString &path, QString *error = nullptr);
 
+enum class Created { New, Existed, Failed };
+
+// Writes bytes to a new file at path, which appears whole, with the permissions a save
+// gives a new file. Never replaces anything: a file already there, even one that appears
+// while this runs, is left as it is (Existed). A symlink to nothing (dotfiles) gets its
+// target created, as a save would. Failed sets error.
+Created createFile(const QString &path, const QByteArray &bytes, QString *error);
+
 // Saves settings changed in the app, off the GUI thread. set() records the newest value
 // per setting; flush() writes everything recorded so far through a temporary file and
 // rename, so an interrupted save leaves the previous file whole. Concurrent flushes are
@@ -86,6 +94,9 @@ public:
     // load(path, iniPath) after saving what is pending, serialised with saves. Values
     // still waiting to be saved count over what the file says.
     Values reload();
+    // For "Open config file" (Q34): createFile(path, defaultsText()), serialised with
+    // saves so neither replaces the other's file. Values still pending are saved into it.
+    Created createDefaults(QString *error);
 
 private:
     bool flushLocked(QString *error);

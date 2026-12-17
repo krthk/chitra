@@ -388,5 +388,14 @@
   "Storage": "Storage",
   "Takes effect the next time Chitra starts.": "Takes effect the next time Chitra starts.",
   "iCloud": "iCloud",
-  "Couldn't save the setting to config.toml. Diagnostics (D) has details.": "Couldn't save the setting to config.toml. Diagnostics (D) has details."
+  "Couldn't save the setting to config.toml. Diagnostics (D) has details.": "Couldn't save the setting to config.toml. Diagnostics (D) has details.",
+  "Reset all": "Reset all",
+  "Reset all %1 settings to their defaults": "Reset all %1 settings to their defaults",
+  "Reset": "Reset",
+  "Reset %1 to its default": "Reset %1 to its default",
+  "Open config file": "Open config file",
+  "Opens config.toml in your text editor": "Opens config.toml in your text editor",
+  "This session has no config.toml.": "This session has no config.toml.",
+  "Couldn't create %1. Diagnostics (D) has details.": "Couldn't create %1. Diagnostics (D) has details.",
+  "Couldn't open %1. Is there an app for text files?": "Couldn't open %1. Is there an app for text files?"
 }

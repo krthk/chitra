@@ -388,5 +388,14 @@
   "Storage": "Lager",
   "Takes effect the next time Chitra starts.": "Træder i kraft, næste gang Chitra starter.",
   "iCloud": "iCloud",
-  "Couldn't save the setting to config.toml. Diagnostics (D) has details.": "Kunne ikke gemme indstillingen i config.toml. Diagnostik (D) har detaljer."
+  "Couldn't save the setting to config.toml. Diagnostics (D) has details.": "Kunne ikke gemme indstillingen i config.toml. Diagnostik (D) har detaljer.",
+  "Reset all": "Nulstil alle",
+  "Reset all %1 settings to their defaults": "Nulstil alle indstillinger under %1 til standard",
+  "Reset": "Nulstil",
+  "Reset %1 to its default": "Nulstil %1 til standard",
+  "Open config file": "Åbn konfigurationsfil",
+  "Opens config.toml in your text editor": "Åbner config.toml i din teksteditor",
+  "This session has no config.toml.": "Denne session har ingen config.toml.",
+  "Couldn't create %1. Diagnostics (D) has details.": "Kunne ikke oprette %1. Diagnostik (D) har detaljer.",
+  "Couldn't open %1. Is there an app for text files?": "Kunne ikke åbne %1. Er der en app til tekstfiler?"
 }
