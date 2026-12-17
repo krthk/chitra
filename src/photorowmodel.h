@@ -123,6 +123,13 @@ public:
     // The photo at the locator's date or the next older one, using only the day skeleton
     // when that day hasn't loaded yet; -1 when the view is empty.
     int indexNear(const AssetLocator &locator) const;
+    // Go to date: the first photo in grid order of the oldest day on or after localDay
+    // (yyyymmdd). When every dated photo is older, the newest one, and *earlier is set.
+    // Undated photos never match; -1 when the view has no dated photo. Reads only the day
+    // skeleton, so it answers before a startup load has finished.
+    int indexOnOrAfterDay(int localDay, bool *earlier = nullptr) const;
+    // The local_day of a photo from the day skeleton, loaded or not; 0 when out of range.
+    int localDayAt(int flatIndex) const;
     // Linear scan; prefer findAsset.
     Q_INVOKABLE int indexForKey(const QString &compositeKey) const;
     GridRow rowAt(int row) const;

@@ -13,6 +13,7 @@
         <file alias="WheelScroller.qml">WheelScroller.qml</file>
         <file alias="InfoPanel.qml">InfoPanel.qml</file>
         <file alias="PreferencesSheet.qml">PreferencesSheet.qml</file>
+        <file alias="GoToDateSheet.qml">GoToDateSheet.qml</file>
         <file>glyphs/media.ttf</file>
         <file alias="chitra.svg">../share/chitra.svg</file>
     </qresource>

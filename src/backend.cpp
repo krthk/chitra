@@ -32,6 +32,7 @@
 #include <limits>
 
 #include "cli.h"
+#include "datequery.h"
 #include "demo.h"
 #include "dragout.h"
 #include "memorytuning.h"
@@ -945,6 +946,8 @@ void Backend::reloadCatalog(ReloadKind kind) {
         m_pendingReload = ReloadKind::None;
         m_loadInFlight = true;
         m_snapshotComplete = false;
+        if (!std::exchange(m_awaitingFirstPart, true))
+            emit viewLoadingChanged();
         m_loader->startFullLoad(m_loadGeneration, currentFilter(), m_rowModel.newCutoffEpochMs(), m_recentSinceMs);
         return;
     }
@@ -999,6 +1002,8 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
         applyCounts(msg.counts, true);
         reconcileFavoriteWrite();
         rebuildSummariesIfActive();
+        m_awaitingFirstPart = false;
+        emit viewLoadingChanged();
         if (m_navPending.active)
             resolveNavPending(m_snapshotComplete);
         else
@@ -1008,8 +1013,11 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
     case CatalogLoader::Message::Kind::Chunk: {
         m_rowModel.fillLoaded(msg.from, std::move(msg.chunk));
         // Focus moved onto a photo that hadn't loaded yet (End, a scrubber jump): it has a key now.
-        if (!m_focused.isValid() && m_rowModel.isLoaded(m_focusedIndex))
+        // Tell the Info panel and the favorite/delete targets, which saw no photo then.
+        if (!m_focused.isValid() && m_rowModel.isLoaded(m_focusedIndex)) {
             m_focused = m_rowModel.locatorAt(m_focusedIndex);
+            emit focusChanged();
+        }
         resolveNavPending(false);
         break;
     }
@@ -1040,6 +1048,8 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
         break;
     case CatalogLoader::Message::Kind::Failed:
         m_loadInFlight = false;
+        if (std::exchange(m_awaitingFirstPart, false))
+            emit viewLoadingChanged();
         appendDebugLog(QStringLiteral("Catalog read failed: %1").arg(msg.error));
         if (m_favoriteAcknowledged)
             clearFavoriteWrite();
@@ -2672,7 +2682,6 @@ int Backend::jumpToYearMonth(int year, int month) {
             break;
         }
     }
-    prioritizeViewport(row, qMin(rowCount - 1, row + 12));
     return row;
 }
 
@@ -2688,8 +2697,59 @@ int Backend::jumpToYear(int year) {
             break;
         }
     }
-    prioritizeViewport(row, qMin(rowCount - 1, row + 12));
     return row;
+}
+
+QVariantMap Backend::describeDate(const QString &text) const {
+    const QLocale locale;
+    const DateQuery query = parseDateQuery(text, locale);
+    return {{QStringLiteral("valid"), query.isValid()},
+            {QStringLiteral("error"), query.kind == DateQuery::Unrecognized || query.kind == DateQuery::Invalid},
+            {QStringLiteral("text"), describeDateQuery(query, locale)}};
+}
+
+bool Backend::goToDate(const QString &text) {
+    const QLocale locale;
+    const DateQuery query = parseDateQuery(text, locale);
+    if (!query.isValid() || m_awaitingFirstPart)
+        return false;
+    // The last jump's notice no longer applies. A new one waits while an error (an export's
+    // failures) is up: it would replace the error unread.
+    if (!m_dateNotice.isEmpty() && m_noticeMessage == m_dateNotice) {
+        m_noticeTimer.stop();
+        m_noticeMessage.clear();
+        emit noticeChanged();
+    }
+    const auto notify = [this](const QString &message) {
+        m_dateNotice = message;
+        if (m_errorMessage.isEmpty() && m_exportFailures.isEmpty())
+            setNotice(message);
+    };
+    bool earlier = false;
+    const int index = m_rowModel.indexOnOrAfterDay(query.firstLocalDay(), &earlier);
+    if (index < 0) {
+        notify(tr("No photos here have a date."));
+        return true;
+    }
+    recordNavigation();
+    // Years and Months have no single photo to focus: open the day, as a month card does.
+    if (m_gridGranularity == QLatin1String("years") || m_gridGranularity == QLatin1String("months"))
+        setGridGranularity(QStringLiteral("days"));
+    setFocusedIndex(index);
+    int row = m_rowModel.rowForAssetIndex(index);
+    if (row > 0 && m_rowModel.rowAt(row - 1).isHeader)
+        --row; // the day's heading at the top
+    // The grid prioritises the thumbnails it then shows (viewportPrioTimer), as after any jump.
+    emit navigationPositionRequested(row, 0, 0, true);
+
+    const int day = m_rowModel.localDayAt(index);
+    if (day < query.firstLocalDay() || day > query.lastLocalDay()) {
+        const QString landed = locale.toString(QDate(day / 10000, day / 100 % 100, day % 100), QLocale::LongFormat);
+        const QString asked = describeDateQuery(query, locale);
+        notify(earlier ? tr("No photos from %1 or later. Showing the closest earlier day, %2.").arg(asked, landed)
+                       : tr("No photos from %1. Showing the next day with photos, %2.").arg(asked, landed));
+    }
+    return true;
 }
 
 void Backend::setGridGranularity(const QString &granularity) {
@@ -3955,6 +4015,9 @@ NavEntry Backend::captureNav() const {
     } else {
         e.top = viewportTopLocator();
         e.focus = m_focused;
+        // Focus on a photo still loading: its day, at the day's first photo, until it has a key.
+        if (!e.focus.isValid() && m_focusedIndex >= 0 && m_focusedIndex < m_rowModel.totalAssets())
+            e.focus = {QString(), m_rowModel.localDayAt(m_focusedIndex), std::numeric_limits<qint64>::max()};
         e.topYear = m_viewportYear;
         e.topMonth = m_viewportMonth;
         // Left again before the restored position landed: keep the one still on its way.
@@ -4098,7 +4161,7 @@ void Backend::resolveNavPending(bool loadDone) {
         if (compressed) {
             // Years/Months summarise the whole snapshot: wait for all of it.
             if (loadDone) {
-                emit navigationPositionRequested(-1, p.topYear, p.topMonth);
+                emit navigationPositionRequested(-1, p.topYear, p.topMonth, false);
                 p.scrolled = true;
             }
         } else {
@@ -4111,7 +4174,7 @@ void Backend::resolveNavPending(bool loadDone) {
                 if (row > 0 && m_rowModel.rowAt(row - 1).isHeader)
                     --row; // the day's heading, as it was on screen
             }
-            emit navigationPositionRequested(row, 0, 0);
+            emit navigationPositionRequested(row, 0, 0, false);
             p.scrolled = true;
         }
     }

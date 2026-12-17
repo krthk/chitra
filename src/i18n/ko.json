@@ -422,5 +422,16 @@
   "Videos and Live Photos open without sound. If you mute or unmute in the viewer, that choice lasts until you quit.": "비디오와 Live Photos가 소리 없이 열립니다. 뷰어에서 소리를 끄거나 켜면 그 선택은 종료할 때까지 유지됩니다.",
   "View": "보기",
   "Grid view at startup": "시작 시 그리드 보기",
-  "The view Chitra opens in. Keys 1-4 switch views afterwards without changing this.": "Chitra가 처음 열릴 때의 보기입니다. 이후 1-4 키로 보기를 바꿔도 이 설정은 바뀌지 않습니다."
+  "The view Chitra opens in. Keys 1-4 switch views afterwards without changing this.": "Chitra가 처음 열릴 때의 보기입니다. 이후 1-4 키로 보기를 바꿔도 이 설정은 바뀌지 않습니다.",
+  "Go to Date": "날짜로 이동",
+  "Go to a date": "날짜로 이동",
+  "Date": "날짜",
+  "Go": "이동",
+  "%1 has no day %2": "%1에는 %2일이 없습니다",
+  "Months run from 1 to 12": "월은 1부터 12까지입니다",
+  "There is no year 0": "0년은 없습니다",
+  "A year, month or day, like 2019, Jul 2019 or 14 July 2019": "연도, 월 또는 일(예: 2019, 2019-07, 2019-07-14)",
+  "No photos here have a date.": "여기에는 날짜가 있는 사진이 없습니다.",
+  "No photos from %1 or later. Showing the closest earlier day, %2.": "%1 이후의 사진이 없습니다. 가장 가까운 이전 날짜(%2)를 표시합니다.",
+  "No photos from %1. Showing the next day with photos, %2.": "%1의 사진이 없습니다. 사진이 있는 다음 날짜(%2)를 표시합니다."
 }

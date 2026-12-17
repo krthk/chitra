@@ -488,5 +488,16 @@
   "Videos and Live Photos open without sound. If you mute or unmute in the viewer, that choice lasts until you quit.": "视频和实况照片打开时没有声音。如果你在查看器中静音或取消静音，该选择会保留到退出为止。",
   "View": "视图",
   "Grid view at startup": "启动时的网格视图",
-  "The view Chitra opens in. Keys 1-4 switch views afterwards without changing this.": "Chitra 打开时使用的视图。之后按 1-4 键切换视图不会更改此设置。"
+  "The view Chitra opens in. Keys 1-4 switch views afterwards without changing this.": "Chitra 打开时使用的视图。之后按 1-4 键切换视图不会更改此设置。",
+  "Go to Date": "转到日期",
+  "Go to a date": "转到某个日期",
+  "Date": "日期",
+  "Go": "转到",
+  "%1 has no day %2": "%1没有%2日",
+  "Months run from 1 to 12": "月份范围为 1 到 12",
+  "There is no year 0": "没有 0 年",
+  "A year, month or day, like 2019, Jul 2019 or 14 July 2019": "年、月或日，例如 2019、2019-07 或 2019-07-14",
+  "No photos here have a date.": "这里没有带日期的照片。",
+  "No photos from %1 or later. Showing the closest earlier day, %2.": "没有 %1 及之后的照片。正在显示最近的较早日期：%2。",
+  "No photos from %1. Showing the next day with photos, %2.": "没有 %1 的照片。正在显示下一个有照片的日期：%2。"
 }

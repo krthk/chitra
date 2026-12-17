@@ -488,5 +488,16 @@
   "Videos and Live Photos open without sound. If you mute or unmute in the viewer, that choice lasts until you quit.": "影片和原況照片開啟時沒有聲音。如果你在檢視器中靜音或取消靜音，該選擇會保留到結束為止。",
   "View": "檢視",
   "Grid view at startup": "啟動時的格狀檢視",
-  "The view Chitra opens in. Keys 1-4 switch views afterwards without changing this.": "Chitra 開啟時使用的檢視。之後按 1-4 鍵切換檢視不會變更此設定。"
+  "The view Chitra opens in. Keys 1-4 switch views afterwards without changing this.": "Chitra 開啟時使用的檢視。之後按 1-4 鍵切換檢視不會變更此設定。",
+  "Go to Date": "前往日期",
+  "Go to a date": "前往某個日期",
+  "Date": "日期",
+  "Go": "前往",
+  "%1 has no day %2": "%1沒有%2日",
+  "Months run from 1 to 12": "月份範圍為 1 到 12",
+  "There is no year 0": "沒有 0 年",
+  "A year, month or day, like 2019, Jul 2019 or 14 July 2019": "年、月或日，例如 2019、2019-07 或 2019-07-14",
+  "No photos here have a date.": "這裡沒有帶日期的照片。",
+  "No photos from %1 or later. Showing the closest earlier day, %2.": "沒有 %1 及之後的照片。正在顯示最接近的較早日期：%2。",
+  "No photos from %1. Showing the next day with photos, %2.": "沒有 %1 的照片。正在顯示下一個有照片的日期：%2。"
 }

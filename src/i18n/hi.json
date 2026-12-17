@@ -521,5 +521,16 @@
   "Videos and Live Photos open without sound. If you mute or unmute in the viewer, that choice lasts until you quit.": "वीडियो और Live Photos बिना आवाज़ के खुलते हैं। अगर आप व्यूअर में म्यूट या अनम्यूट करते हैं, तो वह चुनाव बाहर निकलने तक बना रहता है।",
   "View": "दृश्य",
   "Grid view at startup": "शुरू होने पर ग्रिड दृश्य",
-  "The view Chitra opens in. Keys 1-4 switch views afterwards without changing this.": "वह दृश्य जिसमें Chitra खुलता है। 1-4 कुंजियाँ बाद में दृश्य बदलती हैं, पर यह सेटिंग नहीं बदलतीं।"
+  "The view Chitra opens in. Keys 1-4 switch views afterwards without changing this.": "वह दृश्य जिसमें Chitra खुलता है। 1-4 कुंजियाँ बाद में दृश्य बदलती हैं, पर यह सेटिंग नहीं बदलतीं।",
+  "Go to Date": "तिथि पर जाएँ",
+  "Go to a date": "किसी तिथि पर जाएँ",
+  "Date": "तिथि",
+  "Go": "जाएँ",
+  "%1 has no day %2": "%1 में दिन %2 नहीं है",
+  "Months run from 1 to 12": "महीने 1 से 12 तक होते हैं",
+  "There is no year 0": "वर्ष 0 नहीं होता",
+  "A year, month or day, like 2019, Jul 2019 or 14 July 2019": "कोई वर्ष, महीना या दिन, जैसे 2019, जुलाई 2019 या 14 जुलाई 2019",
+  "No photos here have a date.": "यहाँ किसी फ़ोटो में तिथि नहीं है।",
+  "No photos from %1 or later. Showing the closest earlier day, %2.": "%1 या उसके बाद की कोई फ़ोटो नहीं है। सबसे नज़दीकी पिछला दिन, %2, दिखाया जा रहा है।",
+  "No photos from %1. Showing the next day with photos, %2.": "%1 की कोई फ़ोटो नहीं है। फ़ोटो वाला अगला दिन, %2, दिखाया जा रहा है।"
 }

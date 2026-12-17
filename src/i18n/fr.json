@@ -422,5 +422,16 @@
   "Videos and Live Photos open without sound. If you mute or unmute in the viewer, that choice lasts until you quit.": "Les vidéos et les Live Photos s'ouvrent sans le son. Si vous coupez ou réactivez le son dans la visionneuse, ce choix reste valable jusqu'à ce que vous quittiez.",
   "View": "Affichage",
   "Grid view at startup": "Affichage de la grille au démarrage",
-  "The view Chitra opens in. Keys 1-4 switch views afterwards without changing this.": "L'affichage dans lequel Chitra s'ouvre. Les touches 1-4 changent ensuite d'affichage sans modifier ce réglage."
+  "The view Chitra opens in. Keys 1-4 switch views afterwards without changing this.": "L'affichage dans lequel Chitra s'ouvre. Les touches 1-4 changent ensuite d'affichage sans modifier ce réglage.",
+  "Go to Date": "Aller à la date",
+  "Go to a date": "Aller à une date",
+  "Date": "Date",
+  "Go": "Aller",
+  "%1 has no day %2": "%1 n’a pas de jour %2",
+  "Months run from 1 to 12": "Les mois vont de 1 à 12",
+  "There is no year 0": "L’année 0 n’existe pas",
+  "A year, month or day, like 2019, Jul 2019 or 14 July 2019": "Une année, un mois ou un jour, par exemple 2019, juillet 2019 ou 14 juillet 2019",
+  "No photos here have a date.": "Aucune photo ici n’a de date.",
+  "No photos from %1 or later. Showing the closest earlier day, %2.": "Aucune photo à partir de %1. Affichage du jour précédent le plus proche, %2.",
+  "No photos from %1. Showing the next day with photos, %2.": "Aucune photo de %1. Affichage du jour suivant avec des photos, %2."
 }

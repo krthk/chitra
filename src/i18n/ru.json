@@ -422,5 +422,16 @@
   "Videos and Live Photos open without sound. If you mute or unmute in the viewer, that choice lasts until you quit.": "Видео и Live Photo открываются без звука. Если вы выключите или включите звук в просмотре, этот выбор сохранится до выхода.",
   "View": "Вид",
   "Grid view at startup": "Вид сетки при запуске",
-  "The view Chitra opens in. Keys 1-4 switch views afterwards without changing this.": "Вид, в котором открывается Chitra. Клавиши 1-4 потом переключают вид, не меняя эту настройку."
+  "The view Chitra opens in. Keys 1-4 switch views afterwards without changing this.": "Вид, в котором открывается Chitra. Клавиши 1-4 потом переключают вид, не меняя эту настройку.",
+  "Go to Date": "Перейти к дате",
+  "Go to a date": "Перейти к дате",
+  "Date": "Дата",
+  "Go": "Перейти",
+  "%1 has no day %2": "В %1 нет дня %2",
+  "Months run from 1 to 12": "Месяцы — от 1 до 12",
+  "There is no year 0": "Года 0 не существует",
+  "A year, month or day, like 2019, Jul 2019 or 14 July 2019": "Год, месяц или день, например 2019, июль 2019 или 14 июля 2019",
+  "No photos here have a date.": "Ни у одного фото здесь нет даты.",
+  "No photos from %1 or later. Showing the closest earlier day, %2.": "Нет фото с %1 и позже. Показан ближайший более ранний день, %2.",
+  "No photos from %1. Showing the next day with photos, %2.": "Нет фото за %1. Показан следующий день с фото, %2."
 }

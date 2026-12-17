@@ -422,5 +422,16 @@
   "Videos and Live Photos open without sound. If you mute or unmute in the viewer, that choice lasts until you quit.": "ビデオと Live Photos は音なしで開きます。ビューアで消音または消音解除すると、その選択は終了するまで有効です。",
   "View": "表示",
   "Grid view at startup": "起動時のグリッド表示",
-  "The view Chitra opens in. Keys 1-4 switch views afterwards without changing this.": "Chitra を開いたときの表示。1〜4 キーで後から表示を切り替えても、この設定は変わりません。"
+  "The view Chitra opens in. Keys 1-4 switch views afterwards without changing this.": "Chitra を開いたときの表示。1〜4 キーで後から表示を切り替えても、この設定は変わりません。",
+  "Go to Date": "日付へ移動",
+  "Go to a date": "日付へ移動",
+  "Date": "日付",
+  "Go": "移動",
+  "%1 has no day %2": "%1に%2日はありません",
+  "Months run from 1 to 12": "月は1〜12で指定します",
+  "There is no year 0": "0年はありません",
+  "A year, month or day, like 2019, Jul 2019 or 14 July 2019": "年、月、日を入力（例: 2019、2019-07、2019-07-14）",
+  "No photos here have a date.": "ここには日付のある写真がありません。",
+  "No photos from %1 or later. Showing the closest earlier day, %2.": "%1以降の写真はありません。最も近い前の日（%2）を表示しています。",
+  "No photos from %1. Showing the next day with photos, %2.": "%1の写真はありません。写真のある次の日（%2）を表示しています。"
 }

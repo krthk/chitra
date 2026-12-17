@@ -653,5 +653,16 @@
   "Videos and Live Photos open without sound. If you mute or unmute in the viewer, that choice lasts until you quit.": "تُفتح الفيديوهات وصور Live Photo بدون صوت. إذا كتمت الصوت أو ألغيت كتمه في العارض، يبقى اختيارك حتى تغلق التطبيق.",
   "View": "العرض",
   "Grid view at startup": "عرض الشبكة عند البدء",
-  "The view Chitra opens in. Keys 1-4 switch views afterwards without changing this.": "العرض الذي يفتح به Chitra. تبدّل المفاتيح 1-4 العرض بعد ذلك دون تغيير هذا الإعداد."
+  "The view Chitra opens in. Keys 1-4 switch views afterwards without changing this.": "العرض الذي يفتح به Chitra. تبدّل المفاتيح 1-4 العرض بعد ذلك دون تغيير هذا الإعداد.",
+  "Go to Date": "الانتقال إلى تاريخ",
+  "Go to a date": "الانتقال إلى تاريخ",
+  "Date": "التاريخ",
+  "Go": "انتقال",
+  "%1 has no day %2": "لا يوجد يوم %2 في %1",
+  "Months run from 1 to 12": "الأشهر من 1 إلى 12",
+  "There is no year 0": "لا توجد سنة 0",
+  "A year, month or day, like 2019, Jul 2019 or 14 July 2019": "سنة أو شهر أو يوم، مثل 2019 أو يوليو 2019 أو 14 يوليو 2019",
+  "No photos here have a date.": "لا تحمل أي صورة هنا تاريخًا.",
+  "No photos from %1 or later. Showing the closest earlier day, %2.": "لا توجد صور من %1 أو بعده. يُعرض أقرب يوم سابق، %2.",
+  "No photos from %1. Showing the next day with photos, %2.": "لا توجد صور من %1. يُعرض اليوم التالي الذي يحتوي على صور، %2."
 }
