@@ -4479,23 +4479,31 @@ ApplicationWindow {
             border.color: theme.colors.selection
             radius: theme.radius
         }
-        property string validationError: ""
+        property bool showingEmptyCodeError: false
+        property bool showingBackendError: false
+        readonly property string validationError: showingEmptyCodeError
+            ? qsTr("Enter the 6-digit verification code.")
+            : (showingBackendError ? backend.errorMessage : "")
         function submitIfValid() {
             if (codeField.text.trim() === "") {
-                validationError = qsTr("Enter the 6-digit verification code.")
+                showingEmptyCodeError = true
+                showingBackendError = false
                 return
             }
-            validationError = ""
+            showingEmptyCodeError = false
+            showingBackendError = false
             twoFactorDialog.accept()
         }
         onOpened: {
-            validationError = backend.errorMessage
+            showingEmptyCodeError = false
+            showingBackendError = backend.errorMessage !== ""
             codeField.text = ""
             codeField.forceActiveFocus()
         }
         onClosed: {
             codeField.text = ""
-            validationError = ""
+            showingEmptyCodeError = false
+            showingBackendError = false
         }
         onAccepted: {
             if (codeField.text.trim() !== "")
@@ -4520,7 +4528,10 @@ ApplicationWindow {
                 objectName: "twoFactorCodeField"
                 Layout.fillWidth: true
                 placeholderText: qsTr("6-digit code")
-                onTextEdited: twoFactorDialog.validationError = ""
+                onTextEdited: {
+                    twoFactorDialog.showingEmptyCodeError = false
+                    twoFactorDialog.showingBackendError = false
+                }
                 onAccepted: twoFactorDialog.submitIfValid()
             }
 
@@ -4920,7 +4931,7 @@ ApplicationWindow {
                             .arg((backend.thumbnailProjectedMb / 1024).toLocaleString(loc, 'f', 1)))
                     if (!isNaN(backend.thumbnailsKeptSince.getTime()))
                         lines.push(qsTr("Thumbnails from %1 on stay on disk; older ones download again when shown")
-                            .arg(backend.thumbnailsKeptSince.toLocaleDateString(loc, "MMMM yyyy")))
+                            .arg(translator.formatYearMonth(backend.thumbnailsKeptSince, true)))
                     return lines.join("\n")
                 }
             }

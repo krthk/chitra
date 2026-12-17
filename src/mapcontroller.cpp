@@ -1,6 +1,7 @@
 #include "mapcontroller.h"
 
 #include "basemap.h"
+#include "translator.h"
 #include "catalogdb.h"
 #include "maptileprovider.h"
 
@@ -906,12 +907,7 @@ QString MapController::formatDateSpan(const QVector<int> &indices) const {
     const QDate dMin = QDateTime::fromMSecsSinceEpoch(minMs).date();
     const QDate dMax = QDateTime::fromMSecsSinceEpoch(maxMs).date();
     const QLocale loc;
-    if (dMin.year() == dMax.year() && dMin.month() == dMax.month())
-        return loc.toString(dMax, QStringLiteral("MMM yyyy"));
-    if (dMin.year() == dMax.year())
-        return QStringLiteral("%1–%2").arg(loc.toString(dMin, QStringLiteral("MMM")),
-                                           loc.toString(dMax, QStringLiteral("MMM yyyy")));
-    return QStringLiteral("%1–%2").arg(dMin.year()).arg(dMax.year());
+    return Translator::formatYearMonthRange(loc, dMin, dMax, false);
 }
 
 QVariantMap MapController::pointToDrawerVariant(int pointIndex) const {

@@ -93,7 +93,7 @@ SYNC_PROGRESS_MIN_INTERVAL_SEC = 0.8
 ASSET_PROGRESS_MIN_INTERVAL_SEC = 0.25
 # Sync Protocol version this sidecar speaks (docs/sync-protocol.md). Versions only add
 # events, commands and fields, so a peer on an older version keeps working.
-PROTOCOL_VERSION = 8
+PROTOCOL_VERSION = 9
 # The iCloud writes the UI can offer, in the order of the `capabilities` event.
 CAPABILITY_KEYS = ("canFavorite", "canHide", "canDelete", "canUpload", "canAlbums")
 # Which writes this sidecar has a command for. A capability is only ever reported true
@@ -842,7 +842,7 @@ class SyncServer:
         self._session_guard: SessionGuard | None = None
         self._api_guard: SessionGuard | None = None  # the claim the open session (_api) signed in under
         self._state_lock = threading.Lock()
-        self._lib_lock = threading.Lock()
+        self._lib_lock = threading.RLock()  # libraries_open holds it around _ensure_libraries
         # The resolver waits on _resolve_cond; download workers and uploads on _dl_cond.
         self._resolve_cond = threading.Condition()
         self._dl_cond = threading.Condition(self._state_lock)
@@ -858,6 +858,7 @@ class SyncServer:
         self._favorite_lock = threading.Lock()
         self._favorite_thread: threading.Thread | None = None
         self._discovery_thread: threading.Thread | None = None
+        self._discovery_api: Any | None = None  # the session _discovery_thread was started for
         # A session opening and an older session's failure being reported take turns, so the
         # failure can't land after the new session's "authenticated" (see _discover_after_sign_in).
         self._session_lock = threading.Lock()
@@ -1038,10 +1039,14 @@ class SyncServer:
 
     def _albums_creatable(self) -> bool:
         """pyicloud's own check on the Personal library, once opened: makes no request."""
+        return getattr(self._personal_library(), "correlated_album_creation_available", False) is True
+
+    def _personal_library(self) -> Any | None:
+        """The opened Personal library, if any. A failed private listing still opens the shared ones."""
         with self._state_lock:
             libs = list(self._libraries.values())
-        return any((getattr(lib, "zone_id", None) or {}).get("zoneName") == PERSONAL_ZONE
-                   and getattr(lib, "correlated_album_creation_available", False) is True for lib in libs)
+        return next((lib for lib in libs if (getattr(lib, "zone_id", None) or {}).get("zoneName") == PERSONAL_ZONE),
+                    None)
 
     def _emit_capabilities(self) -> None:
         self._emit({"event": "capabilities", **self.capabilities()})
@@ -1049,7 +1054,8 @@ class SyncServer:
     def _emit_adp_blocked(self) -> None:
         self._auth_ready.clear()
         self._emit_auth_state({"event": "auth_state", "state": "adp_blocked", "apple_id": self._apple_id,
-                               "hint": "Advanced Data Protection blocked Photos web access."})
+                               "hint": "Advanced Data Protection blocked Photos web access.",
+                               "hint_code": "adp_blocked"})
 
     def _emit_session_expired(self) -> None:
         self._auth_ready.clear()
@@ -1211,6 +1217,9 @@ class SyncServer:
         if cmd == "sync_stop":
             self._sync_paused = True  # until the UI starts a sync again (Pause Sync)
             self._stop_sync()
+            return
+        if cmd == "libraries_open":
+            self._open_libraries()
             return
         if cmd == "fetch_assets":
             tier = str(msg.get("tier") or "thumb")
@@ -1383,20 +1392,49 @@ class SyncServer:
         if mine:
             self._uploader.kick()
             # canAlbums waits for the libraries, which a paused library never syncs to open.
-            discovery = threading.Thread(target=self._discover_after_sign_in, daemon=True, name="chitra-discovery")
-            self._discovery_thread = discovery
+            self._start_discovery()
+
+    def _open_libraries(self) -> None:
+        """libraries_open: while paused, focus and R open the Personal library a failed
+        discovery left closed (#269). Nothing else: no sync, no progress, and the pause stays."""
+        with self._state_lock:
+            if self._api is None or not self._auth_ready.is_set():
+                return
+        if self._personal_library() is None:
+            self._start_discovery(reopen=True)
+
+    def _start_discovery(self, *, reopen: bool = False) -> None:
+        """Open the libraries on a thread, unless one is already opening this session's."""
+        with self._state_lock:
+            running = self._discovery_thread
+            if running is not None and running.is_alive() and self._discovery_api is self._api:
+                return  # its result is this one's: focus twice, or focus just as sign-in opens
+            discovery = threading.Thread(target=self._discover_after_sign_in, kwargs={"reopen": reopen},
+                                         daemon=True, name="chitra-discovery")
+            self._discovery_thread, self._discovery_api = discovery, self._api
             discovery.start()
 
-    def _discover_after_sign_in(self) -> None:
-        """Open the libraries; a failure that ends the session ends it as a sync's would."""
+    def _discover_after_sign_in(self, *, reopen: bool = False) -> None:
+        """Open the libraries; a failure that ends the session ends it as a sync's would.
+
+        ``reopen`` (libraries_open) lists them again, past the cached map, unless the Personal
+        library is open or a sync, download or write is opening them: its result is this one's.
+        """
         session = self._current_session()
         try:
-            self._ensure_libraries()
+            if not reopen:
+                self._ensure_libraries()
+            elif self._lib_lock.acquire(blocking=False):
+                try:
+                    if self._personal_library() is None:
+                        self._ensure_libraries(force_refresh=True)
+                finally:
+                    self._lib_lock.release()
         except Exception as exc:
             if _is_refusal(exc):
                 self._report_refused(session, exc)
-            else:  # offline or a glitch: the next sync or write tries again, and reports it
-                self._log(f"Library discovery after sign-in failed: {exc}")
+            else:  # offline or a glitch: the next sync, write or libraries_open tries again
+                self._log(f"Library discovery failed: {exc}")
 
     def _current_session(self) -> Session:
         """The open session, for work to capture before its first request."""
@@ -1508,7 +1546,7 @@ class SyncServer:
         return successor
 
     def _do_auth_resume(self, apple_id: str) -> None:
-        state, hint = "session_expired", ""
+        state, hint, hint_code = "session_expired", "", ""
         guard: SessionGuard | None = None
         try:
             resolved = apple_id or (self._load_apple_id() or "")
@@ -1535,7 +1573,9 @@ class SyncServer:
                 self._open_session(candidate, guard)
                 return
         except PyiCloudPCSTimeoutException as exc:
-            state, hint = "adp_blocked", redact_text(f"Advanced Data Protection web access timed out: {exc}")
+            state = "adp_blocked"
+            hint = redact_text(f"Advanced Data Protection web access timed out: {exc}")
+            hint_code = "adp_blocked"
         except PyiCloudConnectionException as exc:
             state = "offline"
             self._log(f"Offline during auth_resume: {exc}")
@@ -1545,12 +1585,17 @@ class SyncServer:
         if guard is not None and self._session_guard is not guard:
             return  # a newer sign-in took over while this one waited for the network
         self._auth_ready.clear()
-        self._emit_auth_state({"event": "auth_state", "state": state, "apple_id": self._apple_id, "hint": hint})
+        payload: dict[str, Any] = {"event": "auth_state", "state": state, "apple_id": self._apple_id, "hint": hint}
+        if hint_code:
+            payload["hint_code"] = hint_code
+        self._emit_auth_state(payload)
 
     def _do_auth_login(self, apple_id: str, password: str) -> None:
         if not apple_id or not password:
             self._auth_ready.clear()
-            self._emit_auth_state({"event": "auth_state", "state": "needs_login", "hint": "Apple ID and password required."})
+            self._emit_auth_state({"event": "auth_state", "state": "needs_login",
+                                   "hint": "Apple ID and password required.",
+                                   "hint_code": "credentials_required"})
             return
         self._apple_id = apple_id
         self._auth_ready.clear()
@@ -1571,26 +1616,32 @@ class SyncServer:
                 "state": "adp_blocked",
                 "apple_id": apple_id,
                 "hint": "Enable Settings → [Your Name] → iCloud → Access iCloud Data on the Web, then retry.",
+                "hint_code": "adp_web_access",
             })
             return
         except PyiCloudAccountLockedException:
-            self._emit({"event": "error", "code": "auth", "message": "This Apple Account is locked. Unlock it at iforgot.apple.com, then try again."})
+            self._emit({"event": "error", "code": "auth", "reason": "account_locked",
+                        "message": "This Apple Account is locked. Unlock it at iforgot.apple.com, then try again."})
             self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
             return
         except (PyiCloudSecurityKeyException, PyiCloudSecurityKeyTimeoutException):
-            self._emit({"event": "error", "code": "auth", "message": "Hardware security keys are not yet supported for iCloud sign-in."})
+            self._emit({"event": "error", "code": "auth", "reason": "security_keys_unsupported",
+                        "message": "Hardware security keys are not yet supported for iCloud sign-in."})
             self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
             return
         except PyiCloudServiceNotActivatedException:
-            self._emit({"event": "error", "code": "auth", "message": "iCloud Photos is not enabled on this Apple Account."})
+            self._emit({"event": "error", "code": "auth", "reason": "photos_not_enabled",
+                        "message": "iCloud Photos is not enabled on this Apple Account."})
             self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
             return
         except PyiCloudConnectionException:
-            self._emit({"event": "error", "code": "auth", "message": "Could not reach Apple's iCloud servers. Check your internet connection and retry."})
+            self._emit({"event": "error", "code": "auth", "reason": "icloud_unreachable",
+                        "message": "Could not reach Apple's iCloud servers. Check your internet connection and retry."})
             self._emit_auth_state({"event": "auth_state", "state": "offline", "apple_id": apple_id, "hint": ""})
             return
         except PyiCloudFailedLoginException:
-            self._emit({"event": "error", "code": "auth", "message": "Incorrect Apple Account email or password."})
+            self._emit({"event": "error", "code": "auth", "reason": "invalid_credentials",
+                        "message": "Incorrect Apple Account email or password."})
             self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
             return
         except Exception as exc:
@@ -1605,7 +1656,8 @@ class SyncServer:
             self._log(f"Could not save Apple ID: {exc}")
 
         if getattr(api, "requires_2sa", False) and not getattr(api, "requires_2fa", False):
-            self._emit({"event": "error", "code": "auth", "message": "Legacy two-step verification (2SA) is not supported. Upgrade your Apple Account to two-factor authentication (2FA)."})
+            self._emit({"event": "error", "code": "auth", "reason": "legacy_2sa_unsupported",
+                        "message": "Legacy two-step verification (2SA) is not supported. Upgrade your Apple Account to two-factor authentication (2FA)."})
             self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
             return
 
@@ -1621,6 +1673,7 @@ class SyncServer:
                     "state": "needs_2fa",
                     "apple_id": apple_id,
                     "hint": "Enter the 6-digit code sent to your trusted Apple device.",
+                    "hint_code": "enter_2fa_code",
                 })
             return
 
@@ -1631,16 +1684,23 @@ class SyncServer:
             api, guard = self._unverified_api, self._session_guard
         if api is None:
             self._auth_ready.clear()
-            self._emit_auth_state({"event": "auth_state", "state": "needs_login", "hint": "Sign in first."})
+            self._emit_auth_state({"event": "auth_state", "state": "needs_login",
+                                   "hint": "Sign in first.", "hint_code": "sign_in_first"})
             return
         try:
             ok = bool(api.validate_2fa_code(code))
             if not ok:
-                self._emit({"event": "error", "code": "auth", "message": "Invalid 2FA verification code."})
+                self._emit({"event": "error", "code": "auth", "reason": "invalid_2fa_code",
+                            "message": "Invalid 2FA verification code."})
                 self._emit_auth_state({"event": "auth_state", "state": "needs_2fa", "apple_id": self._apple_id, "hint": ""})
                 return
             if not getattr(api, "is_trusted_session", False):
                 api.trust_session()
+        except PyiCloudConnectionException:
+            self._emit({"event": "error", "code": "auth", "reason": "icloud_unreachable",
+                        "message": "Could not reach Apple's iCloud servers. Check your internet connection and retry."})
+            self._emit_auth_state({"event": "auth_state", "state": "needs_2fa", "apple_id": self._apple_id, "hint": ""})
+            return
         except (
             PyiCloudTrustedDeviceVerificationException,
             PyiCloudTrustedDevicePromptException,

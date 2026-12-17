@@ -16,7 +16,7 @@
 namespace chitra {
 
 // Sync Protocol version this UI speaks (docs/sync-protocol.md).
-inline constexpr int kSyncProtocolVersion = 8;
+inline constexpr int kSyncProtocolVersion = 9;
 
 // The iCloud writes the sidecar says the UI may offer right now (`capabilities` event).
 // Everything is off until a v2 sidecar says otherwise, and again whenever it stops.
@@ -56,6 +56,12 @@ public:
     QString appleId() const { return m_appleId; }
     SyncCapabilities capabilities() const { return m_capabilities; }
 
+    // Translates structured sidecar auth hint / error codes, falling back to the raw text.
+    static QString localizedAuthHint(const QString &hintCode, const QString &fallback);
+    static QString localizedError(const QString &reason, const QString &fallback);
+    QString retranslateAuthHint();
+    QString retranslateLastError() const;
+
     void start(bool autoResume = true);
     void stop();
 
@@ -69,6 +75,7 @@ public:
     void refresh();
     // Pause Sync: while paused, refresh() never starts a catalog sync, and pausing stops a
     // running one at its next checkpoint. Downloads (thumbnails, viewer) keep working.
+    // Paused, refresh() only asks for the libraries while canAlbums waits for them (#269).
     void setSyncPaused(bool paused);
     bool syncPaused() const { return m_syncPaused; }
     void requestAsset(const QString &assetId, CacheTier tier, bool highPriority);
@@ -149,7 +156,13 @@ private:
     bool m_stopping = false;
     bool m_schemaErrorReported = false;
     QString m_authState = QStringLiteral("offline");
+    void clearAuthHint();
+
     QString m_authHint;
+    QString m_authHintCode;
+    QString m_authHintFallback;
+    QString m_lastErrorReason;
+    QString m_lastErrorFallback;
     QString m_appleId;
     bool m_icloudWrites = false;
     bool m_syncPaused = false;
