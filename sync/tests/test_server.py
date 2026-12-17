@@ -2364,9 +2364,10 @@ class SyncServerTests(unittest.TestCase):
 
                     with patch.object(srv, "_queue_fetches"), patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
                         sync()
-                        stored = srv.db._conn.execute(
-                            "SELECT asset_id FROM album_assets WHERE source_id = ? AND album_id = 'album'", (source,),
-                        ).fetchall()
+                        with srv.db._lock:
+                            stored = srv.db._conn.execute(
+                                "SELECT asset_id FROM album_assets WHERE source_id = ? AND album_id = 'album'", (source,),
+                            ).fetchall()
                         self.assertEqual([r[0] for r in stored], ["photo-2"])
                         if shared:
                             self.assertEqual(srv.db.get_album_sync_tags(source)["album"], "previous")
