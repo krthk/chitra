@@ -3245,7 +3245,7 @@ private slots:
                 }
                 pressKey(ui.window, Qt::Key_Escape);
                 QTRY_VERIFY(!dialog->property("visible").toBool());
-                QTRY_VERIFY(button->hasActiveFocus());
+                QTRY_VERIFY(!button->hasActiveFocus()); // opened by mouse: no focus ring left behind
             }
         }
         button->forceActiveFocus(Qt::TabFocusReason);
@@ -3321,7 +3321,7 @@ private slots:
             QTRY_VERIFY(dialog && dialog->property("opened").toBool());
             pressKey(ui.window, Qt::Key_Escape);
             QTRY_VERIFY(!dialog->property("visible").toBool());
-            QTRY_VERIFY(button->hasActiveFocus());
+            QTRY_VERIFY(!button->hasActiveFocus());
             QCOMPARE(ui.backend->totalCount(), count);
             QCOMPARE(ui.backend->rowModel()->compositeKeyAt(0), key);
         }
@@ -3656,6 +3656,8 @@ private slots:
         QTRY_VERIFY(sections->hasActiveFocus());
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(!dialog->property("visible").toBool());
+        // Opened with the mouse: no focus ring may linger on the menu button afterwards.
+        QVERIFY(!named(ui.root, "applicationMenuButton")->property("activeFocus").toBool());
         // Ctrl+, opens it again after any way of closing it (the sheet's own Ctrl+, must not
         // stay armed while hidden, or it makes the sequence ambiguous with the opener's).
         for (int route = 0; route < 3; ++route) {
