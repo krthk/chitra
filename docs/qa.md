@@ -242,9 +242,13 @@ and disables leak detection for framework process-lifetime allocations. Its buil
 run 1.5–2× slower, so each test suite gets a 360 s hang guard instead of the usual
 180 s (`suite_timeout` in `scripts/qa.py`; release gets 600 s). The guard catches
 hangs, not slowness: if a suite's normal time on CI nears it, trim or split the
-suite rather than raising it again (#247). It does
-not substitute for a leak investigation or a thread sanitizer. Run it separately
-from performance measurements. Debug builds (including `sanitizer`) also enable
+suite rather than raising it again (#247). The UI binary runs as two CTest
+partitions (#334), discovered from Qt's function list; every function and all its
+data rows run once. Both retain the profile's original hang guard, and their
+separate JUnit reports fold into the same core journeys. Direct focused invocations
+of `build/chitra_ui_tests <testFunction>` still work. This does not substitute for
+a leak investigation or a thread sanitizer. Run it separately from performance
+measurements. Debug builds (including `sanitizer`) also enable
 the >16 ms GUI-thread watchdog (F0.2), which logs a symbolized backtrace on
 blocking GUI dispatches and causes `bin/bench` (with `--require-watchdog` or
 any Debug build) to fail if stalls occur during scripted runs; Release builds

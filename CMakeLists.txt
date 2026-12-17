@@ -120,8 +120,15 @@ add_executable(chitra_ui_tests tests/qa_ui_tests.cpp src/resources.qrc)
 # QuickTest only for qWaitForPolish; the app doesn't link it.
 target_link_libraries(chitra_ui_tests PRIVATE chitra_core Qt6::Test Qt6::QuickTest)
 add_dependencies(chitra_ui_tests chitra_demo)
-chitra_qt_test(chitra_ui_tests)
-set_tests_properties(chitra_ui_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+# Keep the growing UI suite below the existing per-process hang guard. Discover
+# functions from Qt itself so new tests and all their data rows are always included.
+foreach(part RANGE 0 1)
+  add_test(NAME chitra_ui_tests_part${part}
+    COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/scripts/qa_qt_partition.py"
+            $<TARGET_FILE:chitra_ui_tests> ${part}
+            "${CHITRA_TEST_REPORTS}/chitra_ui_tests__part${part}.xml")
+  set_tests_properties(chitra_ui_tests_part${part} PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+endforeach()
 # The same suite's pixel-sampling tests on a 2x display (the whole suite takes ~2 min more than
 # this subset). Their capture-to-pixel maths must not assume a 1:1 backing buffer.
 add_test(NAME chitra_ui_tests_hidpi

@@ -386,8 +386,12 @@ ApplicationWindow {
             })
         }
         function onScrollToRowRequested(rowIndex) {
-            if (!gridArea.isCompressedView && rowIndex >= 0 && rowIndex < gridList.count)
+            if (!gridArea.isCompressedView && rowIndex >= 0 && rowIndex < gridList.count) {
                 gridList.positionViewAtIndex(rowIndex, ListView.Contain)
+                // Contain can scroll, which updates the rail from the viewport top.
+                // Keyboard navigation should finish on the photo it just focused.
+                gridArea.updateActiveMonthFromFocus()
+            }
         }
         function onAuthChanged() {
             win.openPendingSignIn()
@@ -731,7 +735,10 @@ ApplicationWindow {
     Shortcut {
         sequence: "X"
         enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.focusedIndex >= 0
-        onActivated: backend.toggleSelected(backend.focusedIndex)
+        onActivated: {
+            backend.toggleSelected(backend.focusedIndex)
+            gridArea.updateActiveMonthFromFocus()
+        }
     }
     Shortcut {
         sequences: [StandardKey.Copy]
@@ -800,6 +807,7 @@ ApplicationWindow {
             backend.setFocusedIndex(flatIndex)
             photoContextMenu.multiCount = 0
         }
+        gridArea.updateActiveMonthFromFocus()
         photoContextMenu.contextKind = "grid"
         photoContextMenu.targetFlatIndex = flatIndex
         photoContextMenu.targetCompositeKey = key
@@ -2262,6 +2270,18 @@ ApplicationWindow {
                             property int activeYear: 0
                             property int activeMonth: 0
 
+                            function updateActiveMonthFromFocus() {
+                                if (backend.viewerOpen || win.inMap || isCompressedView || backend.focusedIndex < 0)
+                                    return
+                                // Dense rows can span years: use the photo's date, not its row's.
+                                const asset = backend.rowModel.assetAt(backend.focusedIndex)
+                                if (asset.localDay === undefined)
+                                    return
+                                activeYear = Math.floor(asset.localDay / 10000)
+                                activeMonth = Math.floor(asset.localDay / 100) % 100
+                                activeMonthLabel = backend.rowModel.fullMonthLabel(activeYear, activeMonth)
+                            }
+
                             function retryActiveMonth() {
                                 updateActiveMonth(true)
                             }
@@ -2734,6 +2754,9 @@ ApplicationWindow {
                                                                 backend.clearSelection()
                                                             backend.setFocusedIndex(tile.flatIdx)
                                                         }
+                                                        // Clicking an already-focused tile after scrolling
+                                                        // emits no focusChanged, but still selects its date.
+                                                        gridArea.updateActiveMonthFromFocus()
                                                     }
                                                     onDoubleClicked: function(mouse) {
                                                         if (mouse.button === Qt.LeftButton && tile.flatIdx >= 0)
