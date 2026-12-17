@@ -526,6 +526,10 @@ ThumbImageProvider *Backend::createImageProvider() {
             QMetaObject::invokeMethod(
                 this,
                 [this, sourceId, assetId, tier, highPriority] {
+                    // The viewer's read-ahead (the only normal-priority display request) is a
+                    // guess: when nothing can download, it has no failure to report.
+                    if (tier == CacheTier::Display && !highPriority && !downloadCanArrive(tier))
+                        return;
                     requestAssetFromSource(sourceId, assetId, tier, highPriority);
                 },
                 Qt::QueuedConnection);
@@ -1061,8 +1065,13 @@ void Backend::applyCounts(const CatalogCounts &counts, bool assetsChanged) {
     const bool prevViewerOpen = m_viewerOpen;
     const RemapResult remap = remapKeysAfterReload(assetsChanged);
 
-    if (prevViewerOpen && assetsChanged)
+    if (prevViewerOpen && assetsChanged) {
         dropViewerReadAhead(); // the neighbours may have changed
+        // A Places list keeps the URLs it opened with, so an edit synced since would find
+        // its old pixels in memory under them.
+        if (!m_mapViewerAssets.isEmpty() && m_imageProvider)
+            m_imageProvider->releaseDisplayCache();
+    }
     if (prevViewerOpen && m_viewerOpen && m_viewer.key != prevViewerKey)
         noteViewerPhoto(false);
     else if (prevViewerOpen && !m_viewerOpen)

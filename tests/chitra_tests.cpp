@@ -4800,12 +4800,44 @@ private slots:
         checkPrefetched({9, 5}, {2, 1}, {{5, Qt::white}});
         if (QTest::currentTestFailed())
             return;
+        // p9 is edited after it was read ahead: once the sync lands, the step finds the edit,
+        // not the old pixels kept under the URL the list opened with.
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            const QString png = dir.filePath("p9-edited.png");
+            QVERIFY(writeTestImage(png, Qt::white, 400, 300));
+            QVERIFY(!chitra::CacheManager(&db, cacheRoot).storeBytes("p9-edit", chitra::CacheTier::Display, "png",
+                                                                      readFile(png)).isEmpty());
+        }
+        QVERIFY(execSql(dbPath, "UPDATE assets SET has_adjustments = 1, edited_checksum = 'p9-edit' "
+                                "WHERE asset_id = 'p9';"));
+        backend.refreshNow();
+        QTRY_VERIFY(near(requestImage(provider.get(), displayId(9), viewSize)->textureFactory()->image().pixelColor(100, 75),
+                         Qt::white));
+        backend.closeViewer();
+
+        // Hiding the window drops the pair, and nothing is read ahead while it is hidden,
+        // even when a sync replaces the photo on screen. p7's neighbours p8 and p6 and p7's
+        // replacement's are not on disk, so any read-ahead would fetch them.
+        backend.setView("all");
+        QTRY_COMPARE(backend.totalCount(), 10);
+        const int hiddenMark = logged().size();
+        backend.openViewer(7);
+        backend.releaseMemory();
+        QVERIFY(execSql(dbPath, "UPDATE assets SET is_deleted = 1 WHERE asset_id = 'p7';"));
+        backend.refreshNow();
+        QTRY_VERIFY(backend.viewerAsset().value("assetId").toString() != "p7");
+        QTest::qWait(300); // past the settle delay
+        for (const QString &command : displayCommands(hiddenMark))
+            QVERIFY2(!command.endsWith(" normal"), qPrintable(command));
+        QCOMPARE(provider->displayCacheBytes(), qint64(0));
         backend.closeViewer();
 
         // A sync that empties the view closes the viewer by itself, and its decoded
         // images go with it, as when the user closes it.
         backend.openAlbum("icloud", "alb");
-        QTRY_COMPARE(backend.totalCount(), 6);
+        QTRY_COMPARE(backend.totalCount(), 5); // p7 is gone
         backend.openViewer(2);
         showCurrent();
         if (QTest::currentTestFailed())
@@ -4877,6 +4909,71 @@ private slots:
         QCOMPARE(next->textureFactory()->image().pixelColor(10, 10).rgb(), colorOf(3).rgb());
         auto previous = requestImage(provider.get(), "display/icloud%7Cb1?r=0", big);
         QCOMPARE(previous->textureFactory()->image().pixelColor(10, 10).rgb(), QColor(Qt::black).rgb());
+        backend.closeViewer();
+    }
+
+    // F1.2: signed out, a neighbour not on disk can't download. The read-ahead is only a
+    // guess, so it asks for nothing and logs no failure (the log keeps 200 lines).
+    void viewerReadAheadStaysQuietWhenNothingCanDownload() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QDir().mkpath(opts.dataDir);
+        {
+            chitra::CatalogDb db(QDir(opts.dataDir).filePath("catalog.db"));
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            QVector<chitra::LightAsset> assets;
+            QHash<QString, QString> files;
+            for (int i = 0; i < 2; ++i) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = QString("q%1").arg(i);
+                a.filename = a.assetId + ".png";
+                a.localDay = 20260301;
+                a.captureEpochMs = 1772366400000LL - i * 1000;
+                a.width = 400;
+                a.height = 300;
+                assets.push_back(a);
+            }
+            const QString png = dir.filePath("q0.png"); // q1 has nothing on disk
+            QVERIFY(writeTestImage(png, Qt::red, 400, 300));
+            files.insert("q0", png);
+            QVERIFY(fixtures::seedAssets(db, "icloud", assets, files));
+        }
+        const QString logPath = dir.filePath("sidecar_cmds.jsonl");
+        const QString fakeSync = dir.filePath("fake-sync");
+        QVERIFY(write(fakeSync, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "log_path = ") + QJsonDocument(QJsonArray{logPath}).toJson(QJsonDocument::Compact).mid(1).chopped(1) + QByteArray("\n"
+            "def emit(o): sys.stdout.write(json.dumps(o) + '\\n'); sys.stdout.flush()\n"
+            "for raw in sys.stdin:\n"
+            "    msg = json.loads(raw)\n"
+            "    with open(log_path, 'a') as f: f.write(json.dumps(msg) + '\\n')\n"
+            "    cmd = msg.get('cmd')\n"
+            "    if cmd == 'hello':\n"
+            "        emit({'event': 'hello', 'id': msg.get('id'), 'ok': True})\n"
+            "    elif cmd == 'auth_resume':\n"
+            "        emit({'event': 'auth_state', 'state': 'needs_login', 'hint': ''})\n"
+            "    elif cmd == 'shutdown':\n"
+            "        emit({'event': 'shutdown', 'ok': True})\n"
+            "        break\n")));
+        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        opts.autoStartICloud = true;
+        opts.syncExecutable = fakeSync;
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QTRY_COMPARE(backend.totalCount(), 2);
+        QTRY_COMPARE(backend.authState(), QString("needs_login"));
+        std::unique_ptr<chitra::ThumbImageProvider> provider(backend.createImageProvider());
+        const auto detach = qScopeGuard([&] { backend.detachImageProvider(); });
+
+        backend.openViewer(0);
+        QVERIFY(requestImage(provider.get(), "display/icloud%7Cq0?r=0", QSize(200, 150))->errorString().isEmpty());
+        QTest::qWait(300); // past the settle delay
+        QVERIFY2(!backend.debugLogs().join('\n').contains("icloud|q1"), qPrintable(backend.debugLogs().join('\n')));
+        QFile log(logPath);
+        QVERIFY(!log.open(QIODevice::ReadOnly) || !log.readAll().contains("fetch_assets"));
         backend.closeViewer();
     }
 

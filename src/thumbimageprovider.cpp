@@ -463,13 +463,13 @@ void ThumbImageProvider::runPrefetch() {
     startPrefetchLocked();
 }
 
-// Bytes to keep beside a neighbour of `bytes` (cached as `memKey`): the photo on screen
+// Bytes to keep beside the neighbour cached as `memKey`: the photo on screen
 // and the pair's other neighbour, if in the viewer cache, each marked recently used so an
-// insert evicts older photos first. A photo on screen still loading is counted as big as
-// this one. Called with m_prefetchMutex and m_memMutex held.
-qint64 ThumbImageProvider::keptBesidePrefetchLocked(const QString &memKey, const QSize &target, qint64 bytes) {
+// insert evicts older photos first. A photo on screen still loading is counted as the
+// biggest the cache takes. Called with m_prefetchMutex and m_memMutex held.
+qint64 ThumbImageProvider::keptBesidePrefetchLocked(const QString &memKey, const QSize &target) {
     const QImage *current = m_displayCache.object(memKeyFor(parseImageId(m_prefetchCurrent), target));
-    qint64 kept = current ? current->sizeInBytes() : bytes;
+    qint64 kept = current ? current->sizeInBytes() : m_displayCache.maxCost() / 2;
     for (const DisplayPrefetch &n : std::as_const(m_prefetchPair)) {
         const QString key = memKeyFor(parseImageId(imageIdForUrl(n.url)), target);
         if (key == memKey)
@@ -513,7 +513,7 @@ void ThumbImageProvider::readAhead(const DisplayPrefetch &item, const QSize &req
     }
     const auto fits = [&](qint64 bytes) {
         return bytes > 0 && bytes <= m_displayCache.maxCost() / 2
-            && keptBesidePrefetchLocked(memKey, target, bytes) + bytes <= m_displayCache.maxCost();
+            && keptBesidePrefetchLocked(memKey, target) + bytes <= m_displayCache.maxCost();
     };
     {
         // Not worth decoding what couldn't be kept.
