@@ -55,7 +55,9 @@ snapshot bump) are ~370 MB, steady-state ones were 14-80 MB. This needs no
 Audit after #288 (2026-12-17): 143 entries, 10.4 GB. The package cache was no longer
 re-saved, and each compiler group saved one day key. The rest were per-commit compiler
 and package entries from before #288, which expire after 7 days unused, plus one
-`bench-bin-` entry (~32 MB) and one CodeQL entry (~6 MB) per master push. #104 is closed.
+`bench-bin-` entry (~32 MB) and one CodeQL entry (~6 MB) per master push. The total was
+still above GitHub's 10 GB limit at the audit, and should fall below it once the pre-#288
+entries expire; that was not re-measured. #104 is closed.
 
 Valgrind is a CI development dependency for instruction counts, not an app runtime
 dependency. The hot-path executable is not installed; no package dependency or

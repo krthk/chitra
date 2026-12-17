@@ -139,7 +139,7 @@ These budgets are **product requirements**, not aspirations. They are measured b
 | F3.1 | Unified multi-source timeline | **Dropped** | Replaced by the library switcher (F1.19) |
 | — | Agent-assisted search and lenses (#120, #123) | Parked | Q38: not before plain search (F1.7, #14) ships. Content search belongs to the intelligence release (#34) |
 | F1.6 | Sort by date added to iCloud (#13) | **Dropped** | Q38: the Recently Added row covers recent additions; the grid keeps capture-date order |
-| F2.7 | Keep downloaded: pinned offline albums (#28) | **Dropped** | Q38: Download Originals (F2.6) keeps originals on disk |
+| F2.7 | Keep downloaded: pinned offline albums (#28) | **Dropped** | Q38: no selective pinning. Download Originals (F2.6) is the way to keep originals on disk, for the whole library |
 | — | Flatpak on Flathub (#180) | **Dropped** | Q30, Q38: Arch package and release tarballs only |
 | — | Online vector map, e.g. MapLibre + OpenFreeMap (#1) | **Dropped** | Q7, Q38: the offline basemap is the only map; no new dependency or network use |
 | — | Date-range filter on the Places map (#42) | **Dropped** | Q38 |
