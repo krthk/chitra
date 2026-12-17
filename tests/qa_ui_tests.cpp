@@ -7502,6 +7502,9 @@ private slots:
                                         "SELECT source_id, 'tail', asset_id FROM assets;");
         };
         QVERIFY(ui.init("timeline-tail-selection-" + view + "-" + granularity, "en", false, seed));
+        // Every view here holds the same photos, and the view's name changes before its photos
+        // arrive: wait for them, or they land after End and take the grid back to the top.
+        QSignalSpy loaded(ui.backend->rowModel(), &QAbstractItemModel::modelReset);
         if (view == "album") {
             ui.backend->openAlbum("icloud", "tail");
             QTRY_COMPARE(ui.backend->activeAlbumId(), QString("tail"));
@@ -7509,6 +7512,8 @@ private slots:
             ui.backend->setView(view);
         }
         QTRY_COMPARE(ui.backend->activeView(), view);
+        if (view != "all") // the view at startup, already loaded
+            QTRY_VERIFY(!loaded.isEmpty());
         QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0"));
         pressChar(ui.window, granularity == "days" ? '3' : '4');
         QTRY_COMPARE(ui.backend->gridGranularity(), granularity);
