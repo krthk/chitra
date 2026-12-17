@@ -776,6 +776,16 @@ def _is_auth_error(exc: Exception) -> bool:
     return "401" in msg or "authentication" in msg or "unauthorized" in msg
 
 
+def _is_refusal(exc: Exception) -> bool:
+    """iCloud refused the session a request went out under: expired, or blocked by ADP."""
+    return isinstance(exc, PyiCloudPCSTimeoutException) or _is_auth_error(exc)
+
+
+# Who a request goes out as: an open session and the sign-in claim it opened under. Work
+# captures it when it starts, so a refusal is held against that session, not a newer one.
+Session = tuple[Any, "SessionGuard | None"]
+
+
 def _account_id(api: Any) -> str:
     """Who is signed in: a digest of Apple's account number (dsid), or "" if it isn't known.
 
@@ -880,6 +890,9 @@ class SyncServer:
         self._sync_running = False
         self._sync_next_mode: str | None = None
         self._sync_paused = False  # the user paused library updates (sync_stop until sync_start)
+        # The running sync's session and mode, for _sync_refused. Only the sync thread uses them.
+        self._sync_session: Session = (None, None)
+        self._sync_mode = "incremental"
 
         self._api: Any = None  # the open session; set only by _open_session
         self._unverified_api: Any = None  # signed in, waiting for the 2FA code
@@ -1387,33 +1400,48 @@ class SyncServer:
 
     def _discover_after_sign_in(self) -> None:
         """Open the libraries; a failure that ends the session ends it as a sync's would."""
+        session = self._current_session()
         try:
             self._ensure_libraries()
         except Exception as exc:
-            if not self._report_discovery_failure(exc):
-                # offline or a glitch: the next sync or write tries again, and reports it
+            if _is_refusal(exc):
+                self._report_refused(session, exc)
+            else:  # offline or a glitch: the next sync or write tries again, and reports it
                 self._log(f"Library discovery after sign-in failed: {exc}")
 
-    def _report_discovery_failure(self, exc: Exception) -> bool:
-        """End the session a discovery failed for, if ``exc`` says to; whether it did.
+    def _current_session(self) -> Session:
+        """The open session, for work to capture before its first request."""
+        with self._state_lock:
+            return self._api, self._api_guard
 
-        Only while that session is still current and no newer sign-in has started: that one
-        has its own state to report, and the check and the report take turns with it.
+    def _report_refused(self, session: Session, exc: Exception) -> bool:
+        """End ``session`` because iCloud refused a request made under it; whether it did.
+
+        Every session-ending report goes through here. It ends the session only while that
+        session is still the open one and no newer sign-in has started: a newer sign-in has
+        its own state to report, and the check and the report take turns with it under
+        _session_lock. When this returns False for a refusal, the work that made the request
+        holds or runs again under the newer session; it must not report an error of its own.
+        If the refused session is still open while a newer sign-in is under way, it stops
+        being usable now, so waiting work holds until that sign-in reports.
         """
-        if not (isinstance(exc, PyiCloudPCSTimeoutException) or _is_auth_error(exc)):
+        if not _is_refusal(exc):
             return False
-        api, guard = getattr(exc, "chitra_session", (None, None))
+        # A discovery inside the work names the session it ran under, which may be newer.
+        api, guard = getattr(exc, "chitra_session", session)
         with self._session_lock:
             with self._state_lock:
-                current = (api is not None and self._api is api and self._api_guard is guard
-                           and self._session_guard is guard and not self._retired)
-            if not current:
-                return True  # not this session's to report
-            if isinstance(exc, PyiCloudPCSTimeoutException):
-                self._emit_adp_blocked()
-            else:
-                self._emit_session_expired()
-        return True
+                still_open = self._api is api and self._api_guard is guard and not self._retired
+                current = still_open and self._session_guard is guard
+            if current:
+                if isinstance(exc, PyiCloudPCSTimeoutException):
+                    self._emit_adp_blocked()
+                else:
+                    self._emit_session_expired()
+            elif still_open and self._auth_ready.is_set():
+                self._auth_ready.clear()
+                self._emit_capabilities()
+        return current
 
     def _do_clear_library(self) -> SyncServer | None:
         """The user chose to replace the other account's library with the new one's."""
@@ -1677,6 +1705,29 @@ class SyncServer:
         """True when the running sync should stop at its next checkpoint (pause or shutdown)."""
         return self._stop_event.is_set() or self._sync_cancel.is_set()
 
+    def _sync_refused(self, exc: Exception) -> bool:
+        """Whether iCloud refused a request this sync made; ends its session if still current.
+
+        A refusal of a session a newer sign-in has replaced stops this sync at its next
+        checkpoint instead: its libraries are the old session's. If the newer session is
+        already open, the sync runs again under it, since the `sync_start` that came with it
+        found this one running; otherwise that session's sign-in starts the next sync.
+        """
+        if not _is_refusal(exc):
+            return False
+        session = getattr(exc, "chitra_session", self._sync_session)  # a discovery's own session
+        if self._report_refused(session, exc):
+            return True
+        with self._state_lock:
+            if self._sync_cancel.is_set():  # paused, or already stopping for this
+                return True
+            self._sync_cancel.set()
+            api, guard = session
+            if self._api is not None and (self._api is not api or self._api_guard is not guard):
+                next_mode = self._sync_next_mode
+                self._sync_next_mode = "full" if "full" in (self._sync_mode, next_mode) else self._sync_mode
+        return True
+
     def _sync_loop(self, mode: str) -> None:
         try:
             while True:
@@ -1918,6 +1969,7 @@ class SyncServer:
 
     def _write_favorite(self, reply: dict[str, Any]) -> None:
         result = {**reply, "ok": False, "code": "favorite_failed"}
+        session = self._current_session()  # before any request
         try:
             info = self.db.lookup_asset_zone(reply["asset_id"], "icloud")
             if not info:
@@ -1929,7 +1981,7 @@ class SyncServer:
                 raise ValueError("iCloud library unavailable")
             if not self.capabilities()["canFavorite"] or self._stop_event.is_set():
                 raise ValueError("iCloud writes unavailable")
-            api = self._api
+            api = session[0]
             set_favorite(lib, reply["asset_id"], reply["favorite"], authorize=lambda:
                          self._api is api and self.capabilities()["canFavorite"] and not self._stop_event.is_set())
             with self._favorite_lock:
@@ -1942,8 +1994,7 @@ class SyncServer:
             self._note_catalog_change(0, 1, 0)
             self._flush_catalog_batch()
         except Exception as exc:
-            if _is_auth_error(exc):
-                self._emit_session_expired()
+            self._report_refused(session, exc)  # a replaced session's: the write just failed
             self._log(f"Favorite write failed: {exc}")
         finally:
             with self._favorite_lock:
@@ -1968,8 +2019,9 @@ class SyncServer:
 
     def _write_album_create(self, reply: dict[str, Any]) -> None:
         result = {**reply, "ok": False, "code": "album_create_failed"}
+        session = self._current_session()  # before any request
+        api = session[0]
         try:
-            api = self._api
             lib = self._uploader._personal_library()
             if lib is None:
                 raise ValueError("iCloud library unavailable")
@@ -1985,8 +2037,7 @@ class SyncServer:
             self._emit({"event": "albums_updated"})
             result = {**reply, "ok": True, "album_id": album_id}
         except Exception as exc:
-            if _is_auth_error(exc):
-                self._emit_session_expired()
+            self._report_refused(session, exc)  # never retried: iCloud may have made the album
             self._log(f"Album create failed: {exc}")
         finally:
             with self._favorite_lock:
@@ -2014,6 +2065,7 @@ class SyncServer:
 
     def _write_delete(self, reply: dict[str, Any]) -> None:
         result = {**reply, "ok": False, "code": "delete_failed"}
+        session = self._current_session()  # before any request
         try:
             info = self.db.lookup_asset_zone(reply["asset_id"], "icloud")
             if not info:
@@ -2025,7 +2077,7 @@ class SyncServer:
                 raise ValueError("iCloud library unavailable")
             if not self.capabilities()["canDelete"] or self._stop_event.is_set():
                 raise ValueError("iCloud writes unavailable")
-            api = self._api
+            api = session[0]
             delete_asset(lib, reply["asset_id"], authorize=lambda:
                          self._api is api and self.capabilities()["canDelete"] and not self._stop_event.is_set())
             with self._favorite_lock:
@@ -2038,8 +2090,7 @@ class SyncServer:
             self._note_catalog_change(0, 0, 1)
             self._flush_catalog_batch()
         except Exception as exc:
-            if _is_auth_error(exc):
-                self._emit_session_expired()
+            self._report_refused(session, exc)  # a replaced session's: the write just failed
             self._log(f"Delete write failed: {exc}")
         finally:
             with self._favorite_lock:
@@ -2052,10 +2103,12 @@ class SyncServer:
             self._favorite_overrides.clear()
             self._deleted_overrides.clear()
         try:
+            # Before the first request: a sign-in during this sync opens a newer session.
+            self._sync_session, self._sync_mode = self._current_session(), mode
             try:
                 libs = self._ensure_libraries(force_refresh=True)
             except Exception as exc:
-                if not self._report_discovery_failure(exc):
+                if not self._sync_refused(exc):
                     self._emit({"event": "error", "code": "network", "message": redact_text(f"Sync discovery failed: {exc}")})
                 return
 
@@ -2091,7 +2144,12 @@ class SyncServer:
                 user_albums = self._discover_user_albums(*primary_zone_lib)
             if self._sync_stopping() or not self._auth_ready.is_set():
                 return
-            shared_lib = self._get_shared_stream_library()
+            try:  # discovers again if a sign-in opened a newer session meanwhile
+                shared_lib = self._get_shared_stream_library()
+            except Exception as exc:
+                if not self._sync_refused(exc):
+                    self._emit({"event": "error", "code": "network", "message": redact_text(f"Sync discovery failed: {exc}")})
+                return
             shared_state = self.db.get_zone_state(SHARED_STREAM_SYNC_SENTINEL, source_id="icloud_shared")
             discover_shared_first = initial_sync or shared_state is None or not shared_state.initial_crawl_done
             shared_albums = None
@@ -2339,8 +2397,8 @@ class SyncServer:
             if self._stop_event.is_set():
                 return (True, albums_dirty)
         except Exception as exc:
-            auth = _is_auth_error(exc)
-            if not auth:
+            refused: Exception | None = exc if _is_refusal(exc) else None
+            if refused is None:
                 self._log(f"Incremental sync failed for {zone_name} after {records_read} change(s): {exc}")
             if records_read:
                 # The token was good. Keep what was read, checkpoint the last page read in
@@ -2349,13 +2407,13 @@ class SyncServer:
                     _flush()
                     _checkpoint(safe_token)
                 except Exception as flush_exc:
-                    if _is_auth_error(flush_exc):
-                        auth = True
+                    if _is_refusal(flush_exc):
+                        refused = refused or flush_exc
                     else:
                         self._log(f"Could not apply partial delta for {zone_name}: {flush_exc}")
             self._flush_catalog_batch()
-            if auth:
-                self._emit_session_expired()
+            if refused is not None:
+                self._sync_refused(refused)
                 return (True, albums_dirty)
             # Failing before the first record may mean a stale token: fall back to the
             # newest-first crawl as before (see F2.14 for reconciling deletions then).
@@ -2485,9 +2543,7 @@ class SyncServer:
                 else:
                     raw = list(all_album.photos)
             except Exception as exc:
-                if _is_auth_error(exc):
-                    self._emit_session_expired()
-                else:
+                if not self._sync_refused(exc):
                     code = "rate_limited" if isinstance(exc, PyiCloudAPIResponseException) else "network"
                     self._emit({"event": "error", "code": code, "message": redact_text(f"Crawl error: {exc}")})
                 return None
@@ -2761,8 +2817,7 @@ class SyncServer:
                     if kind == "album":
                         albums_to_populate.append((aid, alb))
         except Exception as exc:
-            if _is_auth_error(exc):
-                self._emit_session_expired()
+            if self._sync_refused(exc):
                 return None
             # The albums wait for the next sync, which lists them again; the photos still sync.
             self._log(f"Album listing failed in {zone_name}: {exc}")
@@ -2780,8 +2835,7 @@ class SyncServer:
             try:
                 gone = _albums_gone(lib, zone_name, unlisted) & set(unlisted)
             except Exception as exc:
-                if _is_auth_error(exc):
-                    self._emit_session_expired()
+                if self._sync_refused(exc):
                     return None
                 self._log(f"Album lookup failed in {zone_name}: {exc}")
         if self._sync_stopping():
@@ -2842,8 +2896,7 @@ class SyncServer:
                     cover_ids.append(cover_id)
             except Exception as exc:
                 all_members_ok = False
-                if _is_auth_error(exc):
-                    self._emit_session_expired()
+                if self._sync_refused(exc):
                     return
                 self._log(f"Album member sync failed for {album_id}: {exc}")
             self._emit_sync_progress(zone_name, idx + 1, len(albums_to_populate), "albums")
@@ -3033,8 +3086,7 @@ class SyncServer:
                     _flush_relations(done=False)
                 except Exception:
                     pass
-            if _is_auth_error(exc):
-                self._emit_session_expired()
+            if self._sync_refused(exc):
                 return
             self._log(f"Album relation backfill failed in {zone_name}: {exc}")
 
@@ -3130,8 +3182,7 @@ class SyncServer:
                 return None
             shared_albums = list(albums_container.values() if isinstance(albums_container, dict) else albums_container)
         except Exception as exc:
-            if _is_auth_error(exc):
-                self._emit_session_expired()
+            if self._sync_refused(exc):
                 return None
             self._log(f"Shared Albums listing failed: {exc}")
             return None
@@ -3237,8 +3288,7 @@ class SyncServer:
                     )
             except Exception as exc:
                 all_ok = False
-                if _is_auth_error(exc):
-                    self._emit_session_expired()
+                if self._sync_refused(exc):
                     return
                 self._log(f"Shared Album sync failed for {aid}: {exc}")
 
@@ -3316,8 +3366,7 @@ class SyncServer:
                 )
                 records = list(getattr(resp, "records", None) or [])
             except Exception as exc:
-                if _is_auth_error(exc):
-                    self._emit_session_expired()
+                if self._sync_refused(exc):
                     return
                 self._log(f"Media type backfill lookup failed in {zone_name}: {exc}")
                 return
@@ -3573,6 +3622,7 @@ class SyncServer:
                     self._resolve_cond.notify_all()
 
     def _resolve_batch(self, batch_ids: list[str], awaited: set[str]) -> None:
+        session = self._current_session()  # before any request
         infos = self.db.lookup_assets_zone_batch(batch_ids)
         by_zone: dict[str, list[tuple[str, str | None]]] = {}
         unresolvable: list[str] = []
@@ -3599,7 +3649,14 @@ class SyncServer:
 
         now = time.monotonic()
         if by_zone:
-            libs = self._ensure_libraries()
+            try:
+                libs = self._ensure_libraries()
+            except Exception as exc:  # the workers waiting look the assets up themselves
+                if _is_refusal(exc):
+                    self._report_refused(session, exc)
+                else:
+                    self._log(f"Batch resolve could not open the libraries: {exc}")
+                return
             lib_by_zone: dict[str, Any] = {}
             for lib in libs.values():
                 zid = getattr(lib, "zone_id", None)
@@ -3617,8 +3674,8 @@ class SyncServer:
                         try:
                             resolved = self._batch_lookup_assets(target_lib, zone_name, pairs)
                         except Exception as exc:
-                            if _is_auth_error(exc):
-                                self._emit_session_expired()
+                            if _is_refusal(exc):  # a replaced session's: the workers look again
+                                self._report_refused(session, exc)
                                 return
                             self._log(f"Batch resolve failed for {zone_name}: {exc}")
                 with self._state_lock:
@@ -3876,6 +3933,7 @@ class SyncServer:
     def _download_one(self, asset_id: str, tier: str, gen: int = 0) -> None:
         key = (asset_id, tier)
         source_id = "icloud"
+        session = self._current_session()  # before any request
         try:
             if self._stop_event.is_set() or (gen > 0 and self._is_cancelled(asset_id, tier, gen)):
                 return
@@ -3937,8 +3995,8 @@ class SyncServer:
             })
         except Exception as exc:
             self._log(f"Download failed ({tier} {asset_id}): {exc}")
-            if _is_auth_error(exc):
-                self._emit_session_expired()
+            if _is_refusal(exc) and not self._report_refused(session, exc) and self._requeue_fetch(key, gen):
+                return  # a replaced session's refusal: download it again under the newer one
             self._emit({
                 "event": "asset_failed",
                 "source_id": source_id,
@@ -3964,6 +4022,20 @@ class SyncServer:
                     else:
                         del self._fetch_state[key]
                     self._dl_cond.notify_all()
+
+    def _requeue_fetch(self, key: tuple[str, str], gen: int) -> bool:
+        """Have the running download ``key`` queued again once it ends; False if it was cancelled.
+
+        The workers take it when a session is usable: at once under a newer open session, or
+        after the sign-in under way opens one.
+        """
+        with self._dl_cond:
+            st = self._fetch_state.get(key)
+            if st is None or not st.active or st.gen != gen or (st.cancelled and st.requeue_prio is None):
+                return False
+            if st.requeue_prio is None:
+                st.requeue_prio = st.prio
+            return True
 
     def _open_url_download_service(self, service: Any, url: str) -> Any:
         session = getattr(service, "session", None)
