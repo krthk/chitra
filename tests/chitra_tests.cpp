@@ -2324,9 +2324,11 @@ private slots:
         SyncRow gone = seed.at(1);
         gone.deleted = true;
         QVERIFY(write(dir.filePath("batch-1.sql"), syncUpsertSql({gone})));
+        QSignalSpy changed(&backend, &chitra::Backend::selectionChanged);
         backend.refreshNow();
         QTRY_COMPARE(backend.totalCount(), 1);
         QCOMPARE(backend.selectedCount(), 0);
+        QVERIFY(changed.count() > 0); // the "1 selected" label hears that it is gone
 
         const QVector<SyncRow> arrived = syncRows("new", QDate(2026, 12, 8), 1, 1);
         QVERIFY(write(dir.filePath("batch-2.sql"), syncUpsertSql(arrived)));

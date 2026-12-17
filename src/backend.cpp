@@ -1189,9 +1189,10 @@ Backend::RemapResult Backend::remapKeysAfterReload(bool assetsChanged) {
             }
         }
     }
+    const bool hadSelection = !m_selectedKeys.isEmpty() || m_selectAll;
     if (assetsChanged)
         dropEmptySelectAll(); // the photos left over may all be ones taken out of a Select All
-    if (pruned || (assetsChanged && (!m_selectedKeys.isEmpty() || m_selectAll))) {
+    if (pruned || (assetsChanged && hadSelection)) {
         ++m_selectionRevision;
         res.selectionChanged = true;
     }
