@@ -4187,7 +4187,7 @@ private slots:
     void themeAsksHyprlandAgainOnlyWhenItReloads() {
         QTemporaryDir dir, hypr;
         const QString command = fakeHyprctl(hypr.path());
-        QVERIFY(write(hypr.filePath("response.json"), "{\"int\":4}"));
+        QVERIFY(write(hypr.filePath("response.json"), "{\"option\": \"decoration:rounding\", \"int\": 4}"));
         QLocalServer events;
         QVERIFY(events.listen(hypr.filePath("events.sock")));
 
@@ -4197,7 +4197,7 @@ private slots:
         QTRY_COMPARE(lines(hypr.filePath("calls")), 2);
         QTRY_COMPARE(theme.radius(), 4);
 
-        QVERIFY(write(hypr.filePath("response.json"), "{\"int\":10}"));
+        QVERIFY(write(hypr.filePath("response.json"), "{\"option\": \"decoration:rounding\", \"int\": 10}"));
         QTest::qWait(300);
         QCOMPARE(lines(hypr.filePath("calls")), 2);
         hyprland->write("activewindow>>kitty,~\nconfigrel");
@@ -4212,15 +4212,77 @@ private slots:
     void themeReachesHyprlandOnceItListens() {
         QTemporaryDir dir, hypr;
         const QString command = fakeHyprctl(hypr.path());
-        QVERIFY(write(hypr.filePath("response.json"), "{\"int\":4}"));
+        QVERIFY(write(hypr.filePath("response.json"), "{\"option\": \"decoration:rounding\", \"int\": 4}"));
         Theme theme(dir.path(), nullptr, command, hypr.filePath("events.sock"));
         QTRY_COMPARE(theme.radius(), 4);
 
-        QVERIFY(write(hypr.filePath("response.json"), "{\"int\":8}"));
+        QVERIFY(write(hypr.filePath("response.json"), "{\"option\": \"decoration:rounding\", \"int\": 8}"));
         QLocalServer events;
         QVERIFY(events.listen(hypr.filePath("events.sock")));
         QTRY_VERIFY_WITH_TIMEOUT(events.hasPendingConnections(), 5000);
         QTRY_COMPARE(theme.radius(), 8);
+    }
+
+    // #182: WheelScroller undoes Omarchy's touchpad scroll_factor of 0.4, and only a
+    // factor Hyprland reports. One hyprctl batch answers both options, one JSON object
+    // each, and is asked again when Hyprland reloads its config.
+    void themeReadsHyprlandTouchpadScrollFactor() {
+        QTemporaryDir dir, hypr;
+        Theme plain(dir.path());
+        QCOMPARE(plain.touchpadScrollFactor(), 1.0);
+
+        const QString command = fakeHyprctl(hypr.path());
+        // The shape Hyprland 0.5x prints for `hyprctl --batch "j/getoption ...;j/getoption ..."`.
+        QVERIFY(write(hypr.filePath("response.json"),
+                      "{\"option\": \"decoration:rounding\", \"int\": 4, \"set\": true }\n\n\n"
+                      "{\"option\": \"input:touchpad:scroll_factor\", \"float\": 0.400000, \"set\": true }\n"));
+        QLocalServer events;
+        QVERIFY(events.listen(hypr.filePath("events.sock")));
+        Theme theme(dir.path(), nullptr, command, events.fullServerName());
+        QSignalSpy colors(&theme, &Theme::changed);
+        QSignalSpy factor(&theme, &Theme::touchpadScrollFactorChanged);
+        QTRY_COMPARE(theme.touchpadScrollFactor(), 0.4);
+        QCOMPARE(theme.radius(), 4);
+        QCOMPARE(factor.count(), 1);
+        QCOMPARE(colors.count(), 1); // the radius: a scroll factor redraws nothing
+        QTRY_VERIFY(events.hasPendingConnections());
+        QLocalSocket *hyprland = events.nextPendingConnection();
+        QTRY_COMPARE(lines(hypr.filePath("calls")), 2);
+
+        // Scroll factors it can't use leave the last good one: an older Hyprland without
+        // the option, garbled JSON, nonsense numbers. Each reply also moves the radius,
+        // which shows it has been read.
+        const QList<QByteArray> unusable{
+            "no such option",
+            "{\"option\": \"input:touchpad:scroll_factor\", \"float\": 0, \"set\": true }",
+            "{\"option\": \"input:touchpad:scroll_factor\", \"float\": -2, \"set\": true }",
+            "{\"option\": \"input:touchpad:scroll_factor\", \"int\": 2, \"set\": true }",
+            "{\"option\": \"input:touchpad:scroll_factor\", \"float\": \"0.5\"}",
+            "{\"option\": \"input:touchpad:scroll_factor\", \"float\": 0.5",
+            "",
+        };
+        int radius = 4;
+        for (const QByteArray &reply : unusable) {
+            ++radius;
+            QVERIFY(write(hypr.filePath("response.json"),
+                          "{\"option\": \"decoration:rounding\", \"int\": " + QByteArray::number(radius) + "}\n\n\n"
+                              + reply + "\n"));
+            hyprland->write("configreloaded>>\n");
+            hyprland->flush();
+            QTRY_COMPARE(theme.radius(), radius);
+            QVERIFY2(theme.touchpadScrollFactor() == 0.4, reply.constData());
+        }
+        QCOMPARE(factor.count(), 1);
+
+        // Multi-line objects (older hyprctl) in any order, after a reload to stock 1.0.
+        QVERIFY(write(hypr.filePath("response.json"),
+                      "{\n    \"option\": \"input:touchpad:scroll_factor\",\n    \"float\": 1.000000,\n"
+                      "    \"set\": false\n}\n\n{\n    \"option\": \"decoration:rounding\",\n    \"int\": 4\n}\n"));
+        hyprland->write("configreloaded>>\n");
+        hyprland->flush();
+        QTRY_COMPARE(theme.touchpadScrollFactor(), 1.0);
+        QCOMPARE(theme.radius(), 4);
+        QCOMPARE(factor.count(), 2);
     }
 
     void translatorFallsBackToEnglish() {
