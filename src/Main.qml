@@ -454,7 +454,12 @@ ApplicationWindow {
                 }
             }
             gridArea.updateActiveMonth()
-            viewportPrioTimer.restart()
+            // Each column change during a zoom also lands here: throttle, or a steady
+            // pinch keeps postponing the visible tiles' priority until it stops.
+            if (!gridArea.zoomBusy)
+                viewportPrioTimer.restart()
+            else if (!viewportPrioTimer.running)
+                viewportPrioTimer.start()
         }
         function onViewChanged() {
             if (photoContextMenu.opened)
@@ -2888,20 +2893,25 @@ ApplicationWindow {
                                 const upCols = backend.steppedGridColumns(computedColumns, 1, minColumns, maxColumns, autoColumns)
                                 const downCols = backend.steppedGridColumns(computedColumns, -1, minColumns, maxColumns, autoColumns)
 
-                                if (ratio > 1.0 && pinchAccumScale > 1.0 && upCols > 0) {
-                                    const upTile = (usableWidth - tileGap * (upCols - 1)) / upCols
-                                    const threshold = tileSize + (upTile - tileSize) * 0.62
-                                    if (targetTile >= threshold) {
-                                        commitPinchColumns(upCols, targetTile, cx, cy)
-                                        return
+                                // Commit every threshold one update crosses (a fast swipe can cross
+                                // several), so the release settles where the fingers went.
+                                const crossed = function(cols, dir) {
+                                    const nextTile = (usableWidth - tileGap * (cols - 1)) / cols
+                                    const threshold = tileSize + (nextTile - tileSize) * 0.62
+                                    return dir > 0 ? targetTile >= threshold : targetTile <= threshold
+                                }
+                                if ((ratio > 1.0 && pinchAccumScale > 1.0 && upCols > 0)
+                                        || (ratio < 1.0 && pinchAccumScale < 1.0 && downCols > 0)) {
+                                    const dir = ratio > 1.0 ? 1 : -1
+                                    let next = dir > 0 ? upCols : downCols
+                                    let committed = false
+                                    for (let guard = 0; guard < 32 && next > 0 && crossed(next, dir); ++guard) {
+                                        commitPinchColumns(next, targetTile, cx, cy)
+                                        committed = true
+                                        next = backend.steppedGridColumns(computedColumns, dir, minColumns, maxColumns, autoColumns)
                                     }
-                                } else if (ratio < 1.0 && pinchAccumScale < 1.0 && downCols > 0) {
-                                    const downTile = (usableWidth - tileGap * (downCols - 1)) / downCols
-                                    const threshold = tileSize - (tileSize - downTile) * 0.62
-                                    if (targetTile <= threshold) {
-                                        commitPinchColumns(downCols, targetTile, cx, cy)
+                                    if (committed)
                                         return
-                                    }
                                 } else if (ratio < 1.0 && pinchAccumScale < 1.0 && downCols <= 0) {
                                     // At densest column floor: springy detent before crossing into Months.
                                     const pull = (1.0 - pinchAccumScale) / 0.22
@@ -2991,7 +3001,15 @@ ApplicationWindow {
                                 while (Math.abs(wheelAngleAccum) >= 120) {
                                     const stepDir = wheelAngleAccum > 0 ? 1 : -1
                                     wheelAngleAccum -= stepDir * 120
+                                    const before = backend.gridGranularity
                                     stepZoom(stepDir, localX, localY, true)
+                                    if (backend.gridGranularity !== before) {
+                                        // One view change per event: the destination positions
+                                        // itself later, and a second crossing would read its
+                                        // not-yet-positioned date.
+                                        wheelAngleAccum = 0
+                                        break
+                                    }
                                 }
                             }
 

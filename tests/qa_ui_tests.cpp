@@ -11750,6 +11750,25 @@ private slots:
             QTest::qWait(350); // past the wheel accumulator's reset
         }
 
+        // One pinch update that doubles the size crosses several column thresholds: all of
+        // them are committed, so the release settles near half the columns, not one step in.
+        {
+            for (int i = 0; i < 8 && cols() < 9; ++i) {
+                pressChar(ui.window, '-');
+                QVERIFY(waitIdle());
+            }
+            const int before = cols();
+            QVERIFY(before >= 9);
+            sendGesture(Qt::BeginNativeGesture, 0);
+            sendGesture(Qt::ZoomNativeGesture, 1.0);
+            sendGesture(Qt::EndNativeGesture, 0);
+            QVERIFY(waitIdle());
+            QVERIFY2(cols() <= before - 2, qPrintable(QString("a 2x pinch went %1 -> %2 columns").arg(before).arg(cols())));
+            pressChar(ui.window, '0');
+            QTRY_COMPARE(ui.backend->daysTileZoom(), 1.0);
+            QVERIFY(waitIdle());
+        }
+
         // A pinch that interrupts a running settle carries on from the drawn scale instead of
         // snapping to the unscaled layout on its first update.
         pressChar(ui.window, '+');
@@ -11832,6 +11851,34 @@ private slots:
         pressChar(ui.window, '+');
         QTRY_COMPARE(ui.backend->gridGranularity(), QString("months"));
         QTRY_COMPARE(gridArea->property("activeYear").toInt(), activeYear);
+        QVERIFY(waitIdle());
+
+        // A requested month beside others in its row stays the one keyboard zoom opens.
+        // February is never first in its row at 2-4 columns (months run Dec..Jan).
+        QObject *compItem = named(ui.root, "compressedViewsLoader")->property("item").value<QObject *>();
+        QVERIFY(compItem && compItem->property("monthColumns").toInt() > 1);
+        QMetaObject::invokeMethod(compItem, "scrollToYearMonth", Q_ARG(QVariant, 2019), Q_ARG(QVariant, 2));
+        QVERIFY(compItem->property("monthColumns").toInt() <= 4);
+        QTRY_COMPARE(gridArea->property("activeMonth").toInt(), 2);
+        QCOMPARE(gridArea->property("activeYear").toInt(), 2019);
+        QTest::qWait(200); // let the list settle and re-sync: the pin must survive it
+        QCOMPARE(gridArea->property("activeMonth").toInt(), 2);
+        pressChar(ui.window, '+');
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("all"));
+        QVERIFY(waitIdle());
+        QTRY_VERIFY(ui.visibleTile("icloud|2019-02-0") != nullptr);
+
+        // A two-notch Ctrl+wheel event crosses one view at a time: Years -> Months, not on
+        // into the grid before Months has positioned itself.
+        zoomOutToMonths();
+        pressChar(ui.window, '-');
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("years"));
+        QVERIFY(waitIdle());
+        QTest::qWait(350); // past the wheel accumulator's reset
+        sendCtrl(Qt::NoScrollPhase, 240);
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("months"));
+        QVERIFY(waitIdle());
+        QCOMPARE(ui.backend->gridGranularity(), QString("months"));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

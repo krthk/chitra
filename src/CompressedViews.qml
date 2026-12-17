@@ -48,6 +48,8 @@ Item {
     property int lastVisibleYear: 0
     property int lastVisibleMonth: 0
     property int pinnedActiveYear: 0
+    // Likewise for a requested month (year * 100 + month), which may sit beside others in a row.
+    property int pinnedActiveMonth: 0
 
     // Columns the views were last synced at. A repack resets the list to its top, so a
     // sync during it would report the newest date; skip it and restore the date after.
@@ -153,6 +155,7 @@ Item {
             }
         } else if (granularity === "months") {
             pinnedActiveYear = 0
+            pinnedActiveMonth = 0
             lastVisibleYear = year
             lastVisibleMonth = 0
             const rows = root.packedMonthRows
@@ -179,6 +182,7 @@ Item {
                 if (!r.isHeader) {
                     for (let j = 0; j < r.months.length; ++j) {
                         if (Number(r.months[j].year) === year && Number(r.months[j].month) === month) {
+                            pinnedActiveMonth = year * 100 + month
                             monthsList.positionViewAtIndex(i, ListView.Beginning)
                             syncActiveFromView()
                             return
@@ -229,6 +233,22 @@ Item {
         return null
     }
 
+    function visibleMonthItem(key) {
+        const rows = root.packedMonthRows
+        for (let i = 0; i < rows.length; ++i) {
+            const ms = rows[i].isHeader ? [] : (rows[i].months || [])
+            for (let j = 0; j < ms.length; ++j) {
+                if (Number(ms[j].year) * 100 + Number(ms[j].month) !== key)
+                    continue
+                const del = monthsList.itemAtIndex(i)
+                const top = monthsList.contentY
+                const visible = del && del.y < top + monthsList.height && del.y + del.height > top
+                return visible ? ms[j] : null
+            }
+        }
+        return null
+    }
+
     function syncActiveFromView(isRetry) {
         if (granularity === "years" ? syncedYearColumns !== yearColumns : syncedMonthColumns !== monthColumns) {
             Qt.callLater(root.restoreAfterRepack)
@@ -256,9 +276,13 @@ Item {
                 return
             const row = root.packedMonthRows[idx]
             if (row) {
-                lastVisibleYear = Number(row.year)
-                lastVisibleMonth = Number(row.month)
-                root.activeDateChanged(Number(row.year), Number(row.month), String(row.label))
+                const pinned = pinnedActiveMonth > 0 ? root.visibleMonthItem(pinnedActiveMonth) : null
+                if (!pinned)
+                    pinnedActiveMonth = 0
+                const item = pinned || row
+                lastVisibleYear = Number(item.year)
+                lastVisibleMonth = Number(item.month)
+                root.activeDateChanged(Number(item.year), Number(item.month), String(item.label))
             }
         }
     }
@@ -641,11 +665,13 @@ Item {
         model: root.granularity === "months" ? root.packedMonthRows : []
         onContentYChanged: root.syncActiveFromView()
         onCountChanged: root.syncActiveFromView()
+        onMovementStarted: root.pinnedActiveMonth = 0
 
         WheelScroller {
             id: monthsWheelScroller
             flickable: monthsList
             emitControlWheel: true
+            onUserScroll: root.pinnedActiveMonth = 0
             onControlWheel: function(sceneX, sceneY, angleY, pixelY, phase) {
                 root.controlWheelRequested(sceneX, sceneY, angleY, pixelY, phase)
             }
