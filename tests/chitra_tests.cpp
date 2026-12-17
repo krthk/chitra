@@ -91,6 +91,10 @@
 
 #include <algorithm>
 #include <limits>
+#include <new>
+#include <vector>
+
+extern "C" int chitraBadAllocThrows(); // tests/throw_trace.cpp
 
 // External non-inlined symbol so -rdynamic + dladdr reliably resolve it in Debug backtraces.
 extern "C" __attribute__((noinline)) void chitraTestBlockingGuiOperation(unsigned long ms) {
@@ -3301,6 +3305,7 @@ private slots:
         QVERIFY(v.warnings.isEmpty());
         QCOMPARE(v.value("icloud.writes"), QVariant(false));
         QCOMPARE(v.value("cache.prepare_previews"), QVariant(true));
+        QCOMPARE(v.value("viewer.videos_start_muted"), QVariant(false));
         QVERIFY(v.value("cache.limit_gb").isNull()); // Auto
 
         const QString text = "# mine\n[icloud]\nwrites = true\n";
@@ -5497,6 +5502,36 @@ private slots:
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }
+    // A failed allocation escaping a test is reported by QTest without the stack that threw
+    // it (#345). tests/throw_trace.cpp prints that stack; it must see allocation failures
+    // thrown inside libstdc++ (operator new) and inside Qt Core (qBadAlloc) alike.
+    void badAllocThrowSiteIsTraced() {
+#if defined(__SANITIZE_ADDRESS__)
+        QSKIP("AddressSanitizer reports an impossible allocation size instead of throwing");
+#else
+        volatile qsizetype impossible = qsizetype(1) << 61;
+        const int before = chitraBadAllocThrows();
+        bool threw = false;
+        try {
+            std::vector<char> bytes;
+            bytes.reserve(size_t(impossible));
+        } catch (const std::bad_alloc &) {
+            threw = true;
+        }
+        QVERIFY(threw);
+        QCOMPARE(chitraBadAllocThrows(), before + 1);
+        threw = false;
+        try {
+            QByteArray bytes;
+            bytes.reserve(impossible);
+        } catch (const std::bad_alloc &) {
+            threw = true;
+        }
+        QVERIFY(threw);
+        QCOMPARE(chitraBadAllocThrows(), before + 2);
+#endif
+    }
+
     void guiWatchdogDetectsStallAndCapturesBacktrace() {
         if (!chitra::GuiWatchdog::isCompiledIn()) {
             // Release build: watchdog compiles to a zero-overhead no-op.
@@ -6446,6 +6481,8 @@ private slots:
         QTRY_COMPARE(commands("upload").size(), 4);
         QVERIFY(uploads->confirmText().isEmpty());
         QCOMPARE(commands("upload").last().value("files").toArray().size(), 50);
+        // The sidecar logs the command before it answers, and Undo starts with the answer.
+        QTRY_VERIFY(!uploads->undoText().isEmpty());
         QVERIFY(uploads->undo());
 
         // A video still waiting to upload plays from the file itself.
@@ -6459,6 +6496,7 @@ private slots:
             }
             return false;
         }());
+        QTRY_VERIFY(!uploads->undoText().isEmpty()); // the answer, which ties the tile to its file
         backend.openViewer(clip);
         QTRY_COMPARE(backend.viewerMediaUrl(), QUrl::fromLocalFile(files + "/clip.mov").toString());
     }
@@ -6525,12 +6563,14 @@ private slots:
         QVERIFY(!commands("upload").first().value("hold").toBool()); // asked already: no Undo
         QVERIFY(uploads->undoText().isEmpty());
         backend.openAlbum("icloud", albumId);
-        QTRY_COMPARE(backend.totalCount(), 2);
-        QStringList shown;
-        for (int i = 0; i < backend.totalCount(); ++i)
-            shown << backend.rowModel()->assetAt(i).value("assetId").toString();
-        shown.sort();
-        QCOMPARE(shown, QStringList({"A_a", "A_b"}));
+        const auto shown = [&] {
+            QStringList ids;
+            for (int i = 0; i < backend.totalCount(); ++i)
+                ids << backend.rowModel()->assetAt(i).value("assetId").toString();
+            ids.sort();
+            return ids;
+        };
+        QTRY_COMPARE(shown(), QStringList({"A_a", "A_b"})); // placeholders first, then the photos
 
         // Loose files suggest "New Album", which a blank name falls back to.
         uploads->addPaths({files + "/c.jpg"}, chitra::uploads::kNewAlbum);
@@ -6539,6 +6579,9 @@ private slots:
         QTRY_COMPARE(commands("album_create").size(), 2);
         QCOMPARE(commands("album_create").last().value("title").toString(), QString("New Album"));
         QTRY_COMPARE(commands("upload").size(), 2);
+        // Done before the next: a batch is turned away while the last one is being queued.
+        backend.openAlbum("icloud", albumNamed(backend, "New Album"));
+        QTRY_COMPARE(shown(), QStringList({"A_c"}));
 
         // iCloud refuses the album: it says so, and no file is sent.
         QVERIFY(write(script.left(script.size() - 3) + ".mode", "create_fails"));
@@ -6665,6 +6708,7 @@ private slots:
         };
         pasteJpeg();
         QTRY_COMPARE(sentFiles().size(), 1);
+        QTRY_COMPARE(uploads->pendingCount(), 1); // answered: a paste before that is turned away
         pasteJpeg();
         QTRY_COMPARE(sentFiles().size(), 2);
         const QJsonArray sent = sentFiles();
