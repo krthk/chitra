@@ -6276,6 +6276,16 @@ private slots:
             QVERIFY(writer.flush(&error)); // nothing left waiting
             QCOMPARE(config::readText(writer.path()),
                      config::withValue(config::defaultsText(), "cache.prepare_previews", false));
+            // A file that exists gets what is pending too, and nothing else changes.
+            QVERIFY(write(writer.path(), "# mine\n"));
+            writer.set("icloud.writes", true);
+            QCOMPARE(writer.createDefaults(&error), config::Created::Existed);
+            QCOMPARE(config::readText(writer.path()), QString("# mine\n\n[icloud]\nwrites = true\n"));
+            // One with a mistake opens as it is; the value waits until it is fixed.
+            QVERIFY(write(writer.path(), "[cache\n"));
+            writer.set("icloud.writes", false);
+            QCOMPARE(writer.createDefaults(&error), config::Created::Existed);
+            QCOMPARE(config::readText(writer.path()), QString("[cache\n"));
         }
 
         QTemporaryDir dir;
@@ -6296,6 +6306,13 @@ private slots:
             QVERIFY(f.write("[cache]\nlimit_gb = 9\n") > 0);
         }
         QTRY_COMPARE(backend.cacheLimitGb(), 9);
+        // The read the button started may have seen that one; only the watch sees this.
+        {
+            QFile f(opts.configPath);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QVERIFY(f.write("[cache]\nlimit_gb = 11\n") > 0);
+        }
+        QTRY_COMPARE(backend.cacheLimitGb(), 11);
     }
 
     void configAppliesLiveAndSavesFromTheApp() {

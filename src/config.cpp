@@ -521,10 +521,12 @@ Values Writer::reload() {
 
 Created Writer::createDefaults(QString *error) {
     QMutexLocker fileLock(&m_fileMutex);
+    // One sequence: the file if missing, then what is pending saved into it, so the editor's
+    // copy has a change made in the app just now. A value that can't be saved (a file with
+    // a mistake) stays pending for the save that queued it to retry and report; the file
+    // still opens, to be fixed.
     const Created created = createFile(m_path, defaultsText().toUtf8(), error);
-    // Before the editor opens it: a change made in the app just now belongs in its copy.
-    // A failure stays pending, for the save that queued it to retry and report.
-    if (created == Created::New)
+    if (created != Created::Failed)
         flushLocked(nullptr);
     return created;
 }
