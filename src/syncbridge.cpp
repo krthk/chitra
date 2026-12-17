@@ -247,6 +247,8 @@ void ICloudSource::signOut() {
         sendCommand(QStringLiteral("sign_out"));
     m_appleId.clear();
     m_authHint.clear();
+    m_authHintCode.clear();
+    m_authHintFallback.clear();
     m_authState = QStringLiteral("needs_login");
     emit authRequired(m_authState, m_authHint);
     // The sidecar drops everything it was asked for.
@@ -480,7 +482,9 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
 
     if (event == QLatin1String("auth_state")) {
         m_authState = obj.value(QStringLiteral("state")).toString(QStringLiteral("offline"));
-        m_authHint = obj.value(QStringLiteral("hint")).toString();
+        m_authHintCode = obj.value(QStringLiteral("hint_code")).toString();
+        m_authHintFallback = obj.value(QStringLiteral("hint")).toString();
+        m_authHint = localizedAuthHint(m_authHintCode, m_authHintFallback);
         if (const QString aid = obj.value(QStringLiteral("apple_id")).toString(); !aid.isEmpty())
             m_appleId = aid;
         else if (m_authState == QLatin1String("needs_login"))
@@ -587,10 +591,48 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
     if (event == QLatin1String("error")) {
         if (obj.value(QStringLiteral("code")).toString().startsWith(QLatin1String("schema_")))
             m_schemaErrorReported = true;
-        const QString message = obj.value(QStringLiteral("message")).toString();
+        const QString reason = obj.value(QStringLiteral("reason")).toString();
+        const QString message = localizedError(reason, obj.value(QStringLiteral("message")).toString());
         if (!message.isEmpty())
             emit errorOccurred(message);
     }
+}
+
+QString ICloudSource::localizedAuthHint(const QString &hintCode, const QString &fallback) {
+    if (hintCode == QLatin1String("adp_blocked"))
+        return tr("Advanced Data Protection is blocking web access.");
+    if (hintCode == QLatin1String("adp_web_access"))
+        return tr("Enable Settings → [Your Name] → iCloud → Access iCloud Data on the Web, then retry.");
+    if (hintCode == QLatin1String("credentials_required"))
+        return tr("Enter both your Apple Account email and password.");
+    if (hintCode == QLatin1String("enter_2fa_code"))
+        return tr("Enter the 6-digit verification code sent to your trusted Apple device.");
+    if (hintCode == QLatin1String("sign_in_first"))
+        return tr("Sign in first.");
+    return fallback;
+}
+
+QString ICloudSource::localizedError(const QString &reason, const QString &fallback) {
+    if (reason == QLatin1String("account_locked"))
+        return tr("This Apple Account is locked. Unlock it at iforgot.apple.com, then try again.");
+    if (reason == QLatin1String("security_keys_unsupported"))
+        return tr("Hardware security keys are not yet supported for iCloud sign-in.");
+    if (reason == QLatin1String("photos_not_enabled"))
+        return tr("iCloud Photos is not enabled on this Apple Account.");
+    if (reason == QLatin1String("icloud_unreachable"))
+        return tr("Could not reach Apple's iCloud servers. Check your internet connection and retry.");
+    if (reason == QLatin1String("invalid_credentials"))
+        return tr("Incorrect Apple Account email or password.");
+    if (reason == QLatin1String("legacy_2sa_unsupported"))
+        return tr("Legacy two-step verification (2SA) is not supported. Upgrade your Apple Account to two-factor authentication (2FA).");
+    if (reason == QLatin1String("invalid_2fa_code"))
+        return tr("Invalid 2FA verification code.");
+    return fallback;
+}
+
+QString ICloudSource::retranslateAuthHint() {
+    m_authHint = localizedAuthHint(m_authHintCode, m_authHintFallback);
+    return m_authHint;
 }
 
 } // namespace chitra

@@ -301,6 +301,8 @@ void InfoPanel::setSubject(const LightAsset &asset, const QVector<LightAsset> &n
     }
     ++m_selectionGeneration;
     m_selectionKeys.clear();
+    m_selectionFirstMs = 0;
+    m_selectionLastMs = 0;
     const QString key = asset.compositeKey();
     m_subjectKey = key;
     m_subject = asset;
@@ -333,7 +335,31 @@ void InfoPanel::clearSubject() {
     ++m_selectionGeneration;
     m_subjectKey.clear();
     m_selectionKeys.clear();
+    m_selectionFirstMs = 0;
+    m_selectionLastMs = 0;
     publish({});
+}
+
+void InfoPanel::reformatDates() {
+    if (!m_subjectKey.isEmpty()) {
+        QVariantMap d = immediateDetails(m_subject);
+        if (auto it = m_fetched.constFind(m_subjectKey); it != m_fetched.constEnd())
+            mergeFetched(d, *it);
+        publish(std::move(d));
+        return;
+    }
+    if (m_details.value(QStringLiteral("multi")).toBool() && m_selectionFirstMs > 0) {
+        const QLocale loc;
+        const QDate a = QDateTime::fromMSecsSinceEpoch(m_selectionFirstMs).date();
+        const QDate b = QDateTime::fromMSecsSinceEpoch(m_selectionLastMs).date();
+        const QString range = a == b
+            ? loc.toString(a, QLocale::LongFormat)
+            : QStringLiteral("%1 – %2").arg(loc.toString(a, QLocale::ShortFormat),
+                                             loc.toString(b, QLocale::ShortFormat));
+        QVariantMap d = m_details;
+        d.insert(QStringLiteral("dateRange"), range);
+        publish(std::move(d));
+    }
 }
 
 void InfoPanel::setSelection(const QVector<LightAsset> &assets) {
@@ -356,6 +382,8 @@ void InfoPanel::setSelection(const QVector<LightAsset> &assets) {
         first = first == 0 ? a.captureEpochMs : std::min(first, a.captureEpochMs);
         last = std::max(last, a.captureEpochMs);
     }
+    m_selectionFirstMs = first;
+    m_selectionLastMs = last;
     const QLocale loc;
     QString range;
     if (first > 0) {

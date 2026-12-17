@@ -1,6 +1,7 @@
 #include "mapcontroller.h"
 
 #include "basemap.h"
+#include "translator.h"
 #include "catalogdb.h"
 #include "maptileprovider.h"
 
@@ -907,10 +908,15 @@ QString MapController::formatDateSpan(const QVector<int> &indices) const {
     const QDate dMax = QDateTime::fromMSecsSinceEpoch(maxMs).date();
     const QLocale loc;
     if (dMin.year() == dMax.year() && dMin.month() == dMax.month())
-        return loc.toString(dMax, QStringLiteral("MMM yyyy"));
-    if (dMin.year() == dMax.year())
-        return QStringLiteral("%1–%2").arg(loc.toString(dMin, QStringLiteral("MMM")),
-                                           loc.toString(dMax, QStringLiteral("MMM yyyy")));
+        return Translator::formatYearMonth(loc, dMax, false);
+    if (dMin.year() == dMax.year()) {
+        if (loc.language() == QLocale::Chinese || loc.language() == QLocale::Japanese
+            || loc.language() == QLocale::Korean)
+            return QStringLiteral("%1–%2").arg(Translator::formatYearMonth(loc, dMin, false),
+                                               loc.standaloneMonthName(dMax.month(), QLocale::ShortFormat));
+        return QStringLiteral("%1–%2").arg(loc.standaloneMonthName(dMin.month(), QLocale::ShortFormat),
+                                           Translator::formatYearMonth(loc, dMax, false));
+    }
     return QStringLiteral("%1–%2").arg(dMin.year()).arg(dMax.year());
 }
 

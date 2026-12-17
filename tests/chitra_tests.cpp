@@ -5140,18 +5140,129 @@ private slots:
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
     }
 
+    void translatorDetectsSystemLocale() {
+        QTemporaryDir dir;
+        for (const char *code : {"en", "da", "es", "no", "pt", "pt-BR", "zh-CN", "zh-TW", "ar"})
+            QVERIFY(write(dir.path() + "/" + code + ".json", R"({"Save": "X"})"));
+
+        QCOMPARE(Translator::detectLanguageForLocale(QLocale(QStringLiteral("zh_CN")), dir.path()), QString("zh-CN"));
+        QCOMPARE(Translator::detectLanguageForLocale(QLocale(QStringLiteral("zh_SG")), dir.path()), QString("zh-CN"));
+        QCOMPARE(Translator::detectLanguageForLocale(QLocale(QStringLiteral("zh_TW")), dir.path()), QString("zh-TW"));
+        QCOMPARE(Translator::detectLanguageForLocale(QLocale(QStringLiteral("zh_HK")), dir.path()), QString("zh-TW"));
+        QCOMPARE(Translator::detectLanguageForLocale(QLocale(QStringLiteral("pt_BR")), dir.path()), QString("pt-BR"));
+        QCOMPARE(Translator::detectLanguageForLocale(QLocale(QStringLiteral("pt_PT")), dir.path()), QString("pt"));
+        QCOMPARE(Translator::detectLanguageForLocale(QLocale(QStringLiteral("es_ES")), dir.path()), QString("es"));
+        QCOMPARE(Translator::detectLanguageForLocale(QLocale(QStringLiteral("es_MX")), dir.path()), QString("es"));
+        QCOMPARE(Translator::detectLanguageForLocale(QLocale(QStringLiteral("nb_NO")), dir.path()), QString("no"));
+        QCOMPARE(Translator::detectLanguageForLocale(QLocale(QStringLiteral("ar_AE")), dir.path()), QString("ar"));
+        QCOMPARE(Translator::detectLanguageForLocale(QLocale(QStringLiteral("da_DK")), dir.path()), QString("da"));
+        QCOMPARE(Translator::detectLanguageForLocale(QLocale(QStringLiteral("fi_FI")), dir.path()), QString("en"));
+    }
+
+    void translatorSpanishPluralCategory() {
+        for (const QString &code : {QStringLiteral("es"), QStringLiteral("es-MX")}) {
+            QCOMPARE(Translator::pluralCategory(code, 0), QString("other"));
+            QCOMPARE(Translator::pluralCategory(code, 1), QString("one"));
+            QCOMPARE(Translator::pluralCategory(code, 2), QString("other"));
+            QCOMPARE(Translator::pluralCategory(code, 1000000), QString("many"));
+        }
+    }
+
+    void monthLabelsFollowLocaleOrder() {
+        const QDate date(2026, 12, 1);
+        QCOMPARE(Translator::formatYearMonth(QLocale(QStringLiteral("en_US")), date, true), QString("December 2026"));
+        QCOMPARE(Translator::formatYearMonth(QLocale(QStringLiteral("en_US")), date, false), QString("Dec 2026"));
+        QCOMPARE(Translator::formatYearMonth(QLocale(QStringLiteral("ja_JP")), date, true), QString("2026年12月"));
+        QCOMPARE(Translator::formatYearMonth(QLocale(QStringLiteral("zh_CN")), date, true), QString("2026年12月"));
+        QCOMPARE(Translator::formatYearMonth(QLocale(QStringLiteral("zh_TW")), date, false), QString("2026年12月"));
+        QCOMPARE(Translator::formatYearMonth(QLocale(QStringLiteral("ko_KR")), date, true), QString("2026년 12월"));
+        // Non-CJK standalone month avoids genitive inflection in Slavic languages.
+        const QString ruFull = Translator::formatYearMonth(QLocale(QStringLiteral("ru_RU")), date, true);
+        QVERIFY2(ruFull.contains(QStringLiteral("2026")), qPrintable(ruFull));
+        QCOMPARE(ruFull, QLocale(QStringLiteral("ru_RU")).standaloneMonthName(12, QLocale::LongFormat) + " 2026");
+    }
+
+    void infoPanelReformatsDatesOnLanguageChange() {
+        const QLocale savedDefault;
+        const auto restore = qScopeGuard([savedDefault] { QLocale::setDefault(savedDefault); });
+
+        QLocale::setDefault(QLocale(QStringLiteral("en_US")));
+        chitra::InfoPanel panel(nullptr, nullptr, {});
+        chitra::LightAsset a;
+        a.sourceId = QStringLiteral("icloud");
+        a.assetId = QStringLiteral("p1");
+        a.filename = QStringLiteral("IMG_1.JPG");
+        a.width = 4000;
+        a.height = 3000;
+        a.captureEpochMs = QDateTime(QDate(2026, 12, 5), QTime(14, 30), QTimeZone::UTC).toMSecsSinceEpoch();
+        a.addedEpochMs = QDateTime(QDate(2026, 12, 6), QTime(9, 0), QTimeZone::UTC).toMSecsSinceEpoch();
+        panel.setSubject(a, {}, true);
+        const QString enDate = panel.details().value(QStringLiteral("dateText")).toString();
+
+        QLocale::setDefault(QLocale(QStringLiteral("ja_JP")));
+        panel.reformatDates();
+        const QString jaDate = panel.details().value(QStringLiteral("dateText")).toString();
+        QVERIFY2(jaDate != enDate, qPrintable(enDate + " vs " + jaDate));
+        QVERIFY2(jaDate.contains(QStringLiteral("2026")), qPrintable(jaDate));
+
+        chitra::LightAsset b = a;
+        b.assetId = QStringLiteral("p2");
+        b.captureEpochMs = QDateTime(QDate(2026, 12, 10), QTime(10, 0), QTimeZone::UTC).toMSecsSinceEpoch();
+        panel.setSelection({a, b});
+        const QString jaRange = panel.details().value(QStringLiteral("dateRange")).toString();
+        QLocale::setDefault(QLocale(QStringLiteral("de_DE")));
+        panel.reformatDates();
+        const QString deRange = panel.details().value(QStringLiteral("dateRange")).toString();
+        QVERIFY2(deRange != jaRange, qPrintable(jaRange + " vs " + deRange));
+    }
+
+    void sidecarAuthReasonsLocalizeAndFallBack() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/language", "da\n"));
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        const auto uninstall = qScopeGuard([&] { QCoreApplication::removeTranslator(&translator); });
+
+        QCOMPARE(chitra::ICloudSource::localizedError(
+                     QStringLiteral("invalid_credentials"), QStringLiteral("raw fallback")),
+                 QString("Forkert Apple-konto-e-mail eller adgangskode."));
+        QCOMPARE(chitra::ICloudSource::localizedError(
+                     QStringLiteral("unknown_future_reason"), QStringLiteral("raw fallback")),
+                 QString("raw fallback"));
+        QCOMPARE(chitra::ICloudSource::localizedAuthHint(
+                     QStringLiteral("sign_in_first"), QStringLiteral("raw hint")),
+                 QString("Log ind først."));
+        QCOMPARE(chitra::ICloudSource::localizedAuthHint(
+                     QStringLiteral("unknown_hint"), QStringLiteral("raw hint")),
+                 QString("raw hint"));
+    }
+
     void catalogsMatchTheEnglishOne() {
         const QString folder = QFileInfo(QFINDTESTDATA("../src/i18n/en.json")).absolutePath();
         const QJsonObject english = readCatalog(folder + "/en.json");
+        QFile desktopFile(QFileInfo(QFINDTESTDATA("../share/chitra.desktop")).absoluteFilePath());
+        QVERIFY(desktopFile.open(QIODevice::ReadOnly));
+        const QString desktopText = QString::fromUtf8(desktopFile.readAll());
         QStringList problems;
         for (const QFileInfo &file : QDir(folder).entryInfoList({"*.json"}, QDir::Files)) {
             const QString code = file.completeBaseName();
             const QJsonObject catalog = readCatalog(file.filePath());
             if (catalog.isEmpty())
                 problems << code + ": not a JSON object, or empty";
+            if (!QFileInfo::exists(QStringLiteral(":/i18n/%1.json").arg(code)))
+                problems << code + ": not embedded in :/i18n/";
+            if (code != QLatin1String("en")) {
+                const QString desktopCode = QString(code).replace('-', '_');
+                if (!desktopText.contains(QStringLiteral("\nComment[%1]=").arg(desktopCode)))
+                    problems << code + ": missing Comment[" + desktopCode + "]= in share/chitra.desktop";
+            }
             QSet<QString> categories{"other", Translator::pluralCategory(code, 1000000)};
             for (long long n = 0; n <= 1000; ++n)
                 categories << Translator::pluralCategory(code, n);
+            for (auto it = english.begin(); it != english.end(); ++it) {
+                if (!catalog.contains(it.key()))
+                    problems << code + ": missing translation for: " + it.key();
+            }
             for (auto it = catalog.begin(); it != catalog.end(); ++it) {
                 const QString where = code + ": " + it.key() + ": ";
                 const QJsonValue source = english.value(it.key());

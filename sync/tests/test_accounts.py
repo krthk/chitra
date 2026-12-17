@@ -630,6 +630,56 @@ class SavedAppleIdTests(AccountTestCase):
         self.assertFalse(login.is_alive())
         self.assertEqual(self.session_files(), [])
 
+    def test_auth_errors_and_hints_emit_structured_codes(self) -> None:
+        import requests
+        from pyicloud.exceptions import (
+            PyiCloudAccountLockedException,
+            PyiCloudFailedLoginException,
+            PyiCloudPCSTimeoutException,
+            PyiCloudSecurityKeyException,
+            PyiCloudServiceNotActivatedException,
+        )
+
+        self.srv._do_auth_login("", "")
+        self.assertEqual(self.events("auth_state")[-1].get("hint_code"), "credentials_required")
+
+        self.srv._do_auth_2fa("123456")
+        self.assertEqual(self.events("auth_state")[-1].get("hint_code"), "sign_in_first")
+
+        self.apple.down = True
+        self.srv._do_auth_login(ALICE, "pw")
+        self.assertEqual(self.events("error")[-1].get("reason"), "icloud_unreachable")
+        self.apple.down = False
+
+        self.apple.needs_2fa = True
+        self.srv._do_auth_login(ALICE, "pw")
+        self.assertEqual(self.events("auth_state")[-1].get("hint_code"), "enter_2fa_code")
+        with patch.object(self.srv._unverified_api, "validate_2fa_code", return_value=False):
+            self.srv._do_auth_2fa("000000")
+        self.assertEqual(self.events("error")[-1].get("reason"), "invalid_2fa_code")
+
+        original_factory = self.srv._factory
+        try:
+            for exc, expected_reason in (
+                (PyiCloudFailedLoginException("bad"), "invalid_credentials"),
+                (PyiCloudAccountLockedException(403, requests.Response()), "account_locked"),
+                (PyiCloudSecurityKeyException("key"), "security_keys_unsupported"),
+                (PyiCloudServiceNotActivatedException("off"), "photos_not_enabled"),
+            ):
+                def fail_factory(*args, _exc=exc, **kwargs):
+                    raise _exc
+                self.srv._factory = fail_factory
+                self.srv._do_auth_login(ALICE, "pw")
+                self.assertEqual(self.events("error")[-1].get("reason"), expected_reason)
+
+            def adp_factory(*args, **kwargs):
+                raise PyiCloudPCSTimeoutException("adp")
+            self.srv._factory = adp_factory
+            self.srv._do_auth_login(ALICE, "pw")
+            self.assertEqual(self.events("auth_state")[-1].get("hint_code"), "adp_web_access")
+        finally:
+            self.srv._factory = original_factory
+
 
 if __name__ == "__main__":
     unittest.main()

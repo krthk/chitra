@@ -4894,7 +4894,7 @@ ApplicationWindow {
                             .arg((backend.thumbnailProjectedMb / 1024).toLocaleString(loc, 'f', 1)))
                     if (!isNaN(backend.thumbnailsKeptSince.getTime()))
                         lines.push(qsTr("Thumbnails from %1 on stay on disk; older ones download again when shown")
-                            .arg(backend.thumbnailsKeptSince.toLocaleDateString(loc, "MMMM yyyy")))
+                            .arg(translator.formatYearMonth(backend.thumbnailsKeptSince, true)))
                     return lines.join("\n")
                 }
             }

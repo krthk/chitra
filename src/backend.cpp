@@ -3579,6 +3579,17 @@ void Backend::reformatDates() {
         const int row = (m_focusedIndex >= 0) ? m_rowModel.rowForAssetIndex(m_focusedIndex) : 0;
         updateActiveMonthForRow(qMax(0, row));
     }
+    if (m_info)
+        m_info->reformatDates();
+    if (m_viewerOpen)
+        emit viewerChanged();
+    if (m_icloudSource) {
+        const QString translated = m_icloudSource->retranslateAuthHint();
+        if (translated != m_authHint) {
+            m_authHint = translated;
+            emit authChanged();
+        }
+    }
 }
 
 QString Backend::appVersion() const {

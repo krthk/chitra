@@ -19,18 +19,65 @@ bool isSharedUserRoot(const QString &path) {
         || clean == home + "/.local" || clean == home + "/.local/state";
 }
 
-QString detectSystemLanguage(const QString &catalogDirectory) {
-    const QLocale sys = QLocale::system();
+bool hasCatalog(const QString &catalogDirectory, const QString &code) {
+    return !code.isEmpty() && QFileInfo::exists(catalogDirectory + "/" + code + ".json");
+}
+
+bool yearPrecedesMonth(const QLocale &locale) {
+    const QString fmt = locale.dateFormat(QLocale::LongFormat);
+    const qsizetype yPos = fmt.indexOf(QLatin1Char('y'));
+    const qsizetype mPos = fmt.indexOf(QLatin1Char('M'));
+    return yPos >= 0 && mPos >= 0 && yPos < mPos;
+}
+
+} // namespace
+
+QString Translator::detectLanguageForLocale(const QLocale &sys, const QString &catalogDirectory) {
     const QString bcp47 = sys.bcp47Name().replace('_', '-');
+    const QString nameTag = sys.name().replace('_', '-');
     const QString base = bcp47.section('-', 0, 0).toLower();
-    if (!bcp47.isEmpty() && QFileInfo::exists(catalogDirectory + "/" + bcp47 + ".json"))
-        return bcp47;
-    if (!base.isEmpty() && QFileInfo::exists(catalogDirectory + "/" + base + ".json"))
+
+    // Check language-territory first: Qt 6 strips the most populous territory from
+    // bcp47Name() (pt_BR -> "pt", zh_CN -> "zh-Hans"), which would otherwise shadow a
+    // regional catalog like pt-BR.json when base pt.json also exists.
+    for (const QString &candidate : {nameTag, bcp47}) {
+        if (hasCatalog(catalogDirectory, candidate))
+            return candidate;
+    }
+    if (sys.language() == QLocale::Chinese) {
+        const QString chinese = (sys.script() == QLocale::TraditionalChineseScript
+                                 || bcp47.startsWith(QLatin1String("zh-Hant")))
+                                    ? QStringLiteral("zh-TW")
+                                    : QStringLiteral("zh-CN");
+        if (hasCatalog(catalogDirectory, chinese))
+            return chinese;
+    }
+    if ((base == QLatin1String("nb") || base == QLatin1String("nn"))
+        && hasCatalog(catalogDirectory, QStringLiteral("no")))
+        return QStringLiteral("no");
+    if (hasCatalog(catalogDirectory, base))
         return base;
     return QStringLiteral("en");
 }
 
-} // namespace
+QString Translator::formatYearMonth(const QLocale &locale, const QDate &date, bool full) {
+    if (!date.isValid())
+        return {};
+    if (locale.language() == QLocale::Chinese || locale.language() == QLocale::Japanese)
+        return locale.toString(date, QStringLiteral("yyyy年M月"));
+    if (locale.language() == QLocale::Korean)
+        return locale.toString(date, QStringLiteral("yyyy년 M월"));
+    const QString monthName = locale.standaloneMonthName(date.month(),
+                                                         full ? QLocale::LongFormat : QLocale::ShortFormat);
+    const QString yearText = locale.toString(date, QStringLiteral("yyyy"));
+    return yearPrecedesMonth(locale)
+        ? QStringLiteral("%1 %2").arg(yearText, monthName)
+        : QStringLiteral("%1 %2").arg(monthName, yearText);
+}
+
+QString Translator::formatYearMonth(const QDateTime &dateTime, bool full) const {
+    return dateTime.isValid() ? formatYearMonth(QLocale(), dateTime.date(), full) : QString();
+}
 
 Translator::Translator(const QString &languageFile, const QString &catalogDirectory, QObject *parent)
     : QTranslator(parent),
@@ -86,7 +133,7 @@ QString Translator::pluralCategory(const QString &language, long long count) {
     if (in({"ja", "ko", "zh-CN", "zh-TW", "th", "vi", "id", "ms"})) return "other";
     if (in({"hi", "bn", "fa", "si"})) return n <= 1 ? "one" : "other";
     if (in({"fr", "pt-BR"})) return n <= 1 ? "one" : millions ? "many" : "other";
-    if (in({"ca", "es-MX", "it", "pt"})) return n == 1 ? "one" : millions ? "many" : "other";
+    if (in({"ca", "es", "es-MX", "it", "pt"})) return n == 1 ? "one" : millions ? "many" : "other";
     if (code == "fil") return (n10 == 4 || n10 == 6 || n10 == 9) ? "other" : "one";
     if (code == "is") return n10 == 1 && n100 != 11 ? "one" : "other";
     if (in({"cs", "sk"})) return n == 1 ? "one" : n >= 2 && n <= 4 ? "few" : "other";
@@ -154,7 +201,7 @@ void Translator::reload() {
     // Catalogs are compiled in, so only a different language needs a reload.
     const bool hasLanguageFile = QFileInfo::exists(m_languageFile);
     const QString language = hasLanguageFile ? readLanguage(m_languageFile)
-                                             : detectSystemLanguage(m_catalogDirectory);
+                                             : detectLanguageForLocale(QLocale::system(), m_catalogDirectory);
     if (language == this->language())
         return;
 

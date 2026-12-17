@@ -1,0 +1,65 @@
+"""Tests for scripts/i18n.py and repository i18n hygiene."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import i18n  # noqa: E402
+
+
+class I18nChecksTest(unittest.TestCase):
+    def test_repo_passes_i18n_checks(self) -> None:
+        problems = i18n.check_repo(ROOT)
+        self.assertEqual(problems, [], "\n".join(problems))
+
+    def test_qml_lint_catches_unwrapped_literal_and_allows_qstr_and_glyphs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp)
+            (src / "Sample.qml").write_text(
+                "\n".join([
+                    'import QtQuick',
+                    'Item {',
+                    '    Text { text: qsTr("Export") }',
+                    '    Text { text: "Chitra" }',
+                    '    Text { text: "\\ue000" }',
+                    '    Text { text: "Hardcoded button" }',
+                    '    // Text { text: "Ignored comment" }',
+                    '    Button { Accessible.name: "Missing qsTr" }',
+                    '}',
+                ]),
+                encoding="utf-8",
+            )
+            problems = i18n.check_qml_literals(src)
+            self.assertEqual(len(problems), 2, problems)
+            self.assertIn("Hardcoded button", problems[0])
+            self.assertIn("Missing qsTr", problems[1])
+
+    def test_catalog_check_catches_missing_key_placeholder_and_desktop_comment(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            i18n_dir = root / "i18n"
+            i18n_dir.mkdir()
+            (i18n_dir / "en.json").write_text(json.dumps({
+                "Save": "Save",
+                "Export %1": "Export %1",
+            }), encoding="utf-8")
+            (i18n_dir / "pt-BR.json").write_text(json.dumps({
+                "Export %1": "Exportar",
+            }), encoding="utf-8")
+            desktop = root / "chitra.desktop"
+            desktop.write_text("[Desktop Entry]\nComment=Chitra\n", encoding="utf-8")
+
+            problems = i18n.check_catalogs(i18n_dir, desktop)
+            joined = "\n".join(problems)
+            self.assertIn("missing key: 'Save'", joined)
+            self.assertIn("placeholder mismatch", joined)
+            self.assertIn("missing Comment[pt_BR]=", joined)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -56,6 +56,11 @@ public:
     QString appleId() const { return m_appleId; }
     SyncCapabilities capabilities() const { return m_capabilities; }
 
+    // Translates structured sidecar auth hint / error codes, falling back to the raw text.
+    static QString localizedAuthHint(const QString &hintCode, const QString &fallback);
+    static QString localizedError(const QString &reason, const QString &fallback);
+    QString retranslateAuthHint();
+
     void start(bool autoResume = true);
     void stop();
 
@@ -151,6 +156,8 @@ private:
     bool m_schemaErrorReported = false;
     QString m_authState = QStringLiteral("offline");
     QString m_authHint;
+    QString m_authHintCode;
+    QString m_authHintFallback;
     QString m_appleId;
     bool m_icloudWrites = false;
     bool m_syncPaused = false;
