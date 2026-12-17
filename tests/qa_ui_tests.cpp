@@ -7397,8 +7397,13 @@ private slots:
         QTRY_COMPARE(rail->property("activeYear").toInt(), 2019);
         QTRY_COMPARE(rail->property("activeMonth").toInt(), 3);
         const qreal before = grid->property("contentY").toReal();
-        waylandWheel(ui.window, grid, 1);
+        // A short high-resolution wheel step keeps the last dense row hit-testable.
+        wheel(ui.window, grid, 12);
         QTRY_VERIFY(grid->property("contentY").toReal() < before);
+        auto *scroller = ui.window->findChild<QObject *>("gridWheelScroller");
+        QVERIFY(scroller);
+        // WheelScroller animates contentY itself: ListView.moving stays false.
+        QTRY_VERIFY(!scroller->property("easing").toBool());
         QTRY_VERIFY(!grid->property("moving").toBool());
         auto *area = named(ui.root, "gridArea");
         QTRY_VERIFY(rail->property("activeYear").toInt() > 2019);
