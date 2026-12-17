@@ -610,7 +610,6 @@
   "GB": "GB",
   "Photos, videos and thumbnails kept on this computer. When the cache is full, the ones unused for longest are removed; iCloud keeps every original.": "الصور والفيديوهات والمصغرات المحفوظة على هذا الكمبيوتر. عند امتلاء الذاكرة المؤقتة، تُزال الأقل استخدامًا؛ ويحتفظ iCloud بجميع الأصول.",
   "Preferences": "الإعدادات",
-  "Preferences (Ctrl+,)": "الإعدادات (Ctrl+,)",
   "Prepare previews in the background": "تجهيز المعاينات في الخلفية",
   "Saved to config.toml as you change them.": "تُحفظ في config.toml فور تغييرها.",
   "Sections": "الأقسام",
@@ -637,5 +636,10 @@
   "Could not reach Apple's iCloud servers. Check your internet connection and retry.": "تعذر الوصول إلى خوادم iCloud من Apple. تحقق من اتصالك بالإنترنت وأعد المحاولة.",
   "Incorrect Apple Account email or password.": "بريد حساب Apple أو كلمة السر غير صحيحة.",
   "Legacy two-step verification (2SA) is not supported. Upgrade your Apple Account to two-factor authentication (2FA).": "التحقق القديم بخطوتين (2SA) غير مدعوم. رقِّ حساب Apple إلى المصادقة الثنائية (2FA).",
-  "Invalid 2FA verification code.": "رمز التحقق 2FA غير صالح."
+  "Invalid 2FA verification code.": "رمز التحقق 2FA غير صالح.",
+  "Chitra menu": "قائمة Chitra",
+  "Open application menu": "فتح قائمة التطبيق",
+  "Preferences…": "الإعدادات…",
+  "About Chitra": "حول Chitra",
+  "iCloud Photos for Linux": "صور iCloud على لينكس"
 }

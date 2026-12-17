@@ -379,7 +379,6 @@
   "GB": "Go",
   "Photos, videos and thumbnails kept on this computer. When the cache is full, the ones unused for longest are removed; iCloud keeps every original.": "Photos, vidéos et vignettes conservées sur cet ordinateur. Quand le cache est plein, les moins récemment utilisées sont supprimées ; iCloud conserve chaque original.",
   "Preferences": "Réglages",
-  "Preferences (Ctrl+,)": "Réglages (Ctrl+,)",
   "Prepare previews in the background": "Préparer les aperçus en arrière-plan",
   "Saved to config.toml as you change them.": "Enregistré dans config.toml au fil des modifications.",
   "Sections": "Sections",
@@ -406,5 +405,10 @@
   "Could not reach Apple's iCloud servers. Check your internet connection and retry.": "Impossible de joindre les serveurs iCloud d’Apple. Vérifiez votre connexion Internet et réessayez.",
   "Incorrect Apple Account email or password.": "Adresse e-mail ou mot de passe du Compte Apple incorrect.",
   "Legacy two-step verification (2SA) is not supported. Upgrade your Apple Account to two-factor authentication (2FA).": "L’ancienne vérification en deux étapes (2SA) n’est pas prise en charge. Passez votre Compte Apple à l’authentification à deux facteurs (2FA).",
-  "Invalid 2FA verification code.": "Code de validation 2FA invalide."
+  "Invalid 2FA verification code.": "Code de validation 2FA invalide.",
+  "Chitra menu": "Menu Chitra",
+  "Open application menu": "Ouvrir le menu de l’application",
+  "Preferences…": "Réglages…",
+  "About Chitra": "À propos de Chitra",
+  "iCloud Photos for Linux": "Photos iCloud pour Linux"
 }

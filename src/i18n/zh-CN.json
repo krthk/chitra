@@ -445,7 +445,6 @@
   "GB": "GB",
   "Photos, videos and thumbnails kept on this computer. When the cache is full, the ones unused for longest are removed; iCloud keeps every original.": "保存在这台电脑上的照片、视频和缩略图。缓存满时会自动清理最久未使用的项目；iCloud 始终保留所有原片。",
   "Preferences": "偏好设置",
-  "Preferences (Ctrl+,)": "偏好设置（Ctrl+,）",
   "Prepare previews in the background": "在后台准备预览",
   "Saved to config.toml as you change them.": "更改会即时保存到 config.toml。",
   "Sections": "分类",
@@ -472,5 +471,10 @@
   "Could not reach Apple's iCloud servers. Check your internet connection and retry.": "无法连接到 Apple 的 iCloud 服务器。请检查互联网连接后重试。",
   "Incorrect Apple Account email or password.": "Apple 账户邮箱或密码不正确。",
   "Legacy two-step verification (2SA) is not supported. Upgrade your Apple Account to two-factor authentication (2FA).": "不支持旧版两步验证（2SA）。请将你的 Apple 账户升级为双重认证（2FA）。",
-  "Invalid 2FA verification code.": "双重认证验证码无效。"
+  "Invalid 2FA verification code.": "双重认证验证码无效。",
+  "Chitra menu": "Chitra 菜单",
+  "Open application menu": "打开应用程序菜单",
+  "Preferences…": "偏好设置…",
+  "About Chitra": "关于 Chitra",
+  "iCloud Photos for Linux": "适用于 Linux 的 iCloud 照片"
 }

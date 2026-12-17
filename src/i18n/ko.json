@@ -379,7 +379,6 @@
   "GB": "GB",
   "Photos, videos and thumbnails kept on this computer. When the cache is full, the ones unused for longest are removed; iCloud keeps every original.": "이 컴퓨터에 저장되는 사진, 비디오 및 축소판입니다. 캐시가 가득 차면 가장 오래 사용하지 않은 항목부터 제거되며, 모든 원본은 iCloud에 보관됩니다.",
   "Preferences": "설정",
-  "Preferences (Ctrl+,)": "설정 (Ctrl+,)",
   "Prepare previews in the background": "백그라운드에서 미리 보기 준비",
   "Saved to config.toml as you change them.": "변경 시 config.toml에 자동으로 저장됩니다.",
   "Sections": "섹션",
@@ -406,5 +405,10 @@
   "Could not reach Apple's iCloud servers. Check your internet connection and retry.": "Apple의 iCloud 서버에 연결할 수 없습니다. 인터넷 연결을 확인하고 다시 시도하세요.",
   "Incorrect Apple Account email or password.": "Apple 계정 이메일 또는 암호가 올바르지 않습니다.",
   "Legacy two-step verification (2SA) is not supported. Upgrade your Apple Account to two-factor authentication (2FA).": "기존 2단계 확인(2SA)은 지원되지 않습니다. Apple 계정을 이중 인증(2FA)으로 업그레이드하세요.",
-  "Invalid 2FA verification code.": "유효하지 않은 2FA 확인 코드입니다."
+  "Invalid 2FA verification code.": "유효하지 않은 2FA 확인 코드입니다.",
+  "Chitra menu": "Chitra 메뉴",
+  "Open application menu": "응용 프로그램 메뉴 열기",
+  "Preferences…": "설정…",
+  "About Chitra": "Chitra 정보",
+  "iCloud Photos for Linux": "Linux용 iCloud 사진"
 }

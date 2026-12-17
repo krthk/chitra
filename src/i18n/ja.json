@@ -379,7 +379,6 @@
   "GB": "GB",
   "Photos, videos and thumbnails kept on this computer. When the cache is full, the ones unused for longest are removed; iCloud keeps every original.": "このコンピュータに保持される写真、ビデオ、サムネイル。キャッシュが上限に達すると、最も長く使われていない項目から削除されます。オリジナルはすべてiCloudに残ります。",
   "Preferences": "設定",
-  "Preferences (Ctrl+,)": "設定 (Ctrl+,)",
   "Prepare previews in the background": "バックグラウンドでプレビューを準備",
   "Saved to config.toml as you change them.": "変更すると自動的に config.toml に保存されます。",
   "Sections": "セクション",
@@ -406,5 +405,10 @@
   "Could not reach Apple's iCloud servers. Check your internet connection and retry.": "AppleのiCloudサーバに接続できませんでした。インターネット接続を確認して再試行してください。",
   "Incorrect Apple Account email or password.": "Apple Accountのメールアドレスまたはパスワードが正しくありません。",
   "Legacy two-step verification (2SA) is not supported. Upgrade your Apple Account to two-factor authentication (2FA).": "従来の2ステップ確認 (2SA) には対応していません。Apple Accountを2ファクタ認証 (2FA) にアップグレードしてください。",
-  "Invalid 2FA verification code.": "2FA確認コードが無効です。"
+  "Invalid 2FA verification code.": "2FA確認コードが無効です。",
+  "Chitra menu": "Chitra メニュー",
+  "Open application menu": "アプリケーションメニューを開く",
+  "Preferences…": "設定…",
+  "About Chitra": "Chitra について",
+  "iCloud Photos for Linux": "Linux 向け iCloud 写真"
 }

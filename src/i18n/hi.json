@@ -478,7 +478,6 @@
   "GB": "GB",
   "Photos, videos and thumbnails kept on this computer. When the cache is full, the ones unused for longest are removed; iCloud keeps every original.": "इस कंप्यूटर पर रखे गए फ़ोटो, वीडियो और थंबनेल। कैश भरने पर सबसे लंबे समय से अप्रयुक्त फ़ाइलें हटाई जाती हैं; iCloud हर मूल फ़ाइल सुरक्षित रखता है।",
   "Preferences": "प्राथमिकताएँ",
-  "Preferences (Ctrl+,)": "प्राथमिकताएँ (Ctrl+,)",
   "Prepare previews in the background": "पृष्ठभूमि में पूर्वावलोकन तैयार करें",
   "Saved to config.toml as you change them.": "बदलाव करते ही config.toml में सहेजे जाते हैं।",
   "Sections": "अनुभाग",
@@ -505,5 +504,10 @@
   "Could not reach Apple's iCloud servers. Check your internet connection and retry.": "Apple के iCloud सर्वर तक पहुँच नहीं हो सकी। अपना इंटरनेट कनेक्शन जाँचें और पुनः प्रयास करें।",
   "Incorrect Apple Account email or password.": "Apple खाता ईमेल या पासवर्ड गलत है।",
   "Legacy two-step verification (2SA) is not supported. Upgrade your Apple Account to two-factor authentication (2FA).": "पुराना दो-चरणीय सत्यापन (2SA) समर्थित नहीं है। अपने Apple खाते को दो-कारक प्रमाणीकरण (2FA) में अपग्रेड करें।",
-  "Invalid 2FA verification code.": "अमान्य 2FA सत्यापन कोड।"
+  "Invalid 2FA verification code.": "अमान्य 2FA सत्यापन कोड।",
+  "Chitra menu": "Chitra मेनू",
+  "Open application menu": "ऐप्लिकेशन मेनू खोलें",
+  "Preferences…": "प्राथमिकताएँ…",
+  "About Chitra": "Chitra के बारे में",
+  "iCloud Photos for Linux": "Linux के लिए iCloud फ़ोटो"
 }
