@@ -385,9 +385,6 @@ ApplicationWindow {
                 viewportPrioTimer.restart()
             })
         }
-        function onFocusChanged() {
-            gridArea.updateActiveMonthFromFocus()
-        }
         function onScrollToRowRequested(rowIndex) {
             if (!gridArea.isCompressedView && rowIndex >= 0 && rowIndex < gridList.count) {
                 gridList.positionViewAtIndex(rowIndex, ListView.Contain)
@@ -738,7 +735,10 @@ ApplicationWindow {
     Shortcut {
         sequence: "X"
         enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.focusedIndex >= 0
-        onActivated: backend.toggleSelected(backend.focusedIndex)
+        onActivated: {
+            backend.toggleSelected(backend.focusedIndex)
+            gridArea.updateActiveMonthFromFocus()
+        }
     }
     Shortcut {
         sequences: [StandardKey.Copy]
@@ -807,6 +807,7 @@ ApplicationWindow {
             backend.setFocusedIndex(flatIndex)
             photoContextMenu.multiCount = 0
         }
+        gridArea.updateActiveMonthFromFocus()
         photoContextMenu.contextKind = "grid"
         photoContextMenu.targetFlatIndex = flatIndex
         photoContextMenu.targetCompositeKey = key

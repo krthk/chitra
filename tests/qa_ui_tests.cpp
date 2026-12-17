@@ -7396,25 +7396,84 @@ private slots:
         QCOMPARE(ui.backend->rowModel()->compositeKeyAt(ui.backend->focusedIndex()), QString("icloud|2019-03-0"));
         QTRY_COMPARE(rail->property("activeYear").toInt(), 2019);
         QTRY_COMPARE(rail->property("activeMonth").toInt(), 3);
-        const qreal before = grid->property("contentY").toReal();
-        // A short high-resolution wheel step keeps the last dense row hit-testable.
-        wheel(ui.window, grid, 12);
-        QTRY_VERIFY(grid->property("contentY").toReal() < before);
+        auto *area = named(ui.root, "gridArea");
         auto *scroller = ui.window->findChild<QObject *>("gridWheelScroller");
         QVERIFY(scroller);
-        // WheelScroller animates contentY itself: ListView.moving stays false.
-        QTRY_VERIFY(!scroller->property("easing").toBool());
-        QTRY_VERIFY(!grid->property("moving").toBool());
-        auto *area = named(ui.root, "gridArea");
-        QTRY_VERIFY(rail->property("activeYear").toInt() > 2019);
-        // The focused photo is unchanged: clicking it again must restore its date.
-        QVERIFY(ui.visibleTile("icloud|2019-03-0"));
-        click(ui.window, ui.visibleTile("icloud|2019-03-0"), Qt::ControlModifier);
-        QTRY_COMPARE(rail->property("activeYear").toInt(), 2019);
-        QVERIFY(ui.backend->isSelected(ui.backend->focusedIndex()));
+        for (const bool keyboardSelection : {true, false}) {
+            const qreal before = grid->property("contentY").toReal();
+            // Short high-resolution steps leave the last dense row hit-testable.
+            wheel(ui.window, grid, 12);
+            QTRY_VERIFY(grid->property("contentY").toReal() < before);
+            // WheelScroller animates contentY itself: ListView.moving stays false.
+            QTRY_VERIFY(!scroller->property("easing").toBool());
+            QTRY_VERIFY(!scroller->property("coasting").toBool());
+            QTRY_VERIFY(!grid->property("moving").toBool());
+            QTRY_VERIFY(rail->property("activeYear").toInt() > 2019);
+            QVERIFY(ui.visibleTile("icloud|2019-03-0"));
+            // Neither path changes focus, so no focusChanged signal is emitted.
+            if (keyboardSelection)
+                pressChar(ui.window, 'X');
+            else
+                click(ui.window, ui.visibleTile("icloud|2019-03-0"), Qt::ControlModifier);
+            QTRY_COMPARE(rail->property("activeYear").toInt(), 2019);
+            QVERIFY(ui.backend->isSelected(ui.backend->focusedIndex()));
+            if (keyboardSelection)
+                pressChar(ui.window, 'X'); // clear the selection for the mouse path
+        }
         pressKey(ui.window, Qt::Key_Home);
         ui.verifyTileRenderedColor("icloud|2026-12-0", isGreenPixel, "newest photo after selection and scroll");
         QTRY_COMPARE(area->property("activeYear").toInt(), 2026);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void timelineKeepsViewportYearAcrossFocusIndexRemap() {
+        UiHarness ui;
+        QVERIFY(ui.init("timeline-index-remap", "en", false, seedMultiYearCatalog,
+                        catalogBatchSidecar(ui.dir.path()), true));
+        QTRY_COMPARE(ui.backend->rowModel()->loadedCount(), 648);
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        auto *grid = named(ui.root, "gridList");
+        auto *rail = named(ui.root, "scrubberRail");
+        QVERIFY(grid && rail);
+        auto *march = ui.scrollScrubberToMonth(2019, 3);
+        QVERIFY(march);
+        click(ui.window, march);
+        QTRY_VERIFY(ui.visibleTile("icloud|2019-03-0"));
+        click(ui.window, ui.visibleTile("icloud|2019-03-0"));
+        const int focused = ui.backend->focusedIndex();
+        QCOMPARE(ui.backend->rowModel()->compositeKeyAt(focused), QString("icloud|2019-03-0"));
+
+        // Set up a newer viewport without changing the selected photo, then scroll it.
+        const int row = ui.backend->rowModel()->firstRowForYearMonth(2024, 3);
+        QVERIFY(QMetaObject::invokeMethod(grid, "positionViewAtIndex", Q_ARG(int, row), Q_ARG(int, 0)));
+        QTRY_VERIFY(ui.visibleTile("icloud|2024-03-0"));
+        wheel(ui.window, grid, 12);
+        auto *scroller = ui.window->findChild<QObject *>("gridWheelScroller");
+        QVERIFY(scroller);
+        QTRY_VERIFY(!scroller->property("easing").toBool());
+        QTRY_COMPARE(rail->property("activeYear").toInt(), 2024);
+        QVERIFY(!ui.visibleTile("icloud|2019-03-0"));
+        ui.verifyTileRenderedColor("icloud|2024-03-0", isGreenPixel, "viewport before index remap");
+
+        const QString dataDir = ui.dir.filePath("data");
+        QVERIFY(addNewestPhoto(dataDir, "inserted", 16, 3000));
+        QVERIFY(execCatalog(dataDir, "UPDATE assets SET local_day = 20200616, capture_epoch_ms = 1592308800000 "
+                                    "WHERE asset_id = 'inserted';"));
+        QVector<int> yearsDuringRemap;
+        QObject observer;
+        connect(ui.backend.get(), &chitra::Backend::focusChanged, &observer, [&] {
+            yearsDuringRemap.push_back(rail->property("activeYear").toInt());
+        });
+        QSignalSpy remapped(ui.backend.get(), &chitra::Backend::focusChanged);
+        ui.backend->refreshNow();
+        QTRY_COMPARE(ui.backend->rowModel()->loadedCount(), 649);
+        QTRY_COMPARE(ui.backend->focusedIndex(), focused + 1);
+        QVERIFY(!remapped.isEmpty());
+        for (const int year : yearsDuringRemap)
+            QCOMPARE(year, 2024);
+        QCOMPARE(ui.backend->rowModel()->compositeKeyAt(ui.backend->focusedIndex()), QString("icloud|2019-03-0"));
+        ui.verifyTileRenderedColor("icloud|2024-03-0", isGreenPixel, "viewport after index remap");
+        QTRY_COMPARE(rail->property("activeYear").toInt(), 2024);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

@@ -13,7 +13,8 @@
       "name": "Scroll the timeline with the mouse wheel",
       "qt": ["chitra_ui_tests::wheelScrollsLikeAWebPage", "chitra_ui_tests::wheelAfterNavigationKeepsJump",
              "chitra_ui_tests::openingViewerCancelsWheelEase", "chitra_ui_tests::scrollingDownNeverFlashesNewestYear",
-             "chitra_ui_tests::timelineToggleHeatmapAndPersistence", "chitra_ui_tests::timelineFollowsSelectedTailPhoto"],
+             "chitra_ui_tests::timelineToggleHeatmapAndPersistence", "chitra_ui_tests::timelineFollowsSelectedTailPhoto",
+             "chitra_ui_tests::timelineKeepsViewportYearAcrossFocusIndexRemap"],
       "bench": ["fling_frame_interval_p99_ms", "scroll_thumbs_ready_p95_ms", "rss_steady_mb"]
     },
     {
