@@ -40,15 +40,38 @@ ApplicationWindow {
     readonly property var activeCompressedView: compressedViewsLoader.item
     readonly property var preferencesSheet: preferencesLoader.item
     readonly property bool dialogTyping: signInDialog.opened || twoFactorDialog.opened || debugDialog.opened
-                                         || preferencesDialog.opened
+                                         || preferencesDialog.opened || aboutDialog.opened
                                          || accountDialog.opened || deleteDialog.opened || uploadConfirmDialog.opened
     // Return and Space press the focused header control or sidebar row instead of opening a photo.
     readonly property bool headerControlFocused: syncHeaderControl.controlFocused || bannerActionBtn.activeFocus || newPhotosBadge.activeFocus
-                                                 || demoSignInBtn.activeFocus || preferencesButton.activeFocus
+                                                 || demoSignInBtn.activeFocus
                                                  || activeFocusItem instanceof SidebarViewRow
-    readonly property bool typing: dialogTyping || help.opened || photoContextMenu.opened
+    readonly property bool typing: dialogTyping || help.opened || photoContextMenu.opened || applicationMenu.opened
                                    || (albumSortCombo.popup && albumSortCombo.popup.visible)
                                    || Boolean(activeMapView && activeMapView.searchInputFocused)
+
+    property bool applicationDialogFromMenu: false
+    onSidebarOpenChanged: if (!sidebarOpen) applicationMenu.close()
+
+    function toggleApplicationMenu(fromKeyboard) {
+        if (applicationMenu.opened) {
+            applicationMenu.close()
+            return
+        }
+        const button = syncHeaderControl.applicationMenuButton
+        const position = button.mapToItem(Overlay.overlay, win.rightToLeft ? button.width : 0, button.height + 6)
+        applicationMenu.openAt(position.x, position.y, fromKeyboard, button)
+    }
+
+    function restoreApplicationMenuFocus() {
+        if (!applicationDialogFromMenu)
+            return
+        applicationDialogFromMenu = false
+        if (sidebarOpen)
+            syncHeaderControl.applicationMenuButton.forceActiveFocus(Qt.PopupFocusReason)
+        else
+            gridList.forceActiveFocus(Qt.PopupFocusReason)
+    }
 
     // Closing the viewer is a step back in history, so Forward reopens the photo.
     function leaveViewer() {
@@ -447,7 +470,7 @@ ApplicationWindow {
     }
 
     // Keyboard-first shortcuts (all bare keys disabled while typing in dialogs or viewing help).
-    Shortcut { sequence: "?"; enabled: !win.dialogTyping; onActivated: help.opened ? help.close() : help.open() }
+    Shortcut { sequence: "?"; enabled: !win.dialogTyping && !applicationMenu.opened; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequence: "Q"; enabled: !win.typing; onActivated: Qt.quit() }
     Shortcut { sequence: "S"; enabled: !win.typing; onActivated: win.sidebarOpen = !win.sidebarOpen }
     // Tap I to show or hide photo info; hold it to peek (InfoPanel sees the release).
@@ -524,7 +547,7 @@ ApplicationWindow {
     Shortcut { sequence: "T"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.rowModel.monthBucketCount > 1; onActivated: backend.toggleTimelineStyle() }
     Shortcut {
         sequence: "Escape"
-        enabled: !win.dialogTyping && !syncHeaderControl.detailsOpen && !photoContextMenu.opened
+        enabled: !win.dialogTyping && !syncHeaderControl.detailsOpen && !photoContextMenu.opened && !applicationMenu.opened
         onActivated: {
             if (help.opened)
                 help.close()
@@ -1216,10 +1239,10 @@ ApplicationWindow {
 
                     SyncStatus {
                         id: syncHeaderControl
-                        // The demo has no iCloud to report on; its banner says what it is.
-                        visible: !backend.demoMode
                         Layout.fillWidth: true
                         authMessage: win.authBannerText()
+                        applicationMenuOpen: applicationMenu.opened
+                        onApplicationMenuRequested: fromKeyboard => win.toggleApplicationMenu(fromKeyboard)
                         onAuthenticationRequested: win.openAuthentication()
                     }
 
@@ -1885,24 +1908,6 @@ ApplicationWindow {
                         visible: win.signInAvailable
                         text: backend.authState === "needs_2fa" ? qsTr("Enter 2FA Code") : qsTr("Sign in to iCloud")
                         onClicked: win.openAuthentication()
-                    }
-
-                    ToolButton {
-                        id: preferencesButton
-                        objectName: "preferencesButton"
-                        Layout.preferredWidth: 32
-                        Layout.preferredHeight: 32
-                        focusPolicy: Qt.StrongFocus
-                        text: "\ue00a" // the gear in media.ttf
-                        font.family: mediaGlyphFont.name
-                        font.pixelSize: 16
-                        Accessible.name: qsTr("Preferences")
-                        ToolTip.visible: hovered
-                        ToolTip.delay: 600
-                        ToolTip.text: qsTr("Preferences (Ctrl+,)")
-                        Keys.onReturnPressed: clicked()
-                        Keys.onEnterPressed: clicked()
-                        onClicked: preferencesDialog.open()
                     }
                 }
             }
@@ -4785,6 +4790,7 @@ ApplicationWindow {
     // Redacted Debug Log & Cache Info Dialog (D)
     Dialog {
         id: debugDialog
+        onClosed: win.restoreApplicationMenuFocus()
         objectName: "debugDialog"
         anchors.centerIn: Overlay.overlay
         modal: true
@@ -4917,6 +4923,7 @@ ApplicationWindow {
     // on first open, so it costs no memory or startup time until then.
     Dialog {
         id: preferencesDialog
+        onClosed: win.restoreApplicationMenuFocus()
         objectName: "preferencesDialog"
         anchors.centerIn: Overlay.overlay
         modal: true
@@ -4952,9 +4959,58 @@ ApplicationWindow {
         }
     }
 
+    Dialog {
+        id: aboutDialog
+        objectName: "aboutDialog"
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(360, win.width - 48)
+        modal: true
+        title: qsTr("About Chitra")
+        onClosed: win.restoreApplicationMenuFocus()
+        Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        contentItem: Loader {
+            active: aboutDialog.opened
+            sourceComponent: ColumnLayout {
+                Component.onCompleted: aboutCloseButton.forceActiveFocus(Qt.TabFocusReason)
+                spacing: 16
+                LayoutMirroring.enabled: win.rightToLeft
+                LayoutMirroring.childrenInherit: true
+                Label {
+                    objectName: "aboutVersionLabel"
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: qsTr("Chitra %1").arg(backend.appVersion)
+                    font.pixelSize: 18
+                    font.bold: true
+                }
+                Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    text: qsTr("iCloud Photos for Linux")
+                }
+                SecondaryButton {
+                    id: aboutCloseButton
+                    objectName: "aboutCloseButton"
+                    Layout.alignment: Qt.AlignRight
+                    text: qsTr("Close")
+                    focusPolicy: Qt.StrongFocus
+                    Keys.onReturnPressed: clicked()
+                    Keys.onEnterPressed: clicked()
+                    onClicked: aboutDialog.close()
+                }
+            }
+        }
+    }
+
     // Keyboard Shortcuts Overlay (?)
     Popup {
         id: help
+        onClosed: win.restoreApplicationMenuFocus()
         objectName: "help"
         anchors.centerIn: Overlay.overlay
         modal: true
@@ -5101,6 +5157,37 @@ ApplicationWindow {
                 text: "♥"
                 font.pixelSize: 11
                 color: "#FFFFFF"
+            }
+        }
+    }
+
+    PhotoContextMenu {
+        id: applicationMenu
+        objectName: "applicationMenu"
+        parent: Overlay.overlay
+        themeObj: theme
+        rightToLeft: win.rightToLeft
+        menuName: qsTr("Chitra menu")
+        items: {
+            const _lang = translator.language
+            if (!opened)
+                return []
+            return [
+                { id: "appPreferences", text: qsTr("Preferences…"), shortcut: "Ctrl+," },
+                { separator: true },
+                { id: "appShortcuts", text: qsTr("Keyboard Shortcuts"), shortcut: "?" },
+                { id: "appDiagnostics", text: qsTr("Diagnostics"), shortcut: "D" },
+                { separator: true },
+                { id: "appAbout", text: qsTr("About Chitra") }
+            ]
+        }
+        onTriggered: actionId => {
+            win.applicationDialogFromMenu = true
+            switch (actionId) {
+            case "appPreferences": preferencesDialog.open(); break
+            case "appShortcuts": help.open(); break
+            case "appDiagnostics": debugDialog.open(); break
+            case "appAbout": aboutDialog.open(); break
             }
         }
     }

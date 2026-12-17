@@ -7,6 +7,9 @@ Item {
     objectName: "syncHeader"
     property string authMessage: ""
     signal authenticationRequested()
+    signal applicationMenuRequested(bool fromKeyboard)
+    property bool applicationMenuOpen: false
+    readonly property Item applicationMenuButton: appMenuButton
     implicitHeight: body.implicitHeight
 
     readonly property bool needsAttention: ["needs_login", "session_expired", "needs_2fa", "adp_blocked", "account_mismatch", "sidecar_missing"].includes(backend.authState)
@@ -57,7 +60,7 @@ Item {
         : backend.authState === "needs_2fa" ? qsTr("Enter Code")
         : backend.authState === "account_mismatch" ? qsTr("Choose…")
         : backend.authState === "sidecar_missing" ? qsTr("Diagnostics") : qsTr("Sign in to iCloud")
-    readonly property bool controlFocused: quickAction.activeFocus || statusButton.activeFocus || attentionAction.activeFocus
+    readonly property bool controlFocused: appMenuButton.activeFocus || quickAction.activeFocus || statusButton.activeFocus || attentionAction.activeFocus
     readonly property bool detailsOpen: details.opened
     function coreLabel(state) {
         const _lang = translator.language
@@ -113,17 +116,53 @@ Item {
             id: headerRow
             Layout.fillWidth: true
             spacing: 2
-            Label {
-                text: "Chitra"
-                font.pixelSize: 18
-                font.bold: true
+            AbstractButton {
+                id: appMenuButton
+                objectName: "applicationMenuButton"
                 Layout.fillWidth: true
                 Layout.minimumWidth: implicitWidth
+                implicitWidth: brandContent.implicitWidth + rightPadding
+                implicitHeight: 34
+                rightPadding: 6
+                focusPolicy: Qt.TabFocus
+                hoverEnabled: true
+                down: pressed || status.applicationMenuOpen
+                Accessible.name: qsTr("Chitra menu")
+                Accessible.expandable: true
+                Accessible.expanded: status.applicationMenuOpen
+                Accessible.description: qsTr("Open application menu")
+                Keys.onReturnPressed: clicked()
+                Keys.onEnterPressed: clicked()
+                Keys.onDownPressed: status.applicationMenuRequested(true)
+                onClicked: status.applicationMenuRequested(activeFocus)
+                background: Rectangle {
+                    radius: Math.min(5, theme.radius)
+                    color: appMenuButton.down || appMenuButton.hovered ? theme.colors.selection : "transparent"
+                    border.width: appMenuButton.activeFocus ? 1 : 0
+                    border.color: theme.accent
+                }
+                contentItem: RowLayout {
+                    id: brandContent
+                    spacing: 6
+                    Label {
+                        objectName: "appBrandLabel"
+                        text: "Chitra"
+                        textFormat: Text.PlainText
+                        font.pixelSize: 18
+                        font.bold: true
+                    }
+                    Label {
+                        text: "\u25be"
+                        font.pixelSize: 12
+                        Accessible.ignored: true
+                    }
+                    Item { Layout.fillWidth: true }
+                }
             }
             ActionButton {
                 id: quickAction
                 objectName: "syncPauseButton"
-                visible: !status.needsAttention && (status.coreState === "unreachable" || backend.syncPaused || status.offersPause)
+                visible: !backend.demoMode && !status.needsAttention && (status.coreState === "unreachable" || backend.syncPaused || status.offersPause)
                 // Hidden items keep the keyboard focus, so hand it to the neighbour that stays.
                 onVisibleChanged: if (!visible && activeFocus && statusButton.visible) statusButton.forceActiveFocus(Qt.TabFocusReason)
                 Layout.preferredWidth: status.offersPause ? 32 : implicitWidth
@@ -144,6 +183,7 @@ Item {
             }
             ActionButton {
                 id: statusButton
+                visible: !backend.demoMode
                 objectName: "syncStatusButton"
                 Layout.preferredWidth: 32
                 Layout.minimumWidth: 32

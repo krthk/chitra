@@ -1317,7 +1317,9 @@ private slots:
         settle(ui.window);
         QVERIFY(banner->isVisible() && leave->isVisible());
         QVERIFY(!named(ui.root, "sidebarSignInButton")->isVisible());
-        QVERIFY(!named(ui.root, "syncHeader")->isVisible());
+        QVERIFY(named(ui.root, "applicationMenuButton")->isVisible());
+        QVERIFY(!named(ui.root, "syncStatusButton")->isVisible());
+        QVERIFY(!named(ui.root, "syncPauseButton")->isVisible());
         QVERIFY(!named(ui.root, "emptyState")->isVisible());
         // The banner pushes the grid down; it never covers photos.
         auto *grid = named(ui.root, "gridList");
@@ -2810,6 +2812,151 @@ private slots:
     //    help overlay, sidebar toggle reflow, and keyboard navigation combinations.
     // Preferences (Q31): an in-window sheet loaded on first open, one control per setting,
     // keyboard-first, saving to config.toml as you go.
+    void applicationMenu_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("light");
+        QTest::addColumn<bool>("demo");
+        QTest::newRow("dark-en") << QString("en") << false << false;
+        QTest::newRow("light-da") << QString("da") << true << false;
+        QTest::newRow("light-ar-rtl") << QString("ar") << true << false;
+        QTest::newRow("demo") << QString("en") << false << true;
+    }
+
+    void applicationMenu() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        QFETCH(bool, demo);
+        UiHarness ui;
+        ui.demo = demo;
+        const auto seed = [&](const QString &dataDir, const QString &rootDir) {
+            if (!demo)
+                return seedMultiYearCatalog(dataDir, rootDir);
+            return chitra::demo::installSampleLibrary(
+                chitra::demo::findSampleLibrary(QCoreApplication::applicationDirPath()),
+                dataDir, QDir(rootDir).filePath("cache"), nullptr);
+        };
+        QVERIFY(ui.init("app-menu-" + QString::fromLatin1(QTest::currentDataTag()),
+                        language, light, seed));
+        auto *button = named(ui.root, "applicationMenuButton");
+        auto *menu = ui.window->findChild<QObject *>("applicationMenu");
+        QVERIFY(button && menu);
+        QVERIFY(inViewport(button, ui.root));
+        QVERIFY(!named(ui.root, "preferencesButton"));
+        auto *accessible = QAccessible::queryAccessibleInterface(button);
+        QVERIFY(accessible);
+        QCOMPARE(accessible->role(), QAccessible::Button);
+        QVERIFY(!accessible->text(QAccessible::Name).isEmpty());
+        const QString focusedKey = ui.backend->rowModel()->compositeKeyAt(ui.backend->focusedIndex());
+        const QList<QPair<QString, QString>> actions = {
+            {"appPreferences", "preferencesDialog"}, {"appShortcuts", "help"},
+            {"appDiagnostics", "debugDialog"}, {"appAbout", "aboutDialog"}
+        };
+        const QList<QSize> sizes = isOffscreenPlatform() ? QList<QSize>{QSize(720, 540), QSize(1120, 740)}
+                                                        : QList<QSize>{ui.window->size()};
+        for (const auto size : sizes) {
+            if (isOffscreenPlatform())
+                ui.window->resize(size);
+            QTRY_COMPARE(ui.root->width(), qreal(size.width()));
+            settle(ui.window);
+            // Enter the window only after popup layout, and click every action: closing alone
+            // would also pass if a popup drawn outside the sidebar swallowed/fell through input.
+            for (const auto &action : actions) {
+                click(ui.window, button);
+                QTRY_VERIFY(menu->property("opened").toBool());
+                auto *entry = named(ui.root, "contextMenuItem_" + action.first);
+                QVERIFY(entry && inViewport(entry, ui.root));
+                click(ui.window, entry);
+                auto *dialog = ui.window->findChild<QObject *>(action.second);
+                QTRY_VERIFY(dialog && dialog->property("opened").toBool());
+                QVERIFY(!menu->property("opened").toBool());
+                QVERIFY(!ui.backend->viewerOpen());
+                QCOMPARE(ui.backend->rowModel()->compositeKeyAt(ui.backend->focusedIndex()), focusedKey);
+                if (action.first == "appAbout") {
+                    auto *version = named(ui.root, "aboutVersionLabel");
+                    QVERIFY(version);
+                    QVERIFY(version->property("text").toString().contains(ui.backend->appVersion()));
+                }
+                pressKey(ui.window, Qt::Key_Escape);
+                QTRY_VERIFY(!dialog->property("visible").toBool());
+                QTRY_VERIFY(button->hasActiveFocus());
+            }
+        }
+        button->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        auto *first = named(ui.root, "contextMenuItem_appPreferences");
+        QTRY_VERIFY(first && first->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Down);
+        pressKey(ui.window, Qt::Key_Return);
+        auto *help = ui.window->findChild<QObject *>("help");
+        QTRY_VERIFY(help->property("opened").toBool());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(button->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Space);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        if (demo) {
+            // Screenshots use real CC0 media and wait for visible thumbnails, rather than
+            // preserving an intermediate frame full of image-loading placeholders.
+            ui.verifyTileRenderedColor(focusedKey, [](const QColor &) { return true; }, "sample photo loaded");
+            auto *grid = named(ui.root, "gridList");
+            QTRY_VERIFY(!findItem(grid, [&](QQuickItem *item) {
+                return item->objectName() == "tileThumbnail" && inViewport(item, grid)
+                    && item->property("status").toInt() != 1;
+            }));
+            QVERIFY(ui.snapshot("menu"));
+        }
+        pressKey(ui.window, Qt::Key_End);
+        QTRY_VERIFY(named(ui.root, "contextMenuItem_appAbout")->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!menu->property("opened").toBool());
+        QTRY_VERIFY(button->hasActiveFocus());
+        click(ui.window, button);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier,
+                          QPoint(ui.window->width() - 8, ui.window->height() - 8));
+        QTRY_VERIFY(!menu->property("opened").toBool());
+        pressKey(ui.window, Qt::Key_S);
+        QTRY_VERIFY(!named(ui.root, "sidebar")->isVisible());
+        pressKey(ui.window, Qt::Key_Comma, Qt::ControlModifier);
+        auto *preferences = ui.window->findChild<QObject *>("preferencesDialog");
+        QTRY_VERIFY(preferences->property("opened").toBool());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!preferences->property("visible").toBool());
+        QVERIFY(!ui.backend->viewerOpen());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void applicationMenuSurvivesSyncFailure() {
+        QTemporaryDir script;
+        QVERIFY(syncStatusState(script.path(), "offline", "idle"));
+        const QString executable = syncStatusSidecar(script.path());
+        QVERIFY(!executable.isEmpty());
+        UiHarness ui;
+        QVERIFY(ui.init("app-menu-offline", "en", false, seedMultiYearCatalog, executable, true));
+        QTRY_COMPARE(ui.backend->authState(), QString("offline"));
+        const int count = ui.backend->totalCount();
+        const QString key = ui.backend->rowModel()->compositeKeyAt(0);
+        auto *button = named(ui.root, "applicationMenuButton");
+        auto *menu = ui.window->findChild<QObject *>("applicationMenu");
+        QVERIFY(button && menu);
+        for (const QString &auth : {QString("offline"), QString("session_expired"), QString("authenticated")}) {
+            QVERIFY(syncStatusState(script.path(), auth, "idle"));
+            ui.backend->retryAuth();
+            QTRY_COMPARE(ui.backend->authState(), auth);
+            click(ui.window, button);
+            QTRY_VERIFY(menu->property("opened").toBool());
+            click(ui.window, named(ui.root, "contextMenuItem_appPreferences"));
+            auto *dialog = ui.window->findChild<QObject *>("preferencesDialog");
+            QTRY_VERIFY(dialog && dialog->property("opened").toBool());
+            pressKey(ui.window, Qt::Key_Escape);
+            QTRY_VERIFY(!dialog->property("visible").toBool());
+            QTRY_VERIFY(button->hasActiveFocus());
+            QCOMPARE(ui.backend->totalCount(), count);
+            QCOMPARE(ui.backend->rowModel()->compositeKeyAt(0), key);
+        }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void preferencesSheet_data() {
         QTest::addColumn<QString>("language");
         QTest::addColumn<bool>("light");
@@ -2982,28 +3129,20 @@ private slots:
         click(ui.window, autoBox);
         QTRY_COMPARE(ui.backend->cacheLimitGb(), 0);
 
-        // Ctrl+, closes it and the grid has the keys again; the gear opens it, Esc closes it.
+        // Ctrl+, closes it and the grid has the keys again; the app menu reopens it, Esc closes it.
         pressKey(ui.window, Qt::Key_Comma, Qt::ControlModifier);
         QTRY_VERIFY(!dialog->property("visible").toBool());
         pressKey(ui.window, Qt::Key_End);
         QTRY_COMPARE(ui.backend->focusedIndex(), ui.backend->totalCount() - 1);
-        auto *gear = named(ui.root, "preferencesButton");
-        click(ui.window, gear);
+        click(ui.window, named(ui.root, "applicationMenuButton"));
+        auto *menu = ui.window->findChild<QObject *>("applicationMenu");
+        QTRY_VERIFY(menu && menu->property("opened").toBool());
+        click(ui.window, named(ui.root, "contextMenuItem_appPreferences"));
         QTRY_VERIFY(dialog->property("opened").toBool());
         QCOMPARE(named(ui.root, "preferencesSheet"), sheet); // loaded once
         QTRY_VERIFY(sections->hasActiveFocus());
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(!dialog->property("visible").toBool());
-        // With the gear focused, Return and Space press it instead of opening a photo.
-        for (const auto key : {Qt::Key_Return, Qt::Key_Space}) {
-            gear->forceActiveFocus(Qt::TabFocusReason);
-            QTRY_VERIFY(gear->hasActiveFocus());
-            pressKey(ui.window, key);
-            QTRY_VERIFY(dialog->property("opened").toBool());
-            QVERIFY(!ui.backend->viewerOpen());
-            pressKey(ui.window, Qt::Key_Escape);
-            QTRY_VERIFY(!dialog->property("visible").toBool());
-        }
         // Ctrl+, opens it again after any way of closing it (the sheet's own Ctrl+, must not
         // stay armed while hidden, or it makes the sequence ambiguous with the opener's).
         for (int route = 0; route < 3; ++route) {
