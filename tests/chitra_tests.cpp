@@ -3889,11 +3889,11 @@ private slots:
             QCOMPARE(backend.authState(), QString("authenticated"));
             QVERIFY(changed.count() >= 1);
 
-            // The handshake names the current version (v8) and carries the switch.
+            // The handshake names the current version (v9) and carries the switch.
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
             QCOMPARE(sent.first().value("cmd").toString(), QString("hello"));
-            QCOMPARE(sent.first().value("protocol").toInt(), 8);
+            QCOMPARE(sent.first().value("protocol").toInt(), 9);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(true));
 
             backend.signOut();
@@ -3915,7 +3915,7 @@ private slots:
             QTRY_COMPARE(backend.authState(), QString("authenticated"));
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
-            QCOMPARE(sent.first().value("protocol").toInt(), 8);
+            QCOMPARE(sent.first().value("protocol").toInt(), 9);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(false));
         }
 
@@ -4155,6 +4155,110 @@ private slots:
             QTRY_COMPARE(commands("sync_start").size(), 1);
             QCOMPARE(commands("sync_start").first().value("mode").toString(), QString("incremental"));
             QCOMPARE(QSettings(settingsPath, QSettings::IniFormat).value("icloud/sync_paused").toBool(), false);
+        }
+    }
+
+    // #269: while paused, focus and R open the libraries a failed discovery left closed, so
+    // canAlbums turns on without a catalog sync; once it is on they send nothing.
+    void pausedFocusOpensTheLibrariesButNeverSyncs() {
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(dir.filePath("data")));
+        QVERIFY(QDir().mkpath(dir.filePath("cache")));
+        const QString fakeSync = dir.filePath("fake-sync");
+        const QString logPath = fakeSync + ".commands";
+        // The first libraries_open finds iCloud still unreachable; the next one opens them.
+        QVERIFY(write(fakeSync, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "KEYS = ['canFavorite', 'canHide', 'canDelete', 'canUpload', 'canAlbums']\n"
+            "def emit(obj):\n"
+            "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
+            "    sys.stdout.flush()\n"
+            "def caps():\n"
+            "    emit({'event': 'capabilities', 'canFavorite': True, 'canHide': False, 'canDelete': True,\n"
+            "          'canUpload': True, 'canAlbums': opens >= 2})\n"
+            "opens = 0\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    with open(sys.argv[0] + '.commands', 'a') as f:\n"
+            "        f.write(json.dumps(msg) + '\\n')\n"
+            "    cmd = msg.get('cmd')\n"
+            "    if cmd == 'hello':\n"
+            "        emit({'event': 'hello', 'id': msg.get('id'), 'protocol': 9, 'ok': True})\n"
+            "        emit(dict({'event': 'capabilities'}, **{k: False for k in KEYS}))\n"
+            "    elif cmd == 'auth_resume':\n"
+            "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com', 'hint': ''})\n"
+            "        caps()\n"
+            "    elif cmd == 'libraries_open':\n"
+            "        opens += 1\n"
+            "        if opens >= 2:\n"
+            "            caps()\n"
+            "    elif cmd == 'shutdown':\n"
+            "        break\n")));
+        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const auto commands = [&logPath](const QString &name) {
+            QList<QJsonObject> out;
+            for (const QByteArray &line : readFile(logPath).split('\n')) {
+                const QJsonObject obj = QJsonDocument::fromJson(line).object();
+                if (obj.value("cmd").toString() == name)
+                    out << obj;
+            }
+            return out;
+        };
+        // Commands reach the sidecar in order: once this auth_resume is logged, everything
+        // sent before it is logged too. Then wait out "resuming", or the next step sends nothing.
+        int resumes = 1;
+        const auto sent = [&](chitra::Backend &backend, const QString &name) {
+            backend.retryAuth();
+            ++resumes;
+            [&] { QTRY_COMPARE(commands("auth_resume").size(), resumes); }();
+            [&] { QTRY_COMPARE(backend.authState(), QString("authenticated")); }();
+            return commands(name).size();
+        };
+
+        chitra::Backend::Options opts = backendOptions(dir);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = fakeSync;
+        QSettings(dir.filePath("data/settings.ini"), QSettings::IniFormat).setValue("icloud/sync_paused", true);
+        QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
+        FakeFilePicker picker;
+        {
+            chitra::Backend backend(opts, &picker);
+            QVERIFY(backend.syncPaused());
+            QTRY_COMPARE(backend.authState(), QString("authenticated"));
+            QTRY_VERIFY(backend.canUpload());
+            QCOMPARE(sent(backend, "libraries_open"), 0); // signing in opens them by itself
+
+            backend.onWindowActivated(); // still offline: albums stay off
+            QCOMPARE(sent(backend, "libraries_open"), 1);
+            QVERIFY(!backend.canAlbums());
+
+            backend.refreshNow(); // back online, R opens them
+            QTRY_VERIFY(backend.canAlbums());
+            QCOMPARE(commands("libraries_open").size(), 2);
+
+            backend.refreshNow(); // open: nothing more to ask for
+            QCOMPARE(sent(backend, "libraries_open"), 2);
+            QCOMPARE(commands("sync_start").size(), 0);
+            QVERIFY(backend.syncPaused());
+
+            backend.setSyncPaused(false); // resuming syncs, as before
+            QTRY_COMPARE(commands("sync_start").size(), 1);
+            QCOMPARE(commands("libraries_open").size(), 2);
+        }
+
+        // With writes off, open libraries can't turn anything on: paused focus sends nothing.
+        QVERIFY(QFile::remove(logPath));
+        QSettings(dir.filePath("data/settings.ini"), QSettings::IniFormat).setValue("icloud/sync_paused", true);
+        QVERIFY(writeConfig(opts, ""));
+        {
+            chitra::Backend backend(opts, &picker);
+            QTRY_COMPARE(backend.authState(), QString("authenticated"));
+            resumes = 1;
+            backend.onWindowActivated();
+            backend.refreshNow();
+            QCOMPARE(sent(backend, "libraries_open"), 0);
+            QCOMPARE(commands("sync_start").size(), 0);
         }
     }
 
