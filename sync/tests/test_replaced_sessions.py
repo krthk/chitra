@@ -111,15 +111,17 @@ class ReplacedSessionTests(unittest.TestCase):
 
     # --- sync ------------------------------------------------------------------------
 
-    def _refuse_crawl(self, before: Callable[[], None]) -> None:
-        album, fired = self.old_lib.all, []
+    def _refuse_crawl(self, before: Callable[[], None], lib: _FakeLibrary | None = None,
+                      failure: Exception | None = None) -> None:
+        """Make the first crawl page of ``lib`` (the old session's) run ``before``, then fail."""
+        album, fired = (lib or self.old_lib).all, []
         real = album._get_photos_at
 
         def get_at(offset: int, direction: Any, page_size: int) -> Any:
             if not fired:
                 fired.append(offset)
                 before()
-                raise PhotosAuthError("401 Unauthorized")
+                raise failure or PhotosAuthError("401 Unauthorized")
             yield from real(offset, direction, page_size)
         album._get_photos_at = get_at
 
@@ -139,6 +141,40 @@ class ReplacedSessionTests(unittest.TestCase):
         self.assertTrue(self.new_lib.all.get_at_calls)
         self.assertEqual(self.srv.db.count_zone_assets("PrimarySync"), len(self.assets))
         self.assertEqual(self._events("error"), [])
+
+    def test_a_sync_that_opened_a_newer_sessions_libraries_runs_under_that_session(self) -> None:
+        # A sign-in lands between the sync's start and its discovery, which so opens the new
+        # session's libraries. Their refusal is the new session's: it ends that session.
+        current, signed_in = self.srv._current_session, []
+
+        def sign_in_after_capture() -> Any:
+            session = current()
+            if not signed_in:
+                signed_in.append(True)
+                self._sign_in_again()
+            return session
+        self._refuse_crawl(lambda: None, lib=self.new_lib)
+        with patch.object(self.srv, "_current_session", side_effect=sign_in_after_capture):
+            self._sync()
+        self.assertEqual(self._states(), ["authenticated", "authenticated", "session_expired"])
+        self.assertFalse(self.srv._auth_ready.is_set())
+        self.assertFalse(self.old_lib.all.get_at_calls)
+        self.assertFalse(self.new_lib.all.get_at_calls)  # refused once, never asked again
+
+    def test_a_sync_failing_under_a_replaced_session_reports_nothing_and_runs_again(self) -> None:
+        # A sign-in replaces the session while the old one's crawl is in flight; the crawl
+        # then fails for another reason (offline, a server error). The failure is the old
+        # session's: no error shows under the new one, and the sync_start the sign-in sent,
+        # dropped while this sync ran, still gets its sync.
+        def sign_in_and_sync() -> None:
+            self._sign_in_again()
+            self.srv.handle_command({"id": 3, "cmd": "sync_start", "mode": "incremental"})
+        self._refuse_crawl(sign_in_and_sync, failure=ConnectionError("connection reset"))
+        self._sync()
+        self._assert_new_session_signed_in()
+        self.assertEqual(self._events("error"), [])
+        self.assertTrue(self.new_lib.all.get_at_calls)
+        self.assertEqual(self.srv.db.count_zone_assets("PrimarySync"), len(self.assets))
 
     def test_a_sync_refused_under_the_current_session_ends_it(self) -> None:
         self._refuse_crawl(lambda: None)
@@ -167,7 +203,7 @@ class ReplacedSessionTests(unittest.TestCase):
 
     def test_a_refresh_while_a_refused_sync_stops_waits_for_a_sign_in(self) -> None:
         # The refusal ended the session and is stopping the sync; the user presses R meanwhile.
-        refused, refreshed, opened_after = self.srv._sync_refused, [], []
+        refused, refreshed, opened_after = self.srv._sync_lost_session, [], []
         discover = server_mod._discover_libraries
 
         def refuse_then_refresh(exc: Exception) -> bool:
@@ -182,7 +218,7 @@ class ReplacedSessionTests(unittest.TestCase):
                 opened_after.append(photos)
             return discover(photos)
         self._refuse_crawl(lambda: None)
-        with patch.object(self.srv, "_sync_refused", side_effect=refuse_then_refresh), \
+        with patch.object(self.srv, "_sync_lost_session", side_effect=refuse_then_refresh), \
                 patch.object(server_mod, "_discover_libraries", side_effect=discover_counted):
             self._sync()
         self._assert_session_ended()

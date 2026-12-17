@@ -567,6 +567,20 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
                 self.assertEqual(self.events("auth_state")[-1]["state"], "session_expired")
                 self.assertEqual(self.srv.db.get_zone_state("PrimarySync").sync_token, "tok-stored")
 
+    def test_a_refused_zones_list_ends_the_session_when_a_sync_opens_the_libraries(self) -> None:
+        # A sync opens the libraries afresh with zones/list, the only request discovery makes
+        # (the sign-in's discovery: test_a_refused_private_zones_list_ends_the_session_...).
+        self.srv.db.upsert_zone_state("PrimarySync", sync_token="tok-stored", total_remote_count=0,
+                                      initial_crawl_done=True, media_kinds_backfilled=True)
+        self.hosts.zones_list_refused = {"private"}
+        sent = len(self.hosts.requests)
+        self.srv._run_sync("incremental")
+        self.assertEqual(self.events("auth_state")[-1]["state"], "session_expired")
+        self.assertEqual(self.events("error"), [])
+        # Nothing else went out under the refused session, and the zone kept its token.
+        self.assertEqual({ep for _, ep, _ in self.hosts.requests[sent:]}, {"/zones/list"})
+        self.assertEqual(self.srv.db.get_zone_state("PrimarySync").sync_token, "tok-stored")
+
     def test_an_unclear_reply_is_settled_by_the_record_name_sent(self) -> None:
         cases = {  # name: (arrange, created)
             # Same title, made elsewhere meanwhile: the listing can't tell the two apart; the name can.

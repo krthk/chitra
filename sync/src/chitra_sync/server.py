@@ -895,7 +895,7 @@ class SyncServer:
         self._sync_running = False
         self._sync_next_mode: str | None = None
         self._sync_paused = False  # the user paused library updates (sync_stop until sync_start)
-        # The running sync's session and mode, for _sync_refused. Only the sync thread uses them.
+        # The running sync's session and mode, for _sync_lost_session. Only the sync thread uses them.
         self._sync_session: Session = (None, None)
         self._sync_mode = "incremental"
 
@@ -1769,28 +1769,33 @@ class SyncServer:
         """True when the running sync should stop at its next checkpoint (pause or shutdown)."""
         return self._stop_event.is_set() or self._sync_cancel.is_set()
 
-    def _sync_refused(self, exc: Exception) -> bool:
-        """Whether iCloud refused a request this sync made; ends its session if still current.
+    def _sync_lost_session(self, exc: Exception) -> bool:
+        """Whether a failure of this sync is its session's: iCloud refused it, or a newer
+        sign-in replaced the session. The one place a sync decides that; callers report
+        nothing when it says so.
 
         Either way the sync stops at its next checkpoint, so a refused session is asked
-        nothing more (the album pass after the photo zones, say). A refusal of a session a
-        newer sign-in has replaced ends nothing: its libraries are the old session's. If the
-        newer session is already open, the sync runs again under it, since the `sync_start`
-        that came with it found this one running; otherwise that session's sign-in starts the
-        next sync.
+        nothing more (the album pass after the photo zones, say). A refusal ends the session
+        if it is still current. Under a session a newer sign-in has replaced, it ends nothing,
+        and no failure (offline, say) is an error of the new session. If the newer session is already open, the sync runs again under it, since
+        the `sync_start` that came with it found this one running; otherwise that session's
+        sign-in starts the next sync.
         """
-        if not _is_refusal(exc):
-            return False
+        refused = _is_refusal(exc)
         session = getattr(exc, "chitra_session", self._sync_session)  # a discovery's own session
-        self._report_refused(session, exc)
+        if refused:
+            self._report_refused(session, exc)
         with self._state_lock:
-            if self._sync_cancel.is_set():  # paused, or already stopping for this
-                return True
-            self._sync_cancel.set()
             # A sign-in since (even one just after the report above) sent a sync_start that
             # found this sync running and was dropped: run again for it.
             api, guard = session
-            if self._api is not None and (self._api is not api or self._api_guard is not guard):
+            replaced = self._api is not None and (self._api is not api or self._api_guard is not guard)
+            if not (refused or replaced):
+                return False
+            if self._sync_cancel.is_set():  # paused, or already stopping for this
+                return True
+            self._sync_cancel.set()
+            if replaced:
                 next_mode = self._sync_next_mode
                 self._sync_next_mode = "full" if "full" in (self._sync_mode, next_mode) else self._sync_mode
         return True
@@ -1816,23 +1821,28 @@ class SyncServer:
                 raise
 
     def _ensure_libraries(self, *, force_refresh: bool = False) -> dict[str, Any]:
+        return self._session_libraries(force_refresh=force_refresh)[0]
+
+    def _session_libraries(self, *, force_refresh: bool = False) -> tuple[dict[str, Any], Any | None, Session]:
+        """The CloudKit libraries, the shared stream's library, and the session they belong to,
+        which may be newer than one captured before: requests through them are its requests."""
         with self._lib_lock:
             if not force_refresh:
                 with self._state_lock:
                     if self._libraries:
-                        return dict(self._libraries)
+                        return dict(self._libraries), self._shared_stream_lib, (self._api, self._api_guard)
             while True:
-                libs = self._discover_for_current_session()
-                if libs is not None:
-                    return libs
+                opened = self._discover_for_current_session()
+                if opened is not None:
+                    return opened
 
-    def _discover_for_current_session(self) -> dict[str, Any] | None:
-        """Discover and publish the current session's libraries; None if a sign-in replaced it
-        meanwhile, so the caller (a sync, say) discovers again for the new one."""
+    def _discover_for_current_session(self) -> tuple[dict[str, Any], Any | None, Session] | None:
+        """Discover and publish the current session's libraries (as _session_libraries returns
+        them); None if a sign-in replaced it meanwhile, so the caller discovers again for it."""
         with self._state_lock:
             api, guard = self._api, self._api_guard
         if api is None:
-            return {}
+            return {}, None, (None, None)
         before = self.capabilities()
         try:  # every request discovery makes
             photos = api.photos
@@ -1858,7 +1868,7 @@ class SyncServer:
             self._shared_stream_lib = shared_stream
         if self.capabilities() != before:  # the libraries decide canAlbums
             self._emit_capabilities()
-        return dict(cloudkit_libs)
+        return dict(cloudkit_libs), shared_stream, (api, guard)
 
     def _get_shared_stream_library(self) -> Any | None:
         with self._state_lock:
@@ -2174,9 +2184,10 @@ class SyncServer:
             # Before the first request: a sign-in during this sync opens a newer session.
             self._sync_session, self._sync_mode = self._current_session(), mode
             try:
-                libs = self._ensure_libraries(force_refresh=True)
+                # The libraries may be a sign-in's since: this sync's requests are their session's.
+                libs, shared_lib, self._sync_session = self._session_libraries(force_refresh=True)
             except Exception as exc:
-                if not self._sync_refused(exc):
+                if not self._sync_lost_session(exc):
                     self._emit({"event": "error", "code": "network", "message": redact_text(f"Sync discovery failed: {exc}")})
                 return
 
@@ -2211,12 +2222,6 @@ class SyncServer:
             if discover_user_first and primary_zone_lib is not None:
                 user_albums = self._discover_user_albums(*primary_zone_lib)
             if self._sync_stopping() or not self._auth_ready.is_set():
-                return
-            try:  # discovers again if a sign-in opened a newer session meanwhile
-                shared_lib = self._get_shared_stream_library()
-            except Exception as exc:
-                if not self._sync_refused(exc):
-                    self._emit({"event": "error", "code": "network", "message": redact_text(f"Sync discovery failed: {exc}")})
                 return
             shared_state = self.db.get_zone_state(SHARED_STREAM_SYNC_SENTINEL, source_id="icloud_shared")
             discover_shared_first = initial_sync or shared_state is None or not shared_state.initial_crawl_done
@@ -2480,8 +2485,7 @@ class SyncServer:
                     else:
                         self._log(f"Could not apply partial delta for {zone_name}: {flush_exc}")
             self._flush_catalog_batch()
-            if refused is not None:
-                self._sync_refused(refused)
+            if self._sync_lost_session(refused or exc):
                 return (True, albums_dirty)
             # Failing before the first record may mean a stale token: fall back to the
             # newest-first crawl as before (see F2.14 for reconciling deletions then).
@@ -2611,7 +2615,7 @@ class SyncServer:
                 else:
                     raw = list(all_album.photos)
             except Exception as exc:
-                if not self._sync_refused(exc):
+                if not self._sync_lost_session(exc):
                     code = "rate_limited" if isinstance(exc, PyiCloudAPIResponseException) else "network"
                     self._emit({"event": "error", "code": code, "message": redact_text(f"Crawl error: {exc}")})
                 return None
@@ -2885,7 +2889,7 @@ class SyncServer:
                     if kind == "album":
                         albums_to_populate.append((aid, alb))
         except Exception as exc:
-            if self._sync_refused(exc):
+            if self._sync_lost_session(exc):
                 return None
             # The albums wait for the next sync, which lists them again; the photos still sync.
             self._log(f"Album listing failed in {zone_name}: {exc}")
@@ -2903,7 +2907,7 @@ class SyncServer:
             try:
                 gone = _albums_gone(lib, zone_name, unlisted) & set(unlisted)
             except Exception as exc:
-                if self._sync_refused(exc):
+                if self._sync_lost_session(exc):
                     return None
                 self._log(f"Album lookup failed in {zone_name}: {exc}")
         if self._sync_stopping():
@@ -2964,7 +2968,7 @@ class SyncServer:
                     cover_ids.append(cover_id)
             except Exception as exc:
                 all_members_ok = False
-                if self._sync_refused(exc):
+                if self._sync_lost_session(exc):
                     return
                 self._log(f"Album member sync failed for {album_id}: {exc}")
             self._emit_sync_progress(zone_name, idx + 1, len(albums_to_populate), "albums")
@@ -3154,7 +3158,7 @@ class SyncServer:
                     _flush_relations(done=False)
                 except Exception:
                     pass
-            if self._sync_refused(exc):
+            if self._sync_lost_session(exc):
                 return
             self._log(f"Album relation backfill failed in {zone_name}: {exc}")
 
@@ -3250,7 +3254,7 @@ class SyncServer:
                 return None
             shared_albums = list(albums_container.values() if isinstance(albums_container, dict) else albums_container)
         except Exception as exc:
-            if self._sync_refused(exc):
+            if self._sync_lost_session(exc):
                 return None
             self._log(f"Shared Albums listing failed: {exc}")
             return None
@@ -3356,7 +3360,7 @@ class SyncServer:
                     )
             except Exception as exc:
                 all_ok = False
-                if self._sync_refused(exc):
+                if self._sync_lost_session(exc):
                     return
                 self._log(f"Shared Album sync failed for {aid}: {exc}")
 
@@ -3434,7 +3438,7 @@ class SyncServer:
                 )
                 records = list(getattr(resp, "records", None) or [])
             except Exception as exc:
-                if self._sync_refused(exc):
+                if self._sync_lost_session(exc):
                     return
                 self._log(f"Media type backfill lookup failed in {zone_name}: {exc}")
                 return
