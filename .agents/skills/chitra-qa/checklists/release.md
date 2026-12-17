@@ -2,8 +2,10 @@
 
 Record a row for each applicable check: PASS / FAIL / NOT_RUN / N/A, evidence,
 commit or artifact hash, environment, and reason for N/A. NOT_RUN is not PASS.
-Any P0/P1 (crash, data loss/security issue, or broken primary workflow) blocks
-release. Record lower-severity exceptions and an explicit owner decision.
+Any open P0/P1 (crash, data loss/security issue, or broken primary workflow) blocks
+release. Issues not yet re-triaged under the new priority meanings (see
+[docs/issues.md](../../../../docs/issues.md#priority-p0p4-and-future)) may carry an old
+roadmap label: judge those by impact, not by label. Record lower-severity exceptions and an explicit owner decision.
 
 - [ ] `./bin/qa release` passes on the exact candidate commit (including the
   25k-item uneven-date scale fixture and generated `release-checklist.md`).

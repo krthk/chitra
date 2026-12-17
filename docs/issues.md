@@ -62,22 +62,31 @@ Put the affected area in the title/body (`viewer`, `grid`, `sync`, `catalog`,
 `cache`, `qa`, etc.); don't invent a new label for each component. Use GitHub
 assignees and linked PRs for ownership rather than adding status labels.
 
-Current priority labels describe the roadmap:
+### Priority (P0–P4 and `future`)
 
-| Label | Current meaning |
+Priority is urgency and user impact (owner decision Q32, #196). Roadmap context
+belongs in the issue body, not in the label.
+
+| Label | Meaning |
 |---|---|
-| `P0` | Foundations: do first |
-| `P1` | Daily-driver table stakes |
-| `P2` | Photos-on-Mac parity |
-| `P3` | Low priority |
-| `P4` | Delight |
+| `P0` | Immediate data-loss or release emergency |
+| `P1` | Broken primary workflow, or a release blocker |
+| `P2` | Normal scheduled work |
+| `P3` | Lower-impact improvement |
+| `P4` | Optional polish |
 | `future` | Needs its own design before work starts |
 
-[#196](https://github.com/krthk/chitra/issues/196) asks whether P0–P4 should
-instead mean urgency and user impact. Until the owner decides, preserve the
-existing meanings and record impact, workaround and release-blocking status in
-the body. Do not bulk relabel or infer priority from the size of the diff.
-`future` does not authorize work on parked items or non-goals.
+Pick the level that fits the impact, and say why in one sentence with the impact,
+workaround and release-blocking status. Don't infer priority from the size of the
+diff. `future` does not authorize work on parked items or non-goals.
+
+**Transition.** The labels used to name roadmap stages (P0 foundations, P1
+daily-driver table stakes, P2 Photos-on-Mac parity, P3 low priority, P4 delight).
+Open issues keep their old labels until they are re-triaged, which happens
+separately; nothing is relabelled in bulk. Until an issue is re-triaged its label
+may still reflect that roadmap stage, so read the body for impact. When you touch
+such an issue, you may re-triage it under the new meanings and say so. New issues
+always use the new meanings.
 
 Size labels currently mean: S about a day (including smaller work), M 2–4 days,
 L 1–2 weeks, XL a major release. Split XL implementation work into independently
