@@ -2820,8 +2820,7 @@ class SyncServer:
             try:
                 gone = _albums_gone(lib, zone_name, unlisted) & set(unlisted)
             except Exception as exc:
-                if _is_auth_error(exc):
-                    self._emit_session_expired()
+                if self._sync_refused(exc):
                     return None
                 self._log(f"Album lookup failed in {zone_name}: {exc}")
         if self._sync_stopping():

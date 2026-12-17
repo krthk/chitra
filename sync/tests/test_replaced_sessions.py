@@ -156,6 +156,26 @@ class ReplacedSessionTests(unittest.TestCase):
         self.assertNotIn("session_expired", self._states())
         self.assertFalse(self.new_lib.all.get_at_calls)
 
+    def test_an_album_lookup_refused_under_a_replaced_session_keeps_the_album(self) -> None:
+        # The listing leaves an album out (#272), and looking it up by name is refused.
+        from chitra_sync.db import AlbumRow
+        self.old_lib.albums, self.new_lib.albums = {}, {}
+        self.srv.db.sync_albums_metadata("icloud", [AlbumRow("icloud", "ALBUM-1", "PrimarySync", "album", "Trip",
+                                                             sync_tag="t1")])
+        looked_up: list[Any] = []
+
+        def albums_gone(lib: Any, zone_name: str, album_ids: list[str]) -> set[str]:
+            looked_up.append(lib)
+            if lib is self.old_lib:
+                self._sign_in_again()
+                raise PhotosAuthError("401 Unauthorized")
+            return set()
+        with patch.object(server_mod, "_albums_gone", side_effect=albums_gone):
+            self._sync()
+        self._assert_new_session_signed_in()
+        self.assertEqual(looked_up, [self.old_lib, self.new_lib])
+        self.assertEqual(set(self.srv.db.get_album_sync_tags("icloud")), {"ALBUM-1"})
+
     # --- writes ----------------------------------------------------------------------
 
     def _write(self, cmd: dict[str, Any], thread_attr: str, result: str) -> dict:
