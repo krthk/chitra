@@ -136,6 +136,9 @@ PRIO_EAGER_NEWEST = 2
 PRIO_BACKGROUND = 3
 # Tiers served by the viewer's own workers.
 VIEWER_TIERS = ("display", "original", "video")
+# Display downloads the viewer's read-ahead may have waiting or running at once. It never
+# cancels them, so stepping quickly past photos that aren't on disk can't pile up more.
+READ_AHEAD_DOWNLOADS = 2
 
 # Video container brands under ISO BMFF 'ftyp' box (excludes HEIC/HEIF: heic/mif1/heix/msf1).
 VIDEO_FTYP_BRANDS = (b"mp42", b"isom", b"iso2", b"mp41", b"qt  ", b"M4V ")
@@ -3502,6 +3505,12 @@ class SyncServer:
                 order = -int((order_ms or {}).get(aid, 0)) if priority >= PRIO_EAGER_NEWEST else 0
                 st = self._fetch_state.get(key)
                 if st is None:
+                    if (
+                        tier == "display"
+                        and priority >= PRIO_BACKGROUND
+                        and self._read_ahead_downloads_locked() >= READ_AHEAD_DOWNLOADS
+                    ):
+                        continue
                     st = _Fetch(gen=next(self._dl_gen), prio=priority)
                     self._fetch_state[key] = st
                     heapq.heappush(target_heap, (priority, order, next(self._dl_seq), aid, tier, st.gen))
@@ -3534,6 +3543,14 @@ class SyncServer:
             self._dl_cond.notify_all()
         if tier in ("thumb", "preview_source"):
             self._wake_resolver()
+
+    def _read_ahead_downloads_locked(self) -> int:
+        """Display downloads waiting or running at background priority: the viewer's read-ahead."""
+        return sum(
+            1
+            for (_, tier), st in self._fetch_state.items()
+            if tier == "display" and st.prio >= PRIO_BACKGROUND and not st.cancelled
+        )
 
     def _cancel_fetches(self, *, tier: str, asset_ids: list[str]) -> None:
         with self._dl_cond:
