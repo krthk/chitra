@@ -419,5 +419,8 @@
   "Original": "オリジナル",
   "Viewer": "ビューア",
   "Start videos muted": "ビデオを消音で開始",
-  "Videos and Live Photos open without sound. If you mute or unmute in the viewer, that choice lasts until you quit.": "ビデオと Live Photos は音なしで開きます。ビューアで消音または消音解除すると、その選択は終了するまで有効です。"
+  "Videos and Live Photos open without sound. If you mute or unmute in the viewer, that choice lasts until you quit.": "ビデオと Live Photos は音なしで開きます。ビューアで消音または消音解除すると、その選択は終了するまで有効です。",
+  "View": "表示",
+  "Grid view at startup": "起動時のグリッド表示",
+  "The view Chitra opens in. Keys 1-4 switch views afterwards without changing this.": "Chitra を開いたときの表示。1〜4 キーで後から表示を切り替えても、この設定は変わりません。"
 }

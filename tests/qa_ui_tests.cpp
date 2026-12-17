@@ -3438,6 +3438,63 @@ private slots:
         QVERIFY(jpegOption->property("chosen").toBool()); // a click changes nothing
     }
 
+    // #282: the grid view setting in Preferences: a choice that applies at the next start (the
+    // open view stays), resets to Days, and is locked by CHITRA_GRID_VIEW.
+    void preferencesGridDefaultView_data() {
+        QTest::addColumn<bool>("light");
+        QTest::addColumn<bool>("locked");
+        QTest::newRow("dark") << false << false;
+        QTest::newRow("light") << true << false;
+        QTest::newRow("locked") << false << true;
+    }
+    void preferencesGridDefaultView() {
+        QFETCH(bool, light);
+        QFETCH(bool, locked);
+        const QByteArray savedEnv = qgetenv("CHITRA_GRID_VIEW");
+        qunsetenv("CHITRA_GRID_VIEW");
+        if (locked)
+            qputenv("CHITRA_GRID_VIEW", "months");
+        const auto restoreEnv = qScopeGuard([&] {
+            if (savedEnv.isNull())
+                qunsetenv("CHITRA_GRID_VIEW");
+            else
+                qputenv("CHITRA_GRID_VIEW", savedEnv);
+        });
+        UiHarness ui;
+        QVERIFY(ui.init(QString::fromLatin1(QTest::currentDataTag()) + "-grid-view", "en", light, seedMultiYearCatalog));
+        const QString configPath = ui.dir.filePath("config/chitra/config.toml");
+        const auto saved = [&] { QFile f(configPath); return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray(); };
+        pressKey(ui.window, Qt::Key_Comma, Qt::ControlModifier);
+        auto *dialog = ui.window->findChild<QObject *>("preferencesDialog");
+        QTRY_VERIFY(dialog && dialog->property("opened").toBool());
+        auto *sheet = named(ui.root, "preferencesSheet");
+        QVERIFY(sheet && sheet->setProperty("sectionIndex", 4)); // View
+        settle(ui.window);
+        auto *years = named(ui.root, "settingChoice_grid.default_view_years");
+        auto *days = named(ui.root, "settingChoice_grid.default_view_days");
+        auto *reset = named(ui.root, "settingReset_grid.default_view");
+        QVERIFY(years && days && reset);
+        QCOMPARE(ui.backend->gridGranularity(), locked ? QString("months") : QString("days"));
+        QVERIFY(ui.snapshot("preferences-view"));
+        if (locked) {
+            QVERIFY(named(ui.root, "settingLockedNote_grid.default_view")->isVisible());
+            click(ui.window, years);
+            QVERIFY(!years->property("chosen").toBool());
+            QVERIFY(saved().isEmpty());
+            return;
+        }
+        QVERIFY(days->property("chosen").toBool());
+        QVERIFY(named(ui.root, "settingRestartNote_grid.default_view")->isVisible());
+        click(ui.window, years);
+        QTRY_COMPARE(saved(), QByteArray("[grid]\ndefault_view = \"years\"\n"));
+        QVERIFY(years->property("chosen").toBool());
+        QCOMPARE(ui.backend->gridGranularity(), QString("days")); // applies at the next start
+        click(ui.window, reset);
+        QTRY_VERIFY(!saved().contains("default_view"));
+        QTRY_VERIFY(days->property("chosen").toBool());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // #279: a reset for each setting away from its default and for its section, by keyboard
     // and mouse, removing the lines and keeping the rest of config.toml; none for a setting
     // the environment sets. "Open config file" creates a missing file from defaultsText()
@@ -7942,6 +7999,52 @@ private slots:
         QVERIFY(!ui.backend->rowModel()->denseMode());
         QVERIFY(ui.backend->yearSummaries().isEmpty());
         QVERIFY(ui.backend->monthSummaries().isEmpty());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #282: grid.default_view picks the view the first frame opens in. The window is exposed
+    // already in that view (no switch, which a changed signal would show), with the newest
+    // photos (green fixture tiles) or the newest year and month cards in it.
+    void defaultGridViewOpensDirectlyInTheChosenView_data() {
+        QTest::addColumn<QByteArray>("config");
+        QTest::addColumn<QString>("expected");
+        QTest::newRow("unset") << QByteArray() << QString("days");
+        QTest::newRow("years") << QByteArray("[grid]\ndefault_view = \"years\"\n") << QString("years");
+        QTest::newRow("months") << QByteArray("[grid]\ndefault_view = \"months\"\n") << QString("months");
+        QTest::newRow("days") << QByteArray("[grid]\ndefault_view = \"days\"\n") << QString("days");
+        QTest::newRow("all") << QByteArray("[grid]\ndefault_view = \"all\"\n") << QString("all");
+        QTest::newRow("bad-value") << QByteArray("[grid]\ndefault_view = \"weeks\"\n") << QString("days");
+    }
+    void defaultGridViewOpensDirectlyInTheChosenView() {
+        QFETCH(QByteArray, config);
+        QFETCH(QString, expected);
+        UiHarness ui;
+        ui.configText = config;
+        QVERIFY(ui.init(QStringLiteral("default-grid-view-") + QString::fromLatin1(QTest::currentDataTag()), "en", false,
+                        seedMultiYearCatalog));
+        QSignalSpy switches(ui.backend.get(), &chitra::Backend::gridGranularityChanged);
+        QCOMPARE(ui.backend->gridGranularity(), expected);
+        QCOMPARE(ui.backend->rowModel()->denseMode(), expected == "all");
+        QTRY_COMPARE(ui.backend->totalCount(), 108 * 6);
+        if (expected == "years") {
+            QTRY_VERIFY(named(ui.root, "yearsList") && named(ui.root, "yearsList")->isVisible());
+            QTRY_VERIFY(named(ui.root, "yearCard_2026"));
+        } else if (expected == "months") {
+            QTRY_VERIFY(named(ui.root, "monthsList") && named(ui.root, "monthsList")->isVisible());
+            QTRY_VERIFY(named(ui.root, "monthCard_2026_12"));
+        } else {
+            // The newest photo, by identity and by rendered pixels.
+            ui.verifyTileRenderedColor("icloud|2026-12-0", isGreenPixel, "newest photo, green");
+        }
+        auto *active = named(ui.root, "granularity_" + expected);
+        QVERIFY(active && active->property("isActive").toBool());
+        QTest::qWait(150);
+        QVERIFY2(switches.isEmpty(), "the view switched after the first frame");
+        // Switching in the window is for the session only.
+        pressChar(ui.window, expected == "years" ? '3' : '1');
+        QTRY_VERIFY(ui.backend->gridGranularity() != expected);
+        QFile saved(ui.dir.filePath("config/chitra/config.toml"));
+        QCOMPARE(saved.open(QIODevice::ReadOnly) ? saved.readAll() : QByteArray(), config);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

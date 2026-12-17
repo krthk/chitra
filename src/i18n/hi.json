@@ -518,5 +518,8 @@
   "Original": "मूल",
   "Viewer": "व्यूअर",
   "Start videos muted": "वीडियो म्यूट करके शुरू करें",
-  "Videos and Live Photos open without sound. If you mute or unmute in the viewer, that choice lasts until you quit.": "वीडियो और Live Photos बिना आवाज़ के खुलते हैं। अगर आप व्यूअर में म्यूट या अनम्यूट करते हैं, तो वह चुनाव बाहर निकलने तक बना रहता है।"
+  "Videos and Live Photos open without sound. If you mute or unmute in the viewer, that choice lasts until you quit.": "वीडियो और Live Photos बिना आवाज़ के खुलते हैं। अगर आप व्यूअर में म्यूट या अनम्यूट करते हैं, तो वह चुनाव बाहर निकलने तक बना रहता है।",
+  "View": "दृश्य",
+  "Grid view at startup": "शुरू होने पर ग्रिड दृश्य",
+  "The view Chitra opens in. Keys 1-4 switch views afterwards without changing this.": "वह दृश्य जिसमें Chitra खुलता है। 1-4 कुंजियाँ बाद में दृश्य बदलती हैं, पर यह सेटिंग नहीं बदलतीं।"
 }

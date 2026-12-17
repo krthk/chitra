@@ -3326,6 +3326,62 @@ private slots:
             qputenv("CHITRA_ICLOUD_WRITES", saved);
     }
 
+    // #282: grid.default_view is the view a new Backend starts in (before any catalog load),
+    // today's "days" when unset or invalid; the environment wins; changing it in the app
+    // leaves the open view alone; reset goes back to "days" for the next start.
+    void gridDefaultViewDecidesTheStartingView() {
+        namespace config = chitra::config;
+        const QByteArray savedEnv = qgetenv("CHITRA_GRID_VIEW");
+        qunsetenv("CHITRA_GRID_VIEW");
+        const auto restoreEnv = qScopeGuard([&] {
+            if (!savedEnv.isNull())
+                qputenv("CHITRA_GRID_VIEW", savedEnv);
+        });
+        const config::Setting *setting = config::find("grid.default_view");
+        QVERIFY(setting && setting->type == config::Type::Choice);
+        QCOMPARE(setting->choices, QStringList({"years", "months", "days", "all"}));
+        QCOMPARE(setting->defaultValue, QVariant("days"));
+        QVERIFY(config::defaultsText().contains("CHITRA_GRID_VIEW"));
+
+        const auto startsIn = [&](const char *toml) {
+            QTemporaryDir dir;
+            auto opts = backendOptions(dir);
+            if (!QDir().mkpath(opts.dataDir) || (toml && !writeConfig(opts, toml)))
+                return QString("setup failed");
+            chitra::Backend backend(opts, new FakeFilePicker);
+            const QString view = backend.gridGranularity();
+            if (backend.rowModel()->denseMode() != (view == "all"))
+                return QString("dense mode out of step with ") + view;
+            return view;
+        };
+        QCOMPARE(startsIn(nullptr), QString("days"));
+        for (const char *view : {"years", "months", "days", "all"})
+            QCOMPARE(startsIn(qPrintable(QString("[grid]\ndefault_view = \"%1\"\n").arg(view))), QString(view));
+        QCOMPARE(startsIn("[grid]\ndefault_view = \"weeks\"\n"), QString("days"));
+        QCOMPARE(startsIn("[grid]\ndefault_view = 3\n"), QString("days"));
+
+        qputenv("CHITRA_GRID_VIEW", "Months ");
+        QCOMPARE(startsIn("[grid]\ndefault_view = \"all\"\n"), QString("months"));
+        qunsetenv("CHITRA_GRID_VIEW");
+
+        // Settings changes never move the open view; reset restores the default for next time.
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(writeConfig(opts, "[grid]\ndefault_view = \"all\"\n"));
+        {
+            chitra::Backend backend(opts, new FakeFilePicker);
+            QCOMPARE(backend.gridGranularity(), QString("all"));
+            backend.setSetting("grid.default_view", QVariant());
+            QTRY_VERIFY(!readFile(dir.filePath("config/chitra/config.toml")).contains("default_view"));
+            QCOMPARE(backend.gridGranularity(), QString("all"));
+            backend.setGridGranularity("years"); // a key press: never written back
+            QTest::qWait(300);
+            QVERIFY(!readFile(dir.filePath("config/chitra/config.toml")).contains("years"));
+        }
+        QCOMPARE(chitra::Backend(opts, new FakeFilePicker).gridGranularity(), QString("days"));
+    }
+
     // #283: a choice setting accepts only its listed words, from config.toml and the
     // environment, and a wrong one warns and keeps the default.
     void configChoiceSettingsValidateTheirWords() {

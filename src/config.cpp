@@ -49,6 +49,11 @@ const QVector<Setting> &schema() {
          "accept it, else iCloud's JPEG version), jpeg (always iCloud's JPEG version, with edits) or original (always the original file, "
          "without edits). Videos always go out as they are.",
          {QStringLiteral("auto"), QStringLiteral("jpeg"), QStringLiteral("original")}},
+        // The grid view Chitra opens in (#282); keys 1-4 still switch it for the session.
+        {QStringLiteral("grid.default_view"), Type::Choice, QStringLiteral("days"), 0, "CHITRA_GRID_VIEW", false,
+         "The grid view Chitra opens in: years, months, days or all (every photo in one dense grid). "
+         "Keys 1-4 switch views afterwards without changing this.",
+         {QStringLiteral("years"), QStringLiteral("months"), QStringLiteral("days"), QStringLiteral("all")}},
     };
     return settings;
 }

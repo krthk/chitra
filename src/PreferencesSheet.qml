@@ -59,6 +59,17 @@ Item {
                 title: qsTr("Start videos muted"),
                 help: qsTr("Videos and Live Photos open without sound. If you mute or unmute in the viewer, that choice lasts until you quit.")
             },
+            "grid.default_view": {
+                section: "view",
+                title: qsTr("Grid view at startup"),
+                help: qsTr("The view Chitra opens in. Keys 1-4 switch views afterwards without changing this."),
+                choiceLabels: {
+                    "years": qsTr("Years"),
+                    "months": qsTr("Months"),
+                    "days": qsTr("Days"),
+                    "all": qsTr("All Photos")
+                }
+            },
             "drag.format": {
                 section: "sharing",
                 title: qsTr("File handed over when dragging a photo out"),
@@ -77,7 +88,8 @@ Item {
             { id: "storage", title: qsTr("Storage") },
             { id: "icloud", title: qsTr("iCloud") },
             { id: "sharing", title: qsTr("Sharing") },
-            { id: "viewer", title: qsTr("Viewer") }
+            { id: "viewer", title: qsTr("Viewer") },
+            { id: "view", title: qsTr("View") }
         ]
     }
     property int sectionIndex: 0
