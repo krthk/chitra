@@ -1,5 +1,7 @@
 #include "datequery.h"
 
+#include "translator.h"
+
 #include <QCoreApplication>
 #include <QList>
 #include <QPair>
@@ -165,13 +167,13 @@ QString describeDateQuery(const DateQuery &query, const QLocale &locale) {
     case DateQuery::Year:
         return locale.toString(QDate(query.year, 1, 1), QStringLiteral("yyyy"));
     case DateQuery::Month:
-        return locale.toString(QDate(query.year, query.month, 1), QStringLiteral("MMMM yyyy"));
+        return Translator::formatYearMonth(locale, QDate(query.year, query.month, 1), true); // as the grid
     case DateQuery::Day:
         return locale.toString(QDate(query.year, query.month, query.day), QLocale::LongFormat);
     case DateQuery::Invalid:
         if (query.month >= 1 && query.month <= 12 && query.year >= 1)
             return Text::tr("%1 has no day %2")
-                .arg(locale.toString(QDate(query.year, query.month, 1), QStringLiteral("MMMM yyyy")))
+                .arg(Translator::formatYearMonth(locale, QDate(query.year, query.month, 1), true))
                 .arg(qMax(0, query.day));
         if (query.year >= 1)
             return Text::tr("Months run from 1 to 12");

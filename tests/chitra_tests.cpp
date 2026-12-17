@@ -2385,6 +2385,15 @@ private slots:
         QCOMPARE(describe("2019-07-00", en), QString("July 2019 has no day 0"));
         QCOMPARE(describe("2019-13", en), QString("Months run from 1 to 12"));
         QCOMPARE(describe("July", en), QString("A year, month or day, like 2019, Jul 2019 or 14 July 2019"));
+        // Months read back as the grid labels them: year first where the language puts it
+        // first, and the month's standalone name (Russian "июль", not "июля").
+        const QLocale ja(QLocale::Japanese, QLocale::Japan);
+        const QLocale ru(QLocale::Russian, QLocale::Russia);
+        QCOMPARE(describe("2019-07", ja), QString("2019年7月"));
+        QCOMPARE(describe("2019-07", QLocale(QLocale::Chinese, QLocale::China)), QString("2019年7月"));
+        QCOMPARE(describe("2019-07", QLocale(QLocale::Korean, QLocale::SouthKorea)), QString("2019년 7월"));
+        QCOMPARE(describe("2019-02-30", ja), QString("2019年2月 has no day 30"));
+        QCOMPARE(describe("июля 2019", ru), QString("июль 2019"));
 
         // The period each form covers.
         const Q feb = chitra::parseDateQuery("Feb 2020", en);
