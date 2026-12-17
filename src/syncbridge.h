@@ -156,6 +156,8 @@ private:
     bool m_stopping = false;
     bool m_schemaErrorReported = false;
     QString m_authState = QStringLiteral("offline");
+    void clearAuthHint();
+
     QString m_authHint;
     QString m_authHintCode;
     QString m_authHintFallback;

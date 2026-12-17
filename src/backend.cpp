@@ -754,10 +754,11 @@ void Backend::attachSource(ICloudSource *source) {
             requestMissingAlbumCovers();
     });
 
-    connect(source, &ICloudSource::errorOccurred, this, [this](const QString &msg) {
+    connect(source, &ICloudSource::errorOccurred, this, [this, source](const QString &msg) {
         appendDebugLog(QStringLiteral("Source error: %1").arg(msg));
         setError(msg);
-        m_errorFromICloud = !msg.isEmpty();
+        // Only a sidecar error event keeps its reason for retranslation; process failures don't.
+        m_errorFromICloud = !msg.isEmpty() && msg == source->retranslateLastError();
     });
 }
 

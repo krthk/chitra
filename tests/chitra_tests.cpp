@@ -5300,6 +5300,8 @@ private slots:
             "        send({'event': 'auth_state', 'state': 'adp_blocked', 'apple_id': 'a@example.com',\n"
             "              'hint': 'raw adp hint', 'hint_code': 'adp_web_access'})\n"
             "    elif cmd == 'auth_login':\n"
+            "        if msg.get('password') == 'crash':\n"
+            "            sys.exit(3)\n"
             "        if msg.get('password') == 'bad':\n"
             "            send({'event': 'error', 'code': 'auth', 'reason': 'invalid_credentials',\n"
             "                  'message': 'raw cred error'})\n"
@@ -5348,6 +5350,18 @@ private slots:
         backend.signIn(QStringLiteral("a@example.com"), QStringLiteral("other"));
         QTRY_COMPARE(backend.errorMessage(), QString("unmapped sidecar message"));
         QTRY_COMPARE(backend.authHint(), QString("raw custom hint"));
+
+        // A sidecar crash has no structured reason: a language change must neither clear its
+        // message nor replace it with the earlier auth error.
+        backend.signIn(QStringLiteral("a@example.com"), QStringLiteral("crash"));
+        QTRY_VERIFY(backend.errorMessage().contains(QLatin1String("(kode 3)")));
+        const QString crashMessage = backend.errorMessage();
+        QTRY_COMPARE(backend.authState(), QString("offline"));
+        QCOMPARE(backend.authHint(), QString());
+        QVERIFY(write(langFile, "en\n"));
+        QTRY_COMPARE(translator.language(), QString("en"));
+        QCOMPARE(backend.errorMessage(), crashMessage);
+        QCOMPARE(backend.authHint(), QString()); // the pre-crash hint must not come back
     }
 
     void catalogsMatchTheEnglishOne() {

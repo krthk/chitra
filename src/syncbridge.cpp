@@ -57,7 +57,8 @@ void ICloudSource::start(bool autoResume) {
         return;
     if (m_syncExecutable.isEmpty() || !m_db || !m_cache) {
         m_authState = m_syncExecutable.isEmpty() ? QStringLiteral("sidecar_missing") : QStringLiteral("offline");
-        emit authRequired(m_authState, QString());
+        clearAuthHint();
+        emit authRequired(m_authState, m_authHint);
         return;
     }
 
@@ -82,7 +83,8 @@ void ICloudSource::start(bool autoResume) {
     });
     if (autoResume) {
         m_authState = QStringLiteral("resuming");
-        emit authRequired(m_authState, QString());
+        clearAuthHint();
+        emit authRequired(m_authState, m_authHint);
         sendCommand(QStringLiteral("auth_resume"),
                     m_appleId.isEmpty() ? QJsonObject{} : QJsonObject{{QStringLiteral("apple_id"), m_appleId}});
     }
@@ -211,7 +213,8 @@ void ICloudSource::resumeAuth(const QString &appleId) {
         return;
     }
     m_authState = QStringLiteral("resuming");
-    emit authRequired(m_authState, QString());
+    clearAuthHint();
+    emit authRequired(m_authState, m_authHint);
     sendCommand(QStringLiteral("auth_resume"),
                 m_appleId.isEmpty() ? QJsonObject{} : QJsonObject{{QStringLiteral("apple_id"), m_appleId}});
 }
@@ -225,7 +228,8 @@ void ICloudSource::signIn(const QString &appleId, const QString &password) {
     if (!isRunning())
         return;
     m_authState = QStringLiteral("signing_in");
-    emit authRequired(m_authState, QString());
+    clearAuthHint();
+    emit authRequired(m_authState, m_authHint);
     sendCommand(QStringLiteral("auth_login"), {
         {QStringLiteral("apple_id"), m_appleId},
         {QStringLiteral("password"), password},
@@ -236,7 +240,8 @@ void ICloudSource::submit2FA(const QString &code) {
     if (!isRunning())
         return;
     m_authState = QStringLiteral("verifying_2fa");
-    emit authRequired(m_authState, QString());
+    clearAuthHint();
+    emit authRequired(m_authState, m_authHint);
     sendCommand(QStringLiteral("auth_2fa"), {
         {QStringLiteral("code"), code.trimmed()},
     });
@@ -246,9 +251,7 @@ void ICloudSource::signOut() {
     if (isRunning())
         sendCommand(QStringLiteral("sign_out"));
     m_appleId.clear();
-    m_authHint.clear();
-    m_authHintCode.clear();
-    m_authHintFallback.clear();
+    clearAuthHint();
     m_authState = QStringLiteral("needs_login");
     emit authRequired(m_authState, m_authHint);
     // The sidecar drops everything it was asked for.
@@ -384,7 +387,8 @@ void ICloudSource::onProcessFinished(int exitCode, QProcess::ExitStatus exitStat
     if (m_stopping)
         return;
     m_authState = QStringLiteral("offline");
-    emit authRequired(m_authState, QString());
+    clearAuthHint();
+    emit authRequired(m_authState, m_authHint);
     emit syncProgress(sourceId(), 0, 0, QStringLiteral("idle"));
     emit workStopped();
     // A schema error event already explains why the sidecar quit; keep that message on screen.
@@ -399,7 +403,8 @@ void ICloudSource::onProcessError(QProcess::ProcessError error) {
     if (m_stopping)
         return;
     m_authState = (error == QProcess::FailedToStart) ? QStringLiteral("sidecar_missing") : QStringLiteral("offline");
-    emit authRequired(m_authState, QString());
+    clearAuthHint();
+    emit authRequired(m_authState, m_authHint);
     emit syncProgress(sourceId(), 0, 0, QStringLiteral("idle"));
     emit workStopped();
     if (error == QProcess::FailedToStart)
@@ -629,6 +634,12 @@ QString ICloudSource::localizedError(const QString &reason, const QString &fallb
     if (reason == QLatin1String("invalid_2fa_code"))
         return tr("Invalid 2FA verification code.");
     return fallback;
+}
+
+void ICloudSource::clearAuthHint() {
+    m_authHint.clear();
+    m_authHintCode.clear();
+    m_authHintFallback.clear();
 }
 
 QString ICloudSource::retranslateAuthHint() {
