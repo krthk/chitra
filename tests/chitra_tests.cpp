@@ -6208,6 +6208,8 @@ private slots:
         QTRY_COMPARE(commands("upload").size(), 4);
         QVERIFY(uploads->confirmText().isEmpty());
         QCOMPARE(commands("upload").last().value("files").toArray().size(), 50);
+        // The sidecar logs the command before it answers, and Undo starts with the answer.
+        QTRY_VERIFY(!uploads->undoText().isEmpty());
         QVERIFY(uploads->undo());
 
         // A video still waiting to upload plays from the file itself.
@@ -6221,6 +6223,7 @@ private slots:
             }
             return false;
         }());
+        QTRY_VERIFY(!uploads->undoText().isEmpty()); // the answer, which ties the tile to its file
         backend.openViewer(clip);
         QTRY_COMPARE(backend.viewerMediaUrl(), QUrl::fromLocalFile(files + "/clip.mov").toString());
     }
@@ -6287,12 +6290,14 @@ private slots:
         QVERIFY(!commands("upload").first().value("hold").toBool()); // asked already: no Undo
         QVERIFY(uploads->undoText().isEmpty());
         backend.openAlbum("icloud", albumId);
-        QTRY_COMPARE(backend.totalCount(), 2);
-        QStringList shown;
-        for (int i = 0; i < backend.totalCount(); ++i)
-            shown << backend.rowModel()->assetAt(i).value("assetId").toString();
-        shown.sort();
-        QCOMPARE(shown, QStringList({"A_a", "A_b"}));
+        const auto shown = [&] {
+            QStringList ids;
+            for (int i = 0; i < backend.totalCount(); ++i)
+                ids << backend.rowModel()->assetAt(i).value("assetId").toString();
+            ids.sort();
+            return ids;
+        };
+        QTRY_COMPARE(shown(), QStringList({"A_a", "A_b"})); // placeholders first, then the photos
 
         // Loose files suggest "New Album", which a blank name falls back to.
         uploads->addPaths({files + "/c.jpg"}, chitra::uploads::kNewAlbum);
@@ -6301,6 +6306,9 @@ private slots:
         QTRY_COMPARE(commands("album_create").size(), 2);
         QCOMPARE(commands("album_create").last().value("title").toString(), QString("New Album"));
         QTRY_COMPARE(commands("upload").size(), 2);
+        // Done before the next: a batch is turned away while the last one is being queued.
+        backend.openAlbum("icloud", albumNamed(backend, "New Album"));
+        QTRY_COMPARE(shown(), QStringList({"A_c"}));
 
         // iCloud refuses the album: it says so, and no file is sent.
         QVERIFY(write(script.left(script.size() - 3) + ".mode", "create_fails"));
@@ -6427,6 +6435,7 @@ private slots:
         };
         pasteJpeg();
         QTRY_COMPARE(sentFiles().size(), 1);
+        QTRY_COMPARE(uploads->pendingCount(), 1); // answered: a paste before that is turned away
         pasteJpeg();
         QTRY_COMPARE(sentFiles().size(), 2);
         const QJsonArray sent = sentFiles();
