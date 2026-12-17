@@ -94,6 +94,8 @@ class I18nChecksTest(unittest.TestCase):
                     '    property alias placeholderText: inner.placeholderText',
                     '    property var shortcuts: [{ keys: "R", action: "Hardcoded shortcut" }]',
                     '    property var prefs: ({ help: "Hardcoded help", autoHint: "Hardcoded auto", unit: "MiB" })',
+                    '    property var quoted: [{ "action": "Quoted key shortcut", \'help\': "Single quoted help" }]',
+                    '    property var pick: enabled ? "label" : "Ternary not a key"',
                     '    InfoRow { label: qsTr("Status"); value: "Hardcoded info" }',
                     '    Slider { value: "Not an InfoRow" }',
                     '    Text { text: qsTranslate("Menu", "Unsupported translate") }',
@@ -123,11 +125,13 @@ class I18nChecksTest(unittest.TestCase):
                 "Template branch",
                 "Hardcoded replacement",
                 "Array element text",
+                "Quoted key shortcut",
+                "Single quoted help",
             ):
                 self.assertIn(expected, joined, f"missed {expected!r} in:\n{joined}")
-            for allowed in ("Not an InfoRow", "Translated default", "Clean template", "Done", "Subscript key"):
+            for allowed in ("Ternary not a key", "Not an InfoRow", "Translated default", "Clean template", "Done", "Subscript key"):
                 self.assertNotIn(allowed, joined, f"false positive for {allowed!r} in:\n{joined}")
-            self.assertEqual(len(problems), 12, problems)
+            self.assertEqual(len(problems), 14, problems)
 
     def test_catalog_check_catches_missing_key_placeholder_and_desktop_comment(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

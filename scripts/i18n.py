@@ -412,6 +412,18 @@ def check_qml_literals(src_dir: Path) -> list[str]:
                 type_stack.pop()
                 i += 1
                 continue
+            if tokens[i][0] == "STR" and len(tokens[i][1]) >= 2:
+                # A quoted object key (`{ "action": "..." }`) binds a displayed value like a bare key.
+                key = tokens[i][1][1:-1]
+                prev_i = _prev_sig(tokens, i)
+                next_i = _next_sig(tokens, i)
+                if (
+                    key in QML_TEXT_PROPS
+                    and prev_i >= 0 and tokens[prev_i][0] == "PUNCT" and tokens[prev_i][1] in ("{", ",")
+                    and next_i < n and tokens[next_i][0] == "PUNCT" and tokens[next_i][1] == ":"
+                ):
+                    i = _scan_binding(tokens, next_i + 1, key, path.name, problems)
+                    continue
             if tokens[i][0] == "IDENT":
                 # Match either `prop:` or `Qualifier.prop:` (e.g. `Accessible.name:`).
                 prop_name = tokens[i][1]
