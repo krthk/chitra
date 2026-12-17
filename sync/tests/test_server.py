@@ -159,6 +159,8 @@ class _FakeCloudKitClient:
             elif rn in self._by_master_id:
                 a = self._by_master_id[rn]
                 records.append(_FakeCKRecord(a.master_id, "CPLMaster"))
+            else:  # as CloudKit answers for a record the zone doesn't hold
+                records.append(SimpleNamespace(recordName=rn, serverErrorCode="NOT_FOUND"))
         return SimpleNamespace(records=records)
 
 
@@ -195,11 +197,11 @@ class _FakeAlbum:
         assets_by_master: dict[str, list[str]] = {}
         masters: set[str] = set()
         for rec in records:
-            if rec.recordType == "CPLAsset":
+            if getattr(rec, "recordType", None) == "CPLAsset":
                 mref = rec.fields.get_value("masterRef")
                 mname = getattr(mref, "recordName", None) or rec.recordName
                 assets_by_master.setdefault(mname, []).append(rec.recordName)
-            elif rec.recordType == "CPLMaster":
+            elif getattr(rec, "recordType", None) == "CPLMaster":
                 masters.add(rec.recordName)
         for mname in masters:
             for aid in assets_by_master.get(mname, ()):

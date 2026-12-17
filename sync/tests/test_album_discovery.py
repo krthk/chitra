@@ -72,7 +72,7 @@ class AlbumDiscoveryTests(unittest.TestCase):
         db.sync_albums_metadata("icloud", [old, new])
         self.assertIsNone(db.get_zone_state(server_mod.ALBUM_RELATIONS_ZONE_KEY))
         checkpoint()
-        db.sync_albums_metadata("icloud", [old])
+        db.sync_albums_metadata("icloud", [old], gone=["new"])
         self.assertEqual(db.get_zone_state(server_mod.ALBUM_RELATIONS_ZONE_KEY).sync_token, "known")
         db.sync_albums_metadata("icloud", [old, new])
         self.assertIsNone(db.get_zone_state(server_mod.ALBUM_RELATIONS_ZONE_KEY))
