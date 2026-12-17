@@ -41,8 +41,9 @@ from pyicloud.exceptions import (
     PyiCloudTrustedDevicePromptException,
     PyiCloudTrustedDeviceVerificationException,
 )
-from pyicloud.services.photos.constants import AlbumTypeEnum, DirectionEnum
+from pyicloud.services.photos.constants import AlbumTypeEnum, DirectionEnum, SmartAlbumEnum
 from pyicloud.services.photos.exceptions import PhotosAuthError, PhotosRateLimited
+from pyicloud.services.photos.service import PhotoLibrary, SmartPhotoAlbum
 
 from .db import (
     ALBUM_RELATIONS_ZONE_KEY,
@@ -225,6 +226,21 @@ def _configure_session_pool(api: Any) -> None:
 def _is_video_ftyp_header(hdr: bytes) -> bool:
     """Return True if the first 12 bytes identify an MP4/QuickTime video container."""
     return len(hdr) >= 12 and hdr[4:8] == b"ftyp" and hdr[8:12] in VIDEO_FTYP_BRANDS
+
+
+def _all_photos(lib: Any) -> Any:
+    """The library's All Photos album, built as pyicloud builds it, without the request.
+
+    pyicloud's ``lib.all`` lists every album of the personal library first, folders
+    included, only to find this one (#266). The album listing belongs to the album sync,
+    where its failure costs the albums and not the photos.
+    """
+    if not isinstance(lib, PhotoLibrary):  # a stand-in, whose album costs nothing
+        return lib.all
+    spec = lib.SMART_ALBUMS[SmartAlbumEnum.ALL_PHOTOS]
+    return SmartPhotoAlbum(lib, name=SmartAlbumEnum.ALL_PHOTOS, obj_type=spec.obj_type, list_type=spec.list_type,
+                           direction=spec.direction, client=lib._client, zone_id=lib.zone_id,
+                           query_filters=list(spec.query_filters) or None)
 
 
 def _make_zone_id_req(zone_id: Any, fallback_zone_name: str = "") -> CKZoneIDReq:
@@ -1663,7 +1679,7 @@ class SyncServer:
         if api is None:
             return {}
         before = self.capabilities()
-        try:  # every request discovery makes, hasattr(v, "all") included (#266)
+        try:  # every request discovery makes
             photos = api.photos
             libs = _discover_libraries(photos)
             shared_stream = getattr(photos, "_shared_library", None)
@@ -1672,11 +1688,7 @@ class SyncServer:
                     if type(candidate).__name__ == "PhotoStreamLibrary":
                         shared_stream = candidate
                         break
-            cloudkit_libs = {
-                k: v
-                for k, v in libs.items()
-                if type(v).__name__ != "PhotoStreamLibrary" and hasattr(v, "all")
-            }
+            cloudkit_libs = {k: v for k, v in libs.items() if type(v).__name__ != "PhotoStreamLibrary"}
         except Exception as exc:
             with self._state_lock:
                 replaced = self._api is not api
@@ -1736,7 +1748,7 @@ class SyncServer:
         if not items:
             return {}
 
-        all_album = lib.all
+        all_album = _all_photos(lib)
         client = getattr(all_album, "_client", None)
         process_fn = getattr(all_album, "_process_photo_list_response", None)
         if client is None or not hasattr(client, "lookup") or not callable(process_fn):
@@ -2381,7 +2393,7 @@ class SyncServer:
         else:
             initial_token = getattr(lib, "current_sync_token", None)
 
-        all_album = lib.all
+        all_album = _all_photos(lib)
         try:
             total = len(all_album)
         except Exception:
@@ -2712,7 +2724,9 @@ class SyncServer:
             if _is_auth_error(exc):
                 self._emit_session_expired()
                 return None
+            # The albums wait for the next sync, which lists them again; the photos still sync.
             self._log(f"Album listing failed in {zone_name}: {exc}")
+            self._emit({"event": "error", "code": "network", "message": redact_text(f"Album sync error: {exc}")})
             return None
 
         if self._sync_stopping():
@@ -3208,8 +3222,7 @@ class SyncServer:
         the one kind only the master record shows, so the masters of ``.gif`` files are
         looked up in the same request and their itemType decides.
         """
-        all_album = getattr(lib, "all", None)
-        client = getattr(all_album, "_client", None)
+        client = getattr(_all_photos(lib), "_client", None)
         if client is None or not hasattr(client, "lookup"):
             self.db.update_asset_media_kinds(
                 [], zone_name=zone_name,

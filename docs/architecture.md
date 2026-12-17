@@ -360,6 +360,12 @@ for later membership sync; they do not mark membership checkpoints complete.
 Photo metadata still crawls newest-first, followed by album membership and
 backfills, while the bounded download workers serve thumbnails independently.
 Failed or cancelled listings leave cached album metadata and membership intact.
+Opening the libraries sends no album listing: the crawl, lookups and writes build
+the All Photos album (or take the client) directly, never through pyicloud's
+`lib.all`, which lists every album of the personal library first. So a listing
+that fails costs only the albums: it is logged and reported as a `network` error,
+the membership checkpoint stays pending for the next sync, and every zone's photos
+still sync. A refused session still ends the sync.
 Discovery emits the existing `albums` busy phase before network requests. A zone
 delta that changes albums invalidates an early listing and triggers rediscovery
 before completing membership. Discovering a new or restored user album atomically
