@@ -3698,6 +3698,10 @@ void Backend::openConfigFile() {
             }
             if (created == config::Created::New)
                 self->appendDebugLog(QStringLiteral("Created %1 with every setting at its default").arg(path));
+            // Read and watch it now: behind a dotfiles symlink it may have appeared (made
+            // here or elsewhere) in a folder the watch doesn't cover, so the editor's saves
+            // would go unseen.
+            self->m_configDebounce.start();
             // On the GUI thread, as QDesktopServices expects: it only hands the URL on.
             const QUrl url = QUrl::fromLocalFile(path);
             if (!(self->m_opts.openUrl ? self->m_opts.openUrl(url) : QDesktopServices::openUrl(url))) {

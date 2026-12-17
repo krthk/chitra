@@ -453,6 +453,7 @@ struct UiHarness {
     // What the app asked to open in another app (config.toml); nothing is really opened.
     QList<QUrl> openedUrls;
     bool openerWorks = true;
+    std::function<void()> whileOpening; // runs inside the opener, before it answers
 
     ~UiHarness() {
         if (backend) {
@@ -520,6 +521,8 @@ struct UiHarness {
         options.openSignIn = openSignIn;
         options.openUrl = [this](const QUrl &url) {
             openedUrls << url;
+            if (whileOpening)
+                whileOpening();
             return openerWorks;
         };
         backend = std::make_unique<chitra::Backend>(options, &picker);
@@ -3409,6 +3412,18 @@ private slots:
         QCOMPARE(QString::fromUtf8(saved()), chitra::config::defaultsText());
         QVERIFY(ui.snapshot("preferences-open-failed"));
         pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        pressKey(ui.window, Qt::Key_Comma, Qt::ControlModifier);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QCOMPARE(footer->property("text").toString(), footerText);
+        // A failure that comes back after the sheet closed isn't shown when it reopens.
+        ui.whileOpening = [&] {
+            QMetaObject::invokeMethod(dialog, "close");
+            QVERIFY(QTest::qWaitFor([&] { return !dialog->property("visible").toBool(); }));
+        };
+        click(ui.window, openButton);
+        QTRY_COMPARE(ui.openedUrls.size(), 3);
+        ui.whileOpening = nullptr;
         QTRY_VERIFY(!dialog->property("visible").toBool());
         pressKey(ui.window, Qt::Key_Comma, Qt::ControlModifier);
         QTRY_VERIFY(dialog->property("opened").toBool());
