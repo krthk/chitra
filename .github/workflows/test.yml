@@ -61,7 +61,10 @@ jobs:
         run: |
           mkdir -p /var/cache/pacman/pkg
           ls /var/cache/pacman/pkg > /tmp/pkgs-before.txt
-          ci/setup-arch.sh && echo "Arch snapshot $(cat /etc/chitra-ci-snapshot)"
+          # On its own line: bash -e ignores a failure on the left of `&&`, so
+          # `setup-arch.sh && echo` let a failed pacman sync pass this step.
+          ci/setup-arch.sh
+          echo "Arch snapshot $(cat /etc/chitra-ci-snapshot)"
           # pacman leaves an empty download-XXXXXX directory per transaction, with a
           # random name. Counted as "downloaded", they made every run re-save this cache.
           rm -rf /var/cache/pacman/pkg/download-*
