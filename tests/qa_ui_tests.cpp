@@ -825,6 +825,10 @@ bool isThumbFetch(const QJsonObject &cmd, const QString &priority) {
         && cmd.value("priority").toString() == priority;
 }
 
+bool isThumbCancel(const QJsonObject &cmd) {
+    return cmd.value("cmd").toString() == "cancel_fetches" && cmd.value("tier").toString() == "thumb";
+}
+
 // F0.8c fixture: 4 iCloud photos from Nov 2026 (green cached thumbnails) and 4 from
 // Jun 2015 (blue cached thumbnails), with a tiny thumbnail cap in settings.ini. The cap
 // is applied here, before the window exists, so 2015's thumbnails are already gone
@@ -6692,6 +6696,113 @@ private slots:
         QTRY_VERIFY(grid->property("contentY").toReal() > openedY);
         pressKey(ui.window, Qt::Key_Home);
         ui.verifyTileRenderedColor("icloud|2026-12-0", isGreenPixel, "newest asset after returning");
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #49: a sustained wheel spin through photos with no thumbnail on disk asks for the rows
+    // on screen at viewport priority as it goes, not only once the wheel stops (the 120 ms
+    // timer used to restart on every frame of the ease). Requests stay throttled and cover
+    // one screen each, the view at rest gets its own, and nothing runs once it is idle.
+    void wheelSpinPrioritizesVisibleThumbnails() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        const QString sidecar = recordingSidecar(ui.dir.path());
+        QVERIFY(!sidecar.isEmpty());
+        QVERIFY(ui.init("wheel-spin-priority", "en", false, seedUncachedICloudYears, sidecar, true));
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        auto *grid = named(ui.root, "gridList");
+        QVERIFY(grid);
+        auto *scroller = grid->findChild<QObject *>("gridWheelScroller");
+        auto *timer = ui.window->findChild<QObject *>("viewportPrioTimer");
+        QVERIFY(scroller && timer);
+        QTRY_VERIFY(ui.visibleTile("icloud|2025-12-0"));
+        const auto highFetches = [&](const QList<QJsonObject> &cmds) {
+            return int(std::count_if(cmds.cbegin(), cmds.cend(), [](const QJsonObject &c) { return isThumbFetch(c, "high"); }));
+        };
+        QTRY_VERIFY(highFetches(recordedCommands(sidecar)) > 0); // the first screen
+        QTRY_VERIFY(!timer->property("running").toBool());
+        const int columns = ui.backend->rowModel()->columns();
+        const qreal tile = ui.visibleTile("icloud|2025-12-0")->height();
+        const int perScreen = (qCeil(grid->height() / tile) + 2) * columns;
+
+        const int before = int(recordedCommands(sidecar).size());
+        const qreal startY = grid->property("contentY").toReal();
+        QElapsedTimer spin;
+        spin.start();
+        for (int i = 0; i < 40; ++i) {
+            waylandWheel(ui.window, grid, -1, 40);
+            QTest::qWait(40);
+        }
+        const qint64 spinMs = spin.elapsed();
+        QVERIFY2(scroller->property("easing").toBool(), "the view must still be moving when the spin is measured");
+        QVERIFY2(grid->property("contentY").toReal() - startY > 5 * grid->height(),
+                 "the spin must cover several screens of uncached photos");
+        const int duringEnd = int(recordedCommands(sidecar).size());
+        QTRY_VERIFY(!scroller->property("easing").toBool());
+        QTRY_VERIFY(!timer->property("running").toBool());
+        // The view at rest is prioritized.
+        QTRY_VERIFY(highFetches(recordedCommands(sidecar).mid(duringEnd)) > 0);
+        const QList<QJsonObject> all = recordedCommands(sidecar);
+        struct Counts { int high = 0, highIds = 0, maxHighIds = 0, normal = 0, cancels = 0, cancelIds = 0; };
+        const auto count = [&](int from, int to) {
+            Counts n;
+            for (const QJsonObject &c : all.mid(from, to - from)) {
+                const int ids = int(c.value("asset_ids").toArray().size());
+                if (isThumbFetch(c, "high")) {
+                    ++n.high;
+                    n.highIds += ids;
+                    n.maxHighIds = qMax(n.maxHighIds, ids);
+                } else if (isThumbFetch(c, "normal")) {
+                    ++n.normal;
+                } else if (isThumbCancel(c)) {
+                    ++n.cancels;
+                    n.cancelIds += ids;
+                }
+            }
+            return n;
+        };
+        const Counts during = count(before, duringEnd);
+        const Counts total = count(before, int(all.size()));
+        for (const auto &[label, n] : {std::pair{"while spinning", during}, std::pair{"spin to rest", total}})
+            qInfo("%s (%lld ms spin): %d viewport requests (%d ids, at most %d), %d background requests, "
+                  "%d cancels (%d ids)", label, spinMs, n.high, n.highIds, n.maxHighIds, n.normal, n.cancels, n.cancelIds);
+        // Healthy: one every ~120 ms (about 13 here). Broken: none until the wheel stops, or
+        // one per frame (~100).
+        QVERIFY2(during.high >= 3, qPrintable(QStringLiteral("only %1 viewport requests during a %2 ms spin")
+                                                  .arg(during.high).arg(spinMs)));
+        QVERIFY2(during.high <= spinMs / 60 + 2, qPrintable(QStringLiteral("%1 viewport requests during a %2 ms spin")
+                                                                .arg(during.high).arg(spinMs)));
+        QVERIFY2(total.maxHighIds <= perScreen, qPrintable(QStringLiteral("a viewport request asked for %1 photos; "
+                                                                          "a screen holds at most %2")
+                                                               .arg(total.maxHighIds).arg(perScreen)));
+
+        // The photos on screen at rest are what was asked for last.
+        const auto last = std::find_if(all.crbegin(), all.crend(), [](const QJsonObject &c) { return isThumbFetch(c, "high"); });
+        QSet<QString> asked;
+        for (const QJsonValue &id : last->value("asset_ids").toArray())
+            asked.insert(id.toString());
+        int onScreen = 0;
+        QStringList missed;
+        findItem(grid, [&](QQuickItem *i) {
+            const QString key = i->property("compositeKey").toString();
+            if (key.startsWith("icloud|") && inViewport(i, grid)) {
+                ++onScreen;
+                if (!asked.contains(key.mid(7)))
+                    missed << key;
+            }
+            return false;
+        });
+        QVERIFY2(missed.isEmpty(), qPrintable("on screen but not prioritized: " + missed.join(", ")));
+        QVERIFY(onScreen >= columns);
+
+        // Idle: no timer, no more commands.
+        const int settled = int(recordedCommands(sidecar).size());
+        QTest::qWait(500);
+        QCOMPARE(int(recordedCommands(sidecar).size()), settled);
+        QVERIFY(!timer->property("running").toBool());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

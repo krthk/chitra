@@ -2389,7 +2389,10 @@ ApplicationWindow {
                                 spacing: gridArea.tileGap
                                 onContentYChanged: {
                                     gridArea.updateActiveMonth()
-                                    viewportPrioTimer.restart()
+                                    // Throttle, not debounce: a wheel ease moves the view every
+                                    // frame, and the rows passing by need priority before it stops.
+                                    if (!viewportPrioTimer.running)
+                                        viewportPrioTimer.start()
                                 }
                                 onCountChanged: {
                                     gridArea.updateActiveMonth()
