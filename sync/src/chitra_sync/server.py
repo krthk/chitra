@@ -659,6 +659,32 @@ class _Fetch:
     requeue_prio: int | None = None
 
 
+class _WakingEvent(threading.Event):
+    """An Event whose every set() and clear() wakes the waiters of ``conds``.
+
+    The sidecar's idle threads wait on those conditions without a timeout, with this
+    event in their predicate, so no stop or auth change can be missed. Never set or clear
+    it while holding one of ``conds`` (``_dl_cond`` shares the non-reentrant _state_lock).
+    """
+
+    def __init__(self, *conds: threading.Condition) -> None:
+        super().__init__()
+        self._conds = conds
+
+    def set(self) -> None:
+        super().set()
+        self._wake()
+
+    def clear(self) -> None:
+        super().clear()
+        self._wake()
+
+    def _wake(self) -> None:
+        for cond in self._conds:
+            with cond:
+                cond.notify_all()
+
+
 class _RecentIds:
     """A set that forgets the oldest ids beyond ``limit`` (bounded crawl de-duplication)."""
 
@@ -766,8 +792,11 @@ class SyncServer:
         self._api_guard: SessionGuard | None = None  # the claim the open session (_api) signed in under
         self._state_lock = threading.Lock()
         self._lib_lock = threading.Lock()
-        self._stop_event = threading.Event()
-        self._auth_ready = threading.Event()
+        # The resolver waits on _resolve_cond; download workers and uploads on _dl_cond.
+        self._resolve_cond = threading.Condition()
+        self._dl_cond = threading.Condition(self._state_lock)
+        self._stop_event = _WakingEvent(self._resolve_cond, self._dl_cond)
+        self._auth_ready = _WakingEvent(self._resolve_cond, self._dl_cond)
         self._video_lock = threading.Lock()
         self._video_generation = 0
         self._video_stream: Any = None
@@ -819,7 +848,6 @@ class SyncServer:
 
         # Batch resolver coordination for fetch_assets: the resolver looks up assets at the
         # head of the download queue (and any a worker is waiting for) in batched RPCs.
-        self._resolve_cond = threading.Condition()
         self._resolve_wakeup = False
         self._awaiting: set[str] = set()
         self._resolving_assets: set[str] = set()
@@ -848,7 +876,6 @@ class SyncServer:
         # All guarded by _state_lock / _dl_cond.
         self._dl_heap: list[tuple[int, int, int, str, str, int]] = []
         self._viewer_heap: list[tuple[int, int, int, str, str, int]] = []
-        self._dl_cond = threading.Condition(self._state_lock)
         self._dl_seq = itertools.count()
         self._dl_gen = itertools.count(1)
         self._fetch_state: dict[tuple[str, str], _Fetch] = {}
@@ -1005,12 +1032,6 @@ class SyncServer:
                 return found
             return None
 
-    def _wait_for_auth(self) -> bool:
-        while not self._stop_event.is_set():
-            if self._auth_ready.wait(timeout=0.1):
-                return not self._stop_event.is_set()
-        return False
-
     def run_forever(self) -> int:
         server = self
 
@@ -1040,12 +1061,8 @@ class SyncServer:
         return 0
 
     def shutdown(self) -> None:
-        self._stop_event.set()
+        self._stop_event.set()  # wakes every idle wait
         self._close_video()
-        with self._resolve_cond:
-            self._resolve_cond.notify_all()
-        with self._dl_cond:
-            self._dl_cond.notify_all()
         if self._sync_thread and self._sync_thread.is_alive():
             self._sync_thread.join(timeout=2.0)
         if self._resolve_thread.is_alive():
@@ -1263,10 +1280,6 @@ class SyncServer:
         if guard is not None:
             guard.close()
         self._close_video()
-        with self._resolve_cond:
-            self._resolve_cond.notify_all()
-        with self._dl_cond:
-            self._dl_cond.notify_all()
 
     def _successor(self) -> SyncServer:
         successor = SyncServer(
@@ -3437,12 +3450,12 @@ class SyncServer:
         so the assets resolved fit the live-asset cache until they are downloaded and
         an on-screen request is never stuck behind a background backlog.
         """
-        while not self._stop_event.is_set():
-            if not self._wait_for_auth():
-                break
+        while True:
             with self._resolve_cond:
-                while not self._resolve_wakeup and not self._awaiting and not self._stop_event.is_set():
-                    self._resolve_cond.wait(timeout=0.2)
+                # No timeout: work, sign-in and stop all notify _resolve_cond.
+                while not self._stop_event.is_set() and not (
+                        self._auth_ready.is_set() and (self._resolve_wakeup or self._awaiting)):
+                    self._resolve_cond.wait()
                 if self._stop_event.is_set():
                     break
                 self._resolve_wakeup = False
@@ -3691,18 +3704,19 @@ class SyncServer:
             return found
 
     def _download_worker_loop(self, *, viewer_only: bool = False) -> None:
-        while not self._stop_event.is_set():
-            if not self._wait_for_auth():
-                break
+        while True:
             item: tuple[str, str, int] | None = None
             with self._dl_cond:
-                while not self._stop_event.is_set() and self._auth_ready.is_set():
-                    item = self._pop_fetch_locked(viewer_only=viewer_only)
-                    if item is not None:
-                        break
-                    self._dl_cond.wait(timeout=0.2)
-            if item is None or self._stop_event.is_set():
-                continue
+                # No timeout: a queued fetch, a finished download, sign-in and stop all
+                # notify _dl_cond.
+                while not self._stop_event.is_set():
+                    if self._auth_ready.is_set():
+                        item = self._pop_fetch_locked(viewer_only=viewer_only)
+                        if item is not None:
+                            break
+                    self._dl_cond.wait()
+            if item is None:
+                return  # stopped
             aid, tier, gen = item
             if not viewer_only:
                 self._wake_resolver()  # the queue head moved
