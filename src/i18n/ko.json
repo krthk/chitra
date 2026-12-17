@@ -416,5 +416,16 @@
   "Automatic gives other apps the original when browsers and chat apps accept it (JPEG, PNG, GIF, WebP), else iCloud's JPEG version. JPEG always hands over iCloud's JPEG version, with your edits; on rare occasions iCloud supplies a HEIC instead, which keeps its own name. Original always hands over the original file, without edits. Videos are always handed over as they are.": "'자동'은 브라우저와 채팅 앱이 받아들이는 경우(JPEG, PNG, GIF, WebP) 원본을, 그렇지 않으면 iCloud의 JPEG 버전을 다른 앱에 전달합니다. 'JPEG'는 항상 편집 내용이 적용된 iCloud의 JPEG 버전을 전달합니다. 드물게 iCloud가 대신 HEIC를 제공하며, 이 경우 원래 이름이 유지됩니다. '원본'은 항상 편집 없이 원본 파일을 전달합니다. 비디오는 항상 그대로 전달됩니다.",
   "Automatic": "자동",
   "JPEG": "JPEG",
-  "Original": "원본"
+  "Original": "원본",
+  "Go to Date": "날짜로 이동",
+  "Go to a date": "날짜로 이동",
+  "Date": "날짜",
+  "Go": "이동",
+  "%1 has no day %2": "%1에는 %2일이 없습니다",
+  "Months run from 1 to 12": "월은 1부터 12까지입니다",
+  "There is no year 0": "0년은 없습니다",
+  "A year, month or day, like 2019, Jul 2019 or 14 July 2019": "연도, 월 또는 일(예: 2019, 2019-07, 2019-07-14)",
+  "No photos here have a date.": "여기에는 날짜가 있는 사진이 없습니다.",
+  "No photos from %1 or later. Showing the closest earlier day, %2.": "%1 이후의 사진이 없습니다. 가장 가까운 이전 날짜(%2)를 표시합니다.",
+  "No photos from %1. Showing the next day with photos, %2.": "%1의 사진이 없습니다. 사진이 있는 다음 날짜(%2)를 표시합니다."
 }

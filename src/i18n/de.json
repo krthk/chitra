@@ -515,5 +515,16 @@
   "Automatic gives other apps the original when browsers and chat apps accept it (JPEG, PNG, GIF, WebP), else iCloud's JPEG version. JPEG always hands over iCloud's JPEG version, with your edits; on rare occasions iCloud supplies a HEIC instead, which keeps its own name. Original always hands over the original file, without edits. Videos are always handed over as they are.": "Automatisch gibt anderen Apps das Original, wenn Browser und Chat-Apps es annehmen (JPEG, PNG, GIF, WebP), sonst die JPEG-Version von iCloud. JPEG übergibt immer die JPEG-Version von iCloud mit deinen Bearbeitungen; in seltenen Fällen liefert iCloud stattdessen eine HEIC-Datei, die ihren eigenen Namen behält. Original übergibt immer die Originaldatei ohne Bearbeitungen. Videos werden immer unverändert übergeben.",
   "Automatic": "Automatisch",
   "JPEG": "JPEG",
-  "Original": "Original"
+  "Original": "Original",
+  "Go to Date": "Gehe zu Datum",
+  "Go to a date": "Zu einem Datum springen",
+  "Date": "Datum",
+  "Go": "Los",
+  "%1 has no day %2": "%1 hat keinen Tag %2",
+  "Months run from 1 to 12": "Monate gehen von 1 bis 12",
+  "There is no year 0": "Es gibt kein Jahr 0",
+  "A year, month or day, like 2019, Jul 2019 or 14 July 2019": "Ein Jahr, Monat oder Tag, z. B. 2019, Juli 2019 oder 14. Juli 2019",
+  "No photos here have a date.": "Keines der Fotos hier hat ein Datum.",
+  "No photos from %1 or later. Showing the closest earlier day, %2.": "Keine Fotos ab %1. Angezeigt wird der nächste frühere Tag, %2.",
+  "No photos from %1. Showing the next day with photos, %2.": "Keine Fotos aus %1. Angezeigt wird der nächste Tag mit Fotos, %2."
 }

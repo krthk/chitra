@@ -482,5 +482,16 @@
   "Automatic gives other apps the original when browsers and chat apps accept it (JPEG, PNG, GIF, WebP), else iCloud's JPEG version. JPEG always hands over iCloud's JPEG version, with your edits; on rare occasions iCloud supplies a HEIC instead, which keeps its own name. Original always hands over the original file, without edits. Videos are always handed over as they are.": "「自動」會在瀏覽器和聊天 App 接受時（JPEG、PNG、GIF、WebP）向其他 App 提供原始檔，否則提供 iCloud 的 JPEG 版本。「JPEG」一律提供包含您編輯內容的 iCloud JPEG 版本；在極少數情況下 iCloud 會改為提供 HEIC 檔案，並保留其本身的名稱。「原始檔」一律提供未經編輯的原始檔案。影片一律依原樣提供。",
   "Automatic": "自動",
   "JPEG": "JPEG",
-  "Original": "原始檔"
+  "Original": "原始檔",
+  "Go to Date": "前往日期",
+  "Go to a date": "前往某個日期",
+  "Date": "日期",
+  "Go": "前往",
+  "%1 has no day %2": "%1沒有%2日",
+  "Months run from 1 to 12": "月份範圍為 1 到 12",
+  "There is no year 0": "沒有 0 年",
+  "A year, month or day, like 2019, Jul 2019 or 14 July 2019": "年、月或日，例如 2019、2019-07 或 2019-07-14",
+  "No photos here have a date.": "這裡沒有帶日期的照片。",
+  "No photos from %1 or later. Showing the closest earlier day, %2.": "沒有 %1 及之後的照片。正在顯示最接近的較早日期：%2。",
+  "No photos from %1. Showing the next day with photos, %2.": "沒有 %1 的照片。正在顯示下一個有照片的日期：%2。"
 }

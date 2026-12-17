@@ -2259,6 +2259,57 @@ private slots:
     // Go to date (#41): the issue's forms and month names in the active language or
     // English are read; all-number forms other than year first are refused rather than
     // guessed, and a well-formed date that doesn't exist says why.
+    // Each catalog's hint suggests dates the box accepts in that language (the language's
+    // own month names, read with its locale): a year, a month and a day, and no other numbers.
+    void goToDateExamplesParseInEveryLanguage() {
+        const QString iso[] = {"2019", "2019-07", "2019-07-14"};
+        const QHash<QString, QStringList> examples{
+            {"en", {"2019", "Jul 2019", "14 July 2019"}},
+            {"da", {"2019", "jul 2019", "14. juli 2019"}},
+            {"de", {"2019", "Juli 2019", "14. Juli 2019"}},
+            {"es", {"2019", "julio 2019", "14 julio 2019"}},
+            {"fr", {"2019", "juillet 2019", "14 juillet 2019"}},
+            {"it", {"2019", "luglio 2019", "14 luglio 2019"}},
+            {"nl", {"2019", "juli 2019", "14 juli 2019"}},
+            {"pt", {"2019", "julho 2019", "14 julho 2019"}},
+            {"pt-BR", {"2019", "julho 2019", "14 julho 2019"}},
+            {"ru", {"2019", "июль 2019", "14 июля 2019"}},
+            {"ar", {"2019", "يوليو 2019", "14 يوليو 2019"}},
+            {"hi", {"2019", "जुलाई 2019", "14 जुलाई 2019"}},
+            // "2019年7月14日" isn't read (no spaces between its parts): the hint shows ISO dates.
+            {"ja", {iso[0], iso[1], iso[2]}},
+            {"ko", {iso[0], iso[1], iso[2]}},
+            {"zh-CN", {iso[0], iso[1], iso[2]}},
+            {"zh-TW", {iso[0], iso[1], iso[2]}},
+        };
+        const QString key = QStringLiteral("A year, month or day, like 2019, Jul 2019 or 14 July 2019");
+        const QString folder = QFileInfo(QFINDTESTDATA("../src/i18n/en.json")).absolutePath();
+        const QFileInfoList catalogs = QDir(folder).entryInfoList({"*.json"}, QDir::Files);
+        QCOMPARE(examples.size(), catalogs.size());
+        for (const QFileInfo &file : catalogs) {
+            const QString code = file.completeBaseName();
+            QVERIFY2(examples.contains(code), qPrintable(code + ": no examples listed here"));
+            QString text = readCatalog(file.filePath()).value(key).toString();
+            const QLocale locale = Translator::formatLocale(code);
+            const QStringList &mine = examples[code];
+            // A year, a month and a day; the day goes first: it contains the month and the year.
+            for (int i = 2; i >= 0; --i) {
+                const QString where = code + ": " + mine[i];
+                QVERIFY2(text.contains(mine[i]), qPrintable(where + " isn't in the hint"));
+                text.remove(mine[i]);
+                const chitra::DateQuery q = chitra::parseDateQuery(mine[i], locale);
+                QVERIFY2(q.kind == (i == 0 ? chitra::DateQuery::Year : i == 1 ? chitra::DateQuery::Month
+                                                                            : chitra::DateQuery::Day),
+                         qPrintable(where + " isn't read as a year, a month or a day, as its place says"));
+                QCOMPARE(q.year, 2019);
+                QCOMPARE(q.month, i == 0 ? 0 : 7);
+                QCOMPARE(q.day, i == 2 ? 14 : 0);
+            }
+            QVERIFY2(std::none_of(text.cbegin(), text.cend(), [](QChar c) { return c.isDigit(); }),
+                     qPrintable(code + ": the hint has a date not listed here: " + text));
+        }
+    }
+
     void dateQueryReadsOnlyUnambiguousDates() {
         using Q = chitra::DateQuery;
         const QLocale en(QLocale::English, QLocale::UnitedStates);

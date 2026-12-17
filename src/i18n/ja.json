@@ -416,5 +416,16 @@
   "Automatic gives other apps the original when browsers and chat apps accept it (JPEG, PNG, GIF, WebP), else iCloud's JPEG version. JPEG always hands over iCloud's JPEG version, with your edits; on rare occasions iCloud supplies a HEIC instead, which keeps its own name. Original always hands over the original file, without edits. Videos are always handed over as they are.": "「自動」は、ブラウザやチャットアプリが受け付ける場合 (JPEG、PNG、GIF、WebP) はオリジナルを、それ以外の場合は iCloud の JPEG 版を他のアプリに渡します。「JPEG」は常に編集内容を含む iCloud の JPEG 版を渡します。まれに iCloud が代わりに HEIC を提供することがあり、その場合は元の名前のままになります。「オリジナル」は常に編集なしのオリジナルファイルを渡します。ビデオは常にそのまま渡されます。",
   "Automatic": "自動",
   "JPEG": "JPEG",
-  "Original": "オリジナル"
+  "Original": "オリジナル",
+  "Go to Date": "日付へ移動",
+  "Go to a date": "日付へ移動",
+  "Date": "日付",
+  "Go": "移動",
+  "%1 has no day %2": "%1に%2日はありません",
+  "Months run from 1 to 12": "月は1〜12で指定します",
+  "There is no year 0": "0年はありません",
+  "A year, month or day, like 2019, Jul 2019 or 14 July 2019": "年、月、日を入力（例: 2019、2019-07、2019-07-14）",
+  "No photos here have a date.": "ここには日付のある写真がありません。",
+  "No photos from %1 or later. Showing the closest earlier day, %2.": "%1以降の写真はありません。最も近い前の日（%2）を表示しています。",
+  "No photos from %1. Showing the next day with photos, %2.": "%1の写真はありません。写真のある次の日（%2）を表示しています。"
 }
