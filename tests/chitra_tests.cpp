@@ -885,6 +885,10 @@ private slots:
         char *verArgs[] = {prog, ver};
         QVERIFY(cli::isCliInvocation(2, verArgs));
 
+        char config[] = "config";
+        char *configArgs[] = {prog, config};
+        QVERIFY(cli::isCliInvocation(2, configArgs));
+
         // Window flags (#178), not unknown options.
         char demo[] = "--demo";
         char signIn[] = "--sign-in";
@@ -2746,6 +2750,62 @@ private slots:
         QCOMPARE(config::resolve(QString()).value("icloud.writes"), QVariant(true));
         qputenv("CHITRA_ICLOUD_WRITES", "");
         QCOMPARE(config::resolve(text).value("icloud.writes"), QVariant(true)); // empty doesn't count
+
+        if (saved.isNull())
+            qunsetenv("CHITRA_ICLOUD_WRITES");
+        else
+            qputenv("CHITRA_ICLOUD_WRITES", saved);
+    }
+
+    // #270: `chitra config --print-defaults`. The text may be left in place as config.toml
+    // (#279), so as printed it sets nothing, and with its setting lines uncommented it
+    // sets every setting to its default.
+    void configDefaultsTextListsEverySettingCommentedOut() {
+        namespace config = chitra::config;
+        const QByteArray saved = qgetenv("CHITRA_ICLOUD_WRITES");
+        qunsetenv("CHITRA_ICLOUD_WRITES");
+
+        const QString text = config::defaultsText();
+        for (const config::Setting &setting : config::schema()) {
+            const QString key = setting.id.mid(setting.id.indexOf('.') + 1);
+            QVERIFY2(text.contains(QStringLiteral("\n#%1 = ").arg(key)), qPrintable(setting.id));
+            QVERIFY2(text.contains(QStringLiteral("[%1]\n").arg(setting.id.left(setting.id.indexOf('.')))),
+                     qPrintable(setting.id));
+            if (setting.env)
+                QVERIFY2(text.contains(QString::fromLatin1(setting.env)), qPrintable(setting.id));
+            QVERIFY2(setting.help, qPrintable(setting.id + " has no help text"));
+            QVERIFY2(text.contains(QString::fromUtf8(setting.help)), qPrintable(setting.id));
+        }
+
+        // As printed: no setting, no warning.
+        config::Values v = config::resolve(text);
+        QVERIFY2(v.warnings.isEmpty(), qPrintable(v.warnings.join('\n')));
+        QVERIFY(!v.readFailed);
+        QCOMPARE(v.values, config::resolve(QString()).values);
+
+        // Setting lines uncommented: every setting is in the file, at its default.
+        QStringList lines;
+        int uncommented = 0;
+        static const QRegularExpression settingLine(QStringLiteral("^#(\\w+ = .*)$"));
+        for (const QString &line : text.split('\n')) {
+            const auto m = settingLine.match(line);
+            lines << (m.hasMatch() ? m.captured(1) : line);
+            uncommented += m.hasMatch();
+        }
+        QCOMPARE(uncommented, int(config::schema().size()));
+        v = config::resolve(lines.join('\n'));
+        QVERIFY2(v.warnings.isEmpty(), qPrintable(v.warnings.join('\n')));
+        for (const config::Setting &setting : config::schema()) {
+            if (setting.defaultValue.isNull()) // Auto: the line says 0, which means Auto
+                QVERIFY2(!chitra::cachelimit::fixedBytes(v.value(setting.id)).has_value(), qPrintable(setting.id));
+            else
+                QCOMPARE(v.value(setting.id), setting.defaultValue);
+        }
+
+        // Preferences can still change a setting in the file as printed.
+        const QString saved1 = config::withValue(text, "icloud.writes", true);
+        QCOMPARE(config::resolve(saved1).value("icloud.writes"), QVariant(true));
+        QVERIFY(config::resolve(saved1).warnings.isEmpty());
 
         if (saved.isNull())
             qunsetenv("CHITRA_ICLOUD_WRITES");

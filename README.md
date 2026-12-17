@@ -329,6 +329,11 @@ on the first start.
 limit_gb = 20
 ```
 
+`chitra config --print-defaults` prints a commented `config.toml` with every setting at
+its default, what it does and its environment variable, then exits without opening the
+window. Every setting in it is commented out, so you can save it as your `config.toml`
+and uncomment only what you change: the rest keeps following Chitra's defaults.
+
 | Setting | Environment variable | What it does |
 |---|---|---|
 | `[cache]` `limit_gb = 20` | | A fixed cache limit in GB instead of Auto. If the disk runs low, Chitra still uses less |
