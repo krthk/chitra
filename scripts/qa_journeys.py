@@ -9,6 +9,7 @@ Standard library only.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
@@ -23,11 +24,12 @@ def qt_results(report_dir: Path) -> dict[str, str]:
     skipped only if every row was skipped."""
     rows: dict[str, list[str]] = {}
     for report in sorted(report_dir.glob("*.xml")):
+        suite = re.sub(r"__part\d+$", "", report.stem)
         try:
             cases = list(ET.parse(report).getroot().iter("testcase"))
         except ET.ParseError:
             # A suite that crashed mid-run leaves a truncated report.
-            rows[f"{report.stem}::{UNREADABLE}"] = ["fail"]
+            rows[f"{suite}::{UNREADABLE}"] = ["fail"]
             continue
         for case in cases:
             name = case.get("name", "").split("(", 1)[0]
@@ -37,7 +39,7 @@ def qt_results(report_dir: Path) -> dict[str, str]:
                 verdict = "skip"
             else:
                 verdict = "pass"
-            rows.setdefault(f"{report.stem}::{name}", []).append(verdict)
+            rows.setdefault(f"{suite}::{name}", []).append(verdict)
     return {key: "fail" if "fail" in v else ("skip" if all(x == "skip" for x in v) else "pass")
             for key, v in rows.items()}
 
