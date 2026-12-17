@@ -456,7 +456,7 @@ void Backend::initialize(bool autoStartICloud) {
                         if (switched) {
                             if (canDownload())
                                 requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Display, true);
-                            noteViewerPhoto();
+                            noteViewerPhoto(false);
                             prepareViewerMedia();
                         } else {
                             dropViewerReadAhead(); // a neighbour may be the one deleted
@@ -1058,7 +1058,7 @@ void Backend::applyCounts(const CatalogCounts &counts, bool assetsChanged) {
     if (prevViewerOpen && assetsChanged)
         dropViewerReadAhead(); // the neighbours may have changed
     if (prevViewerOpen && m_viewerOpen && m_viewer.key != prevViewerKey)
-        noteViewerPhoto();
+        noteViewerPhoto(false);
     else if (prevViewerOpen && !m_viewerOpen)
         resetViewerZoomFetch();
 
@@ -1108,6 +1108,7 @@ Backend::RemapResult Backend::remapKeysAfterReload(bool assetsChanged) {
             m_viewerIndex = -1;
             m_viewer = {};
             // As closeViewer() does: its decoded images are tens of MB each.
+            dropViewerReadAhead();
             if (m_imageProvider)
                 m_imageProvider->releaseDisplayCache();
         }
@@ -2123,7 +2124,7 @@ void Backend::resetViewerZoomFetch() {
     ++m_viewerOriginalGen;
 }
 
-void Backend::noteViewerPhoto() {
+void Backend::noteViewerPhoto(bool userStep) {
     resetViewerZoomFetch();
     setViewerImageError({});
     const auto asset = currentViewerLightAsset();
@@ -2136,7 +2137,10 @@ void Backend::noteViewerPhoto() {
     dropViewerReadAhead();
     if (m_viewerOpen) {
         scheduleViewerContentProbe();
-        m_viewerPrefetchTimer.start();
+        // Only a step of the user's reads ahead: a sync that replaced the photo may come
+        // while the window is hidden.
+        if (userStep)
+            m_viewerPrefetchTimer.start();
     }
     emit viewerContentChanged();
     emit viewerOriginalChanged();
@@ -2160,8 +2164,10 @@ void Backend::readViewerNeighboursAhead() {
         } else if (m_rowModel.isLoaded(i)) {
             asset = m_rowModel.assetDetail(i);
         }
+        // A Places list holds copies taken when it opened: the provider reads the catalog's.
         if (asset && !asset->isVideo())
-            neighbours.push_back({viewerImageUrl(*asset, QStringLiteral("display")), std::move(*asset)});
+            neighbours.push_back({viewerImageUrl(*asset, QStringLiteral("display")), std::move(*asset),
+                                  !m_mapViewerAssets.isEmpty()});
     }
     m_imageProvider->prefetchDisplay(viewerImageUrl(*current, QStringLiteral("display")), neighbours);
 }

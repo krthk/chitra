@@ -463,22 +463,21 @@ void ThumbImageProvider::runPrefetch() {
     startPrefetchLocked();
 }
 
-// Bytes of the photo on screen and the pair's other neighbour (other than `memKey`) in
-// the viewer cache, each marked recently used so an insert evicts older photos first.
-// Called with m_prefetchMutex and m_memMutex held.
-qint64 ThumbImageProvider::keptBesidePrefetchLocked(const QString &memKey, const QSize &target) {
-    QStringList ids{m_prefetchCurrent};
-    for (const DisplayPrefetch &n : std::as_const(m_prefetchPair))
-        ids.push_back(imageIdForUrl(n.url));
-    qint64 bytes = 0;
-    for (const QString &id : std::as_const(ids)) {
-        const QString key = memKeyFor(parseImageId(id), target);
+// Bytes to keep beside a neighbour of `bytes` (cached as `memKey`): the photo on screen
+// and the pair's other neighbour, if in the viewer cache, each marked recently used so an
+// insert evicts older photos first. A photo on screen still loading is counted as big as
+// this one. Called with m_prefetchMutex and m_memMutex held.
+qint64 ThumbImageProvider::keptBesidePrefetchLocked(const QString &memKey, const QSize &target, qint64 bytes) {
+    const QImage *current = m_displayCache.object(memKeyFor(parseImageId(m_prefetchCurrent), target));
+    qint64 kept = current ? current->sizeInBytes() : bytes;
+    for (const DisplayPrefetch &n : std::as_const(m_prefetchPair)) {
+        const QString key = memKeyFor(parseImageId(imageIdForUrl(n.url)), target);
         if (key == memKey)
             continue;
         if (const QImage *img = m_displayCache.object(key))
-            bytes += img->sizeInBytes();
+            kept += img->sizeInBytes();
     }
-    return bytes;
+    return kept;
 }
 
 void ThumbImageProvider::readAhead(const DisplayPrefetch &item, const QSize &requested, quint64 gen) {
@@ -492,7 +491,13 @@ void ThumbImageProvider::readAhead(const DisplayPrefetch &item, const QSize &req
         if (m_displayCache.object(memKey)) // already there; now recently used
             return;
     }
-    const LightAsset &asset = item.asset;
+    LightAsset asset = item.asset;
+    if (item.reread) {
+        const auto fresh = m_db ? m_db->getAsset(asset.sourceId, asset.assetId) : std::nullopt;
+        if (!fresh)
+            return;
+        asset = *fresh;
+    }
     const bool upload = asset.sourceId == QLatin1String("upload");
     // Marks the file used in the disk cache's LRU, as showing it would: a step onto it
     // finds it in memory and never looks.
@@ -500,14 +505,15 @@ void ThumbImageProvider::readAhead(const DisplayPrefetch &item, const QSize &req
                                 : resolveDiskPath(asset, CacheTier::Display);
     if (path.isEmpty() || !QFileInfo::exists(path)) {
         // Downloaded behind everything the user waits for, and never cancelled: a step
-        // onto it later decodes it from disk.
-        if (!upload && m_fetchCb)
+        // onto it later decodes it from disk. Not once the viewer has moved on.
+        QMutexLocker lock(&m_prefetchMutex);
+        if (!upload && m_fetchCb && gen == m_prefetchGen)
             m_fetchCb(asset.sourceId, asset.assetId, CacheTier::Display, false);
         return;
     }
     const auto fits = [&](qint64 bytes) {
         return bytes > 0 && bytes <= m_displayCache.maxCost() / 2
-            && keptBesidePrefetchLocked(memKey, target) + bytes <= m_displayCache.maxCost();
+            && keptBesidePrefetchLocked(memKey, target, bytes) + bytes <= m_displayCache.maxCost();
     };
     {
         // Not worth decoding what couldn't be kept.

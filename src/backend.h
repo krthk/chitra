@@ -513,7 +513,7 @@ private:
     QString resolveExportableFile(const LightAsset &asset) const;
     QString resolveVideoFile(const LightAsset &asset) const;
     void prepareViewerMedia();
-    void noteViewerPhoto();
+    void noteViewerPhoto(bool userStep = true);
     void readViewerNeighboursAhead();
     void dropViewerReadAhead();
     void resetViewerZoomFetch();

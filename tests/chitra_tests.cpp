@@ -4482,7 +4482,8 @@ private slots:
         const auto near = [](const QColor &a, const QColor &b) {
             return qAbs(a.red() - b.red()) <= 2 && qAbs(a.green() - b.green()) <= 2 && qAbs(a.blue() - b.blue()) <= 2;
         };
-        const auto checkPrefetched = [&](const QList<int> &ahead, const QList<int> &notAhead) {
+        const auto checkPrefetched = [&](const QList<int> &ahead, const QList<int> &notAhead,
+                                         const QHash<int, QColor> &edited = {}) {
             // The photo on screen and the neighbours read ahead.
             QTRY_COMPARE(provider->displayCacheBytes(), imageBytes * (1 + ahead.size()));
             for (int i = 0; i < 10; ++i) {
@@ -4494,7 +4495,8 @@ private slots:
                 QVERIFY(response->errorString().isEmpty());
                 const QImage img = response->textureFactory()->image();
                 QCOMPARE(img.size(), viewSize);
-                QVERIFY2(near(img.pixelColor(100, 75), colorOf(i)), qPrintable(QString("p%1 was not read ahead").arg(i)));
+                QVERIFY2(near(img.pixelColor(100, 75), edited.value(i, colorOf(i))),
+                         qPrintable(QString("p%1 is not in memory as the catalog has it").arg(i)));
             }
             for (int i : notAhead) {
                 auto response = requestImage(provider.get(), displayId(i), viewSize);
@@ -4608,13 +4610,24 @@ private slots:
             return;
         backend.closeViewer();
 
-        // And a Places list, in the order it was given.
+        // And a Places list, in the order it was given. It holds copies of the photos taken
+        // when it opened: p5, edited since, is read ahead as the catalog has it now.
         backend.openViewerForKeys({"icloud|p9", "icloud|p0", "icloud|p5", "icloud|p2"}, 1);
         QCOMPARE(backend.viewerAsset().value("assetId").toString(), QString("p0"));
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            const QString png = dir.filePath("p5-edited.png");
+            QVERIFY(writeTestImage(png, Qt::white, 400, 300));
+            QVERIFY(!chitra::CacheManager(&db, cacheRoot).storeBytes("p5-edit", chitra::CacheTier::Display, "png",
+                                                                      readFile(png)).isEmpty());
+        }
+        QVERIFY(execSql(dbPath, "UPDATE assets SET has_adjustments = 1, edited_checksum = 'p5-edit' "
+                                "WHERE asset_id = 'p5';"));
         showCurrent();
         if (QTest::currentTestFailed())
             return;
-        checkPrefetched({9, 5}, {2, 1});
+        checkPrefetched({9, 5}, {2, 1}, {{5, Qt::white}});
         if (QTest::currentTestFailed())
             return;
         backend.closeViewer();

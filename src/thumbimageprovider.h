@@ -69,6 +69,7 @@ public:
     struct DisplayPrefetch {
         QString url;
         LightAsset asset;
+        bool reread = false; // `asset` may be stale: read it from the catalog first
     };
     void prefetchDisplay(const QString &currentUrl, const QVector<DisplayPrefetch> &neighbours);
 
@@ -99,7 +100,7 @@ private:
     void startPrefetchLocked();
     void runPrefetch();
     void readAhead(const DisplayPrefetch &item, const QSize &requested, quint64 gen);
-    qint64 keptBesidePrefetchLocked(const QString &memKey, const QSize &target);
+    qint64 keptBesidePrefetchLocked(const QString &memKey, const QSize &target, qint64 bytes);
 
     CatalogDb *m_db = nullptr;
     CacheManager *m_cache = nullptr;
