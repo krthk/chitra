@@ -4,6 +4,7 @@
   "Could not update favorite in iCloud. Try again.": "Could not update favorite in iCloud. Try again.",
   "%1 thumbnails on disk; all %2 photos would take about %3 GB": "%1 thumbnails on disk; all %2 photos would take about %3 GB",
   "%1%": "%1%",
+  "%1s": "%1s",
   "%Ln active months": { "one": "%Ln active month", "other": "%Ln active months" },
   "%Ln columns": { "one": "%Ln column", "other": "%Ln columns" },
   "%Ln geotagged photos": { "one": "%Ln geotagged photo", "other": "%Ln geotagged photos" },

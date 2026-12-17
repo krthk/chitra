@@ -5,6 +5,7 @@
   "Buffering…": "Indlæser buffer…",
   "%1 thumbnails on disk; all %2 photos would take about %3 GB": "%1 miniaturer på disken; alle %2 fotos ville fylde omkring %3 GB",
   "%1%": "%1 %",
+  "%1s": "%1'erne",
   "%Ln active months": { "one": "%Ln aktiv måned", "other": "%Ln aktive måneder" },
   "%Ln columns": { "one": "%Ln kolonne", "other": "%Ln kolonner" },
   "%Ln geotagged photos": { "one": "%Ln foto med placering", "other": "%Ln fotos med placering" },

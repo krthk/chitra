@@ -21,8 +21,9 @@ Cached photos remain available offline.
 ## Features
 
 - Browse a date-grouped grid with Years, Months, Days, and All Photos views,
-  a switchable timeline scrubber rail, albums, folders, Shared Albums, and
-  iCloud Shared Library support.
+  a switchable timeline scrubber rail that groups crowded years into decades,
+  albums, folders, Shared Albums, and iCloud Shared Library support. The rail
+  scrolls when even the decade groups cannot fit.
 - Go straight to a date with `Ctrl+G`: type a year, a month or a day and land
   on the first photo from then.
 - Find Videos, Live Photos, Portraits, Panoramas, Time-lapse, Slo-mo, Bursts,

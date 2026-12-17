@@ -70,10 +70,26 @@ ApplicationWindow {
     readonly property bool dialogTyping: signInDialog.opened || twoFactorDialog.opened || debugDialog.opened
                                          || preferencesDialog.opened || aboutDialog.visible || goToDateDialog.opened
                                          || accountDialog.opened || deleteDialog.opened || uploadConfirmDialog.opened
-    // Return and Space press the focused header control or sidebar row instead of opening a photo.
+    // Return and Space press the focused header control, sidebar row, or timeline rail control instead of opening a photo.
     readonly property bool headerControlFocused: syncHeaderControl.controlFocused || bannerActionBtn.activeFocus || newPhotosBadge.activeFocus
                                                  || demoSignInBtn.activeFocus
                                                  || activeFocusItem instanceof SidebarViewRow
+                                                 || scrubberRail.activeFocus
+    function focusVisibleContent() {
+        const target = gridArea && gridArea.visible && !backend.viewerOpen && !win.inMap
+                     ? gridArea : win.contentItem
+        if (target)
+            target.forceActiveFocus(Qt.OtherFocusReason)
+    }
+
+    // Removing the last focused rail delegate leaves its FocusScope as the window target.
+    // Return to visible content for every such removal (resize, model, year, or style).
+    onActiveFocusItemChanged: {
+        firstGPressMs = 0
+        if (scrubberRail && scrubberRail.activeFocus
+                && (!activeFocusItem || activeFocusItem === scrubberRail))
+            win.focusVisibleContent()
+    }
     readonly property bool typing: dialogTyping || help.opened || photoContextMenu.opened || applicationMenu.opened
                                    || (albumSortCombo.popup && albumSortCombo.popup.visible)
                                    || Boolean(activeMapView && activeMapView.searchInputFocused)
@@ -90,7 +106,7 @@ ApplicationWindow {
                 focused = focused.parent
             applicationMenu.close()
             if (headerFocused || focused === sidebar)
-                gridList.forceActiveFocus(Qt.OtherFocusReason)
+                win.focusVisibleContent()
         }
     }
 
@@ -112,7 +128,7 @@ ApplicationWindow {
         if (sidebarOpen && applicationMenuFromKeyboard)
             syncHeaderControl.applicationMenuButton.forceActiveFocus(Qt.PopupFocusReason)
         else
-            gridList.forceActiveFocus(Qt.PopupFocusReason)
+            win.focusVisibleContent()
     }
 
     // Closing the viewer is a step back in history, so Forward reopens the photo.
@@ -250,17 +266,17 @@ ApplicationWindow {
         Accessible.name: label
         Accessible.onPressAction: open()
 
-        // Tab reaches each row; arrows stay with the grid (window shortcuts), so
-        // opening a view hands focus to the grid, where Return opens a photo.
+        // Tab reaches each row; window shortcuts route arrows to the active view.
+        // Hand focus to visible content, including compressed and Places views.
         function open() {
             backend.setView(view)
-            gridArea.forceActiveFocus(Qt.OtherFocusReason)
+            win.focusVisibleContent()
         }
         Keys.onReturnPressed: open()
         Keys.onEnterPressed: open()
         onActiveFocusChanged: if (activeFocus) win.revealSidebarItem(viewRow)
         // A row emptied by sync hides; it must not keep focus (and Return) while hidden.
-        onVisibleChanged: if (!visible && activeFocus) gridArea.forceActiveFocus(Qt.OtherFocusReason)
+        onVisibleChanged: if (!visible && activeFocus) win.focusVisibleContent()
 
         RowLayout {
             anchors.fill: parent
@@ -397,9 +413,11 @@ ApplicationWindow {
     Connections {
         target: backend
         function onNavigationPositionRequested(row, year, month, dateJump) {
+            gridArea.cancelTimelineJump()
+            const generation = gridArea.jumpGeneration
             if (gridArea.isCompressedView) {
                 Qt.callLater(() => {
-                    if (win.activeCompressedView)
+                    if (generation === gridArea.jumpGeneration && win.activeCompressedView)
                         win.activeCompressedView.scrollToYearMonth(year, month)
                 })
                 return
@@ -411,8 +429,8 @@ ApplicationWindow {
             // Again once delegates have laid out, as for a timeline jump.
             gridArea.jumpRow = row
             Qt.callLater(() => {
-                if (gridArea.jumpRow !== row)
-                    return // the keys moved on, and set the month themselves
+                if (gridArea.jumpGeneration !== generation || gridArea.jumpRow !== row)
+                    return // a newer navigation owns the position
                 if (!gridArea.isCompressedView && row < gridList.count)
                     gridList.positionViewAtIndex(row, ListView.Beginning)
                 gridArea.updateActiveMonth()
@@ -422,7 +440,7 @@ ApplicationWindow {
             })
         }
         function onScrollToRowRequested(rowIndex) {
-            gridArea.jumpRow = -1 // the keys moved on: a jump's second positioning must not undo it
+            gridArea.cancelTimelineJump() // keys supersede any deferred rail positioning
             if (!gridArea.isCompressedView && rowIndex >= 0 && rowIndex < gridList.count) {
                 gridList.positionViewAtIndex(rowIndex, ListView.Contain)
                 // Contain can scroll, which updates the rail from the viewport top.
@@ -457,7 +475,9 @@ ApplicationWindow {
                     backend.setFocusedIndex(resolved)
                 }
             }
+            scrubberRail.passiveRefresh = true
             gridArea.updateActiveMonth()
+            scrubberRail.passiveRefresh = false
             // Each column change during a zoom also lands here: throttle, or a steady
             // pinch keeps postponing the visible tiles' priority until it stops.
             if (!gridArea.zoomBusy)
@@ -466,6 +486,7 @@ ApplicationWindow {
                 viewportPrioTimer.start()
         }
         function onViewChanged() {
+            gridArea.cancelTimelineJump()
             if (photoContextMenu.opened)
                 photoContextMenu.close()
             if (backend.activeView !== "map") {
@@ -475,6 +496,7 @@ ApplicationWindow {
             }
         }
         function onGridGranularityChanged() {
+            gridArea.cancelTimelineJump()
             if (photoContextMenu.opened)
                 photoContextMenu.close()
             if (!gridArea.isCompressedView) {
@@ -793,7 +815,6 @@ ApplicationWindow {
     // the first, measured when it arrives, so no timer runs. Moving the photo focus (g, Right, g)
     // or the keyboard focus (g, Tab, g) in between cancels it; keys that move neither don't.
     property double firstGPressMs: 0
-    onActiveFocusItemChanged: firstGPressMs = 0
     Connections {
         target: backend
         function onFocusChanged() { win.firstGPressMs = 0 }
@@ -822,6 +843,9 @@ ApplicationWindow {
     // Like Ctrl+G and Ctrl+A, they wait while a newly opened view loads its first photos.
     function jumpToAdjacentMonth(step) {
         const yearMonth = backend.rowModel.adjacentYearMonth(Math.max(0, backend.focusedIndex), step)
+        // Like other keyboard navigation, the shortcut supersedes a decade chosen on the rail.
+        gridArea.cancelTimelineJump()
+        scrubberRail.cancelFocusHandoffs()
         if (yearMonth >= 0)
             gridArea.jumpGridToYearMonth(Math.floor(yearMonth / 100), yearMonth % 100, "")
     }
@@ -2463,6 +2487,23 @@ ApplicationWindow {
                             property int activeMonth: 0
                             // The row a jump positions again once laid out; -1 once focus moves on.
                             property int jumpRow: -1
+                            property int jumpGeneration: 0
+
+                            function cancelTimelineJump() {
+                                ++jumpGeneration
+                                jumpRow = -1
+                                scrubberRail.cancelJump()
+                                scrubberRail.queueActiveGroupReveal()
+                            }
+
+                            function userScrollStarted() {
+                                const hadJump = jumpRow >= 0 || scrubberRail.selectedDecade >= 0
+                                cancelTimelineJump()
+                                // A requested month can differ from the clamped viewport date.
+                                // Refresh even when this input cannot move contentY any further.
+                                if (hadJump)
+                                    updateActiveMonth()
+                            }
 
                             // Smooth GPU zoom state: scales the visible grid/cards cleanly during
                             // pinch gestures and eases stepped transitions via a self-stopping
@@ -3200,6 +3241,8 @@ ApplicationWindow {
                             }
 
                             function jumpGridToYearMonth(year, month, label) {
+                                const generation = ++jumpGeneration
+                                gridWheelHandler.stop()
                                 const row = backend.jumpToYearMonth(year, month)
                                 if (row >= 0) {
                                     gridList.cancelFlick()
@@ -3210,34 +3253,43 @@ ApplicationWindow {
                                     viewportPrioTimer.restart()
                                     jumpRow = row
                                     Qt.callLater(() => {
-                                        if (gridArea.jumpRow !== row)
-                                            return // the keys moved on, and set the month themselves
+                                        if (gridArea.jumpGeneration !== generation || gridArea.jumpRow !== row)
+                                            return // a newer navigation owns the position
                                         if (row < gridList.count)
                                             gridList.positionViewAtIndex(row, ListView.Beginning)
                                         activeYear = year
                                         activeMonth = month
                                         activeMonthLabel = label !== "" ? label : backend.rowModel.monthLabelForRow(row)
                                         viewportPrioTimer.restart()
+                                        scrubberRail.noteJumpSettled()
                                     })
+                                } else {
+                                    scrubberRail.noteJumpSettled()
                                 }
                             }
 
                             function jumpGridToYear(year) {
+                                const generation = ++jumpGeneration
+                                gridWheelHandler.stop()
                                 const row = backend.jumpToYear(year)
                                 if (row >= 0) {
                                     gridList.cancelFlick()
                                     gridList.positionViewAtIndex(row, ListView.Beginning)
+                                    activeYear = year
                                     updateActiveMonth()
                                     viewportPrioTimer.restart()
                                     jumpRow = row
                                     Qt.callLater(() => {
-                                        if (gridArea.jumpRow !== row)
-                                            return // the keys moved on, and set the month themselves
+                                        if (gridArea.jumpGeneration !== generation || gridArea.jumpRow !== row)
+                                            return // a newer navigation owns the position
                                         if (row < gridList.count)
                                             gridList.positionViewAtIndex(row, ListView.Beginning)
                                         updateActiveMonth()
                                         viewportPrioTimer.restart()
+                                        scrubberRail.noteJumpSettled()
                                     })
+                                } else {
+                                    scrubberRail.noteJumpSettled()
                                 }
                             }
 
@@ -3336,6 +3388,7 @@ ApplicationWindow {
                                 acceptedButtons: Qt.NoButton
                                 model: backend.rowModel
                                 spacing: gridArea.tileGap
+                                onDraggingChanged: if (dragging) gridArea.userScrollStarted()
                                 opacity: gridArea.visualOpacity
                                 transform: Scale {
                                     xScale: gridArea.visualScale
@@ -3363,6 +3416,7 @@ ApplicationWindow {
                                 WheelScroller {
                                     id: gridWheelHandler
                                     objectName: "gridWheelScroller"
+                                    onUserScroll: gridArea.userScrollStarted()
                                     flickable: gridList
                                     emitControlWheel: true
                                     onControlWheel: function(sceneX, sceneY, angleY, pixelY, phase) {
@@ -3763,6 +3817,7 @@ ApplicationWindow {
                                         backend.gridGranularity = "days"
                                         Qt.callLater(() => gridArea.jumpGridToYearMonth(year, month, ""))
                                     })
+                                    v.userScroll.connect(() => gridArea.userScrollStarted())
                                     v.activeDateChanged.connect(function(year, month, label) {
                                         gridArea.activeYear = year
                                         gridArea.activeMonth = month
@@ -3924,6 +3979,7 @@ ApplicationWindow {
                             // All-in-one-page right timeline panel: Elastic Fisheye Ribbon (default) + 2D Heatmap toggle.
                             TimelineRail {
                                 id: scrubberRail
+                                onVisibleChanged: if (!visible && activeFocus) win.focusVisibleContent()
                                 visible: gridArea.showTimeline
                                 anchors.top: parent.top
                                 anchors.bottom: parent.bottom
@@ -3944,8 +4000,13 @@ ApplicationWindow {
                                     if (!scrubberRail.fisheyeDragging && !scrubberRail.heatmapDragging)
                                         backend.recordNavigation()
                                     if (gridArea.isCompressedView) {
+                                        const generation = ++gridArea.jumpGeneration
                                         if (win.activeCompressedView)
                                             win.activeCompressedView.scrollToYearMonth(year, month)
+                                        Qt.callLater(() => {
+                                            if (generation === gridArea.jumpGeneration)
+                                                scrubberRail.noteJumpSettled()
+                                        })
                                     } else {
                                         gridArea.jumpGridToYearMonth(year, month, label)
                                     }
@@ -3953,8 +4014,13 @@ ApplicationWindow {
                                 onJumpToYearRequested: function(year) {
                                     backend.recordNavigation()
                                     if (gridArea.isCompressedView) {
+                                        const generation = ++gridArea.jumpGeneration
                                         if (win.activeCompressedView)
                                             win.activeCompressedView.scrollToYear(year)
+                                        Qt.callLater(() => {
+                                            if (generation === gridArea.jumpGeneration)
+                                                scrubberRail.noteJumpSettled()
+                                        })
                                     } else {
                                         gridArea.jumpGridToYear(year)
                                     }
