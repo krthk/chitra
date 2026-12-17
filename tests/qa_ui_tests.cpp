@@ -2851,6 +2851,19 @@ private slots:
             pressKey(ui.window, Qt::Key_Escape);
             QTRY_VERIFY(!dialog->property("visible").toBool());
         }
+        // Ctrl+, opens it again after any way of closing it (the sheet's own Ctrl+, must not
+        // stay armed while hidden, or it makes the sequence ambiguous with the opener's).
+        for (int route = 0; route < 3; ++route) {
+            pressKey(ui.window, Qt::Key_Comma, Qt::ControlModifier);
+            QTRY_VERIFY2(dialog->property("opened").toBool(), qPrintable(QString::number(route)));
+            if (route == 0)
+                pressKey(ui.window, Qt::Key_Comma, Qt::ControlModifier);
+            else if (route == 1)
+                pressKey(ui.window, Qt::Key_Escape);
+            else
+                click(ui.window, named(ui.root, "preferencesCloseButton"));
+            QTRY_VERIFY2(!dialog->property("visible").toBool(), qPrintable(QString::number(route)));
+        }
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

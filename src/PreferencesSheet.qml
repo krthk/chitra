@@ -84,8 +84,11 @@ Item {
     LayoutMirroring.enabled: rightToLeft
     LayoutMirroring.childrenInherit: true
 
+    // Only while shown: armed when hidden, it clashes with Main.qml's opener (same sequence)
+    // and neither fires, so Ctrl+, could not reopen the sheet.
     Shortcut {
         sequence: "Ctrl+,"
+        enabled: root.visible
         onActivated: root.closeRequested()
     }
 
