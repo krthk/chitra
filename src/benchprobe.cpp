@@ -171,12 +171,16 @@ void scanThumbs(QQuickItem *item, QQuickItem *grid, const QRectF &viewport, int 
     }
 }
 
+// Read with stdio, not QFile: a QFile is a QObject, and the stage checkpoints call this
+// on the GUI thread, where it would add one to the next stage's object count.
 QJsonObject procStatusKb(const QStringList &keys) {
     QJsonObject out;
-    QFile f(QStringLiteral("/proc/self/status"));
-    if (!f.open(QIODevice::ReadOnly))
+    FILE *f = std::fopen("/proc/self/status", "r");
+    if (!f)
         return out;
-    for (const QByteArray &line : f.readAll().split('\n')) {
+    char buf[256];
+    while (std::fgets(buf, sizeof buf, f)) {
+        const QByteArray line(buf);
         const int colon = line.indexOf(':');
         if (colon < 0)
             continue;
@@ -184,6 +188,7 @@ QJsonObject procStatusKb(const QStringList &keys) {
         if (keys.contains(key))
             out.insert(key, line.mid(colon + 1).trimmed().split(' ').value(0).toDouble() / 1024.0); // kB -> MB
     }
+    std::fclose(f);
     return out;
 }
 
