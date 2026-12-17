@@ -2187,6 +2187,8 @@ class SyncServer:
                 # The libraries may be a sign-in's since: this sync's requests are their session's.
                 libs, shared_lib, self._sync_session = self._session_libraries(force_refresh=True)
             except Exception as exc:
+                # A failed discovery names its session too: the sync failed under that one.
+                self._sync_session = getattr(exc, "chitra_session", self._sync_session)
                 if not self._sync_lost_session(exc):
                     self._emit({"event": "error", "code": "network", "message": redact_text(f"Sync discovery failed: {exc}")})
                 return

@@ -161,6 +161,32 @@ class ReplacedSessionTests(unittest.TestCase):
         self.assertFalse(self.old_lib.all.get_at_calls)
         self.assertFalse(self.new_lib.all.get_at_calls)  # refused once, never asked again
 
+    def test_a_sync_whose_discovery_fails_for_a_newer_session_reports_it_once(self) -> None:
+        # A sign-in lands between the sync's start and its discovery, which then fails for
+        # the new session (offline). That is the new session's own sync failing: one error,
+        # and no second discovery right after it.
+        current, signed_in = self.srv._current_session, []
+        discover, opened = server_mod._discover_libraries, []
+
+        def sign_in_after_capture() -> Any:
+            session = current()
+            if not signed_in:
+                signed_in.append(True)
+                self._sign_in_again()
+            return session
+
+        def offline_for_the_new_session(photos: Any) -> Any:
+            if photos is self.new.photos and signed_in:
+                opened.append(threading.current_thread() is self.srv._sync_thread)
+                raise ConnectionError("network unreachable")
+            return discover(photos)
+        with patch.object(self.srv, "_current_session", side_effect=sign_in_after_capture), \
+                patch.object(server_mod, "_discover_libraries", side_effect=offline_for_the_new_session):
+            self._sync()
+        self.assertEqual(opened.count(True), 1)  # the sync's discovery, not run again
+        self.assertEqual(len(self._events("error")), 1)
+        self._assert_new_session_signed_in()
+
     def test_a_sync_failing_under_a_replaced_session_reports_nothing_and_runs_again(self) -> None:
         # A sign-in replaces the session while the old one's crawl is in flight; the crawl
         # then fails for another reason (offline, a server error). The failure is the old
