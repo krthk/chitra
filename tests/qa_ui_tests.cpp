@@ -7337,6 +7337,82 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // Sparse tail years share one viewport: selecting its last tiles must update the
+    // rail even when ListView.Contain cannot move their rows to the viewport top.
+    void timelineFollowsSelectedTailPhoto_data() {
+        QTest::addColumn<QString>("granularity");
+        QTest::addColumn<QString>("view");
+        for (const QString &view : {QString("all"), QString("album"), QString("videos"), QString("favorites")}) {
+            for (const QString &granularity : {QString("days"), QString("all")})
+                QTest::newRow(qPrintable(view + "-" + granularity)) << granularity << view;
+        }
+    }
+
+    void timelineFollowsSelectedTailPhoto() {
+        QFETCH(QString, granularity);
+        QFETCH(QString, view);
+        UiHarness ui;
+        auto seed = [](const QString &dataDir, const QString &rootDir) {
+            return seedMultiYearCatalog(dataDir, rootDir)
+                && execCatalog(dataDir, "DELETE FROM assets WHERE local_day < 20210101 "
+                                        "AND asset_id NOT IN ('2020-01-0', '2019-03-0', '2018-01-0');"
+                                        "UPDATE assets SET is_favorite = 1, media_kinds = "
+                                            + QByteArray::number(chitra::MediaVideo) + ";"
+                                        "UPDATE masters SET item_type = 'video';" // cached posters stay available
+                                        "INSERT INTO albums (source_id, album_id, kind, title, sort_ascending, item_count) "
+                                        "VALUES ('icloud', 'tail', 'album', 'Sparse years', 0, (SELECT COUNT(*) FROM assets));"
+                                        "INSERT INTO album_assets (source_id, album_id, asset_id) "
+                                        "SELECT source_id, 'tail', asset_id FROM assets;");
+        };
+        QVERIFY(ui.init("timeline-tail-selection-" + view + "-" + granularity, "en", false, seed));
+        if (view == "album") {
+            ui.backend->openAlbum("icloud", "tail");
+            QTRY_COMPARE(ui.backend->activeAlbumId(), QString("tail"));
+        } else {
+            ui.backend->setView(view);
+        }
+        QTRY_COMPARE(ui.backend->activeView(), view);
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0"));
+        pressChar(ui.window, granularity == "days" ? '3' : '4');
+        QTRY_COMPARE(ui.backend->gridGranularity(), granularity);
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0"));
+        settle(ui.window);
+        auto *grid = named(ui.root, "gridList");
+        auto *rail = named(ui.root, "scrubberRail");
+        QVERIFY(grid && rail);
+        pressKey(ui.window, Qt::Key_End);
+        QTRY_VERIFY(ui.visibleTile("icloud|2018-01-0"));
+        QTRY_VERIFY(ui.visibleTile("icloud|2019-03-0"));
+        for (const auto &key : {QString("icloud|2019-03-0"), QString("icloud|2018-01-0")}) {
+            click(ui.window, ui.visibleTile(key));
+            QCOMPARE(ui.backend->rowModel()->compositeKeyAt(ui.backend->focusedIndex()), key);
+            ui.verifyTileRenderedColor(key, key.contains("2019") ? isRedPixel : isGreenPixel,
+                                       "selected sparse tail photo");
+            QTRY_COMPARE(rail->property("activeYear").toInt(), key.mid(7, 4).toInt());
+            QTRY_COMPARE(rail->property("activeMonth").toInt(), key.mid(12, 2).toInt());
+        }
+        // Keyboard focus can change without scrolling at the bottom as well.
+        pressKey(ui.window, Qt::Key_Left);
+        QCOMPARE(ui.backend->rowModel()->compositeKeyAt(ui.backend->focusedIndex()), QString("icloud|2019-03-0"));
+        QTRY_COMPARE(rail->property("activeYear").toInt(), 2019);
+        QTRY_COMPARE(rail->property("activeMonth").toInt(), 3);
+        const qreal before = grid->property("contentY").toReal();
+        waylandWheel(ui.window, grid, 1);
+        QTRY_VERIFY(grid->property("contentY").toReal() < before);
+        QTRY_VERIFY(!grid->property("moving").toBool());
+        auto *area = named(ui.root, "gridArea");
+        QTRY_VERIFY(rail->property("activeYear").toInt() > 2019);
+        // The focused photo is unchanged: clicking it again must restore its date.
+        QVERIFY(ui.visibleTile("icloud|2019-03-0"));
+        click(ui.window, ui.visibleTile("icloud|2019-03-0"), Qt::ControlModifier);
+        QTRY_COMPARE(rail->property("activeYear").toInt(), 2019);
+        QVERIFY(ui.backend->isSelected(ui.backend->focusedIndex()));
+        pressKey(ui.window, Qt::Key_Home);
+        ui.verifyTileRenderedColor("icloud|2026-12-0", isGreenPixel, "newest photo after selection and scroll");
+        QTRY_COMPARE(area->property("activeYear").toInt(), 2026);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // 14. All-in-one-page timeline: Fisheye fits all years without scrolling, toggling to
     //     2D Heatmap gives direct 1-click access to March 2019 (verified by red pixels),
     //     Auto-Peek shrinks resting width, and the style persists in settings.ini.
