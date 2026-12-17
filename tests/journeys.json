@@ -88,7 +88,8 @@
              "chitra_ui_tests::gridPreviewRemainsVisibleDuringDelayedThumbnail",
              "chitra_ui_tests::gridPreviewSurvivesCorruptThumbnailAndRecovers",
              "chitra_tests::previewPreparationBackfillsInBoundedBatchesAndRecovers",
-             "chitra_tests::syncProtocolV2CapabilitiesComeFromTheSidecar"],
+             "chitra_tests::syncProtocolV2CapabilitiesComeFromTheSidecar",
+             "chitra_tests::pausedFocusOpensTheLibrariesButNeverSyncs"],
       "bench": ["idle_unfocused_cpu_percent", "idle_hidden_cpu_percent"]
     },
     {

@@ -281,8 +281,12 @@ void ICloudSource::refresh() {
         resumeAuth(m_appleId);
         return;
     }
-    if (m_syncPaused)
+    if (m_syncPaused) {
+        // Only open the libraries canAlbums waits for, if a failed discovery left them closed.
+        if (m_authState == QLatin1String("authenticated") && m_icloudWrites && !m_capabilities.albums)
+            sendCommand(QStringLiteral("libraries_open"));
         return;
+    }
     sendCommand(QStringLiteral("sync_start"), {{QStringLiteral("mode"), QStringLiteral("incremental")}});
 }
 
@@ -494,7 +498,8 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
             finishDelete(false);
         }
         emit authRequired(m_authState, m_authHint);
-        if (m_authState == QLatin1String("authenticated"))
+        // Paused, the sidecar opens the libraries after signing in by itself.
+        if (m_authState == QLatin1String("authenticated") && !m_syncPaused)
             refresh();
         return;
     }

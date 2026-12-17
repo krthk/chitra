@@ -92,7 +92,7 @@ SYNC_PROGRESS_MIN_INTERVAL_SEC = 0.8
 ASSET_PROGRESS_MIN_INTERVAL_SEC = 0.25
 # Sync Protocol version this sidecar speaks (docs/sync-protocol.md). Versions only add
 # events, commands and fields, so a peer on an older version keeps working.
-PROTOCOL_VERSION = 8
+PROTOCOL_VERSION = 9
 # The iCloud writes the UI can offer, in the order of the `capabilities` event.
 CAPABILITY_KEYS = ("canFavorite", "canHide", "canDelete", "canUpload", "canAlbums")
 # Which writes this sidecar has a command for. A capability is only ever reported true
@@ -1208,6 +1208,9 @@ class SyncServer:
             self._sync_paused = True  # until the UI starts a sync again (Pause Sync)
             self._stop_sync()
             return
+        if cmd == "libraries_open":
+            self._open_libraries()
+            return
         if cmd == "fetch_assets":
             tier = str(msg.get("tier") or "thumb")
             asset_ids = [str(x) for x in (msg.get("asset_ids") or []) if x]
@@ -1379,9 +1382,23 @@ class SyncServer:
         if mine:
             self._uploader.kick()
             # canAlbums waits for the libraries, which a paused library never syncs to open.
-            discovery = threading.Thread(target=self._discover_after_sign_in, daemon=True, name="chitra-discovery")
-            self._discovery_thread = discovery
-            discovery.start()
+            self._start_discovery()
+
+    def _open_libraries(self) -> None:
+        """libraries_open: while paused, focus and R open libraries a failed discovery left
+        closed (#269). Nothing else: no sync, no progress, and the pause stays."""
+        with self._state_lock:
+            if self._api is None or self._libraries or not self._auth_ready.is_set():
+                return
+        discovery = self._discovery_thread
+        if discovery is not None and discovery.is_alive():
+            return  # one is under way: its result is this one's
+        self._start_discovery()
+
+    def _start_discovery(self) -> None:
+        discovery = threading.Thread(target=self._discover_after_sign_in, daemon=True, name="chitra-discovery")
+        self._discovery_thread = discovery
+        discovery.start()
 
     def _discover_after_sign_in(self) -> None:
         """Open the libraries; a failure that ends the session ends it as a sync's would."""
@@ -1391,8 +1408,8 @@ class SyncServer:
         except Exception as exc:
             if _is_refusal(exc):
                 self._report_refused(session, exc)
-            else:  # offline or a glitch: the next sync or write tries again, and reports it
-                self._log(f"Library discovery after sign-in failed: {exc}")
+            else:  # offline or a glitch: the next sync, write or libraries_open tries again
+                self._log(f"Library discovery failed: {exc}")
 
     def _current_session(self) -> Session:
         """The open session, for work to capture before its first request."""
