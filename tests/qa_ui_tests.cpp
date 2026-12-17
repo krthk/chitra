@@ -280,6 +280,13 @@ void pressChar(QQuickWindow *window, char ch, Qt::KeyboardModifiers modifiers = 
     QTest::keyClick(window, ch, modifiers);
 }
 
+// Types ASCII text into the focused item, a key press per character (QTest::keyClicks
+// takes only widgets).
+void typeText(QQuickWindow *window, const QString &text) {
+    for (const QChar ch : text)
+        pressChar(window, char(ch.unicode()));
+}
+
 bool writeFile(const QString &path, const QByteArray &data) {
     QFile file(path);
     return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
@@ -2701,6 +2708,140 @@ private slots:
         QVERIFY(ui.snapshot("toast"));
         click(ui.window, named(ui.root, "toastDismissButton"));
         QTRY_VERIFY(!toast->isVisible());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Go to date (#41): Ctrl+G opens a box loaded on first use; it reads the date back as
+    // you type, refuses one that doesn't exist, and Return focuses the first photo on or
+    // after it (shown, with its pixels) so the arrows carry on from there. Works from
+    // Months, falls back to the newest photo with a notice, and reopens after closing.
+    void goToDateBox_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("light");
+        QTest::addColumn<QString>("typed");
+        QTest::newRow("dark-en") << QString("en") << false << QString("Mar 2019");
+        QTest::newRow("light-da") << QString("da") << true << QString("15. marts 2019");
+        QTest::newRow("light-ar-rtl") << QString("ar") << true << QString("2019-03");
+    }
+
+    void goToDateBox() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        QFETCH(QString, typed);
+        const bool rtl = language == "ar";
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init(QString::fromLatin1(QTest::currentDataTag()), language, light, seedMultiYearCatalog));
+        const auto focusedKey = [&] { return ui.backend->rowModel()->compositeKeyAt(ui.backend->focusedIndex()); };
+
+        // Nothing of the box exists until it is first opened.
+        auto *dialog = ui.window->findChild<QObject *>("goToDateDialog");
+        auto *loader = dialog ? dialog->findChild<QQuickItem *>("goToDateLoader") : nullptr;
+        QVERIFY(dialog && loader);
+        QVERIFY(!loader->property("item").value<QObject *>());
+
+        pressKey(ui.window, Qt::Key_G, Qt::ControlModifier);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        auto *field = named(ui.root, "goToDateField");
+        auto *hint = named(ui.root, "goToDateHint");
+        auto *goButton = named(ui.root, "goToDateButton");
+        auto *cancelButton = named(ui.root, "goToDateCancelButton");
+        QVERIFY(field && hint && goButton && cancelButton);
+        QTRY_VERIFY(field->hasActiveFocus());
+
+        // Typing goes to the box, not to the bare-key shortcuts (S would hide the sidebar).
+        typeText(ui.window, "s");
+        QCOMPARE(field->property("text").toString(), QString("s"));
+        QVERIFY(named(ui.root, "sidebar")->isVisible());
+
+        // A date that doesn't exist says why, and neither Return nor Go does anything.
+        pressKey(ui.window, Qt::Key_A, Qt::ControlModifier);
+        typeText(ui.window, "2019-02-30");
+        QTRY_COMPARE(hint->property("text").toString(), ui.backend->describeDate("2019-02-30").value("text").toString());
+        QVERIFY(hint->property("text").toString().contains(QLocale().toString(QDate(2019, 2, 1), "MMMM yyyy")));
+        QVERIFY(!goButton->isEnabled());
+        const QString before = focusedKey();
+        pressKey(ui.window, Qt::Key_Return);
+        QVERIFY(dialog->property("opened").toBool());
+        QCOMPARE(focusedKey(), before);
+
+        // The date as understood, in the language's own words.
+        pressKey(ui.window, Qt::Key_A, Qt::ControlModifier);
+        typeText(ui.window, typed);
+        const QDate march15(2019, 3, 15);
+        const QString understood = typed.count(' ') == 2 ? QLocale().toString(march15, QLocale::LongFormat)
+                                                          : QLocale().toString(march15, "MMMM yyyy");
+        QTRY_COMPARE(hint->property("text").toString(), understood);
+        QVERIFY(goButton->isEnabled());
+        settle(ui.window);
+        // RTL puts Go on the left of Cancel.
+        QCOMPARE(goButton->mapToScene(QPointF()).x() < cancelButton->mapToScene(QPointF()).x(), rtl);
+        QVERIFY(ui.snapshot("go-to-date-box"));
+
+        // Return lands on March 2019's first photo, shown with its own (red) pixels.
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(!dialog->property("opened").toBool());
+        QCOMPARE(focusedKey(), QString("icloud|2019-03-0"));
+        ui.verifyTileRenderedColor("icloud|2019-03-0", isRedPixel, "March 2019 red after go to date");
+        QVERIFY(ui.backend->noticeMessage().isEmpty());
+        pressKey(ui.window, Qt::Key_Right);
+        QTRY_COMPARE(focusedKey(), QString("icloud|2019-03-1"));
+
+        // Ctrl+G again reopens it (#278's trap), with the last date selected; Ctrl+G closes it
+        // and, pressed straight away, opens it again.
+        pressKey(ui.window, Qt::Key_G, Qt::ControlModifier);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QTRY_VERIFY(field->hasActiveFocus());
+        QCOMPARE(field->property("selectedText").toString(), typed);
+        pressKey(ui.window, Qt::Key_G, Qt::ControlModifier);
+        QVERIFY(!dialog->property("visible").toBool());
+        pressKey(ui.window, Qt::Key_G, Qt::ControlModifier);
+        QVERIFY(dialog->property("opened").toBool());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!dialog->property("opened").toBool());
+        QCOMPARE(focusedKey(), QString("icloud|2019-03-1"));
+
+        // From Months: Days opens at the photo. Typed by mouse-and-keyboard: Go clicked.
+        pressChar(ui.window, '2');
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("months"));
+        pressKey(ui.window, Qt::Key_G, Qt::ControlModifier);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QTRY_VERIFY(field->hasActiveFocus());
+        typeText(ui.window, "2018-06-02");
+        QTRY_VERIFY(goButton->isEnabled());
+        click(ui.window, goButton);
+        QTRY_VERIFY(!dialog->property("opened").toBool());
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("days"));
+        QCOMPARE(focusedKey(), QString("icloud|2018-06-0")); // 15 June: the next day with photos
+        ui.verifyTileRenderedColor("icloud|2018-06-0", isGreenPixel, "June 2018 after go to date");
+        QTRY_VERIFY(named(ui.root, "noticeToast")->isVisible());
+
+        // After the newest photo: the newest, and a notice. Typed at once, with no pause after
+        // Ctrl+G, and an arrow at once after Return: no key falls between box and grid.
+        pressKey(ui.window, Qt::Key_G, Qt::ControlModifier);
+        typeText(ui.window, "2031");
+        QCOMPARE(field->property("text").toString(), QString("2031"));
+        pressKey(ui.window, Qt::Key_Return);
+        pressKey(ui.window, Qt::Key_Right);
+        QVERIFY(!dialog->property("visible").toBool());
+        QCOMPARE(focusedKey(), QString("icloud|2026-12-1"));
+        QVERIFY(!ui.backend->noticeMessage().isEmpty());
+        pressKey(ui.window, Qt::Key_Left);
+        QCOMPARE(focusedKey(), QString("icloud|2026-12-0"));
+        ui.verifyTileRenderedColor("icloud|2026-12-0", isGreenPixel, "newest photo after go to date");
+        pressKey(ui.window, Qt::Key_G, Qt::ControlModifier);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        click(ui.window, cancelButton);
+        QTRY_VERIFY(!dialog->property("opened").toBool());
+        QCOMPARE(focusedKey(), QString("icloud|2026-12-0"));
+
+        // Each jump is a history step: Back returns to June 2018.
+        pressKey(ui.window, Qt::Key_Left, Qt::AltModifier);
+        QTRY_COMPARE(focusedKey(), QString("icloud|2018-06-0"));
+
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

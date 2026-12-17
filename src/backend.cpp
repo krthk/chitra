@@ -30,6 +30,7 @@
 #include <limits>
 
 #include "cli.h"
+#include "datequery.h"
 #include "demo.h"
 #include "dragout.h"
 #include "memorytuning.h"
@@ -2602,6 +2603,47 @@ int Backend::jumpToYear(int year) {
     }
     prioritizeViewport(row, qMin(rowCount - 1, row + 12));
     return row;
+}
+
+QVariantMap Backend::describeDate(const QString &text) const {
+    const QLocale locale;
+    const DateQuery query = parseDateQuery(text, locale);
+    return {{QStringLiteral("valid"), query.isValid()},
+            {QStringLiteral("error"), query.kind == DateQuery::Unrecognized || query.kind == DateQuery::Invalid},
+            {QStringLiteral("text"), describeDateQuery(query, locale)}};
+}
+
+bool Backend::goToDate(const QString &text) {
+    const QLocale locale;
+    const DateQuery query = parseDateQuery(text, locale);
+    if (!query.isValid())
+        return false;
+    bool earlier = false;
+    const int index = m_rowModel.indexOnOrAfterDay(query.firstLocalDay(), &earlier);
+    if (index < 0) {
+        setNotice(tr("No photos here have a date."));
+        return true;
+    }
+    recordNavigation();
+    // Years and Months have no single photo to focus: open the day, as a month card does.
+    if (m_gridGranularity == QLatin1String("years") || m_gridGranularity == QLatin1String("months"))
+        setGridGranularity(QStringLiteral("days"));
+    setFocusedIndex(index);
+    int row = m_rowModel.rowForAssetIndex(index);
+    if (row > 0 && m_rowModel.rowAt(row - 1).isHeader)
+        --row; // the day's heading at the top
+    prioritizeViewport(row, qMin(m_rowModel.rowCount() - 1, row + 12));
+    emit navigationPositionRequested(row, 0, 0);
+
+    const SnapshotPtr snap = m_rowModel.snapshot();
+    const int day = snap->days.at(snap->dayOfAsset(index)).localDay;
+    if (day < query.firstLocalDay() || day > query.lastLocalDay()) {
+        const QString landed = locale.toString(QDate(day / 10000, day / 100 % 100, day % 100), QLocale::LongFormat);
+        const QString asked = describeDateQuery(query, locale);
+        setNotice(earlier ? tr("No photos from %1 or later. Showing the closest earlier day, %2.").arg(asked, landed)
+                          : tr("No photos from %1. Showing the next day with photos, %2.").arg(asked, landed));
+    }
+    return true;
 }
 
 void Backend::setGridGranularity(const QString &granularity) {

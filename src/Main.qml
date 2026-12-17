@@ -39,8 +39,9 @@ ApplicationWindow {
     readonly property var activeMapView: mapViewLoader.item
     readonly property var activeCompressedView: compressedViewsLoader.item
     readonly property var preferencesSheet: preferencesLoader.item
+    readonly property var goToDateSheet: goToDateLoader.item
     readonly property bool dialogTyping: signInDialog.opened || twoFactorDialog.opened || debugDialog.opened
-                                         || preferencesDialog.opened
+                                         || preferencesDialog.opened || goToDateDialog.opened
                                          || accountDialog.opened || deleteDialog.opened || uploadConfirmDialog.opened
     // Return and Space press the focused header control or sidebar row instead of opening a photo.
     readonly property bool headerControlFocused: syncHeaderControl.controlFocused || bannerActionBtn.activeFocus || newPhotosBadge.activeFocus
@@ -510,6 +511,7 @@ ApplicationWindow {
     Shortcut { sequence: "D"; enabled: !win.typing; onActivated: debugDialog.opened ? debugDialog.close() : debugDialog.open() }
     // Closing it again with Ctrl+, is the sheet's own shortcut: a modal sheet blocks this one.
     Shortcut { sequence: "Ctrl+,"; enabled: !win.typing; onActivated: preferencesDialog.open() }
+    Shortcut { sequence: "Ctrl+G"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0; onActivated: goToDateDialog.open() }
     Shortcut { sequence: "1"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0; onActivated: backend.gridGranularity = "years" }
     Shortcut { sequence: "2"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0; onActivated: backend.gridGranularity = "months" }
     Shortcut { sequence: "3"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0; onActivated: backend.gridGranularity = "days" }
@@ -4942,6 +4944,45 @@ ApplicationWindow {
         }
     }
 
+    // Go to date (Ctrl+G): a small box whose content loads on first open, as Preferences does.
+    Dialog {
+        id: goToDateDialog
+        objectName: "goToDateDialog"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        title: qsTr("Go to Date")
+        // No transitions: keys typed straight after Ctrl+G, or after Return, must not reach
+        // the grid's shortcuts (or the box) while it fades.
+        enter: null
+        exit: null
+        property bool everOpened: false
+        Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        onAboutToShow: everOpened = true
+        onOpened: if (win.goToDateSheet) win.goToDateSheet.focusField()
+
+        Loader {
+            id: goToDateLoader
+            objectName: "goToDateLoader"
+            active: goToDateDialog.everOpened
+            source: "qrc:/GoToDateSheet.qml"
+            onLoaded: {
+                const sheet = win.goToDateSheet
+                sheet.backendRef = backend
+                sheet.themeObj = Qt.binding(() => theme)
+                sheet.languageKey = Qt.binding(() => translator.language)
+                sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
+                sheet.closeRequested.connect(goToDateDialog.close)
+                if (goToDateDialog.opened)
+                    sheet.focusField()
+            }
+        }
+    }
+
     // Keyboard Shortcuts Overlay (?)
     Popup {
         id: help
@@ -5009,6 +5050,7 @@ ApplicationWindow {
                             { keys: "Alt+← / Alt+→", action: qsTr("Go back or forward (or the mouse side buttons)") },
                             { keys: "+ / - / 0 / 1", action: qsTr("Zoom a photo or the map") },
                             { keys: "1 / 2 / 3 / 4", action: qsTr("Switch Years / Months / Days / All Photos") },
+                            { keys: "Ctrl+G", action: qsTr("Go to a date") },
                             { keys: "T", action: qsTr("Switch timeline style") },
                             { keys: "F", action: qsTr("Toggle favorite photo or video (when writes are enabled)") },
                             { keys: "Del / Backspace", action: qsTr("Delete photo or video (when writes are enabled)") },

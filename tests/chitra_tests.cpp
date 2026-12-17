@@ -64,6 +64,7 @@
 #include "catalogdb.h"
 #include "dragout.h"
 #include "cli.h"
+#include "datequery.h"
 #include "demo.h"
 #include "filepicker.h"
 #include "portalfilepicker.h"
@@ -2066,6 +2067,281 @@ private slots:
         QCOMPARE(model.indexNear({QString(), 20240101, 0}), 4);   // older than everything
         QCOMPARE(model.indexNear({QString(), 20260101, 0}), 0);   // newer than everything
         QCOMPARE(model.indexNear({QString(), 20250315, 1000000 - 1500}), 2); // within a loaded day, by time
+    }
+
+    // Go to date (#41): the issue's forms and month names in the active language or
+    // English are read; all-number forms other than year first are refused rather than
+    // guessed, and a well-formed date that doesn't exist says why.
+    void dateQueryReadsOnlyUnambiguousDates() {
+        using Q = chitra::DateQuery;
+        const QLocale en(QLocale::English, QLocale::UnitedStates);
+        const QLocale da(QLocale::Danish, QLocale::Denmark);
+        const QLocale ar(QLocale::Arabic, QLocale::Egypt);
+        struct Case {
+            QString text;
+            QLocale locale;
+            Q::Kind kind;
+            int year = 0, month = 0, day = 0;
+        };
+        const QVector<Case> cases = {
+            {"2019", en, Q::Year, 2019},
+            {"2019-07", en, Q::Month, 2019, 7},
+            {"Jul 2019", en, Q::Month, 2019, 7},
+            {"2019-07-14", en, Q::Day, 2019, 7, 14},
+            {"14 July 2019", en, Q::Day, 2019, 7, 14},
+            {"July 14, 2019", en, Q::Day, 2019, 7, 14},
+            {"  jul.   2019 ", en, Q::Month, 2019, 7},
+            {"sept 2019", en, Q::Month, 2019, 9},
+            {"2019-7-4", en, Q::Day, 2019, 7, 4},
+            {"14. juli 2019", da, Q::Day, 2019, 7, 14},
+            {"maj 2020", da, Q::Month, 2020, 5},
+            {"okt. 2020", da, Q::Month, 2020, 10},
+            {"May 2020", da, Q::Month, 2020, 5}, // English still reads under Danish
+            {ar.monthName(7) + QString::fromUtf8(" ٢٠١٩"), ar, Q::Month, 2019, 7},
+            {QString::fromUtf8("١٤ ") + ar.monthName(7) + QString::fromUtf8(" ٢٠١٩"), ar, Q::Day, 2019, 7, 14},
+            {"", en, Q::Empty},
+            {"   ", en, Q::Empty},
+            {"07/14/2019", en, Q::Unrecognized},
+            {"14-07-2019", en, Q::Unrecognized},
+            {"14.07.2019", en, Q::Unrecognized},
+            {"19", en, Q::Unrecognized},
+            {"July", en, Q::Unrecognized},
+            {"14 July", en, Q::Unrecognized},
+            {"ju 2019", en, Q::Unrecognized},
+            {"July June 2019", en, Q::Unrecognized},
+            {"2019 2020 July", en, Q::Unrecognized},
+            {"last christmas", en, Q::Unrecognized},
+            {"2019-13", en, Q::Invalid},
+            {"2019-00", en, Q::Invalid},
+            {"2019-02-29", en, Q::Invalid},
+            {"30 February 2020", en, Q::Invalid},
+            {"0000", en, Q::Invalid},
+        };
+        for (const Case &c : cases) {
+            const Q q = chitra::parseDateQuery(c.text, c.locale);
+            QVERIFY2(q.kind == c.kind, qPrintable(QString("%1: kind %2").arg(c.text).arg(int(q.kind))));
+            if (q.isValid())
+                QVERIFY2(q.year == c.year && q.month == c.month && q.day == c.day, qPrintable(c.text));
+        }
+
+        // Read back in the locale, and the reason a date doesn't exist.
+        const auto describe = [](const QString &text, const QLocale &locale) {
+            return chitra::describeDateQuery(chitra::parseDateQuery(text, locale), locale);
+        };
+        QCOMPARE(describe("jul 2019", en), QString("July 2019"));
+        QCOMPARE(describe("jul 2019", da), QString("juli 2019"));
+        QCOMPARE(describe("2019-07-14", en), en.toString(QDate(2019, 7, 14), QLocale::LongFormat));
+        QCOMPARE(describe("2019", en), QString("2019"));
+        QCOMPARE(describe("30 February 2020", en), QString("February 2020 has no day 30"));
+        QCOMPARE(describe("2019-07-00", en), QString("July 2019 has no day 0"));
+        QCOMPARE(describe("2019-13", en), QString("Months run from 1 to 12"));
+        QCOMPARE(describe("July", en), QString("A year, month or day, like 2019, Jul 2019 or 14 July 2019"));
+
+        // The period each form covers.
+        const Q feb = chitra::parseDateQuery("Feb 2020", en);
+        QCOMPARE(feb.firstLocalDay(), 20200201);
+        QCOMPARE(feb.lastLocalDay(), 20200229);
+        const Q year = chitra::parseDateQuery("2019", en);
+        QCOMPARE(year.firstLocalDay(), 20190101);
+        QCOMPARE(year.lastLocalDay(), 20191231);
+        const Q day = chitra::parseDateQuery("2019-07-14", en);
+        QCOMPARE(day.firstLocalDay(), 20190714);
+        QCOMPARE(day.lastLocalDay(), 20190714);
+    }
+
+    // Go to date at 300k: the oldest day on or after the target, its first photo in grid
+    // order, from the day skeleton alone; past the newest photo, the newest one. Undated
+    // photos (local_day 0, last in the grid) never match.
+    void photoRowModelGoesToDateAt300k() {
+        constexpr int kDated = 300000;
+        constexpr int kUndated = 500;
+        QVector<chitra::LightAsset> items;
+        items.reserve(kDated + kUndated);
+        // Uneven days with gaps of up to two days, over ~13 years.
+        QDate day(2026, 12, 9);
+        int dayIndex = 0;
+        while (items.size() < kDated) {
+            const int perDay = qMin(1 + (dayIndex * 37) % 120, kDated - int(items.size()));
+            for (int k = 0; k < perDay; ++k) {
+                chitra::LightAsset a;
+                a.sourceId = QStringLiteral("icloud");
+                a.assetId = QString::number(items.size());
+                a.localDay = dayNumber(day);
+                a.captureEpochMs = qint64(dayIndex) * -86400000LL - k;
+                items.push_back(std::move(a));
+            }
+            day = day.addDays(-1 - (dayIndex % 3));
+            ++dayIndex;
+        }
+        for (int k = 0; k < kUndated; ++k) {
+            chitra::LightAsset a;
+            a.sourceId = QStringLiteral("icloud");
+            a.assetId = QStringLiteral("undated-%1").arg(k);
+            a.captureEpochMs = -k;
+            items.push_back(std::move(a));
+        }
+        chitra::PhotoRowModel model;
+        model.setColumns(6);
+        model.setAssets(items);
+        QCOMPARE(model.totalAssets(), kDated + kUndated);
+        const QDate oldest = QDate::fromString(QString::number(items[kDated - 1].localDay), "yyyyMMdd");
+        QVERIFY(oldest.isValid() && oldest.year() < 2015);
+
+        // Every target from before the oldest photo to after the newest, by brute force.
+        const auto expected = [&](int target, bool *earlier) {
+            *earlier = false;
+            int found = -1;
+            for (int i = 0; i < kDated; ++i) {
+                if (items[i].localDay >= target && (i == 0 || items[i].localDay != items[i - 1].localDay))
+                    found = i; // the first photo of each day still on or after the target
+            }
+            if (found < 0) {
+                *earlier = true;
+                return 0;
+            }
+            return found;
+        };
+        QVector<int> targets;
+        for (QDate d = oldest.addDays(-3); d <= QDate(2026, 12, 12); d = d.addDays(97))
+            targets << dayNumber(d);
+        targets << dayNumber(oldest) << dayNumber(oldest.addDays(1)) << 20261209 << 20261210 << 20261208 << 20000101;
+        for (int target : targets) {
+            bool wantEarlier = false;
+            const int want = expected(target, &wantEarlier);
+            bool earlier = true;
+            QCOMPARE(model.indexOnOrAfterDay(target, &earlier), want);
+            QCOMPARE(earlier, wantEarlier);
+            QVERIFY(model.assetRef(want).localDay > 0);
+        }
+        bool earlier = false;
+        QCOMPARE(model.indexOnOrAfterDay(20300101, &earlier), 0);
+        QVERIFY(earlier);
+
+        // The lookup is a binary search over days: thousands per frame at 300k.
+        QElapsedTimer timer;
+        timer.start();
+        qint64 sum = 0;
+        for (int i = 0; i < 10000; ++i)
+            sum += model.indexOnOrAfterDay(dayNumber(oldest.addDays(i % 4700)));
+        QVERIFY(sum > 0);
+#ifdef NDEBUG
+        QVERIFY2(timer.elapsed() < kLayoutBlowupGuardMs,
+                 qPrintable(QStringLiteral("10k go-to-date lookups at 300k took %1 ms").arg(timer.elapsed())));
+#endif
+
+        // A view of only undated photos, and an empty one, have nowhere to go.
+        chitra::PhotoRowModel undated;
+        undated.setAssets(items.mid(kDated));
+        QCOMPARE(undated.indexOnOrAfterDay(20190101), -1);
+        chitra::PhotoRowModel empty;
+        QCOMPARE(empty.indexOnOrAfterDay(20190101), -1);
+    }
+
+    // Go to date through the backend: focus by asset identity in Days, All, Months (which
+    // opens Days) and an album; the grid is asked to show the day's heading; a miss says
+    // where it landed; a date that isn't one changes nothing; Back returns.
+    void backendGoToDateFocusesThePhotoInEveryView() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        // 2024-02-10 .. 2025-03-15, three photos a day, with July 2024 left out.
+        QVector<SyncRow> rows;
+        for (const SyncRow &r : syncRows("go", QDate(2025, 3, 15), 400, 3)) {
+            if (r.localDay / 100 != 202407)
+                rows.push_back(r);
+        }
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        const auto idOn = [&](int localDay) {
+            for (const SyncRow &r : rows)
+                if (r.localDay == localDay)
+                    return r.id; // k = 0, the latest that day: first in grid order
+            return QString();
+        };
+        QVERIFY(execSql(dbPath,
+            "INSERT INTO albums (source_id, album_id, kind, title) VALUES ('icloud', 'trip', 'album', 'Trip');"
+            "INSERT INTO album_assets (source_id, album_id, asset_id) VALUES ('icloud', 'trip', '" + idOn(20240901).toUtf8()
+            + "'), ('icloud', 'trip', '" + idOn(20240620).toUtf8() + "');"));
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        chitra::PhotoRowModel *model = backend.rowModel();
+        QTRY_COMPARE(model->loadedCount(), int(rows.size()));
+        QSignalSpy positions(&backend, &chitra::Backend::navigationPositionRequested);
+        const auto focusedId = [&] { return model->compositeKeyAt(backend.focusedIndex()).section('|', 1); };
+        const auto headerRowOf = [&](int index) {
+            const int row = model->rowForAssetIndex(index);
+            return model->rowAt(row - 1).isHeader ? row - 1 : row;
+        };
+        backend.setFocusedIndex(5);
+
+        // Days: the day itself, with its heading at the top and no notice.
+        QVERIFY(backend.goToDate("2024-06-10"));
+        QCOMPARE(focusedId(), idOn(20240610));
+        QCOMPARE(positions.count(), 1);
+        QCOMPARE(positions.last().at(0).toInt(), headerRowOf(backend.focusedIndex()));
+        QVERIFY(model->rowAt(positions.last().at(0).toInt()).isHeader);
+        QVERIFY(backend.noticeMessage().isEmpty());
+        // A year starts at its first day with photos; a month with none, at the next day.
+        QVERIFY(backend.goToDate("2019"));
+        QCOMPARE(focusedId(), idOn(20240210));
+        QVERIFY(backend.noticeMessage().isEmpty() == false); // nothing from 2019
+        backend.clearNotice();
+        QVERIFY(backend.goToDate("Jul 2024"));
+        QCOMPARE(focusedId(), idOn(20240801));
+        QVERIFY(!backend.noticeMessage().isEmpty());
+        backend.clearNotice();
+        QVERIFY(backend.goToDate("2024"));
+        QCOMPARE(focusedId(), idOn(20240210));
+        QVERIFY(backend.noticeMessage().isEmpty());
+        // Past the newest photo: the newest, and say so.
+        QVERIFY(backend.goToDate("2031-01-01"));
+        QCOMPARE(focusedId(), idOn(20250315));
+        QCOMPARE(backend.focusedIndex(), 0);
+        QVERIFY(!backend.noticeMessage().isEmpty());
+        backend.clearNotice();
+
+        // Not a date: nothing moves and no history step is added.
+        const int before = backend.focusedIndex();
+        const int signalsBefore = positions.count();
+        QVERIFY(!backend.goToDate("2024-02-30"));
+        QVERIFY(!backend.goToDate("07/14/2024"));
+        QCOMPARE(backend.focusedIndex(), before);
+        QCOMPARE(positions.count(), signalsBefore);
+        QVERIFY(!backend.describeDate("2024-02-30").value("valid").toBool());
+        QVERIFY(backend.describeDate("2024-02-30").value("error").toBool());
+        QVERIFY(!backend.describeDate("").value("error").toBool());
+        QVERIFY(backend.describeDate("Jul 2024").value("valid").toBool());
+
+        // Back retraces the jumps.
+        backend.goBack();
+        QTRY_COMPARE(focusedId(), idOn(20240210));
+
+        // All Photos (no headings): the row holding the photo.
+        backend.setGridGranularity("all");
+        QVERIFY(backend.goToDate("2024-11-05"));
+        QCOMPARE(focusedId(), idOn(20241105));
+        QCOMPARE(positions.last().at(0).toInt(), model->rowForAssetIndex(backend.focusedIndex()));
+
+        // Months opens Days at the photo, as a month card does.
+        backend.setGridGranularity("months");
+        QVERIFY(backend.goToDate("14 September 2024"));
+        QCOMPARE(backend.gridGranularity(), QString("days"));
+        QCOMPARE(focusedId(), idOn(20240914));
+        QCOMPARE(positions.last().at(0).toInt(), headerRowOf(backend.focusedIndex()));
+        backend.goBack();
+        QCOMPARE(backend.gridGranularity(), QString("months"));
+
+        // An album: its own photos only.
+        backend.setGridGranularity("days");
+        backend.openAlbum("icloud", "trip");
+        QTRY_COMPARE(backend.totalCount(), 2);
+        QVERIFY(backend.goToDate("2024-06-01"));
+        QCOMPARE(focusedId(), idOn(20240620));
+        QVERIFY(!backend.noticeMessage().isEmpty()); // landed on a later day
+        backend.clearNotice();
+        QVERIFY(backend.goToDate("2024-10"));
+        QCOMPARE(focusedId(), idOn(20240901)); // nothing since: the newest, earlier
+        QVERIFY(!backend.noticeMessage().isEmpty());
     }
 
     void backendHistoryReturnsToPhotosPlacesAndGridPositions() {

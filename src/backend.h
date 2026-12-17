@@ -335,6 +335,12 @@ public:
     Q_INVOKABLE void moveFocusEnd();
     Q_INVOKABLE int jumpToYearMonth(int year, int month);
     Q_INVOKABLE int jumpToYear(int year);
+    // Go to date (Ctrl+G). describeDate reads the typed text back for the box's live hint:
+    // {valid, error, text}, text being the date understood or why it isn't one.
+    Q_INVOKABLE QVariantMap describeDate(const QString &text) const;
+    // Focuses the first photo on or after the date (else the newest older one, with a notice)
+    // as one history step, in Days when Years or Months is showing. False if it isn't a date.
+    Q_INVOKABLE bool goToDate(const QString &text);
     Q_INVOKABLE void toggleTimelineStyle();
     Q_INVOKABLE void openFocused();
 

@@ -23,6 +23,8 @@ Cached photos remain available offline.
 - Browse a date-grouped grid with Years, Months, Days, and All Photos views,
   a switchable timeline scrubber rail, albums, folders, Shared Albums, and
   iCloud Shared Library support.
+- Go straight to a date with `Ctrl+G`: type a year, a month or a day and land
+  on the first photo from then.
 - Find Videos, Live Photos, Portraits, Panoramas, Time-lapse, Slo-mo, Bursts,
   Screenshots and Animated GIFs under Media Types in the sidebar, as iCloud
   classifies them, plus Recently Added (the last 30 days) and Edited.
@@ -283,6 +285,7 @@ and double-click to switch between fit and full detail.
 | Mouse wheel | Zoom a photo at the cursor (drag pans while zoomed; double-click toggles fit and 100%) |
 | `+` / `-` / `0` / `1` | Zoom a photo or the map: in, out, fit, or 100% |
 | `1` / `2` / `3` / `4` | Switch Years / Months / Days / All Photos views (in grid) |
+| `Ctrl+G` | Go to a date: type `2019`, `2019-07`, `Jul 2019`, `2019-07-14` or `14 July 2019` |
 | `T` | Switch timeline rail style |
 | `Enter` / `Space` | Open or close viewer; play/pause video |
 | `Shift+Space` / press-and-hold | Play Live Photo motion clip in viewer |

@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <iterator>
 
 namespace chitra {
 
@@ -501,6 +502,23 @@ int PhotoRowModel::indexNear(const AssetLocator &locator) const {
             return i;
     }
     return std::max(day->first, end - 1);
+}
+
+int PhotoRowModel::indexOnOrAfterDay(int localDay, bool *earlier) const {
+    if (earlier)
+        *earlier = false;
+    if (!m_snap || m_snap->days.isEmpty() || m_snap->days.first().localDay <= 0)
+        return -1;
+    // Days run newest first in every view (see CatalogSnapshot::days); undated ones (0) last.
+    const auto &days = m_snap->days;
+    const auto older = std::lower_bound(days.cbegin(), days.cend(), localDay,
+                                        [](const DayGroup &d, int target) { return d.localDay >= target; });
+    if (older == days.cbegin()) {
+        if (earlier)
+            *earlier = true;
+        return days.first().first;
+    }
+    return std::prev(older)->first;
 }
 
 int PhotoRowModel::indexForKey(const QString &compositeKey) const {
