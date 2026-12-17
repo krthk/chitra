@@ -392,6 +392,10 @@ struct UiHarness {
     bool icloudWrites = false;
     bool demo = false;
     bool openSignIn = false;
+    // Hyprland's input:touchpad:scroll_factor, answered by a fake hyprctl; 0 runs
+    // without Hyprland. Omarchy sets 0.4, and the touchpad recordings were made there.
+    // Use a factor other than 1: init waits until the theme has read it.
+    qreal hyprlandTouchpadScrollFactor = 0;
 
     ~UiHarness() {
         if (backend) {
@@ -427,7 +431,19 @@ struct UiHarness {
 
         translator = std::make_unique<Translator>(dir.filePath("language"));
         QCoreApplication::installTranslator(translator.get());
-        theme = std::make_unique<Theme>(dir.path());
+        QString hyprctl;
+        if (hyprlandTouchpadScrollFactor > 0) {
+            hyprctl = dir.filePath("hyprctl");
+            if (!writeFile(hyprctl, "#!/bin/sh\necho '{\"option\": \"input:touchpad:scroll_factor\", \"float\": "
+                                        + QByteArray::number(hyprlandTouchpadScrollFactor, 'f', 6)
+                                        + ", \"set\": true }'\n")
+                || !QFile::setPermissions(hyprctl, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner))
+                return false;
+        }
+        theme = std::make_unique<Theme>(dir.path(), nullptr, hyprctl);
+        if (!hyprctl.isEmpty()
+            && !QTest::qWaitFor([&] { return theme->touchpadScrollFactor() == hyprlandTouchpadScrollFactor; }, 5000))
+            return false;
 
         chitra::Backend::Options options;
         options.dataDir = dir.filePath("data");
@@ -5166,6 +5182,7 @@ private slots:
         QFETCH(QString, language);
         QFETCH(bool, light);
         UiHarness ui;
+        ui.hyprlandTouchpadScrollFactor = 0.4;
         QVERIFY(ui.init("map-filmstrip-" + QString::fromLatin1(QTest::currentDataTag()), language, light,
                         [](const QString &dataDir, const QString &rootDir) {
             chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
@@ -5893,6 +5910,7 @@ private slots:
     //      top bound holds.
     void touchpadScrollIsPreciseAndCoasts() {
         UiHarness ui;
+        ui.hyprlandTouchpadScrollFactor = 0.4;
         QVERIFY(ui.init("touchpad-scroll", "en", false, seedMultiYearCatalog));
         auto *grid = named(ui.root, "gridList");
         QVERIFY(grid);
@@ -5968,6 +5986,51 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // 13b'. The touchpad gain undoes a Hyprland scroll_factor below 1 (Omarchy sets 0.4)
+    //       and nothing else: on stock Hyprland and other desktops touchpad deltas arrive
+    //       unscaled, and a 3x gain made them scroll ~3x too fast (#182). The mouse wheel
+    //       moves the same distance everywhere.
+    void touchpadGainFollowsHyprlandScrollFactor_data() {
+        QTest::addColumn<qreal>("factor");
+        QTest::addColumn<qreal>("expected");
+        // 20 events of a quarter compositor pixel each.
+        QTest::newRow("omarchy-0.4") << 0.4 << 15.0;
+        QTest::newRow("hyprland-0.5") << 0.5 << 12.0;
+        QTest::newRow("hyprland-1.5") << 1.5 << 5.0;
+        QTest::newRow("no-hyprland") << 0.0 << 5.0;
+    }
+
+    void touchpadGainFollowsHyprlandScrollFactor() {
+        QFETCH(qreal, factor);
+        QFETCH(qreal, expected);
+        UiHarness ui;
+        ui.hyprlandTouchpadScrollFactor = factor;
+        QVERIFY(ui.init("touchpad-gain", "en", false, seedMultiYearCatalog));
+        auto *grid = named(ui.root, "gridList");
+        QVERIFY(grid);
+        auto *scroller = grid->findChild<QObject *>("gridWheelScroller");
+        QVERIFY(scroller);
+        QTRY_VERIFY(grid->property("count").toInt() > 50);
+        settle(ui.window);
+        const QPointF at = grid->mapToScene(QPointF(grid->width() / 2, grid->height() / 2));
+        auto y = [grid] { return grid->property("contentY").toReal(); };
+
+        // Slow enough that the speed boost never starts and nothing coasts.
+        const qreal y0 = y();
+        touchpadScroll(ui.window, at, -3, 20, 8);
+        QVERIFY2(qAbs((y() - y0) - expected) <= 1.0,
+                 qPrintable(QStringLiteral("20 quarter-pixel steps moved %1 px, expected %2").arg(y() - y0).arg(expected)));
+        QVERIFY(!scroller->property("coasting").toBool());
+
+        // One slow notch eases exactly pixelsPerNotch, whatever the touchpad factor.
+        const qreal y1 = y();
+        waylandWheel(ui.window, grid, -1);
+        QTRY_VERIFY(!scroller->property("easing").toBool());
+        QVERIFY2(qAbs((y() - y1) - 140.0) <= 0.5,
+                 qPrintable(QStringLiteral("a wheel notch moved %1 px, expected 140").arg(y() - y1)));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // 13c. Regression for #179: scrolling up to the top of a variable-height ListView
     //      when originY is still a negative estimate (before row 0 is built). Clamping
     //      once before writing contentY writes the stale negative originY; when Qt
@@ -5975,6 +6038,7 @@ private slots:
     //      negative, leaving a blank gap above the newest photos.
     void scrollUpToTopClampsWhenOriginRebases() {
         UiHarness ui;
+        ui.hyprlandTouchpadScrollFactor = 0.4;
         QVERIFY(ui.init("top-bound-origin-rebase", "en", false, seedMultiYearCatalog));
         auto *grid = named(ui.root, "gridList");
         QVERIFY(grid);
@@ -6082,6 +6146,7 @@ private slots:
     //      after lift, slow-touch stop, clean bounds clamping, and clickable scrolled albums.
     void sidebarTouchpadAndWheelScroll() {
         UiHarness ui;
+        ui.hyprlandTouchpadScrollFactor = 0.4;
         QVERIFY(ui.init("sidebar-scroll", "en", false, [](const QString &dataDir, const QString &rootDir) {
             const QString cacheDir = QDir(rootDir).filePath("cache");
             QDir().mkpath(cacheDir);
@@ -6324,6 +6389,7 @@ private slots:
     //      swipes track sub-pixel steps and coast smoothly there too.
     void infoPanelTouchpadScroll() {
         UiHarness ui;
+        ui.hyprlandTouchpadScrollFactor = 0.4;
         QVERIFY(ui.init("info-scroll", "en", false, [](const QString &dataDir, const QString &rootDir) {
             if (!seedInfoCatalog(dataDir, rootDir))
                 return false;
@@ -6381,6 +6447,7 @@ private slots:
     //      the photo grid behind it untouched, and stop active motion when closed.
     void helpOverlayTouchpadAndWheelScroll() {
         UiHarness ui;
+        ui.hyprlandTouchpadScrollFactor = 0.4;
         QVERIFY(ui.init("help-scroll", "en", false, seedMultiYearCatalog));
         ui.window->resize(QSize(900, 400));
         QTRY_COMPARE(ui.window->size(), QSize(900, 400));

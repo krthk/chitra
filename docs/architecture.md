@@ -678,7 +678,7 @@ Following `omarchy-make-app` conventions:
 - **Visual details:**
   - Opens scrolled to **newest** with an "N new" badge and a dot on photos added since the newest ones were last seen. Two seconds at the top of All Photos in the focused window counts as seen (saved in `sources.last_opened_epoch_ms`); the marks clear on the next view change or window focus. Clicking the badge jumps to the newest photos.
   - Shows a photo/video glyph on every grid tile, with an additional `LIVE` label on Live Photos and a runtime (`1:23`, `1:02:05`) beside video glyphs when known. CPLAsset `duration` is already milliseconds and is stored directly in `assets.duration_ms` (0 = unknown).
-  - Follows Omarchy live palette (`theme.background`, `theme.foreground`, `theme.accent`, `theme.accentForeground`, `theme.light`), `theme.radius` rounding, desktop font size, and Omarchy translations (`src/i18n/en.json` + `da.json`, RTL-ready).
+  - Follows Omarchy live palette (`theme.background`, `theme.foreground`, `theme.accent`, `theme.accentForeground`, `theme.light`), `theme.radius` rounding, Hyprland's touchpad scroll factor (`theme.touchpadScrollFactor`, which `WheelScroller` compensates when it is below 1), desktop font size, and Omarchy translations (`src/i18n/en.json` + `da.json`, RTL-ready).
 - **Keyboard shortcuts (all disabled while a text field has focus):**
   - `Arrow keys` / `H J K L`: navigate grid tiles; `←`/`→` step in viewer
   - `Enter` / `Space`: open selected photo in viewer (`Esc` returns to grid)
