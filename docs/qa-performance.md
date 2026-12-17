@@ -52,6 +52,11 @@ entry per day and GitHub evicts entries unused for 7 days. Cold entries (after a
 snapshot bump) are ~370 MB, steady-state ones were 14-80 MB. This needs no
 `actions: write` permission.
 
+Audit after #288 (2026-12-17): 143 entries, 10.4 GB. The package cache was no longer
+re-saved, and each compiler group saved one day key. The rest were per-commit compiler
+and package entries from before #288, which expire after 7 days unused, plus one
+`bench-bin-` entry (~32 MB) and one CodeQL entry (~6 MB) per master push. #104 is closed.
+
 Valgrind is a CI development dependency for instruction counts, not an app runtime
 dependency. The hot-path executable is not installed; no package dependency or
 startup module is added to the installed application.
@@ -120,8 +125,8 @@ eight-minute target; the gate portions were below eight minutes. At that point P
 master compiler/binary cache to restore; subsequent warm-cache observations are
 recorded below. No new caches were saved by the calibration branch
 or #106/#107/#108; their cache-save steps were skipped and the cache API listed no
-entries for those refs. Master cache restoration is verified below; total usage after a week remains
-open in #104.
+entries for those refs. Master cache restoration is verified below; total usage is
+audited under #104 above.
 
 Fresh-sample +25% timing injection replay:
 
@@ -208,7 +213,7 @@ These include the intentional fault results; they measure CI cost, not a claim o
 unchanged application performance. Five of these six warm bench jobs were below
 the eight-minute target, with one static job at 501 s. All gate portions were below
 eight minutes. Hosted-runner time still varies; these observations establish no
-hard upper bound. The week-later cache-usage acceptance remains NOT_RUN in #104.
+hard upper bound. The cache-usage audit is recorded under #104 above.
 
 ## Recalibration on 4-vCPU public runners
 
