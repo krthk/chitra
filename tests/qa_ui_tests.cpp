@@ -5080,6 +5080,11 @@ private slots:
         ui.backend->setSetting("viewer.videos_start_muted", !startsMuted);
         openAndPlay("icloud|vid", "vid");
         QTRY_COMPARE(audioMuted(), int(!startsMuted));
+        // Changing the setting while a clip plays leaves that clip alone.
+        ui.backend->setSetting("viewer.videos_start_muted", startsMuted);
+        QTest::qWait(100);
+        QCOMPARE(audioMuted(), int(!startsMuted));
+        ui.backend->setSetting("viewer.videos_start_muted", !startsMuted);
         // The viewer's choice wins over the setting, and carries to the next video.
         pressChar(ui.window, 'M');
         QTRY_COMPARE(audioMuted(), int(startsMuted));
