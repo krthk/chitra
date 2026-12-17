@@ -9,6 +9,14 @@
 
 namespace chitra::demo {
 
+static bool isCompleteSampleLibrary(const QString &dir) {
+    const QDir root(dir);
+    if (!QFileInfo(root.filePath(QStringLiteral("catalog.db"))).isFile())
+        return false;
+    const QDir media(root.filePath(QStringLiteral("media")));
+    return media.exists() && !media.entryList(QDir::Files).isEmpty();
+}
+
 QString findSampleLibrary(const QString &appDir) {
     QStringList candidates = {
         QDir(appDir).filePath(QStringLiteral("demo")),                   // build/
@@ -18,7 +26,7 @@ QString findSampleLibrary(const QString &appDir) {
                                             QStringLiteral("chitra/demo"),
                                             QStandardPaths::LocateDirectory);
     for (const QString &dir : std::as_const(candidates)) {
-        if (QFileInfo::exists(QDir(dir).filePath(QStringLiteral("catalog.db"))))
+        if (isCompleteSampleLibrary(dir))
             return QDir(dir).canonicalPath();
     }
     return {};
@@ -39,12 +47,19 @@ bool installSampleLibrary(const QString &sampleDir, const QString &dataDir, cons
         return fail(QStringLiteral("Could not copy the sample catalog from %1").arg(sampleDir));
     // An installed copy is read-only; the catalog must not be.
     QFile::setPermissions(catalog, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-    QDirIterator it(QDir(sampleDir).filePath(QStringLiteral("media")), QDir::Files);
+    const QDir sourceMedia(QDir(sampleDir).filePath(QStringLiteral("media")));
+    if (!sourceMedia.exists())
+        return fail(QStringLiteral("Sample media folder is missing in %1").arg(sampleDir));
+    int copiedMedia = 0;
+    QDirIterator it(sourceMedia.path(), QDir::Files);
     while (it.hasNext()) {
         const QString file = it.next();
         if (!QFile::copy(file, QDir(media).filePath(it.fileName())))
             return fail(QStringLiteral("Could not copy %1").arg(file));
+        ++copiedMedia;
     }
+    if (copiedMedia == 0)
+        return fail(QStringLiteral("Sample media folder is empty in %1").arg(sampleDir));
     return true;
 }
 
@@ -76,7 +91,16 @@ bool Session::start(const QString &sampleDir, QString *error) {
     m_savedCacheHome = qgetenv("XDG_CACHE_HOME");
     qputenv("XDG_CACHE_HOME", QFile::encodeName(m_dir->filePath(QStringLiteral("cache"))));
     m_started = true;
-    return installSampleLibrary(sampleDir, dataDir(), cacheDir(), error);
+    if (!installSampleLibrary(sampleDir, dataDir(), cacheDir(), error)) {
+        if (m_hadCacheHome)
+            qputenv("XDG_CACHE_HOME", m_savedCacheHome);
+        else
+            qunsetenv("XDG_CACHE_HOME");
+        m_started = false;
+        m_dir.reset();
+        return false;
+    }
+    return true;
 }
 
 QString Session::root() const { return m_dir ? m_dir->path() : QString(); }
