@@ -767,8 +767,8 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.srv._run_sync("incremental")
         # Every zone's photos still sync, the personal library's too: only its albums wait.
         self.assertEqual(self.crawled(), dict.fromkeys(self.crawled(), True))
-        self.assertEqual(self.photo_zones(), {"P1": "PrimarySync", "P2": "PrimarySync",
-                                              "SA1": "SharedSync-A", "SB1": "SharedSync-B"})
+        photos = {"P1": "PrimarySync", "P2": "PrimarySync", "SA1": "SharedSync-A", "SB1": "SharedSync-B"}
+        self.assertEqual(self.photo_zones(), photos)
         self.assertEqual(self.album_titles(), [])
         self.assertFalse(self.albums_synced())
         self.assertIn("Album listing failed in PrimarySync", self.err.getvalue())
@@ -779,6 +779,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.srv._run_sync("incremental")
         self.assertEqual(self.album_titles(), [("ALBUM-1", "Trip")])
         self.assertTrue(self.albums_synced())
+        self.assertEqual(self.photo_zones(), photos)
 
         # A failure after that keeps the albums the catalog has.
         self.hosts.album_listing_error = (503, {"serverErrorCode": "SERVICE_UNAVAILABLE"})
@@ -787,6 +788,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.assertEqual(self.srv.db.count_active_albums("icloud"), 1)
         self.assertFalse(self.albums_synced())
         self.assertEqual(self.crawled(), dict.fromkeys(self.crawled(), True))
+        self.assertEqual(self.photo_zones(), photos)  # the full crawl read them all again
 
     def test_a_failed_album_listing_waits_for_the_next_sync_though_albums_change(self) -> None:
         self.hosts.private_zones = self.hosts.private_zones[:1]
