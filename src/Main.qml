@@ -524,7 +524,8 @@ ApplicationWindow {
     // Slideshow (F1.18), loaded only while it runs; it takes the keys until it ends.
     Shortcut {
         sequence: "Shift+S"
-        enabled: !win.typing && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
+        // Off in Years and Months, which show summaries rather than the photos it would play.
+        enabled: !win.typing && (backend.viewerOpen || (!win.inMap && !gridArea.isCompressedView && backend.totalCount > 0))
         onActivated: backend.startSlideshow()
     }
     Loader {

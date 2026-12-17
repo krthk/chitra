@@ -9667,6 +9667,21 @@ private slots:
         // The grid's keys work again.
         pressKey(ui.window, Qt::Key_Right);
         QTRY_COMPARE(ui.backend->focusedIndex(), 1);
+
+        // Years and Months show summaries, not the photos a slideshow would play: it stays off.
+        for (const auto &[key, granularity] : {std::pair{Qt::Key_1, "years"}, std::pair{Qt::Key_2, "months"}}) {
+            pressKey(ui.window, key);
+            QTRY_COMPARE(ui.backend->gridGranularity(), QString(granularity));
+            pressKey(ui.window, Qt::Key_S, Qt::ShiftModifier);
+            QTest::qWait(50);
+            QVERIFY(!ui.backend->slideshowRunning());
+        }
+        pressKey(ui.window, Qt::Key_3);
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("days"));
+        pressKey(ui.window, Qt::Key_S, Qt::ShiftModifier);
+        QTRY_VERIFY(ui.backend->slideshowRunning());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->slideshowRunning());
     }
 
     // F1.18: a slideshow where nothing can be shown ends at once and says why, rather than
