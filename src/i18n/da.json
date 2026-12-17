@@ -379,7 +379,6 @@
   "GB": "GB",
   "Photos, videos and thumbnails kept on this computer. When the cache is full, the ones unused for longest are removed; iCloud keeps every original.": "Fotos, videoer og miniaturer, der gemmes på denne computer. Når cachen er fuld, fjernes dem, der har været ubrugt længst; iCloud beholder alle originaler.",
   "Preferences": "Indstillinger",
-  "Preferences (Ctrl+,)": "Indstillinger (Ctrl+,)",
   "Prepare previews in the background": "Forbered forhåndsvisninger i baggrunden",
   "Saved to config.toml as you change them.": "Gemmes i config.toml, når du ændrer dem.",
   "Sections": "Afsnit",
@@ -403,5 +402,10 @@
   "Automatic gives other apps the original when browsers and chat apps accept it (JPEG, PNG, GIF, WebP), else iCloud's JPEG version. JPEG always hands over iCloud's JPEG version, with your edits; on rare occasions iCloud supplies a HEIC instead, which keeps its own name. Original always hands over the original file, without edits. Videos are always handed over as they are.": "Automatisk giver andre apps originalen, når browsere og chatapps accepterer den (JPEG, PNG, GIF, WebP), ellers iClouds JPEG-version. JPEG giver altid iClouds JPEG-version med dine redigeringer; sjældent leverer iCloud en HEIC i stedet, som beholder sit eget navn. Original giver altid originalfilen uden redigeringer. Videoer gives altid videre, som de er.",
   "Automatic": "Automatisk",
   "JPEG": "JPEG",
-  "Original": "Original"
+  "Original": "Original",
+  "Chitra menu": "Chitra-menu",
+  "Open application menu": "Åbn programmenu",
+  "Preferences…": "Indstillinger…",
+  "About Chitra": "Om Chitra",
+  "iCloud Photos for Linux": "iCloud-fotos til Linux"
 }
