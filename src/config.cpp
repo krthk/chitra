@@ -39,6 +39,12 @@ const QVector<Setting> &schema() {
         // The switch every iCloud write sits behind (F0.6). Off by default.
         {QStringLiteral("icloud.writes"), Type::Bool, false, 0, "CHITRA_ICLOUD_WRITES", false,
          "Allow changes to iCloud: favoriting, moving a photo to Recently Deleted, and adding photos."},
+        // What a drag-out hands to other apps (#283); videos always go out as they are.
+        {QStringLiteral("drag.format"), Type::Choice, QStringLiteral("auto"), 0, "CHITRA_DRAG_FORMAT", true,
+         "The file other apps get when you drag a photo out: auto (the original when browsers and chat apps "
+         "accept it, else iCloud's JPEG version), jpeg (always iCloud's JPEG version, with edits) or original (always the original file, "
+         "without edits). Videos always go out as they are.",
+         {QStringLiteral("auto"), QStringLiteral("jpeg"), QStringLiteral("original")}},
     };
     return settings;
 }
@@ -48,6 +54,15 @@ const Setting *find(const QString &id) {
         if (s.id == id)
             return &s;
     return nullptr;
+}
+
+bool setByEnvironment(const Setting &setting) {
+    if (!setting.env)
+        return false;
+    const QString env = qEnvironmentVariable(setting.env).trimmed();
+    if (env.isEmpty())
+        return false;
+    return setting.type != Type::Choice || setting.choices.contains(env.toLower());
 }
 
 namespace {
@@ -107,6 +122,11 @@ std::optional<QVariant> validate(const Setting &setting, const QVariant &value, 
             return std::nullopt;
         }
         return value;
+    case Type::Choice:
+        if (value.typeId() == QMetaType::QString && setting.choices.contains(value.toString()))
+            return value;
+        *error = QStringLiteral("%1 must be one of %2").arg(setting.id, setting.choices.join(QStringLiteral(", ")));
+        return std::nullopt;
     }
     return std::nullopt;
 }
@@ -172,6 +192,8 @@ QString serialize(const Setting &setting, const QVariant &value) {
             return QString::number(qint64(d));
         return QString::number(d, 'g', 17);
     }
+    case Type::Choice:
+        return u'"' + value.toString() + u'"';
     }
     return {};
 }
@@ -210,6 +232,8 @@ QVariant fromIni(const Setting &setting, const QVariant &raw) {
         const double d = raw.toString().toDouble(&ok);
         return ok && d > 0 ? QVariant(d) : QVariant();
     }
+    case Type::Choice:
+        return {}; // never kept in settings.ini
     }
     return {};
 }
@@ -238,6 +262,14 @@ Values resolve(const QString &text) {
             const QString env = qEnvironmentVariable(setting.env);
             if (setting.type == Type::Bool && !env.trimmed().isEmpty())
                 value = envBool(env);
+            else if (setting.type == Type::Choice && !env.trimmed().isEmpty()) {
+                const QString choice = env.trimmed().toLower();
+                if (setting.choices.contains(choice))
+                    value = choice;
+                else
+                    out.warnings << QStringLiteral("%1 must be one of %2; ignored")
+                                        .arg(QString::fromLatin1(setting.env), setting.choices.join(QStringLiteral(", ")));
+            }
         }
         out.values.insert(setting.id, value);
     }
@@ -482,7 +514,7 @@ Values load(const QString &path, const QString &iniPath) {
     if (!movedOk && canSave) {
         for (auto it = fromOld.cbegin(); it != fromOld.cend(); ++it) {
             const Setting *setting = find(it.key());
-            if (!setting->env || qEnvironmentVariable(setting->env).trimmed().isEmpty())
+            if (!setByEnvironment(*setting))
                 out.values.insert(it.key(), isDefault(*setting, it.value()) ? setting->defaultValue : it.value());
         }
     }
@@ -513,7 +545,7 @@ Values Writer::reload() {
     QMutexLocker lock(&m_pendingMutex);
     for (auto it = m_pending.cbegin(); it != m_pending.cend(); ++it) {
         const Setting *setting = find(it.key());
-        if (!setting->env || qEnvironmentVariable(setting->env).trimmed().isEmpty())
+        if (!setByEnvironment(*setting))
             out.values.insert(it.key(), isDefault(*setting, it.value()) ? setting->defaultValue : it.value());
     }
     return out;
