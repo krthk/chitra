@@ -69,7 +69,6 @@ public:
     struct DisplayPrefetch {
         QString url;
         LightAsset asset;
-        bool reread = false; // `asset` may be stale: read it from the catalog first
     };
     void prefetchDisplay(const QString &currentUrl, const QVector<DisplayPrefetch> &neighbours);
 

@@ -458,8 +458,6 @@ void Backend::initialize(bool autoStartICloud) {
                                 requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Display, true);
                             noteViewerPhoto(false);
                             prepareViewerMedia();
-                        } else {
-                            dropViewerReadAhead(); // a neighbour may be the one deleted
                         }
                         emit viewerChanged();
                     }
@@ -1065,13 +1063,8 @@ void Backend::applyCounts(const CatalogCounts &counts, bool assetsChanged) {
     const bool prevViewerOpen = m_viewerOpen;
     const RemapResult remap = remapKeysAfterReload(assetsChanged);
 
-    if (prevViewerOpen && assetsChanged) {
+    if (prevViewerOpen && assetsChanged)
         dropViewerReadAhead(); // the neighbours may have changed
-        // A Places list keeps the URLs it opened with, so an edit synced since would find
-        // its old pixels in memory under them.
-        if (!m_mapViewerAssets.isEmpty() && m_imageProvider)
-            m_imageProvider->releaseDisplayCache();
-    }
     if (prevViewerOpen && m_viewerOpen && m_viewer.key != prevViewerKey)
         noteViewerPhoto(false);
     else if (prevViewerOpen && !m_viewerOpen)
@@ -2162,27 +2155,22 @@ void Backend::noteViewerPhoto(bool userStep) {
 }
 
 // Once the viewer has settled on a photo: the next and previous photos, in the order the
-// viewer steps through (the grid's sort, album or filter, or the Places list), from what is
-// already in memory. Videos are skipped: the player replaces their still, and their data
-// is far too big to fetch on a guess.
+// viewer steps through (the grid's sort, album or filter), from the rows in memory, which
+// every reload refreshes. Not in a Places list: it keeps copies of its photos from when
+// it opened. Videos are skipped: the player replaces their still, and their data is far
+// too big to fetch on a guess.
 void Backend::readViewerNeighboursAhead() {
     const auto current = currentViewerLightAsset();
-    if (!current || !m_imageProvider)
+    if (!current || !m_imageProvider || !m_mapViewerAssets.isEmpty())
         return;
     QVector<ThumbImageProvider::DisplayPrefetch> neighbours;
     for (const int delta : {1, -1}) {
         const int i = m_viewerIndex + delta;
-        std::optional<LightAsset> asset;
-        if (!m_mapViewerAssets.isEmpty()) {
-            if (i >= 0 && i < m_mapViewerAssets.size())
-                asset = m_mapViewerAssets.at(i);
-        } else if (m_rowModel.isLoaded(i)) {
-            asset = m_rowModel.assetDetail(i);
-        }
-        // A Places list holds copies taken when it opened: the provider reads the catalog's.
-        if (asset && !asset->isVideo())
-            neighbours.push_back({viewerImageUrl(*asset, QStringLiteral("display")), std::move(*asset),
-                                  !m_mapViewerAssets.isEmpty()});
+        if (!m_rowModel.isLoaded(i))
+            continue;
+        LightAsset asset = m_rowModel.assetDetail(i);
+        if (!asset.isVideo())
+            neighbours.push_back({viewerImageUrl(asset, QStringLiteral("display")), std::move(asset)});
     }
     m_imageProvider->prefetchDisplay(viewerImageUrl(*current, QStringLiteral("display")), neighbours);
 }

@@ -491,13 +491,7 @@ void ThumbImageProvider::readAhead(const DisplayPrefetch &item, const QSize &req
         if (m_displayCache.object(memKey)) // already there; now recently used
             return;
     }
-    LightAsset asset = item.asset;
-    if (item.reread) {
-        const auto fresh = m_db ? m_db->getAsset(asset.sourceId, asset.assetId) : std::nullopt;
-        if (!fresh)
-            return;
-        asset = *fresh;
-    }
+    const LightAsset &asset = item.asset;
     const bool upload = asset.sourceId == QLatin1String("upload");
     // Marks the file used in the disk cache's LRU, as showing it would: a step onto it
     // finds it in memory and never looks.

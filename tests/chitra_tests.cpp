@@ -4904,7 +4904,7 @@ private slots:
     }
 
     // F1.2: once the viewer settles, it reads the next and previous photos ahead, in the
-    // order it steps through (library, album, filtered view or a Places list), so
+    // order it steps through (library, album or filtered view), so
     // stepping onto one shows it from memory. Videos are skipped; a neighbour not on
     // disk is asked of the sidecar at normal priority, and the read-ahead never cancels.
     void viewerPrefetchesItsNeighbours() {
@@ -4996,8 +4996,7 @@ private slots:
         const auto near = [](const QColor &a, const QColor &b) {
             return qAbs(a.red() - b.red()) <= 2 && qAbs(a.green() - b.green()) <= 2 && qAbs(a.blue() - b.blue()) <= 2;
         };
-        const auto checkPrefetched = [&](const QList<int> &ahead, const QList<int> &notAhead,
-                                         const QHash<int, QColor> &edited = {}) {
+        const auto checkPrefetched = [&](const QList<int> &ahead, const QList<int> &notAhead) {
             // The photo on screen and the neighbours read ahead.
             QTRY_COMPARE(provider->displayCacheBytes(), imageBytes * (1 + ahead.size()));
             for (int i = 0; i < 10; ++i) {
@@ -5009,8 +5008,7 @@ private slots:
                 QVERIFY(response->errorString().isEmpty());
                 const QImage img = response->textureFactory()->image();
                 QCOMPARE(img.size(), viewSize);
-                QVERIFY2(near(img.pixelColor(100, 75), edited.value(i, colorOf(i))),
-                         qPrintable(QString("p%1 is not in memory as the catalog has it").arg(i)));
+                QVERIFY2(near(img.pixelColor(100, 75), colorOf(i)), qPrintable(QString("p%1 was not read ahead").arg(i)));
             }
             for (int i : notAhead) {
                 auto response = requestImage(provider.get(), displayId(i), viewSize);
@@ -5124,41 +5122,18 @@ private slots:
             return;
         backend.closeViewer();
 
-        // And a Places list, in the order it was given. It holds copies of the photos taken
-        // when it opened: p5, edited since, is read ahead as the catalog has it now.
+        // A Places list is not read ahead: it keeps copies of its photos, and the URLs the
+        // viewer asks for them by, from when it opened, so a sync since could leave old
+        // pixels in memory under them.
         backend.openViewerForKeys({"icloud|p9", "icloud|p0", "icloud|p5", "icloud|p2"}, 1);
         QCOMPARE(backend.viewerAsset().value("assetId").toString(), QString("p0"));
-        {
-            chitra::CatalogDb db(dbPath);
-            QVERIFY(db.open());
-            const QString png = dir.filePath("p5-edited.png");
-            QVERIFY(writeTestImage(png, Qt::white, 400, 300));
-            QVERIFY(!chitra::CacheManager(&db, cacheRoot).storeBytes("p5-edit", chitra::CacheTier::Display, "png",
-                                                                      readFile(png)).isEmpty());
-        }
-        QVERIFY(execSql(dbPath, "UPDATE assets SET has_adjustments = 1, edited_checksum = 'p5-edit' "
-                                "WHERE asset_id = 'p5';"));
         showCurrent();
         if (QTest::currentTestFailed())
             return;
-        checkPrefetched({9, 5}, {2, 1}, {{5, Qt::white}});
+        QTest::qWait(300); // past the settle delay
+        checkPrefetched({}, {9, 5});
         if (QTest::currentTestFailed())
             return;
-        // p9 is edited after it was read ahead: once the sync lands, the step finds the edit,
-        // not the old pixels kept under the URL the list opened with.
-        {
-            chitra::CatalogDb db(dbPath);
-            QVERIFY(db.open());
-            const QString png = dir.filePath("p9-edited.png");
-            QVERIFY(writeTestImage(png, Qt::white, 400, 300));
-            QVERIFY(!chitra::CacheManager(&db, cacheRoot).storeBytes("p9-edit", chitra::CacheTier::Display, "png",
-                                                                      readFile(png)).isEmpty());
-        }
-        QVERIFY(execSql(dbPath, "UPDATE assets SET has_adjustments = 1, edited_checksum = 'p9-edit' "
-                                "WHERE asset_id = 'p9';"));
-        backend.refreshNow();
-        QTRY_VERIFY(near(requestImage(provider.get(), displayId(9), viewSize)->textureFactory()->image().pixelColor(100, 75),
-                         Qt::white));
         backend.closeViewer();
 
         // Hiding the window drops the pair, and nothing is read ahead while it is hidden,
