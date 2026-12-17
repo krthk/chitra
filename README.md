@@ -199,8 +199,9 @@ cd chitra
 ./bin/build
 ```
 
-Optional runtime packages: `xdg-desktop-portal` (with a desktop backend for file
-export dialogs) and a Secret Service keyring such as `gnome-keyring` or `kwallet`.
+Optional runtime packages: `xdg-desktop-portal` with a file chooser backend for
+your desktop, such as `xdg-desktop-portal-gtk` or `-kde` (for the Export and Import…
+dialogs), and a Secret Service keyring such as `gnome-keyring` or `kwallet`.
 To build only the application without the test suite, pass
 `cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF && cmake --build build`.
 
@@ -328,6 +329,11 @@ on the first start.
 [cache]
 limit_gb = 20
 ```
+
+`chitra config --print-defaults` prints a commented `config.toml` with every setting at
+its default, what it does and its environment variable, then exits without opening the
+window. Every setting in it is commented out, so you can save it as your `config.toml`
+and uncomment only what you change: the rest keeps following Chitra's defaults.
 
 | Setting | Environment variable | What it does |
 |---|---|---|

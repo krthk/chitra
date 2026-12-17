@@ -30,7 +30,12 @@ GUARD_SEC = 10.0  # against a hang (a lost wakeup), not a timing assertion
 
 
 class _Waits:
-    """Which threads are blocked in a recorded Condition.wait, and with what timeout."""
+    """Which threads are asleep in a recorded Condition.wait, and with what timeout.
+
+    A thread counts as waiting only while blocked and not yet notified: notify() takes
+    it out at once, not when it reacquires the lock, so a wake still pending from an
+    earlier transition can't pass for one caused by the next.
+    """
 
     def __init__(self) -> None:
         self.cond = threading.Condition()
@@ -41,18 +46,39 @@ class _Waits:
         waits = self
 
         class RecordingCondition(threading.Condition):
+            def __init__(self, *args: object) -> None:
+                super().__init__(*args)
+                self._sleepers: collections.deque[threading.Thread] = collections.deque()  # FIFO, like _waiters
+
             def wait(self, timeout: float | None = None) -> bool:
+                # Called with this condition's lock held, as is notify(): _sleepers and
+                # Condition._waiters change together and stay in the same order.
                 me = threading.current_thread()
                 with waits.cond:
                     waits.waiting[me] = timeout
                     waits.entered[me] += 1
                     waits.cond.notify_all()
+                self._sleepers.append(me)
                 try:
                     return super().wait(timeout)
                 finally:
+                    if me in self._sleepers:  # timed out rather than notified
+                        self._sleepers.remove(me)
                     with waits.cond:
                         waits.waiting.pop(me, None)
                         waits.cond.notify_all()
+
+            def notify(self, n: int = 1) -> None:
+                woken = [self._sleepers.popleft() for _ in range(min(n, len(self._sleepers)))]
+                if woken:
+                    with waits.cond:
+                        for t in woken:
+                            waits.waiting.pop(t, None)
+                        waits.cond.notify_all()
+                super().notify(n)
+
+            def notify_all(self) -> None:
+                self.notify(len(self._waiters))  # as threading.Condition does
 
         return RecordingCondition
 
@@ -64,13 +90,40 @@ class _Waits:
                       since: collections.Counter[threading.Thread] | None = None) -> dict[str, float | None]:
         """Block until every one of ``threads`` waits on a server condition (a new wait,
         begun after ``since``, if given); returns their timeouts."""
+        def ready_one(t: threading.Thread) -> bool:
+            return t in self.waiting and (since is None or self.entered[t] > since[t])
+
         def ready() -> bool:
-            return all(t in self.waiting and (since is None or self.entered[t] > since[t]) for t in threads)
+            return all(ready_one(t) for t in threads)
         with self.cond:
             if not self.cond.wait_for(ready, GUARD_SEC):
-                missing = sorted(t.name for t in threads if t not in self.waiting)
-                raise AssertionError(f"{what}: never waited on the server's conditions: {missing}")
+                missing = sorted(t.name for t in threads if not ready_one(t))
+                raise AssertionError(f"{what}: never (again) asleep on the server's conditions: {missing}")
             return {t.name: self.waiting[t] for t in threads}
+
+
+class WaitTrackingTests(unittest.TestCase):
+    def test_a_notified_wait_no_longer_counts_as_asleep(self) -> None:
+        # Otherwise a wake still pending from one transition could pass for the next's.
+        waits = _Waits()
+        cond = waits.condition_class()()
+        release = threading.Event()
+
+        def sleeper() -> None:
+            with cond:
+                while not release.is_set():
+                    cond.wait()
+
+        t = threading.Thread(target=sleeper, name="test-sleeper", daemon=True)
+        t.start()
+        waits.until_waiting([t], "sleeper")
+        with cond:  # held: the woken thread can't reacquire the lock and leave wait()
+            release.set()
+            cond.notify_all()
+            with waits.cond:
+                self.assertNotIn(t, waits.waiting)
+        t.join(timeout=GUARD_SEC)
+        self.assertFalse(t.is_alive())
 
 
 class IdleWaitTests(unittest.TestCase):

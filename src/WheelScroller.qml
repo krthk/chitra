@@ -33,9 +33,11 @@ WheelHandler {
     property real boostPerRate: 8
     // Easing time constant: the view covers ~95% of the remaining distance in 3x this.
     property real settleMs: 60
-    // Touchpad finger travel is scaled by this at a slow, precise swipe. Omarchy sets
-    // Hyprland's touchpad scroll_factor to 0.4, so deltas arrive small.
-    property real touchpadScale: 3
+    // Touchpad finger travel is scaled by this at a slow, precise swipe. It was tuned on
+    // Omarchy, whose Hyprland touchpad scroll_factor of 0.4 shrinks every delta: 3 x 0.4
+    // gives 1.2 x libinput's travel. Any factor below 1 gets that same gain back; at 1
+    // and above, and on other desktops, deltas are followed as they arrive.
+    property real touchpadScale: theme.touchpadScrollFactor < 1 ? 3 * (0.4 / theme.touchpadScrollFactor) : 1
     // libinput does not accelerate scrolling: faster swipes multiply the gain up to
     // touchpadMaxBoost, starting at touchpadBoostFrom compositor px/s of finger speed.
     property real touchpadMaxBoost: 2.5

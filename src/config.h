@@ -31,6 +31,7 @@ struct Setting {
     double min = 0; // Number only: the smallest valid value
     const char *env = nullptr; // overrides the file when set
     bool live = false; // applies as soon as it changes; otherwise at the next start
+    const char *help = nullptr; // one sentence, printed above the setting by defaultsText()
 };
 
 const QVector<Setting> &schema();
@@ -46,6 +47,14 @@ struct Values {
 
 // Effective values for config.toml text: environment, then the text, then defaults.
 Values resolve(const QString &text);
+
+// A commented config.toml listing every setting at its default, with what it does and
+// its environment variable. Every setting line is commented out, so the text is safe to
+// leave in place: a default Chitra changes later still reaches the user. Uncommenting a
+// line (it starts with "#" straight before the key) gives that setting its default;
+// cache.limit_gb has none, so its line shows 0, which means Auto.
+// Printed by `chitra config --print-defaults`.
+QString defaultsText();
 
 // text with id set to value, touching only that setting's line (or adding one under its
 // table). A null value, or the default, removes the setting so the default applies.

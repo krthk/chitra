@@ -1,5 +1,7 @@
 #include "cli.h"
 
+#include "config.h"
+
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
@@ -29,6 +31,7 @@ bool isCliInvocation(int argc, char *argv[]) {
         return false;
     const char *cmd = argv[1];
     if (std::strcmp(cmd, "probe") == 0
+        || std::strcmp(cmd, "config") == 0
         || std::strcmp(cmd, "--help") == 0
         || std::strcmp(cmd, "-h") == 0
         || std::strcmp(cmd, "--version") == 0
@@ -73,6 +76,8 @@ static void printUsage() {
         "  chitra --demo              Explore a sample library without signing in (nothing is kept)\n"
         "  chitra --sign-in           Open the window at the iCloud sign-in dialog\n"
         "  chitra probe [options]     Verify Apple ID login, 2FA, ADP status, and CloudKit Photos access\n"
+        "  chitra config --print-defaults\n"
+        "                             Print a commented config.toml with every setting at its default\n"
         "  chitra --help              Show this help\n"
         "  chitra --version           Show version\n"
         "\n"
@@ -103,6 +108,15 @@ int run(int argc, char *argv[]) {
         else
             std::printf("chitra %s\n", qPrintable(app.applicationVersion()));
         return 0;
+    }
+
+    if (cmd == "config") {
+        if (args.size() == 3 && args.at(2) == "--print-defaults") {
+            std::fputs(chitra::config::defaultsText().toUtf8().constData(), stdout);
+            return 0;
+        }
+        std::fprintf(stderr, "chitra: usage: chitra config --print-defaults\n");
+        return 2;
     }
 
     if (cmd == "probe") {

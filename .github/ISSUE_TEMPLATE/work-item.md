@@ -22,7 +22,7 @@ job. Investigations: what is unknown. State what you haven't verified. -->
 
 - Type (also set the GitHub field):
 - Area:
-- Priority and why:
+- Priority and why (urgency and user impact, see docs/issues.md):
 - Size and uncertainty (including verification):
 - Impact, workaround and release blocker (yes/no/unknown):
 

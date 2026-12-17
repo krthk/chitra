@@ -500,9 +500,6 @@ void Backend::initialize(bool autoStartICloud) {
     if (m_loader)
         m_loader->startAlbumsRead();
 
-    if (!m_opts.demoFailure.isEmpty())
-        setError(tr("Could not open the sample library: %1").arg(m_opts.demoFailure));
-
     if (autoStartICloud) {
         if (!m_opts.syncExecutable.isEmpty()) {
             m_icloudSource->start(true);
