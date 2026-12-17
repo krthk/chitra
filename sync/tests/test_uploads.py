@@ -658,6 +658,16 @@ class UploadQueueTests(unittest.TestCase):
         self.fetch(["X"], tier="display", priority="normal")
         self.assertTrue(self.server._fetch_state[("X", "display")].cancelled)
 
+    def test_stepping_back_onto_the_photo_just_left_keeps_it_first(self):
+        _gate, running = self.hold_downloads()
+        self.fetch(["X"], tier="display")
+        self.wait_until(lambda: running == ["X"], "the download to start")
+        self.server.handle_command({"cmd": "cancel_fetches", "tier": "display", "asset_ids": ["X"]})
+        self.fetch(["X"], tier="display", priority="normal")  # read ahead: left to be abandoned
+        self.fetch(["X"], tier="display")  # and back on screen before that run ends
+        self.assertTrue(self.server.onscreen_fetches_pending())
+        self.assertEqual(self.server._fetch_state[("X", "display")].requeue_prio, PRIO_VIEWER_OR_EXPORT)
+
     def test_stepping_onto_a_neighbour_queued_again_keeps_it_first(self):
         _gate, running = self.hold_downloads()
         self.fetch(["X"], tier="display", priority="normal")  # read ahead
