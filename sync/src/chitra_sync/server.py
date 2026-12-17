@@ -255,7 +255,7 @@ def _albums_gone(lib: Any, zone_name: str, album_ids: list[str]) -> set[str]:
     """Those of the albums iCloud says, looking them up by record name, are deleted or don't
     exist. Raises if the library can't look records up; a name without a clear answer (busy,
     say) is not among them."""
-    client = lib.all._client
+    client = _all_photos(lib)._client
     zone_id = _make_zone_id_req(getattr(lib, "zone_id", None), fallback_zone_name=zone_name)
     gone: set[str] = set()
     per_request = 2 * LOOKUP_BATCH_ASSETS  # as many names as an asset lookup sends

@@ -597,7 +597,9 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         del self.hosts.albums[album]
         self.hosts.albums["OLD"]["fields"]["isDeleted"]["value"] = 1
         self.hosts.unlisted.add("OLD")
+        listed = self.hosts.album_listings()
         self.album_sync()
+        self.assertEqual(self.hosts.album_listings() - listed, 1)  # the lookup lists nothing more (#266)
         self.assertEqual(self.live_albums(), {})
         self.assertEqual([sorted(names) for names in self.album_lookups("OLD")], [sorted([album, "OLD"])])
         self.assertEqual(self.upload_into(album, "A2")["code"], "album_unavailable")
