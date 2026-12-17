@@ -2112,8 +2112,10 @@ class SyncServer:
                             albums_need_sync = True
                             # Album records can change after early discovery. Do
                             # not complete membership using that older snapshot.
-                            discover_user_first = False
-                            user_albums = None
+                            # A listing that failed is not sent again before the next sync.
+                            if user_albums is not None:
+                                discover_user_first = False
+                                user_albums = None
                         refreshed = self.db.get_zone_state(zone_name)
                         if refreshed and refreshed.initial_crawl_done and not refreshed.media_kinds_backfilled:
                             zones_for_kinds_backfill.append((zone_name, lib, refreshed))

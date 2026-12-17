@@ -50,6 +50,17 @@ def _zone(name: str, owner: str, token: str) -> dict[str, Any]:
             "syncToken": token}
 
 
+def _photo(name: str) -> list[dict[str, Any]]:
+    """An All Photos page's records for one photo: its master, then its asset."""
+    master = f"M_{name}"
+    return [{"recordName": master, "recordType": "CPLMaster", "recordChangeTag": "1", "fields": {
+                "filenameEnc": {"type": "ENCRYPTED_BYTES", "value": base64.b64encode(f"{name}.JPG".encode()).decode()},
+                "itemType": {"type": "STRING", "value": "public.jpeg"}}},
+            {"recordName": name, "recordType": "CPLAsset", "recordChangeTag": "1", "fields": {
+                "assetDate": {"type": "TIMESTAMP", "value": 1_700_000_000_000},
+                "masterRef": {"type": "REFERENCE", "value": {"recordName": master, "action": "DELETE_SELF"}}}}]
+
+
 class CloudKitHosts:
     """The private and shared Photos databases, answered the way CloudKit answers them."""
 
@@ -76,6 +87,7 @@ class CloudKitHosts:
         self.after_asset_change = lambda: None
         self.zones_list_refused: set[str] = set()  # databases that answer zones/list 401
         self.album_listing_error: tuple[int, dict[str, Any]] | None = None  # answers every album listing
+        self.photos_in: dict[str, list[str]] = {}  # each zone's photos (asset record names), newest first
         session = real_session(cookie_dir, FakeTransport(self.answer))
         self.photos = SimpleNamespace(
             session=session, service_endpoint="https://ck.invalid/private", params={}, _shared_library=None,
@@ -139,6 +151,10 @@ class CloudKitHosts:
             if listing and self.album_listing_error:
                 status, reply = self.album_listing_error
                 return status, json.dumps(reply).encode()
+            if body["query"]["recordType"] == "CPLAssetAndMasterByAssetDateWithoutHiddenOrDeleted":  # All Photos
+                start = next(f["fieldValue"]["value"] for f in body["query"]["filterBy"] if f["fieldName"] == "startRank")
+                names = self.photos_in.get(body["zoneID"]["zoneName"], [])[start:start + body["resultsLimit"] // 2]
+                return 200, json.dumps({"records": [r for name in names for r in _photo(name)]}).encode()
             reply = {"records": [r for name, r in self.albums.items() if name not in self.unlisted] if listing else []}
         else:
             return 404, b"{}"
@@ -704,6 +720,11 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         states = {zone: self.srv.db.get_zone_state(zone) for zone in ("PrimarySync", "SharedSync-A", "SharedSync-B")}
         return {zone: bool(state and state.initial_crawl_done) for zone, state in states.items()}
 
+    def photo_zones(self) -> dict[str, str]:
+        """The catalog's photos, by asset id, with the zone each came from."""
+        with self.srv.db._lock:
+            return dict(self.srv.db._conn.execute("SELECT asset_id, zone_name FROM assets WHERE NOT is_deleted"))
+
     def albums_synced(self) -> bool:
         state = self.srv.db.get_zone_state(server_mod.USER_ALBUMS_SYNC_SENTINEL)
         return bool(state and state.initial_crawl_done)
@@ -741,10 +762,13 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
 
     def test_albums_that_cannot_be_listed_are_skipped_for_the_sync_and_read_by_the_next(self) -> None:
         self.hosts.album("ALBUM-1", "Trip")
+        self.hosts.photos_in = {"PrimarySync": ["P1", "P2"], "SharedSync-A": ["SA1"], "SharedSync-B": ["SB1"]}
         self.hosts.album_listing_error = (503, {"serverErrorCode": "SERVICE_UNAVAILABLE"})
         self.srv._run_sync("incremental")
         # Every zone's photos still sync, the personal library's too: only its albums wait.
         self.assertEqual(self.crawled(), dict.fromkeys(self.crawled(), True))
+        self.assertEqual(self.photo_zones(), {"P1": "PrimarySync", "P2": "PrimarySync",
+                                              "SA1": "SharedSync-A", "SB1": "SharedSync-B"})
         self.assertEqual(self.album_titles(), [])
         self.assertFalse(self.albums_synced())
         self.assertIn("Album listing failed in PrimarySync", self.err.getvalue())
@@ -763,6 +787,21 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.assertEqual(self.srv.db.count_active_albums("icloud"), 1)
         self.assertFalse(self.albums_synced())
         self.assertEqual(self.crawled(), dict.fromkeys(self.crawled(), True))
+
+    def test_a_failed_album_listing_waits_for_the_next_sync_though_albums_change(self) -> None:
+        self.hosts.private_zones = self.hosts.private_zones[:1]
+        self.hosts.shared_zones = []
+        self.hosts.album_listing_error = (503, {"serverErrorCode": "SERVICE_UNAVAILABLE"})
+        self.srv._run_sync("incremental")  # photos crawled, albums pending
+        listed = self.hosts.album_listings()
+        self.out.seek(0)
+        self.out.truncate()
+        # The next sync lists the albums first, fails, then hears from the delta that one changed.
+        self.hosts.zone_changes = [{"recordName": "ALBUM-2", "recordType": "CPLAlbum", "recordChangeTag": "2", "fields": {}}]
+        self.srv._run_sync("incremental")
+        self.assertEqual(self.hosts.album_listings() - listed, 1)  # not asked again straight away
+        self.assertEqual(len(self.events("error")), 1)
+        self.assertFalse(self.albums_synced())
 
     def test_an_album_listing_refused_for_the_session_ends_it(self) -> None:
         self.hosts.album_listing_error = (401, {"serverErrorCode": "AUTHENTICATION_FAILED"})
