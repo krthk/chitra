@@ -379,7 +379,6 @@
   "GB": "GB",
   "Photos, videos and thumbnails kept on this computer. When the cache is full, the ones unused for longest are removed; iCloud keeps every original.": "Photos, videos and thumbnails kept on this computer. When the cache is full, the ones unused for longest are removed; iCloud keeps every original.",
   "Preferences": "Preferences",
-  "Preferences (Ctrl+,)": "Preferences (Ctrl+,)",
   "Prepare previews in the background": "Prepare previews in the background",
   "Saved to config.toml as you change them.": "Saved to config.toml as you change them.",
   "Sections": "Sections",
@@ -397,5 +396,10 @@
   "Opens config.toml in your text editor": "Opens config.toml in your text editor",
   "This session has no config.toml.": "This session has no config.toml.",
   "Couldn't create %1. Diagnostics (D) has details.": "Couldn't create %1. Diagnostics (D) has details.",
-  "Couldn't open %1. Is there an app for text files?": "Couldn't open %1. Is there an app for text files?"
+  "Couldn't open %1. Is there an app for text files?": "Couldn't open %1. Is there an app for text files?",
+  "Chitra menu": "Chitra menu",
+  "Open application menu": "Open application menu",
+  "Preferences…": "Preferences…",
+  "About Chitra": "About Chitra",
+  "iCloud Photos for Linux": "iCloud Photos for Linux"
 }
