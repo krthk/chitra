@@ -482,5 +482,8 @@
   "Automatic gives other apps the original when browsers and chat apps accept it (JPEG, PNG, GIF, WebP), else iCloud's JPEG version. JPEG always hands over iCloud's JPEG version, with your edits; on rare occasions iCloud supplies a HEIC instead, which keeps its own name. Original always hands over the original file, without edits. Videos are always handed over as they are.": "“自动”会在浏览器和聊天应用接受时（JPEG、PNG、GIF、WebP）向其他应用提供原件，否则提供 iCloud 的 JPEG 版本。“JPEG”始终提供包含你的编辑的 iCloud JPEG 版本；极少数情况下 iCloud 会改为提供 HEIC 文件，该文件保留自己的名称。“原件”始终提供未经编辑的原始文件。视频始终按原样提供。",
   "Automatic": "自动",
   "JPEG": "JPEG",
-  "Original": "原件"
+  "Original": "原件",
+  "Viewer": "查看器",
+  "Start videos muted": "视频默认静音播放",
+  "Videos and Live Photos open without sound. If you mute or unmute in the viewer, that choice lasts until you quit.": "视频和实况照片打开时没有声音。如果你在查看器中静音或取消静音，该选择会保留到退出为止。"
 }

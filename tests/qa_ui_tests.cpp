@@ -468,6 +468,7 @@ struct UiHarness {
     QString artifactPrefix;
     bool initialized = false;
     bool icloudWrites = false;
+    QByteArray configText; // written to config.toml before the backend starts
     bool demo = false;
     bool openSignIn = false;
     // Hyprland's input:touchpad:scroll_factor, answered by a fake hyprctl; 0 runs
@@ -534,10 +535,12 @@ struct UiHarness {
         options.syncExecutable = syncExecutable;
         options.autoStartICloud = autoStartICloud;
         options.configPath = dir.filePath("config/chitra/config.toml");
-        if (icloudWrites) {
+        if (icloudWrites)
+            configText = "[icloud]\nwrites = true\n";
+        if (!configText.isEmpty()) {
             QDir().mkpath(QFileInfo(options.configPath).absolutePath());
             QFile config(options.configPath);
-            if (!config.open(QIODevice::WriteOnly) || config.write("[icloud]\nwrites = true\n") < 0)
+            if (!config.open(QIODevice::WriteOnly) || config.write(configText) < 0)
                 return false;
         }
         options.sampleLibrary = chitra::demo::findSampleLibrary(QCoreApplication::applicationDirPath());
@@ -3179,6 +3182,12 @@ private slots:
         QCOMPARE(shown, schemaIds);
         QVERIFY(sheet->setProperty("sectionIndex", 0));
         QVERIFY(ui.snapshot("preferences-storage"));
+        QVERIFY(sheet->setProperty("sectionIndex", 3));
+        settle(ui.window);
+        QVERIFY(named(ui.root, "settingToggle_viewer.videos_start_muted")->isVisible());
+        QVERIFY(ui.snapshot("preferences-viewer"));
+        QVERIFY(sheet->setProperty("sectionIndex", 0));
+        settle(ui.window);
 
         // Down moves to iCloud; the arrow toward the settings enters them.
         pressKey(ui.window, Qt::Key_Down);
@@ -5456,6 +5465,157 @@ private slots:
         QTRY_VERIFY(!ui.backend->viewerOpen());
         QVERIFY(!loader->property("active").toBool());
 
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Videos start muted (#281): the player's AudioOutput, for a video and a Live Photo, with
+    // the setting at its default, in config.toml, in the environment and changed live. The
+    // viewer's own mute choice outlasts the setting.
+    void videosStartMutedSetting_data() {
+        QTest::addColumn<QByteArray>("config");
+        QTest::addColumn<QByteArray>("env");
+        QTest::addColumn<bool>("startsMuted");
+        QTest::newRow("default") << QByteArray() << QByteArray() << false;
+        QTest::newRow("config") << QByteArray("[viewer]\nvideos_start_muted = true\n") << QByteArray() << true;
+        QTest::newRow("env") << QByteArray() << QByteArray("1") << true;
+        QTest::newRow("env-locks-config-off") << QByteArray("[viewer]\nvideos_start_muted = true\n")
+                                              << QByteArray("0") << false;
+    }
+
+    void videosStartMutedSetting() {
+        QFETCH(QByteArray, config);
+        QFETCH(QByteArray, env);
+        QFETCH(bool, startsMuted);
+        const QString ffmpegBin = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
+        QVERIFY2(!ffmpegBin.isEmpty(), "ffmpeg is required (dependency of qt6-multimedia-ffmpeg)");
+        // The row decides the environment, whatever the caller exported; put it back afterwards.
+        const bool hadEnv = qEnvironmentVariableIsSet("CHITRA_VIDEOS_START_MUTED");
+        const QByteArray oldEnv = qgetenv("CHITRA_VIDEOS_START_MUTED");
+        if (env.isEmpty())
+            qunsetenv("CHITRA_VIDEOS_START_MUTED");
+        else
+            qputenv("CHITRA_VIDEOS_START_MUTED", env);
+        const auto restoreEnv = qScopeGuard([&] {
+            if (hadEnv)
+                qputenv("CHITRA_VIDEOS_START_MUTED", oldEnv);
+            else
+                qunsetenv("CHITRA_VIDEOS_START_MUTED");
+        });
+
+        UiHarness ui;
+        ui.configText = config;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        const QString mp4Path = ui.dir.filePath("clip.mp4");
+        {
+            QProcess p;
+            p.start(ffmpegBin, {"-y", "-loglevel", "error", "-f", "lavfi", "-i",
+                                "color=c=0x1e88e5:s=160x120:r=15:d=30", "-c:v", "mpeg4", "-pix_fmt", "yuv420p",
+                                "-movflags", "+faststart", mp4Path});
+            QVERIFY(p.waitForFinished(15000) && p.exitCode() == 0);
+        }
+        QFile clip(mp4Path);
+        QVERIFY(clip.open(QIODevice::ReadOnly));
+        const QByteArray clipBytes = clip.readAll();
+        QVERIFY(ui.init("videos-start-muted", "en", false, [&](const QString &dataDir, const QString &rootDir) {
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
+            if (!db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}))
+                return false;
+            QImage img(160, 120, QImage::Format_RGB32);
+            img.fill(QColor("#2060c8"));
+            QByteArray png;
+            QBuffer buf(&png);
+            buf.open(QIODevice::WriteOnly);
+            img.save(&buf, "PNG");
+            QVector<chitra::LightAsset> assets;
+            const struct { const char *id; qint64 ts; quint8 flags; } rows[] = {
+                {"vid", 1796800002000LL, chitra::FlagVideo}, {"live", 1796800001000LL, chitra::FlagLivePhoto}};
+            for (const auto &row : rows) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = row.id;
+                a.filename = QString("%1.MOV").arg(row.id);
+                a.captureEpochMs = row.ts;
+                a.localDay = 20261209;
+                a.width = 160;
+                a.height = 120;
+                a.flags = row.flags;
+                a.thumbChecksum = QString("th_") + row.id;
+                assets.push_back(a);
+                if (cache.storeBytes(a.thumbChecksum, chitra::CacheTier::Thumb, "png", png).isEmpty()
+                    || cache.storeBytes(a.compositeKey(), chitra::CacheTier::Display, "png", png).isEmpty()
+                    || cache.storeBytes(a.compositeKey(), chitra::CacheTier::Video, "mp4", clipBytes).isEmpty())
+                    return false;
+            }
+            if (!fixtures::seedAssets(db, "icloud", assets))
+                return false;
+            sqlite3 *raw = nullptr;
+            if (sqlite3_open(QDir(dataDir).filePath("catalog.db").toUtf8().constData(), &raw) != SQLITE_OK)
+                return false;
+            const int rc = sqlite3_exec(raw, "UPDATE assets SET is_live_photo = 1 WHERE asset_id = 'live';",
+                                        nullptr, nullptr, nullptr);
+            sqlite3_close(raw);
+            return rc == SQLITE_OK;
+        }));
+
+        const auto audioMuted = [&]() -> int {
+            auto *view = named(ui.root, "videoPlayerView");
+            auto *audio = view ? view->findChild<QObject *>("videoAudioOutput") : nullptr;
+            return audio ? int(audio->property("muted").toBool()) : -1;
+        };
+        const auto openAndPlay = [&](const QString &key, const QString &id) {
+            QTRY_VERIFY(ui.visibleTile(key) != nullptr);
+            doubleClick(ui.window, ui.visibleTile(key));
+            QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), id);
+            if (id == "live") {
+                QTRY_VERIFY(named(ui.root, "viewerLiveButton") != nullptr);
+                click(ui.window, named(ui.root, "viewerLiveButton"));
+            }
+            QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "videoPlayerView") != nullptr, 5000);
+        };
+        const auto close = [&] {
+            pressKey(ui.window, Qt::Key_Escape);
+            QTRY_VERIFY(!ui.backend->viewerOpen());
+        };
+
+        QCOMPARE(ui.backend->videosStartMuted(), startsMuted);
+        openAndPlay("icloud|vid", "vid");
+        QTRY_COMPARE(audioMuted(), int(startsMuted));
+        close();
+        openAndPlay("icloud|live", "live");
+        QTRY_COMPARE(audioMuted(), int(startsMuted));
+        close();
+
+        const bool locked = !env.isEmpty();
+        if (locked)
+            return; // the environment decides; the sheet can't change it
+        // Changed live: the next video follows the setting.
+        ui.backend->setSetting("viewer.videos_start_muted", !startsMuted);
+        openAndPlay("icloud|vid", "vid");
+        QTRY_COMPARE(audioMuted(), int(!startsMuted));
+        // Changing the setting while a clip plays leaves that clip alone.
+        ui.backend->setSetting("viewer.videos_start_muted", startsMuted);
+        QTest::qWait(100);
+        QCOMPARE(audioMuted(), int(!startsMuted));
+        ui.backend->setSetting("viewer.videos_start_muted", !startsMuted);
+        // Signals that fire while a clip plays (download progress, copying it) don't re-sample.
+        ui.backend->setSetting("viewer.videos_start_muted", startsMuted);
+        emit ui.backend->viewerMediaChanged();
+        emit ui.backend->viewerChanged();
+        QTest::qWait(100);
+        QCOMPARE(audioMuted(), int(!startsMuted));
+        ui.backend->setSetting("viewer.videos_start_muted", !startsMuted);
+        // The viewer's choice wins over the setting, and carries to the next video.
+        pressChar(ui.window, 'M');
+        QTRY_COMPARE(audioMuted(), int(startsMuted));
+        close();
+        openAndPlay("icloud|live", "live");
+        QTRY_COMPARE(audioMuted(), int(startsMuted));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
