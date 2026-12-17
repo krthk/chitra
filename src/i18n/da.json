@@ -408,6 +408,9 @@
   "This session has no config.toml.": "Denne session har ingen config.toml.",
   "Couldn't create %1. Diagnostics (D) has details.": "Kunne ikke oprette %1. Diagnostik (D) har detaljer.",
   "Couldn't open %1. Is there an app for text files?": "Kunne ikke åbne %1. Er der en app til tekstfiler?",
+  "View": "Visning",
+  "Grid view at startup": "Gittervisning ved start",
+  "The view Chitra opens in. Keys 1-4 switch views afterwards without changing this.": "Visningen, Chitra åbner i. Tasterne 1-4 skifter visning bagefter uden at ændre dette.",
   "Sharing": "Deling",
   "File handed over when dragging a photo out": "Fil, der gives videre, når du trækker et foto ud",
   "Automatic gives other apps the original when browsers and chat apps accept it (JPEG, PNG, GIF, WebP), else iCloud's JPEG version. JPEG always hands over iCloud's JPEG version, with your edits; on rare occasions iCloud supplies a HEIC instead, which keeps its own name. Original always hands over the original file, without edits. Videos are always handed over as they are.": "Automatisk giver andre apps originalen, når browsere og chatapps accepterer den (JPEG, PNG, GIF, WebP), ellers iClouds JPEG-version. JPEG giver altid iClouds JPEG-version med dine redigeringer; sjældent leverer iCloud en HEIC i stedet, som beholder sit eget navn. Original giver altid originalfilen uden redigeringer. Videoer gives altid videre, som de er.",
@@ -427,5 +430,8 @@
   "Could not reach Apple's iCloud servers. Check your internet connection and retry.": "Kunne ikke oprette forbindelse til Apples iCloud-servere. Tjek din internetforbindelse, og prøv igen.",
   "Incorrect Apple Account email or password.": "Forkert Apple-konto-e-mail eller adgangskode.",
   "Legacy two-step verification (2SA) is not supported. Upgrade your Apple Account to two-factor authentication (2FA).": "Ældre totrinsbekræftelse (2SA) understøttes ikke. Opgradér din Apple-konto til tofaktorbekræftelse (2FA).",
-  "Invalid 2FA verification code.": "Ugyldig 2FA-bekræftelseskode."
+  "Invalid 2FA verification code.": "Ugyldig 2FA-bekræftelseskode.",
+  "Viewer": "Fremviser",
+  "Start videos muted": "Start videoer uden lyd",
+  "Videos and Live Photos open without sound. If you mute or unmute in the viewer, that choice lasts until you quit.": "Videoer og Live Photos åbner uden lyd. Hvis du slår lyden fra eller til i fremviseren, gælder det valg, indtil du afslutter."
 }

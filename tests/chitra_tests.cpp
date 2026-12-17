@@ -92,6 +92,10 @@
 
 #include <algorithm>
 #include <limits>
+#include <new>
+#include <vector>
+
+extern "C" int chitraBadAllocThrows(); // tests/throw_trace.cpp
 
 // External non-inlined symbol so -rdynamic + dladdr reliably resolve it in Debug backtraces.
 extern "C" __attribute__((noinline)) void chitraTestBlockingGuiOperation(unsigned long ms) {
@@ -3749,6 +3753,7 @@ private slots:
         QVERIFY(v.warnings.isEmpty());
         QCOMPARE(v.value("icloud.writes"), QVariant(false));
         QCOMPARE(v.value("cache.prepare_previews"), QVariant(true));
+        QCOMPARE(v.value("viewer.videos_start_muted"), QVariant(false));
         QVERIFY(v.value("cache.limit_gb").isNull()); // Auto
 
         const QString text = "# mine\n[icloud]\nwrites = true\n";
@@ -3767,6 +3772,62 @@ private slots:
             qunsetenv("CHITRA_ICLOUD_WRITES");
         else
             qputenv("CHITRA_ICLOUD_WRITES", saved);
+    }
+
+    // #282: grid.default_view is the view a new Backend starts in (before any catalog load),
+    // today's "days" when unset or invalid; the environment wins; changing it in the app
+    // leaves the open view alone; reset goes back to "days" for the next start.
+    void gridDefaultViewDecidesTheStartingView() {
+        namespace config = chitra::config;
+        const QByteArray savedEnv = qgetenv("CHITRA_GRID_VIEW");
+        qunsetenv("CHITRA_GRID_VIEW");
+        const auto restoreEnv = qScopeGuard([&] {
+            if (!savedEnv.isNull())
+                qputenv("CHITRA_GRID_VIEW", savedEnv);
+        });
+        const config::Setting *setting = config::find("grid.default_view");
+        QVERIFY(setting && setting->type == config::Type::Choice);
+        QCOMPARE(setting->choices, QStringList({"years", "months", "days", "all"}));
+        QCOMPARE(setting->defaultValue, QVariant("days"));
+        QVERIFY(config::defaultsText().contains("CHITRA_GRID_VIEW"));
+
+        const auto startsIn = [&](const char *toml) {
+            QTemporaryDir dir;
+            auto opts = backendOptions(dir);
+            if (!QDir().mkpath(opts.dataDir) || (toml && !writeConfig(opts, toml)))
+                return QString("setup failed");
+            chitra::Backend backend(opts, new FakeFilePicker);
+            const QString view = backend.gridGranularity();
+            if (backend.rowModel()->denseMode() != (view == "all"))
+                return QString("dense mode out of step with ") + view;
+            return view;
+        };
+        QCOMPARE(startsIn(nullptr), QString("days"));
+        for (const char *view : {"years", "months", "days", "all"})
+            QCOMPARE(startsIn(qPrintable(QString("[grid]\ndefault_view = \"%1\"\n").arg(view))), QString(view));
+        QCOMPARE(startsIn("[grid]\ndefault_view = \"weeks\"\n"), QString("days"));
+        QCOMPARE(startsIn("[grid]\ndefault_view = 3\n"), QString("days"));
+
+        qputenv("CHITRA_GRID_VIEW", "Months ");
+        QCOMPARE(startsIn("[grid]\ndefault_view = \"all\"\n"), QString("months"));
+        qunsetenv("CHITRA_GRID_VIEW");
+
+        // Settings changes never move the open view; reset restores the default for next time.
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(writeConfig(opts, "[grid]\ndefault_view = \"all\"\n"));
+        {
+            chitra::Backend backend(opts, new FakeFilePicker);
+            QCOMPARE(backend.gridGranularity(), QString("all"));
+            backend.setSetting("grid.default_view", QVariant());
+            QTRY_VERIFY(!readFile(dir.filePath("config/chitra/config.toml")).contains("default_view"));
+            QCOMPARE(backend.gridGranularity(), QString("all"));
+            backend.setGridGranularity("years"); // a key press: never written back
+            QTest::qWait(300);
+            QVERIFY(!readFile(dir.filePath("config/chitra/config.toml")).contains("years"));
+        }
+        QCOMPARE(chitra::Backend(opts, new FakeFilePicker).gridGranularity(), QString("days"));
     }
 
     // #283: a choice setting accepts only its listed words, from config.toml and the
@@ -5945,6 +6006,36 @@ private slots:
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }
+    // A failed allocation escaping a test is reported by QTest without the stack that threw
+    // it (#345). tests/throw_trace.cpp prints that stack; it must see allocation failures
+    // thrown inside libstdc++ (operator new) and inside Qt Core (qBadAlloc) alike.
+    void badAllocThrowSiteIsTraced() {
+#if defined(__SANITIZE_ADDRESS__)
+        QSKIP("AddressSanitizer reports an impossible allocation size instead of throwing");
+#else
+        volatile qsizetype impossible = qsizetype(1) << 61;
+        const int before = chitraBadAllocThrows();
+        bool threw = false;
+        try {
+            std::vector<char> bytes;
+            bytes.reserve(size_t(impossible));
+        } catch (const std::bad_alloc &) {
+            threw = true;
+        }
+        QVERIFY(threw);
+        QCOMPARE(chitraBadAllocThrows(), before + 1);
+        threw = false;
+        try {
+            QByteArray bytes;
+            bytes.reserve(impossible);
+        } catch (const std::bad_alloc &) {
+            threw = true;
+        }
+        QVERIFY(threw);
+        QCOMPARE(chitraBadAllocThrows(), before + 2);
+#endif
+    }
+
     void guiWatchdogDetectsStallAndCapturesBacktrace() {
         if (!chitra::GuiWatchdog::isCompiledIn()) {
             // Release build: watchdog compiles to a zero-overhead no-op.

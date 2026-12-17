@@ -408,6 +408,9 @@
   "This session has no config.toml.": "This session has no config.toml.",
   "Couldn't create %1. Diagnostics (D) has details.": "Couldn't create %1. Diagnostics (D) has details.",
   "Couldn't open %1. Is there an app for text files?": "Couldn't open %1. Is there an app for text files?",
+  "View": "View",
+  "Grid view at startup": "Grid view at startup",
+  "The view Chitra opens in. Keys 1-4 switch views afterwards without changing this.": "The view Chitra opens in. Keys 1-4 switch views afterwards without changing this.",
   "Sharing": "Sharing",
   "File handed over when dragging a photo out": "File handed over when dragging a photo out",
   "Automatic gives other apps the original when browsers and chat apps accept it (JPEG, PNG, GIF, WebP), else iCloud's JPEG version. JPEG always hands over iCloud's JPEG version, with your edits; on rare occasions iCloud supplies a HEIC instead, which keeps its own name. Original always hands over the original file, without edits. Videos are always handed over as they are.": "Automatic gives other apps the original when browsers and chat apps accept it (JPEG, PNG, GIF, WebP), else iCloud's JPEG version. JPEG always hands over iCloud's JPEG version, with your edits; on rare occasions iCloud supplies a HEIC instead, which keeps its own name. Original always hands over the original file, without edits. Videos are always handed over as they are.",
@@ -427,5 +430,8 @@
   "Could not reach Apple's iCloud servers. Check your internet connection and retry.": "Could not reach Apple's iCloud servers. Check your internet connection and retry.",
   "Incorrect Apple Account email or password.": "Incorrect Apple Account email or password.",
   "Legacy two-step verification (2SA) is not supported. Upgrade your Apple Account to two-factor authentication (2FA).": "Legacy two-step verification (2SA) is not supported. Upgrade your Apple Account to two-factor authentication (2FA).",
-  "Invalid 2FA verification code.": "Invalid 2FA verification code."
+  "Invalid 2FA verification code.": "Invalid 2FA verification code.",
+  "Viewer": "Viewer",
+  "Start videos muted": "Start videos muted",
+  "Videos and Live Photos open without sound. If you mute or unmute in the viewer, that choice lasts until you quit.": "Videos and Live Photos open without sound. If you mute or unmute in the viewer, that choice lasts until you quit."
 }

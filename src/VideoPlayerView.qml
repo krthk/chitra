@@ -124,6 +124,7 @@ Item {
 
     AudioOutput {
         id: audioOut
+        objectName: "videoAudioOutput"
         muted: root.muted
     }
 
