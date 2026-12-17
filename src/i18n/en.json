@@ -439,5 +439,13 @@
   "Select every photo in the view": "Select every photo in the view",
   "%1, %2": "%1, %2",
   "%1, favorite": "%1, favorite",
-  "%1, selected": "%1, selected"
+  "%1, selected": "%1, selected",
+  "Slideshow": "Slideshow",
+  "Esc ends the slideshow, Left and Right step, Space pauses.": "Esc ends the slideshow, Left and Right step, Space pauses.",
+  "None of these photos can be shown right now.": "None of these photos can be shown right now.",
+  "Paused": "Paused",
+  "Slideshow: Esc ends, ← → step, Space pauses": "Slideshow: Esc ends, ← → step, Space pauses",
+  "Time per photo": "Time per photo",
+  "How long each photo stays on screen in a slideshow (Shift+S).": "How long each photo stays on screen in a slideshow (Shift+S).",
+  "seconds": "seconds"
 }

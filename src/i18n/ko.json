@@ -439,5 +439,13 @@
   "Select every photo in the view": "보기의 모든 사진 선택",
   "%1, %2": "%1, %2",
   "%1, favorite": "%1, 즐겨찾기",
-  "%1, selected": "%1, 선택됨"
+  "%1, selected": "%1, 선택됨",
+  "Slideshow": "슬라이드쇼",
+  "Esc ends the slideshow, Left and Right step, Space pauses.": "Esc는 슬라이드쇼를 끝내고, 왼쪽/오른쪽은 이동하며, Space는 일시 정지합니다.",
+  "None of these photos can be shown right now.": "이 사진들은 지금 표시할 수 없습니다.",
+  "Paused": "일시 정지됨",
+  "Slideshow: Esc ends, ← → step, Space pauses": "슬라이드쇼: Esc 종료, ← → 이동, Space 일시 정지",
+  "Time per photo": "사진당 시간",
+  "How long each photo stays on screen in a slideshow (Shift+S).": "슬라이드쇼(Shift+S)에서 각 사진이 화면에 표시되는 시간입니다.",
+  "seconds": "초"
 }

@@ -32,6 +32,7 @@
 #include "config.h"
 #include "dragout.h"
 #include "filepicker.h"
+#include "idleinhibitor.h"
 #include "infopanel.h"
 #include "uploadcontroller.h"
 #include "mapcontroller.h"
@@ -101,6 +102,9 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(int viewerIndex READ viewerIndex NOTIFY viewerChanged)
     Q_PROPERTY(int viewerTotalCount READ viewerTotalCount NOTIFY viewerChanged)
     Q_PROPERTY(QVariantMap viewerAsset READ viewerAsset NOTIFY viewerChanged)
+    // Slideshow (F1.18): runs the viewer through its photos fullscreen while idle is held off.
+    Q_PROPERTY(bool slideshowRunning READ slideshowRunning NOTIFY slideshowChanged)
+    Q_PROPERTY(int slideshowIntervalMs READ slideshowIntervalMs NOTIFY settingsChanged)
     Q_PROPERTY(QString viewerMediaUrl READ viewerMediaUrl NOTIFY viewerMediaChanged)
     Q_PROPERTY(bool viewerMediaLoading READ viewerMediaLoading NOTIFY viewerMediaChanged)
     Q_PROPERTY(QString viewerMediaError READ viewerMediaError NOTIFY viewerMediaChanged)
@@ -178,6 +182,9 @@ public:
         // This process is the demo: dataDir and cacheDir are its temporary folder.
         bool demo = false;
         bool openSignIn = false;
+        // The desktop portal's bus name, asked to hold off idle during a slideshow. Empty:
+        // never asked (tests, unless they give a fake portal's name).
+        QString idlePortalService;
         // Opens a file in the user's app for it; tests record the URL. Empty:
         // QDesktopServices::openUrl.
         std::function<bool(const QUrl &)> openUrl;
@@ -241,6 +248,10 @@ public:
     bool hasUnseenNewPhotos() const { return m_newPhotoCount > 0 && m_newestAddedMs > m_seenAddedMs; }
     bool viewerOpen() const { return m_viewerOpen; }
     bool viewLoading() const { return m_awaitingFirstPart; }
+    bool slideshowRunning() const { return m_slideshowRunning; }
+    int slideshowIntervalMs() const;
+    // The portal holds idle off for the running slideshow.
+    bool idleInhibited() const { return m_idleInhibitor && m_idleInhibitor->active(); }
     int viewerIndex() const { return m_viewerIndex; }
     int viewerTotalCount() const { return m_mapViewerAssets.isEmpty() ? m_rowModel.totalAssets() : int(m_mapViewerAssets.size()); }
     QVariantMap viewerAsset() const;
@@ -341,6 +352,14 @@ public:
     Q_INVOKABLE void requestMapThumbnails(const QStringList &compositeKeys);
     Q_INVOKABLE void closeViewer();
     Q_INVOKABLE void stepViewer(int delta);
+    // The photo at index in the order the viewer steps through (grid, album, filter or
+    // Places list), as viewerAsset gives it; empty when out of range or not loaded yet.
+    Q_INVOKABLE QVariantMap viewerAssetAt(int index) const;
+    // From the viewer's photo, or the grid's focused one (the first without focus). Videos
+    // and Live Photos show their still. Stopping leaves the last photo shown focused.
+    Q_INVOKABLE void startSlideshow();
+    // notice: why it stopped, shown once it has (empty when the user ended it).
+    Q_INVOKABLE void stopSlideshow(const QString &notice = QString());
     // Queues the unedited iCloud original once, when zoom needs more than the display
     // derivative. Edited photos, local files and a failed fetch are no-ops (no error dialog).
     Q_INVOKABLE void requestViewerOriginal();
@@ -445,6 +464,7 @@ signals:
     void viewerImageErrorChanged();
     void viewerContentChanged();
     void viewerOriginalChanged();
+    void slideshowChanged();
     void focusChanged();
     void viewLoadingChanged();
     void selectionChanged();
@@ -560,6 +580,8 @@ private:
     bool downloadCanArrive(CacheTier tier) const;
     void onAssetFailed(const QString &sourceId, const QString &assetId, CacheTier tier, const QString &reason);
     void cancelAssetFromSource(const QString &sourceId, const QString &assetId, CacheTier tier);
+    // Whether a copy to the clipboard, a drag-out or an export waits for this download.
+    bool transferWaitsFor(const QString &key, CacheTier tier) const;
     // One export command: cached files, downloads and copy errors end in a single message.
     struct ExportRun {
         int total = 0;
@@ -581,6 +603,7 @@ private:
     void failUnavailableDownloads();
     QString unavailableDownloadReason(CacheTier tier) const;
     void setViewerImageError(const QString &error);
+    void endSlideshow();
     void showExportMessage(const QString &msg);
     bool canDownload() const;
     void startAsyncClipboardCopy(const QString &localPath);
@@ -659,6 +682,9 @@ private:
     AssetLocator m_viewer;
     QVector<LightAsset> m_mapViewerAssets; // non-empty when opened from Map, or detached (below)
     bool m_viewerDetached = false;         // a grid photo shown before its grid has loaded
+    bool m_slideshowRunning = false;
+    bool m_slideshowOpenedViewer = false;  // started from the grid: stopping closes the viewer
+    std::unique_ptr<IdleInhibitor> m_idleInhibitor; // only while a slideshow runs
     AssetLocator m_favoriteAsset;
     bool m_favoriteValue = false;
     bool m_favoriteAcknowledged = false;

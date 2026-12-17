@@ -16,6 +16,9 @@ namespace chitra {
 // on X11. Wayland needs an xdg-foreign export, which Qt offers only as private API, so it
 // gets "" and the portal places the dialog itself.
 QString portalParentWindow(const QString &platformName, WId window);
+// portalParentWindow for the app's own top-level window: the focused one, or the one a
+// popup belongs to. Empty when no Chitra window has focus.
+QString focusedPortalParentWindow();
 
 class PortalFilePicker : public FilePicker {
     Q_OBJECT

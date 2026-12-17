@@ -505,5 +505,13 @@
   "Select every photo in the view": "选择视图中的所有照片",
   "%1, %2": "%1，%2",
   "%1, favorite": "%1，个人收藏",
-  "%1, selected": "%1，已选择"
+  "%1, selected": "%1，已选择",
+  "Slideshow": "幻灯片放映",
+  "Esc ends the slideshow, Left and Right step, Space pauses.": "Esc 结束幻灯片放映，左右方向键切换，空格键暂停。",
+  "None of these photos can be shown right now.": "这些照片目前都无法显示。",
+  "Paused": "已暂停",
+  "Slideshow: Esc ends, ← → step, Space pauses": "幻灯片放映：Esc 结束，← → 切换，空格键暂停",
+  "Time per photo": "每张照片的时长",
+  "How long each photo stays on screen in a slideshow (Shift+S).": "幻灯片放映（Shift+S）中每张照片在屏幕上停留的时间。",
+  "seconds": "秒"
 }

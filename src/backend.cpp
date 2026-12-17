@@ -91,6 +91,7 @@ Backend::Options Backend::defaultOptions() {
     opts.configPath = QDir(QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation))
                           .filePath(QStringLiteral("chitra/config.toml"));
     opts.sampleLibrary = demo::findSampleLibrary(QCoreApplication::applicationDirPath());
+    opts.idlePortalService = QStringLiteral("org.freedesktop.portal.Desktop");
     // The bench harness must never start the sidecar, so never touches the network.
     if (qEnvironmentVariableIsSet("CHITRA_BENCH")) {
         opts.syncExecutable.clear();
@@ -547,6 +548,14 @@ ThumbImageProvider *Backend::createImageProvider() {
             QMetaObject::invokeMethod(
                 this,
                 [this, sourceId, assetId, tier] {
+                    // An image no longer shown cancels its download only if nothing else
+                    // waits for it: another image of the same photo (the viewer's, a
+                    // slideshow's), the zoomed viewer's original, a copy or a drag-out.
+                    const QString key = sourceId + QLatin1Char('|') + assetId;
+                    if ((m_imageProvider && m_imageProvider->hasLiveWaiter(sourceId, assetId, tier))
+                        || transferWaitsFor(key, tier)
+                        || (tier == CacheTier::Original && m_viewerOriginalLoading && key == m_viewerOriginalKey))
+                        return;
                     cancelAssetFromSource(sourceId, assetId, tier);
                 },
                 Qt::QueuedConnection);
@@ -675,7 +684,8 @@ void Backend::attachSource(ICloudSource *source) {
                     scheduleViewerContentProbe();
                 }
 
-                if (tier == CacheTier::Video && m_viewerOpen && key == m_viewer.key) {
+                // A slideshow shows the still: a clip that lands meanwhile isn't played.
+                if (tier == CacheTier::Video && m_viewerOpen && key == m_viewer.key && !m_slideshowRunning) {
                     if (m_icloudSource)
                         m_icloudSource->cancelVideoStream();
                     m_waitingVideoKey.clear();
@@ -914,6 +924,18 @@ bool Backend::downloadCanArrive(CacheTier tier) const {
     return tier == CacheTier::Thumb || tier == CacheTier::PreviewSource || canDownload();
 }
 
+bool Backend::transferWaitsFor(const QString &key, CacheTier tier) const {
+    if (tier == CacheTier::Original && m_waitingExportFiles.contains(key))
+        return true;
+    if (key == m_waitingClipboardKey && tier == m_waitingClipboardSource.fetchTier)
+        return true;
+    const auto drag = m_dragOut.pending.constFind(key);
+    if (drag == m_dragOut.pending.cend())
+        return false;
+    const int idx = drag.value();
+    return idx >= 0 && idx < m_dragOut.sources.size() && m_dragOut.sources.at(idx).fetchTier == tier;
+}
+
 void Backend::cancelAssetFromSource(const QString &sourceId, const QString &assetId, CacheTier tier) {
     if (ICloudSource *src = sourceForId(sourceId))
         src->cancelAssetRequests({assetId}, tier);
@@ -1093,8 +1115,10 @@ void Backend::applyCounts(const CatalogCounts &counts, bool assetsChanged) {
         dropViewerReadAhead(); // the neighbours may have changed
     if (prevViewerOpen && m_viewerOpen && m_viewer.key != prevViewerKey)
         noteViewerPhoto(false);
-    else if (prevViewerOpen && !m_viewerOpen)
+    else if (prevViewerOpen && !m_viewerOpen) {
         resetViewerZoomFetch();
+        endSlideshow();
+    }
 
     if (prevViewerOpen && (!m_viewerOpen || m_viewer.key != prevViewerKey))
         prepareViewerMedia();
@@ -2099,6 +2123,9 @@ void Backend::closeViewer() {
         return;
     resetViewerZoomFetch();
     m_viewerOpen = false;
+    // Whatever closes the viewer ends the slideshow in it; the viewer is already closed when
+    // that is announced, so its images don't reload on the way out.
+    endSlideshow();
     m_viewer = {};
     m_mapViewerAssets.clear();
     m_viewerDetached = false;
@@ -2138,16 +2165,9 @@ QString Backend::viewerTierPath(const CacheManager &cache, const LightAsset &ass
 
 void Backend::resetViewerZoomFetch() {
     if (m_viewerOriginalLoading && !m_viewerOriginalKey.isEmpty()) {
-        // The same original download may be an export or a drag-out. Cancelling it here
-        // would fail that transfer too.
-        bool shared = m_waitingExportFiles.contains(m_viewerOriginalKey);
-        const auto drag = m_dragOut.pending.constFind(m_viewerOriginalKey);
-        if (!shared && drag != m_dragOut.pending.cend()) {
-            const int idx = drag.value();
-            shared = idx >= 0 && idx < m_dragOut.sources.size()
-                && m_dragOut.sources.at(idx).fetchTier == CacheTier::Original;
-        }
-        if (!shared) {
+        // The same original download may be an export, a copy or a drag-out. Cancelling it
+        // here would fail that transfer too.
+        if (!transferWaitsFor(m_viewerOriginalKey, CacheTier::Original)) {
             const int sep = m_viewerOriginalKey.indexOf(QLatin1Char('|'));
             if (sep > 0)
                 cancelAssetFromSource(m_viewerOriginalKey.left(sep), m_viewerOriginalKey.mid(sep + 1),
@@ -2192,7 +2212,8 @@ void Backend::noteViewerPhoto(bool userStep) {
 // too big to fetch on a guess.
 void Backend::readViewerNeighboursAhead() {
     const auto current = currentViewerLightAsset();
-    if (!current || !m_imageProvider || !m_mapViewerAssets.isEmpty())
+    // A slideshow reads its own next photo ahead, at the screen's size.
+    if (!current || !m_imageProvider || !m_mapViewerAssets.isEmpty() || m_slideshowRunning)
         return;
     QVector<ThumbImageProvider::DisplayPrefetch> neighbours;
     // The way the user is stepping first: with large images only that one fits.
@@ -2359,6 +2380,72 @@ void Backend::stepViewer(int delta) {
         emit scrollToRowRequested(row);
 }
 
+QVariantMap Backend::viewerAssetAt(int index) const {
+    if (!m_viewerOpen)
+        return {};
+    if (!m_mapViewerAssets.isEmpty()) {
+        if (index < 0 || index >= m_mapViewerAssets.size())
+            return {};
+        return lightAssetToViewerMap(m_mapViewerAssets.at(index));
+    }
+    return m_rowModel.isLoaded(index) ? m_rowModel.assetAt(index) : QVariantMap();
+}
+
+int Backend::slideshowIntervalMs() const {
+    return qRound(m_config.value(QStringLiteral("slideshow.interval_s")).toDouble() * 1000);
+}
+
+void Backend::startSlideshow() {
+    if (m_slideshowRunning)
+        return;
+    // Set first, so the viewer opened below never starts fetching a video's clip.
+    m_slideshowRunning = true;
+    m_slideshowOpenedViewer = !m_viewerOpen;
+    if (m_slideshowOpenedViewer) {
+        // Where Return would open the viewer; no history step, as the slideshow isn't a place.
+        // A focused photo not read from the catalog yet (just after End) can't start one.
+        const int start = m_focusedIndex >= 0 ? m_focusedIndex : 0;
+        if (m_activeView == QLatin1String("map") || !m_rowModel.isLoaded(start)) {
+            m_slideshowRunning = false;
+            return;
+        }
+        openViewerAt(start);
+    } else {
+        // The slideshow shows the display image: a zoomed photo's original isn't needed, nor
+        // the viewer's read-ahead.
+        resetViewerZoomFetch();
+        dropViewerReadAhead();
+        emit viewerOriginalChanged();
+        clearViewerMedia(true);
+    }
+    if (!m_opts.idlePortalService.isEmpty()) {
+        m_idleInhibitor = std::make_unique<IdleInhibitor>(QDBusConnection::sessionBus(), m_opts.idlePortalService,
+                                                          tr("Slideshow"));
+    }
+    emit slideshowChanged();
+}
+
+void Backend::stopSlideshow(const QString &notice) {
+    if (!m_slideshowRunning)
+        return;
+    if (m_slideshowOpenedViewer) {
+        closeViewer(); // the grid already follows the photo the slideshow stopped on
+    } else {
+        endSlideshow();
+        prepareViewerMedia();
+    }
+    if (!notice.isEmpty())
+        setNotice(notice);
+}
+
+void Backend::endSlideshow() {
+    if (!m_slideshowRunning)
+        return;
+    m_slideshowRunning = false;
+    m_idleInhibitor.reset(); // releases the inhibition, also one the portal hasn't granted yet
+    emit slideshowChanged();
+}
+
 QString Backend::resolveVideoFile(const LightAsset &asset) const {
     if (asset.sourceId == QLatin1String("upload")) // still waiting to upload: play the file itself
         return m_uploads->pathForAsset(asset.assetId);
@@ -2380,7 +2467,9 @@ void Backend::cancelViewerVideoRequest() {
         return;
     if (m_icloudSource)
         m_icloudSource->cancelVideoStream();
-    cancelAssetFromSource(m_waitingVideoSourceId, m_waitingVideoAssetId, CacheTier::Video);
+    // A copy or drag-out of the same video still wants the download.
+    if (!transferWaitsFor(m_waitingVideoSourceId + QLatin1Char('|') + m_waitingVideoAssetId, CacheTier::Video))
+        cancelAssetFromSource(m_waitingVideoSourceId, m_waitingVideoAssetId, CacheTier::Video);
     m_waitingVideoKey.clear();
     m_waitingVideoSourceId.clear();
     m_waitingVideoAssetId.clear();
@@ -2415,6 +2504,8 @@ void Backend::cancelActiveViewportThumbs() {
 
 void Backend::prepareViewerMedia() {
     clearViewerMedia(true);
+    if (m_slideshowRunning) // a slideshow shows the still: no clip to play or fetch
+        return;
     const auto maybeAsset = currentViewerLightAsset();
     if (!maybeAsset)
         return;
@@ -3846,6 +3937,7 @@ QVariantList Backend::settings() const {
             {QStringLiteral("value"), m_config.value(setting.id)},
             {QStringLiteral("defaultValue"), setting.defaultValue},
             {QStringLiteral("min"), setting.min},
+            {QStringLiteral("max"), setting.max},
             {QStringLiteral("live"), setting.live},
             {QStringLiteral("lockedBy"), locked ? QString::fromLatin1(setting.env) : QString()},
         };

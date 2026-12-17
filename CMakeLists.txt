@@ -5,6 +5,10 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
+# rcc compresses a file only when that saves at least 70%, so most QML files and the
+# translations were stored as plain text. Text compresses by about two thirds: worth it.
+set(chitra_rcc_options --threshold 20)
+set(CMAKE_AUTORCC_OPTIONS ${chitra_rcc_options})
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
@@ -64,12 +68,14 @@ target_compile_definitions(chitra_core PUBLIC
 # Schema migrations (F0.3): share/migrations/*.sql is the single source; it is
 # embedded as :/migrations/* here and shipped to chitra-sync as package data.
 file(GLOB chitra_migrations CONFIGURE_DEPENDS share/migrations/*.sql)
-qt_add_resources(chitra_core chitra_migrations PREFIX /migrations BASE share/migrations FILES ${chitra_migrations})
+qt_add_resources(chitra_core chitra_migrations PREFIX /migrations BASE share/migrations FILES ${chitra_migrations}
+  OPTIONS ${chitra_rcc_options})
 
 # Translations: src/i18n/*.json are embedded as :/i18n/<code>.json so adding a
 # language needs no resource-file edit.
 file(GLOB chitra_i18n CONFIGURE_DEPENDS src/i18n/*.json)
-qt_add_resources(chitra_core chitra_i18n PREFIX /i18n BASE src/i18n FILES ${chitra_i18n})
+qt_add_resources(chitra_core chitra_i18n PREFIX /i18n BASE src/i18n FILES ${chitra_i18n}
+  OPTIONS ${chitra_rcc_options})
 
 # Offline world basemap (Natural Earth 1:10m): embedded uncompressed in .rodata so
 # it is demand-paged (0 startup RSS), supports random-access tile reads without

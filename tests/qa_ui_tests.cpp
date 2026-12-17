@@ -1280,6 +1280,91 @@ for line in sys.stdin:
     return file;
 }
 
+// F1.18 slideshow fixture: six iCloud photos on one day, newest first. s2's display image is
+// corrupt, s3 is a video whose still is blue, s4 a Live Photo with its clip on disk, and s5
+// wraps round to s0. Each photo is 1-coloured, so a pixel names it. The interval is long
+// enough never to pass by itself: tests trigger the timer instead.
+const QColor kSlideRed("#d02040"), kSlideGreen("#20a050"), kSlideBlue("#2050d0"), kSlideAmber("#c88a20"),
+    kSlidePurple("#8040c0");
+
+bool writeSlideshowConfig(const QString &rootDir) {
+    return QDir().mkpath(QDir(rootDir).filePath("config/chitra"))
+        && writeFile(QDir(rootDir).filePath("config/chitra/config.toml"), "[slideshow]\ninterval_s = 600\n");
+}
+
+QByteArray solidPngBytes(const QColor &color, int w = 160, int h = 120) {
+    QImage img(w, h, QImage::Format_RGB32);
+    img.fill(color);
+    QByteArray out;
+    QBuffer buffer(&out);
+    buffer.open(QIODevice::WriteOnly);
+    img.save(&buffer, "PNG");
+    return out;
+}
+
+chitra::LightAsset slideshowAsset(int i, quint8 flags = chitra::FlagNone) {
+    chitra::LightAsset a;
+    a.sourceId = "icloud";
+    a.assetId = QStringLiteral("s%1").arg(i);
+    a.filename = a.assetId + (flags & chitra::FlagVideo ? ".MOV" : ".PNG");
+    a.localDay = 20261210;
+    a.captureEpochMs = QDateTime(QDate(2026, 12, 10), QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch() - i * 1000;
+    a.width = 160;
+    a.height = 120;
+    a.flags = flags;
+    return a;
+}
+
+bool seedSlideshowCatalog(const QString &dataDir, const QString &rootDir) {
+    chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+    if (!db.open() || !db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}) || !writeSlideshowConfig(rootDir))
+        return false;
+    QVector<chitra::LightAsset> assets;
+    QHash<QString, QString> files;
+    const QList<QColor> colors = {kSlideRed, kSlideGreen, QColor(), kSlideBlue, kSlideAmber, kSlidePurple};
+    for (int i = 0; i < colors.size(); ++i) {
+        assets << slideshowAsset(i, i == 3 ? quint8(chitra::FlagVideo) : i == 4 ? quint8(chitra::FlagLivePhoto) : quint8(0));
+        const QString path = QDir(rootDir).filePath(assets.last().filename);
+        // s4 is portrait among landscape photos, so a crossfade into it has sides to fade.
+        const QByteArray bytes = i == 2 ? QByteArray("not an image") : i == 3 ? QByteArray("fake-mov")
+            : i == 4 ? solidPngBytes(colors.at(i), 60, 120) : solidPngBytes(colors.at(i));
+        if (!writeFile(path, bytes))
+            return false;
+        files.insert(assets.last().assetId, path);
+    }
+    if (!fixtures::seedAssets(db, "icloud", assets, files))
+        return false;
+    // The video's still, and the Live Photo's clip: what the viewer would play.
+    chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
+    return !cache.storeBytes("icloud|s3", chitra::CacheTier::Display, "png", solidPngBytes(kSlideBlue)).isEmpty()
+        && !cache.storeBytes("icloud|s3", chitra::CacheTier::Thumb, "png", solidPngBytes(kSlideBlue)).isEmpty()
+        && !cache.storeBytes("icloud|s4", chitra::CacheTier::Video, "mov", "fake-live-mov").isEmpty()
+        && execCatalog(dataDir, "UPDATE assets SET is_live_photo = 1 WHERE asset_id = 's4';");
+}
+
+// The slideshow the window has open, if any.
+QObject *slideshowPopup(QQuickItem *root) {
+    auto *loader = named(root, "slideshowLoader");
+    return loader ? loader->property("item").value<QObject *>() : nullptr;
+}
+
+// Whether c lies on the line from a to b (a crossfade's frame), within tol per channel.
+bool isBlendOf(const QColor &c, const QColor &a, const QColor &b, int tol = 14) {
+    double best = 1e9;
+    for (int step = 0; step <= 100; ++step) {
+        const double t = step / 100.0;
+        const double dr = c.red() - (a.red() + t * (b.red() - a.red()));
+        const double dg = c.green() - (a.green() + t * (b.green() - a.green()));
+        const double db = c.blue() - (a.blue() + t * (b.blue() - a.blue()));
+        best = std::min(best, std::max({std::abs(dr), std::abs(dg), std::abs(db)}));
+    }
+    return best <= tol;
+}
+
+bool sameColor(const QColor &a, const QColor &b, int tol = 14) {
+    return isBlendOf(a, b, b, tol);
+}
+
 class QaUiTests : public QObject {
     Q_OBJECT
 
@@ -3435,6 +3520,22 @@ private slots:
         settle(ui.window);
         QVERIFY(named(ui.root, "settingToggle_viewer.videos_start_muted")->isVisible());
         QVERIFY(ui.snapshot("preferences-viewer"));
+        QVERIFY(sheet->setProperty("sectionIndex", 0));
+        settle(ui.window);
+
+        // Slideshow (F1.18): the interval, 5 s by default, applies at once and saves.
+        QVERIFY(sheet->setProperty("sectionIndex", sectionCount - 1));
+        settle(ui.window);
+        auto *interval = named(ui.root, "settingNumber_slideshow.interval_s");
+        QVERIFY(interval && interval->isVisible());
+        QVERIFY(!named(ui.root, "settingRestartNote_slideshow.interval_s")->isVisible());
+        QCOMPARE(interval->property("value").toInt(), 5);
+        QCOMPARE(ui.backend->slideshowIntervalMs(), 5000);
+        QVERIFY(ui.snapshot("preferences-slideshow"));
+        QVERIFY(interval->setProperty("value", 8));
+        QMetaObject::invokeMethod(interval, "valueModified");
+        QTRY_COMPARE(ui.backend->slideshowIntervalMs(), 8000);
+        QTRY_VERIFY(saved().contains("[slideshow]\ninterval_s = 8"));
         QVERIFY(sheet->setProperty("sectionIndex", 0));
         settle(ui.window);
 
@@ -9403,6 +9504,390 @@ private slots:
 
     // #177 / Q25: fast cached opens stay quiet; slow photos keep the center clear, preserve the
     // current item's preview fitted and centered, and show one compact bottom-trailing corner status.
+    // F1.18: Shift+S plays the view fullscreen from the focused photo, in the grid's order, and
+    // Esc puts the window, focus and grid back, on the last photo shown. Each photo appears
+    // only once decoded, crossfading from the one before; a photo that can't load is
+    // skipped; a video and a Live Photo show their still without playing; Left/Right step,
+    // Space pauses, the end wraps round, and the window's other shortcuts wait. Time is the
+    // test's: it fires the interval itself.
+    void slideshowPlaysTheViewAndRestoresTheWindow() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("slideshow", "en", false, seedSlideshowCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 6);
+        QTRY_VERIFY(ui.visibleTile("icloud|s1"));
+        click(ui.window, ui.visibleTile("icloud|s1"));
+        QTRY_COMPARE(ui.backend->focusedIndex(), 1);
+        QPointer<QQuickItem> focusBefore = ui.window->activeFocusItem();
+        QVERIFY(focusBefore);
+        const QWindow::Visibility visibilityBefore = ui.window->visibility();
+        QVERIFY(visibilityBefore != QWindow::FullScreen);
+        const bool sidebarBefore = ui.window->property("sidebarOpen").toBool();
+        QVERIFY(!slideshowPopup(ui.root)); // nothing loaded until asked
+
+        auto centre = [&] {
+            const QImage frame = ui.window->grabWindow();
+            return frame.pixelColor(frame.width() / 2, frame.height() / 2);
+        };
+        auto shownKey = [&] { return slideshowPopup(ui.root)->property("shownKey").toString(); };
+        auto settled = [&](const QString &key, const QColor &color) {
+            QObject *show = slideshowPopup(ui.root);
+            return show && show->property("shownKey").toString() == key && !show->property("fading").toBool()
+                && ui.backend->viewerAsset().value("compositeKey").toString() == key && sameColor(centre(), color);
+        };
+        auto fireInterval = [&] {
+            QObject *timer = slideshowPopup(ui.root)->property("timer").value<QObject *>();
+            QVERIFY(timer);
+            QVERIFY(QMetaObject::invokeMethod(timer, "triggered"));
+        };
+
+        pressKey(ui.window, Qt::Key_S, Qt::ShiftModifier);
+        QTRY_VERIFY(slideshowPopup(ui.root));
+        QObject *show = slideshowPopup(ui.root);
+        QVERIFY(ui.backend->slideshowRunning());
+        QCOMPARE(ui.window->visibility(), QWindow::FullScreen);
+        QCOMPARE(ui.window->property("sidebarOpen").toBool(), sidebarBefore); // S didn't fire too
+        auto *content = show->property("contentItem").value<QQuickItem *>();
+        QVERIFY(content);
+        auto *accessible = QAccessible::queryAccessibleInterface(content);
+        QVERIFY(accessible);
+        QCOMPARE(accessible->text(QAccessible::Name), QString("Slideshow"));
+        QVERIFY(!accessible->text(QAccessible::Description).isEmpty());
+        QTRY_VERIFY2(settled("icloud|s1", kSlideGreen), qPrintable(centre().name()));
+        // The viewer under it decodes nothing: the slideshow draws the photo.
+        QCOMPARE(named(ui.root, "viewerImage")->property("source").toUrl(), QUrl());
+        QVERIFY(ui.snapshot("green"));
+
+        // The interval passes: s2 can't load, so the video s3's still crossfades in. Every
+        // frame on the way is green, blue or a blend of the two.
+        show->setProperty("fadeMs", 1500);
+        fireInterval();
+        int blends = 0;
+        QElapsedTimer guard;
+        guard.start();
+        while (!settled("icloud|s3", kSlideBlue) && guard.elapsed() < 10000) {
+            const QColor c = centre();
+            QVERIFY2(isBlendOf(c, kSlideGreen, kSlideBlue), qPrintable(c.name()));
+            if (!sameColor(c, kSlideGreen) && !sameColor(c, kSlideBlue))
+                ++blends;
+            QTest::qWait(16);
+        }
+        QVERIFY2(settled("icloud|s3", kSlideBlue), qPrintable(shownKey() + " " + centre().name()));
+        QVERIFY(blends > 0);
+        QCOMPARE(ui.backend->viewerIndex(), 3);
+        QVERIFY(ui.backend->viewerMediaUrl().isEmpty());
+        QVERIFY(!named(ui.root, "videoPlayerLoader")->property("item").value<QObject *>());
+
+        // Right steps to the Live Photo s4, without playing its clip. It is portrait: beside it
+        // the blue photo fades to black with the rest of it, rather than staying until the end.
+        pressKey(ui.window, Qt::Key_Right);
+        int sideBlends = 0;
+        guard.restart();
+        while (!settled("icloud|s4", kSlideAmber) && guard.elapsed() < 10000) {
+            const QImage frame = ui.window->grabWindow();
+            const QColor side = frame.pixelColor(frame.width() / 10, frame.height() / 2);
+            QVERIFY2(isBlendOf(side, kSlideBlue, Qt::black), qPrintable(side.name()));
+            if (!sameColor(side, kSlideBlue) && !sameColor(side, Qt::black))
+                ++sideBlends;
+            QTest::qWait(16);
+        }
+        QVERIFY2(settled("icloud|s4", kSlideAmber), qPrintable(shownKey() + " " + centre().name()));
+        QVERIFY(sideBlends > 0);
+        // The software renderer draws a fading layer's empty areas dark anyway, so it can't
+        // tell whether each photo has its matte; check that directly.
+        for (const char *name : {"slideshowLayerA", "slideshowLayerB"})
+            QCOMPARE(named(ui.root, name)->property("color").value<QColor>(), QColor(Qt::black));
+        {
+            const QImage frame = ui.window->grabWindow();
+            QVERIFY(sameColor(frame.pixelColor(frame.width() / 10, frame.height() / 2), Qt::black));
+        }
+        show->setProperty("fadeMs", 0);
+        QVERIFY(ui.backend->viewerMediaUrl().isEmpty());
+        QVERIFY(!ui.backend->viewerLivePlaying());
+        pressKey(ui.window, Qt::Key_Left);
+        QTRY_VERIFY2(settled("icloud|s3", kSlideBlue), qPrintable(centre().name()));
+        pressKey(ui.window, Qt::Key_Left); // skips s2 on the way back too
+        QTRY_VERIFY2(settled("icloud|s1", kSlideGreen), qPrintable(centre().name()));
+        pressKey(ui.window, Qt::Key_Right);
+        QTRY_VERIFY2(settled("icloud|s3", kSlideBlue), qPrintable(centre().name()));
+
+        // Space pauses and resumes the interval.
+        auto *timer = show->property("timer").value<QObject *>();
+        QVERIFY(timer->property("running").toBool());
+        pressKey(ui.window, Qt::Key_Space);
+        QVERIFY(show->property("paused").toBool());
+        QVERIFY(!timer->property("running").toBool());
+        auto *pausedPill = named(content, "slideshowPaused");
+        QVERIFY(pausedPill && pausedPill->isVisible());
+        pressKey(ui.window, Qt::Key_Space);
+        QVERIFY(!show->property("paused").toBool());
+        QVERIFY(timer->property("running").toBool());
+
+        // The window's own shortcuts wait while it runs, the grid's jumps, selection and
+        // Go to Date included.
+        const int viewerBefore = ui.backend->viewerIndex();
+        pressKey(ui.window, Qt::Key_S);
+        pressKey(ui.window, Qt::Key_I);
+        pressKey(ui.window, Qt::Key_G);
+        pressKey(ui.window, Qt::Key_G);
+        pressKey(ui.window, Qt::Key_G, Qt::ShiftModifier);
+        pressKey(ui.window, Qt::Key_BracketLeft);
+        pressKey(ui.window, Qt::Key_BracketRight);
+        pressKey(ui.window, Qt::Key_A, Qt::ControlModifier);
+        pressKey(ui.window, Qt::Key_G, Qt::ControlModifier);
+        QCOMPARE(ui.window->property("sidebarOpen").toBool(), sidebarBefore);
+        QVERIFY(ui.backend->slideshowRunning());
+        QCOMPARE(shownKey(), QString("icloud|s3"));
+        QCOMPARE(ui.backend->viewerIndex(), viewerBefore);
+        QCOMPARE(ui.backend->focusedIndex(), viewerBefore);
+        QCOMPARE(ui.backend->selectedCount(), 0);
+        QVERIFY(!ui.window->property("goToDateSheet").value<QObject *>()
+                || !ui.window->property("goToDateSheet").value<QObject *>()->property("visible").toBool());
+
+        // On to the end, and round to the start.
+        fireInterval();
+        QTRY_VERIFY2(settled("icloud|s4", kSlideAmber), qPrintable(centre().name()));
+        fireInterval();
+        QTRY_VERIFY2(settled("icloud|s5", kSlidePurple), qPrintable(centre().name()));
+        fireInterval();
+        QTRY_VERIFY2(settled("icloud|s0", kSlideRed), qPrintable(centre().name()));
+
+        // Esc: the window as it was, focus back, and the grid on the last photo shown.
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!slideshowPopup(ui.root));
+        QVERIFY(!ui.backend->slideshowRunning());
+        QVERIFY(!ui.backend->viewerOpen());
+        QCOMPARE(ui.window->visibility(), visibilityBefore);
+        QCOMPARE(ui.backend->focusedIndex(), 0);
+        QTRY_COMPARE(ui.window->activeFocusItem(), focusBefore.data());
+        ui.verifyTileRenderedColor("icloud|s0", isRedPixel, "red s0 tile");
+        // The grid's keys work again.
+        pressKey(ui.window, Qt::Key_Right);
+        QTRY_COMPARE(ui.backend->focusedIndex(), 1);
+
+        // Years and Months show summaries, not the photos a slideshow would play: it stays off.
+        for (const auto &[key, granularity] : {std::pair{Qt::Key_1, "years"}, std::pair{Qt::Key_2, "months"}}) {
+            pressKey(ui.window, key);
+            QTRY_COMPARE(ui.backend->gridGranularity(), QString(granularity));
+            pressKey(ui.window, Qt::Key_S, Qt::ShiftModifier);
+            QTest::qWait(50);
+            QVERIFY(!ui.backend->slideshowRunning());
+        }
+        pressKey(ui.window, Qt::Key_3);
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("days"));
+        pressKey(ui.window, Qt::Key_S, Qt::ShiftModifier);
+        QTRY_VERIFY(ui.backend->slideshowRunning());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->slideshowRunning());
+    }
+
+    // F1.18: a slideshow where nothing can be shown ends at once and says why, rather than
+    // trying the same photos forever. Preferences offers its interval.
+    void slideshowOfNothingShowableEndsAndSaysWhy() {
+        UiHarness ui;
+        QVERIFY(ui.init("slideshow-empty", "en", false, [](const QString &dataDir, const QString &rootDir) {
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open() || !db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0})
+                || !writeSlideshowConfig(rootDir))
+                return false;
+            const QString broken = QDir(rootDir).filePath("broken.png");
+            // Two photos whose display image is corrupt, one not downloaded while offline.
+            return writeFile(broken, "not an image")
+                && fixtures::seedAssets(db, "icloud", {slideshowAsset(0), slideshowAsset(1), slideshowAsset(2)},
+                                        {{"s0", broken}, {"s1", broken}});
+        }));
+        QTRY_COMPARE(ui.backend->totalCount(), 3);
+        const QWindow::Visibility visibilityBefore = ui.window->visibility();
+        pressKey(ui.window, Qt::Key_S, Qt::ShiftModifier);
+        QTRY_VERIFY(!ui.backend->slideshowRunning());
+        QTRY_VERIFY(!slideshowPopup(ui.root));
+        QVERIFY(!ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->noticeMessage(), QString("None of these photos can be shown right now."));
+        QCOMPARE(ui.window->visibility(), visibilityBefore);
+
+        const QVariantList settings = ui.backend->settings();
+        const auto interval = std::find_if(settings.cbegin(), settings.cend(), [](const QVariant &v) {
+            return v.toMap().value("id").toString() == "slideshow.interval_s";
+        });
+        QVERIFY(interval != settings.cend());
+        QCOMPARE(interval->toMap().value("value").toDouble(), 600.0);
+        QCOMPARE(ui.backend->slideshowIntervalMs(), 600000);
+    }
+
+    // F1.18 (#325 review): when every other photo fails, the one on screen stays, and the
+    // slideshow looks again each interval, so a photo that becomes readable is shown.
+    void slideshowFindsAPhotoThatComesBack() {
+        UiHarness ui;
+        QString broken;
+        QVERIFY(ui.init("slideshow-retry", "en", false, [&](const QString &dataDir, const QString &rootDir) {
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open() || !db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0})
+                || !writeSlideshowConfig(rootDir))
+                return false;
+            const QString red = QDir(rootDir).filePath("red.png");
+            const QString source = QDir(rootDir).filePath("s1.png");
+            broken = QDir(rootDir).filePath("cache/" + chitra::CacheManager::shardedRelPath(
+                                                 chitra::CacheTier::Display, "icloud|s1", "png"));
+            return writeFile(red, solidPngBytes(kSlideRed)) && writeFile(source, "not an image")
+                && fixtures::seedAssets(db, "icloud", {slideshowAsset(0), slideshowAsset(1)},
+                                        {{"s0", red}, {"s1", source}});
+        }));
+        QTRY_COMPARE(ui.backend->totalCount(), 2);
+        ui.backend->setFocusedIndex(0);
+        auto centre = [&] {
+            const QImage frame = ui.window->grabWindow();
+            return frame.pixelColor(frame.width() / 2, frame.height() / 2);
+        };
+        pressKey(ui.window, Qt::Key_S, Qt::ShiftModifier);
+        QTRY_VERIFY(slideshowPopup(ui.root));
+        QObject *show = slideshowPopup(ui.root);
+        QTRY_VERIFY2(show->property("shownKey").toString() == "icloud|s0" && sameColor(centre(), kSlideRed),
+                     qPrintable(centre().name()));
+        // s1 failed: s0 stays, and nothing is loading.
+        QTRY_VERIFY(!show->property("fading").toBool() && show->property("candidateIndex").toInt() == -1);
+        QVERIFY(ui.backend->slideshowRunning());
+        auto *timer = show->property("timer").value<QObject *>();
+        QVERIFY(timer->property("running").toBool());
+
+        QVERIFY(QFile::exists(broken));
+        QVERIFY(writeFile(broken, solidPngBytes(kSlideGreen))); // its display image is repaired
+        QVERIFY(QMetaObject::invokeMethod(timer, "triggered"));
+        QTRY_VERIFY2(show->property("shownKey").toString() == "icloud|s1" && !show->property("fading").toBool()
+                         && sameColor(centre(), kSlideGreen),
+                     qPrintable(centre().name()));
+        QCOMPARE(ui.backend->viewerAsset().value("compositeKey").toString(), QString("icloud|s1"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!slideshowPopup(ui.root));
+    }
+
+    // F1.18: the slideshow never shows a half-loaded photo. While the next one downloads, the
+    // interval passing leaves the one on screen (no thumbnail, no blank); it moves on once the
+    // download lands.
+    void slideshowHoldsThePhotoUntilTheNextIsReady() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        const QString gate = ui.dir.filePath("release-s1.flag");
+        const QString asked = ui.dir.filePath("asked-s1.flag");
+        const QString greenPath = ui.dir.filePath("green.png");
+        QVERIFY(writeFile(greenPath, solidPngBytes(kSlideGreen)));
+        const auto js = [](const QString &s) {
+            return QString::fromUtf8(QJsonDocument(QJsonArray{s}).toJson(QJsonDocument::Compact)).mid(1).chopped(1);
+        };
+        // Answers display requests for s1 only once the test creates the gate file.
+        const QString mock = ui.dir.filePath("mock-held-display.py");
+        QVERIFY(writeFile(mock, QStringLiteral(
+            "#!/usr/bin/env python3\n"
+            "import json, pathlib, shutil, sys, threading, time\n"
+            "cache_dir = pathlib.Path(sys.argv[sys.argv.index('--cache-dir') + 1])\n"
+            "gate, asked, green = pathlib.Path(%1), pathlib.Path(%2), pathlib.Path(%3)\n"
+            "lock = threading.Lock()\n"
+            "def emit(o):\n"
+            "    with lock:\n"
+            "        sys.stdout.write(json.dumps(o) + '\\n')\n"
+            "        sys.stdout.flush()\n"
+            "def deliver():\n"
+            "    asked.touch()\n"
+            "    for _ in range(1500):\n"
+            "        if gate.exists():\n"
+            "            break\n"
+            "        time.sleep(0.02)\n"
+            "    rel = 'display/00/00/s1.png'\n"
+            "    (cache_dir / rel).parent.mkdir(parents=True, exist_ok=True)\n"
+            "    shutil.copyfile(green, cache_dir / rel)\n"
+            "    emit({'event': 'asset_ready', 'source_id': 'icloud', 'asset_id': 's1', 'tier': 'display',\n"
+            "          'cache_key': 'icloud|s1', 'rel_path': rel})\n"
+            "for raw in sys.stdin:\n"
+            "    msg = json.loads(raw.strip() or '{}')\n"
+            "    cmd = msg.get('cmd')\n"
+            "    if cmd == 'hello':\n"
+            "        emit({'event': 'hello', 'protocol': 6})\n"
+            "    elif cmd == 'auth_resume':\n"
+            "        emit({'event': 'auth_state', 'state': 'authenticated'})\n"
+            "    elif cmd == 'sync_start':\n"
+            "        emit({'event': 'sync_progress', 'phase': 'idle', 'synced': 3, 'total': 3})\n"
+            "    elif cmd == 'fetch_assets' and msg.get('tier') == 'display' and 's1' in msg.get('asset_ids', []):\n"
+            "        threading.Thread(target=deliver, daemon=True).start()\n"
+            "    elif cmd == 'shutdown':\n"
+            "        emit({'event': 'shutdown', 'ok': True})\n"
+            "        break\n").arg(js(gate), js(asked), js(greenPath)).toUtf8()));
+        QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+
+        QVERIFY(ui.init("slideshow-hold", "en", false, [](const QString &dataDir, const QString &rootDir) {
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open() || !db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0})
+                || !writeSlideshowConfig(rootDir))
+                return false;
+            const QString red = QDir(rootDir).filePath("red.png");
+            const QString blue = QDir(rootDir).filePath("blue.png");
+            // s1 isn't downloaded yet; its thumbnail is amber, so a frame showing it is caught.
+            chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
+            return writeFile(red, solidPngBytes(kSlideRed)) && writeFile(blue, solidPngBytes(kSlideBlue))
+                && fixtures::seedAssets(db, "icloud", {slideshowAsset(0), slideshowAsset(1), slideshowAsset(2)},
+                                        {{"s0", red}, {"s2", blue}})
+                && !cache.storeBytes("icloud|s1", chitra::CacheTier::Thumb, "png", solidPngBytes(kSlideAmber)).isEmpty();
+        }, mock, true));
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        QTRY_COMPARE(ui.backend->totalCount(), 3);
+        ui.backend->setFocusedIndex(0);
+
+        auto centre = [&] {
+            const QImage frame = ui.window->grabWindow();
+            return frame.pixelColor(frame.width() / 2, frame.height() / 2);
+        };
+        auto shown = [&] { return slideshowPopup(ui.root)->property("shownKey").toString(); };
+        pressKey(ui.window, Qt::Key_S, Qt::ShiftModifier);
+        QTRY_VERIFY(slideshowPopup(ui.root));
+        QTRY_VERIFY2(shown() == "icloud|s0" && sameColor(centre(), kSlideRed), qPrintable(centre().name()));
+        QTRY_VERIFY(QFile::exists(asked)); // s1 is on its way
+
+        QVERIFY(QMetaObject::invokeMethod(slideshowPopup(ui.root)->property("timer").value<QObject *>(), "triggered"));
+        for (int frame = 0; frame < 10; ++frame) {
+            QTest::qWait(20);
+            QVERIFY2(sameColor(centre(), kSlideRed), qPrintable(centre().name()));
+            QCOMPARE(shown(), QString("icloud|s0"));
+            QCOMPARE(ui.backend->viewerAsset().value("compositeKey").toString(), QString("icloud|s0"));
+        }
+
+        // Paused while s1 loads: it doesn't appear when it lands, only after the interval
+        // that runs again on resuming.
+        QObject *show = slideshowPopup(ui.root);
+        pressKey(ui.window, Qt::Key_Space);
+        QVERIFY(show->property("paused").toBool());
+        QVERIFY(writeFile(gate, "go"));
+        const auto s1Ready = [&] {
+            for (const char *name : {"slideshowLayerA", "slideshowLayerB"}) {
+                QQuickItem *layer = named(ui.root, name);
+                if (layer && layer->property("assetKey").toString() == "icloud|s1"
+                    && layer->property("status").toInt() == 1 /* Image.Ready */)
+                    return true;
+            }
+            return false;
+        };
+        QTRY_VERIFY(s1Ready());
+        for (int frame = 0; frame < 5; ++frame) {
+            QTest::qWait(20);
+            QVERIFY2(sameColor(centre(), kSlideRed), qPrintable(centre().name()));
+            QCOMPARE(shown(), QString("icloud|s0"));
+        }
+        pressKey(ui.window, Qt::Key_Space);
+        QVERIFY(!show->property("paused").toBool());
+        QCOMPARE(shown(), QString("icloud|s0"));
+        QVERIFY(QMetaObject::invokeMethod(show->property("timer").value<QObject *>(), "triggered"));
+        QTRY_VERIFY2(shown() == "icloud|s1" && !slideshowPopup(ui.root)->property("fading").toBool()
+                         && sameColor(centre(), kSlideGreen),
+                     qPrintable(centre().name()));
+        QCOMPARE(ui.backend->viewerAsset().value("compositeKey").toString(), QString("icloud|s1"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!slideshowPopup(ui.root));
+        QCOMPARE(ui.backend->focusedIndex(), 1);
+    }
+
     void viewerCornerStatusQuietFastAndSlowPhotos() {
         UiHarness ui;
         const auto failureShot = qScopeGuard([&] {
@@ -9426,7 +9911,7 @@ private slots:
         };
         const QByteArray script = QStringLiteral(
             "#!/usr/bin/env python3\n"
-            "import json, pathlib, shutil, sys, threading, time\n"
+            "import json, os, pathlib, shutil, sys, threading, time\n"
             "cache_dir = pathlib.Path(sys.argv[sys.argv.index('--cache-dir') + 1])\n"
             "gates = {'slow-prev': pathlib.Path(%1), 'slow-none': pathlib.Path(%2)}\n"
             "files = {'slow-prev': pathlib.Path(%3), 'slow-none': pathlib.Path(%4)}\n"
@@ -9448,7 +9933,11 @@ private slots:
             "    rel = f'display/00/00/{aid}.png'\n"
             "    dst = cache_dir / rel\n"
             "    dst.parent.mkdir(parents=True, exist_ok=True)\n"
-            "    shutil.copyfile(files[aid], dst)\n"
+            // Atomically, as the sidecar does: the viewer's read-ahead and its own request each
+            // deliver the photo, and the second copy mustn't truncate a file being decoded.
+            "    tmp = dst.with_name(f'{dst.name}.{threading.get_ident()}.tmp')\n"
+            "    shutil.copyfile(files[aid], tmp)\n"
+            "    os.replace(tmp, dst)\n"
             "    emit({'event': 'asset_ready', 'source_id': 'icloud', 'asset_id': aid, 'tier': 'display',\n"
             "          'cache_key': f'icloud|{aid}', 'rel_path': rel})\n"
             "for raw in sys.stdin:\n"

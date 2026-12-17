@@ -14,6 +14,8 @@
         <file alias="InfoPanel.qml">InfoPanel.qml</file>
         <file alias="PreferencesSheet.qml">PreferencesSheet.qml</file>
         <file alias="GoToDateSheet.qml">GoToDateSheet.qml</file>
+        <file alias="SlideshowView.qml">SlideshowView.qml</file>
+        <file alias="slideshow.mjs">slideshow.mjs</file>
         <file>glyphs/media.ttf</file>
         <file alias="chitra.svg">../share/chitra.svg</file>
     </qresource>

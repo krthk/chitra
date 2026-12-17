@@ -670,5 +670,13 @@
   "Select every photo in the view": "تحديد كل الصور في العرض",
   "%1, %2": "%1، %2",
   "%1, favorite": "%1، مفضلة",
-  "%1, selected": "%1، محددة"
+  "%1, selected": "%1، محددة",
+  "Slideshow": "عرض الشرائح",
+  "Esc ends the slideshow, Left and Right step, Space pauses.": "يُنهي Esc عرض الشرائح، ويتنقّل السهمان الأيسر والأيمن، ويوقف Space العرض مؤقتًا.",
+  "None of these photos can be shown right now.": "لا يمكن عرض أي من هذه الصور الآن.",
+  "Paused": "متوقف مؤقتًا",
+  "Slideshow: Esc ends, ← → step, Space pauses": "عرض الشرائح: Esc للإنهاء، ← → للتنقل، Space للإيقاف المؤقت",
+  "Time per photo": "مدة كل صورة",
+  "How long each photo stays on screen in a slideshow (Shift+S).": "المدة التي تبقى فيها كل صورة على الشاشة في عرض الشرائح (Shift+S).",
+  "seconds": "ثانية"
 }

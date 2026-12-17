@@ -439,5 +439,13 @@
   "Select every photo in the view": "Vælg alle fotos i visningen",
   "%1, %2": "%1, %2",
   "%1, favorite": "%1, favorit",
-  "%1, selected": "%1, valgt"
+  "%1, selected": "%1, valgt",
+  "Slideshow": "Diasshow",
+  "Esc ends the slideshow, Left and Right step, Space pauses.": "Esc afslutter diasshowet, venstre og højre skifter billede, mellemrum sætter på pause.",
+  "None of these photos can be shown right now.": "Ingen af disse fotos kan vises lige nu.",
+  "Paused": "På pause",
+  "Slideshow: Esc ends, ← → step, Space pauses": "Diasshow: Esc afslutter, ← → skifter, mellemrum pauser",
+  "Time per photo": "Tid pr. foto",
+  "How long each photo stays on screen in a slideshow (Shift+S).": "Hvor længe hvert foto vises i et diasshow (Shift+S).",
+  "seconds": "sekunder"
 }

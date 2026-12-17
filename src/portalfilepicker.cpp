@@ -19,16 +19,6 @@ constexpr auto kPortalPath = "/org/freedesktop/portal/desktop";
 constexpr auto kFileChooserIface = "org.freedesktop.portal.FileChooser";
 constexpr auto kRequestIface = "org.freedesktop.portal.Request";
 
-// The app's own top-level window: the focused one, or the one a popup belongs to.
-QString parentWindowHandle() {
-    QWindow *window = QGuiApplication::focusWindow();
-    if (!window)
-        return {};
-    while (window->transientParent())
-        window = window->transientParent();
-    return portalParentWindow(QGuiApplication::platformName(), window->winId());
-}
-
 // No portal on the bus, or one without a file chooser backend for this desktop.
 bool noFileChooser(const QDBusError &error) {
     switch (error.type()) {
@@ -48,6 +38,15 @@ QString portalParentWindow(const QString &platformName, WId window) {
     if (platformName != QLatin1String("xcb") || window == 0)
         return {};
     return QStringLiteral("x11:%1").arg(window, 0, 16);
+}
+
+QString focusedPortalParentWindow() {
+    QWindow *window = QGuiApplication::focusWindow();
+    if (!window)
+        return {};
+    while (window->transientParent())
+        window = window->transientParent();
+    return portalParentWindow(QGuiApplication::platformName(), window->winId());
 }
 
 PortalFilePicker::PortalFilePicker(QObject *parent)
@@ -129,7 +128,7 @@ void PortalFilePicker::startRequest(const QString &method, const QString &title,
         QString::fromLatin1(kPortalPath),
         QString::fromLatin1(kFileChooserIface),
         method);
-    msg << parentWindowHandle() << title << opts;
+    msg << focusedPortalParentWindow() << title << opts;
 
     const QString expectedPath = m_pendingPath;
     auto *watcher = new QDBusPendingCallWatcher(bus.asyncCall(msg), this);
