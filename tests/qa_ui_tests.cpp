@@ -374,6 +374,29 @@ public:
     }
 };
 
+// Records every tile the QML asks for (ids look like "dark/11/1817/1568"), answering at once.
+class RecordingMapTiles : public QQuickAsyncImageProvider {
+public:
+    QStringList requested;
+
+    QQuickImageResponse *requestImageResponse(const QString &id, const QSize &) override {
+        requested.append(id);
+        auto *response = new chitra::MapTileResponse(nullptr, id);
+        const QPointer<chitra::MapTileResponse> guarded(response);
+        QMetaObject::invokeMethod(&delivery, [guarded] {
+            if (!guarded)
+                return;
+            QImage image(16, 16, QImage::Format_RGB32);
+            image.fill(QColor("#2050d0"));
+            guarded->finishWithImage(image);
+        }, Qt::QueuedConnection);
+        return response;
+    }
+
+private:
+    QObject delivery;
+};
+
 struct UiHarness {
     QTemporaryDir dir;
     QLocale oldLocale;
@@ -7150,6 +7173,94 @@ private slots:
         QCOMPARE(named(drawer, "infoFilename")->property("text").toString(), QString("IMG_4823.HEIC"));
         QCOMPARE(title->property("text").toString(), QString("Inokashira"));
         QVERIFY(ui.snapshot("switched"));
+    }
+
+    // The drawer's map asks only for the tiles around the photo's real position: never a tile for a
+    // position that is half old, half new while a switch updates the origin one axis at a time.
+    void infoDrawerMapRequestsOnlyTilesAroundThePhoto() {
+        UiHarness ui;
+        QVERIFY(ui.init("info-map-tiles", "en", false, [](const QString &dataDir, const QString &rootDir) {
+            if (!seedInfoCatalog(dataDir, rootDir))
+                return false;
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            return db.open() && db.setAssetLocation("icloud", "info-2", 35.6762, 139.6503);
+        }));
+        ui.backend->detachMapTileProvider();
+        ui.engine.removeImageProvider("maptile");
+        auto *tiles = new RecordingMapTiles;
+        ui.engine.addImageProvider("maptile", tiles);
+
+        click(ui.window, ui.visibleTile("icloud|info-0"));
+        ui.backend->info()->toggle();
+        QTRY_VERIFY(named(ui.root, "infoPanel"));
+        auto *drawer = named(ui.root, "infoPanel");
+        auto *gps = named(drawer, "infoGps");
+        auto *map = named(drawer, "infoMap");
+        QVERIFY(gps && map);
+        const auto gpsText = [&] { return gps->property("text").toString(); };
+        QTRY_VERIFY(map->isVisible());
+        const QString lisbonGps = gpsText();
+        QTRY_VERIFY(map->isVisible() && map->width() > 200);
+
+        // The tiles the drawer draws for a spot: zoom 11, 3 x 2 around it, those in view.
+        const auto expectedAround = [&](double lat, double lon) {
+            const int n = 2048;
+            const double ox = (lon + 180) / 360 * n * 256 - map->width() / 2;
+            const double rad = lat * M_PI / 180;
+            const double oy = (1 - std::log(std::tan(rad) + 1 / std::cos(rad)) / M_PI) / 2 * n * 256 - map->height() / 2;
+            QSet<QString> ids;
+            for (int i = 0; i < 6; ++i) {
+                const int tx = int(std::floor(ox / 256)) + i % 3;
+                const int ty = int(std::floor(oy / 256)) + i / 3;
+                if (ty >= 0 && ty < n && tx * 256 - ox < map->width())
+                    ids.insert(QStringLiteral("dark/11/%1/%2").arg(((tx % n) + n) % n).arg(ty));
+            }
+            return ids;
+        };
+        const QSet<QString> lisbon = expectedAround(38.7139, -9.1334);
+        const QSet<QString> tokyo = expectedAround(35.6762, 139.6503);
+        QCOMPARE(lisbon.size(), 4);
+        QCOMPARE(tokyo.size(), 4);
+        const auto requestedSet = [&] { return QSet<QString>(tiles->requested.begin(), tiles->requested.end()); };
+        const auto settle = [&] {
+            // Let queued requests and image deliveries run out, then look again.
+            QTest::qWait(0);
+            for (int i = 0; i < 5; ++i)
+                QCoreApplication::processEvents();
+        };
+
+        // Opening the map requests the 4 tiles around Lisbon, each once.
+        settle();
+        QCOMPARE(requestedSet(), lisbon);
+        QCOMPARE(tiles->requested.size(), lisbon.size());
+
+        // One switch to Tokyo: exactly the 4 tiles around Tokyo, none for a half-moved position.
+        tiles->requested.clear();
+        click(ui.window, ui.visibleTile("icloud|info-2"));
+        QTRY_VERIFY(gpsText() != lisbonGps);
+        settle();
+        QCOMPARE(requestedSet(), tokyo);
+        QCOMPARE(tiles->requested.size(), tokyo.size());
+
+        // Quick switches through a photo without a location and back: only ever tiles around a
+        // real position, nothing while there is no location, and the last map is the right one.
+        tiles->requested.clear();
+        click(ui.window, ui.visibleTile("icloud|info-1"));
+        click(ui.window, ui.visibleTile("icloud|info-0"));
+        click(ui.window, ui.visibleTile("icloud|info-2"));
+        click(ui.window, ui.visibleTile("icloud|info-1"));
+        QTRY_VERIFY(!map->isVisible());
+        settle();
+        const QSet<QString> allowed = QSet<QString>(lisbon).unite(tokyo);
+        QVERIFY2(allowed.contains(requestedSet()),
+                 qPrintable("unexpected tiles: " + QSet<QString>(requestedSet()).subtract(allowed).values().join(' ')));
+        tiles->requested.clear();
+        click(ui.window, ui.visibleTile("icloud|info-0"));
+        QTRY_COMPARE(gpsText(), lisbonGps);
+        QTRY_VERIFY(map->isVisible());
+        settle();
+        QCOMPARE(requestedSet(), lisbon);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
     void viewerRefitsAfterContentSizeProbe_data() {
