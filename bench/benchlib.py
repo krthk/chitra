@@ -93,6 +93,10 @@ POLICY: dict[str, dict[str, Any]] = {
     "rss_after_startup_mb": {"class": "memory", "part": "runtime"},
     "rss_steady_mb": {"class": "memory", "part": "runtime", "budget": 168},
     "rss_anon_mb": {"class": "info", "part": "runtime"},
+    # Memory malloc has freed but still holds at steady state (resident or not, so it also
+    # catches what malloc_trim already returned). Healthy runs hold 6-9 MB; when a reload
+    # landed in another thread's arena the old catalog snapshot stayed held, 26-46 MB (#138).
+    "malloc_free_held_mb": {"class": "info", "part": "runtime", "limit": 24.0},
     # Work counters per probe stage (src/benchprobe.cpp): QObjects created on the GUI
     # thread and SQL statements run on any thread. Startup, album open and album sort
     # only inform: on CI their counts swing up to 8x between runs of one build, with
@@ -228,6 +232,7 @@ def full_metrics(f: dict[str, Any]) -> dict[str, Any]:
         "rss_after_startup_mb": _get(f, "memory_mb", "after_startup", "VmRSS"),
         "rss_steady_mb": _get(f, "memory_mb", "steady", "VmRSS"),
         "rss_anon_mb": _get(f, "memory_mb", "steady", "RssAnon"),
+        "malloc_free_held_mb": _get(f, "memory_mb", "steady_breakdown", "malloc", "free_held_mb"),
     }
     for stage in COUNT_STAGES:
         m[f"{stage}_qobjects"] = _get(f, "counts", stage, "qobjects")
