@@ -1708,15 +1708,19 @@ class SyncServer:
     def _sync_refused(self, exc: Exception) -> bool:
         """Whether iCloud refused a request this sync made; ends its session if still current.
 
-        A refusal of a session a newer sign-in has replaced stops this sync at its next
-        checkpoint instead: its libraries are the old session's. If the newer session is
-        already open, the sync runs again under it, since the `sync_start` that came with it
-        found this one running; otherwise that session's sign-in starts the next sync.
+        Either way the sync stops at its next checkpoint, so a refused session is asked
+        nothing more (the album pass after the photo zones, say). A refusal of a session a
+        newer sign-in has replaced ends nothing: its libraries are the old session's. If the
+        newer session is already open, the sync runs again under it, since the `sync_start`
+        that came with it found this one running; otherwise that session's sign-in starts the
+        next sync.
         """
         if not _is_refusal(exc):
             return False
         session = getattr(exc, "chitra_session", self._sync_session)  # a discovery's own session
         if self._report_refused(session, exc):
+            with self._state_lock:
+                self._sync_cancel.set()  # the session ended: ask iCloud nothing more under it
             return True
         with self._state_lock:
             if self._sync_cancel.is_set():  # paused, or already stopping for this

@@ -803,6 +803,24 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.assertEqual(len(self.events("error")), 1)
         self.assertFalse(self.albums_synced())
 
+    def test_an_album_listing_refused_after_the_photos_ends_the_sync(self) -> None:
+        shared_album_syncs: list[int] = []  # the Shared Albums pass, which runs after the user albums
+        self.hosts.photos._shared_library = SimpleNamespace(
+            albums=[], refresh_albums=lambda: shared_album_syncs.append(1) or [])
+        self.hosts.album("ALBUM-1", "Trip")
+        self.srv._run_sync("incremental")
+        self.assertTrue(self.albums_synced())
+        self.assertTrue(shared_album_syncs)
+        shared_album_syncs.clear()
+        # The delta says an album changed: the album pass lists them, after the photo zones.
+        self.hosts.zone_changes = [{"recordName": "ALBUM-1", "recordType": "CPLAlbum", "recordChangeTag": "2",
+                                    "fields": {}}]
+        self.hosts.album_listing_error = (401, {"serverErrorCode": "AUTHENTICATION_FAILED"})
+        self.srv._run_sync("incremental")
+        self.assertEqual(self.events("auth_state")[-1]["state"], "session_expired")
+        self.assertEqual(shared_album_syncs, [])  # nothing more is asked of a refused session
+        self.assertEqual(self.album_titles(), [("ALBUM-1", "Trip")])
+
     def test_an_album_listing_refused_for_the_session_ends_it(self) -> None:
         self.hosts.album_listing_error = (401, {"serverErrorCode": "AUTHENTICATION_FAILED"})
         self.srv._run_sync("incremental")
