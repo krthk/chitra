@@ -59,6 +59,7 @@ class CloudKitHosts:
         self.unlisted: set[str] = set()  # stored albums the listing's index doesn't show yet (#272)
         self.lookup_answers: list[tuple[int, dict[str, Any]]] = []  # for the next lookups, instead of the records
         self.relations: list[dict[str, Any]] = []  # CPLContainerRelation changes, for the album relation feed
+        self.zone_changes: list[dict[str, Any]] = []  # for the next photo-zone changes/zone, then none
         self.modify_answers: list[tuple[int, dict[str, Any]]] = []  # for the next modifies, instead of taking them
         self.assets: dict[str, dict[str, Any]] = {}  # CPLAsset records, by name
         self.lookup_errors: list[str] = []  # serverErrorCodes for the records of the next lookups
@@ -119,8 +120,10 @@ class CloudKitHosts:
             reply = {"records": records}
         elif endpoint == "changes/zone":
             reply = {"zones": [{"zoneID": z["zoneID"], "syncToken": "tok-next", "moreComing": False,
-                                "records": self.relations if "containerId" in z.get("desiredKeys", ()) else []}
-                               for z in body["zones"]]}
+                                "records": self.relations if "containerId" in z.get("desiredKeys", ())
+                                else self.zone_changes} for z in body["zones"]]}
+            if not any("containerId" in z.get("desiredKeys", ()) for z in body["zones"]):
+                self.zone_changes = []
         elif endpoint == "records/query":
             listing = body["query"]["recordType"] == "CPLAlbumByPositionLive"
             reply = {"records": [r for name, r in self.albums.items() if name not in self.unlisted] if listing else []}
@@ -563,6 +566,27 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
                 self.assertEqual(self.live_albums(), {album: ["A1"]})
                 self.assertEqual(len(self.album_lookups(album)), tries)
         self.assertEqual(self.events("auth_state"), [])
+
+    def test_an_album_the_lookup_could_not_settle_is_asked_about_at_the_next_sync(self) -> None:
+        # The change feed tells of a deletion once; a sync after it whose lookup failed must not
+        # leave the album for good (review of #295).
+        self.hosts.private_zones = self.hosts.private_zones[:1]
+        self.hosts.shared_zones = []
+        self.hosts.album("OLD", "Old")
+        self.srv._run_sync("incremental")
+        self.assertEqual(self.live_albums(), {"OLD": []})
+
+        del self.hosts.albums["OLD"]  # deleted on another device
+        self.hosts.zone_changes = [{"recordName": "OLD", "deleted": True}]
+        self.hosts.lookup_answers = [(503, {"serverErrorCode": "THROTTLED"})]
+        self.srv._run_sync("incremental")
+        self.assertEqual(self.live_albums(), {"OLD": []})  # couldn't ask: kept
+        self.srv._run_sync("incremental")  # nothing new in the feed
+        self.assertEqual(self.live_albums(), {})
+        self.assertEqual(len(self.album_lookups("OLD")), 2)
+
+        self.srv._run_sync("incremental")  # settled: no more album syncs, nor lookups
+        self.assertEqual(len(self.album_lookups("OLD")), 2)
 
     def test_a_catalog_synced_before_continues_from_its_token(self) -> None:
         # As an earlier sidecar left it: every per-zone key is the zone's name alone.
