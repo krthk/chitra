@@ -429,6 +429,22 @@ class DriftTests(unittest.TestCase):
         empty = benchlib.perf_debt_issue("c" * 40, "d" * 40, rows, commits[1:])
         self.assertIn("None recorded", empty["body"])
 
+    def test_merge_perf_debt_body_keeps_human_text(self):
+        rows = [{"metric": "rss_steady_mb", "base": 150.0, "head": 170.0, "change_pct": 13.3}]
+        fresh = benchlib.perf_debt_issue("c" * 40, "d" * 40, rows, [])["body"]
+        newer = benchlib.perf_debt_issue("c" * 40, "e" * 40, rows, [])["body"]
+        human = "## Triage\n\n- Size: size:S\n"
+        self.assertEqual(benchlib.merge_perf_debt_body("", fresh), fresh)
+        appended = benchlib.merge_perf_debt_body(human, fresh)  # an issue with no markers yet
+        self.assertTrue(appended.startswith(human.rstrip()))
+        self.assertIn(fresh, appended)
+        again = benchlib.merge_perf_debt_body(appended + "\n\nHuman note after.", newer)
+        self.assertTrue(again.startswith(human.rstrip()))
+        self.assertTrue(again.endswith("Human note after."))
+        self.assertIn("`eeeeeeeeeeee`", again)
+        self.assertNotIn("`dddddddddddd`", again)
+        self.assertEqual(again.count(benchlib.PERF_DEBT_START), 1)
+
 
 class CalibrationTests(unittest.TestCase):
     def test_noise_from_aa_runs(self):
