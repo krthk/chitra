@@ -2707,10 +2707,10 @@ class SyncProtocolV2Tests(unittest.TestCase):
             thread.join(timeout=10)
             self.assertFalse(thread.is_alive())
 
-    def test_hello_announces_v8_and_a_baseline_with_everything_off(self) -> None:
+    def test_hello_announces_v9_and_a_baseline_with_everything_off(self) -> None:
         self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
         events = _parse_events(self.out)
-        self.assertEqual(events[0], {"event": "hello", "id": 1, "protocol": 8, "ok": True,
+        self.assertEqual(events[0], {"event": "hello", "id": 1, "protocol": 9, "ok": True,
                                      "video_streaming": True})
         # Not signed in yet: nothing may be offered, whatever the switch says.
         self.assertEqual(events[1], self._all(False))
@@ -2746,6 +2746,201 @@ class SyncProtocolV2Tests(unittest.TestCase):
                 caps = self._last_caps()
                 self.assertFalse(caps["canAlbums"])
                 self.assertEqual(caps["canFavorite"], state == "authenticated")
+
+    def _paused_after_a_failed_discovery(self) -> None:
+        """#269: library updates paused, and the libraries failed to open after sign-in."""
+        self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 9, "icloud_writes": True})
+        self.srv.handle_command({"id": 2, "cmd": "sync_stop"})
+        with patch("chitra_sync.server._discover_libraries", side_effect=requests.ConnectionError("offline")):
+            self._resume()
+        self.assertEqual(self._events("auth_state")[-1]["state"], "authenticated")
+        self.assertFalse(self._last_caps()["canAlbums"])
+
+    def _discovery_that_waits(self, result: Any = None) -> tuple[threading.Event, threading.Event, list[Any]]:
+        """A _discover_libraries that holds until released: (started, release, calls)."""
+        started, release, calls = threading.Event(), threading.Event(), []
+
+        def discover(photos: Any) -> dict[str, Any]:
+            calls.append(photos)
+            started.set()
+            release.wait(10)  # a guard against a hang, not a timing assertion
+            if isinstance(result, Exception):
+                raise result
+            return {"root": self.personal}
+        self._patch_discovery = patch("chitra_sync.server._discover_libraries", side_effect=discover)
+        self._patch_discovery.start()
+        self.addCleanup(self._patch_discovery.stop)
+        return started, release, calls
+
+    def test_libraries_open_while_paused_turns_albums_on_and_does_nothing_else(self) -> None:
+        self._paused_after_a_failed_discovery()
+        before = len(_parse_events(self.out))
+        # Back online, window focus or R opens them: no sync, no progress, still paused.
+        with patch.object(self.srv, "_start_sync") as start_sync:
+            self.srv.handle_command({"id": 3, "cmd": "libraries_open"})
+            self._discovered()
+        start_sync.assert_not_called()
+        self.assertEqual(_parse_events(self.out)[before:], [{**self._all(True), "canHide": False}])
+        self.assertTrue(self.srv._sync_paused)
+        self.assertFalse(self.srv._sync_running)
+        with self.srv.db._lock:  # no zone was synced, so no position was saved
+            self.assertEqual(self.srv.db._conn.execute("SELECT COUNT(*) FROM sync_zones").fetchone()[0], 0)
+
+        # Once they are open it makes no request, and says nothing.
+        with patch("chitra_sync.server._discover_libraries") as discover:
+            self.srv.handle_command({"id": 4, "cmd": "libraries_open"})
+            self._discovered()
+        discover.assert_not_called()
+        self.assertEqual(len(_parse_events(self.out)), before + 1)
+
+    def test_libraries_open_after_a_listing_that_opened_only_the_shared_library(self) -> None:
+        # A failed private listing is skipped, so discovery can open a Shared Library alone.
+        self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 9, "icloud_writes": True})
+        self.srv.handle_command({"id": 2, "cmd": "sync_stop"})
+        shared = _FakeLibrary("SharedSync-0001", [])
+        with patch("chitra_sync.server._discover_libraries", return_value={"shared:SharedSync-0001": shared}):
+            self._resume()
+        self.assertFalse(self._last_caps()["canAlbums"])
+        self.srv.handle_command({"id": 3, "cmd": "libraries_open"})
+        self._discovered()
+        self.assertTrue(self._last_caps()["canAlbums"])
+
+    def test_focus_just_as_sign_in_opens_starts_one_discovery(self) -> None:
+        # The UI hears "authenticated" before the sidecar starts its own discovery.
+        self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 9, "icloud_writes": True})
+        self.srv.handle_command({"id": 2, "cmd": "sync_stop"})
+        started, release, calls = self._discovery_that_waits(requests.ConnectionError("offline"))
+        real_emit = self.srv._emit_auth_state
+
+        def focus_meanwhile(payload: dict) -> None:
+            real_emit(payload)
+            if payload.get("state") == "authenticated":
+                self.srv.handle_command({"id": 3, "cmd": "libraries_open"})
+        with patch.object(self.srv, "_emit_auth_state", side_effect=focus_meanwhile):
+            self.srv._do_auth_resume("alice@example.com")
+        self.assertTrue(started.wait(10))
+        release.set()
+        self._discovered()
+        self.assertEqual(len(calls), 1)  # a failure waits for the next focus, not a second try
+
+    def test_libraries_open_needs_a_usable_session(self) -> None:
+        self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 9, "icloud_writes": True})
+        with patch("chitra_sync.server._discover_libraries") as discover:
+            self.srv.handle_command({"id": 2, "cmd": "libraries_open"})  # signed out
+            self.assertIsNone(self.srv._discovery_thread)
+            with patch("chitra_sync.server._discover_libraries", side_effect=requests.ConnectionError("offline")):
+                self._resume()
+            self.srv._auth_ready.clear()  # refused, while a newer sign-in is under way
+            self.srv.handle_command({"id": 3, "cmd": "libraries_open"})
+            self._discovered()
+        discover.assert_not_called()
+        self.assertEqual(self._events("error"), [])
+
+    def test_libraries_open_twice_in_a_row_opens_them_once(self) -> None:
+        self._paused_after_a_failed_discovery()
+        started, release, calls = self._discovery_that_waits()
+        self.srv.handle_command({"id": 3, "cmd": "libraries_open"})
+        self.assertTrue(started.wait(10))
+        self.srv.handle_command({"id": 4, "cmd": "libraries_open"})  # focus again meanwhile
+        release.set()
+        self._discovered()
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(self._last_caps()["canAlbums"])
+
+    def test_libraries_open_during_a_downloads_discovery_leaves_it_to_that_one(self) -> None:
+        self._paused_after_a_failed_discovery()
+        started, release, calls = self._discovery_that_waits(requests.ConnectionError("offline"))
+        failed: list[Exception] = []
+
+        def download() -> None:  # a thumbnail fetch looks for its zone's library
+            try:
+                self.srv._ensure_libraries()
+            except Exception as exc:
+                failed.append(exc)
+        fetching = threading.Thread(target=download)
+        fetching.start()
+        self.assertTrue(started.wait(10))
+        self.srv.handle_command({"id": 3, "cmd": "libraries_open"})
+        self._discovered()
+        release.set()
+        fetching.join(timeout=10)
+        self.assertEqual(len(failed), 1)
+        self.assertEqual(len(calls), 1)  # the next focus tries again, not this one at once
+
+    def test_a_session_refused_while_opening_the_libraries_ends_as_a_syncs_would(self) -> None:
+        self._paused_after_a_failed_discovery()
+        with patch("chitra_sync.server._discover_libraries", side_effect=PhotosAuthError("401 Unauthorized")), \
+                patch.object(self.srv, "_report_refused", wraps=self.srv._report_refused) as report:
+            self.srv.handle_command({"id": 3, "cmd": "libraries_open"})
+            self._discovered()
+        report.assert_called_once()
+        self.assertEqual(self._events("auth_state")[-1]["state"], "session_expired")
+        self.assertEqual(self._last_caps(), self._all(False))
+        self.assertTrue(self.srv._sync_paused)
+
+    def test_resuming_while_the_libraries_open_syncs_with_them(self) -> None:
+        self._paused_after_a_failed_discovery()
+        started, release, calls = self._discovery_that_waits()
+        self.srv.handle_command({"id": 3, "cmd": "libraries_open"})
+        self.assertTrue(started.wait(10))
+        self.srv.handle_command({"id": 4, "cmd": "sync_start", "mode": "incremental"})  # resumed
+        release.set()
+        self._discovered()
+        sync = self.srv._sync_thread
+        assert sync is not None
+        sync.join(timeout=10)
+        self.assertFalse(sync.is_alive())
+        self.assertEqual(len(calls), 2)  # the sync waited its turn, then looked again as every sync does
+        self.assertFalse(self.srv._sync_paused)
+        self.assertEqual(self._events("sync_progress")[-1]["phase"], "idle")
+        self.assertTrue(self._last_caps()["canAlbums"])
+
+    def test_signing_out_while_the_libraries_open_leaves_them_closed(self) -> None:
+        self._paused_after_a_failed_discovery()
+        started, release, _ = self._discovery_that_waits()
+        self.srv.handle_command({"id": 3, "cmd": "libraries_open"})
+        self.assertTrue(started.wait(10))
+        old = self.srv
+        self.srv = old.handle_command({"id": 4, "cmd": "sign_out"})
+        self.addCleanup(old.shutdown)
+        signed_out = len(_parse_events(self.out))
+        release.set()
+        discovery = old._discovery_thread
+        assert discovery is not None
+        discovery.join(timeout=10)
+        self.assertFalse(discovery.is_alive())
+        self.assertEqual(len(_parse_events(self.out)), signed_out)  # nothing after the sign-out
+        self.assertEqual(self._events("auth_state")[-1]["state"], "needs_login")
+        self.assertEqual(self._last_caps(), self._all(False))
+        self.assertEqual(old._libraries, {})
+
+    def test_a_sign_in_while_the_libraries_open_opens_the_new_sessions(self) -> None:
+        self._paused_after_a_failed_discovery()
+        old_api = self.srv._api
+        started, release, calls = self._discovery_that_waits(PhotosAuthError("401 Unauthorized"))
+        self.srv.handle_command({"id": 3, "cmd": "libraries_open"})
+        self.assertTrue(started.wait(10))
+        opening = self.srv._discovery_thread
+        self._patch_discovery.stop()
+        newer = _FakeService({"root": self.personal})
+
+        def discover(photos: Any) -> dict[str, Any]:
+            calls.append(photos)
+            if photos is old_api.photos:  # the old session's request, refused after the sign-in
+                release.wait(10)
+                raise PhotosAuthError("401 Unauthorized")
+            return {"root": self.personal}
+        with patch("chitra_sync.server._discover_libraries", side_effect=discover):
+            self.srv._open_session(newer, self.srv._claim_session(newer))
+            release.set()
+            assert opening is not None
+            opening.join(timeout=10)
+            self._discovered()
+        self.assertIs(self.srv._api, newer)
+        self.assertIn(newer.photos, calls)
+        self.assertNotIn("session_expired", [e["state"] for e in self._events("auth_state")])
+        self.assertEqual(self._events("auth_state")[-1]["state"], "authenticated")
+        self.assertTrue(self._last_caps()["canAlbums"])
 
     def test_a_discovery_outlived_by_its_session_changes_nothing(self) -> None:
         self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})

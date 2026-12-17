@@ -93,7 +93,7 @@ SYNC_PROGRESS_MIN_INTERVAL_SEC = 0.8
 ASSET_PROGRESS_MIN_INTERVAL_SEC = 0.25
 # Sync Protocol version this sidecar speaks (docs/sync-protocol.md). Versions only add
 # events, commands and fields, so a peer on an older version keeps working.
-PROTOCOL_VERSION = 8
+PROTOCOL_VERSION = 9
 # The iCloud writes the UI can offer, in the order of the `capabilities` event.
 CAPABILITY_KEYS = ("canFavorite", "canHide", "canDelete", "canUpload", "canAlbums")
 # Which writes this sidecar has a command for. A capability is only ever reported true
@@ -842,7 +842,7 @@ class SyncServer:
         self._session_guard: SessionGuard | None = None
         self._api_guard: SessionGuard | None = None  # the claim the open session (_api) signed in under
         self._state_lock = threading.Lock()
-        self._lib_lock = threading.Lock()
+        self._lib_lock = threading.RLock()  # libraries_open holds it around _ensure_libraries
         # The resolver waits on _resolve_cond; download workers and uploads on _dl_cond.
         self._resolve_cond = threading.Condition()
         self._dl_cond = threading.Condition(self._state_lock)
@@ -858,6 +858,7 @@ class SyncServer:
         self._favorite_lock = threading.Lock()
         self._favorite_thread: threading.Thread | None = None
         self._discovery_thread: threading.Thread | None = None
+        self._discovery_api: Any | None = None  # the session _discovery_thread was started for
         # A session opening and an older session's failure being reported take turns, so the
         # failure can't land after the new session's "authenticated" (see _discover_after_sign_in).
         self._session_lock = threading.Lock()
@@ -1038,10 +1039,14 @@ class SyncServer:
 
     def _albums_creatable(self) -> bool:
         """pyicloud's own check on the Personal library, once opened: makes no request."""
+        return getattr(self._personal_library(), "correlated_album_creation_available", False) is True
+
+    def _personal_library(self) -> Any | None:
+        """The opened Personal library, if any. A failed private listing still opens the shared ones."""
         with self._state_lock:
             libs = list(self._libraries.values())
-        return any((getattr(lib, "zone_id", None) or {}).get("zoneName") == PERSONAL_ZONE
-                   and getattr(lib, "correlated_album_creation_available", False) is True for lib in libs)
+        return next((lib for lib in libs if (getattr(lib, "zone_id", None) or {}).get("zoneName") == PERSONAL_ZONE),
+                    None)
 
     def _emit_capabilities(self) -> None:
         self._emit({"event": "capabilities", **self.capabilities()})
@@ -1211,6 +1216,9 @@ class SyncServer:
         if cmd == "sync_stop":
             self._sync_paused = True  # until the UI starts a sync again (Pause Sync)
             self._stop_sync()
+            return
+        if cmd == "libraries_open":
+            self._open_libraries()
             return
         if cmd == "fetch_assets":
             tier = str(msg.get("tier") or "thumb")
@@ -1383,20 +1391,49 @@ class SyncServer:
         if mine:
             self._uploader.kick()
             # canAlbums waits for the libraries, which a paused library never syncs to open.
-            discovery = threading.Thread(target=self._discover_after_sign_in, daemon=True, name="chitra-discovery")
-            self._discovery_thread = discovery
+            self._start_discovery()
+
+    def _open_libraries(self) -> None:
+        """libraries_open: while paused, focus and R open the Personal library a failed
+        discovery left closed (#269). Nothing else: no sync, no progress, and the pause stays."""
+        with self._state_lock:
+            if self._api is None or not self._auth_ready.is_set():
+                return
+        if self._personal_library() is None:
+            self._start_discovery(reopen=True)
+
+    def _start_discovery(self, *, reopen: bool = False) -> None:
+        """Open the libraries on a thread, unless one is already opening this session's."""
+        with self._state_lock:
+            running = self._discovery_thread
+            if running is not None and running.is_alive() and self._discovery_api is self._api:
+                return  # its result is this one's: focus twice, or focus just as sign-in opens
+            discovery = threading.Thread(target=self._discover_after_sign_in, kwargs={"reopen": reopen},
+                                         daemon=True, name="chitra-discovery")
+            self._discovery_thread, self._discovery_api = discovery, self._api
             discovery.start()
 
-    def _discover_after_sign_in(self) -> None:
-        """Open the libraries; a failure that ends the session ends it as a sync's would."""
+    def _discover_after_sign_in(self, *, reopen: bool = False) -> None:
+        """Open the libraries; a failure that ends the session ends it as a sync's would.
+
+        ``reopen`` (libraries_open) lists them again, past the cached map, unless the Personal
+        library is open or a sync, download or write is opening them: its result is this one's.
+        """
         session = self._current_session()
         try:
-            self._ensure_libraries()
+            if not reopen:
+                self._ensure_libraries()
+            elif self._lib_lock.acquire(blocking=False):
+                try:
+                    if self._personal_library() is None:
+                        self._ensure_libraries(force_refresh=True)
+                finally:
+                    self._lib_lock.release()
         except Exception as exc:
             if _is_refusal(exc):
                 self._report_refused(session, exc)
-            else:  # offline or a glitch: the next sync or write tries again, and reports it
-                self._log(f"Library discovery after sign-in failed: {exc}")
+            else:  # offline or a glitch: the next sync, write or libraries_open tries again
+                self._log(f"Library discovery failed: {exc}")
 
     def _current_session(self) -> Session:
         """The open session, for work to capture before its first request."""
