@@ -345,14 +345,16 @@ ApplicationWindow {
             if (row < gridList.count)
                 gridList.positionViewAtIndex(row, ListView.Beginning)
             // Again once delegates have laid out, as for a timeline jump.
+            gridArea.jumpRow = row
             Qt.callLater(() => {
-                if (!gridArea.isCompressedView && row < gridList.count)
+                if (!gridArea.isCompressedView && gridArea.jumpRow === row && row < gridList.count)
                     gridList.positionViewAtIndex(row, ListView.Beginning)
                 gridArea.updateActiveMonth()
                 viewportPrioTimer.restart()
             })
         }
         function onScrollToRowRequested(rowIndex) {
+            gridArea.jumpRow = -1 // the keys moved on: a jump's second positioning must not undo it
             if (!gridArea.isCompressedView && rowIndex >= 0 && rowIndex < gridList.count)
                 gridList.positionViewAtIndex(rowIndex, ListView.Contain)
         }
@@ -2247,6 +2249,8 @@ ApplicationWindow {
                             property string activeMonthLabel: ""
                             property int activeYear: 0
                             property int activeMonth: 0
+                            // The row a jump positions again once laid out; -1 once focus moves on.
+                            property int jumpRow: -1
 
                             function retryActiveMonth() {
                                 updateActiveMonth(true)
@@ -2289,8 +2293,9 @@ ApplicationWindow {
                                     activeMonth = month
                                     activeMonthLabel = label !== "" ? label : backend.rowModel.monthLabelForRow(row)
                                     viewportPrioTimer.restart()
+                                    jumpRow = row
                                     Qt.callLater(() => {
-                                        if (row < gridList.count)
+                                        if (gridArea.jumpRow === row && row < gridList.count)
                                             gridList.positionViewAtIndex(row, ListView.Beginning)
                                         activeYear = year
                                         activeMonth = month
@@ -2307,8 +2312,9 @@ ApplicationWindow {
                                     gridList.positionViewAtIndex(row, ListView.Beginning)
                                     updateActiveMonth()
                                     viewportPrioTimer.restart()
+                                    jumpRow = row
                                     Qt.callLater(() => {
-                                        if (row < gridList.count)
+                                        if (gridArea.jumpRow === row && row < gridList.count)
                                             gridList.positionViewAtIndex(row, ListView.Beginning)
                                         updateActiveMonth()
                                         viewportPrioTimer.restart()
@@ -4987,6 +4993,12 @@ ApplicationWindow {
                 sheet.languageKey = Qt.binding(() => translator.language)
                 sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
                 sheet.closeRequested.connect(goToDateDialog.close)
+                // After a jump the grid takes the keys, so Return opens the photo rather than
+                // pressing the sidebar row or button that had focus; Cancel restores that.
+                sheet.went.connect(() => {
+                    goToDateDialog.close()
+                    gridArea.forceActiveFocus(Qt.OtherFocusReason)
+                })
                 if (goToDateDialog.opened)
                     sheet.focusField()
             }

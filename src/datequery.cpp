@@ -1,9 +1,13 @@
 #include "datequery.h"
 
 #include <QCoreApplication>
+#include <QList>
+#include <QPair>
 #include <QDate>
 #include <QRegularExpression>
 #include <QStringList>
+
+#include <algorithm>
 
 namespace chitra {
 
@@ -55,6 +59,38 @@ int monthFromName(const QString &token, const QLocale &locale) {
     return prefixAmbiguous ? 0 : prefixMonth;
 }
 
+// Takes a month name that has a space in it ("tháng 7" in Vietnamese) out of text, which
+// is case folded, and returns its month; 0 if there is none. Longest names first, so
+// "tháng 10" isn't read as "tháng 1" followed by a 0.
+int takeSpacedMonthName(QString &text, const QLocale &locale) {
+    QList<QPair<QString, int>> names;
+    for (const QLocale &l : {locale, QLocale(QLocale::English)}) {
+        for (int m = 1; m <= 12; ++m) {
+            for (const QString &name : {l.monthName(m, QLocale::LongFormat), l.monthName(m, QLocale::ShortFormat),
+                                        l.standaloneMonthName(m, QLocale::LongFormat),
+                                        l.standaloneMonthName(m, QLocale::ShortFormat)}) {
+                const QString folded = foldName(name);
+                if (folded.contains(QLatin1Char(' ')))
+                    names.append({folded, m});
+            }
+        }
+    }
+    std::sort(names.begin(), names.end(), [](const auto &a, const auto &b) { return a.first.size() > b.first.size(); });
+    const auto boundary = [&](qsizetype i) {
+        return i < 0 || i >= text.size() || text[i] == QLatin1Char(' ') || text[i] == QLatin1Char(',')
+            || text[i] == QLatin1Char('.');
+    };
+    for (const auto &[name, m] : names) {
+        for (qsizetype at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + 1)) {
+            if (boundary(at - 1) && boundary(at + name.size())) {
+                text.replace(at, name.size(), QLatin1Char(' '));
+                return m;
+            }
+        }
+    }
+    return 0;
+}
+
 DateQuery checked(int year, int month, int day) {
     DateQuery q;
     q.year = year;
@@ -101,8 +137,10 @@ DateQuery parseDateQuery(const QString &text, const QLocale &locale) {
     // A month name, a four-digit year and an optional day, in any order ("14. juli 2019").
     static const QRegularExpression separators(QStringLiteral("[\\s,]+"));
     static const QRegularExpression number(QStringLiteral("^(\\d+)\\.?$"));
-    int year = 0, month = 0, day = 0;
-    for (const QString &token : input.split(separators, Qt::SkipEmptyParts)) {
+    QString rest = input.toCaseFolded();
+    int year = 0, day = 0;
+    int month = takeSpacedMonthName(rest, locale);
+    for (const QString &token : rest.split(separators, Qt::SkipEmptyParts)) {
         if (const auto digits = number.match(token); digits.hasMatch()) {
             const QString n = digits.captured(1);
             int &slot = n.size() == 4 ? year : day;

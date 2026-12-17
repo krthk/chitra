@@ -521,6 +521,11 @@ int PhotoRowModel::indexOnOrAfterDay(int localDay, bool *earlier) const {
     return std::prev(older)->first;
 }
 
+int PhotoRowModel::localDayAt(int flatIndex) const {
+    const int d = m_snap ? m_snap->dayOfAsset(flatIndex) : -1;
+    return d < 0 ? 0 : m_snap->days.at(d).localDay;
+}
+
 int PhotoRowModel::indexForKey(const QString &compositeKey) const {
     QByteArray src, id;
     if (!m_snap || !splitKey(compositeKey, &src, &id))

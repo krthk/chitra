@@ -2885,10 +2885,22 @@ private slots:
 
         // Return lands on March 2019's first photo, shown with its own (red) pixels.
         pressKey(ui.window, Qt::Key_Return);
-        QTRY_VERIFY(!dialog->property("opened").toBool());
+        QVERIFY(!dialog->property("visible").toBool());
         QCOMPARE(focusedKey(), QString("icloud|2019-03-0"));
         ui.verifyTileRenderedColor("icloud|2019-03-0", isRedPixel, "March 2019 red after go to date");
         QVERIFY(ui.backend->noticeMessage().isEmpty());
+        // An arrow handled before the jump's second positioning (queued with Qt.callLater)
+        // must not be undone by it: April's photo above March's heading stays in view. Keys
+        // sent here are delivered at once, so the jump and the step are made directly.
+        QVERIFY(ui.backend->goToDate(typed));
+        ui.backend->moveFocusRow(-1);
+        const QString above = focusedKey();
+        QVERIFY2(above.startsWith("icloud|2019-04-"), qPrintable(above));
+        QCoreApplication::processEvents();
+        settle(ui.window);
+        QVERIFY2(ui.visibleTile(above), qPrintable(above + " scrolled out of view"));
+        pressKey(ui.window, Qt::Key_Down);
+        QCOMPARE(focusedKey(), QString("icloud|2019-03-0"));
         pressKey(ui.window, Qt::Key_Right);
         QTRY_COMPARE(focusedKey(), QString("icloud|2019-03-1"));
 
@@ -2943,6 +2955,46 @@ private slots:
         // Each jump is a history step: Back returns to June 2018.
         pressKey(ui.window, Qt::Key_Left, Qt::AltModifier);
         QTRY_COMPARE(focusedKey(), QString("icloud|2018-06-0"));
+
+        // From a focused sidebar row: Esc gives the row its focus back; a jump hands the keys
+        // to the grid, so Return opens the photo rather than the row's view.
+        auto *recentRow = named(ui.root, "navRecent");
+        QVERIFY(recentRow);
+        recentRow->forceActiveFocus(Qt::TabFocusReason);
+        QTRY_VERIFY(recentRow->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_G, Qt::ControlModifier);
+        QVERIFY(dialog->property("opened").toBool());
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(!dialog->property("visible").toBool());
+        QTRY_VERIFY(recentRow->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_G, Qt::ControlModifier);
+        typeText(ui.window, "2019-03-15");
+        pressKey(ui.window, Qt::Key_Return);
+        QVERIFY(!dialog->property("visible").toBool());
+        QTRY_COMPARE(ui.window->activeFocusItem(), named(ui.root, "gridArea"));
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->activeView(), QString("all"));
+        QCOMPARE(ui.backend->viewerAsset().value("compositeKey").toString(), QString("icloud|2019-03-0"));
+
+        // Ctrl+G does nothing over a photo, on the map or in an empty view.
+        pressKey(ui.window, Qt::Key_G, Qt::ControlModifier);
+        QCoreApplication::processEvents();
+        QVERIFY(!dialog->property("visible").toBool());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+        pressChar(ui.window, 'P');
+        QTRY_COMPARE(ui.backend->activeView(), QString("map"));
+        pressKey(ui.window, Qt::Key_G, Qt::ControlModifier);
+        QCoreApplication::processEvents();
+        QVERIFY(!dialog->property("visible").toBool());
+        pressChar(ui.window, 'P');
+        QTRY_COMPARE(ui.backend->activeView(), QString("all"));
+        ui.backend->setView("edited"); // the fixture has no edited photos
+        QTRY_COMPARE(ui.backend->totalCount(), 0);
+        pressKey(ui.window, Qt::Key_G, Qt::ControlModifier);
+        QCoreApplication::processEvents();
+        QVERIFY(!dialog->property("visible").toBool());
 
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }

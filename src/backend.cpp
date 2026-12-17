@@ -921,6 +921,8 @@ void Backend::reloadCatalog(ReloadKind kind) {
         m_pendingReload = ReloadKind::None;
         m_loadInFlight = true;
         m_snapshotComplete = false;
+        m_awaitingFirstPart = true;
+        m_pendingDateJump.reset(); // typed for the view being left
         m_loader->startFullLoad(m_loadGeneration, currentFilter(), m_rowModel.newCutoffEpochMs(), m_recentSinceMs);
         return;
     }
@@ -975,7 +977,10 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
         applyCounts(msg.counts, true);
         reconcileFavoriteWrite();
         rebuildSummariesIfActive();
-        if (m_navPending.active)
+        m_awaitingFirstPart = false;
+        if (m_pendingDateJump)
+            jumpToDate(*std::exchange(m_pendingDateJump, std::nullopt)); // the later request wins
+        else if (m_navPending.active)
             resolveNavPending(m_snapshotComplete);
         else
             emit scrollToRowRequested(0);
@@ -984,8 +989,11 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
     case CatalogLoader::Message::Kind::Chunk: {
         m_rowModel.fillLoaded(msg.from, std::move(msg.chunk));
         // Focus moved onto a photo that hadn't loaded yet (End, a scrubber jump): it has a key now.
-        if (!m_focused.isValid() && m_rowModel.isLoaded(m_focusedIndex))
+        // Tell the Info panel and the favorite/delete targets, which saw no photo then.
+        if (!m_focused.isValid() && m_rowModel.isLoaded(m_focusedIndex)) {
             m_focused = m_rowModel.locatorAt(m_focusedIndex);
+            emit focusChanged();
+        }
         resolveNavPending(false);
         break;
     }
@@ -2586,7 +2594,6 @@ int Backend::jumpToYearMonth(int year, int month) {
             break;
         }
     }
-    prioritizeViewport(row, qMin(rowCount - 1, row + 12));
     return row;
 }
 
@@ -2602,7 +2609,6 @@ int Backend::jumpToYear(int year) {
             break;
         }
     }
-    prioritizeViewport(row, qMin(rowCount - 1, row + 12));
     return row;
 }
 
@@ -2615,15 +2621,28 @@ QVariantMap Backend::describeDate(const QString &text) const {
 }
 
 bool Backend::goToDate(const QString &text) {
-    const QLocale locale;
-    const DateQuery query = parseDateQuery(text, locale);
+    const DateQuery query = parseDateQuery(text, QLocale());
     if (!query.isValid())
         return false;
+    if (m_awaitingFirstPart)
+        m_pendingDateJump = query;
+    else
+        jumpToDate(query);
+    return true;
+}
+
+void Backend::jumpToDate(const DateQuery &query) {
+    const QLocale locale;
+    // A notice, unless an error (an export's failures) is up: it would replace it unread.
+    const auto notify = [this](const QString &message) {
+        if (m_errorMessage.isEmpty() && m_exportFailures.isEmpty())
+            setNotice(message);
+    };
     bool earlier = false;
     const int index = m_rowModel.indexOnOrAfterDay(query.firstLocalDay(), &earlier);
     if (index < 0) {
-        setNotice(tr("No photos here have a date."));
-        return true;
+        notify(tr("No photos here have a date."));
+        return;
     }
     recordNavigation();
     // Years and Months have no single photo to focus: open the day, as a month card does.
@@ -2633,18 +2652,16 @@ bool Backend::goToDate(const QString &text) {
     int row = m_rowModel.rowForAssetIndex(index);
     if (row > 0 && m_rowModel.rowAt(row - 1).isHeader)
         --row; // the day's heading at the top
-    prioritizeViewport(row, qMin(m_rowModel.rowCount() - 1, row + 12));
+    // The grid prioritises the thumbnails it then shows (viewportPrioTimer), as after any jump.
     emit navigationPositionRequested(row, 0, 0);
 
-    const SnapshotPtr snap = m_rowModel.snapshot();
-    const int day = snap->days.at(snap->dayOfAsset(index)).localDay;
+    const int day = m_rowModel.localDayAt(index);
     if (day < query.firstLocalDay() || day > query.lastLocalDay()) {
         const QString landed = locale.toString(QDate(day / 10000, day / 100 % 100, day % 100), QLocale::LongFormat);
         const QString asked = describeDateQuery(query, locale);
-        setNotice(earlier ? tr("No photos from %1 or later. Showing the closest earlier day, %2.").arg(asked, landed)
-                          : tr("No photos from %1. Showing the next day with photos, %2.").arg(asked, landed));
+        notify(earlier ? tr("No photos from %1 or later. Showing the closest earlier day, %2.").arg(asked, landed)
+                       : tr("No photos from %1. Showing the next day with photos, %2.").arg(asked, landed));
     }
-    return true;
 }
 
 void Backend::setGridGranularity(const QString &granularity) {
@@ -3876,6 +3893,9 @@ NavEntry Backend::captureNav() const {
     } else {
         e.top = viewportTopLocator();
         e.focus = m_focused;
+        // Focus on a photo still loading: its day, at the day's first photo, until it has a key.
+        if (!e.focus.isValid() && m_focusedIndex >= 0 && m_focusedIndex < m_rowModel.totalAssets())
+            e.focus = {QString(), m_rowModel.localDayAt(m_focusedIndex), std::numeric_limits<qint64>::max()};
         e.topYear = m_viewportYear;
         e.topMonth = m_viewportMonth;
         // Left again before the restored position landed: keep the one still on its way.

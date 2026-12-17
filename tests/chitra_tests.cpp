@@ -2094,6 +2094,7 @@ private slots:
         const QLocale en(QLocale::English, QLocale::UnitedStates);
         const QLocale da(QLocale::Danish, QLocale::Denmark);
         const QLocale ar(QLocale::Arabic, QLocale::Egypt);
+        const QLocale vi(QLocale::Vietnamese, QLocale::Vietnam);
         struct Case {
             QString text;
             QLocale locale;
@@ -2116,6 +2117,10 @@ private slots:
             {"May 2020", da, Q::Month, 2020, 5}, // English still reads under Danish
             {ar.monthName(7) + QString::fromUtf8(" ٢٠١٩"), ar, Q::Month, 2019, 7},
             {QString::fromUtf8("١٤ ") + ar.monthName(7) + QString::fromUtf8(" ٢٠١٩"), ar, Q::Day, 2019, 7, 14},
+            // Month names with a space in them, and one that another starts with.
+            {vi.monthName(7) + " 2019", vi, Q::Month, 2019, 7},
+            {"14 " + vi.monthName(10) + " 2019", vi, Q::Day, 2019, 10, 14},
+            {vi.monthName(1) + ", 2019", vi, Q::Month, 2019, 1},
             {"", en, Q::Empty},
             {"   ", en, Q::Empty},
             {"07/14/2019", en, Q::Unrecognized},
@@ -2134,6 +2139,8 @@ private slots:
             {"30 February 2020", en, Q::Invalid},
             {"0000", en, Q::Invalid},
         };
+        QVERIFY2(vi.monthName(10).contains(' ') && vi.monthName(10).startsWith(vi.monthName(1)),
+                 qPrintable(vi.monthName(10))); // the case the multiword rows above stand for
         for (const Case &c : cases) {
             const Q q = chitra::parseDateQuery(c.text, c.locale);
             QVERIFY2(q.kind == c.kind, qPrintable(QString("%1: kind %2").arg(c.text).arg(int(q.kind))));
@@ -2325,6 +2332,15 @@ private slots:
         QCOMPARE(backend.focusedIndex(), 0);
         QVERIFY(!backend.noticeMessage().isEmpty());
         backend.clearNotice();
+        // An error that is up stays up: the notice would replace it unread.
+        backend.reportPlaybackError("boom");
+        const QString error = backend.errorMessage();
+        QVERIFY(!error.isEmpty());
+        QVERIFY(backend.goToDate("2019"));
+        QCOMPARE(focusedId(), idOn(20240210));
+        QCOMPARE(backend.errorMessage(), error);
+        backend.clearNotice();
+        QVERIFY(backend.errorMessage().isEmpty());
 
         // Not a date: nothing moves and no history step is added.
         const int before = backend.focusedIndex();
@@ -2338,7 +2354,9 @@ private slots:
         QVERIFY(!backend.describeDate("").value("error").toBool());
         QVERIFY(backend.describeDate("Jul 2024").value("valid").toBool());
 
-        // Back retraces the jumps.
+        // Back retraces the jumps: before 2019, the newest photo; before that, 2024.
+        backend.goBack();
+        QTRY_COMPARE(focusedId(), idOn(20250315));
         backend.goBack();
         QTRY_COMPARE(focusedId(), idOn(20240210));
 
@@ -2359,10 +2377,11 @@ private slots:
 
         // Recently Added and Edited: their own photos, by capture date.
         backend.setGridGranularity("days");
+        // Typed before the view's photos arrive (the old view's still show): it waits for them.
         backend.setView("recent");
-        QTRY_COMPARE(backend.totalCount(), 3);
         QVERIFY(backend.goToDate("2024-07"));
-        QCOMPARE(focusedId(), idOn(20241105));
+        QTRY_COMPARE(backend.totalCount(), 3);
+        QTRY_COMPARE(focusedId(), idOn(20241105));
         QVERIFY(backend.goToDate("2024-11-06"));
         QCOMPARE(focusedId(), idOn(20250301));
         QVERIFY(backend.goToDate("June 2024"));
@@ -2390,6 +2409,47 @@ private slots:
         QVERIFY(backend.goToDate("2024-10"));
         QCOMPARE(focusedId(), idOn(20240901)); // nothing since: the newest, earlier
         QVERIFY(!backend.noticeMessage().isEmpty());
+    }
+
+    // Go to date during a startup load, onto a photo that hasn't loaded yet: the Info panel
+    // and favorite/delete hear about it once it has, and leaving before then still lets
+    // Back return to it.
+    void backendGoToDateBeforeThePhotoHasLoaded() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("late", QDate(2025, 3, 15), 1000, 3);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        FakeFilePicker picker;
+        {
+            chitra::Backend backend(opts, &picker);
+            chitra::PhotoRowModel *model = backend.rowModel();
+            QCOMPARE(model->totalAssets(), int(rows.size()));
+            QVERIFY(model->loadedCount() < model->totalAssets()); // the rest arrive in chunks
+            QSignalSpy focus(&backend, &chitra::Backend::focusChanged);
+
+            QVERIFY(backend.goToDate("2022-07-01"));
+            const int index = backend.focusedIndex();
+            QVERIFY(!model->isLoaded(index));
+            QCOMPARE(model->localDayAt(index), 20220701);
+            const int signalsBefore = focus.count();
+            QTRY_COMPARE(model->loadedCount(), int(rows.size()));
+            QVERIFY(focus.count() > signalsBefore);
+            QCOMPARE(model->compositeKeyAt(index), QString("icloud|late-0988-000"));
+        }
+
+        // Again from a fresh start, leaving for Favorites before the photo loads.
+        chitra::Backend again(opts, &picker);
+        QVERIFY(again.rowModel()->loadedCount() < again.rowModel()->totalAssets());
+        QVERIFY(again.goToDate("2022-07-01"));
+        QVERIFY(!again.rowModel()->isLoaded(again.focusedIndex()));
+        again.setView("favorites");
+        QTRY_COMPARE(again.activeView(), QString("favorites"));
+        again.goBack();
+        QCOMPARE(again.activeView(), QString("all"));
+        QTRY_COMPARE(again.rowModel()->loadedCount(), int(rows.size()));
+        QTRY_COMPARE(again.rowModel()->compositeKeyAt(again.focusedIndex()), QString("icloud|late-0988-000"));
     }
 
     void backendHistoryReturnsToPhotosPlacesAndGridPositions() {

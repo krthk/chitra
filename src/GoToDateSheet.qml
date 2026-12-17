@@ -18,6 +18,7 @@ Item {
     property bool rightToLeft: false
 
     signal closeRequested()
+    signal went() // jumped: Main.qml closes the box and focuses the grid
 
     readonly property color fg: themeObj ? themeObj.foreground : "white"
     readonly property color muted: themeObj ? (themeObj.colors.muted || themeObj.foreground) : "gray"
@@ -40,7 +41,7 @@ Item {
 
     function go() {
         if (root.backendRef && root.backendRef.goToDate(field.text))
-            root.closeRequested()
+            root.went()
     }
 
     implicitWidth: 380

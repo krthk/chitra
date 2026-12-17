@@ -29,6 +29,7 @@
 #include "catalogloader.h"
 #include "catalogdb.h"
 #include "config.h"
+#include "datequery.h"
 #include "dragout.h"
 #include "filepicker.h"
 #include "infopanel.h"
@@ -507,6 +508,7 @@ private:
     AssetLocator viewportTopLocator() const;
     void commitNavigation(const NavEntry &leaving, bool jump = false);
     void stepHistory(int delta);
+    void jumpToDate(const DateQuery &query);
     bool navEntryReachable(const NavEntry &e) const;
     void restoreNav(const NavEntry &target, const NavEntry &leaving);
     // Applies the restored grid position as far as the loaded snapshot allows.
@@ -725,6 +727,10 @@ private:
         int topMonth = 0;
     };
     NavPending m_navPending;
+    // A view switch shows the old view's photos until the new view's first part arrives:
+    // a go-to-date typed meanwhile waits for it.
+    bool m_awaitingFirstPart = false;
+    std::optional<DateQuery> m_pendingDateJump;
     QString m_activeMonthLabel;
     QString m_gridGranularity = QStringLiteral("days");
     QString m_timelineStyle = QStringLiteral("fisheye");
