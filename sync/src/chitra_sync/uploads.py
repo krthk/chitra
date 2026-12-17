@@ -23,7 +23,7 @@ import requests
 from .db import sharded_rel_path
 
 if TYPE_CHECKING:
-    from .server import SyncServer
+    from .server import Session, SyncServer
 
 # What iCloud Photos takes from the web uploader. Live probe #235 may narrow it.
 UPLOAD_EXTENSIONS = frozenset({
@@ -163,11 +163,12 @@ class Uploader:
             sent = path.stat()
         except OSError:
             return self._fail(row, "file_missing")
-        api = self._s._api  # before any request, so a sign-in during this upload is noticed
+        session = self._s._current_session()  # before any request, so a sign-in during this upload is noticed
+        api = session[0]
         try:
             lib = self._personal_library()
         except Exception as exc:
-            return self._interrupted(row, exc, api, otherwise="unavailable")
+            return self._interrupted(row, exc, session, otherwise="unavailable")
         client = getattr(lib, "_client", None)
         if lib is None or client is None:
             return self._wait(row, "unavailable")
@@ -178,12 +179,12 @@ class Uploader:
             result = client.upload_file(str(path), zone_name=PERSONAL_ZONE)
         except OSError as exc:
             if isinstance(exc, requests.RequestException):
-                return self._interrupted(row, exc, api)
+                return self._interrupted(row, exc, session)
             # Reading the file failed (moved, deleted, unreadable): this file's problem only.
             self._s._log(f"Upload: could not read the file: {exc}")
             return self._fail(row, "file_missing")
         except Exception as exc:
-            return self._interrupted(row, exc, api)
+            return self._interrupted(row, exc, session)
 
         # A retry after an unclear outcome (a timeout after iCloud stored the file, a crash)
         # is safe: iCloud answers a file it already holds as a duplicate of that photo.
@@ -244,18 +245,18 @@ class Uploader:
             self._s._emit({"event": "albums_updated"})
         return ""
 
-    def _interrupted(self, row: dict[str, Any], exc: Exception, api: Any, *,
+    def _interrupted(self, row: dict[str, Any], exc: Exception, session: Session, *,
                      otherwise: str | None = None) -> bool:
         """A request failed: wait for sign-in or the network, or (otherwise=None) fail the file."""
-        from .server import _is_auth_error, _is_transient_error
+        from .server import _is_auth_error, _is_refusal, _is_transient_error
 
         if isinstance(exc, (requests.ConnectionError, requests.Timeout)) and not _is_auth_error(exc):
             return self._wait(row, "network")
-        if _is_auth_error(exc):
+        if _is_refusal(exc):
+            # Queued again either way. Under a replaced session the sign-in that replaced it
+            # kicks the queue, which then uploads under the newer session.
             self._wait(row, "")
-            # An upload begun under a session that has since been replaced says nothing about the new one.
-            if self._s._api is api:
-                self._s._emit_session_expired()
+            self._s._report_refused(session, exc)
             return False
         if _is_transient_error(exc):
             return self._wait(row, "network")
