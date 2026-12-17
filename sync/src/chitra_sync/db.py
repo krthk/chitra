@@ -774,13 +774,12 @@ class SyncDatabase:
                 ).fetchall()
         return [dict(r) for r in rows]
 
-    def sync_albums_metadata(self, source_id: str, albums: Iterable[AlbumRow], keep: Iterable[str] = ()) -> int:
-        """Upsert active albums/folders for ``source_id`` and mark vanished ones deleted.
-
-        ``keep`` names albums missing from the listing that are still there, left as they are.
-        """
+    def sync_albums_metadata(self, source_id: str, albums: Iterable[AlbumRow], gone: Iterable[str] = ()) -> int:
+        """Upsert listed albums/folders for ``source_id``; mark those in ``gone`` (and listed ones
+        marked deleted) deleted and drop their memberships. Any other album is left as it is, so
+        one made while the caller listed (#272) survives."""
         batch = list(albums)
-        keep_ids = [a.album_id for a in batch if a.album_id and not a.is_deleted] + list(keep)
+        gone_ids = sorted(set(gone) | {a.album_id for a in batch if a.album_id and a.is_deleted})
         params = [
             (
                 a.source_id,
@@ -849,30 +848,16 @@ class SyncDatabase:
                     """,
                     params,
                 )
-            if keep_ids:
-                keep_json = json.dumps(keep_ids)
+            if gone_ids:
+                gone_json = json.dumps(gone_ids)
                 cur.execute(
-                    """
-                    DELETE FROM album_assets
-                    WHERE source_id = ?
-                      AND album_id NOT IN (SELECT value FROM json_each(?))
-                    """,
-                    (source_id, keep_json),
+                    "DELETE FROM album_assets WHERE source_id = ? AND album_id IN (SELECT value FROM json_each(?))",
+                    (source_id, gone_json),
                 )
                 cur.execute(
-                    """
-                    UPDATE albums
-                    SET is_deleted = 1
-                    WHERE source_id = ? AND is_deleted = 0
-                      AND album_id NOT IN (SELECT value FROM json_each(?))
-                    """,
-                    (source_id, keep_json),
-                )
-            else:
-                cur.execute("DELETE FROM album_assets WHERE source_id = ?", (source_id,))
-                cur.execute(
-                    "UPDATE albums SET is_deleted = 1 WHERE source_id = ? AND is_deleted = 0",
-                    (source_id,),
+                    "UPDATE albums SET is_deleted = 1"
+                    " WHERE source_id = ? AND is_deleted = 0 AND album_id IN (SELECT value FROM json_each(?))",
+                    (source_id, gone_json),
                 )
             changed = self._conn.total_changes - before
         return changed

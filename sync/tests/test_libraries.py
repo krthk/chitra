@@ -60,6 +60,7 @@ class CloudKitHosts:
         self.lookup_answers: list[tuple[int, dict[str, Any]]] = []  # for the next lookups, instead of the records
         self.relations: list[dict[str, Any]] = []  # CPLContainerRelation changes, for the album relation feed
         self.zone_changes: list[dict[str, Any]] = []  # for the next photo-zone changes/zone, then none
+        self.on_lookup = lambda: None  # e.g. an album create lands while a lookup is in flight
         self.modify_answers: list[tuple[int, dict[str, Any]]] = []  # for the next modifies, instead of taking them
         self.assets: dict[str, dict[str, Any]] = {}  # CPLAsset records, by name
         self.lookup_errors: list[str] = []  # serverErrorCodes for the records of the next lookups
@@ -85,7 +86,7 @@ class CloudKitHosts:
         elif endpoint == "records/modify" and self.modify_answers:
             status, reply = self.modify_answers.pop(0)
             return status, json.dumps(reply).encode(), {"Content-Type": "application/json"}
-        elif endpoint == "records/lookup" and self.lookup_answers:
+        elif endpoint == "records/lookup" and self.on_lookup() is None and self.lookup_answers:
             status, reply = self.lookup_answers.pop(0)
             return status, json.dumps(reply).encode(), {"Content-Type": "application/json"}
         elif endpoint == "records/lookup":
@@ -587,6 +588,42 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
 
         self.srv._run_sync("incremental")  # settled: no more album syncs, nor lookups
         self.assertEqual(len(self.album_lookups("OLD")), 2)
+
+    def test_an_album_made_while_a_sync_looks_others_up_stays(self) -> None:
+        self.srv._ensure_libraries()
+        self.hosts.album("OLD", "Old")
+        self.album_sync()
+        del self.hosts.albums["OLD"]  # deleted on another device: the next album sync looks it up
+        # The album-create thread stores its album meanwhile: after the listing, before the write.
+        self.hosts.on_lookup = lambda: self.srv.db.add_created_album("NEW", "New")
+        self.album_sync()
+        self.assertEqual(self.live_albums(), {"NEW": []})
+
+    def test_photos_added_to_an_album_the_listing_lags_are_crawled_once_it_lists(self) -> None:
+        # An account without a Shared Library: memberships come only from crawling listed albums.
+        self.hosts.private_zones = self.hosts.private_zones[:1]
+        self.hosts.shared_zones = []
+        self.srv._run_sync("incremental")
+        self.srv._ensure_libraries()
+        album = self.create_album("Trip")["album_id"]
+        self.hosts.unlisted.add(album)
+        # Another device adds a photo to it; the change feed says so once.
+        self.hosts.zone_changes = [{"recordName": f"A0-IN-{album}", "recordType": "CPLContainerRelation",
+                                    "fields": {"itemId": {"type": "STRING", "value": "A0"},
+                                               "containerId": {"type": "STRING", "value": album}}}]
+        self.srv._run_sync("incremental")
+        self.assertEqual(self.live_albums(), {album: []})  # kept, but not listed: nothing to crawl yet
+
+        def crawls() -> int:
+            return sum(album in json.dumps(b) for _, b in self.hosts.sent("/records/query"))
+
+        self.assertEqual(crawls(), 0)
+        self.hosts.unlisted.clear()  # the listing catches up
+        self.srv._run_sync("incremental")  # nothing new in the feed
+        self.assertGreater(crawls(), 0)
+        crawled = crawls()
+        self.srv._run_sync("incremental")  # all listed: album sync is done
+        self.assertEqual(crawls(), crawled)
 
     def test_a_catalog_synced_before_continues_from_its_token(self) -> None:
         # As an earlier sidecar left it: every per-zone key is the zone's name alone.

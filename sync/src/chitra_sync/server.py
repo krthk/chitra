@@ -235,26 +235,22 @@ def _make_zone_id_req(zone_id: Any, fallback_zone_name: str = "") -> CKZoneIDReq
     return CKZoneIDReq(zoneName=str(zone_id or fallback_zone_name))
 
 
-def _look_up_albums(lib: Any, zone_name: str, album_ids: list[str]) -> tuple[set[str], set[str]]:
-    """Looking the albums up by record name: those iCloud says are deleted or don't exist, and
-    those it says are there. Raises if the library can't look records up; a name without a
-    clear answer (busy, say) is in neither."""
+def _albums_gone(lib: Any, zone_name: str, album_ids: list[str]) -> set[str]:
+    """Those of the albums iCloud says, looking them up by record name, are deleted or don't
+    exist. Raises if the library can't look records up; a name without a clear answer (busy,
+    say) is not among them."""
     client = lib.all._client
     zone_id = _make_zone_id_req(getattr(lib, "zone_id", None), fallback_zone_name=zone_name)
     gone: set[str] = set()
-    live: set[str] = set()
     per_request = 2 * LOOKUP_BATCH_ASSETS  # as many names as an asset lookup sends
     for start in range(0, len(album_ids), per_request):
         response = client.lookup(record_names=album_ids[start:start + per_request], zone_id=zone_id)
         for rec in getattr(response, "records", None) or ():
-            name = str(getattr(rec, "recordName", ""))
             if (getattr(rec, "deleted", False) is True  # a tombstone
                     or getattr(rec, "serverErrorCode", None) == "NOT_FOUND"
                     or _field_val(rec, "isDeleted", 0) or _field_val(rec, "isExpunged", 0)):
-                gone.add(name)
-            elif getattr(rec, "serverErrorCode", None) is None:
-                live.add(name)
-    return gone, live
+                gone.add(str(getattr(rec, "recordName", "")))
+    return gone
 
 
 def _field_val(record: Any, field_name: str, default: Any = None) -> Any:
@@ -2603,7 +2599,7 @@ class SyncServer:
     ) -> tuple[set[str], list[tuple[str, Any]], bool] | None:
         """Publish album/folder titles without waiting for photos or memberships.
 
-        Also says whether iCloud settled every album the listing left out."""
+        Also says whether the listing showed every album the catalog keeps."""
         if self._sync_stopping():
             return None
         # Discovery is not a completed membership sync. Keep interrupted/failed
@@ -2733,24 +2729,23 @@ class SyncServer:
         listed = {a.album_id for a in album_rows}
         unlisted = [aid for aid in self.db.get_album_sync_tags("icloud") if aid not in listed]
         gone: set[str] = set()
-        live: set[str] = set()
         if unlisted:
             try:
-                gone, live = _look_up_albums(lib, zone_name, unlisted)
+                gone = _albums_gone(lib, zone_name, unlisted) & set(unlisted)
             except Exception as exc:
                 if _is_auth_error(exc):
                     self._emit_session_expired()
                     return None
                 self._log(f"Album lookup failed in {zone_name}: {exc}")
-        kept = set(unlisted) - gone
         if self._sync_stopping():
             return None
-        changed = self.db.sync_albums_metadata("icloud", album_rows, keep=kept)
+        changed = self.db.sync_albums_metadata("icloud", album_rows, gone=gone)
         if changed > 0:
             self._emit({"event": "albums_updated"})
-        # Kept albums' relations count too: once listed, an album already known gets no rewind.
-        active_album_ids = {a.album_id for a in album_rows if a.kind == "album" and not a.is_deleted} | kept
-        return active_album_ids, albums_to_populate, kept <= live
+        # Every album kept takes relations, the unlisted too: once listed, an album already
+        # known gets no rewind. Ids of folders among them match no relation.
+        active_album_ids = set(self.db.get_album_sync_tags("icloud"))
+        return active_album_ids, albums_to_populate, set(unlisted) <= gone
 
     def _sync_user_albums(
         self,
@@ -2775,8 +2770,9 @@ class SyncServer:
         if albums_to_populate:
             self._emit_sync_progress(zone_name, 0, len(albums_to_populate), "albums", force=True)
 
-        # An album the lookup couldn't settle is asked about again at the next sync: the change
-        # that brought this album sync (a deletion, say) won't come again.
+        # Until the listing shows every album kept, the next sync runs album sync again: the
+        # change that brought this one (a deletion, photos added to an album the listing lags)
+        # won't come again, and an album only a lookup kept had no members crawled.
         all_members_ok = settled
         for idx, (album_id, album_obj) in enumerate(albums_to_populate):
             if self._sync_stopping():
@@ -3121,7 +3117,11 @@ class SyncServer:
         with self._state_lock:
             self._shared_stream_albums = album_map
 
-        meta_changed = self.db.sync_albums_metadata("icloud_shared", album_rows)
+        # Chitra makes no shared album, and their listing is never behind.
+        listed = {a.album_id for a in album_rows}
+        meta_changed = self.db.sync_albums_metadata(
+            "icloud_shared", album_rows,
+            gone=[aid for aid in self.db.get_album_sync_tags("icloud_shared") if aid not in listed])
         if meta_changed > 0:
             self._emit({"event": "albums_updated"})
 
