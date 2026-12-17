@@ -193,7 +193,7 @@ semantics are Q32.
 *Recommendation:* In `config.toml`. They're settings rather than photo metadata, so they don't conflict with the "everything in iCloud" rule, and the dotfile carries them between machines.
 ✅ **Decided (2026-12-09):** Recommendation accepted.
 
-**Q7. Is it OK for the map view to fetch map tiles from the network?** ✅ (Part of the Intelligence release design.)
+**Q7. Is it OK for the map view to fetch map tiles from the network?** **Current state:** the bundled offline basemap is the only map. The network tile client was removed on 2026-12-16 and the online vector renderer was dropped in Q38, so Chitra fetches no map tiles. The history follows.
 *Recommendation:* Yes, but off by default with a configurable tile server. The offline Places browser covers most needs without any network calls.
 ✅ **Decided (2026-12-09):** Recommendation accepted.
 ✅ **Updated (2026-12-16):** Dropped the legacy custom raster tile URL (`map/tile_url` / `CHITRA_MAP_TILE_URL`) and in-process HTTP tile client. The bundled offline Natural Earth + GeoNames basemap covers Places and the Info panel with zero network traffic. An optional online vector renderer (#1) was dropped in Q38.
@@ -443,5 +443,7 @@ date added (#13), pinned offline albums (#28), Flatpak (#180), the online vector
 thumbnail timing (#49). Agent-assisted search (#120, #123) is parked until plain
 search (#14) ships; the intelligence-release design (#34) stays. Perf-drift issues for
 anchors older than v0.1.1 (#113, #200, #220) were closed: v0.1.1 is the baseline.
+#260, the drift against v0.1.1 itself, was closed because it no longer reproduces:
+every master run after 3307b9a reports no metric past +10%.
 
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.
