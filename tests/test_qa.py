@@ -53,6 +53,34 @@ class QaGateTests(unittest.TestCase):
         self.assertEqual(result["exit_code"], 7)
         self.assertIn("diagnostic evidence", (self.root / result["log"]).read_text())
 
+    def test_qt_partitions_run_every_function_once_and_propagate_failure(self):
+        fake = self.root / "fake-qt"
+        fake.write_text(f"#!{sys.executable}\n" + """import json, os, sys
+if '-functions' in sys.argv:
+    print(os.environ.get('FAKE_QT_FUNCTIONS', 'first()\\nsecond()\\nthird()'))
+else:
+    print(json.dumps(sys.argv[1:]))
+    sys.exit(7 if 'second' in sys.argv else 0)
+""")
+        fake.chmod(0o755)
+        import json
+        seen = []
+        for part, expected_code in ((0, 0), (1, 7)):
+            report = self.root / f"reports/ui__part{part}.xml"
+            result = subprocess.run([sys.executable, SCRIPTS_DIR / "qa_qt_partition.py", fake,
+                                     str(part), report], capture_output=True, text=True)
+            self.assertEqual(result.returncode, expected_code, result.stderr)
+            args = json.loads(result.stdout)
+            seen.extend(args[:args.index("-o")])
+            self.assertIn(f"{report},junitxml", args)
+        self.assertCountEqual(seen, ["first", "second", "third"])
+        # An empty partition must fail, rather than invoke Qt with no filters (all tests).
+        result = subprocess.run([sys.executable, SCRIPTS_DIR / "qa_qt_partition.py", fake, "1",
+                                 self.root / "empty.xml"], capture_output=True, text=True,
+                                env={**os.environ, "FAKE_QT_FUNCTIONS": "only()"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no test functions", result.stderr)
+
     def test_timeout_is_failure(self):
         result = self.step("import time; time.sleep(10)", timeout=0.05)
         self.assertEqual(result["status"], "FAIL")
@@ -295,6 +323,23 @@ class JourneyTests(unittest.TestCase):
         [row] = qa_journeys.evaluate([{"id": "j", "name": "J", "qt": ["core::anything"]}], results, {}, None)
         self.assertEqual(row["status"], "FAIL")
         self.assertIn("unreadable report for core", row["detail"])
+
+    def test_partition_reports_keep_missing_failed_and_unreadable_tests_red(self):
+        with tempfile.TemporaryDirectory() as temp:
+            reports = Path(temp)
+            first = reports / "ui__part0.xml"
+            second = reports / "ui__part1.xml"
+            first.write_text('<testsuite><testcase name="albums(dark)"/></testsuite>')
+            second.write_text('<testsuite><testcase name="video"/><testcase name="albums(rtl)"><failure/></testcase></testsuite>')
+            results = qa_journeys.qt_results(reports)
+            self.assertEqual(results, {"ui::albums": "fail", "ui::video": "pass"})
+            second.unlink()
+            journey = [{"id": "j", "name": "J", "qt": ["ui::video"]}]
+            [row] = qa_journeys.evaluate(journey, qa_journeys.qt_results(reports), {}, None)
+            self.assertIn("missing test ui::video", row["detail"])
+            second.write_text('<testsuite><testcase name=')
+            [row] = qa_journeys.evaluate(journey, qa_journeys.qt_results(reports), {}, None)
+            self.assertIn("unreadable report for ui", row["detail"])
 
     @staticmethod
     def bench(verdicts: dict, parts=("runtime",)) -> dict:

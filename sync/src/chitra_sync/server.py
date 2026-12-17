@@ -25,6 +25,7 @@ from urllib.parse import urlencode, urljoin, urlparse
 
 import requests
 from pyicloud import PyiCloudService
+from pyicloud.common.cloudkit.errors import status_of
 from pyicloud.common.cloudkit.models import CKZoneIDReq
 from pyicloud.exceptions import (
     PyiCloud2FARequiredException,
@@ -767,10 +768,13 @@ def _is_auth_error(exc: Exception) -> bool:
         return False
     if isinstance(exc, (PyiCloudAuthRequiredException, PhotosAuthError)):
         return True
-    # CloudKit's own answer before pyicloud's text, which says "Authentication required for
-    # Account." for any 409 (and 421, 450, 500): CloudKit's 409 is a busy zone or a conflicting
-    # write, never the session (#267).
-    if getattr(exc, "status", None) == 409 or busy_code(exc):
+    # The HTTP status before pyicloud's text, which says "Authentication required for Account."
+    # for a 409, 421 or 500 alike. CloudKit's 409 is a busy zone or a conflicting write (#267),
+    # and a 5xx a failure of Apple's servers (#314): neither is the session.
+    status = getattr(exc, "status", None)
+    if status is None and isinstance(exc, PyiCloudAPIResponseException):
+        status = status_of(exc)  # a request outside the Photos client: the session's own error
+    if status == 409 or (isinstance(status, int) and status >= 500) or busy_code(exc):
         return False
     msg = str(exc).lower()
     return "401" in msg or "authentication" in msg or "unauthorized" in msg

@@ -88,6 +88,7 @@ class CloudKitHosts:
         self.zones_list_refused: set[str] = set()  # databases that answer zones/list 401
         self.album_listing_error: tuple[int, dict[str, Any]] | None = None  # answers every album listing
         self.photos_in: dict[str, list[str]] = {}  # each zone's photos (asset record names), newest first
+        self.failures: dict[str, list[tuple[int, dict[str, Any]]]] = {}  # by endpoint: answers for the next requests
         session = real_session(cookie_dir, FakeTransport(self.answer))
         self.photos = SimpleNamespace(
             session=session, service_endpoint="https://ck.invalid/private", params={}, _shared_library=None,
@@ -100,6 +101,9 @@ class CloudKitHosts:
         _, database, endpoint = urlsplit(str(request.url)).path.split("/", 2)
         body = json.loads(request.body or b"{}")
         self.requests.append((database, "/" + endpoint, body))
+        if self.failures.get(endpoint):
+            status, reply = self.failures[endpoint].pop(0)
+            return status, json.dumps(reply).encode(), {"Content-Type": "application/json"}
         if endpoint == "zones/list" and database in self.zones_list_refused:
             return 401, json.dumps({"serverErrorCode": "AUTHENTICATION_FAILED"}).encode()
         if endpoint == "zones/list":
@@ -466,6 +470,102 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
                 self.assertFalse(self.wait_for("favorite_result")["ok"])
                 self.assertEqual(self.events("auth_state")[-1]["state"], "session_expired")
                 self.assertEqual(self.hosts.modify_answers, [])  # sent once: never retried
+
+    def test_a_server_error_keeps_the_session_and_the_next_sync_retries(self) -> None:
+        # pyicloud words a 500 as it words an expired session (#314); CloudKit means it failed.
+        self.hosts.private_zones = self.hosts.private_zones[:1]
+        self.hosts.shared_zones = []
+        db = self.srv.db
+        db.upsert_zone_state("PrimarySync", sync_token="tok-stored", total_remote_count=1, initial_crawl_done=True,
+                             media_kinds_backfilled=True)
+        db.upsert_zone_state(server_mod.USER_ALBUMS_SYNC_SENTINEL, sync_token=None, total_remote_count=0,
+                             initial_crawl_done=True)
+        self.srv._upsert_asset_batch([server_mod._asset_to_row(
+            _FakeAsset("A1", "a.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)), "PrimarySync")])
+        failed = (500, {"serverErrorCode": "INTERNAL_ERROR", "reason": "Internal Server Error"})
+
+        # Through pyicloud's own session and Photos client, as a sync meets it.
+        self.srv._ensure_libraries()
+        self.hosts.failures["changes/zone"] = [failed]
+        with self.assertRaises(Exception) as caught:
+            list(self.srv._libraries["root"].iter_changes(since="tok-stored"))
+        exc = caught.exception
+        self.assertIn("Authentication required for Account.", str(exc))  # pyicloud's rewrite
+        self.assertEqual(getattr(exc, "status", None), 500)
+        self.assertFalse(server_mod._is_refusal(exc))
+        self.assertTrue(server_mod._is_transient_error(exc))
+
+        self.hosts.failures["changes/zone"] = [failed]
+        self.srv._run_sync("incremental")
+        self.assertEqual(self.events("auth_state"), [])
+        self.assertTrue(self.srv._auth_ready.is_set())
+        self.assertEqual([e["code"] for e in self.events("error")], ["network"])
+        self.assertEqual(db.get_zone_state("PrimarySync").sync_token, "tok-stored")
+        with db._lock:
+            rows = [tuple(r) for r in db._conn.execute("SELECT asset_id, is_deleted FROM assets")]
+        self.assertEqual(rows, [("A1", 0)])
+        # No crawl in place of the delta: a server error says nothing about the token.
+        self.assertEqual([b for _, b in self.hosts.sent("/records/query")
+                          if b["query"]["recordType"].startswith("CPLAssetAndMaster")], [])
+
+        self.srv._run_sync("incremental")  # iCloud is back
+        self.assertEqual(db.get_zone_state("PrimarySync").sync_token, "tok-next")
+        self.assertEqual(self.events("auth_state"), [])
+
+    def test_a_server_error_to_the_album_listing_keeps_the_session_and_the_albums(self) -> None:
+        # The path #315 found: a sync's listing of the personal library's albums.
+        self.hosts.private_zones = self.hosts.private_zones[:1]
+        self.hosts.shared_zones = []
+        self.hosts.album("OLD", "Old")
+        self.srv._run_sync("full")
+        self.assertEqual(self.live_albums(), {"OLD": []})
+        self.hosts.failures["records/query"] = [(500, {"serverErrorCode": "INTERNAL_ERROR"})]
+        self.srv._run_sync("full")
+        self.assertEqual(self.hosts.failures["records/query"], [])  # the listing met it
+        self.assertEqual(self.events("auth_state"), [])
+        self.assertTrue(self.srv._auth_ready.is_set())
+        self.assertEqual(self.live_albums(), {"OLD": []})
+
+    def test_a_download_that_meets_a_server_error_fails_alone(self) -> None:
+        self.srv._upsert_asset_batch([server_mod._asset_to_row(
+            _FakeAsset("A1", "a.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)), "PrimarySync")])
+        self.srv._ensure_libraries()
+        self.hosts.asset("A1")
+        self.hosts.failures["records/lookup"] = [(500, {"serverErrorCode": "INTERNAL_ERROR"})]
+        self.srv.handle_command({"cmd": "fetch_assets", "tier": "display", "priority": "high", "asset_ids": ["A1"]})
+        deadline = time.monotonic() + 5  # a guard against a hang, not a timing assertion
+        while not self.events("asset_failed") and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual([e["asset_id"] for e in self.events("asset_failed")], ["A1"])
+        # The session stays open, so the photos waiting behind it download, and A1 can be asked for again.
+        self.assertEqual(self.events("auth_state"), [])
+        self.assertTrue(self.srv._auth_ready.is_set())
+
+    def test_a_server_error_outside_the_photos_client_is_not_a_refused_session(self) -> None:
+        # Shared albums and other requests meet the session's own error, which has no status.
+        session = self.hosts.photos.session
+        for status, refused in ((500, False), (503, False), (421, True), (401, True)):
+            with self.subTest(status):
+                self.hosts.failures["records/lookup"] = [(status, {"reason": "Server says no"})]
+                with self.assertRaises(Exception) as caught:
+                    session.post("https://ck.invalid/private/records/lookup", json={})
+                self.assertEqual(server_mod._is_refusal(caught.exception), refused, caught.exception)
+
+    def test_a_refused_session_ends_it_when_a_sync_meets_it(self) -> None:
+        self.hosts.private_zones = self.hosts.private_zones[:1]
+        self.hosts.shared_zones = []
+        self.srv.db.upsert_zone_state("PrimarySync", sync_token="tok-stored", total_remote_count=0,
+                                      initial_crawl_done=True, media_kinds_backfilled=True)
+        for status in (401, 421):
+            with self.subTest(status):
+                self.srv._auth_ready.set()
+                self.srv._sync_cancel.clear()  # as _start_sync does: the last refusal stopped that sync
+                self.out.seek(0)
+                self.out.truncate()
+                self.hosts.failures["changes/zone"] = [(status, {"reason": "Unauthorized"})]
+                self.srv._run_sync("incremental")
+                self.assertEqual(self.events("auth_state")[-1]["state"], "session_expired")
+                self.assertEqual(self.srv.db.get_zone_state("PrimarySync").sync_token, "tok-stored")
 
     def test_an_unclear_reply_is_settled_by_the_record_name_sent(self) -> None:
         cases = {  # name: (arrange, created)

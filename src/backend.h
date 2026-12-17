@@ -520,7 +520,10 @@ private:
     void clearViewerMedia(bool cancelPending = true);
     void cancelViewerVideoRequest();
     void cancelActiveViewportThumbs();
+    // Every download goes through here: one that can't arrive ends at once, through onAssetFailed.
     void requestAssetFromSource(const QString &sourceId, const QString &assetId, CacheTier tier, bool highPriority);
+    bool downloadCanArrive(CacheTier tier) const;
+    void onAssetFailed(const QString &sourceId, const QString &assetId, CacheTier tier, const QString &reason);
     void cancelAssetFromSource(const QString &sourceId, const QString &assetId, CacheTier tier);
     // One export command: cached files, downloads and copy errors end in a single message.
     struct ExportRun {
@@ -540,7 +543,7 @@ private:
                            const QString &error);
     QVector<WaitingExport> takeWaitingExports(const QString &key);
     void failWaitingExports();
-    void failUnavailableViewerTransfers();
+    void failUnavailableDownloads();
     QString unavailableDownloadReason(CacheTier tier) const;
     void setViewerImageError(const QString &error);
     void showExportMessage(const QString &msg);
