@@ -76,8 +76,8 @@ Item {
         return [
             { id: "storage", title: qsTr("Storage") },
             { id: "icloud", title: qsTr("iCloud") },
-            { id: "viewer", title: qsTr("Viewer") },
-            { id: "sharing", title: qsTr("Sharing") }
+            { id: "sharing", title: qsTr("Sharing") },
+            { id: "viewer", title: qsTr("Viewer") }
         ]
     }
     property int sectionIndex: 0

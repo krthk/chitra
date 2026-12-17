@@ -3158,7 +3158,7 @@ private slots:
         QCOMPARE(shown, schemaIds);
         QVERIFY(sheet->setProperty("sectionIndex", 0));
         QVERIFY(ui.snapshot("preferences-storage"));
-        QVERIFY(sheet->setProperty("sectionIndex", 2));
+        QVERIFY(sheet->setProperty("sectionIndex", 3));
         settle(ui.window);
         QVERIFY(named(ui.root, "settingToggle_viewer.videos_start_muted")->isVisible());
         QVERIFY(ui.snapshot("preferences-viewer"));
