@@ -4919,7 +4919,7 @@ private slots:
         QCOMPARE(failures(), settled); // no retry loop
         QCOMPARE(ui.warnings.size(), warningsAfter);
         for (const QString &warning : std::as_const(ui.warnings))
-            QVERIFY2(warning.contains("iCloud sync is offline"), qPrintable(warning));
+            QVERIFY2(warning.contains("Photo not cached while offline."), qPrintable(warning));
     }
 
     // 7. Large-library scale fixture (release / CHITRA_QA_SCALE=1):
@@ -5087,7 +5087,7 @@ private slots:
 
         // The photos have no cached thumbnails and sync is off: those image errors are expected.
         for (const QString &warning : std::as_const(ui.warnings))
-            QVERIFY2(warning.contains("iCloud sync is offline"), qPrintable(warning));
+            QVERIFY2(warning.contains("Photo not cached while offline."), qPrintable(warning));
     }
 
     // 7. In-app video & Live Photo playback: lazy Loader, play/pause/mute/frame-step, offline fallback,

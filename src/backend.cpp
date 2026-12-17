@@ -519,17 +519,6 @@ ThumbImageProvider *Backend::createImageProvider() {
             QMetaObject::invokeMethod(
                 this,
                 [this, sourceId, assetId, tier, highPriority] {
-                    if ((sourceId == QLatin1String("icloud") || sourceId == QLatin1String("icloud_shared"))
-                        && tier == CacheTier::Display
-                        && (!m_icloudSource || !m_icloudSource->isRunning() || !canDownload())) {
-                        const QString reason = unavailableDownloadReason(CacheTier::Display);
-                        const QString key = sourceId + QLatin1Char('|') + assetId;
-                        if (m_viewerOpen && key == m_viewer.key)
-                            setViewerImageError(reason);
-                        if (m_imageProvider)
-                            m_imageProvider->onAssetFailed(sourceId, assetId, tier, reason);
-                        return;
-                    }
                     requestAssetFromSource(sourceId, assetId, tier, highPriority);
                 },
                 Qt::QueuedConnection);
@@ -706,59 +695,7 @@ void Backend::attachSource(ICloudSource *source) {
                 emit viewerMediaChanged();
             });
 
-    connect(source, &ICloudSource::assetFailed, this,
-            [this](const QString &sourceId, const QString &assetId, CacheTier tier, const QString &reason) {
-                if (m_previews)
-                    m_previews->assetFailed(sourceId, assetId, tier);
-                if (m_imageProvider)
-                    m_imageProvider->onAssetFailed(sourceId, assetId, tier, reason);
-
-                const QString key = sourceId + QLatin1Char('|') + assetId;
-                appendDebugLog(QStringLiteral("Download failed (%1 %2): %3")
-                                   .arg(key, cacheTierName(tier),
-                                        reason.isEmpty() ? QStringLiteral("unknown error") : reason));
-
-                if (tier == m_waitingClipboardSource.fetchTier && m_waitingClipboardKey == key) {
-                    m_waitingClipboardKey.clear();
-                    setError(!reason.isEmpty() ? reason
-                             : tier == CacheTier::Video ? tr("Download failed.")
-                                                        : tr("Could not decode image for clipboard."));
-                }
-                if (tier == CacheTier::Original) {
-                    for (const WaitingExport &item : takeWaitingExports(key))
-                        finishExportFiles(item.run, {item.destPath}, 1, reason.isEmpty() ? tr("Download failed.") : reason);
-                }
-                onDragAssetFailed(key, tier, reason);
-                if (tier == CacheTier::Display && m_viewerOpen && key == m_viewer.key)
-                    setViewerImageError(reason.isEmpty() ? tr("Could not load photo.") : reason);
-                if (tier == CacheTier::Original && m_viewerOriginalLoading && key == m_viewerOriginalKey) {
-                    // Keep the display image. No error dialog: offline and a failed original
-                    // must not loop or block zoom (#10).
-                    m_viewerOriginalLoading = false;
-                    m_viewerOriginalFailed = true;
-                    emit viewerOriginalChanged();
-                }
-                if (tier == CacheTier::Thumb
-                    && (sourceId == QLatin1String("icloud") || sourceId == QLatin1String("icloud_shared"))) {
-                    m_activeViewportThumbIds.remove(assetId);
-                }
-                if (tier == CacheTier::Video && m_viewerOpen && key == m_viewer.key) {
-                    m_waitingVideoKey.clear();
-                    m_waitingVideoSourceId.clear();
-                    m_waitingVideoAssetId.clear();
-                    const auto cur = currentViewerLightAsset();
-                    const bool showErr = m_pendingLivePlay || m_viewerMediaLoading
-                        || (cur && cur->isVideo());
-                    m_viewerMediaLoading = false;
-                    m_viewerMediaReceivedBytes = 0;
-                    m_viewerMediaTotalBytes = 0;
-                    m_pendingLivePlay = false;
-                    m_viewerLivePlaying = false;
-                    if (showErr)
-                        m_viewerMediaError = reason.isEmpty() ? tr("Could not load video.") : reason;
-                    emit viewerMediaChanged();
-                }
-            });
+    connect(source, &ICloudSource::assetFailed, this, &Backend::onAssetFailed);
 
     connect(source, &ICloudSource::syncProgress, this,
             [this](const QString &sourceId, int synced, int total, const QString &phase) {
@@ -810,10 +747,8 @@ void Backend::attachSource(ICloudSource *source) {
         if (stateChanged)
             appendDebugLog(QStringLiteral("Auth state -> %1").arg(state));
         emit authChanged();
-        if (!canDownload()) {
-            failWaitingExports();
-            failUnavailableViewerTransfers();
-        }
+        if (!canDownload())
+            failUnavailableDownloads();
         if (stateChanged && state == QLatin1String("authenticated"))
             requestMissingAlbumCovers();
     });
@@ -822,6 +757,60 @@ void Backend::attachSource(ICloudSource *source) {
         appendDebugLog(QStringLiteral("Source error: %1").arg(msg));
         setError(msg);
     });
+}
+
+void Backend::onAssetFailed(const QString &sourceId, const QString &assetId, CacheTier tier,
+                            const QString &reason) {
+    if (m_previews)
+        m_previews->assetFailed(sourceId, assetId, tier);
+    if (m_imageProvider)
+        m_imageProvider->onAssetFailed(sourceId, assetId, tier, reason);
+
+    const QString key = sourceId + QLatin1Char('|') + assetId;
+    appendDebugLog(QStringLiteral("Download failed (%1 %2): %3")
+                       .arg(key, cacheTierName(tier),
+                            reason.isEmpty() ? QStringLiteral("unknown error") : reason));
+
+    if (tier == m_waitingClipboardSource.fetchTier && m_waitingClipboardKey == key) {
+        m_waitingClipboardKey.clear();
+        setError(!reason.isEmpty() ? reason
+                 : tier == CacheTier::Video ? tr("Download failed.")
+                                            : tr("Could not decode image for clipboard."));
+    }
+    if (tier == CacheTier::Original) {
+        for (const WaitingExport &item : takeWaitingExports(key))
+            finishExportFiles(item.run, {item.destPath}, 1, reason.isEmpty() ? tr("Download failed.") : reason);
+    }
+    onDragAssetFailed(key, tier, reason);
+    if (tier == CacheTier::Display && m_viewerOpen && key == m_viewer.key)
+        setViewerImageError(reason.isEmpty() ? tr("Could not load photo.") : reason);
+    if (tier == CacheTier::Original && m_viewerOriginalLoading && key == m_viewerOriginalKey) {
+        // Keep the display image. No error dialog: offline and a failed original
+        // must not loop or block zoom (#10).
+        m_viewerOriginalLoading = false;
+        m_viewerOriginalFailed = true;
+        emit viewerOriginalChanged();
+    }
+    if (tier == CacheTier::Thumb
+        && (sourceId == QLatin1String("icloud") || sourceId == QLatin1String("icloud_shared"))) {
+        m_activeViewportThumbIds.remove(assetId);
+    }
+    if (tier == CacheTier::Video && m_viewerOpen && key == m_viewer.key) {
+        m_waitingVideoKey.clear();
+        m_waitingVideoSourceId.clear();
+        m_waitingVideoAssetId.clear();
+        const auto cur = currentViewerLightAsset();
+        const bool showErr = m_pendingLivePlay || m_viewerMediaLoading
+            || (cur && cur->isVideo());
+        m_viewerMediaLoading = false;
+        m_viewerMediaReceivedBytes = 0;
+        m_viewerMediaTotalBytes = 0;
+        m_pendingLivePlay = false;
+        m_viewerLivePlaying = false;
+        if (showErr)
+            m_viewerMediaError = reason.isEmpty() ? tr("Could not load video.") : reason;
+        emit viewerMediaChanged();
+    }
 }
 
 void Backend::failPendingTransfersForSource(const QString &sourceId) {
@@ -881,8 +870,25 @@ ICloudSource *Backend::sourceForId(const QString &sourceId) const {
 
 void Backend::requestAssetFromSource(const QString &sourceId, const QString &assetId,
                                      CacheTier tier, bool highPriority) {
-    if (ICloudSource *src = sourceForId(sourceId))
-        src->requestAsset(assetId, tier, highPriority);
+    ICloudSource *src = sourceForId(sourceId);
+    if (!src || assetId.isEmpty())
+        return;
+    // Ended here, under the asset's own source: a Shared Album photo's waiters are keyed
+    // icloud_shared|id, and only this side knows which source it asked for.
+    if (!downloadCanArrive(tier)) {
+        onAssetFailed(sourceId, assetId, tier, unavailableDownloadReason(tier));
+        return;
+    }
+    src->requestAsset(assetId, tier, highPriority);
+}
+
+// Without a sidecar nothing arrives. Without a usable session, the sidecar holds what it is
+// asked for until the next sign-in: thumbnails may wait for that and arrive with it, but a
+// drag, a copy, the viewer or an export is someone waiting, so those end now and say why.
+bool Backend::downloadCanArrive(CacheTier tier) const {
+    if (!m_icloudSource || !m_icloudSource->isStarted())
+        return false;
+    return tier == CacheTier::Thumb || tier == CacheTier::PreviewSource || canDownload();
 }
 
 void Backend::cancelAssetFromSource(const QString &sourceId, const QString &assetId, CacheTier tier) {
@@ -2384,7 +2390,19 @@ QString Backend::unavailableDownloadReason(CacheTier tier) const {
     return tr("iCloud is offline or signed out.");
 }
 
-void Backend::failUnavailableViewerTransfers() {
+// What someone is waiting on while the session resumes waits with it; when it turns out to be
+// gone, those downloads won't arrive until the next sign-in, so they end now. Thumbnails keep
+// waiting in the sidecar and arrive with that sign-in.
+void Backend::failUnavailableDownloads() {
+    failWaitingExports();
+    if (!m_waitingClipboardKey.isEmpty()) {
+        m_waitingClipboardKey.clear();
+        setError(unavailableDownloadReason(m_waitingClipboardSource.fetchTier));
+    }
+    if (m_dragOut.active && !m_dragOut.pending.isEmpty()) {
+        resetDragOut();
+        setError(unavailableDownloadReason(CacheTier::Original));
+    }
     if (m_viewerOriginalLoading) {
         m_viewerOriginalLoading = false;
         m_viewerOriginalFailed = true;
@@ -3235,6 +3253,8 @@ void Backend::beginDragOut(int flatIndex, const QColor &accent, const QColor &ac
         if (it != m_dragOut.pending.cend())
             requestAssetFromSource(a.sourceId, a.assetId, m_dragOut.sources.at(it.value()).fetchTier, true);
     }
+    if (!m_dragOut.active) // a download that can't arrive ended it, and said why
+        return;
     emit dragOutChanged();
 
     if (m_dragOut.pending.isEmpty())
