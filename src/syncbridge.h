@@ -70,7 +70,8 @@ public:
     bool syncPaused() const { return m_syncPaused; }
     void requestAsset(const QString &assetId, CacheTier tier, bool highPriority);
     void requestAssets(const QStringList &assetIds, CacheTier tier, bool highPriority);
-    void cancelAssetRequests(const QStringList &assetIds, CacheTier tier);
+    // `normalOnly`: drop only demand made at normal priority (the viewer's read-ahead).
+    void cancelAssetRequests(const QStringList &assetIds, CacheTier tier, bool normalOnly = false);
     bool requestVideoStream(const QString &assetId);
     void cancelVideoStream();
     bool setFavorite(const QString &assetId, bool favorite);

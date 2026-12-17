@@ -541,11 +541,11 @@ ThumbImageProvider *Backend::createImageProvider() {
                 },
                 Qt::QueuedConnection);
         },
-        [this](const QString &sourceId, const QString &assetId, CacheTier tier) {
+        [this](const QString &sourceId, const QString &assetId, CacheTier tier, bool normalOnly) {
             QMetaObject::invokeMethod(
                 this,
-                [this, sourceId, assetId, tier] {
-                    cancelAssetFromSource(sourceId, assetId, tier);
+                [this, sourceId, assetId, tier, normalOnly] {
+                    cancelAssetFromSource(sourceId, assetId, tier, normalOnly);
                 },
                 Qt::QueuedConnection);
         });
@@ -596,6 +596,7 @@ void Backend::setThumbnailViewport(int tiles, int tilePixels) {
 
 void Backend::releaseMemory() {
     m_previewWindowHidden = true;
+    stopViewerPrefetch(); // reads ahead again when the window comes back
     if (m_previews)
         m_previews->setEnabled(false);
     if (m_imageProvider)
@@ -892,9 +893,10 @@ void Backend::requestAssetFromSource(const QString &sourceId, const QString &ass
         src->requestAsset(assetId, tier, highPriority);
 }
 
-void Backend::cancelAssetFromSource(const QString &sourceId, const QString &assetId, CacheTier tier) {
+void Backend::cancelAssetFromSource(const QString &sourceId, const QString &assetId, CacheTier tier,
+                                    bool normalOnly) {
     if (ICloudSource *src = sourceForId(sourceId))
-        src->cancelAssetRequests({assetId}, tier);
+        src->cancelAssetRequests({assetId}, tier, normalOnly);
 }
 
 void Backend::scheduleCatalogReload() {
@@ -1104,6 +1106,9 @@ Backend::RemapResult Backend::remapKeysAfterReload(bool assetsChanged) {
             m_viewerOpen = false;
             m_viewerIndex = -1;
             m_viewer = {};
+            stopViewerPrefetch();
+            if (m_imageProvider)
+                m_imageProvider->releaseDisplayCache();
         }
         res.focusChanged = (m_focusedIndex != oldFocusedIndex || m_focused.key != oldFocusedKey);
         res.viewerChanged = (m_viewerOpen != oldViewerOpen || m_viewerIndex != oldViewerIndex || m_viewer.key != oldViewerKey);
@@ -2062,12 +2067,10 @@ void Backend::closeViewer() {
     m_viewerDisplayH = 0;
     setViewerImageError({});
     clearViewerMedia(true);
-    m_viewerPrefetchTimer.stop();
+    stopViewerPrefetch();
     // Full-size viewer images are tens of MB each; reopening decodes from the disk cache.
-    if (m_imageProvider) {
-        m_imageProvider->prefetchDisplay({}, {});
+    if (m_imageProvider)
         m_imageProvider->releaseDisplayCache();
-    }
     emit viewerContentChanged();
     emit viewerOriginalChanged();
     emit viewerChanged();
@@ -2141,9 +2144,9 @@ void Backend::noteViewerPhoto() {
 // (the grid's sort, album or filter, or the Places list). Videos are skipped: the
 // player replaces their still, and their data is far too big to fetch on a guess.
 void Backend::prefetchViewerNeighbours() {
-    if (!m_viewerOpen || !m_imageProvider)
+    if (!m_viewerOpen || !m_imageProvider || m_previewWindowHidden)
         return;
-    QStringList urls;
+    QVector<ThumbImageProvider::DisplayPrefetch> neighbours;
     for (const int delta : {1, -1, 2, -2}) {
         const int i = m_viewerIndex + delta;
         std::optional<LightAsset> asset;
@@ -2154,9 +2157,15 @@ void Backend::prefetchViewerNeighbours() {
             asset = m_rowModel.assetDetail(i);
         }
         if (asset && !asset->isVideo())
-            urls.push_back(viewerImageUrl(*asset, QStringLiteral("display")));
+            neighbours.push_back({viewerImageUrl(*asset, QStringLiteral("display")), std::move(*asset)});
     }
-    m_imageProvider->prefetchDisplay(urls, m_viewer.key);
+    m_imageProvider->prefetchDisplay(neighbours);
+}
+
+void Backend::stopViewerPrefetch() {
+    m_viewerPrefetchTimer.stop();
+    if (m_imageProvider)
+        m_imageProvider->prefetchDisplay({});
 }
 
 void Backend::scheduleViewerContentProbe() {
@@ -3483,6 +3492,8 @@ void Backend::retireSeenPhotos() {
 void Backend::onWindowActivated() {
     retireSeenPhotos();
     updateRecentCutoff();
+    if (m_previewWindowHidden && m_viewerOpen)
+        m_viewerPrefetchTimer.start();
     m_previewWindowHidden = false;
     if (m_previews)
         m_previews->setEnabled(!m_syncPaused && m_previewStorageAvailable && m_authState == QLatin1String("authenticated"));

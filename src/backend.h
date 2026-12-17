@@ -509,6 +509,7 @@ private:
     void prepareViewerMedia();
     void noteViewerPhoto();
     void prefetchViewerNeighbours();
+    void stopViewerPrefetch();
     void resetViewerZoomFetch();
     void scheduleViewerContentProbe();
     static QString viewerTierPath(const CacheManager &cache, const LightAsset &asset, CacheTier tier);
@@ -516,7 +517,8 @@ private:
     void cancelViewerVideoRequest();
     void cancelActiveViewportThumbs();
     void requestAssetFromSource(const QString &sourceId, const QString &assetId, CacheTier tier, bool highPriority);
-    void cancelAssetFromSource(const QString &sourceId, const QString &assetId, CacheTier tier);
+    void cancelAssetFromSource(const QString &sourceId, const QString &assetId, CacheTier tier,
+                               bool normalOnly = false);
     // One export command: cached files, downloads and copy errors end in a single message.
     struct ExportRun {
         int total = 0;

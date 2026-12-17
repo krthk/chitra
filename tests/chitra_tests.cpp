@@ -4124,7 +4124,7 @@ private slots:
         const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
         const QString cacheRoot = QDir(dir.filePath("cache")).absolutePath();
         // p0 newest. p3 is a video and p6-p8 have nothing on disk; p1, p4, p5 and p9 are
-        // favorites; the album holds p0, p2, p4, p5 and p9.
+        // favorites; the album holds p0, p2, p4, p5, p7 and p9.
         const auto colorOf = [](int i) { return QColor::fromHsv(i * 36, 220, 230); };
         const auto onDisk = [](int i) { return i != 3 && (i < 6 || i > 8); };
         {
@@ -4154,8 +4154,8 @@ private slots:
                 assets.push_back(a);
             }
             QVERIFY(fixtures::seedAssets(db, "icloud", assets, files));
-            QVERIFY(db.upsertAlbum({"icloud", "alb", "PrimarySync", "album", "Trip", "", 0, true, "p0", 5}));
-            QVERIFY(db.replaceAlbumAssets("icloud", "alb", {"p0", "p2", "p4", "p5", "p9"}));
+            QVERIFY(db.upsertAlbum({"icloud", "alb", "PrimarySync", "album", "Trip", "", 0, true, "p0", 6}));
+            QVERIFY(db.replaceAlbumAssets("icloud", "alb", {"p0", "p2", "p4", "p5", "p7", "p9"}));
         }
 
         const QString logPath = dir.filePath("sidecar_cmds.jsonl");
@@ -4173,6 +4173,8 @@ private slots:
             "        emit({'event': 'hello', 'id': msg.get('id'), 'ok': True})\n"
             "    elif cmd == 'auth_resume':\n"
             "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com', 'hint': ''})\n"
+            "    elif cmd == 'sync_start':\n"
+            "        emit({'event': 'catalog_batch', 'deleted': 1})\n"
             "    elif cmd == 'shutdown':\n"
             "        emit({'event': 'shutdown', 'ok': True})\n"
             "        break\n")));
@@ -4270,7 +4272,8 @@ private slots:
 
         // Five quick steps (a held arrow key) read ahead only where they stop: p7, whose
         // neighbours p8 and p6 are fetched nearest first, after the photo on screen.
-        // Jumping away cancels both (in either order).
+        // Jumping away withdraws that demand: a normal-priority cancel, which leaves any
+        // fetch someone asked for at high priority alone (see test_uploads.py).
         const auto displayCommands = [&](int from) { return commands("display", from); };
         int mark = logged().size();
         for (int n = 0; n < 5; ++n)
@@ -4281,40 +4284,49 @@ private slots:
                                   "fetch display p8 normal", "fetch display p6 normal"};
         QTRY_COMPARE(displayCommands(mark), atP7);
         backend.openViewer(0);
-        QTRY_COMPARE(displayCommands(mark).size(), atP7.size() + 3);
-        QStringList jumped = displayCommands(mark);
-        QCOMPARE(jumped.mid(0, atP7.size() + 1), atP7 + QStringList{"fetch display p0 high"});
-        jumped = jumped.mid(atP7.size() + 1);
-        jumped.sort();
-        QCOMPARE(jumped, QStringList({"cancel display p6", "cancel display p8"}));
+        QTRY_COMPARE(displayCommands(mark), atP7 + QStringList({"fetch display p0 high", "cancel display p8 normal",
+                                                                "cancel display p6 normal"}));
 
-        // Stepping onto a neighbour being fetched keeps its download: the viewer waits for
-        // it now. p7 comes into reach, p6 stays, and closing the viewer cancels both.
+        // Stepping onto a neighbour being fetched: the viewer asks for it at high priority
+        // first, so withdrawing the read-ahead's demand leaves it downloading. p7 comes into
+        // reach, p6 stays, and closing the viewer withdraws both.
         mark = logged().size();
         backend.openViewer(7);
         const QStringList stepped = {"fetch display p7 high", "fetch display p8 normal", "fetch display p6 normal"};
         QTRY_COMPARE(displayCommands(mark), stepped);
         backend.stepViewer(1);
-        const QStringList onP8 = stepped + QStringList{"fetch display p8 high", "fetch display p7 normal"};
+        const QStringList onP8 = stepped + QStringList{"fetch display p8 high", "cancel display p8 normal",
+                                                       "fetch display p7 normal", "fetch display p6 normal"};
         QTRY_COMPARE(displayCommands(mark), onP8);
         backend.closeViewer();
-        QTRY_COMPARE(displayCommands(mark).size(), onP8.size() + 2);
-        QStringList closed = displayCommands(mark).mid(onP8.size());
-        closed.sort();
-        QCOMPARE(closed, QStringList({"cancel display p6", "cancel display p7"}));
+        QTRY_COMPARE(displayCommands(mark), onP8 + QStringList({"cancel display p7 normal", "cancel display p6 normal"}));
         QCOMPARE(provider->displayCacheBytes(), qint64(0));
 
-        // An album steps through its own photos: p0, p2, p4, p5, p9.
+        // Hiding the window drops the read-ahead with the caches, and showing it again
+        // reads ahead again.
+        mark = logged().size();
+        backend.openViewer(7);
+        QTRY_COMPARE(displayCommands(mark), stepped);
+        backend.releaseMemory();
+        const QStringList hidden = stepped + QStringList{"cancel display p8 normal", "cancel display p6 normal"};
+        QTRY_COMPARE(displayCommands(mark), hidden);
+        backend.onWindowActivated();
+        QTRY_COMPARE(displayCommands(mark), hidden + QStringList({"fetch display p8 normal", "fetch display p6 normal"}));
+        backend.closeViewer();
+
+        // An album steps through its own photos: p0, p2, p4, p5, p7, p9.
         backend.openAlbum("icloud", "alb");
-        QTRY_COMPARE(backend.totalCount(), 5);
+        QTRY_COMPARE(backend.totalCount(), 6);
+        mark = logged().size();
         backend.openViewer(2);
         QCOMPARE(backend.viewerAsset().value("assetId").toString(), QString("p4"));
         showCurrent();
         if (QTest::currentTestFailed())
             return;
-        checkPrefetched({5, 2, 9, 0}, {1});
+        checkPrefetched({5, 2, 0}, {1, 9});
         if (QTest::currentTestFailed())
             return;
+        QTRY_COMPARE(displayCommands(mark), QStringList({"fetch display p4 high", "fetch display p7 normal"}));
         backend.closeViewer();
 
         // So does a filtered view: the favorites p1, p4, p5 and p9.
@@ -4341,10 +4353,86 @@ private slots:
             return;
         backend.closeViewer();
 
+        // A sync that empties the view closes the viewer by itself: its read-ahead and
+        // decoded images go with it.
+        backend.openAlbum("icloud", "alb");
+        QTRY_COMPARE(backend.totalCount(), 6);
+        mark = logged().size();
+        backend.openViewer(2);
+        showCurrent();
+        if (QTest::currentTestFailed())
+            return;
+        QTRY_COMPARE(displayCommands(mark), QStringList({"fetch display p4 high", "fetch display p7 normal"}));
+        QTRY_VERIFY(provider->displayCacheBytes() > imageBytes);
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            QVERIFY(fixtures::seedAssets(db, "icloud", {}));
+        }
+        backend.refreshNow();
+        QTRY_VERIFY(!backend.viewerOpen());
+        QCOMPARE(provider->displayCacheBytes(), qint64(0));
+        QTRY_COMPARE(displayCommands(mark), QStringList({"fetch display p4 high", "fetch display p7 normal",
+                                                         "cancel display p7 normal"}));
+
         // The video was never read ahead: its data only when it was on screen, its still never.
         for (const QString &command : commands("video"))
             QVERIFY2(command.endsWith(" high") || command.startsWith("cancel"), qPrintable(command));
         QVERIFY(!commands("display").contains("fetch display p3 normal"));
+    }
+
+    // F1.2: with images so big that only two fit in the viewer cache, the read-ahead
+    // keeps the next photo beside the one on screen and reads nothing farther, rather
+    // than decoding all four neighbours and leaving the farthest ones in memory.
+    void viewerReadAheadKeepsTheNearestWhenImagesAreLarge() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QDir().mkpath(opts.dataDir);
+        const QSize big(2600, 2000); // 20.8 MB decoded: under half the 48 MiB cache
+        const auto colorOf = [](int i) { return QColor::fromHsv(i * 60, 220, 230); };
+        {
+            chitra::CatalogDb db(QDir(opts.dataDir).filePath("catalog.db"));
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            QVector<chitra::LightAsset> assets;
+            QHash<QString, QString> files;
+            for (int i = 0; i < 5; ++i) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = QString("b%1").arg(i);
+                a.filename = a.assetId + ".png";
+                a.localDay = 20260301;
+                a.captureEpochMs = 1772366400000LL - i * 1000;
+                a.width = big.width();
+                a.height = big.height();
+                const QString png = dir.filePath(a.assetId + ".png");
+                QVERIFY(writeTestImage(png, colorOf(i), big.width(), big.height()));
+                files.insert(a.assetId, png);
+                assets.push_back(a);
+            }
+            QVERIFY(fixtures::seedAssets(db, "icloud", assets, files));
+        }
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QTRY_COMPARE(backend.totalCount(), 5);
+        std::unique_ptr<chitra::ThumbImageProvider> provider(backend.createImageProvider());
+        const auto detach = qScopeGuard([&] { backend.detachImageProvider(); });
+        const qint64 imageBytes = qint64(big.width()) * big.height() * 4;
+        QVERIFY(3 * imageBytes > chitra::ThumbImageProvider::kDisplayBudgetBytes);
+
+        backend.openViewer(2);
+        QVERIFY(requestImage(provider.get(), "display/icloud%7Cb2?r=0", big)->errorString().isEmpty());
+        QTRY_COMPARE(provider->displayCacheBytes(), 2 * imageBytes);
+        // b3 is the one in memory; b1, b4 and b0 come from disk, here turned black.
+        for (int i : {0, 1, 3, 4}) {
+            QVERIFY(writeTestImage(QDir(dir.filePath("cache")).filePath(chitra::CacheManager::shardedRelPath(
+                                       chitra::CacheTier::Display, QString("icloud|b%1").arg(i), "png")),
+                                   Qt::black, big.width(), big.height()));
+        }
+        auto next = requestImage(provider.get(), "display/icloud%7Cb3?r=0", big);
+        QCOMPARE(next->textureFactory()->image().pixelColor(10, 10).rgb(), colorOf(3).rgb());
+        auto previous = requestImage(provider.get(), "display/icloud%7Cb1?r=0", big);
+        QCOMPARE(previous->textureFactory()->image().pixelColor(10, 10).rgb(), QColor(Qt::black).rgb());
+        backend.closeViewer();
     }
 
     // F0.8c: once the heap has no room, blocks of 64 KiB and up get their own mapping
