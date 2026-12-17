@@ -374,6 +374,24 @@ public:
     }
 };
 
+// A capture holds physical pixels: its size relative to the window is the only reliable scale
+// (under QT_SCALE_FACTOR or fractional scaling the DPR tag and windowHandle DPR can disagree
+// with it). The returned frame carries that scale, so `scene point * frame.devicePixelRatio()`
+// is always the physical pixel.
+static QImage grabScene(QQuickWindow *window) {
+    QImage frame = window->grabWindow();
+    if (!frame.isNull() && window->width() > 0)
+        frame.setDevicePixelRatio(qreal(frame.width()) / window->width());
+    return frame;
+}
+
+// The physical pixels of a scene-coordinate rectangle.
+static QImage cropScene(const QImage &frame, const QRect &scene) {
+    const qreal dpr = frame.devicePixelRatio();
+    return frame.copy(QRect(qRound(scene.x() * dpr), qRound(scene.y() * dpr),
+                            qRound(scene.width() * dpr), qRound(scene.height() * dpr)));
+}
+
 struct UiHarness {
     QTemporaryDir dir;
     QLocale oldLocale;
@@ -576,7 +594,7 @@ struct UiHarness {
                 }))
                 return false;
             window->update();
-            const QImage frame = window->grabWindow();
+            const QImage frame = grabScene(window);
             if (frame.isNull() || !tile || tile->property("compositeKey").toString() != compositeKey)
                 return false;
             const QPointF pos = tile->mapToScene(QPointF(tile->width() / 2, tile->height() / 2));
@@ -1175,7 +1193,7 @@ private slots:
         ui.verifyTileRenderedColor(key, [](const QColor &) { return true; }, "sample photo loaded");
         const auto tileDifference = [&](const QString &file) {
             QQuickItem *tile = ui.visibleTile(key);
-            const QImage frame = ui.window->grabWindow();
+            const QImage frame = grabScene(ui.window);
             const QRect area = tile->mapRectToScene(QRectF(0, 0, tile->width(), tile->height())).toAlignedRect();
             const QImage rendered = frame.copy(QRect(area.topLeft() * frame.devicePixelRatio(),
                                                      area.size() * frame.devicePixelRatio()))
@@ -2098,7 +2116,7 @@ private slots:
             QSignalSpy rendered(ui.window, &QQuickWindow::frameSwapped);
             ui.window->update();
             QVERIFY(rendered.wait(2000));
-            const QImage frame = ui.window->grabWindow();
+            const QImage frame = grabScene(ui.window);
             const QRect bounds = (glyph->mapRectToScene(glyph->boundingRect()).toAlignedRect());
             // Derive the backing-buffer scale: grabWindow's DPR metadata can be rounded
             // differently from its actual dimensions under fractional software rendering.
@@ -2571,7 +2589,7 @@ private slots:
         QVERIFY2(QLineF(ghostCenter, end).length() < 2, qPrintable(QStringLiteral("ghost at %1,%2").arg(ghostCenter.x()).arg(ghostCenter.y())));
         {
             // The cached thumbnail is blue: the placeholder shows it, not an empty card.
-            const QImage frame = ui.window->grabWindow();
+            const QImage frame = grabScene(ui.window);
             const qreal dpr = frame.devicePixelRatio();
             const QPointF probe = ghost->mapToScene(QPointF(22, 22)) * dpr;
             const QColor c = frame.pixelColor(probe.toPoint());
@@ -3104,7 +3122,7 @@ private slots:
         })));
         settle(ui.window);
         const QPoint centre = thumb->mapToScene(QPointF(thumb->width() / 2, thumb->height() / 2)).toPoint();
-        const QImage frame = ui.window->grabWindow();
+        const QImage frame = grabScene(ui.window);
         const QColor seen = frame.pixelColor(qRound(centre.x() * frame.devicePixelRatio()), qRound(centre.y() * frame.devicePixelRatio()));
         QVERIFY2(seen.red() > 180 && seen.green() < 80 && seen.blue() < 80, qPrintable(seen.name()));
 
@@ -3370,7 +3388,7 @@ private slots:
         QVERIFY(heartFrame.wait(1500));
         auto *heartBackground = qobject_cast<QQuickItem *>(heart->property("background").value<QObject *>());
         QVERIFY(heartBackground);
-        const QImage heartPixels = ui.window->grabWindow();
+        const QImage heartPixels = grabScene(ui.window);
         const qreal dpr = heartPixels.devicePixelRatio();
         const QRectF scene = heartBackground->mapRectToScene(heartBackground->boundingRect());
         const QRect border = QRectF(scene.topLeft() * dpr, scene.size() * dpr).toAlignedRect();
@@ -3613,7 +3631,7 @@ private slots:
             if (!glyph || !glyph->isVisible())
                 return {};
             const QRect rect = glyph->mapRectToScene(glyph->boundingRect()).toAlignedRect();
-            return ui.window->grabWindow().copy(rect);
+            return cropScene(grabScene(ui.window), rect);
         };
         QTRY_VERIFY(named(vidTile, "tileMediaGlyph"));
         QCOMPARE(named(vidTile, "tileMediaGlyph")->property("text").toString(), QString(QChar(0xe001)));
@@ -4193,7 +4211,7 @@ private slots:
         QTRY_VERIFY(preview->property("hasPreview").toBool());
         ui.window->update();
         QTest::qWait(50);
-        const QImage frame = ui.window->grabWindow();
+        const QImage frame = grabScene(ui.window);
         const QPointF point = hero->mapToScene(QPointF(hero->width() / 2, hero->height() / 2));
         const QPoint pixel = (point * frame.devicePixelRatio()).toPoint();
         QVERIFY(frame.rect().contains(pixel));
@@ -4493,7 +4511,7 @@ private slots:
             QVERIFY(output);
             const QPointF center = output->mapToScene(QPointF(output->width() / 2, output->height() / 2));
             QTRY_VERIFY_WITH_TIMEOUT(([&] {
-                const QImage frame = ui.window->grabWindow();
+                const QImage frame = grabScene(ui.window);
                 return isGreenPixel(frame.pixelColor((center * frame.devicePixelRatio()).toPoint()));
             })(), 5000);
             QVERIFY(ui.snapshot("first-frame"));
@@ -4707,7 +4725,7 @@ private slots:
         const QPoint stillEdge = zoom->mapToScene(QPointF(zoom->property("originX").toReal() + 8 * fit,
                                                           zoom->property("originY").toReal() + 30 * fit)).toPoint();
         auto pixel = [&](const QPoint &at) {
-            const QImage frame = ui.window->grabWindow();
+            const QImage frame = grabScene(ui.window);
             return frame.pixelColor(at * frame.devicePixelRatio());
         };
         auto isStill = [](const QColor &c) { return c.green() > 110 && c.red() < 80 && c.blue() < 120; };
@@ -4919,7 +4937,7 @@ private slots:
             buttons << b;
         }
         settle(ui.window);
-        const QImage frame = ui.window->grabWindow();
+        const QImage frame = grabScene(ui.window);
         const qreal dpr = frame.devicePixelRatio();
         for (int i = 0; i < buttons.size(); ++i) {
             QQuickItem *b = buttons[i];
@@ -5049,10 +5067,12 @@ private slots:
             return count > 0;
         };
         QTRY_VERIFY(settled());
-        const QPointF sampleLocal(surface->width() / 2, surface->height() / 3);
+        // Off the centre column: an odd-width map centres a tile edge exactly on x = width / 2, where
+        // adjacent tiles round apart and leave a one-pixel seam (#298) that this test is not about.
+        const QPointF sampleLocal(surface->width() / 3, surface->height() / 3);
         const QPointF sampleScene = surface->mapToScene(sampleLocal);
         const auto pixel = [&] {
-            const QImage frame = ui.window->grabWindow();
+            const QImage frame = grabScene(ui.window);
             return frame.pixelColor((sampleScene * frame.devicePixelRatio()).toPoint());
         };
         QCOMPARE(pixel(), QColor("#208050"));
@@ -5099,7 +5119,7 @@ private slots:
         QCOMPARE(map->zoom(), 2.0);
         QTRY_VERIFY(!tiles->pending.isEmpty());
         const QPointF rightEdge = surface->mapToScene(QPointF(1023, surface->height() / 2));
-        const QImage transition = ui.window->grabWindow();
+        const QImage transition = grabScene(ui.window);
         QCOMPARE(transition.pixelColor((rightEdge * transition.devicePixelRatio()).toPoint()), QColor("#208050"));
         tiles->release();
         QTRY_VERIFY(settled());
@@ -5138,7 +5158,7 @@ private slots:
             QTest::mouseMove(ui.window, north ? bottom : top);
             QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, north ? bottom : top);
             QTRY_VERIFY(ready());
-            const QImage frame = ui.window->grabWindow();
+            const QImage frame = grabScene(ui.window);
             QCOMPARE(frame.pixelColor((QPointF(top) * frame.devicePixelRatio()).toPoint()), QColor("#208050"));
             QCOMPARE(frame.pixelColor((QPointF(bottom) * frame.devicePixelRatio()).toPoint()), QColor("#208050"));
         }
@@ -5256,7 +5276,7 @@ private slots:
         QVERIFY(viewer);
         QTRY_COMPARE(viewer->property("status").toInt(), 1);
         const auto green = [&] {
-            const QImage frame = ui.window->grabWindow();
+            const QImage frame = grabScene(ui.window);
             const QPoint point = (viewer->mapToScene(QPointF(viewer->width() / 2, viewer->height() / 2))
                                   * frame.devicePixelRatio()).toPoint();
             return frame.rect().contains(point) && isGreenPixel(frame.pixelColor(point));
@@ -5369,7 +5389,7 @@ private slots:
         QVERIFY(viewport != nullptr);
         const double viewportHeightBeforeDrawer = viewport->height();
         {
-            const QImage frame = ui.window->grabWindow();
+            const QImage frame = grabScene(ui.window);
             const QPointF vpTopLeft = viewport->mapToScene(QPointF(0, 0));
             const QRect vpRect(int(vpTopLeft.x()), int(vpTopLeft.y()),
                                int(viewport->width()), int(viewport->height()));
@@ -5513,7 +5533,7 @@ private slots:
         })(), 10000);
 
         auto *viewport = named(ui.root, "mapViewport");
-        const QImage frame = ui.window->grabWindow();
+        const QImage frame = grabScene(ui.window);
         const QPointF vpTopLeft = viewport->mapToScene(QPointF(0, 0));
         const QRect clamped = QRect(int(vpTopLeft.x()), int(vpTopLeft.y()),
                                     int(viewport->width()), int(viewport->height())).intersected(frame.rect());
@@ -6826,7 +6846,7 @@ private slots:
         auto *image = coverImage("sharedAlbum_0");
         QVERIFY(image != nullptr);
         auto coverPixel = [&] {
-            const QImage frame = ui.window->grabWindow();
+            const QImage frame = grabScene(ui.window);
             const QPoint sample = (image->mapToScene(QPointF(image->width() / 2, image->height() / 2))
                                    * frame.devicePixelRatio()).toPoint();
             return frame.rect().contains(sample) ? frame.pixelColor(sample) : QColor();
@@ -7115,7 +7135,7 @@ private slots:
         // Share of the map that is bare placeholder, i.e. has no tile drawn over it.
         const QColor placeholder(ui.theme->colors().value("selection").toString());
         const auto blankShare = [&] {
-            const QImage frame = ui.window->grabWindow();
+            const QImage frame = grabScene(ui.window);
             const QRectF r = map->mapRectToScene(QRectF(0, 0, map->width(), map->height()));
             int blank = 0, total = 0;
             for (qreal x = r.left() + 8; x < r.right() - 8; x += 12) {
@@ -7128,7 +7148,7 @@ private slots:
             return double(blank) / total;
         };
         QTRY_VERIFY(blankShare() < 0.5);
-        const QImage lisbon = ui.window->grabWindow().copy(map->mapRectToScene(map->boundingRect()).toRect());
+        const QImage lisbon = cropScene(grabScene(ui.window), map->mapRectToScene(map->boundingRect()).toRect());
 
         // Two photos away, so its details were not read ahead.
         QVERIFY(!ui.backend->info()->isCached("icloud|info-2"));
@@ -7142,7 +7162,7 @@ private slots:
         while (!arrived && timer.elapsed() < 5000) {
             QVERIFY2(mapVisibility.isEmpty(), "the map collapsed between two photos that both have a location");
             QVERIFY2(blankShare() < 0.5, "the map went blank between two photos");
-            const QImage now = ui.window->grabWindow().copy(map->mapRectToScene(map->boundingRect()).toRect());
+            const QImage now = cropScene(grabScene(ui.window), map->mapRectToScene(map->boundingRect()).toRect());
             arrived = title->property("text").toString() != QStringLiteral("Lisbon") && now != lisbon;
             QCoreApplication::processEvents();
         }
@@ -7220,9 +7240,9 @@ private slots:
                     const qreal left = (zoom->width() - 600 * fit) / 2;
                     const qreal top = (zoom->height() - 800 * fit) / 2;
                     const QPointF p = zoom->mapToScene(QPointF(left + 300 * fit, top + y * fit));
-                    const QImage frame = ui.window->grabWindow();
+                    const QImage frame = grabScene(ui.window);
                     // Offscreen grabs contain physical pixels but can carry a DPR tag of 1.
-                    const QPoint pixel = (p * ui.window->devicePixelRatio()).toPoint();
+                    const QPoint pixel = (p * frame.devicePixelRatio()).toPoint();
                     return frame.rect().contains(pixel) && isGreenPixel(frame.pixelColor(pixel));
                 })());
             }
@@ -7362,6 +7382,12 @@ private slots:
             const qreal oy = zoom->property("originY").toReal();
             return zoom->mapToScene(QPointF(ox + cx * s, oy + cy * s)).toPoint();
         };
+        // Unrounded: whole scene points are a whole texel off the centre once a texel is ~1 DIP.
+        const auto exactSceneFor = [&](qreal cx, qreal cy) {
+            const qreal s = zoom->property("zoomScale").toReal();
+            return zoom->mapToScene(QPointF(zoom->property("originX").toReal() + cx * s,
+                                            zoom->property("originY").toReal() + cy * s));
+        };
         const auto contentAt = [&](const QPoint &scene) {
             const QPointF local = zoom->mapFromScene(scene);
             const qreal s = zoom->property("zoomScale").toReal();
@@ -7369,10 +7395,10 @@ private slots:
             const qreal oy = zoom->property("originY").toReal();
             return QPointF((local.x() - ox) / s, (local.y() - oy) / s);
         };
-        const auto pixelAt = [&](const QPoint &scene) {
+        const auto pixelAt = [&](const QPointF &scene) {
             ui.window->update();
-            const QImage frame = ui.window->grabWindow();
-            const QPoint px = (QPointF(scene) * frame.devicePixelRatio()).toPoint();
+            const QImage frame = grabScene(ui.window);
+            const QPoint px = (scene * frame.devicePixelRatio()).toPoint();
             return frame.rect().contains(px) ? frame.pixelColor(px) : QColor();
         };
 
@@ -7430,6 +7456,8 @@ private slots:
 
         pressKey(ui.window, Qt::Key_1);
         QTRY_VERIFY(zoom->property("userZoomed").toBool());
+        // userZoomed turns true when the glide starts; pan from the settled 1:1 view, not mid-glide.
+        QTRY_VERIFY(!zoom->property("zoomAnimating").toBool());
         const qreal ox = zoom->property("originX").toReal();
         const QPoint dragEnd = pressAndDrag(ui.window, zoom, QPoint(60, -30));
         QVERIFY(!ui.backend->dragOutPreparing());
@@ -7484,8 +7512,8 @@ private slots:
         // The detail is filtered smoothly (nearest-neighbour turned a zoom into blocks), so a
         // one-pixel checker blends a little at a screen pixel off the texel centre. A detail
         // misplaced by a source pixel would swap dark and light outright.
-        const QColor dark = pixelAt(sceneFor(1000.5, 800.5));
-        const QColor light = pixelAt(sceneFor(1001.5, 800.5));
+        const QColor dark = pixelAt(exactSceneFor(1000.5, 800.5));
+        const QColor light = pixelAt(exactSceneFor(1001.5, 800.5));
         QVERIFY2(dark.red() < 70 && light.red() > 170,
                  qPrintable(QStringLiteral("detail pixels %1 / %2").arg(dark.name(), light.name())));
         {
@@ -7718,8 +7746,8 @@ private slots:
         QVERIFY(!named(ui.root, "viewerOriginalStatus"));
 
         auto pixelAtScene = [&](const QPointF &pt) {
-            const QImage frame = ui.window->grabWindow();
-            return frame.pixelColor((pt * ui.window->devicePixelRatio()).toPoint());
+            const QImage frame = grabScene(ui.window);
+            return frame.pixelColor((pt * frame.devicePixelRatio()).toPoint());
         };
         auto assertNoCenteredSpinner = [&] {
             const QRectF cRect = canvas->mapRectToScene(canvas->boundingRect());
@@ -8003,8 +8031,8 @@ private slots:
         QVERIFY(canvas && zoom && pill && label && spinner && liveBtn && zoomLabel);
 
         auto pixelAtScene = [&](const QPointF &pt) {
-            const QImage frame = ui.window->grabWindow();
-            return frame.pixelColor((pt * ui.window->devicePixelRatio()).toPoint());
+            const QImage frame = grabScene(ui.window);
+            return frame.pixelColor((pt * frame.devicePixelRatio()).toPoint());
         };
 
         // 1. Video download: retained blue still, bottom-trailing corner ABOVE controls band.
@@ -8159,8 +8187,8 @@ private slots:
 
             auto pixelAtCenter = [&] {
                 const QPointF center = zoom->mapToScene(QPointF(zoom->width() / 2, zoom->height() / 2));
-                const QImage frame = ui.window->grabWindow();
-                return frame.pixelColor((center * ui.window->devicePixelRatio()).toPoint());
+                const QImage frame = grabScene(ui.window);
+                return frame.pixelColor((center * frame.devicePixelRatio()).toPoint());
             };
 
             QTRY_VERIFY(ui.visibleTile("icloud|corrupt"));
@@ -8459,8 +8487,8 @@ private slots:
 
         auto pixelAtCenter = [&] {
             const QPointF center = zoom->mapToScene(QPointF(zoom->width() / 2, zoom->height() / 2));
-            const QImage frame = ui.window->grabWindow();
-            return frame.pixelColor((center * ui.window->devicePixelRatio()).toPoint());
+            const QImage frame = grabScene(ui.window);
+            return frame.pixelColor((center * frame.devicePixelRatio()).toPoint());
         };
 
         // Open slow-a -> wait until corner pill is shown -> step to cached-b.
