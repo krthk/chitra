@@ -2275,6 +2275,15 @@ private slots:
                     return r.id; // k = 0, the latest that day: first in grid order
             return QString();
         };
+        // Recently Added and Edited filter but keep capture order: added most recently is
+        // the oldest photo here, so a view sorted by added time would fail the lookups.
+        const QByteArray now = QByteArray::number(QDateTime::currentMSecsSinceEpoch());
+        QVERIFY(execSql(dbPath,
+            "UPDATE assets SET added_epoch_ms = " + now + " - 3000 WHERE asset_id = '" + idOn(20250301).toUtf8() + "';"
+            "UPDATE assets SET added_epoch_ms = " + now + " - 2000 WHERE asset_id = '" + idOn(20241105).toUtf8() + "';"
+            "UPDATE assets SET added_epoch_ms = " + now + " - 1000 WHERE asset_id = '" + idOn(20240610).toUtf8() + "';"
+            "UPDATE assets SET has_adjustments = 1 WHERE asset_id IN ('" + idOn(20240301).toUtf8() + "', '"
+            + idOn(20240901).toUtf8() + "');"));
         QVERIFY(execSql(dbPath,
             "INSERT INTO albums (source_id, album_id, kind, title) VALUES ('icloud', 'trip', 'album', 'Trip');"
             "INSERT INTO album_assets (source_id, album_id, asset_id) VALUES ('icloud', 'trip', '" + idOn(20240901).toUtf8()
@@ -2348,8 +2357,30 @@ private slots:
         backend.goBack();
         QCOMPARE(backend.gridGranularity(), QString("months"));
 
-        // An album: its own photos only.
+        // Recently Added and Edited: their own photos, by capture date.
         backend.setGridGranularity("days");
+        backend.setView("recent");
+        QTRY_COMPARE(backend.totalCount(), 3);
+        QVERIFY(backend.goToDate("2024-07"));
+        QCOMPARE(focusedId(), idOn(20241105));
+        QVERIFY(backend.goToDate("2024-11-06"));
+        QCOMPARE(focusedId(), idOn(20250301));
+        QVERIFY(backend.goToDate("June 2024"));
+        QCOMPARE(focusedId(), idOn(20240610));
+        backend.clearNotice();
+        backend.setView("edited");
+        QTRY_COMPARE(backend.totalCount(), 2);
+        QVERIFY(backend.goToDate("2024-05"));
+        QCOMPARE(focusedId(), idOn(20240901));
+        QVERIFY(backend.goToDate("2024-03-01"));
+        QCOMPARE(focusedId(), idOn(20240301));
+        QVERIFY(backend.goToDate("2025"));
+        QCOMPARE(focusedId(), idOn(20240901)); // nothing since: the newest, earlier
+        backend.clearNotice();
+        backend.setView("all");
+        QTRY_COMPARE(backend.totalCount(), int(rows.size())); // the album below also has two
+
+        // An album: its own photos only.
         backend.openAlbum("icloud", "trip");
         QTRY_COMPARE(backend.totalCount(), 2);
         QVERIFY(backend.goToDate("2024-06-01"));
