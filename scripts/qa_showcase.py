@@ -847,7 +847,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="Capture and verify showcase-*.png for ./bin/qa pr and release artifacts")
     parser.add_argument("--theme", choices=("dark", "light", "both", "host"), default="dark",
                         help="Theme palette (default: dark)")
-    parser.add_argument("--lang", choices=("en", "da", "ar", "host"), default="en",
+    lang_choices = tuple(sorted(p.stem for p in (ROOT / "src/i18n").glob("*.json"))) + ("host",)
+    parser.add_argument("--lang", choices=lang_choices, default="en",
                         help="UI language (default: en)")
     parser.add_argument("--auth", choices=("connected", "paused", "attention", "needs_login", "offline"),
                         default="connected", help="Simulated iCloud auth/sync state (default: connected)")

@@ -59,6 +59,8 @@ public:
     void clearSubject();
     // A photo's thumbnail (where its EXIF lives) just arrived: read it again if it was read without.
     void thumbnailArrived(const QString &compositeKey);
+    // Re-formats visible dates and numbers after a live locale/language change.
+    void reformatDates();
 
     // The I key: a tap toggles the drawer; holding it past kPeekHoldMs peeks, and the release
     // puts the drawer back as it was.
@@ -115,6 +117,8 @@ private:
     QVariantMap m_details;
     QString m_subjectKey;             // single photo shown, or empty
     QStringList m_selectionKeys;      // selection summarised, or empty
+    qint64 m_selectionFirstMs = 0;    // earliest capture in the multi-selection
+    qint64 m_selectionLastMs = 0;     // latest capture in the multi-selection
     std::atomic<quint64> m_selectionGeneration{0}; // drops stale results (read by the worker)
     QHash<QString, Fetched> m_fetched; // LRU by m_fetchOrder
     QStringList m_fetchOrder;

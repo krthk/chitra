@@ -16,6 +16,7 @@ otherwise.
 ## Verification
 
 - What you tested (and any regression test added):
+- New user-facing strings translated across all `src/i18n/*.json` catalogs (`python3 scripts/i18n.py check`): yes / N/A
 - `./bin/test` result (CI's `pr`, `sanitizer`, `bench-runtime` and `bench-static` jobs gate the merge):
 - UI screenshots opened/reviewed (if visual):
 

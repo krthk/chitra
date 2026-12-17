@@ -410,5 +410,14 @@
   "Open application menu": "Åbn programmenu",
   "Preferences…": "Indstillinger…",
   "About Chitra": "Om Chitra",
-  "iCloud Photos for Linux": "iCloud-fotos til Linux"
+  "iCloud Photos for Linux": "iCloud-fotos til Linux",
+  "Enable Settings → [Your Name] → iCloud → Access iCloud Data on the Web, then retry.": "Slå Indstillinger → [Dit navn] → iCloud → Få adgang til iCloud-data på nettet til, og prøv igen.",
+  "Sign in first.": "Log ind først.",
+  "This Apple Account is locked. Unlock it at iforgot.apple.com, then try again.": "Denne Apple-konto er låst. Lås den op på iforgot.apple.com, og prøv igen.",
+  "Hardware security keys are not yet supported for iCloud sign-in.": "Sikkerhedsnøgler til hardware understøttes endnu ikke til iCloud-login.",
+  "iCloud Photos is not enabled on this Apple Account.": "iCloud Fotos er ikke slået til på denne Apple-konto.",
+  "Could not reach Apple's iCloud servers. Check your internet connection and retry.": "Kunne ikke oprette forbindelse til Apples iCloud-servere. Tjek din internetforbindelse, og prøv igen.",
+  "Incorrect Apple Account email or password.": "Forkert Apple-konto-e-mail eller adgangskode.",
+  "Legacy two-step verification (2SA) is not supported. Upgrade your Apple Account to two-factor authentication (2FA).": "Ældre totrinsbekræftelse (2SA) understøttes ikke. Opgradér din Apple-konto til tofaktorbekræftelse (2FA).",
+  "Invalid 2FA verification code.": "Ugyldig 2FA-bekræftelseskode."
 }
