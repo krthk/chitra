@@ -253,6 +253,31 @@ class MigrateTests(unittest.TestCase):
             query(self.db, "SELECT media_kinds_backfilled, media_kinds_backfill_rowid FROM sync_zones"), [(0, 0)]
         )
 
+    def test_photos_filed_as_videos_become_images(self) -> None:
+        schema.migrate(self.db, migrations=migration_set(self.tmp, 11))
+        conn = sqlite3.connect(str(self.db))
+        conn.executescript(
+            """
+            INSERT INTO masters (source_id, master_id, filename, item_type) VALUES
+                ('icloud', 'M_webp', 'Photo.WEBP', 'video'), ('icloud', 'M_gif', 'a.gif', 'video'),
+                ('icloud', 'M_mov', 'IMG_1.MOV', 'video'), ('icloud', 'M_heic', 'IMG_2.HEIC', 'image');
+            INSERT INTO assets (source_id, asset_id, master_id, media_kinds, duration_ms) VALUES
+                ('icloud', 'A_webp', 'M_webp', 1, 0), ('icloud', 'A_gif', 'M_gif', 257, 0),
+                ('icloud', 'A_mov', 'M_mov', 1, 4000), ('icloud', 'A_heic', 'M_heic', 2, 0);
+            """
+        )
+        conn.commit()
+        conn.close()
+        self.assertIn(12, schema.migrate(self.db).applied)
+        self.assertEqual(
+            query(self.db, "SELECT master_id, item_type FROM masters ORDER BY master_id"),
+            [("M_gif", "image"), ("M_heic", "image"), ("M_mov", "video"), ("M_webp", "image")],
+        )
+        self.assertEqual(
+            query(self.db, "SELECT asset_id, media_kinds, duration_ms FROM assets ORDER BY asset_id"),
+            [("A_gif", 256, 0), ("A_heic", 2, 0), ("A_mov", 1, 4000), ("A_webp", 0, 0)],
+        )
+
     def test_next_step_runs_only_the_new_step_after_a_backup(self) -> None:
         make_populated_db(self.db)
         data_before = data_dump(self.db)
