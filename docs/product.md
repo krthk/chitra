@@ -381,7 +381,7 @@ A sample library shipped with the app, opened in a process of its own.
 **Q31. Preferences window and reading config.toml (#6, F0.4)?** ✅ **Decided (2026-12-16):**
 - **Window: an in-window sheet.** Preferences is a modal sheet inside the main window, like
   Diagnostics, loaded on first open (no memory or startup modules until then). It opens
-  with `Ctrl+,` and a gear button, has a sections column (no search until there are about
+  with `Ctrl+,` and the Chitra application menu (Q37), has a sections column (no search until there are about
   12 settings or more), builds its controls from the settings schema and labels settings
   that apply only after a restart. Diagnostics' cache-limit control moves to its Storage
   section. Rejected: a separate top-level window (awkward under tiling Hyprland) and a
@@ -417,5 +417,11 @@ with it.
 
 **Q36. Touchpad hold gesture (#128)?** ✅ **Decided (2026-12-16):** Closed. Chitra has no
 native Wayland hold-gesture code; it waits for Qt to support it.
+
+**Q37. Where should app settings live (#317)?** ✅ **Decided (2026-12-16):** After reviewing
+three interactive prototypes (#322), the owner chose option two: a visibly marked **Chitra ▾**
+menu in the sidebar header, containing Preferences, Keyboard Shortcuts, Diagnostics and About
+Chitra. Remove the dedicated footer gear row. Keep the existing shortcuts, iCloud status controls,
+and access in demo/offline states. Native implementation: #326.
 
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.
