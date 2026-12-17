@@ -399,5 +399,14 @@
   "A year, month or day, like 2019, Jul 2019 or 14 July 2019": "Et år, en måned eller en dag, fx 2019, jul 2019 eller 14. juli 2019",
   "No photos here have a date.": "Ingen fotos her har en dato.",
   "No photos from %1 or later. Showing the closest earlier day, %2.": "Ingen fotos fra %1 eller senere. Viser den nærmeste tidligere dag, %2.",
-  "No photos from %1. Showing the next day with photos, %2.": "Ingen fotos fra %1. Viser den næste dag med fotos, %2."
+  "No photos from %1. Showing the next day with photos, %2.": "Ingen fotos fra %1. Viser den næste dag med fotos, %2.",
+  "Reset all": "Nulstil alle",
+  "Reset all %1 settings to their defaults": "Nulstil alle indstillinger under %1 til standard",
+  "Reset": "Nulstil",
+  "Reset %1 to its default": "Nulstil %1 til standard",
+  "Open config file": "Åbn konfigurationsfil",
+  "Opens config.toml in your text editor": "Åbner config.toml i din teksteditor",
+  "This session has no config.toml.": "Denne session har ingen config.toml.",
+  "Couldn't create %1. Diagnostics (D) has details.": "Kunne ikke oprette %1. Diagnostik (D) har detaljer.",
+  "Couldn't open %1. Is there an app for text files?": "Kunne ikke åbne %1. Er der en app til tekstfiler?"
 }

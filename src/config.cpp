@@ -4,14 +4,20 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QMutexLocker>
+#include <QRandomGenerator>
 #include <QSaveFile>
 #include <QSet>
 #include <QMap>
 #include <QSettings>
 #include <QStringDecoder>
 
+#include <cerrno>
 #include <cmath>
+#include <cstring>
 #include <optional>
+
+#include <fcntl.h>
+#include <unistd.h>
 
 // Header-only, in this file alone: ~120 KB of binary and nothing to install, where the
 // distribution's shared library would add a runtime package. Formatters aren't needed:
@@ -361,6 +367,57 @@ QString readText(const QString &path, QString *error) {
     return text;
 }
 
+Created createFile(const QString &path, const QByteArray &bytes, QString *error) {
+    const auto fail = [&](const QString &why) {
+        if (error)
+            *error = QStringLiteral("Couldn't create %1: %2").arg(path, why);
+        return Created::Failed;
+    };
+    // Through symlinks to where the file goes, as QSaveFile does for a save.
+    QFileInfo target(path);
+    for (int depth = 0; depth < 128 && target.isSymLink(); ++depth)
+        target.setFile(target.symLinkTarget());
+    if (target.isSymLink())
+        return fail(QStringLiteral("too many symbolic links"));
+    if (target.exists())
+        return Created::Existed;
+    const QString dir = target.absolutePath();
+    if (!QDir().mkpath(dir))
+        return fail(QStringLiteral("its folder can't be made"));
+    // Written beside it first, then linked into place: the file appears whole, and link()
+    // fails rather than replace one that appeared meanwhile. Mode 0666 less the umask, as
+    // QSaveFile gives a new file.
+    const QByteArray tmp = QFile::encodeName(QStringLiteral("%1/.%2.%3.new").arg(
+        dir, target.fileName(), QString::number(QRandomGenerator::global()->generate64(), 36)));
+    const int fd = ::open(tmp.constData(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+    if (fd < 0)
+        return fail(QString::fromLocal8Bit(std::strerror(errno)));
+    qsizetype written = 0;
+    while (written < bytes.size()) {
+        const ssize_t n = ::write(fd, bytes.constData() + written, size_t(bytes.size() - written));
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0)
+            break;
+        written += n;
+    }
+    const bool whole = written == bytes.size() && ::fsync(fd) == 0;
+    const int writeErrno = errno;
+    ::close(fd);
+    if (!whole) {
+        ::unlink(tmp.constData());
+        return fail(QString::fromLocal8Bit(std::strerror(writeErrno)));
+    }
+    const int linked = ::link(tmp.constData(), QFile::encodeName(target.absoluteFilePath()).constData());
+    const int linkErrno = errno;
+    ::unlink(tmp.constData());
+    if (linked == 0)
+        return Created::New;
+    if (linkErrno == EEXIST)
+        return Created::Existed;
+    return fail(QString::fromLocal8Bit(std::strerror(linkErrno)));
+}
+
 Values load(const QString &path, const QString &iniPath) {
     QString readError;
     const QString original = readText(path, &readError);
@@ -460,6 +517,11 @@ Values Writer::reload() {
             out.values.insert(it.key(), isDefault(*setting, it.value()) ? setting->defaultValue : it.value());
     }
     return out;
+}
+
+Created Writer::createDefaults(QString *error) {
+    QMutexLocker fileLock(&m_fileMutex);
+    return createFile(m_path, defaultsText().toUtf8(), error);
 }
 
 bool Writer::flushLocked(QString *error) {

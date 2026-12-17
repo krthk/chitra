@@ -253,6 +253,38 @@ class MigrateTests(unittest.TestCase):
             query(self.db, "SELECT media_kinds_backfilled, media_kinds_backfill_rowid FROM sync_zones"), [(0, 0)]
         )
 
+    def test_photos_filed_as_videos_become_images(self) -> None:
+        schema.migrate(self.db, migrations=migration_set(self.tmp, 11))
+        conn = sqlite3.connect(str(self.db))
+        conn.executescript(
+            """
+            INSERT INTO masters (source_id, master_id, filename, item_type) VALUES
+                ('icloud', 'M_webp', 'Photo.WEBP', 'video'), ('icloud', 'M_gif', 'a.gif', 'video'),
+                ('icloud', 'M_mov', 'IMG_1.MOV', 'video'), ('icloud', 'M_heic', 'IMG_2.HEIC', 'image'),
+                ('icloud', 'M_jp2', 'b.jp2', 'video'), ('icloud', 'M_psd', 'c.psd', 'video');
+            INSERT INTO assets (source_id, asset_id, master_id, media_kinds, duration_ms, has_adjustments, edited_checksum) VALUES
+                ('icloud', 'A_webp', 'M_webp', 1, 5000, 1, 'poster'),  -- an edited photo
+                ('icloud', 'A_gif', 'M_gif', 257, 0, 0, 'med'),
+                ('icloud', 'A_mov', 'M_mov', 1, 4000, 1, 'edit'),
+                ('icloud', 'A_heic', 'M_heic', 2, 0, 0, 'med'),
+                ('icloud', 'A_jp2', 'M_jp2', 1, 0, 0, 'med'), ('icloud', 'A_psd', 'M_psd', 1, 0, 0, 'med');
+            """
+        )
+        conn.commit()
+        conn.close()
+        self.assertIn(12, schema.migrate(self.db).applied)
+        self.assertEqual(
+            query(self.db, "SELECT master_id, item_type FROM masters ORDER BY master_id"),
+            [("M_gif", "image"), ("M_heic", "image"), ("M_jp2", "image"), ("M_mov", "video"),
+             ("M_psd", "image"), ("M_webp", "image")],
+        )
+        # Video bit and runtime go; only an edited photo loses its (poster) display checksum.
+        self.assertEqual(
+            query(self.db, "SELECT asset_id, media_kinds, duration_ms, edited_checksum FROM assets ORDER BY asset_id"),
+            [("A_gif", 256, 0, "med"), ("A_heic", 2, 0, "med"), ("A_jp2", 0, 0, "med"),
+             ("A_mov", 1, 4000, "edit"), ("A_psd", 0, 0, "med"), ("A_webp", 0, 0, "")],
+        )
+
     def test_next_step_runs_only_the_new_step_after_a_backup(self) -> None:
         make_populated_db(self.db)
         data_before = data_dump(self.db)

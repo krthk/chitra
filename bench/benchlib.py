@@ -19,7 +19,8 @@ against itself on CI, bench/noise.json):
 * ``time``          wall-clock. Gates only when calibration can distinguish the
                     target slowdown at the calibrated repetition count. Otherwise
                     explicitly reported; consistency alone cannot establish sensitivity.
-* ``absolute``      a fixed limit on the head alone (idle CPU and wakeups, watchdog).
+* ``absolute``      a fixed limit on the head alone (idle CPU and wakeups, watchdog, freed memory
+                    malloc holds); every head run must report it.
 * ``info``          reported, never gated.
 
 A regression lands in one of two bands. In the warn band it fails unless the pull
@@ -93,6 +94,10 @@ POLICY: dict[str, dict[str, Any]] = {
     "rss_after_startup_mb": {"class": "memory", "part": "runtime"},
     "rss_steady_mb": {"class": "memory", "part": "runtime", "budget": 168},
     "rss_anon_mb": {"class": "info", "part": "runtime"},
+    # Memory malloc has freed but still holds at steady state (resident or not, so it also
+    # catches what malloc_trim already returned). Healthy runs hold 6-9 MB; when a reload
+    # landed in another thread's arena the old catalog snapshot stayed held, 26-46 MB (#138).
+    "malloc_free_held_mb": {"class": "absolute", "part": "runtime", "limit": 24.0},
     # Work counters per probe stage (src/benchprobe.cpp): QObjects created on the GUI
     # thread and SQL statements run on any thread. Startup, album open and album sort
     # only inform: on CI their counts swing up to 8x between runs of one build, with
@@ -228,6 +233,7 @@ def full_metrics(f: dict[str, Any]) -> dict[str, Any]:
         "rss_after_startup_mb": _get(f, "memory_mb", "after_startup", "VmRSS"),
         "rss_steady_mb": _get(f, "memory_mb", "steady", "VmRSS"),
         "rss_anon_mb": _get(f, "memory_mb", "steady", "RssAnon"),
+        "malloc_free_held_mb": _get(f, "memory_mb", "steady_breakdown", "malloc", "free_held_mb"),
     }
     for stage in COUNT_STAGES:
         m[f"{stage}_qobjects"] = _get(f, "counts", stage, "qobjects")
@@ -491,6 +497,10 @@ def compare(doc: dict[str, Any], noise: dict[str, Any] | None = None,
         if over_limit:
             row["status"] = "fail"
             row["detail"] = f"above limit {pol['limit']:g}"
+        elif cls == "absolute" and None in head_vals:
+            # A limit judged on the rounds that happened to report it could pass a broken run.
+            row["status"] = "fail"
+            row["detail"] = f"measured in {len(head_vals) - head_vals.count(None)} of {len(head_vals)} head runs"
         if cls in ("absolute", "info") or base is None:
             if base is None and cls not in ("absolute", "info"):
                 row["status"] = "new" if row["status"] != "fail" else "fail"

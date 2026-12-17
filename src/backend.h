@@ -170,6 +170,9 @@ public:
         // This process is the demo: dataDir and cacheDir are its temporary folder.
         bool demo = false;
         bool openSignIn = false;
+        // Opens a file in the user's app for it; tests record the URL. Empty:
+        // QDesktopServices::openUrl.
+        std::function<bool(const QUrl &)> openUrl;
     };
 
     // The real data, cache and session folders, config.toml, the installed sidecar and
@@ -273,6 +276,9 @@ public:
     // Saves a setting changed in Preferences to config.toml. A null value, or the default,
     // removes it from the file. Ignored for a setting an environment variable overrides.
     Q_INVOKABLE void setSetting(const QString &id, const QVariant &value);
+    // Opens config.toml in the user's editor, creating it from config::defaultsText() first
+    // when there is none (Q34). Never replaces a file; the file work runs off the GUI thread.
+    Q_INVOKABLE void openConfigFile();
     double cacheLimitInForceGb() const;
     bool cacheLowDisk() const { return m_cacheLimit.lowDisk; }
     double cacheThumbMb() const;
@@ -432,6 +438,8 @@ signals:
     void debugLogChanged();
     void cacheChanged();
     void settingsChanged();
+    // openConfigFile() couldn't create or open the file; message is for the user.
+    void configFileOpenFailed(const QString &message);
     void activeMonthChanged();
     void gridGranularityChanged();
     void timelineStyleChanged();

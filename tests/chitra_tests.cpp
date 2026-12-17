@@ -1217,6 +1217,23 @@ private slots:
         QCOMPARE(decoded.colorSpace(), QColorSpace(QColorSpace::SRgb));
     }
 
+    void cacheManagerDecodesAWebPOriginal() {
+        // WebP photos sync as photos (#275); the viewer and exports decode them through this path.
+        // qt6-imageformats is a runtime dependency, so the plugin must exist.
+        QTemporaryDir dir;
+        QImage src(64, 48, QImage::Format_RGB32);
+        src.fill(QColor(20, 40, 220));
+        for (int y = 0; y < 24; ++y)
+            for (int x = 0; x < 32; ++x)
+                src.setPixelColor(x, y, QColor(220, 30, 30));
+        const QString file = dir.filePath("photo.webp");
+        QVERIFY(src.save(file, "WEBP", 100)); // quality 100 is lossless
+        const QImage decoded = chitra::CacheManager::decodeImage(file);
+        QCOMPARE(decoded.size(), src.size());
+        QCOMPARE(decoded.pixelColor(8, 8), QColor(220, 30, 30));
+        QCOMPARE(decoded.pixelColor(56, 40), QColor(20, 40, 220));
+    }
+
     void photoRowModelScalesToFiftyThousandAssets() {
         QVector<chitra::LightAsset> items;
         items.reserve(50000);
@@ -6368,6 +6385,155 @@ private slots:
         backend.setSetting("icloud.writes", false);
         QTest::qWait(200);
         QVERIFY2(chitra::config::readText(opts.configPath) == withoutLimit, qPrintable(savedState()));
+    }
+
+    // #279: Preferences' reset sends a null value. It removes the setting's line even when
+    // the line spells out the default (no value changes, so nothing else would), and keeps
+    // the rest of the file: other settings, comments, blank lines.
+    void resetRemovesALineThatHoldsTheDefault() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(writeConfig(opts, "# mine\n[cache]\nlimit_gb = 0 # Auto\nprepare_previews = true\n\n"
+                                  "# writes\n[icloud]\nwrites = false\n"));
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QCOMPARE(backend.cacheLimitGb(), 0);
+        const auto state = [&] {
+            return chitra::config::readText(opts.configPath) + "\n-- error: " + backend.errorMessage();
+        };
+
+        backend.setSetting("cache.prepare_previews", QVariant());
+        QTRY_VERIFY2(chitra::config::readText(opts.configPath)
+                         == "# mine\n[cache]\nlimit_gb = 0 # Auto\n\n# writes\n[icloud]\nwrites = false\n",
+                     qPrintable(state()));
+        backend.setSetting("icloud.writes", QVariant());
+        QTRY_VERIFY2(chitra::config::readText(opts.configPath) == "# mine\n[cache]\nlimit_gb = 0 # Auto\n\n# writes\n[icloud]\n",
+                     qPrintable(state()));
+        // limit_gb = 0 is Auto already; the reset goes the cache limit's way and still
+        // removes the line.
+        backend.setSetting("cache.limit_gb", QVariant());
+        QTRY_VERIFY2(chitra::config::readText(opts.configPath) == "# mine\n[cache]\n\n# writes\n[icloud]\n",
+                     qPrintable(state()));
+        QCOMPARE(backend.cacheLimitGb(), 0);
+        QVERIFY2(backend.errorMessage().isEmpty(), qPrintable(backend.errorMessage()));
+    }
+
+    // #279, Q34: "Open config file" makes a missing config.toml from defaultsText(), the way a
+    // save makes one (permissions, through a dotfiles symlink), and never replaces a file.
+    void configCreateFileNeverReplacesOne() {
+        namespace config = chitra::config;
+        QTemporaryDir dir;
+        QString error;
+        const QByteArray text = config::defaultsText().toUtf8();
+        const auto contents = [](const QString &path) {
+            QFile f(path);
+            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray("<unreadable>");
+        };
+
+        // New, in folders that don't exist yet, with what a save gives a new file.
+        const QString fresh = dir.filePath("a/chitra/config.toml");
+        QCOMPARE(config::createFile(fresh, text, &error), config::Created::New);
+        QCOMPARE(contents(fresh), text);
+        config::Writer saver(dir.filePath("b/config.toml"), QString());
+        saver.set("cache.prepare_previews", false);
+        QVERIFY(saver.flush(&error));
+        QCOMPARE(QFileInfo(fresh).permissions(), QFileInfo(saver.path()).permissions());
+        QVERIFY(QDir(dir.filePath("a/chitra")).entryList(QDir::Files | QDir::Hidden) == QStringList{"config.toml"});
+
+        // Anything already there stays as it is: a file with a mistake, one that can't be read.
+        const QByteArray broken = "[cache\nlimit_gb = ";
+        QVERIFY(write(fresh, broken));
+        QCOMPARE(config::createFile(fresh, text, &error), config::Created::Existed);
+        QCOMPARE(contents(fresh), broken);
+        QVERIFY(QFile::setPermissions(fresh, QFileDevice::WriteOwner));
+        QCOMPARE(config::createFile(fresh, text, &error), config::Created::Existed);
+        QVERIFY(QFile::setPermissions(fresh, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+        QCOMPARE(contents(fresh), broken);
+
+        // A dotfiles symlink to nothing yet: its target is made, and the link stays.
+        QVERIFY(QDir().mkpath(dir.filePath("dotfiles")));
+        QVERIFY(QDir().mkpath(dir.filePath("c")));
+        const QString link = dir.filePath("c/config.toml");
+        QVERIFY(QFile::link("../dotfiles/chitra.toml", link));
+        QCOMPARE(config::createFile(link, text, &error), config::Created::New);
+        QVERIFY(QFileInfo(link).isSymLink());
+        QCOMPARE(contents(dir.filePath("dotfiles/chitra.toml")), text);
+        QCOMPARE(config::createFile(link, "other", &error), config::Created::Existed);
+        QCOMPARE(contents(link), text);
+
+        // A folder that takes no new files: an error, and nothing left behind.
+        QVERIFY(QDir().mkpath(dir.filePath("locked")));
+        QVERIFY(QFile::setPermissions(dir.filePath("locked"), QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+        const auto unlock = qScopeGuard([&] {
+            QFile::setPermissions(dir.filePath("locked"), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        });
+        error.clear();
+        QCOMPARE(config::createFile(dir.filePath("locked/config.toml"), text, &error), config::Created::Failed);
+        QVERIFY2(error.startsWith("Couldn't create " + dir.filePath("locked/config.toml")), qPrintable(error));
+        QVERIFY(QDir(dir.filePath("locked")).isEmpty(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot));
+    }
+
+    // #279: the Preferences button. A missing file is created from defaultsText() off the GUI
+    // thread, then handed to the opener; resetting settings in it leaves defaultsText() again.
+    // An existing file is opened as it is; failures are reported, never a replaced file.
+    void openConfigFileCreatesAMissingOneAndOpensIt() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QList<QUrl> opened;
+        bool openerWorks = true;
+        opts.openUrl = [&](const QUrl &url) { opened << url; return openerWorks; };
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QSignalSpy failed(&backend, &chitra::Backend::configFileOpenFailed);
+        const QString defaults = chitra::config::defaultsText();
+
+        QVERIFY(!QFile::exists(opts.configPath));
+        backend.openConfigFile();
+        QTRY_COMPARE(opened.size(), 1);
+        QCOMPARE(opened.first(), QUrl::fromLocalFile(opts.configPath));
+        QCOMPARE(chitra::config::readText(opts.configPath), defaults);
+        QCOMPARE(failed.count(), 0);
+        QVERIFY(backend.debugLogs().join('\n').contains("Created " + opts.configPath));
+
+        // Settings changed and reset in that file: back to it exactly, defaults in force.
+        backend.setSetting("cache.prepare_previews", false);
+        backend.setSetting("icloud.writes", true);
+        backend.setSetting("cache.limit_gb", 7);
+        QTRY_VERIFY(chitra::config::readText(opts.configPath).contains("limit_gb = 7"));
+        QVERIFY(chitra::config::readText(opts.configPath).contains("prepare_previews = false"));
+        QCOMPARE(backend.cacheLimitGb(), 7);
+        for (const auto &setting : chitra::config::schema())
+            backend.setSetting(setting.id, QVariant());
+        QTRY_COMPARE(chitra::config::readText(opts.configPath), defaults);
+        QCOMPARE(backend.cacheLimitGb(), 0);
+        QVERIFY2(backend.errorMessage().isEmpty(), qPrintable(backend.errorMessage()));
+
+        // A file with a mistake is opened as it is, to be fixed.
+        const QByteArray broken = "[cache\n";
+        QVERIFY(writeConfig(opts, broken));
+        backend.openConfigFile();
+        QTRY_COMPARE(opened.size(), 2);
+        QCOMPARE(chitra::config::readText(opts.configPath), QString(broken));
+
+        // No app takes it: the sheet is told.
+        openerWorks = false;
+        backend.openConfigFile();
+        QTRY_COMPARE(failed.count(), 1);
+        QVERIFY2(failed.last().first().toString().contains(opts.configPath), qPrintable(failed.last().first().toString()));
+
+        // It can't be made: the sheet is told, and nothing is opened.
+        QVERIFY(QFile::remove(opts.configPath));
+        const QString configDir = QFileInfo(opts.configPath).absolutePath();
+        QVERIFY(QFile::setPermissions(configDir, QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+        const auto reopen = qScopeGuard([&] {
+            QFile::setPermissions(configDir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        });
+        openerWorks = true;
+        backend.openConfigFile();
+        QTRY_COMPARE(failed.count(), 2);
+        QVERIFY2(failed.last().first().toString().startsWith("Couldn't create"), qPrintable(failed.last().first().toString()));
+        QCOMPARE(opened.size(), 3);
+        QVERIFY(!QFile::exists(opts.configPath));
     }
 
     void configAppliesLiveAndSavesFromTheApp() {
