@@ -235,6 +235,24 @@ def _make_zone_id_req(zone_id: Any, fallback_zone_name: str = "") -> CKZoneIDReq
     return CKZoneIDReq(zoneName=str(zone_id or fallback_zone_name))
 
 
+def _albums_gone(lib: Any, zone_name: str, album_ids: list[str]) -> set[str]:
+    """Those of the albums iCloud says, looking them up by record name, are deleted or don't
+    exist. Raises if the library can't look records up; a name without a clear answer (busy,
+    say) is not among them."""
+    client = lib.all._client
+    zone_id = _make_zone_id_req(getattr(lib, "zone_id", None), fallback_zone_name=zone_name)
+    gone: set[str] = set()
+    per_request = 2 * LOOKUP_BATCH_ASSETS  # as many names as an asset lookup sends
+    for start in range(0, len(album_ids), per_request):
+        response = client.lookup(record_names=album_ids[start:start + per_request], zone_id=zone_id)
+        for rec in getattr(response, "records", None) or ():
+            if (getattr(rec, "deleted", False) is True  # a tombstone
+                    or getattr(rec, "serverErrorCode", None) == "NOT_FOUND"
+                    or _field_val(rec, "isDeleted", 0) or _field_val(rec, "isExpunged", 0)):
+                gone.add(str(getattr(rec, "recordName", "")))
+    return gone
+
+
 def _field_val(record: Any, field_name: str, default: Any = None) -> Any:
     if isinstance(record, dict):
         fields = record.get("fields", record)
@@ -2704,10 +2722,27 @@ class SyncServer:
 
         if self._sync_stopping():
             return None
-        changed = self.db.sync_albums_metadata("icloud", album_rows)
+        # The listing's index can lag an album by seconds, as it does one Chitra just created
+        # (#272). An album it leaves out goes only once a lookup by name says it is gone.
+        listed = {a.album_id for a in album_rows}
+        unlisted = [aid for aid in self.db.get_album_sync_tags("icloud") if aid not in listed]
+        kept: set[str] = set()
+        if unlisted:
+            try:
+                kept = set(unlisted) - _albums_gone(lib, zone_name, unlisted)
+            except Exception as exc:
+                if _is_auth_error(exc):
+                    self._emit_session_expired()
+                    return None
+                self._log(f"Album lookup failed in {zone_name}: {exc}")
+                kept = set(unlisted)
+        if self._sync_stopping():
+            return None
+        changed = self.db.sync_albums_metadata("icloud", album_rows, keep=kept)
         if changed > 0:
             self._emit({"event": "albums_updated"})
-        active_album_ids = {a.album_id for a in album_rows if a.kind == "album" and not a.is_deleted}
+        # Kept albums' relations count too: once listed, an album already known gets no rewind.
+        active_album_ids = {a.album_id for a in album_rows if a.kind == "album" and not a.is_deleted} | kept
         return active_album_ids, albums_to_populate
 
     def _sync_user_albums(

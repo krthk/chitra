@@ -774,10 +774,13 @@ class SyncDatabase:
                 ).fetchall()
         return [dict(r) for r in rows]
 
-    def sync_albums_metadata(self, source_id: str, albums: Iterable[AlbumRow]) -> int:
-        """Upsert active albums/folders for ``source_id`` and mark vanished ones deleted."""
+    def sync_albums_metadata(self, source_id: str, albums: Iterable[AlbumRow], keep: Iterable[str] = ()) -> int:
+        """Upsert active albums/folders for ``source_id`` and mark vanished ones deleted.
+
+        ``keep`` names albums missing from the listing that are still there, left as they are.
+        """
         batch = list(albums)
-        keep_ids = [a.album_id for a in batch if a.album_id and not a.is_deleted]
+        keep_ids = [a.album_id for a in batch if a.album_id and not a.is_deleted] + list(keep)
         params = [
             (
                 a.source_id,
@@ -1214,7 +1217,8 @@ class SyncDatabase:
         """A user album Chitra just created in iCloud, so it shows (and takes uploads) at once.
 
         Not through upsert_albums: a new album has no relations behind the sync cursor, so
-        there is nothing to rewind. The next album listing brings the same record.
+        there is nothing to rewind. A later album listing brings the same record; one that
+        lags it leaves it alone unless iCloud says it is gone (#272).
         """
         now_ms = int(time.time() * 1000)
         with self._write() as cur:
