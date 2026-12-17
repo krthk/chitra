@@ -30,8 +30,7 @@ namespace {
 // The sidecar's UPLOAD_EXTENSIONS and VIDEO_EXTENSIONS (sync/src/chitra_sync/uploads.py).
 const QSet<QString> &photoSuffixes() {
     static const QSet<QString> s{QStringLiteral("jpg"), QStringLiteral("jpeg"), QStringLiteral("png"),
-                                 QStringLiteral("gif"), QStringLiteral("heic"), QStringLiteral("heif"),
-                                 QStringLiteral("tif"), QStringLiteral("tiff"), QStringLiteral("dng"),
+                                 QStringLiteral("heic"), QStringLiteral("heif"), QStringLiteral("dng"),
                                  QStringLiteral("webp")};
     return s;
 }
@@ -399,7 +398,6 @@ void UploadController::paste(const QString &albumId) {
             {QStringLiteral("image/jpeg"), QStringLiteral("jpg")},
             {QStringLiteral("image/heic"), QStringLiteral("heic")},
             {QStringLiteral("image/webp"), QStringLiteral("webp")},
-            {QStringLiteral("image/gif"), QStringLiteral("gif")},
         };
         for (const auto &[format, ext] : formats) {
             if (mime->hasFormat(format)) {
@@ -449,8 +447,8 @@ void UploadController::paste(const QString &albumId) {
 void UploadController::scanned(const uploads::Scan &scan, const QString &albumId) {
     if (!scan.skipped.isEmpty()) {
         m_hooks.notice(scan.skipped.size() == 1
-                           ? tr("Skipped %1: not a photo or video.").arg(scan.skipped.constFirst())
-                           : tr("Skipped %1 and %Ln others: not photos or videos.", "", int(scan.skipped.size()) - 1)
+                           ? tr("Skipped %1: iCloud doesn't take this kind of file.").arg(scan.skipped.constFirst())
+                           : tr("Skipped %1 and %Ln others: iCloud doesn't take these kinds of file.", "", int(scan.skipped.size()) - 1)
                                  .arg(scan.skipped.constFirst()));
     }
     if (scan.files.isEmpty()) {

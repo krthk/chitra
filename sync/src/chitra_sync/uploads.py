@@ -25,9 +25,10 @@ from .db import sharded_rel_path
 if TYPE_CHECKING:
     from .server import SyncServer
 
-# What iCloud Photos takes from the web uploader. Live probe #235 may narrow it.
+# What iCloud Photos takes from the web uploader. The live probe (#235) saw putAsset refuse
+# valid GIF and TIFF files with 415, so neither is offered. DNG is still untested.
 UPLOAD_EXTENSIONS = frozenset({
-    ".jpg", ".jpeg", ".png", ".gif", ".heic", ".heif", ".tif", ".tiff", ".dng", ".webp",
+    ".jpg", ".jpeg", ".png", ".heic", ".heif", ".dng", ".webp",
     ".mov", ".mp4", ".m4v",
 })
 PERSONAL_ZONE = "PrimarySync"
