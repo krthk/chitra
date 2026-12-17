@@ -521,7 +521,12 @@ Values Writer::reload() {
 
 Created Writer::createDefaults(QString *error) {
     QMutexLocker fileLock(&m_fileMutex);
-    return createFile(m_path, defaultsText().toUtf8(), error);
+    const Created created = createFile(m_path, defaultsText().toUtf8(), error);
+    // Before the editor opens it: a change made in the app just now belongs in its copy.
+    // A failure stays pending, for the save that queued it to retry and report.
+    if (created == Created::New)
+        flushLocked(nullptr);
+    return created;
 }
 
 bool Writer::flushLocked(QString *error) {

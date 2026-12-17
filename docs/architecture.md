@@ -450,8 +450,10 @@ parsing, validation and saving all read it. Precedence is **environment variable
   the line, even one that spells out the default. *Open config file* (Q34) runs
   `config::Writer::createDefaults` on the I/O pool, under the save lock: a missing file
   is written beside its place and `link()`ed in, so it appears whole and never replaces
-  a file (one that appears meanwhile included); then the GUI thread hands the URL to
-  `QDesktopServices` (`Options::openUrl` in tests).
+  a file (one that appears meanwhile included). Settings still waiting to be saved go
+  into a new file before it is opened, and it is read and watched at once (behind a
+  dotfiles symlink it lands outside the watched folder). Then the GUI thread hands the
+  URL to `QDesktopServices` (`Options::openUrl` in tests).
 - **Moving from `settings.ini`.** At startup, user settings an older Chitra kept in
   `settings.ini` move into `config.toml` once: keys the file doesn't set yet are added,
   and each leaves `settings.ini` only after the file holding it is saved (a line the user

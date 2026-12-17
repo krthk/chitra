@@ -6260,6 +6260,44 @@ private slots:
         QVERIFY(!QFile::exists(opts.configPath));
     }
 
+    // #279 review: a setting still waiting to be saved goes into the file the editor gets,
+    // not after it (the editor's copy would lack it). With a dotfiles symlink to nothing,
+    // the new target is watched at once, so edits in the editor apply live.
+    void openConfigFileIncludesPendingSavesAndWatchesTheNewFile() {
+        namespace config = chitra::config;
+        {
+            QTemporaryDir dir;
+            config::Writer writer(dir.filePath("chitra/config.toml"), QString());
+            writer.set("cache.prepare_previews", false);
+            QString error;
+            QCOMPARE(writer.createDefaults(&error), config::Created::New);
+            QCOMPARE(config::readText(writer.path()),
+                     config::withValue(config::defaultsText(), "cache.prepare_previews", false));
+            QVERIFY(writer.flush(&error)); // nothing left waiting
+            QCOMPARE(config::readText(writer.path()),
+                     config::withValue(config::defaultsText(), "cache.prepare_previews", false));
+        }
+
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(QDir().mkpath(QFileInfo(opts.configPath).absolutePath()));
+        QVERIFY(QDir().mkpath(dir.filePath("dotfiles")));
+        QVERIFY(QFile::link(dir.filePath("dotfiles/chitra.toml"), opts.configPath));
+        QList<QUrl> opened;
+        opts.openUrl = [&](const QUrl &url) { opened << url; return true; };
+        chitra::Backend backend(opts, new FakeFilePicker);
+        backend.openConfigFile();
+        QTRY_COMPARE(opened.size(), 1);
+        QCOMPARE(chitra::config::readText(dir.filePath("dotfiles/chitra.toml")), chitra::config::defaultsText());
+        {
+            QFile f(opts.configPath); // in place, through the link, as some editors save
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QVERIFY(f.write("[cache]\nlimit_gb = 9\n") > 0);
+        }
+        QTRY_COMPARE(backend.cacheLimitGb(), 9);
+    }
+
     void configAppliesLiveAndSavesFromTheApp() {
         QTemporaryDir dir;
         auto opts = backendOptions(dir);

@@ -95,7 +95,8 @@ public:
     // still waiting to be saved count over what the file says.
     Values reload();
     // For "Open config file" (Q34): createFile(path, defaultsText()), serialised with
-    // saves so neither replaces the other's file. Values still pending are saved into it.
+    // saves so neither replaces the other's file. Values still pending are saved into a
+    // new file before this returns, so the editor gets them.
     Created createDefaults(QString *error);
 
 private:
