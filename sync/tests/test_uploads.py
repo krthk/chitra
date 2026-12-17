@@ -22,7 +22,7 @@ from pyicloud.services.photos.models import PhotosPutAssetResult
 from pyicloud.services.photos.service import PhotoLibrary
 
 from chitra_sync import uploads as uploads_mod
-from chitra_sync.server import SyncServer
+from chitra_sync.server import PRIO_BACKGROUND, PRIO_VIEWER_OR_EXPORT, SyncServer
 from test_server import _FakeAsset, _parse_events
 
 
@@ -620,6 +620,84 @@ class UploadQueueTests(unittest.TestCase):
         self.upload(path)
         self.assertEqual(self.icloud.calls, [(path, "PrimarySync")])
         self.assertEqual(self.server.fetches_pending(), 3)  # still downloading
+
+    def test_viewer_read_ahead_doesnt_hold_uploads(self):
+        _gate, running = self.hold_downloads()
+        # The viewer's neighbours (F1.2): display images asked for at normal priority.
+        self.fetch(["N1"], tier="display", priority="normal")
+        self.wait_until(lambda: running == ["N1"], "the read-ahead to start")
+        self.assertFalse(self.server.onscreen_fetches_pending())
+        path = self.file("a.jpg")
+        self.upload(path)
+        self.assertEqual(self.icloud.calls, [(path, "PrimarySync")])
+
+    def test_viewer_read_ahead_leaves_a_worker_for_the_photo_on_screen(self):
+        _gate, running = self.hold_downloads()
+        self.fetch(["N1", "N2", "N3", "N4"], tier="display", priority="normal")
+        self.wait_until(lambda: running == ["N1"], "the read-ahead to start")
+        # The user steps somewhere else: that photo starts at once, beside the one neighbour.
+        self.fetch(["OPEN"], tier="display")
+        self.wait_until(lambda: "OPEN" in running, "the photo on screen to start")
+        self.assertEqual(running, ["N1", "OPEN"])
+
+    def test_stepping_onto_a_neighbour_being_read_ahead_holds_uploads(self):
+        _gate, running = self.hold_downloads()
+        self.fetch(["N1"], tier="display", priority="normal")
+        self.wait_until(lambda: running == ["N1"], "the read-ahead to start")
+        self.fetch(["N1"], tier="display")  # now on screen
+        self.assertTrue(self.server.onscreen_fetches_pending())
+        self.assertEqual(running, ["N1"])  # the download already running carries on
+
+    def test_reading_ahead_the_photo_just_left_lets_its_worker_go(self):
+        _gate, running = self.hold_downloads()
+        self.fetch(["X"], tier="display")  # on screen
+        self.wait_until(lambda: running == ["X"], "the download to start")
+        # The user steps on, and X is now the previous photo. Its cancelled download is
+        # abandoned, not kept for the read-ahead, so it frees its worker.
+        self.server.handle_command({"cmd": "cancel_fetches", "tier": "display", "asset_ids": ["X"]})
+        self.fetch(["X"], tier="display", priority="normal")
+        self.assertTrue(self.server._fetch_state[("X", "display")].cancelled)
+
+    def test_stepping_back_onto_the_photo_just_left_keeps_it_first(self):
+        _gate, running = self.hold_downloads()
+        self.fetch(["X"], tier="display")
+        self.wait_until(lambda: running == ["X"], "the download to start")
+        self.server.handle_command({"cmd": "cancel_fetches", "tier": "display", "asset_ids": ["X"]})
+        self.fetch(["X"], tier="display", priority="normal")  # read ahead: left to be abandoned
+        self.fetch(["X"], tier="display")  # and back on screen before that run ends
+        self.assertTrue(self.server.onscreen_fetches_pending())
+        self.assertEqual(self.server._fetch_state[("X", "display")].requeue_prio, PRIO_VIEWER_OR_EXPORT)
+
+    def test_stepping_onto_a_neighbour_queued_again_keeps_it_first(self):
+        _gate, running = self.hold_downloads()
+        self.fetch(["X"], tier="display", priority="normal")  # read ahead
+        self.wait_until(lambda: running == ["X"], "the download to start")
+        # iCloud refused the session mid-download: X is queued again once it ends.
+        st = self.server._fetch_state[("X", "display")]
+        self.assertTrue(self.server._requeue_fetch(("X", "display"), st.gen))
+        self.assertEqual(st.requeue_prio, PRIO_BACKGROUND)
+        self.fetch(["X"], tier="display")  # the user steps onto it before that run ends
+        self.assertTrue(self.server.onscreen_fetches_pending())
+        self.assertEqual(st.requeue_prio, PRIO_VIEWER_OR_EXPORT)
+
+    def test_read_ahead_never_has_more_than_two_downloads_waiting(self):
+        gate, running = self.hold_downloads()
+
+        def display_fetches():
+            return sorted(aid for aid, tier in self.server._fetch_state if tier == "display")
+
+        # Stepping quickly past photos that aren't on disk: guesses don't pile up.
+        self.fetch(["A", "B"], tier="display", priority="normal")
+        self.fetch(["C", "D"], tier="display", priority="normal")
+        self.assertEqual(display_fetches(), ["A", "B"])
+        # The photo on screen is never held back.
+        self.fetch(["E"], tier="display")
+        self.wait_until(lambda: "E" in running, "the photo on screen to download")
+        # Once the guesses are done, the next one goes.
+        gate.set()
+        self.wait_until(lambda: not display_fetches(), "the downloads to end")
+        self.fetch(["C"], tier="display", priority="normal")
+        self.wait_until(lambda: "C" in running, "the next read-ahead to download")
 
     def test_cancelled_on_screen_downloads_let_the_upload_go(self):
         _gate, running = self.hold_downloads()

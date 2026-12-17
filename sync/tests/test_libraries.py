@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 
 from fake_cloudkit import FakeTransport, real_session
 from pyicloud.services.photos.client import PhotosCloudKitClient
+from pyicloud.services.photos.constants import DirectionEnum
 from pyicloud.services.photos.service import PhotoLibrary
 
 from chitra_sync import server as server_mod
@@ -49,6 +50,17 @@ def _zone(name: str, owner: str, token: str) -> dict[str, Any]:
             "syncToken": token}
 
 
+def _photo(name: str) -> list[dict[str, Any]]:
+    """An All Photos page's records for one photo: its master, then its asset."""
+    master = f"M_{name}"
+    return [{"recordName": master, "recordType": "CPLMaster", "recordChangeTag": "1", "fields": {
+                "filenameEnc": {"type": "ENCRYPTED_BYTES", "value": base64.b64encode(f"{name}.JPG".encode()).decode()},
+                "itemType": {"type": "STRING", "value": "public.jpeg"}}},
+            {"recordName": name, "recordType": "CPLAsset", "recordChangeTag": "1", "fields": {
+                "assetDate": {"type": "TIMESTAMP", "value": 1_700_000_000_000},
+                "masterRef": {"type": "REFERENCE", "value": {"recordName": master, "action": "DELETE_SELF"}}}}]
+
+
 class CloudKitHosts:
     """The private and shared Photos databases, answered the way CloudKit answers them."""
 
@@ -74,6 +86,8 @@ class CloudKitHosts:
         self.asset_reply_omits_fields = False  # an accepted asset change comes back without its fields
         self.after_asset_change = lambda: None
         self.zones_list_refused: set[str] = set()  # databases that answer zones/list 401
+        self.album_listing_error: tuple[int, dict[str, Any]] | None = None  # answers every album listing
+        self.photos_in: dict[str, list[str]] = {}  # each zone's photos (asset record names), newest first
         self.failures: dict[str, list[tuple[int, dict[str, Any]]]] = {}  # by endpoint: answers for the next requests
         session = real_session(cookie_dir, FakeTransport(self.answer))
         self.photos = SimpleNamespace(
@@ -138,6 +152,13 @@ class CloudKitHosts:
                 self.zone_changes = []
         elif endpoint == "records/query":
             listing = body["query"]["recordType"] == "CPLAlbumByPositionLive"
+            if listing and self.album_listing_error:
+                status, reply = self.album_listing_error
+                return status, json.dumps(reply).encode()
+            if body["query"]["recordType"] == "CPLAssetAndMasterByAssetDateWithoutHiddenOrDeleted":  # All Photos
+                start = next(f["fieldValue"]["value"] for f in body["query"]["filterBy"] if f["fieldName"] == "startRank")
+                names = self.photos_in.get(body["zoneID"]["zoneName"], [])[start:start + body["resultsLimit"] // 2]
+                return 200, json.dumps({"records": [r for name in names for r in _photo(name)]}).encode()
             reply = {"records": [r for name, r in self.albums.items() if name not in self.unlisted] if listing else []}
         else:
             return 404, b"{}"
@@ -399,6 +420,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
                     self.assertEqual(self.hosts.modify_answers, [])
                     self.assertEqual(self.events("auth_state"), [])
                     self.assertTrue(self.srv._auth_ready.is_set())
+        self.assertEqual(self.hosts.album_listings(), 0)  # a write lists no albums first (#266)
 
     def test_a_lookup_busy_for_its_record_is_sent_again(self) -> None:
         self.srv._ensure_libraries()
@@ -537,12 +559,27 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         for status in (401, 421):
             with self.subTest(status):
                 self.srv._auth_ready.set()
+                self.srv._sync_cancel.clear()  # as _start_sync does: the last refusal stopped that sync
                 self.out.seek(0)
                 self.out.truncate()
                 self.hosts.failures["changes/zone"] = [(status, {"reason": "Unauthorized"})]
                 self.srv._run_sync("incremental")
                 self.assertEqual(self.events("auth_state")[-1]["state"], "session_expired")
                 self.assertEqual(self.srv.db.get_zone_state("PrimarySync").sync_token, "tok-stored")
+
+    def test_a_refused_zones_list_ends_the_session_when_a_sync_opens_the_libraries(self) -> None:
+        # A sync opens the libraries afresh with zones/list, the only request discovery makes
+        # (the sign-in's discovery: test_a_refused_private_zones_list_ends_the_session_...).
+        self.srv.db.upsert_zone_state("PrimarySync", sync_token="tok-stored", total_remote_count=0,
+                                      initial_crawl_done=True, media_kinds_backfilled=True)
+        self.hosts.zones_list_refused = {"private"}
+        sent = len(self.hosts.requests)
+        self.srv._run_sync("incremental")
+        self.assertEqual(self.events("auth_state")[-1]["state"], "session_expired")
+        self.assertEqual(self.events("error"), [])
+        # Nothing else went out under the refused session, and the zone kept its token.
+        self.assertEqual({ep for _, ep, _ in self.hosts.requests[sent:]}, {"/zones/list"})
+        self.assertEqual(self.srv.db.get_zone_state("PrimarySync").sync_token, "tok-stored")
 
     def test_an_unclear_reply_is_settled_by_the_record_name_sent(self) -> None:
         cases = {  # name: (arrange, created)
@@ -690,7 +727,9 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         del self.hosts.albums[album]
         self.hosts.albums["OLD"]["fields"]["isDeleted"]["value"] = 1
         self.hosts.unlisted.add("OLD")
+        listed = self.hosts.album_listings()
         self.album_sync()
+        self.assertEqual(self.hosts.album_listings() - listed, 1)  # the lookup lists nothing more (#266)
         self.assertEqual(self.live_albums(), {})
         self.assertEqual([sorted(names) for names in self.album_lookups("OLD")], [sorted([album, "OLD"])])
         self.assertEqual(self.upload_into(album, "A2")["code"], "album_unavailable")
@@ -789,6 +828,121 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         state = db.get_zone_state("PrimarySync")
         self.assertEqual((state.sync_token, state.initial_crawl_done), ("tok-next", True))
 
+
+    def crawled(self) -> dict[str, bool]:
+        """Each zone's photos: whether a sync has read them all."""
+        states = {zone: self.srv.db.get_zone_state(zone) for zone in ("PrimarySync", "SharedSync-A", "SharedSync-B")}
+        return {zone: bool(state and state.initial_crawl_done) for zone, state in states.items()}
+
+    def photo_zones(self) -> dict[str, str]:
+        """The catalog's photos, by asset id, with the zone each came from."""
+        with self.srv.db._lock:
+            return dict(self.srv.db._conn.execute("SELECT asset_id, zone_name FROM assets WHERE NOT is_deleted"))
+
+    def albums_synced(self) -> bool:
+        state = self.srv.db.get_zone_state(server_mod.USER_ALBUMS_SYNC_SENTINEL)
+        return bool(state and state.initial_crawl_done)
+
+    def test_opening_the_libraries_lists_no_albums(self) -> None:
+        # pyicloud's lib.all lists every album of the zone, folders included, to find All Photos (#266).
+        self.srv._discover_after_sign_in()
+        self.assertEqual(len(self.srv._ensure_libraries(force_refresh=True)), 3)
+        self.assertEqual(self.hosts.album_listings(), 0)
+        self.assertTrue(self.events("capabilities")[-1]["canAlbums"])
+
+    def test_all_photos_is_the_album_pyicloud_lists(self) -> None:
+        # Built without the listing, the way pyicloud builds it from one: an update to
+        # pyicloud's All Photos query must show up here.
+        for key, lib in _discover_libraries(self.hosts.photos).items():
+            with self.subTest(key):
+                sent = []
+                for album in (server_mod._all_photos(lib), lib.all):
+                    list(album._get_photos_at(0, DirectionEnum.ASCENDING, 5))
+                    sent.append(self.hosts.sent("/records/query")[-1])
+                self.assertEqual(sent[0], sent[1])
+
+    def test_a_sync_lists_the_albums_once_and_only_when_it_syncs_them(self) -> None:
+        self.hosts.album("ALBUM-1", "Trip")
+        self.srv._run_sync("incremental")  # the first: every zone crawled, the albums read
+        self.assertEqual(self.crawled(), dict.fromkeys(self.crawled(), True))
+        self.assertEqual(self.album_titles(), [("ALBUM-1", "Trip")])
+        self.assertEqual(self.hosts.album_listings(), 1)
+        # Changes since the zone's token from before the crawl are read next (no listing gave it).
+        self.assertEqual(self.srv.db.get_zone_state("PrimarySync").sync_token, "tok-primary")
+        self.hosts.requests.clear()
+        self.srv._run_sync("incremental")  # nothing changed
+        self.assertEqual(len(self.hosts.sent("/changes/zone")), 3)
+        self.assertEqual(self.hosts.album_listings(), 0)
+
+    def test_albums_that_cannot_be_listed_are_skipped_for_the_sync_and_read_by_the_next(self) -> None:
+        self.hosts.album("ALBUM-1", "Trip")
+        self.hosts.photos_in = {"PrimarySync": ["P1", "P2"], "SharedSync-A": ["SA1"], "SharedSync-B": ["SB1"]}
+        self.hosts.album_listing_error = (503, {"serverErrorCode": "SERVICE_UNAVAILABLE"})
+        self.srv._run_sync("incremental")
+        # Every zone's photos still sync, the personal library's too: only its albums wait.
+        self.assertEqual(self.crawled(), dict.fromkeys(self.crawled(), True))
+        photos = {"P1": "PrimarySync", "P2": "PrimarySync", "SA1": "SharedSync-A", "SB1": "SharedSync-B"}
+        self.assertEqual(self.photo_zones(), photos)
+        self.assertEqual(self.album_titles(), [])
+        self.assertFalse(self.albums_synced())
+        self.assertIn("Album listing failed in PrimarySync", self.err.getvalue())
+        self.assertEqual([e["code"] for e in self.events("error")], ["network"])  # not silent
+        self.assertEqual(self.events("auth_state"), [])  # nor a sign-out
+
+        self.hosts.album_listing_error = None
+        self.srv._run_sync("incremental")
+        self.assertEqual(self.album_titles(), [("ALBUM-1", "Trip")])
+        self.assertTrue(self.albums_synced())
+        self.assertEqual(self.photo_zones(), photos)
+
+        # A failure after that keeps the albums the catalog has.
+        self.hosts.album_listing_error = (503, {"serverErrorCode": "SERVICE_UNAVAILABLE"})
+        self.srv._run_sync("full")
+        self.assertEqual(self.album_titles(), [("ALBUM-1", "Trip")])
+        self.assertEqual(self.srv.db.count_active_albums("icloud"), 1)
+        self.assertFalse(self.albums_synced())
+        self.assertEqual(self.crawled(), dict.fromkeys(self.crawled(), True))
+        self.assertEqual(self.photo_zones(), photos)  # the full crawl read them all again
+
+    def test_a_failed_album_listing_waits_for_the_next_sync_though_albums_change(self) -> None:
+        self.hosts.private_zones = self.hosts.private_zones[:1]
+        self.hosts.shared_zones = []
+        self.hosts.album_listing_error = (503, {"serverErrorCode": "SERVICE_UNAVAILABLE"})
+        self.srv._run_sync("incremental")  # photos crawled, albums pending
+        listed = self.hosts.album_listings()
+        self.out.seek(0)
+        self.out.truncate()
+        # The next sync lists the albums first, fails, then hears from the delta that one changed.
+        self.hosts.zone_changes = [{"recordName": "ALBUM-2", "recordType": "CPLAlbum", "recordChangeTag": "2", "fields": {}}]
+        self.srv._run_sync("incremental")
+        self.assertEqual(self.hosts.album_listings() - listed, 1)  # not asked again straight away
+        self.assertEqual(len(self.events("error")), 1)
+        self.assertFalse(self.albums_synced())
+
+    def test_an_album_listing_refused_after_the_photos_ends_the_sync(self) -> None:
+        shared_album_syncs: list[int] = []  # the Shared Albums pass, which runs after the user albums
+        self.hosts.photos._shared_library = SimpleNamespace(
+            albums=[], refresh_albums=lambda: shared_album_syncs.append(1) or [])
+        self.hosts.album("ALBUM-1", "Trip")
+        self.srv._run_sync("incremental")
+        self.assertTrue(self.albums_synced())
+        self.assertTrue(shared_album_syncs)
+        shared_album_syncs.clear()
+        # The delta says an album changed: the album pass lists them, after the photo zones.
+        self.hosts.zone_changes = [{"recordName": "ALBUM-1", "recordType": "CPLAlbum", "recordChangeTag": "2",
+                                    "fields": {}}]
+        self.hosts.album_listing_error = (401, {"serverErrorCode": "AUTHENTICATION_FAILED"})
+        self.srv._run_sync("incremental")
+        self.assertEqual(self.events("auth_state")[-1]["state"], "session_expired")
+        self.assertEqual(shared_album_syncs, [])  # nothing more is asked of a refused session
+        self.assertEqual(self.album_titles(), [("ALBUM-1", "Trip")])
+
+    def test_an_album_listing_refused_for_the_session_ends_it(self) -> None:
+        self.hosts.album_listing_error = (401, {"serverErrorCode": "AUTHENTICATION_FAILED"})
+        self.srv._run_sync("incremental")
+        self.assertEqual(self.events("auth_state")[-1]["state"], "session_expired")
+        self.assertEqual(self.crawled(), dict.fromkeys(self.crawled(), False))  # the sync ended there
+        self.assertNotIn("Album listing failed", self.err.getvalue())
 
 if __name__ == "__main__":
     unittest.main()

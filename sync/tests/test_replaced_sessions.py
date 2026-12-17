@@ -111,15 +111,17 @@ class ReplacedSessionTests(unittest.TestCase):
 
     # --- sync ------------------------------------------------------------------------
 
-    def _refuse_crawl(self, before: Callable[[], None]) -> None:
-        album, fired = self.old_lib.all, []
+    def _refuse_crawl(self, before: Callable[[], None], lib: _FakeLibrary | None = None,
+                      failure: Exception | None = None) -> None:
+        """Make the first crawl page of ``lib`` (the old session's) run ``before``, then fail."""
+        album, fired = (lib or self.old_lib).all, []
         real = album._get_photos_at
 
         def get_at(offset: int, direction: Any, page_size: int) -> Any:
             if not fired:
                 fired.append(offset)
                 before()
-                raise PhotosAuthError("401 Unauthorized")
+                raise failure or PhotosAuthError("401 Unauthorized")
             yield from real(offset, direction, page_size)
         album._get_photos_at = get_at
 
@@ -140,11 +142,132 @@ class ReplacedSessionTests(unittest.TestCase):
         self.assertEqual(self.srv.db.count_zone_assets("PrimarySync"), len(self.assets))
         self.assertEqual(self._events("error"), [])
 
+    def test_a_sync_that_opened_a_newer_sessions_libraries_runs_under_that_session(self) -> None:
+        # A sign-in lands between the sync's start and its discovery, which so opens the new
+        # session's libraries. Their refusal is the new session's: it ends that session.
+        current, signed_in = self.srv._current_session, []
+
+        def sign_in_after_capture() -> Any:
+            session = current()
+            if not signed_in:
+                signed_in.append(True)
+                self._sign_in_again()
+            return session
+        self._refuse_crawl(lambda: None, lib=self.new_lib)
+        with patch.object(self.srv, "_current_session", side_effect=sign_in_after_capture):
+            self._sync()
+        self.assertEqual(self._states(), ["authenticated", "authenticated", "session_expired"])
+        self.assertFalse(self.srv._auth_ready.is_set())
+        self.assertFalse(self.old_lib.all.get_at_calls)
+        self.assertFalse(self.new_lib.all.get_at_calls)  # refused once, never asked again
+
+    def test_a_sync_whose_discovery_fails_for_a_newer_session_reports_it_once(self) -> None:
+        # A sign-in lands between the sync's start and its discovery, which then fails for
+        # the new session (offline). That is the new session's own sync failing: one error,
+        # and no second discovery right after it.
+        current, signed_in = self.srv._current_session, []
+        discover, opened = server_mod._discover_libraries, []
+
+        def sign_in_after_capture() -> Any:
+            session = current()
+            if not signed_in:
+                signed_in.append(True)
+                self._sign_in_again()
+            return session
+
+        def offline_for_the_new_session(photos: Any) -> Any:
+            if photos is self.new.photos and signed_in:
+                opened.append(threading.current_thread() is self.srv._sync_thread)
+                raise ConnectionError("network unreachable")
+            return discover(photos)
+        with patch.object(self.srv, "_current_session", side_effect=sign_in_after_capture), \
+                patch.object(server_mod, "_discover_libraries", side_effect=offline_for_the_new_session):
+            self._sync()
+        self.assertEqual(opened.count(True), 1)  # the sync's discovery, not run again
+        self.assertEqual(len(self._events("error")), 1)
+        self._assert_new_session_signed_in()
+
+    def test_a_sync_failing_under_a_replaced_session_reports_nothing_and_runs_again(self) -> None:
+        # A sign-in replaces the session while the old one's crawl is in flight; the crawl
+        # then fails for another reason (offline, a server error). The failure is the old
+        # session's: no error shows under the new one, and the sync_start the sign-in sent,
+        # dropped while this sync ran, still gets its sync.
+        def sign_in_and_sync() -> None:
+            self._sign_in_again()
+            self.srv.handle_command({"id": 3, "cmd": "sync_start", "mode": "incremental"})
+        self._refuse_crawl(sign_in_and_sync, failure=ConnectionError("connection reset"))
+        self._sync()
+        self._assert_new_session_signed_in()
+        self.assertEqual(self._events("error"), [])
+        self.assertTrue(self.new_lib.all.get_at_calls)
+        self.assertEqual(self.srv.db.count_zone_assets("PrimarySync"), len(self.assets))
+
+    def test_a_sign_in_while_a_sync_runs_gets_its_sync(self) -> None:
+        # Nothing fails: the old session's sync finishes, and the sync_start that came with
+        # the sign-in, dropped while it ran, still syncs under the new session.
+        album, signed_in = self.old_lib.all, []
+        real = album._get_photos_at
+
+        def sign_in_first(offset: int, direction: Any, page_size: int) -> Any:
+            if not signed_in:
+                signed_in.append(True)
+                self._sign_in_again()
+                self.srv.handle_command({"id": 3, "cmd": "sync_start", "mode": "incremental"})
+            yield from real(offset, direction, page_size)
+        album._get_photos_at = sign_in_first
+        self._sync()
+        self._assert_new_session_signed_in()
+        self.assertEqual(self._events("error"), [])
+        self.assertEqual(self.new_lib.iter_changes_called, 1)  # the incremental sync it asked for
+
     def test_a_sync_refused_under_the_current_session_ends_it(self) -> None:
         self._refuse_crawl(lambda: None)
         self._sync()
         self._assert_session_ended()
         self.assertFalse(self.new_lib.all.get_at_calls)
+
+    def test_a_sign_in_just_after_a_refusal_ends_the_session_still_syncs(self) -> None:
+        # The refusal ends the old session; the user signs in again before the sync stops,
+        # and the UI's sync_start finds the old sync still running.
+        report, signed_in = self.srv._report_refused, []
+
+        def report_then_sign_in(session: Any, exc: Exception) -> bool:
+            ended = report(session, exc)
+            if not signed_in:
+                signed_in.append(True)
+                self._sign_in_again()
+                self.srv.handle_command({"id": 3, "cmd": "sync_start", "mode": "incremental"})
+            return ended
+        self._refuse_crawl(lambda: None)
+        with patch.object(self.srv, "_report_refused", side_effect=report_then_sign_in):
+            self._sync()
+        self.assertEqual(self._states(), ["authenticated", "session_expired", "authenticated"])
+        self.assertTrue(self.new_lib.all.get_at_calls)  # synced under the new session
+        self.assertEqual(self.srv.db.count_zone_assets("PrimarySync"), len(self.assets))
+
+    def test_a_refresh_while_a_refused_sync_stops_waits_for_a_sign_in(self) -> None:
+        # The refusal ended the session and is stopping the sync; the user presses R meanwhile.
+        refused, refreshed, opened_after = self.srv._sync_lost_session, [], []
+        discover = server_mod._discover_libraries
+
+        def refuse_then_refresh(exc: Exception) -> bool:
+            stopping = refused(exc)
+            if not refreshed:
+                refreshed.append(True)
+                self.srv.handle_command({"id": 3, "cmd": "sync_start", "mode": "incremental"})
+            return stopping
+
+        def discover_counted(photos: Any) -> Any:
+            if refreshed:
+                opened_after.append(photos)
+            return discover(photos)
+        self._refuse_crawl(lambda: None)
+        with patch.object(self.srv, "_sync_lost_session", side_effect=refuse_then_refresh), \
+                patch.object(server_mod, "_discover_libraries", side_effect=discover_counted):
+            self._sync()
+        self._assert_session_ended()
+        # Nothing more went out under the refused session: no second run opened the libraries.
+        self.assertEqual(opened_after, [])
 
     def test_a_paused_sync_refused_under_a_replaced_session_stays_paused(self) -> None:
         def pause_then_sign_in() -> None:

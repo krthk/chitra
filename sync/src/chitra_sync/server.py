@@ -42,9 +42,9 @@ from pyicloud.exceptions import (
     PyiCloudTrustedDevicePromptException,
     PyiCloudTrustedDeviceVerificationException,
 )
-from pyicloud.services.photos.constants import AlbumTypeEnum, DirectionEnum
+from pyicloud.services.photos.constants import AlbumTypeEnum, DirectionEnum, SmartAlbumEnum
 from pyicloud.services.photos.exceptions import PhotosAuthError, PhotosRateLimited
-from pyicloud.services.photos.service import PhotoAsset
+from pyicloud.services.photos.service import PhotoAsset, PhotoLibrary, SmartPhotoAlbum
 
 from .db import (
     ALBUM_RELATIONS_ZONE_KEY,
@@ -134,6 +134,11 @@ PRIO_VIEWER_OR_EXPORT = 0
 PRIO_VIEWPORT_THUMB = 1
 PRIO_EAGER_NEWEST = 2
 PRIO_BACKGROUND = 3
+# Tiers served by the viewer's own workers.
+VIEWER_TIERS = ("display", "original", "video")
+# Display downloads the viewer's read-ahead may have waiting or running at once. It never
+# cancels them, so stepping quickly past photos that aren't on disk can't pile up more.
+READ_AHEAD_DOWNLOADS = 2
 
 # Video container brands under ISO BMFF 'ftyp' box (excludes HEIC/HEIF: heic/mif1/heix/msf1).
 VIDEO_FTYP_BRANDS = (b"mp42", b"isom", b"iso2", b"mp41", b"qt  ", b"M4V ")
@@ -229,6 +234,21 @@ def _is_video_ftyp_header(hdr: bytes) -> bool:
     return len(hdr) >= 12 and hdr[4:8] == b"ftyp" and hdr[8:12] in VIDEO_FTYP_BRANDS
 
 
+def _all_photos(lib: Any) -> Any:
+    """The library's All Photos album, built as pyicloud builds it, without the request.
+
+    pyicloud's ``lib.all`` lists every album of the personal library first, folders
+    included, only to find this one (#266). The album listing belongs to the album sync,
+    where its failure costs the albums and not the photos.
+    """
+    if not isinstance(lib, PhotoLibrary):  # a stand-in, whose album costs nothing
+        return lib.all
+    spec = lib.SMART_ALBUMS[SmartAlbumEnum.ALL_PHOTOS]
+    return SmartPhotoAlbum(lib, name=SmartAlbumEnum.ALL_PHOTOS, obj_type=spec.obj_type, list_type=spec.list_type,
+                           direction=spec.direction, client=lib._client, zone_id=lib.zone_id,
+                           query_filters=list(spec.query_filters) or None)
+
+
 def _make_zone_id_req(zone_id: Any, fallback_zone_name: str = "") -> CKZoneIDReq:
     if isinstance(zone_id, CKZoneIDReq):
         return zone_id
@@ -241,7 +261,7 @@ def _albums_gone(lib: Any, zone_name: str, album_ids: list[str]) -> set[str]:
     """Those of the albums iCloud says, looking them up by record name, are deleted or don't
     exist. Raises if the library can't look records up; a name without a clear answer (busy,
     say) is not among them."""
-    client = lib.all._client
+    client = _all_photos(lib)._client
     zone_id = _make_zone_id_req(getattr(lib, "zone_id", None), fallback_zone_name=zone_name)
     gone: set[str] = set()
     per_request = 2 * LOOKUP_BATCH_ASSETS  # as many names as an asset lookup sends
@@ -880,9 +900,8 @@ class SyncServer:
         self._sync_running = False
         self._sync_next_mode: str | None = None
         self._sync_paused = False  # the user paused library updates (sync_stop until sync_start)
-        # The running sync's session and mode, for _sync_refused. Only the sync thread uses them.
+        # The running sync's session, for _sync_lost_session and _sync_loop. Only the sync thread uses it.
         self._sync_session: Session = (None, None)
-        self._sync_mode = "incremental"
 
         self._api: Any = None  # the open session; set only by _open_session
         self._unverified_api: Any = None  # signed in, waiting for the 2FA code
@@ -1225,11 +1244,10 @@ class SyncServer:
             tier = str(msg.get("tier") or "thumb")
             asset_ids = [str(x) for x in (msg.get("asset_ids") or []) if x]
             priority = str(msg.get("priority") or "normal")
-            if tier in ("display", "original", "video"):
-                prio = PRIO_VIEWER_OR_EXPORT
-            elif priority == "high":
-                prio = PRIO_VIEWPORT_THUMB
+            if priority == "high":
+                prio = PRIO_VIEWER_OR_EXPORT if tier in VIEWER_TIERS else PRIO_VIEWPORT_THUMB
             else:
+                # Background thumbnails, and the viewer's neighbours read ahead (F1.2).
                 prio = PRIO_BACKGROUND
             self._queue_fetches(tier=tier, asset_ids=asset_ids, priority=prio)
             return
@@ -1754,28 +1772,32 @@ class SyncServer:
         """True when the running sync should stop at its next checkpoint (pause or shutdown)."""
         return self._stop_event.is_set() or self._sync_cancel.is_set()
 
-    def _sync_refused(self, exc: Exception) -> bool:
-        """Whether iCloud refused a request this sync made; ends its session if still current.
+    def _sync_lost_session(self, exc: Exception) -> bool:
+        """Whether a failure of this sync is its session's: iCloud refused it, or a newer
+        sign-in replaced the session. The one place a sync decides that; callers report
+        nothing when it says so.
 
-        A refusal of a session a newer sign-in has replaced stops this sync at its next
-        checkpoint instead: its libraries are the old session's. If the newer session is
-        already open, the sync runs again under it, since the `sync_start` that came with it
-        found this one running; otherwise that session's sign-in starts the next sync.
+        Either way the sync stops at its next checkpoint, so a refused session is asked
+        nothing more (the album pass after the photo zones, say). A refusal ends the session
+        if it is still current. Under a session a newer sign-in has replaced, it ends nothing,
+        and no failure (offline, say) is an error of the new session: _sync_loop runs the
+        sync again under that one.
         """
-        if not _is_refusal(exc):
-            return False
+        refused = _is_refusal(exc)
         session = getattr(exc, "chitra_session", self._sync_session)  # a discovery's own session
-        if self._report_refused(session, exc):
-            return True
-        with self._state_lock:
-            if self._sync_cancel.is_set():  # paused, or already stopping for this
-                return True
-            self._sync_cancel.set()
-            api, guard = session
-            if self._api is not None and (self._api is not api or self._api_guard is not guard):
-                next_mode = self._sync_next_mode
-                self._sync_next_mode = "full" if "full" in (self._sync_mode, next_mode) else self._sync_mode
+        if refused:
+            self._report_refused(session, exc)
+        else:
+            with self._state_lock:
+                if not self._replaced_locked(session):
+                    return False
+        self._sync_cancel.set()
         return True
+
+    def _replaced_locked(self, session: Session) -> bool:
+        """Whether a sign-in has opened a newer session than ``session``; hold _state_lock."""
+        api, guard = session
+        return self._api is not None and (self._api is not api or self._api_guard is not guard)
 
     def _sync_loop(self, mode: str) -> None:
         try:
@@ -1785,7 +1807,13 @@ class SyncServer:
                     # Decide and clear _sync_running under one lock, or a sync_start in
                     # between would queue a run nobody picks up.
                     next_mode, self._sync_next_mode = self._sync_next_mode, None
-                    if next_mode is None or self._stop_event.is_set():
+                    # A sign-in since sent a sync_start that found this run going and was
+                    # dropped: run again under its session, in full if a full run was cut short.
+                    if self._replaced_locked(self._sync_session) and not self._sync_paused:
+                        rerun = mode if self._sync_cancel.is_set() else "incremental"
+                        next_mode = "full" if "full" in (rerun, next_mode) else rerun
+                    # A run queued while the session is refused waits for the sign-in's sync.
+                    if next_mode is None or self._stop_event.is_set() or not self._auth_ready.is_set():
                         self._sync_running = False
                         return
                     self._sync_cancel.clear()
@@ -1797,25 +1825,30 @@ class SyncServer:
                 raise
 
     def _ensure_libraries(self, *, force_refresh: bool = False) -> dict[str, Any]:
+        return self._session_libraries(force_refresh=force_refresh)[0]
+
+    def _session_libraries(self, *, force_refresh: bool = False) -> tuple[dict[str, Any], Any | None, Session]:
+        """The CloudKit libraries, the shared stream's library, and the session they belong to,
+        which may be newer than one captured before: requests through them are its requests."""
         with self._lib_lock:
             if not force_refresh:
                 with self._state_lock:
                     if self._libraries:
-                        return dict(self._libraries)
+                        return dict(self._libraries), self._shared_stream_lib, (self._api, self._api_guard)
             while True:
-                libs = self._discover_for_current_session()
-                if libs is not None:
-                    return libs
+                opened = self._discover_for_current_session()
+                if opened is not None:
+                    return opened
 
-    def _discover_for_current_session(self) -> dict[str, Any] | None:
-        """Discover and publish the current session's libraries; None if a sign-in replaced it
-        meanwhile, so the caller (a sync, say) discovers again for the new one."""
+    def _discover_for_current_session(self) -> tuple[dict[str, Any], Any | None, Session] | None:
+        """Discover and publish the current session's libraries (as _session_libraries returns
+        them); None if a sign-in replaced it meanwhile, so the caller discovers again for it."""
         with self._state_lock:
             api, guard = self._api, self._api_guard
         if api is None:
-            return {}
+            return {}, None, (None, None)
         before = self.capabilities()
-        try:  # every request discovery makes, hasattr(v, "all") included (#266)
+        try:  # every request discovery makes
             photos = api.photos
             libs = _discover_libraries(photos)
             shared_stream = getattr(photos, "_shared_library", None)
@@ -1824,11 +1857,7 @@ class SyncServer:
                     if type(candidate).__name__ == "PhotoStreamLibrary":
                         shared_stream = candidate
                         break
-            cloudkit_libs = {
-                k: v
-                for k, v in libs.items()
-                if type(v).__name__ != "PhotoStreamLibrary" and hasattr(v, "all")
-            }
+            cloudkit_libs = {k: v for k, v in libs.items() if type(v).__name__ != "PhotoStreamLibrary"}
         except Exception as exc:
             with self._state_lock:
                 replaced = self._api is not api
@@ -1843,7 +1872,7 @@ class SyncServer:
             self._shared_stream_lib = shared_stream
         if self.capabilities() != before:  # the libraries decide canAlbums
             self._emit_capabilities()
-        return dict(cloudkit_libs)
+        return dict(cloudkit_libs), shared_stream, (api, guard)
 
     def _get_shared_stream_library(self) -> Any | None:
         with self._state_lock:
@@ -1888,7 +1917,7 @@ class SyncServer:
         if not items:
             return {}
 
-        all_album = lib.all
+        all_album = _all_photos(lib)
         client = getattr(all_album, "_client", None)
         process_fn = getattr(all_album, "_process_photo_list_response", None)
         if client is None or not hasattr(client, "lookup") or not callable(process_fn):
@@ -2157,11 +2186,14 @@ class SyncServer:
             self._deleted_overrides.clear()
         try:
             # Before the first request: a sign-in during this sync opens a newer session.
-            self._sync_session, self._sync_mode = self._current_session(), mode
+            self._sync_session = self._current_session()
             try:
-                libs = self._ensure_libraries(force_refresh=True)
+                # The libraries may be a sign-in's since: this sync's requests are their session's.
+                libs, shared_lib, self._sync_session = self._session_libraries(force_refresh=True)
             except Exception as exc:
-                if not self._sync_refused(exc):
+                # A failed discovery names its session too: the sync failed under that one.
+                self._sync_session = getattr(exc, "chitra_session", self._sync_session)
+                if not self._sync_lost_session(exc):
                     self._emit({"event": "error", "code": "network", "message": redact_text(f"Sync discovery failed: {exc}")})
                 return
 
@@ -2197,12 +2229,6 @@ class SyncServer:
                 user_albums = self._discover_user_albums(*primary_zone_lib)
             if self._sync_stopping() or not self._auth_ready.is_set():
                 return
-            try:  # discovers again if a sign-in opened a newer session meanwhile
-                shared_lib = self._get_shared_stream_library()
-            except Exception as exc:
-                if not self._sync_refused(exc):
-                    self._emit({"event": "error", "code": "network", "message": redact_text(f"Sync discovery failed: {exc}")})
-                return
             shared_state = self.db.get_zone_state(SHARED_STREAM_SYNC_SENTINEL, source_id="icloud_shared")
             discover_shared_first = initial_sync or shared_state is None or not shared_state.initial_crawl_done
             shared_albums = None
@@ -2223,8 +2249,10 @@ class SyncServer:
                             albums_need_sync = True
                             # Album records can change after early discovery. Do
                             # not complete membership using that older snapshot.
-                            discover_user_first = False
-                            user_albums = None
+                            # A listing that failed is not sent again before the next sync.
+                            if user_albums is not None:
+                                discover_user_first = False
+                                user_albums = None
                         refreshed = self.db.get_zone_state(zone_name)
                         if refreshed and refreshed.initial_crawl_done and not refreshed.media_kinds_backfilled:
                             zones_for_kinds_backfill.append((zone_name, lib, refreshed))
@@ -2463,8 +2491,7 @@ class SyncServer:
                     else:
                         self._log(f"Could not apply partial delta for {zone_name}: {flush_exc}")
             self._flush_catalog_batch()
-            if refused is not None:
-                self._sync_refused(refused)
+            if self._sync_lost_session(refused or exc):
                 return (True, albums_dirty)
             # Failing before the first record may mean a stale token: fall back to the
             # newest-first crawl as before (see F2.14 for reconciling deletions then).
@@ -2540,7 +2567,7 @@ class SyncServer:
         else:
             initial_token = getattr(lib, "current_sync_token", None)
 
-        all_album = lib.all
+        all_album = _all_photos(lib)
         try:
             total = len(all_album)
         except Exception:
@@ -2594,7 +2621,7 @@ class SyncServer:
                 else:
                     raw = list(all_album.photos)
             except Exception as exc:
-                if not self._sync_refused(exc):
+                if not self._sync_lost_session(exc):
                     code = "rate_limited" if isinstance(exc, PyiCloudAPIResponseException) else "network"
                     self._emit({"event": "error", "code": code, "message": redact_text(f"Crawl error: {exc}")})
                 return None
@@ -2868,9 +2895,11 @@ class SyncServer:
                     if kind == "album":
                         albums_to_populate.append((aid, alb))
         except Exception as exc:
-            if self._sync_refused(exc):
+            if self._sync_lost_session(exc):
                 return None
+            # The albums wait for the next sync, which lists them again; the photos still sync.
             self._log(f"Album listing failed in {zone_name}: {exc}")
+            self._emit({"event": "error", "code": "network", "message": redact_text(f"Album sync error: {exc}")})
             return None
 
         if self._sync_stopping():
@@ -2884,7 +2913,7 @@ class SyncServer:
             try:
                 gone = _albums_gone(lib, zone_name, unlisted) & set(unlisted)
             except Exception as exc:
-                if self._sync_refused(exc):
+                if self._sync_lost_session(exc):
                     return None
                 self._log(f"Album lookup failed in {zone_name}: {exc}")
         if self._sync_stopping():
@@ -2945,7 +2974,7 @@ class SyncServer:
                     cover_ids.append(cover_id)
             except Exception as exc:
                 all_members_ok = False
-                if self._sync_refused(exc):
+                if self._sync_lost_session(exc):
                     return
                 self._log(f"Album member sync failed for {album_id}: {exc}")
             self._emit_sync_progress(zone_name, idx + 1, len(albums_to_populate), "albums")
@@ -3135,7 +3164,7 @@ class SyncServer:
                     _flush_relations(done=False)
                 except Exception:
                     pass
-            if self._sync_refused(exc):
+            if self._sync_lost_session(exc):
                 return
             self._log(f"Album relation backfill failed in {zone_name}: {exc}")
 
@@ -3231,7 +3260,7 @@ class SyncServer:
                 return None
             shared_albums = list(albums_container.values() if isinstance(albums_container, dict) else albums_container)
         except Exception as exc:
-            if self._sync_refused(exc):
+            if self._sync_lost_session(exc):
                 return None
             self._log(f"Shared Albums listing failed: {exc}")
             return None
@@ -3337,7 +3366,7 @@ class SyncServer:
                     )
             except Exception as exc:
                 all_ok = False
-                if self._sync_refused(exc):
+                if self._sync_lost_session(exc):
                     return
                 self._log(f"Shared Album sync failed for {aid}: {exc}")
 
@@ -3385,8 +3414,7 @@ class SyncServer:
         the one kind only the master record shows, so the masters of ``.gif`` files are
         looked up in the same request and their itemType decides.
         """
-        all_album = getattr(lib, "all", None)
-        client = getattr(all_album, "_client", None)
+        client = getattr(_all_photos(lib), "_client", None)
         if client is None or not hasattr(client, "lookup"):
             self.db.update_asset_media_kinds(
                 [], zone_name=zone_name,
@@ -3416,7 +3444,7 @@ class SyncServer:
                 )
                 records = list(getattr(resp, "records", None) or [])
             except Exception as exc:
-                if self._sync_refused(exc):
+                if self._sync_lost_session(exc):
                     return
                 self._log(f"Media type backfill lookup failed in {zone_name}: {exc}")
                 return
@@ -3501,15 +3529,34 @@ class SyncServer:
                 order = -int((order_ms or {}).get(aid, 0)) if priority >= PRIO_EAGER_NEWEST else 0
                 st = self._fetch_state.get(key)
                 if st is None:
+                    if (
+                        tier == "display"
+                        and priority >= PRIO_BACKGROUND
+                        and self._read_ahead_downloads_locked() >= READ_AHEAD_DOWNLOADS
+                    ):
+                        continue
                     st = _Fetch(gen=next(self._dl_gen), prio=priority)
                     self._fetch_state[key] = st
                     heapq.heappush(target_heap, (priority, order, next(self._dl_seq), aid, tier, st.gen))
                 elif st.active:
+                    if st.cancelled and priority >= PRIO_EAGER_NEWEST and tier in VIEWER_TIERS:
+                        # The viewer read ahead a photo it just left: let the worker abandon
+                        # it rather than hold it for a guess, so the next step finds it free.
+                        continue
                     if st.cancelled:
                         # Cancelled mid-download and wanted again: the worker may already be
-                        # abandoning it, so queue it once more when it finishes.
+                        # abandoning it, so queue it once more when it finishes. Whoever
+                        # wanted it before is gone: it is as urgent as this request.
                         st.cancelled = False
-                        st.requeue_prio = priority if st.requeue_prio is None else min(priority, st.requeue_prio)
+                        st.prio = priority
+                        st.requeue_prio = priority
+                    else:
+                        # Already running, so nothing moves up; but if the user now waits
+                        # for it (stepped onto a neighbour read ahead), uploads wait for it
+                        # too, and so does a queuing again after a refused session.
+                        st.prio = min(st.prio, priority)
+                        if st.requeue_prio is not None:
+                            st.requeue_prio = min(st.requeue_prio, priority)
                 elif priority < st.prio:
                     # Supersede the queued entry; the old heap entry becomes stale.
                     st.gen = next(self._dl_gen)
@@ -3520,6 +3567,14 @@ class SyncServer:
             self._dl_cond.notify_all()
         if tier in ("thumb", "preview_source"):
             self._wake_resolver()
+
+    def _read_ahead_downloads_locked(self) -> int:
+        """Display downloads waiting or running at background priority: the viewer's read-ahead."""
+        return sum(
+            1
+            for (_, tier), st in self._fetch_state.items()
+            if tier == "display" and st.prio >= PRIO_BACKGROUND and not st.cancelled
+        )
 
     def _cancel_fetches(self, *, tier: str, asset_ids: list[str]) -> None:
         with self._dl_cond:
@@ -3563,6 +3618,13 @@ class SyncServer:
                     >= max(1, THUMB_DOWNLOAD_WORKERS - 1)):
                 # One existing thumbnail worker remains available for a newly
                 # visible photo even when preparation CDN reads are stalled.
+                return None
+            if (viewer_only and head[0] >= PRIO_EAGER_NEWEST and head_state is not None
+                    and not head_state.active and head_state.gen == head[5]
+                    and sum(st.active for (_, tier), st in self._fetch_state.items() if tier in VIEWER_TIERS)
+                    >= max(1, VIEWER_DOWNLOAD_WORKERS - 1)):
+                # Read-ahead never takes the last free viewer worker: the photo the user
+                # steps to always finds one.
                 return None
             _prio, _order, _seq, aid, tier, gen = heapq.heappop(heap)
             st = self._fetch_state.get((aid, tier))

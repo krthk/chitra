@@ -214,25 +214,42 @@ QString CacheManager::ensurePreview(const QString &cacheKey, const QString &thum
     return storeBytes(cacheKey, CacheTier::Preview, QStringLiteral("jpg"), bytes);
 }
 
+namespace {
+// The size decodeImage() has `reader` decode to when the image (as shown, after an EXIF
+// rotation) is bigger than `targetSize`; invalid when it decodes at its own size.
+QSize scaledDecodeSize(QImageReader &reader, const QSize &targetSize, Qt::AspectRatioMode scaleMode) {
+    if (!targetSize.isValid() || targetSize.width() <= 0 || targetSize.height() <= 0)
+        return {};
+    QSize srcSize = reader.size();
+    if (!srcSize.isValid() || srcSize.isEmpty())
+        return {};
+    // Account for 90/270-degree EXIF rotations before computing scaled decode bounds.
+    const bool rotated = reader.transformation() & QImageIOHandler::TransformationRotate90;
+    if (rotated)
+        srcSize.transpose();
+    if (srcSize.width() <= targetSize.width() && srcSize.height() <= targetSize.height())
+        return {};
+    QSize scaled = srcSize.scaled(targetSize, scaleMode);
+    if (rotated)
+        scaled.transpose();
+    return scaled;
+}
+} // namespace
+
+qint64 CacheManager::decodedBytes(const QString &filePath, const QSize &targetSize, Qt::AspectRatioMode scaleMode) {
+    QImageReader reader(filePath);
+    reader.setAutoTransform(true);
+    QSize size = scaledDecodeSize(reader, targetSize, scaleMode);
+    if (!size.isValid())
+        size = reader.size();
+    return size.isValid() && !size.isEmpty() ? qint64(size.width()) * size.height() * 4 : -1;
+}
+
 QImage CacheManager::decodeImage(const QString &filePath, const QSize &targetSize, Qt::AspectRatioMode scaleMode) {
     QImageReader reader(filePath);
     reader.setAutoTransform(true);
-
-    if (targetSize.isValid() && targetSize.width() > 0 && targetSize.height() > 0) {
-        QSize srcSize = reader.size();
-        if (srcSize.isValid() && !srcSize.isEmpty()) {
-            // Account for 90/270-degree EXIF rotations before computing scaled decode bounds.
-            const auto transform = reader.transformation();
-            if (transform & QImageIOHandler::TransformationRotate90)
-                srcSize.transpose();
-            if (srcSize.width() > targetSize.width() || srcSize.height() > targetSize.height()) {
-                QSize scaled = srcSize.scaled(targetSize, scaleMode);
-                if (transform & QImageIOHandler::TransformationRotate90)
-                    scaled.transpose();
-                reader.setScaledSize(scaled);
-            }
-        }
-    }
+    if (const QSize scaled = scaledDecodeSize(reader, targetSize, scaleMode); scaled.isValid())
+        reader.setScaledSize(scaled);
 
     QImage img = reader.read();
     if (img.isNull())

@@ -15,6 +15,7 @@
 #include "catalogdb.h"
 #include "regiondecoder.h"
 
+#include <algorithm>
 #include <functional>
 
 namespace chitra {
@@ -279,6 +280,49 @@ private:
     QSize m_out;
 };
 
+// What an image id (the URL after "image://chitra/") names. The decoded-image caches
+// key on all of it plus the size decoded, so a neighbour prefetched from its viewer URL
+// is found by the viewer's own request.
+struct ImageId {
+    QString tierStr;
+    QString key; // "<sourceId>|<assetId>"
+    QString sourceId;
+    QString assetId;
+    QString queryPart;
+};
+
+ImageId parseImageId(const QString &id) {
+    const int qpos = id.indexOf(QLatin1Char('?'));
+    const QString cleanId = qpos >= 0 ? id.left(qpos) : id;
+    ImageId out;
+    out.queryPart = qpos >= 0 ? id.mid(qpos + 1) : QString();
+    const int slash = cleanId.indexOf(QLatin1Char('/'));
+    out.tierStr = slash > 0 ? cleanId.left(slash) : QStringLiteral("thumb");
+    out.key = QUrl::fromPercentEncoding((slash > 0 ? cleanId.mid(slash + 1) : cleanId).toUtf8());
+    const int sep = out.key.indexOf(QLatin1Char('|'));
+    out.sourceId = sep > 0 ? out.key.left(sep) : QString();
+    out.assetId = sep > 0 ? out.key.mid(sep + 1) : out.key;
+    return out;
+}
+
+QSize targetSizeFor(CacheTier tier, const QSize &requestedSize) {
+    return requestedSize.isValid() && !requestedSize.isEmpty()
+        ? requestedSize
+        : (tier == CacheTier::Thumb ? QSize(360, 360) : QSize(2560, 2560));
+}
+
+QString memKeyFor(const ImageId &id, const QSize &targetSize) {
+    // One arg() call: a later one would read a percent-encoded revision (%2B) as a placeholder.
+    return QStringLiteral("%1|%2|%3|%4x%5")
+        .arg(id.tierStr, id.key, id.queryPart, QString::number(targetSize.width()),
+             QString::number(targetSize.height()));
+}
+
+// The id Qt hands the provider for `url` (QQuickPixmap drops the scheme and host).
+QString imageIdForUrl(const QString &url) {
+    return QUrl(url).toString(QUrl::RemoveScheme | QUrl::RemoveAuthority).mid(1);
+}
+
 } // namespace
 
 ThumbImageProvider::ThumbImageProvider(CatalogDb *db, CacheManager *cache,
@@ -380,38 +424,144 @@ QString ThumbImageProvider::resolveDiskPath(const LightAsset &asset, CacheTier t
     return {};
 }
 
+void ThumbImageProvider::prefetchDisplay(const QString &currentUrl,
+                                         const QVector<DisplayPrefetch> &neighbours) {
+    QMutexLocker lock(&m_prefetchMutex);
+    ++m_prefetchGen; // a read under way for the old pair keeps nothing
+    m_prefetchCurrent = currentUrl.isEmpty() ? QString() : imageIdForUrl(currentUrl);
+    m_prefetchPair = neighbours;
+    m_prefetchNext = 0;
+    startPrefetchLocked();
+}
+
+bool ThumbImageProvider::wantsReadAhead(const QString &sourceId, const QString &assetId) {
+    QMutexLocker lock(&m_prefetchMutex);
+    return std::any_of(m_prefetchPair.cbegin(), m_prefetchPair.cend(), [&](const DisplayPrefetch &n) {
+        return n.asset.sourceId == sourceId && n.asset.assetId == assetId;
+    });
+}
+
+void ThumbImageProvider::startPrefetchLocked() {
+    if (m_prefetchRunning || m_prefetchNext >= m_prefetchPair.size())
+        return;
+    m_prefetchRunning = true;
+    // Behind every other image, and one at a time: the pool has two or more threads, so
+    // the photo the user steps to next always finds one. Each neighbour is its own task,
+    // so a request queued meanwhile goes before the second.
+    m_pool.start([this] { runPrefetch(); }, -1);
+}
+
+void ThumbImageProvider::runPrefetch() {
+    DisplayPrefetch item;
+    QSize requested;
+    quint64 gen = 0;
+    {
+        QMutexLocker lock(&m_prefetchMutex);
+        if (m_prefetchNext >= m_prefetchPair.size()) {
+            m_prefetchRunning = false;
+            return;
+        }
+        item = m_prefetchPair.at(m_prefetchNext++);
+        requested = m_viewerRequestSize;
+        gen = m_prefetchGen;
+    }
+    readAhead(item, requested, gen);
+    QMutexLocker lock(&m_prefetchMutex);
+    m_prefetchRunning = false;
+    startPrefetchLocked();
+}
+
+// Bytes to keep beside the neighbour cached as `memKey`: the photo on screen and, for
+// the neighbour behind, the one ahead (the way the user is stepping wins), if in the viewer
+// cache, each marked recently used so an insert evicts older photos first. A photo on
+// screen still loading is counted as the biggest the cache takes. Called with
+// m_prefetchMutex and m_memMutex held.
+qint64 ThumbImageProvider::keptBesidePrefetchLocked(const QString &memKey, const QSize &target) {
+    const QImage *current = m_displayCache.object(memKeyFor(parseImageId(m_prefetchCurrent), target));
+    qint64 kept = current ? current->sizeInBytes() : m_displayCache.maxCost() / 2;
+    for (const DisplayPrefetch &n : std::as_const(m_prefetchPair)) {
+        const QString key = memKeyFor(parseImageId(imageIdForUrl(n.url)), target);
+        if (key == memKey)
+            break;
+        if (const QImage *img = m_displayCache.object(key))
+            kept += img->sizeInBytes();
+    }
+    return kept;
+}
+
+void ThumbImageProvider::readAhead(const DisplayPrefetch &item, const QSize &requested, quint64 gen) {
+    // Without the viewer's size the key would never match its request.
+    if (!requested.isValid() || requested.isEmpty())
+        return;
+    const QSize target = targetSizeFor(CacheTier::Display, requested);
+    const QString memKey = memKeyFor(parseImageId(imageIdForUrl(item.url)), target);
+    {
+        QMutexLocker lock(&m_memMutex);
+        if (m_displayCache.object(memKey)) // already there; now recently used
+            return;
+    }
+    const LightAsset &asset = item.asset;
+    const bool upload = asset.sourceId == QLatin1String("upload");
+    // Marks the file used in the disk cache's LRU, as showing it would: a step onto it
+    // finds it in memory and never looks.
+    const QString path = upload ? (m_db ? m_db->uploadPath(asset.assetId) : QString())
+                                : resolveDiskPath(asset, CacheTier::Display);
+    if (path.isEmpty() || !QFileInfo::exists(path)) {
+        // Downloaded behind everything the user waits for, and never cancelled: a step
+        // onto it later decodes it from disk. Not once the viewer has moved on.
+        QMutexLocker lock(&m_prefetchMutex);
+        if (!upload && m_fetchCb && gen == m_prefetchGen)
+            m_fetchCb(asset.sourceId, asset.assetId, CacheTier::Display, false);
+        return;
+    }
+    const auto fits = [&](qint64 bytes) {
+        return bytes > 0 && bytes <= m_displayCache.maxCost() / 2
+            && keptBesidePrefetchLocked(memKey, target) + bytes <= m_displayCache.maxCost();
+    };
+    {
+        // Not worth decoding what couldn't be kept.
+        const qint64 estimate = CacheManager::decodedBytes(path, target);
+        QMutexLocker lock(&m_prefetchMutex);
+        QMutexLocker memLock(&m_memMutex);
+        if (gen != m_prefetchGen || !fits(estimate))
+            return;
+    }
+    QImage img = CacheManager::decodeImage(path, target);
+    if (img.isNull())
+        return;
+    QMutexLocker lock(&m_prefetchMutex);
+    if (gen != m_prefetchGen || m_viewerRequestSize != requested)
+        return; // the viewer moved on, or was resized
+    QMutexLocker memLock(&m_memMutex);
+    const qint64 cost = img.sizeInBytes();
+    if (fits(cost))
+        m_displayCache.insert(memKey, new QImage(std::move(img)), cost);
+}
+
 QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id, const QSize &requestedSize) {
-    const int qpos = id.indexOf(QLatin1Char('?'));
-    const QString cleanId = qpos >= 0 ? id.left(qpos) : id;
-    const QString queryPart = qpos >= 0 ? id.mid(qpos + 1) : QString();
-
-    const int slash = cleanId.indexOf(QLatin1Char('/'));
-    const QString tierStr = slash > 0 ? cleanId.left(slash) : QStringLiteral("thumb");
-    const QString encodedKey = slash > 0 ? cleanId.mid(slash + 1) : cleanId;
-    const QString key = QUrl::fromPercentEncoding(encodedKey.toUtf8());
-
-    const int sep = key.indexOf(QLatin1Char('|'));
-    const QString sourceId = sep > 0 ? key.left(sep) : QString();
-    const QString assetId = sep > 0 ? key.mid(sep + 1) : key;
+    const ImageId parsed = parseImageId(id);
+    const QString &tierStr = parsed.tierStr;
+    const QString &key = parsed.key;
+    const QString &sourceId = parsed.sourceId;
+    const QString &assetId = parsed.assetId;
 
     if (tierStr == QLatin1String("region"))
-        return requestRegion(key, sourceId, assetId, queryPart, requestedSize);
+        return requestRegion(key, sourceId, assetId, parsed.queryPart, requestedSize);
 
     const CacheTier tier = tierStr == QLatin1String("preview") ? CacheTier::Preview
         : tierStr == QLatin1String("display") ? CacheTier::Display : CacheTier::Thumb;
-    const QSize targetSize = requestedSize.isValid() && !requestedSize.isEmpty()
-        ? requestedSize
-        : (tier == CacheTier::Thumb ? QSize(360, 360) : QSize(2560, 2560));
+    const QSize targetSize = targetSizeFor(tier, requestedSize);
+    if (tier == CacheTier::Display) {
+        QMutexLocker lock(&m_prefetchMutex);
+        m_viewerRequestSize = requestedSize;
+    }
 
     auto state = std::make_shared<ResponseState>();
     state->requestedSize = targetSize;
 
     auto *response = new AsyncPhotoResponse(sourceId, assetId, tier, state, m_cancelCb);
 
-    const QString memKey = QStringLiteral("%1|%2|%3|%4x%5")
-        .arg(tierStr, key, queryPart)
-        .arg(targetSize.width())
-        .arg(targetSize.height());
+    const QString memKey = memKeyFor(parsed, targetSize);
 
     QCache<QString, QImage> *memCache = tier == CacheTier::Display ? &m_displayCache : &m_memCache;
     {

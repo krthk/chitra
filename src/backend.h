@@ -528,7 +528,9 @@ private:
     QString resolveExportableFile(const LightAsset &asset) const;
     QString resolveVideoFile(const LightAsset &asset) const;
     void prepareViewerMedia();
-    void noteViewerPhoto();
+    void noteViewerPhoto(bool userStep = true);
+    void readViewerNeighboursAhead();
+    void dropViewerReadAhead();
     void resetViewerZoomFetch();
     void scheduleViewerContentProbe();
     static QString viewerTierPath(const CacheManager &cache, const LightAsset &asset, CacheTier tier);
@@ -713,6 +715,8 @@ private:
     QTimer m_reloadCoalesceTimer;
     QTimer m_budgetTimer;
     QTimer m_noticeTimer;
+    QTimer m_viewerPrefetchTimer; // reads the neighbours ahead once the viewer settles
+    int m_viewerStepDirection = 1; // +1 or -1: the way the user last stepped
     QThreadPool m_ioPool;
     std::unique_ptr<CatalogLoader> m_loader;
     int m_loadGeneration = 0;

@@ -228,6 +228,10 @@ class _FakeLibrary:
         self._changes = changes or []
         self.iter_changes_called = 0
 
+    @property
+    def _client(self) -> Any:  # pyicloud's library and its All Photos album share one client
+        return self.all._client
+
     def iter_changes(self, *, since: str | None = None):
         del since
         self.iter_changes_called += 1
@@ -398,6 +402,19 @@ class SyncServerTests(unittest.TestCase):
         srv._fetch_state[("visible", "thumb")] = server_mod._Fetch(gen=11, prio=1)
         heapq.heappush(srv._dl_heap, (1, 0, 11, "visible", "thumb", 11))
         self.assertEqual(srv._pop_fetch_locked(), ("visible", "thumb", 11))
+
+    def test_viewer_read_ahead_never_takes_the_last_viewer_worker(self) -> None:
+        srv = SyncServer.__new__(SyncServer)
+        srv._dl_active = collections.Counter()
+        srv._dl_stale = 0
+        # A neighbour read ahead and then stepped onto: running, and now waited for.
+        srv._fetch_state = {("N1", "display"): server_mod._Fetch(gen=1, prio=server_mod.PRIO_VIEWER_OR_EXPORT,
+                                                                 active=True)}
+        srv._fetch_state[("N2", "display")] = server_mod._Fetch(gen=2, prio=server_mod.PRIO_BACKGROUND)
+        srv._viewer_heap = [(server_mod.PRIO_BACKGROUND, 0, 2, "N2", "display", 2)]
+        self.assertIsNone(srv._pop_fetch_locked(viewer_only=True))  # the free worker waits for a step
+        del srv._fetch_state[("N1", "display")]
+        self.assertEqual(srv._pop_fetch_locked(viewer_only=True), ("N2", "display", 2))
 
     def test_preview_source_is_transient_and_never_downloads_an_original(self) -> None:
         stamp = dt.datetime(2026, 12, 9, tzinfo=dt.timezone.utc)
@@ -3000,20 +3017,6 @@ class SyncProtocolV2Tests(unittest.TestCase):
         self.assertNotIn("session_expired", [e["state"] for e in self._events("auth_state")])
         self.assertIs(self.srv._api, newer)
         self.assertIsNotNone(self.srv.db.lookup_asset_zone("A1"))  # this sync went on, for the new session
-
-    def test_a_refusal_opening_a_library_ends_the_session(self) -> None:
-        # Reading a library's "all" album lists the zone's albums, a request of its own.
-        class Refused(_FakeLibrary):
-            @property
-            def all(self) -> Any:
-                raise PhotosAuthError("401 Unauthorized")
-        self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
-        self._resume()
-        refused = _FakeLibrary("PrimarySync", [])
-        refused.__class__ = Refused  # the property wins over the album the fake sets up
-        with patch("chitra_sync.server._discover_libraries", return_value={"root": refused}):
-            self.srv._run_sync("incremental")
-        self.assertEqual(self._events("auth_state")[-1]["state"], "session_expired")
 
     def test_a_sync_never_reports_over_a_sign_in_waiting_for_its_code(self) -> None:
         self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})

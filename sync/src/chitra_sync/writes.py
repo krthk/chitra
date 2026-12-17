@@ -101,7 +101,7 @@ def _update_int_field(library: Any, asset_id: str, field_name: str, expected_val
     Each request CloudKit turns down as busy is sent again on its own: a read after an
     accepted write must not start the write over (it may have deleted the record)."""
     zone = CKZoneIDReq(**library.zone_id)
-    client = library.all._client
+    client = library._client
     for attempt in range(2):
         record = _while_busy(lambda: _record(client, asset_id, zone), _ignore)
         operation = CKModifyOperation(
@@ -233,7 +233,7 @@ def add_to_album(library: Any, asset_id: str, album_id: str, *, authorize: Calla
     True. ``on_busy`` hears each time CloudKit was too busy to take it, before it is sent again.
     """
     zone = CKZoneIDReq(**library.zone_id)
-    client = library.all._client
+    client = library._client
     operation = album_relation(library, asset_id, album_id)
     name = operation.record.recordName
 
