@@ -1743,7 +1743,8 @@ class SyncServer:
                     # Decide and clear _sync_running under one lock, or a sync_start in
                     # between would queue a run nobody picks up.
                     next_mode, self._sync_next_mode = self._sync_next_mode, None
-                    if next_mode is None or self._stop_event.is_set():
+                    # A run queued while the session is refused waits for the sign-in's sync.
+                    if next_mode is None or self._stop_event.is_set() or not self._auth_ready.is_set():
                         self._sync_running = False
                         return
                     self._sync_cancel.clear()

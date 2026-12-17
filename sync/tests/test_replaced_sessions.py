@@ -165,6 +165,30 @@ class ReplacedSessionTests(unittest.TestCase):
         self.assertTrue(self.new_lib.all.get_at_calls)  # synced under the new session
         self.assertEqual(self.srv.db.count_zone_assets("PrimarySync"), len(self.assets))
 
+    def test_a_refresh_while_a_refused_sync_stops_waits_for_a_sign_in(self) -> None:
+        # The refusal ended the session and is stopping the sync; the user presses R meanwhile.
+        refused, refreshed, opened_after = self.srv._sync_refused, [], []
+        discover = server_mod._discover_libraries
+
+        def refuse_then_refresh(exc: Exception) -> bool:
+            stopping = refused(exc)
+            if not refreshed:
+                refreshed.append(True)
+                self.srv.handle_command({"id": 3, "cmd": "sync_start", "mode": "incremental"})
+            return stopping
+
+        def discover_counted(photos: Any) -> Any:
+            if refreshed:
+                opened_after.append(photos)
+            return discover(photos)
+        self._refuse_crawl(lambda: None)
+        with patch.object(self.srv, "_sync_refused", side_effect=refuse_then_refresh), \
+                patch.object(server_mod, "_discover_libraries", side_effect=discover_counted):
+            self._sync()
+        self._assert_session_ended()
+        # Nothing more went out under the refused session: no second run opened the libraries.
+        self.assertEqual(opened_after, [])
+
     def test_a_paused_sync_refused_under_a_replaced_session_stays_paused(self) -> None:
         def pause_then_sign_in() -> None:
             self.srv.handle_command({"id": 3, "cmd": "sync_stop"})
