@@ -91,6 +91,10 @@
 
 #include <algorithm>
 #include <limits>
+#include <new>
+#include <vector>
+
+extern "C" int chitraBadAllocThrows(); // tests/throw_trace.cpp
 
 // External non-inlined symbol so -rdynamic + dladdr reliably resolve it in Debug backtraces.
 extern "C" __attribute__((noinline)) void chitraTestBlockingGuiOperation(unsigned long ms) {
@@ -3340,6 +3344,7 @@ private slots:
         QVERIFY(v.warnings.isEmpty());
         QCOMPARE(v.value("icloud.writes"), QVariant(false));
         QCOMPARE(v.value("cache.prepare_previews"), QVariant(true));
+        QCOMPARE(v.value("viewer.videos_start_muted"), QVariant(false));
         QVERIFY(v.value("cache.limit_gb").isNull()); // Auto
 
         const QString text = "# mine\n[icloud]\nwrites = true\n";
@@ -5950,6 +5955,36 @@ private slots:
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }
+    // A failed allocation escaping a test is reported by QTest without the stack that threw
+    // it (#345). tests/throw_trace.cpp prints that stack; it must see allocation failures
+    // thrown inside libstdc++ (operator new) and inside Qt Core (qBadAlloc) alike.
+    void badAllocThrowSiteIsTraced() {
+#if defined(__SANITIZE_ADDRESS__)
+        QSKIP("AddressSanitizer reports an impossible allocation size instead of throwing");
+#else
+        volatile qsizetype impossible = qsizetype(1) << 61;
+        const int before = chitraBadAllocThrows();
+        bool threw = false;
+        try {
+            std::vector<char> bytes;
+            bytes.reserve(size_t(impossible));
+        } catch (const std::bad_alloc &) {
+            threw = true;
+        }
+        QVERIFY(threw);
+        QCOMPARE(chitraBadAllocThrows(), before + 1);
+        threw = false;
+        try {
+            QByteArray bytes;
+            bytes.reserve(impossible);
+        } catch (const std::bad_alloc &) {
+            threw = true;
+        }
+        QVERIFY(threw);
+        QCOMPARE(chitraBadAllocThrows(), before + 2);
+#endif
+    }
+
     void guiWatchdogDetectsStallAndCapturesBacktrace() {
         if (!chitra::GuiWatchdog::isCompiledIn()) {
             // Release build: watchdog compiles to a zero-overhead no-op.
