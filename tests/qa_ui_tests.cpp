@@ -5391,8 +5391,9 @@ private slots:
         {
             const QImage frame = grabScene(ui.window);
             const QPointF vpTopLeft = viewport->mapToScene(QPointF(0, 0));
-            const QRect vpRect(int(vpTopLeft.x()), int(vpTopLeft.y()),
-                               int(viewport->width()), int(viewport->height()));
+            const qreal dpr = frame.devicePixelRatio();
+            const QRect vpRect(int(vpTopLeft.x() * dpr), int(vpTopLeft.y() * dpr),
+                               int(viewport->width() * dpr), int(viewport->height() * dpr));
             const QRect clamped = vpRect.intersected(frame.rect());
             int oceanHits = 0;
             int landHits = 0;
@@ -5535,8 +5536,9 @@ private slots:
         auto *viewport = named(ui.root, "mapViewport");
         const QImage frame = grabScene(ui.window);
         const QPointF vpTopLeft = viewport->mapToScene(QPointF(0, 0));
-        const QRect clamped = QRect(int(vpTopLeft.x()), int(vpTopLeft.y()),
-                                    int(viewport->width()), int(viewport->height())).intersected(frame.rect());
+        const qreal dpr = frame.devicePixelRatio();
+        const QRect clamped = QRect(int(vpTopLeft.x() * dpr), int(vpTopLeft.y() * dpr),
+                                    int(viewport->width() * dpr), int(viewport->height() * dpr)).intersected(frame.rect());
         int oceanHits = 0;
         int landHits = 0;
         const QColor expectedOcean("#C6D8E9");
