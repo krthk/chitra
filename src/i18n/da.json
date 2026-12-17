@@ -379,7 +379,6 @@
   "GB": "GB",
   "Photos, videos and thumbnails kept on this computer. When the cache is full, the ones unused for longest are removed; iCloud keeps every original.": "Fotos, videoer og miniaturer, der gemmes på denne computer. Når cachen er fuld, fjernes dem, der har været ubrugt længst; iCloud beholder alle originaler.",
   "Preferences": "Indstillinger",
-  "Preferences (Ctrl+,)": "Indstillinger (Ctrl+,)",
   "Prepare previews in the background": "Forbered forhåndsvisninger i baggrunden",
   "Saved to config.toml as you change them.": "Gemmes i config.toml, når du ændrer dem.",
   "Sections": "Afsnit",
@@ -408,5 +407,10 @@
   "Opens config.toml in your text editor": "Åbner config.toml i din teksteditor",
   "This session has no config.toml.": "Denne session har ingen config.toml.",
   "Couldn't create %1. Diagnostics (D) has details.": "Kunne ikke oprette %1. Diagnostik (D) har detaljer.",
-  "Couldn't open %1. Is there an app for text files?": "Kunne ikke åbne %1. Er der en app til tekstfiler?"
+  "Couldn't open %1. Is there an app for text files?": "Kunne ikke åbne %1. Er der en app til tekstfiler?",
+  "Chitra menu": "Chitra-menu",
+  "Open application menu": "Åbn programmenu",
+  "Preferences…": "Indstillinger…",
+  "About Chitra": "Om Chitra",
+  "iCloud Photos for Linux": "iCloud-fotos til Linux"
 }

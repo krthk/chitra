@@ -316,8 +316,9 @@ and double-click to switch between fit and full detail.
 
 ## Configuration
 
-Change settings in **Preferences** (`Ctrl+,`, or the gear at the bottom of the
-sidebar). They live in `~/.config/chitra/config.toml` (or under `$XDG_CONFIG_HOME`), a
+Change settings in **Preferences** (`Ctrl+,`, or **Chitra ▾ → Preferences** in the
+sidebar). The Chitra menu also opens Keyboard Shortcuts, Diagnostics and About Chitra.
+Settings live in `~/.config/chitra/config.toml` (or under `$XDG_CONFIG_HOME`), a
 TOML file you can also edit by hand and keep with your dotfiles. An environment variable
 wins over the file, and the file wins over the default. Chitra applies the cache limit
 as soon as you save; the other settings take effect at the next start.
