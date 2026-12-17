@@ -4,8 +4,9 @@ Uploads, albums and deletion have only been tested against the fake CloudKit in
 ``sync/tests``. This probe checks what those fakes assume against the signed-in account:
 that uploads are accepted, that a re-upload comes back as a duplicate of the same record,
 what the read-back records say (date, time zone, size, type, Live Photo pairing), that a
-new album shows up in the album listing, that a photo can join it straight after upload,
-and how long each step takes.
+new album shows up in the album listing, that a photo can join it (straight after the upload,
+then as the upload queue adds it, and if neither works, which change lets it:
+``ALBUM_ADD_VARIANTS``), and how long each step takes.
 
 It writes to the owner's iCloud library, so it is strictly opt-in: ``./bin/qa live-probe
 --uploads`` runs it, after the read-only recheck, and it refuses to run without
@@ -62,6 +63,17 @@ UPLOAD_TIME_WINDOW_MS = 15 * 60 * 1000
 RUN_BUDGET_SEC = 15 * 60
 # After an upload with an unclear outcome, how far back Recently Added is searched for it.
 RECENT_LOOKUP = 50
+# The album add (#274), one send each and stopping at the first iCloud takes, so the report says
+# what made the difference: the queue's request straight after putAsset (where the third live
+# run got ATOMIC_ERROR); then after the read-back, as the upload queue sends it, resends
+# included; then these variants of it, changing one thing each; and once more at the end of
+# the run. (step suffix, zoneID in the record, atomic batch)
+ALBUM_ADD_AS_QUEUE = ("", True, True)
+ALBUM_ADD_VARIANTS = (
+    (":without_zone_id", False, True),  # the record as pyicloud's add_photo writes it
+    (":non_atomic", True, False),  # an atomic batch says only ATOMIC_ERROR; alone, the record says why
+)
+ALREADY_THERE = ("CONFLICT", "SERVER_RECORD_CHANGED")  # an earlier send was stored after all
 
 
 @dataclass(frozen=True)
@@ -262,6 +274,9 @@ class UploadProbe:
         self.album_id: str | None = None
         self.results: dict[str, Any] = {}  # label -> putAsset result
         self.created: dict[str, str] = {}  # label -> asset this run created (to clean up)
+        self.uploaded_at: dict[str, float] = {}  # label -> clock() when putAsset answered
+        self.joined: dict[str, str] = {}  # label -> the album add step that made or found the relation
+        self.found_there: set[str] = set()  # labels whose relation a later send found already stored
         self.steps: list[dict[str, Any]] = []
         self.manual: list[str] = []
         self._labels: dict[str, str] = {}  # record name -> label, for scrubbing errors
@@ -417,6 +432,7 @@ class UploadProbe:
         path = self.files[sample.label]
         try:
             result = self.client.upload_file(str(path), zone_name=ZONE)
+            self.uploaded_at[sample.label] = self.clock()
         except Exception as exc:
             payload = getattr(exc, "payload", None)
             response = payload.get("response") if isinstance(payload, dict) else None
@@ -473,22 +489,87 @@ class UploadProbe:
             self.manual.append(manual)
         return found
 
-    def add_to_album(self, label: str) -> None:
-        """Straight after putAsset, before the read-back: what the upload queue does."""
+    def since_upload_ms(self, label: str) -> int | None:
+        at = self.uploaded_at.get(label)
+        return None if at is None else round((self.clock() - at) * 1000)
+
+    def refusal(self, exc: BaseException, record_name: str) -> dict[str, Any]:
+        """What iCloud said about the record: its serverErrorCode and reason, and the status."""
+        payload = getattr(exc, "payload", None)
+        payload = payload if isinstance(payload, dict) else {}
+        records = [r for r in payload.get("records") or [] if isinstance(r, dict) and r.get("serverErrorCode")]
+        entry = next((r for r in records if r.get("recordName") == record_name), records[0] if records else payload)
+        reason = entry.get("reason")
+        return {"code": entry.get("serverErrorCode"), "status": _status(exc),
+                "reason": self._scrub_text(str(reason))[:200] if reason else None}
+
+    def add_to_album(self, label: str, asset: Any) -> None:
+        """After the read-back, with the asset it found, as the upload queue adds it: resends
+        included. The queue doesn't add a photo it couldn't read back, and nor does this."""
+        from .server import _asset_to_row
         from .writes import add_to_album
 
+        name = f"album_add:{label}"
+        if label in self.joined or not self.album_id or label not in self.results:
+            return
         started = self.clock()
-        asset_id = self.created.get(label)
-        if not self.album_id or not asset_id:
-            self.step(f"album_add:{label}", started, False, error="no album or no new asset")
+        if asset is None:
+            self.step(name, started, False, error="not read back, so the upload queue wouldn't add it")
             return
-        busy: list[str] = []  # each time iCloud was too busy to take it, and it was sent again (#267)
+        asset_id = _asset_to_row(asset, ZONE).asset_id
+        self._name(asset_id, f"{label}-asset")
+        detail: dict[str, Any] = {"since_upload_ms": self.since_upload_ms(label)}
+        busy: list[dict[str, Any]] = []  # each send iCloud turned down as busy, before it was sent again
+
+        def on_busy(code: str) -> None:
+            busy.append({"code": code, "since_upload_ms": self.since_upload_ms(label)})
         try:
-            add_to_album(self.lib, asset_id, self.album_id, on_busy=busy.append)
+            already_there = add_to_album(self.lib, asset_id, self.album_id, on_busy=on_busy)
         except Exception as exc:
-            self.failed(f"album_add:{label}", started, exc, **({"busy": busy} if busy else {}))
+            self.failed(name, started, exc, **detail, **self.refusal(exc, f"{asset_id}-IN-{self.album_id}"),
+                        **({"busy": busy} if busy else {}))
             return
-        self.step(f"album_add:{label}", started, True, **({"busy": busy} if busy else {}))
+        self.joined[label] = name
+        if already_there:
+            self.found_there.add(label)
+        self.step(name, started, True, **detail, **({"busy": busy} if busy else {}),
+                  **({"already_there": True} if already_there else {}))
+
+    def send_relation(self, label: str, prefix: str, variants: tuple[tuple[str, bool, bool], ...]) -> None:
+        """The album add, sent once per variant until iCloud takes it, if the photo hasn't joined
+        yet. Each send is its own step, with what iCloud answered and when."""
+        from .writes import album_relation
+
+        asset_id = self.created.get(label)
+        if label in self.joined or not self.album_id or not asset_id or label not in self.results:
+            return
+        for suffix, zone_in_record, atomic in variants:
+            name = f"album_add:{label}{prefix}{suffix}"
+            operation = album_relation(self.lib, asset_id, self.album_id)
+            if not zone_in_record:
+                operation = operation.model_copy(update={"record": operation.record.model_copy(update={"zoneID": None})})
+            relation = operation.record.recordName
+            detail: dict[str, Any] = {"since_upload_ms": self.since_upload_ms(label),
+                                      "zone_id_in_record": zone_in_record, "atomic": atomic}
+            started = self.clock()
+            try:
+                response = self.lib.all._client.modify(operations=[operation], zone_id=CKZoneIDReq(**self.lib.zone_id),
+                                                       atomic=atomic)
+            except Exception as exc:
+                refusal = self.refusal(exc, relation)
+                if refusal["code"] not in ALREADY_THERE:
+                    self.failed(name, started, exc, **detail, **refusal)
+                    continue
+                # Stored by an earlier send that reported a failure: this one changed nothing.
+                self.found_there.add(label)
+                self.step(name, started, True, **detail, **refusal, already_there=True)
+            else:
+                taken = any(getattr(r, "recordName", None) == relation for r in response.records)
+                self.step(name, started, taken, **detail, **({} if taken else {"error": "not acknowledged"}))
+                if not taken:
+                    continue
+            self.joined[label] = name
+            return
 
     def read_back(self, sample: Sample, result: Any, uploaded_ms: int, step: str | None = None) -> Any | None:
         from .server import _asset_to_row
@@ -725,11 +806,19 @@ class UploadProbe:
                 if result is None or getattr(result, "is_duplicate", False):
                     continue
                 if sample.label == "jpeg":
-                    self.guarded("album_add:jpeg", self.add_to_album, "jpeg")
-                self.guarded(f"read_back:{sample.label}", self.read_back, sample, result, uploaded_at[sample.label])
+                    self.guarded("album_add:jpeg:before_read_back", self.send_relation, "jpeg",
+                                 ":before_read_back", (ALBUM_ADD_AS_QUEUE,))
+                asset = self.guarded(f"read_back:{sample.label}", self.read_back, sample, result,
+                                     uploaded_at[sample.label])
                 if sample.label == "jpeg":
+                    self.guarded("album_add:jpeg", self.add_to_album, "jpeg", asset)
+                    self.guarded("album_add:jpeg:after_read_back", self.send_relation, "jpeg",
+                                 ":after_read_back", ALBUM_ADD_VARIANTS)
                     self.guarded("duplicate:jpeg", self.duplicate, "jpeg")
             self.guarded("live_pair", self.live_pair, uploaded_at.get("heic", 0))
+            # After every other upload: the queue's request, once more.
+            self.guarded("album_add:jpeg:end_of_run", self.send_relation, "jpeg", ":end_of_run",
+                         (ALBUM_ADD_AS_QUEUE,))
             self.guarded("album_members:jpeg", self.album_members, "jpeg")
         except ProbeStop as exc:
             stopped = str(exc)
@@ -774,6 +863,14 @@ class UploadProbe:
                          "file_mtime_utc": dt.datetime.fromtimestamp(MTIME_MS / 1000, dt.timezone.utc).isoformat(),
                          "dimensions": [WIDTH, HEIGHT]},
             "formats": formats,
+            # Each album add the probe sent, in order, and the one that stored the relation (#274).
+            # If a send found it already stored, an earlier send that reported a failure stored it,
+            # and which one can't be told: joined_by is then None.
+            "album_add": {"joined_by": None if "jpeg" in self.found_there else self.joined.get("jpeg"),
+                          "found_already_there": "jpeg" in self.found_there,
+                          "attempts": [{k: e[k] for k in ("step", "ok", "ms", "since_upload_ms", "code", "reason",
+                                                          "status", "busy", "already_there") if k in e}
+                                       for e in self.steps if e["step"].startswith("album_add:")]},
             "steps": self.steps,
             "stopped": stopped,
             "cleanup": cleanup,
@@ -810,6 +907,7 @@ def summary(report: dict[str, Any]) -> dict[str, Any]:
     """The few lines bin/qa prints: no record contents at all."""
     return {"ok": report["ok"], "stopped": report["stopped"], "formats": report["formats"],
             "expectations_met": report.get("expectations_met", False),
+            "album_add": report.get("album_add"),
             "failed_steps": [e["step"] for e in report["steps"] if not e["ok"]],
             "cleanup": report["cleanup"]}
 
