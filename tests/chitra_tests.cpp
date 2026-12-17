@@ -379,7 +379,6 @@ struct ExportHarness {
             "        os._exit(3)\n"
             "def follow():\n"
             "    with control.open() as f:\n"
-            "        f.seek(0, 2)\n"
             "        while True:\n"
             "            line = f.readline()\n"
             "            if line:\n"
@@ -430,6 +429,177 @@ struct ExportHarness {
         return path;
     }
 };
+
+// A library photo and video, the same in a Shared Album, and a cached library photo, with a
+// fake sidecar (or none) whose session is whatever the test says. The sidecar logs every
+// command and answers only when told to, like one holding downloads until a sign-in.
+struct DownloadHarness {
+    QTemporaryDir dir;
+    FakeFilePicker picker;
+    std::unique_ptr<chitra::Backend> backend;
+    std::unique_ptr<chitra::ThumbImageProvider> provider;
+    int dragLaunches = 0;
+
+    ~DownloadHarness() {
+        if (backend && provider)
+            backend->detachImageProvider();
+    }
+
+    // auth: what the sidecar answers auth_resume with ("resuming": nothing yet); empty: no sidecar.
+    bool init(const QString &auth) {
+        if (!QDir(dir.path()).mkpath("data") || !QDir(dir.path()).mkpath("cache"))
+            return false;
+        {
+            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+            if (!db.open() || !db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0})
+                || !db.upsertSource({"icloud_shared", "icloud_shared", "Shared Albums", "{}", 0, 0}))
+                return false;
+            qint64 capture = 1760000010000LL;
+            auto make = [&](const QString &source, const QString &id, const QString &file, bool video) {
+                chitra::LightAsset a;
+                a.sourceId = source;
+                a.assetId = id;
+                a.filename = file;
+                a.flags = video ? chitra::FlagVideo : chitra::FlagNone;
+                a.captureEpochMs = capture--;
+                a.localDay = 20251009;
+                a.width = 8;
+                a.height = 8;
+                return a;
+            };
+            // Grid order, newest first: 0 lib-cached, 1 lib-photo, 2 lib-video.
+            if (!fixtures::seedAssets(db, "icloud", {make("icloud", "lib-cached", "CACHED.PNG", false),
+                                                     make("icloud", "lib-photo", "PHOTO.PNG", false),
+                                                     make("icloud", "lib-video", "CLIP.MOV", true)})
+                // Album order: 0 sh-photo, 1 sh-video.
+                || !fixtures::seedAssets(db, "icloud_shared", {make("icloud_shared", "sh-photo", "SHARED.PNG", false),
+                                                               make("icloud_shared", "sh-video", "SHARED.MOV", true)})
+                || !db.upsertAlbum({"icloud_shared", "sh-album", "SharedStream:sh-album", "shared", "Hike", "", 0,
+                                    true, "sh-photo", 2})
+                || !db.replaceAlbumAssets("icloud_shared", "sh-album", {"sh-photo", "sh-video"}))
+                return false;
+            QImage pixel(8, 8, QImage::Format_RGB32);
+            pixel.fill(Qt::blue);
+            QByteArray png;
+            QBuffer buf(&png);
+            if (!buf.open(QIODevice::WriteOnly) || !pixel.save(&buf, "PNG") || !write(dir.filePath("pixel.png"), png))
+                return false;
+            chitra::CacheManager cache(&db, dir.filePath("cache"));
+            if (cache.storeBytes("icloud|lib-cached", chitra::CacheTier::Display, "png", png).isEmpty()
+                || cache.storeBytes("icloud|lib-cached", chitra::CacheTier::Original, "png", png).isEmpty())
+                return false;
+        }
+        chitra::Backend::Options opts = backendOptions(dir);
+        if (!auth.isEmpty()) {
+            const QString fakeSync = dir.filePath("fake-sync");
+            if (!write(control(), "") || !write(dir.filePath("auth"), auth.toUtf8()) || !write(fakeSync, QByteArray(
+                "#!/usr/bin/env python3\n"
+                "import json, shutil, sys, threading, time\n"
+                "from pathlib import Path\n"
+                "args = sys.argv[1:]\n"
+                "cache_dir = Path(args[args.index('--cache-dir') + 1])\n"
+                "here = Path(__file__).parent\n"
+                "def emit(obj):\n"
+                "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
+                "    sys.stdout.flush()\n"
+                "def act(cmd, *rest):\n"
+                "    if cmd == 'ready':\n"
+                "        source, aid, tier = rest\n"
+                "        rel = tier + '/dd/ee/' + aid + '.png'\n"
+                "        p = cache_dir / rel\n"
+                "        p.parent.mkdir(parents=True, exist_ok=True)\n"
+                "        shutil.copyfile(here / 'pixel.png', p)\n"
+                "        emit({'event': 'asset_ready', 'source_id': source, 'asset_id': aid, 'tier': tier,\n"
+                "              'cache_key': source + '|' + aid, 'rel_path': rel})\n"
+                "    elif cmd == 'auth':\n"
+                "        emit({'event': 'auth_state', 'state': rest[0], 'apple_id': 'test@example.com', 'hint': ''})\n"
+                "def follow():\n"
+                "    with (here / 'control').open() as f:\n"
+                "        while True:\n"
+                "            line = f.readline()\n"
+                "            if line:\n"
+                "                act(*line.split())\n"
+                "            else:\n"
+                "                time.sleep(0.01)\n"
+                "for line in sys.stdin:\n"
+                "    with (here / 'commands').open('a') as log:\n"
+                "        log.write(line)\n"
+                "    msg = json.loads(line)\n"
+                "    cmd = msg.get('cmd')\n"
+                "    if cmd == 'hello':\n"
+                "        threading.Thread(target=follow, daemon=True).start()\n"
+                "        emit({'event': 'hello', 'id': msg.get('id'), 'ok': True, 'video_streaming': True})\n"
+                "    elif cmd == 'auth_resume':\n"
+                "        state = (here / 'auth').read_text().strip()\n"
+                "        if state != 'resuming':\n"
+                "            act('auth', state)\n"
+                "    elif cmd == 'open_video':\n"
+                "        aid = msg.get('asset_id')\n"
+                "        emit({'event': 'video_stream_failed', 'request_id': msg.get('request_id'),\n"
+                "              'source_id': 'icloud_shared' if aid.startswith('sh-') else 'icloud', 'asset_id': aid})\n"
+                "    elif cmd == 'shutdown':\n"
+                "        break\n")))
+                return false;
+            if (!QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner))
+                return false;
+            opts.autoStartICloud = true;
+            opts.syncExecutable = fakeSync;
+        }
+        backend = std::make_unique<chitra::Backend>(opts, &picker);
+        provider.reset(backend->createImageProvider());
+        backend->setDragLauncher([this](const QList<QUrl> &, const QImage &) { ++dragLaunches; });
+        if (backend->totalCount() != 3)
+            return false;
+        // "resuming" is the state before the sidecar has even started: wait until it reads commands.
+        return auth.isEmpty()
+            || (waitForAuth(auth) && QTest::qWaitFor([&] {
+                   return readFile(dir.filePath("commands")).contains("auth_resume");
+               }, 5000));
+    }
+
+    QString control() const { return dir.filePath("control"); }
+
+    bool sidecar(const QByteArray &line) {
+        QFile f(control());
+        return f.open(QIODevice::WriteOnly | QIODevice::Append) && f.write(line + '\n') == line.size() + 1;
+    }
+
+    bool waitForAuth(const QString &state) {
+        return QTest::qWaitFor([&] { return backend->authState() == state; }, 5000);
+    }
+
+    bool openSharedAlbum() {
+        backend->openAlbum("icloud_shared", "sh-album");
+        return QTest::qWaitFor([&] {
+            return backend->totalCount() == 2
+                && backend->rowModel()->assetAt(0).value("assetId").toString() == QLatin1String("sh-photo");
+        }, 5000);
+    }
+
+    // "tier asset", in the order the UI asked the sidecar for them.
+    QStringList fetches() const {
+        QStringList out;
+        for (const QByteArray &line : readFile(dir.filePath("commands")).split('\n')) {
+            const QJsonObject msg = QJsonDocument::fromJson(line).object();
+            if (msg.value("cmd").toString() != QLatin1String("fetch_assets"))
+                continue;
+            for (const QJsonValue &id : msg.value("asset_ids").toArray())
+                out << msg.value("tier").toString() + " " + id.toString();
+        }
+        return out;
+    }
+
+    // Starts a request the way a QML Image does and leaves it open.
+    std::unique_ptr<QQuickImageResponse> image(const QString &tier, const QString &key) {
+        return std::unique_ptr<QQuickImageResponse>(provider->requestImageResponse(
+            tier + "/" + QString::fromUtf8(QUrl::toPercentEncoding(key)), QSize(8, 8)));
+    }
+};
+
+bool finishes(QQuickImageResponse *response) {
+    QSignalSpy finished(response, &QQuickImageResponse::finished);
+    return !finished.isEmpty() || finished.wait(5000);
+}
 
 QStringList filesIn(const QString &folder) {
     QStringList out;
@@ -2590,7 +2760,7 @@ private slots:
         int launches = 0;
         backend.setDragLauncher([&](const QList<QUrl> &, const QImage &) { ++launches; });
         backend.beginDragOut(0);
-        QTRY_COMPARE(backend.errorMessage(), QString("iCloud sync is offline."));
+        QTRY_COMPARE(backend.errorMessage(), QString("Photo not cached while offline."));
         QVERIFY(!backend.dragOutPreparing());
         backend.endDragGesture();
         QCOMPARE(launches, 0);
@@ -7859,6 +8029,224 @@ private slots:
         QTRY_VERIFY(backend.viewerOriginalFailed());
         QVERIFY(!backend.viewerOriginalLoading());
         backend.closeViewer();
+    }
+
+    // #161: with no sidecar, a Shared Album photo's downloads fail under its own source, as a
+    // library photo's do, instead of leaving the tile, the drag or the copy waiting.
+    void downloadsWithoutSidecarEndForSharedAlbumPhotos() {
+        const QString photo = "Photo not cached while offline.", video = "Video not cached while offline.";
+        DownloadHarness h;
+        QVERIFY(h.init({}));
+        chitra::Backend &backend = *h.backend;
+        QVERIFY(h.openSharedAlbum());
+
+        auto thumb = h.image("thumb", "icloud_shared|sh-photo");
+        QVERIFY(finishes(thumb.get()));
+        QCOMPARE(thumb->errorString(), photo);
+
+        backend.beginDragOut(0);
+        QTRY_COMPARE(backend.errorMessage(), photo);
+        QVERIFY(!backend.dragOutPreparing());
+        backend.endDragGesture();
+        QCOMPARE(h.dragLaunches, 0);
+
+        backend.clearNotice();
+        backend.copyAssetToClipboard(0);
+        QTRY_COMPARE(backend.errorMessage(), photo);
+        backend.clearNotice();
+        backend.copyAssetToClipboard(1);
+        QTRY_COMPARE(backend.errorMessage(), video);
+
+        backend.openViewer(0);
+        auto display = h.image("display", "icloud_shared|sh-photo");
+        QVERIFY(finishes(display.get()));
+        QCOMPARE(display->errorString(), photo);
+        QTRY_COMPARE(backend.viewerImageError(), photo);
+        backend.requestViewerOriginal();
+        QTRY_VERIFY(backend.viewerOriginalFailed());
+        QVERIFY(!backend.viewerOriginalLoading());
+        backend.stepViewer(1);
+        QVERIFY(!backend.viewerMediaLoading());
+        QCOMPARE(backend.viewerMediaError(), video);
+        backend.closeViewer();
+    }
+
+    // #161: signed out, the sidecar holds downloads until the next sign-in. A drag, a copy or
+    // the viewer says why at once instead of waiting that long; cached media still opens, and
+    // thumbnails wait for the sign-in and arrive with it.
+    void downloadsWithoutSessionSayWhyAndRecoverAfterSignIn() {
+        const QString gone = "iCloud is offline or signed out.";
+        for (const QString state : {"needs_login", "offline", "account_mismatch"}) {
+            DownloadHarness h;
+            QVERIFY2(h.init(state), qPrintable(state));
+            h.backend->copyAssetToClipboard(1);
+            QTRY_VERIFY2(!h.backend->errorMessage().isEmpty(), qPrintable(state));
+            h.backend->clearNotice();
+            h.backend->beginDragOut(2);
+            QTRY_VERIFY2(!h.backend->errorMessage().isEmpty(), qPrintable(state));
+            QVERIFY(!h.backend->dragOutPreparing());
+        }
+
+        DownloadHarness h;
+        QVERIFY(h.init("session_expired"));
+        chitra::Backend &backend = *h.backend;
+        const auto blue = [](QQuickImageResponse *response) {
+            std::unique_ptr<QQuickTextureFactory> texture(response->textureFactory());
+            return texture && texture->image().pixelColor(4, 4) == QColor(Qt::blue);
+        };
+
+        // Cached: copies, and opens with its original.
+        QGuiApplication::clipboard()->clear();
+        backend.copyAssetToClipboard(0);
+        QTRY_COMPARE(backend.noticeMessage(), QString("Copied photo to clipboard"));
+        backend.openViewer(0);
+        backend.requestViewerOriginal();
+        QTRY_VERIFY(backend.viewerOriginalReady());
+
+        // Not cached: the still, the original and the video say so.
+        backend.stepViewer(1);
+        auto display = h.image("display", "icloud|lib-photo");
+        QVERIFY(finishes(display.get()));
+        QCOMPARE(display->errorString(), gone);
+        QTRY_COMPARE(backend.viewerImageError(), gone);
+        backend.requestViewerOriginal();
+        QTRY_VERIFY(backend.viewerOriginalFailed());
+        QVERIFY(!backend.viewerOriginalLoading());
+        backend.stepViewer(1);
+        QVERIFY(!backend.viewerMediaLoading());
+        QCOMPARE(backend.viewerMediaError(), gone);
+        backend.closeViewer();
+
+        // So do a copy and a drag, from the library and from a Shared Album.
+        for (const bool shared : {false, true}) {
+            if (shared)
+                QVERIFY(h.openSharedAlbum());
+            for (const int index : {shared ? 0 : 1, shared ? 1 : 2}) {
+                backend.clearNotice();
+                backend.copyAssetToClipboard(index);
+                QTRY_COMPARE(backend.errorMessage(), gone);
+                backend.clearNotice();
+                backend.beginDragOut(index);
+                QTRY_COMPARE(backend.errorMessage(), gone);
+                QVERIFY(!backend.dragOutPreparing());
+                backend.endDragGesture();
+            }
+        }
+        QCOMPARE(h.dragLaunches, 0);
+
+        // A thumbnail waits for the session instead; nothing anyone waits on was left queued.
+        auto thumb = h.image("thumb", "icloud_shared|sh-photo");
+        QSignalSpy thumbDone(thumb.get(), &QQuickImageResponse::finished);
+        QTRY_VERIFY(h.fetches().contains("thumb sh-photo"));
+        QCOMPARE(h.fetches().filter(QRegularExpression("^(display|original|video) ")), QStringList());
+        QVERIFY(thumbDone.isEmpty());
+
+        // Signed in again: the thumbnail arrives, and a copy, a drag and a video go through.
+        QVERIFY(h.sidecar("auth authenticated"));
+        QVERIFY(h.waitForAuth("authenticated"));
+        QVERIFY(h.sidecar("ready icloud_shared sh-photo thumb"));
+        QVERIFY(finishes(thumb.get()));
+        QVERIFY(thumb->errorString().isEmpty());
+        QVERIFY(blue(thumb.get()));
+
+        backend.clearNotice();
+        backend.copyAssetToClipboard(0);
+        QTRY_VERIFY(h.fetches().contains("display sh-photo"));
+        QVERIFY(h.sidecar("ready icloud_shared sh-photo display"));
+        QTRY_COMPARE(backend.noticeMessage(), QString("Copied photo to clipboard"));
+        QCOMPARE(QGuiApplication::clipboard()->image().pixelColor(4, 4), QColor(Qt::blue));
+
+        backend.beginDragOut(0);
+        QTRY_VERIFY(h.fetches().contains("original sh-photo"));
+        QVERIFY(h.sidecar("ready icloud_shared sh-photo original"));
+        QTRY_COMPARE(h.dragLaunches, 1);
+        backend.endDragGesture();
+
+        backend.openViewer(1);
+        QVERIFY(backend.viewerMediaLoading());
+        QTRY_VERIFY(h.fetches().contains("video sh-video")); // the stream failed; the download goes on
+        QVERIFY(h.sidecar("ready icloud_shared sh-video video"));
+        QTRY_VERIFY(backend.viewerMediaUrl().startsWith("file:"));
+        QVERIFY(backend.viewerMediaError().isEmpty());
+        backend.closeViewer();
+    }
+
+    // #161: what was asked for while the session was resuming waits for it. When it turns out
+    // to be gone, the copy, the drag and the viewer's video end with a message; navigating and
+    // letting go stay safe, and the thumbnail still arrives with the next sign-in.
+    void downloadsWaitingForResumeEndWhenTheSessionIsGone() {
+        const QString gone = "iCloud is offline or signed out.";
+        DownloadHarness h;
+        QVERIFY(h.init("resuming"));
+        chitra::Backend &backend = *h.backend;
+
+        auto thumb = h.image("thumb", "icloud|lib-photo");
+        QSignalSpy thumbDone(thumb.get(), &QQuickImageResponse::finished);
+        backend.copyAssetToClipboard(1);
+        QCOMPARE(backend.noticeMessage(), QString("Downloading photo for clipboard…"));
+        backend.openViewer(2);
+        QVERIFY(backend.viewerMediaLoading());
+        backend.beginDragOut(1);
+        QTRY_VERIFY(h.fetches().contains("video lib-video"));
+        QVERIFY(h.fetches().contains("display lib-photo"));
+        QVERIFY(h.fetches().contains("original lib-photo"));
+        QVERIFY(h.fetches().contains("thumb lib-photo"));
+        QVERIFY(backend.dragOutPreparing());
+        QVERIFY(backend.viewerMediaLoading());
+
+        QVERIFY(h.sidecar("auth session_expired"));
+        QVERIFY(h.waitForAuth("session_expired"));
+        QCOMPARE(backend.errorMessage(), gone);
+        QVERIFY(!backend.dragOutPreparing());
+        QVERIFY(!backend.viewerMediaLoading());
+        QVERIFY(!backend.viewerMediaError().isEmpty());
+        backend.stepViewer(-1);
+        backend.stepViewer(1);
+        QVERIFY(!backend.viewerMediaLoading());
+        backend.closeViewer();
+        backend.endDragGesture();
+        QVERIFY(thumbDone.isEmpty());
+
+        // The copy given up on stays given up: its download landing later changes nothing.
+        QGuiApplication::clipboard()->clear();
+        backend.clearNotice();
+        QVERIFY(h.sidecar("auth authenticated"));
+        QVERIFY(h.waitForAuth("authenticated"));
+        QVERIFY(h.sidecar("ready icloud lib-photo display"));
+        QVERIFY(h.sidecar("ready icloud lib-photo original"));
+        QVERIFY(h.sidecar("ready icloud lib-photo thumb"));
+        QVERIFY(finishes(thumb.get()));
+        QVERIFY(thumb->errorString().isEmpty());
+        QCOMPARE(h.dragLaunches, 0);
+        QVERIFY(QGuiApplication::clipboard()->image().isNull());
+        QCOMPARE(backend.noticeMessage(), QString());
+
+        // #318: a download refused under a session a newer sign-in is replacing is queued again,
+        // with no event, until that sign-in reports. One that fails still ends the copy...
+        QVERIFY(write(h.dir.filePath("auth"), "resuming"));
+        backend.copyAssetToClipboard(2); // lib-video
+        QTRY_VERIFY(h.fetches().contains("video lib-video"));
+        backend.retryAuth();
+        QCOMPARE(backend.authState(), QString("resuming"));
+        QCOMPARE(backend.errorMessage(), QString()); // still waiting, for the sign-in under way
+        QVERIFY(h.sidecar("auth needs_login"));
+        QVERIFY(h.waitForAuth("needs_login"));
+        QCOMPARE(backend.errorMessage(), QString("iCloud is offline or signed out."));
+
+        // ...and one that opens a session delivers it.
+        backend.copyAssetToClipboard(1);
+        QTRY_COMPARE(backend.errorMessage(), gone); // signed out: ends at once, as before
+        QVERIFY(h.sidecar("auth authenticated"));
+        QVERIFY(h.waitForAuth("authenticated"));
+        backend.clearNotice();
+        const int sent = h.fetches().count("video lib-video");
+        backend.copyAssetToClipboard(2);
+        QTRY_COMPARE(h.fetches().count("video lib-video"), sent + 1);
+        backend.retryAuth();
+        QVERIFY(h.sidecar("auth authenticated"));
+        QVERIFY(h.waitForAuth("authenticated"));
+        QVERIFY(h.sidecar("ready icloud lib-video video"));
+        QTRY_COMPARE(backend.noticeMessage(), QString("Copied video to clipboard"));
     }
 
     // #178: the sample library is the curated CC0 pack, opened offline and read-only.

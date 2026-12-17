@@ -631,6 +631,16 @@ download, write error). A failed export stays on screen until it is dismissed or
 action; another export's success is added below it. When the iCloud session ends or the
 sidecar stops, photos still downloading count as failed, so an export never waits forever.
 
+Every download the UI asks for goes through `Backend::requestAssetFromSource`, which decides
+whether it can arrive (#161). Without a sidecar nothing can. Without a usable session
+(`needs_login`, `session_expired`, `offline`, `account_mismatch`…) the sidecar holds queued
+fetches until the next sign-in: thumbnails may wait for that and arrive with it, but a drag,
+a copy, the viewer's still, original or video, and an export end at once with the reason,
+under the asset's own source (`icloud` or `icloud_shared`). Requests sent while the session
+is `resuming` wait for it; if it turns out to be gone, those same callers end then. So does a
+download the sidecar queued again, without an event, because a newer sign-in replaced its
+session (#318): every sign-in ends with an `auth_state`. Cached media opens either way.
+
 Drag-out hands other apps a file they can use, not necessarily the original: HEIC, RAW,
 edited photos and Live Photo stills go out as iCloud's display JPEG (the viewer's image,
 with edits) named `<name>.jpg`; unedited JPEG/PNG/GIF/WebP photos as their original; videos
