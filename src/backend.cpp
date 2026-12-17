@@ -7,6 +7,7 @@
 #include <QPixmap>
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QDesktopServices>
 #include <QDir>
 #include <QEventLoopLocker>
 #include <QFile>
@@ -3655,6 +3656,36 @@ void Backend::setSetting(const QString &id, const QVariant &value) {
     if (!reset && wanted == m_config.value(id))
         return;
     saveSetting(id, wanted == setting->defaultValue ? QVariant() : wanted);
+}
+
+void Backend::openConfigFile() {
+    if (!m_configWriter) {
+        emit configFileOpenFailed(tr("This session has no config.toml."));
+        return;
+    }
+    QPointer<Backend> self(this);
+    config::Writer *writer = m_configWriter.get(); // ~Backend waits for m_ioPool
+    m_ioPool.start([self, writer] {
+        QString error;
+        const config::Created created = writer->createDefaults(&error);
+        QMetaObject::invokeMethod(qApp, [self, created, error, path = writer->path()] {
+            if (!self)
+                return;
+            if (created == config::Created::Failed) {
+                self->appendDebugLog(error);
+                emit self->configFileOpenFailed(tr("Couldn't create %1. Diagnostics (D) has details.").arg(path));
+                return;
+            }
+            if (created == config::Created::New)
+                self->appendDebugLog(QStringLiteral("Created %1 with every setting at its default").arg(path));
+            // On the GUI thread, as QDesktopServices expects: it only hands the URL on.
+            const QUrl url = QUrl::fromLocalFile(path);
+            if (!(self->m_opts.openUrl ? self->m_opts.openUrl(url) : QDesktopServices::openUrl(url))) {
+                self->appendDebugLog(QStringLiteral("Couldn't open %1: no app took it").arg(path));
+                emit self->configFileOpenFailed(tr("Couldn't open %1. Is there an app for text files?").arg(path));
+            }
+        }, Qt::QueuedConnection);
+    });
 }
 
 void Backend::saveSetting(const QString &id, const QVariant &value) {
