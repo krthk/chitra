@@ -66,6 +66,11 @@ target_compile_definitions(chitra_core PUBLIC
 file(GLOB chitra_migrations CONFIGURE_DEPENDS share/migrations/*.sql)
 qt_add_resources(chitra_core chitra_migrations PREFIX /migrations BASE share/migrations FILES ${chitra_migrations})
 
+# Translations: src/i18n/*.json are embedded as :/i18n/<code>.json so adding a
+# language needs no resource-file edit.
+file(GLOB chitra_i18n CONFIGURE_DEPENDS src/i18n/*.json)
+qt_add_resources(chitra_core chitra_i18n PREFIX /i18n BASE src/i18n FILES ${chitra_i18n})
+
 # Offline world basemap (Natural Earth 1:10m): embedded uncompressed in .rodata so
 # it is demand-paged (0 startup RSS), supports random-access tile reads without
 # copying to the heap, and works regardless of install/symlink layout.

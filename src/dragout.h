@@ -27,15 +27,28 @@ struct Source {
     QString fileName;                     // the name the receiving app sees
 };
 
+// What a photo becomes when dragged out (setting drag.format). Videos ignore it.
+enum class Format {
+    Auto,     // what other apps accept: see resolveSource
+    Jpeg,     // always iCloud's display JPEG, which includes edits
+    Original, // always the original file, without edits
+};
+
+// The Format named by a drag.format value ("auto", "jpeg", "original"); Auto for anything else.
+Format formatFromSetting(const QString &value);
+
 // Formats that browsers, chat apps and web uploads accept as images.
 bool isWebFriendlyImage(const QString &suffix);
 
 // Picks the file for an asset from what is cached (lookups only, never downloads):
-//  - videos: the cached original, else the playback copy (fetching the playback copy);
-//  - unedited JPEG/PNG/GIF/WebP photos: the original;
-//  - everything else (HEIC, RAW, edited photos, Live Photo stills): iCloud's display JPEG,
-//    which includes edits, renamed to <stem>.jpg.
-Source resolveSource(const LightAsset &asset, const CacheManager &cache);
+//  - videos, in every format: the cached original, else the playback copy (fetching the
+//    playback copy);
+//  - Auto: unedited JPEG/PNG/GIF/WebP photos as the original; everything else (HEIC, RAW,
+//    edited photos, Live Photo stills) as iCloud's display JPEG, which includes edits,
+//    renamed to <stem>.jpg;
+//  - Jpeg: every photo as the display JPEG;
+//  - Original: every photo as its original file under its own name.
+Source resolveSource(const LightAsset &asset, const CacheManager &cache, Format format = Format::Auto);
 
 // File extension from the first bytes of a file ("jpg", "png", "heic", ...), or empty.
 QString sniffImageSuffix(const QString &path);

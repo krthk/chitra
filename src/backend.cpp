@@ -20,6 +20,7 @@
 #include <QPair>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QScopedValueRollback>
 #include <QSettings>
 #include <QStorageInfo>
 #include <QStandardPaths>
@@ -753,9 +754,11 @@ void Backend::attachSource(ICloudSource *source) {
             requestMissingAlbumCovers();
     });
 
-    connect(source, &ICloudSource::errorOccurred, this, [this](const QString &msg) {
+    connect(source, &ICloudSource::errorOccurred, this, [this, source](const QString &msg) {
         appendDebugLog(QStringLiteral("Source error: %1").arg(msg));
         setError(msg);
+        // Only a sidecar error event keeps its reason for retranslation; process failures don't.
+        m_errorFromICloud = !msg.isEmpty() && msg == source->retranslateLastError();
     });
 }
 
@@ -1427,7 +1430,7 @@ void Backend::scheduleInfoUpdate() {
 }
 
 void Backend::updateInfoSubject() {
-    if (!m_info)
+    if (!m_info || m_reformattingDates)
         return;
     auto loadedAt = [this](int idx) -> std::optional<LightAsset> {
         if (idx < 0)
@@ -3225,8 +3228,9 @@ void Backend::beginDragOut(int flatIndex, const QColor &accent, const QColor &ac
     QVector<dragout::Source> sources;
     QHash<QString, int> pending;
     sources.reserve(assets.size());
+    const dragout::Format format = dragout::formatFromSetting(m_config.value(QStringLiteral("drag.format")).toString());
     for (const LightAsset &a : std::as_const(assets)) {
-        sources.push_back(dragout::resolveSource(a, m_cache));
+        sources.push_back(dragout::resolveSource(a, m_cache, format));
         if (sources.last().path.isEmpty())
             pending.insert(a.compositeKey(), int(sources.size()) - 1);
     }
@@ -3564,6 +3568,7 @@ void Backend::onLibraryCleared() {
 void Backend::clearNotice() {
     m_noticeTimer.stop();
     m_exportFailures.clear();
+    m_errorFromICloud = false;
     if (!m_errorMessage.isEmpty() || !m_noticeMessage.isEmpty()) {
         m_errorMessage.clear();
         m_noticeMessage.clear();
@@ -3577,6 +3582,24 @@ void Backend::reformatDates() {
     if (m_rowModel.rowCount() > 0) {
         const int row = (m_focusedIndex >= 0) ? m_rowModel.rowForAssetIndex(m_focusedIndex) : 0;
         updateActiveMonthForRow(qMax(0, row));
+    }
+    if (m_info)
+        m_info->reformatDates();
+    if (m_viewerOpen) {
+        QScopedValueRollback<bool> guard(m_reformattingDates, true);
+        emit viewerChanged();
+    }
+    if (m_icloudSource) {
+        const QString translated = m_icloudSource->retranslateAuthHint();
+        if (translated != m_authHint) {
+            m_authHint = translated;
+            emit authChanged();
+        }
+        if (m_errorFromICloud) {
+            const QString translatedErr = m_icloudSource->retranslateLastError();
+            setError(translatedErr);
+            m_errorFromICloud = !translatedErr.isEmpty();
+        }
     }
 }
 
@@ -3642,10 +3665,13 @@ void Backend::appendDebugLog(const QString &line) {
 QVariantList Backend::settings() const {
     QVariantList out;
     for (const config::Setting &setting : config::schema()) {
-        const bool locked = setting.env && !qEnvironmentVariable(setting.env).trimmed().isEmpty();
+        const bool locked = config::setByEnvironment(setting);
         out << QVariantMap{
             {QStringLiteral("id"), setting.id},
-            {QStringLiteral("type"), setting.type == config::Type::Bool ? QStringLiteral("bool") : QStringLiteral("number")},
+            {QStringLiteral("type"), setting.type == config::Type::Bool     ? QStringLiteral("bool")
+                                     : setting.type == config::Type::Choice ? QStringLiteral("choice")
+                                                                            : QStringLiteral("number")},
+            {QStringLiteral("choices"), setting.choices},
             {QStringLiteral("value"), m_config.value(setting.id)},
             {QStringLiteral("defaultValue"), setting.defaultValue},
             {QStringLiteral("min"), setting.min},
@@ -3658,7 +3684,7 @@ QVariantList Backend::settings() const {
 
 void Backend::setSetting(const QString &id, const QVariant &value) {
     const config::Setting *setting = config::find(id);
-    if (!setting || (setting->env && !qEnvironmentVariable(setting->env).trimmed().isEmpty()))
+    if (!setting || config::setByEnvironment(*setting))
         return;
     // A reset (null) always reaches the file, even when the value in force is the default
     // already: it removes a line that spells the default out.
@@ -3671,8 +3697,11 @@ void Backend::setSetting(const QString &id, const QVariant &value) {
         return;
     }
     const QVariant requested = reset ? setting->defaultValue : value;
-    const QVariant wanted = setting->type == config::Type::Bool ? QVariant(requested.toBool())
-                                                                 : QVariant(requested.toDouble());
+    if (setting->type == config::Type::Choice && !setting->choices.contains(requested.toString()))
+        return;
+    const QVariant wanted = setting->type == config::Type::Bool     ? QVariant(requested.toBool())
+                            : setting->type == config::Type::Choice ? QVariant(requested.toString())
+                                                                    : QVariant(requested.toDouble());
     if (!reset && wanted == m_config.value(id))
         return;
     saveSetting(id, wanted == setting->defaultValue ? QVariant() : wanted);
@@ -3803,6 +3832,7 @@ void Backend::reportConfigWarnings(const QStringList &warnings) {
 
 void Backend::setNotice(const QString &msg) {
     m_exportFailures.clear();
+    m_errorFromICloud = false;
     m_errorMessage.clear();
     m_noticeMessage = msg;
     if (!m_noticeMessage.isEmpty())
@@ -3814,6 +3844,7 @@ void Backend::setNotice(const QString &msg) {
 
 void Backend::setError(const QString &msg) {
     m_noticeTimer.stop();
+    m_errorFromICloud = false;
     // A failed export stays readable when something else goes wrong or another export ends.
     QStringList lines = m_exportFailures;
     if (!msg.isEmpty())

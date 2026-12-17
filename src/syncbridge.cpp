@@ -57,7 +57,8 @@ void ICloudSource::start(bool autoResume) {
         return;
     if (m_syncExecutable.isEmpty() || !m_db || !m_cache) {
         m_authState = m_syncExecutable.isEmpty() ? QStringLiteral("sidecar_missing") : QStringLiteral("offline");
-        emit authRequired(m_authState, QString());
+        clearAuthHint();
+        emit authRequired(m_authState, m_authHint);
         return;
     }
 
@@ -82,7 +83,8 @@ void ICloudSource::start(bool autoResume) {
     });
     if (autoResume) {
         m_authState = QStringLiteral("resuming");
-        emit authRequired(m_authState, QString());
+        clearAuthHint();
+        emit authRequired(m_authState, m_authHint);
         sendCommand(QStringLiteral("auth_resume"),
                     m_appleId.isEmpty() ? QJsonObject{} : QJsonObject{{QStringLiteral("apple_id"), m_appleId}});
     }
@@ -211,7 +213,8 @@ void ICloudSource::resumeAuth(const QString &appleId) {
         return;
     }
     m_authState = QStringLiteral("resuming");
-    emit authRequired(m_authState, QString());
+    clearAuthHint();
+    emit authRequired(m_authState, m_authHint);
     sendCommand(QStringLiteral("auth_resume"),
                 m_appleId.isEmpty() ? QJsonObject{} : QJsonObject{{QStringLiteral("apple_id"), m_appleId}});
 }
@@ -225,7 +228,8 @@ void ICloudSource::signIn(const QString &appleId, const QString &password) {
     if (!isRunning())
         return;
     m_authState = QStringLiteral("signing_in");
-    emit authRequired(m_authState, QString());
+    clearAuthHint();
+    emit authRequired(m_authState, m_authHint);
     sendCommand(QStringLiteral("auth_login"), {
         {QStringLiteral("apple_id"), m_appleId},
         {QStringLiteral("password"), password},
@@ -236,7 +240,8 @@ void ICloudSource::submit2FA(const QString &code) {
     if (!isRunning())
         return;
     m_authState = QStringLiteral("verifying_2fa");
-    emit authRequired(m_authState, QString());
+    clearAuthHint();
+    emit authRequired(m_authState, m_authHint);
     sendCommand(QStringLiteral("auth_2fa"), {
         {QStringLiteral("code"), code.trimmed()},
     });
@@ -246,7 +251,7 @@ void ICloudSource::signOut() {
     if (isRunning())
         sendCommand(QStringLiteral("sign_out"));
     m_appleId.clear();
-    m_authHint.clear();
+    clearAuthHint();
     m_authState = QStringLiteral("needs_login");
     emit authRequired(m_authState, m_authHint);
     // The sidecar drops everything it was asked for.
@@ -281,8 +286,12 @@ void ICloudSource::refresh() {
         resumeAuth(m_appleId);
         return;
     }
-    if (m_syncPaused)
+    if (m_syncPaused) {
+        // Only open the libraries canAlbums waits for, if a failed discovery left them closed.
+        if (m_authState == QLatin1String("authenticated") && m_icloudWrites && !m_capabilities.albums)
+            sendCommand(QStringLiteral("libraries_open"));
         return;
+    }
     sendCommand(QStringLiteral("sync_start"), {{QStringLiteral("mode"), QStringLiteral("incremental")}});
 }
 
@@ -378,7 +387,8 @@ void ICloudSource::onProcessFinished(int exitCode, QProcess::ExitStatus exitStat
     if (m_stopping)
         return;
     m_authState = QStringLiteral("offline");
-    emit authRequired(m_authState, QString());
+    clearAuthHint();
+    emit authRequired(m_authState, m_authHint);
     emit syncProgress(sourceId(), 0, 0, QStringLiteral("idle"));
     emit workStopped();
     // A schema error event already explains why the sidecar quit; keep that message on screen.
@@ -393,7 +403,8 @@ void ICloudSource::onProcessError(QProcess::ProcessError error) {
     if (m_stopping)
         return;
     m_authState = (error == QProcess::FailedToStart) ? QStringLiteral("sidecar_missing") : QStringLiteral("offline");
-    emit authRequired(m_authState, QString());
+    clearAuthHint();
+    emit authRequired(m_authState, m_authHint);
     emit syncProgress(sourceId(), 0, 0, QStringLiteral("idle"));
     emit workStopped();
     if (error == QProcess::FailedToStart)
@@ -476,7 +487,9 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
 
     if (event == QLatin1String("auth_state")) {
         m_authState = obj.value(QStringLiteral("state")).toString(QStringLiteral("offline"));
-        m_authHint = obj.value(QStringLiteral("hint")).toString();
+        m_authHintCode = obj.value(QStringLiteral("hint_code")).toString();
+        m_authHintFallback = obj.value(QStringLiteral("hint")).toString();
+        m_authHint = localizedAuthHint(m_authHintCode, m_authHintFallback);
         if (const QString aid = obj.value(QStringLiteral("apple_id")).toString(); !aid.isEmpty())
             m_appleId = aid;
         else if (m_authState == QLatin1String("needs_login"))
@@ -486,7 +499,8 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
             finishDelete(false);
         }
         emit authRequired(m_authState, m_authHint);
-        if (m_authState == QLatin1String("authenticated"))
+        // Paused, the sidecar opens the libraries after signing in by itself.
+        if (m_authState == QLatin1String("authenticated") && !m_syncPaused)
             refresh();
         return;
     }
@@ -582,10 +596,59 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
     if (event == QLatin1String("error")) {
         if (obj.value(QStringLiteral("code")).toString().startsWith(QLatin1String("schema_")))
             m_schemaErrorReported = true;
-        const QString message = obj.value(QStringLiteral("message")).toString();
+        m_lastErrorReason = obj.value(QStringLiteral("reason")).toString();
+        m_lastErrorFallback = obj.value(QStringLiteral("message")).toString();
+        const QString message = localizedError(m_lastErrorReason, m_lastErrorFallback);
         if (!message.isEmpty())
             emit errorOccurred(message);
     }
+}
+
+QString ICloudSource::localizedAuthHint(const QString &hintCode, const QString &fallback) {
+    if (hintCode == QLatin1String("adp_blocked"))
+        return tr("Advanced Data Protection is blocking web access.");
+    if (hintCode == QLatin1String("adp_web_access"))
+        return tr("Enable Settings → [Your Name] → iCloud → Access iCloud Data on the Web, then retry.");
+    if (hintCode == QLatin1String("credentials_required"))
+        return tr("Enter both your Apple Account email and password.");
+    if (hintCode == QLatin1String("enter_2fa_code"))
+        return tr("Enter the 6-digit verification code sent to your trusted Apple device.");
+    if (hintCode == QLatin1String("sign_in_first"))
+        return tr("Sign in first.");
+    return fallback;
+}
+
+QString ICloudSource::localizedError(const QString &reason, const QString &fallback) {
+    if (reason == QLatin1String("account_locked"))
+        return tr("This Apple Account is locked. Unlock it at iforgot.apple.com, then try again.");
+    if (reason == QLatin1String("security_keys_unsupported"))
+        return tr("Hardware security keys are not yet supported for iCloud sign-in.");
+    if (reason == QLatin1String("photos_not_enabled"))
+        return tr("iCloud Photos is not enabled on this Apple Account.");
+    if (reason == QLatin1String("icloud_unreachable"))
+        return tr("Could not reach Apple's iCloud servers. Check your internet connection and retry.");
+    if (reason == QLatin1String("invalid_credentials"))
+        return tr("Incorrect Apple Account email or password.");
+    if (reason == QLatin1String("legacy_2sa_unsupported"))
+        return tr("Legacy two-step verification (2SA) is not supported. Upgrade your Apple Account to two-factor authentication (2FA).");
+    if (reason == QLatin1String("invalid_2fa_code"))
+        return tr("Invalid 2FA verification code.");
+    return fallback;
+}
+
+void ICloudSource::clearAuthHint() {
+    m_authHint.clear();
+    m_authHintCode.clear();
+    m_authHintFallback.clear();
+}
+
+QString ICloudSource::retranslateAuthHint() {
+    m_authHint = localizedAuthHint(m_authHintCode, m_authHintFallback);
+    return m_authHint;
+}
+
+QString ICloudSource::retranslateLastError() const {
+    return localizedError(m_lastErrorReason, m_lastErrorFallback);
 }
 
 } // namespace chitra

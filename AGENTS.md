@@ -149,7 +149,7 @@ PR pass. Invariants:
 |---|---|
 | `src/*.cpp, *.h` | C++ core (`chitra_core` static lib, globbed by CMake; new files need no CMake edit). `backend.*` is the QML-facing facade; `catalogdb`/`catalogloader`/`catalogsnapshot` read SQLite; `photorowmodel` is the virtualized grid model; `thumbimageprovider`/`cachemanager`/`thumbnailcap` handle images and cache; `syncbridge` talks to the sidecar; `basemap`/`mapcontroller`/`maptileprovider` drive Places |
 | `src/*.qml` | UI: `Main.qml` and its components (`TimelineRail.qml`, `CompressedViews.qml`, `MapView.qml`, `VideoPlayerView.qml`, `InfoPanel.qml`, …), all listed in `src/resources.qrc` |
-| `src/i18n/{en,da}.json` | Translations (keys are the English `qsTr` source; plurals via `%Ln` objects) |
+| `src/i18n/*.json` | Translations (embedded via CMake; keys are the English `qsTr`/`tr` source; plurals via CLDR `%Ln` objects; validated by `scripts/i18n.py` and `chitra_tests`) |
 | `share/migrations/NNN_name.sql` | The **only** schema definition, shared by C++ and the sidecar |
 | `share/basemap/world.cbm` | Offline map, built by `tools/basemap/build_basemap.py` |
 | `tools/demo/build_demo.py` | Builds `build/demo/`, the sample library `chitra --demo` opens (51 CC0 items with synthetic EXIF and a ready catalog), installed to `share/chitra/demo` |
@@ -251,8 +251,12 @@ Rules that keep this cheap and honest:
 - **Schema changes** ship as a new numbered `share/migrations/NNN_name.sql` plus its
   relative symlink in `sync/src/chitra_sync/migrations/`. Never edit a migration
   that has been merged. Migrations must work from old synthetic catalogs.
-- **Every user-visible string** is `qsTr(...)` with entries in both `en.json` and
-  `da.json`. Layouts must stay RTL-safe (the release matrix renders Arabic RTL).
+- **Every user-visible string** is `qsTr(...)` (QML) or `tr(...)` (C++) with entries in
+  **every** catalog in `src/i18n/*.json` (100% completeness, placeholder parity, CLDR plural
+  forms, and `share/chitra.desktop` `Comment[<code>]` are enforced by `./bin/test` and
+  `python3 scripts/i18n.py check`). Never concatenate translated fragments or hardcode
+  `"MMMM yyyy"` / `"MMM yyyy"` formats (use `Translator::formatYearMonth`). Layouts must
+  stay RTL-safe (the release matrix renders Arabic RTL).
 - **Every new shortcut** appears in the `?` overlay and the README shortcut table.
   Keyboard-first: new controls need keyboard operation and focus handling.
 - Follow the live Omarchy theme (dark *and* light) and window rounding via the
