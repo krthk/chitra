@@ -490,7 +490,7 @@ class PerfDebtTests(TempRepoTestCase):
         def fake_api(method, url, token, payload=None):
             calls.append((method, url, payload))
             if method == "GET":
-                return [dict(i, title=mod.benchlib.perf_debt_issue(self.anchor, "x", [], [])["title"]) for i in existing_issues]
+                return existing_issues
             return {"number": 7}
 
         argv = ["qa_perf_debt.py", "--repo", "o/r", "--head", "HEAD", str(self.evidence("drift", 14.0))]
@@ -499,17 +499,25 @@ class PerfDebtTests(TempRepoTestCase):
             self.assertEqual(mod.main(), 0)
         return [c for c in calls if c[0] != "GET"]
 
+    def alert(self, number: int, body: str, title: str | None = None) -> dict:
+        # Triage may reword the title (as on #113); only the anchor stays in it.
+        return {"number": number, "body": body,
+                "title": title or f"perf(bench): investigate historical layout drift since {self.anchor[:12]}"}
+
     def test_update_keeps_human_triage_and_labels(self):
         human = "## Triage\n\n- Size: size:S\n- Owner note: do not close\n"
         for body in (human, human + "\nold CI text without markers\n"):
-            [(method, url, payload)] = self.run_api([{"number": 113, "body": body}])
+            [(method, url, payload)] = self.run_api([self.alert(113, body)])
             self.assertEqual((method, url), ("PATCH", "https://api.github.com/repos/o/r/issues/113"))
             self.assertEqual(list(payload), ["body"])  # never labels, type or title
             self.assertTrue(payload["body"].startswith(body.rstrip()))
             self.assertIn("| rss_steady_mb | 150 | 171 | +14.0% |", payload["body"])
-        [(_, _, payload)] = self.run_api([{"number": 113, "body": payload["body"] + "\n\nLater note."}])
+        [(_, _, payload)] = self.run_api([self.alert(113, payload["body"] + "\n\nLater note.")])
         self.assertTrue(payload["body"].endswith("Later note."))
         self.assertEqual(payload["body"].count("rss_steady_mb | 150"), 1)
+        # Another anchor's alert is not this one: a new issue is opened instead.
+        [(method, _, _)] = self.run_api([self.alert(9, "x", "Performance drift since 000000000000")])
+        self.assertEqual(method, "POST")
 
     def test_new_alert_has_type_size_and_intent(self):
         [(method, _, payload)] = self.run_api([])

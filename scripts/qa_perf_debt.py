@@ -85,8 +85,9 @@ def main() -> int:
 
     token = os.environ["GITHUB_TOKEN"]
     base = f"{os.environ.get('GITHUB_API_URL', 'https://api.github.com')}/repos/{args.repo}"
+    # Match on the anchor, not the exact title: triage may have reworded the title.
     query = urllib.parse.urlencode({"labels": LABEL, "state": "open", "per_page": 100})
-    existing = next((i for i in api("GET", f"{base}/issues?{query}", token) if i["title"] == issue["title"]), None)
+    existing = next((i for i in api("GET", f"{base}/issues?{query}", token) if anchor[:12] in i["title"]), None)
     if existing:
         # Only the body, and only the CI-owned block of it: triage text, Type and labels are the humans'.
         body = benchlib.merge_perf_debt_body(existing.get("body") or "", issue["body"])
