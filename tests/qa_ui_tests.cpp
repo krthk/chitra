@@ -3041,6 +3041,47 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    void applicationMenuReleasesHiddenHeaderFocus() {
+        UiHarness ui;
+        QVERIFY(ui.init("app-menu-hidden-focus", "en", false, seedMultiYearCatalog));
+        auto *button = named(ui.root, "applicationMenuButton");
+        auto *menu = ui.window->findChild<QObject *>("applicationMenu");
+        QVERIFY(button && menu);
+        const QString assetId = ui.backend->rowModel()->assetAt(ui.backend->focusedIndex()).value("assetId").toString();
+        for (int route = 0; route < 3; ++route) {
+            auto *focusedControl = route == 2 ? named(ui.root, "navRecent") : button;
+            QVERIFY(focusedControl);
+            focusedControl->forceActiveFocus(Qt::TabFocusReason);
+            if (route != 2) {
+                pressKey(ui.window, Qt::Key_Return);
+                QTRY_VERIFY(menu->property("opened").toBool());
+            }
+            if (route == 1) {
+                click(ui.window, named(ui.root, "contextMenuItem_appPreferences"));
+                auto *dialog = ui.window->findChild<QObject *>("preferencesDialog");
+                QTRY_VERIFY(dialog && dialog->property("opened").toBool());
+                pressKey(ui.window, Qt::Key_Escape);
+                QTRY_VERIFY(!dialog->property("visible").toBool());
+            } else if (route == 0) {
+                pressKey(ui.window, Qt::Key_Escape);
+                QTRY_VERIFY(!menu->property("opened").toBool());
+            }
+            QTRY_VERIFY(focusedControl->hasActiveFocus());
+            pressKey(ui.window, Qt::Key_S);
+            QTRY_VERIFY(!named(ui.root, "sidebar")->isVisible());
+            QVERIFY2(!focusedControl->hasActiveFocus(), "hiding the sidebar must release its controls' focus");
+            pressKey(ui.window, Qt::Key_Return);
+            QTRY_VERIFY(ui.backend->viewerOpen());
+            QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), assetId);
+            QVERIFY(!menu->property("opened").toBool());
+            pressKey(ui.window, Qt::Key_Escape);
+            QTRY_VERIFY(!ui.backend->viewerOpen());
+            pressKey(ui.window, Qt::Key_S);
+            QTRY_VERIFY(named(ui.root, "sidebar")->isVisible());
+        }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void preferencesSheet_data() {
         QTest::addColumn<QString>("language");
         QTest::addColumn<bool>("light");

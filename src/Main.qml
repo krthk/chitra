@@ -51,7 +51,19 @@ ApplicationWindow {
                                    || Boolean(activeMapView && activeMapView.searchInputFocused)
 
     property bool applicationDialogFromMenu: false
-    onSidebarOpenChanged: if (!sidebarOpen) applicationMenu.close()
+    onSidebarOpenChanged: {
+        if (!sidebarOpen) {
+            // Hidden QML items keep focus. Preserve focus outside the sidebar, but hand
+            // its own controls back to the grid before they can swallow Return/Space.
+            const headerFocused = syncHeaderControl.controlFocused
+            let focused = activeFocusItem
+            while (focused && focused !== sidebar)
+                focused = focused.parent
+            applicationMenu.close()
+            if (headerFocused || focused === sidebar)
+                gridList.forceActiveFocus(Qt.OtherFocusReason)
+        }
+    }
 
     function toggleApplicationMenu(fromKeyboard) {
         if (applicationMenu.opened) {
