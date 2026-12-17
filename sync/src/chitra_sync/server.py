@@ -3442,6 +3442,10 @@ class SyncServer:
                     self._fetch_state[key] = st
                     heapq.heappush(target_heap, (priority, order, next(self._dl_seq), aid, tier, st.gen))
                 elif st.active:
+                    if st.cancelled and priority >= PRIO_EAGER_NEWEST and tier in VIEWER_TIERS:
+                        # The viewer read ahead a photo it just left: let the worker abandon
+                        # it rather than hold it for a guess, so the next step finds it free.
+                        continue
                     if st.cancelled:
                         # Cancelled mid-download and wanted again: the worker may already be
                         # abandoning it, so queue it once more when it finishes. Whoever
@@ -3512,10 +3516,10 @@ class SyncServer:
                 return None
             if (viewer_only and head[0] >= PRIO_EAGER_NEWEST and head_state is not None
                     and not head_state.active and head_state.gen == head[5]
-                    and sum(st.active and st.prio >= PRIO_EAGER_NEWEST
-                            for (_, tier), st in self._fetch_state.items() if tier in VIEWER_TIERS)
+                    and sum(st.active for (_, tier), st in self._fetch_state.items() if tier in VIEWER_TIERS)
                     >= max(1, VIEWER_DOWNLOAD_WORKERS - 1)):
-                # Read-ahead leaves a viewer worker free for the photo the user steps to.
+                # Read-ahead never takes the last free viewer worker: the photo the user
+                # steps to always finds one.
                 return None
             _prio, _order, _seq, aid, tier, gen = heapq.heappop(heap)
             st = self._fetch_state.get((aid, tier))

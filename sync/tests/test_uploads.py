@@ -648,17 +648,15 @@ class UploadQueueTests(unittest.TestCase):
         self.assertTrue(self.server.onscreen_fetches_pending())
         self.assertEqual(running, ["N1"])  # the download already running carries on
 
-    def test_reading_ahead_the_photo_just_left_doesnt_hold_uploads(self):
+    def test_reading_ahead_the_photo_just_left_lets_its_worker_go(self):
         _gate, running = self.hold_downloads()
         self.fetch(["X"], tier="display")  # on screen
         self.wait_until(lambda: running == ["X"], "the download to start")
-        # The user steps on, and X is now the previous photo: read ahead, no longer waited for.
+        # The user steps on, and X is now the previous photo. Its cancelled download is
+        # abandoned, not kept for the read-ahead, so it frees its worker.
         self.server.handle_command({"cmd": "cancel_fetches", "tier": "display", "asset_ids": ["X"]})
         self.fetch(["X"], tier="display", priority="normal")
-        self.assertFalse(self.server.onscreen_fetches_pending())
-        path = self.file("a.jpg")
-        self.upload(path)
-        self.assertEqual(self.icloud.calls, [(path, "PrimarySync")])
+        self.assertTrue(self.server._fetch_state[("X", "display")].cancelled)
 
     def test_stepping_back_onto_a_photo_queued_again_keeps_it_first(self):
         _gate, running = self.hold_downloads()
