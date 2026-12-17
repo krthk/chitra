@@ -413,15 +413,22 @@ ApplicationWindow {
     // Prioritizes thumbnails for the exact rows currently visible in the user's viewport.
     Timer {
         id: viewportPrioTimer
+        objectName: "viewportPrioTimer"
         interval: 120
         repeat: false
         onTriggered: {
             if (gridList.count <= 0 || backend.viewerOpen || backend.activeView === "map")
                 return
+            // A probe can fall in the gap between rows: look past it. Falling back to row 0
+            // asked for every photo above the view.
             let first = gridList.indexAt(16, gridList.contentY + 8)
             if (first < 0)
-                first = 0
+                first = gridList.indexAt(16, gridList.contentY + 8 + gridList.spacing + 1)
+            if (first < 0)
+                return // rows not built yet (no row lies under either probe)
             let last = gridList.indexAt(16, gridList.contentY + gridList.height - 8)
+            if (last < 0)
+                last = gridList.indexAt(16, gridList.contentY + gridList.height - 8 - gridList.spacing - 1)
             if (last < first)
                 last = Math.min(gridList.count - 1, first + 12)
             backend.prioritizeViewport(first, last)

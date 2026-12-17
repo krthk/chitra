@@ -752,6 +752,79 @@ bool seedCachedICloudPhotos(const QString &dataDir, const QString &rootDir) {
     return fixtures::seedAssets(db, icloud.sourceId, cloud);
 }
 
+// #49 fixture: five years of iCloud photos (40 a month, ids "yyyy-MM-i") with no thumbnail on
+// disk, like the years the eager prefetch hasn't reached.
+bool seedUncachedICloudYears(const QString &dataDir, const QString &) {
+    chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+    if (!db.open())
+        return false;
+    chitra::SourceInfo icloud;
+    icloud.sourceId = "icloud";
+    icloud.kind = "icloud";
+    icloud.label = "iCloud Photos";
+    if (!db.upsertSource(icloud))
+        return false;
+    QVector<chitra::LightAsset> assets;
+    for (QDate month(2021, 1, 15); month <= QDate(2025, 12, 15); month = month.addMonths(1)) {
+        for (int i = 0; i < 40; ++i) {
+            chitra::LightAsset a;
+            a.sourceId = icloud.sourceId;
+            a.assetId = QString("%1-%2").arg(month.toString("yyyy-MM")).arg(i);
+            a.filename = a.assetId + ".HEIC";
+            a.thumbChecksum = "t-" + a.assetId;
+            a.localDay = month.year() * 10000 + month.month() * 100 + 15;
+            a.captureEpochMs = QDateTime(month, QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch() - i * 1000;
+            a.width = 96;
+            a.height = 72;
+            assets.push_back(a);
+        }
+    }
+    return fixtures::seedAssets(db, icloud.sourceId, assets);
+}
+
+// A signed-in sidecar that never answers a download and appends every command it gets to
+// <script>.jsonl, in the order the app sent them.
+QString recordingSidecar(const QString &directory) {
+    const QString file = QDir(directory).filePath("recording-sync");
+    const QByteArray script = R"PY(#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+log = Path(sys.argv[0]).with_suffix('.jsonl')
+for line in sys.stdin:
+    msg = json.loads(line)
+    with log.open('a') as out:
+        out.write(json.dumps(msg) + '\n')
+    cmd = msg.get('cmd')
+    if cmd == 'hello':
+        print(json.dumps({'event': 'hello', 'id': msg.get('id'), 'ok': True}), flush=True)
+    elif cmd == 'auth_resume':
+        print(json.dumps({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'qa@example.com', 'hint': ''}), flush=True)
+    elif cmd == 'shutdown':
+        break
+)PY";
+    if (!writeFile(file, script) || !QFile::setPermissions(file, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner))
+        return QString();
+    return file;
+}
+
+// The commands recordingSidecar has logged so far (complete lines only).
+QList<QJsonObject> recordedCommands(const QString &sidecar) {
+    QFile log(QFileInfo(sidecar).path() + "/recording-sync.jsonl");
+    QList<QJsonObject> out;
+    if (!log.open(QIODevice::ReadOnly))
+        return out;
+    QList<QByteArray> lines = log.readAll().split('\n');
+    lines.removeLast(); // empty after the last newline, or a line still being written
+    for (const QByteArray &line : std::as_const(lines))
+        out << QJsonDocument::fromJson(line).object();
+    return out;
+}
+
+bool isThumbFetch(const QJsonObject &cmd, const QString &priority) {
+    return cmd.value("cmd").toString() == "fetch_assets" && cmd.value("tier").toString() == "thumb"
+        && cmd.value("priority").toString() == priority;
+}
+
 // F0.8c fixture: 4 iCloud photos from Nov 2026 (green cached thumbnails) and 4 from
 // Jun 2015 (blue cached thumbnails), with a tiny thumbnail cap in settings.ini. The cap
 // is applied here, before the window exists, so 2015's thumbnails are already gone
@@ -6619,6 +6692,75 @@ private slots:
         QTRY_VERIFY(grid->property("contentY").toReal() > openedY);
         pressKey(ui.window, Qt::Key_Home);
         ui.verifyTileRenderedColor("icloud|2026-12-0", isGreenPixel, "newest asset after returning");
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // The viewport request covers the rows on screen even when the top or bottom probe of the
+    // view falls in the gap between two rows. A top probe in the gap used to fall back to row
+    // 0 and ask for every photo above the view at viewport priority; a bottom one, for 12 rows.
+    void viewportPriorityLooksPastRowGaps() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        const QString sidecar = recordingSidecar(ui.dir.path());
+        QVERIFY(!sidecar.isEmpty());
+        QVERIFY(ui.init("viewport-priority-gaps", "en", false, seedUncachedICloudYears, sidecar, true));
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        auto *grid = named(ui.root, "gridList");
+        auto *timer = ui.window->findChild<QObject *>("viewportPrioTimer");
+        QVERIFY(grid && timer);
+        auto *content = qvariant_cast<QQuickItem *>(grid->property("contentItem"));
+        QVERIFY(content);
+        QTRY_VERIFY(ui.visibleTile("icloud|2025-12-0"));
+        const qreal spacing = grid->property("spacing").toReal();
+        const int columns = ui.backend->rowModel()->columns();
+        const int perScreen = (qCeil(grid->height() / ui.visibleTile("icloud|2025-12-0")->height()) + 2) * columns;
+        const auto lastHighIds = [&](int from) {
+            QSet<QString> ids;
+            const QList<QJsonObject> cmds = recordedCommands(sidecar).mid(from);
+            for (auto it = cmds.crbegin(); it != cmds.crend(); ++it) {
+                if (isThumbFetch(*it, "high")) {
+                    for (const QJsonValue &id : it->value("asset_ids").toArray())
+                        ids.insert(id.toString());
+                    break;
+                }
+            }
+            return ids;
+        };
+        QTRY_VERIFY(!lastHighIds(0).isEmpty());
+        grid->setProperty("contentY", 20 * grid->height()); // a few years down
+        QTRY_VERIFY(!timer->property("running").toBool());
+
+        for (const bool top : {true, false}) {
+            // A row in the middle of the view; rest the probe 2 px below its bottom edge.
+            QQuickItem *row = nullptr;
+            const qreal mid = grid->property("contentY").toReal() + grid->height() / 2;
+            for (QQuickItem *child : content->childItems()) {
+                if (child->isVisible() && child->y() <= mid && child->y() + child->height() > mid)
+                    row = child;
+            }
+            QVERIFY(row);
+            const qreal gapY = row->y() + row->height() + 2;
+            QVERIFY(spacing > 2);
+            const int from = int(recordedCommands(sidecar).size());
+            grid->setProperty("contentY", top ? gapY - 8 : gapY + 8 - grid->height());
+            QTRY_VERIFY(!timer->property("running").toBool());
+            QTRY_VERIFY(!lastHighIds(from).isEmpty());
+            const QSet<QString> asked = lastHighIds(from);
+            QVERIFY2(asked.size() <= perScreen, qPrintable(QStringLiteral("%1 probe in a gap: asked for %2 photos, a "
+                                                                          "screen holds at most %3")
+                                                               .arg(top ? "top" : "bottom").arg(asked.size()).arg(perScreen)));
+            QStringList missed;
+            findItem(grid, [&](QQuickItem *i) {
+                const QString key = i->property("compositeKey").toString();
+                if (key.startsWith("icloud|") && inViewport(i, grid) && !asked.contains(key.mid(7)))
+                    missed << key;
+                return false;
+            });
+            QVERIFY2(missed.isEmpty(), qPrintable("on screen but not prioritized: " + missed.join(", ")));
+        }
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
