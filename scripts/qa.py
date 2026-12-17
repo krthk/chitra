@@ -71,6 +71,17 @@ def suite_timeout(profile: str) -> int:
     return {"release": 600, "sanitizer": 360}.get(profile, 180)
 
 
+def step_timeout(name: str, suite_limit: int) -> int:
+    """Seconds a whole step may run. Every suite has its own hang guard (suite_timeout), but
+    on a CI runner they run one after another: the `pr` suites together reached the two
+    guards this step used to get (360 s) without any of them hanging."""
+    if name in ("bench", "base-build", "upload-probe"):
+        return 1500  # the upload probe stops itself after 15 minutes to clean up; a kill would skip that
+    if name == "tests":
+        return 4 * suite_limit
+    return {"build": 600, "desktop-ui-tests": 2 * suite_limit}.get(name, 180)
+
+
 def ctest_parallelism(cpus: int) -> int:
     """Suites to run at once. Several suites keep generous wall-clock guards, and a
     4-vCPU CI runner has none to spare, so parallelism only uses cores to spare."""
@@ -539,10 +550,7 @@ def main():
                 if failed:
                     report["steps"].append({"name": name, "status": "NOT_RUN", "log": ""})
                     continue
-                # The upload probe stops itself after 15 minutes to clean up; a kill would skip that.
-                timeout = (1500 if name in ("bench", "base-build", "upload-probe") else 600 if name == "build"
-                           else 2 * suite_limit if name in ("tests", "desktop-ui-tests") else 180)
-                result = execute_step(name, command, root, env, artifacts, timeout=timeout)
+                result = execute_step(name, command, root, env, artifacts, timeout=step_timeout(name, suite_limit))
                 report["steps"].append(result)
                 failed = result["status"] != "PASS"
             check_journeys(report, artifacts, test_reports)

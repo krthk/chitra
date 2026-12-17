@@ -236,6 +236,15 @@ else:
         self.assertEqual(qa.suite_timeout("sanitizer"), 360)
         self.assertEqual(qa.suite_timeout("release"), 600)
 
+    def test_the_tests_step_outlasts_suites_that_run_one_after_another(self):
+        # No suite hung, yet the pr suites together ran past the step's old 360 s limit on a hosted
+        # runner and the last three never reported: 355 s had gone when the tenth started.
+        self.assertEqual(qa.step_timeout("tests", qa.suite_timeout("pr")), 720)
+        self.assertEqual(qa.step_timeout("build", 180), 600)
+        self.assertEqual(qa.step_timeout("bench", 180), 1500)
+        self.assertEqual(qa.step_timeout("desktop-ui-tests", 180), 360)
+        self.assertEqual(qa.step_timeout("install", 180), 180)
+
     def test_no_test_overrides_the_profile_time_limit(self):
         # A TIMEOUT property beats ctest --timeout: it capped the release matrix at 180 s, not 600 (#95).
         self.assertNotRegex((ROOT / "CMakeLists.txt").read_text(), r"TIMEOUT \d")
