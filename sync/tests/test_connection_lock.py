@@ -40,25 +40,27 @@ def _shared_conn_database(node: ast.AST, in_db_module: bool) -> str | None:
     return None
 
 
-def unlocked_uses(path: Path) -> list[str]:
-    in_db_module = path == SOURCES / "db.py"
-    found: list[str] = []
+def unlocked_uses(source: str, *, db_module: bool = False) -> list[int]:
+    """Lines that use a shared connection without holding that database's lock."""
+    found: list[int] = []
 
-    def visit(node: ast.AST, locked: frozenset[str], function: str) -> None:
+    def visit(node: ast.AST, locked: frozenset[str], scope: str) -> None:
+        if isinstance(node, ast.ClassDef):
+            scope = f"{scope}.{node.name}"
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             # A function defined under a lock may run after the lock is released.
-            function, locked = getattr(node, "name", "<lambda>"), frozenset()
+            scope, locked = f"{scope}.{getattr(node, 'name', '<lambda>')}", frozenset()
         if isinstance(node, ast.With):
             locked |= {db for item in node.items if (db := _locked_database(item.context_expr))}
-        database = _shared_conn_database(node, in_db_module)
+        database = _shared_conn_database(node, db_module)
         # SyncDatabase.__init__ sets its connection up before any thread can see it.
-        setup = in_db_module and database == "self" and function == "__init__"
+        setup = db_module and database == "self" and scope == ".SyncDatabase.__init__"
         if database and database not in locked and not setup:
-            found.append(f"{path.relative_to(TESTS.parent)}:{node.lineno}")
+            found.append(node.lineno)
         for child in ast.iter_child_nodes(node):
-            visit(child, locked, function)
+            visit(child, locked, scope)
 
-    visit(ast.parse(path.read_text(), str(path)), frozenset(), "")
+    visit(ast.parse(source), frozenset(), "")
     return found
 
 
@@ -66,7 +68,30 @@ class ConnectionLockTests(unittest.TestCase):
     def test_the_shared_connection_is_only_used_under_its_lock(self) -> None:
         files = sorted(SOURCES.glob("*.py")) + sorted(TESTS.glob("*.py"))
         self.assertIn(SOURCES / "db.py", files)
-        self.assertEqual([use for path in files for use in unlocked_uses(path)], [])
+        uses = [f"{path.relative_to(TESTS.parent)}:{line}" for path in files
+                for line in unlocked_uses(path.read_text(), db_module=path == SOURCES / "db.py")]
+        self.assertEqual(uses, [])
+
+    def test_the_check_reports_uses_outside_the_connections_own_lock(self) -> None:
+        unlocked = {
+            "no lock": "srv.db._conn.execute('x')",
+            "another database's lock": "with other.db._lock:\n    srv.db._conn.execute('x')",
+            "closure under the lock": "with srv.db._lock:\n    def later():\n        srv.db._conn.execute('x')",
+            "async closure": "with srv.db._lock:\n    async def later():\n        srv.db._conn.execute('x')",
+            "lambda under the lock": "with srv.db._lock:\n    later = lambda: srv.db._conn",
+            "helper constructor": "class Helper:\n    def __init__(self, srv):\n        srv.db._conn.execute('x')",
+        }
+        for name, source in unlocked.items():
+            with self.subTest(name):
+                self.assertEqual(len(unlocked_uses(source)), 1)
+        helper = "class Helper:\n    def __init__(self, db):\n        self._conn = db._conn\n        self._conn.execute('x')"
+        self.assertEqual(unlocked_uses(helper, db_module=True), [3, 4])
+
+    def test_the_check_accepts_the_lock_and_the_databases_own_setup(self) -> None:
+        self.assertEqual(unlocked_uses("with srv.db._lock:\n    srv.db._conn.execute('x')"), [])
+        self.assertEqual(unlocked_uses("with srv.db._write() as cur:\n    srv.db._conn.total_changes"), [])
+        setup = "class SyncDatabase:\n    def __init__(self):\n        self._conn = connect()"
+        self.assertEqual(unlocked_uses(setup, db_module=True), [])
 
 
 if __name__ == "__main__":
