@@ -62,6 +62,9 @@ jobs:
           mkdir -p /var/cache/pacman/pkg
           ls /var/cache/pacman/pkg > /tmp/pkgs-before.txt
           ci/setup-arch.sh && echo "Arch snapshot $(cat /etc/chitra-ci-snapshot)"
+          # pacman leaves an empty download-XXXXXX directory per transaction, with a
+          # random name. Counted as "downloaded", they made every run re-save this cache.
+          rm -rf /var/cache/pacman/pkg/download-*
           ls /var/cache/pacman/pkg > /tmp/pkgs-after.txt
           # Packages pacman had to download, i.e. that the restored cache lacked.
           comm -13 /tmp/pkgs-before.txt /tmp/pkgs-after.txt | grep -v '\.sig$' > /tmp/pkgs-downloaded.txt || true
@@ -99,12 +102,19 @@ jobs:
       - name: Trust the checkout for git
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
+      # Master saves one compiler cache per group and day. Cache keys are immutable, so
+      # a key per commit added up to 400 MB per push and took the repository past the
+      # 10 GB limit. PRs restore the newest entry through restore-keys.
+      - name: Date for the compiler cache key
+        id: day
+        run: echo "date=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+
       - name: Restore compiler cache
         id: compiler
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/ccache
-          key: ccache-master-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ github.sha }}
+          key: ccache-master-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ steps.day.outputs.date }}
           restore-keys: ccache-master-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
 
       # A PR is compared with master's tip (CI checks out the PR merged into master);
@@ -166,7 +176,7 @@ jobs:
 
       # Runtime/static share the Release cache; only one writer publishes it.
       - name: Save compiler cache from master
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && matrix.profile != 'bench-static' && success()
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && matrix.profile != 'bench-static' && steps.compiler.outputs.cache-hit != 'true' && success()
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/ccache

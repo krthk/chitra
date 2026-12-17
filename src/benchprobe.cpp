@@ -171,12 +171,16 @@ void scanThumbs(QQuickItem *item, QQuickItem *grid, const QRectF &viewport, int 
     }
 }
 
+// Read with stdio, not QFile: a QFile is a QObject, and the stage checkpoints call this
+// on the GUI thread, where it would add one to the next stage's object count.
 QJsonObject procStatusKb(const QStringList &keys) {
     QJsonObject out;
-    QFile f(QStringLiteral("/proc/self/status"));
-    if (!f.open(QIODevice::ReadOnly))
+    FILE *f = std::fopen("/proc/self/status", "r");
+    if (!f)
         return out;
-    for (const QByteArray &line : f.readAll().split('\n')) {
+    char buf[256];
+    while (std::fgets(buf, sizeof buf, f)) {
+        const QByteArray line(buf);
         const int colon = line.indexOf(':');
         if (colon < 0)
             continue;
@@ -184,6 +188,7 @@ QJsonObject procStatusKb(const QStringList &keys) {
         if (keys.contains(key))
             out.insert(key, line.mid(colon + 1).trimmed().split(' ').value(0).toDouble() / 1024.0); // kB -> MB
     }
+    std::fclose(f);
     return out;
 }
 
@@ -404,6 +409,15 @@ private:
             m_checkpoints.push_back({QString::fromLatin1(stage),
                                      Counters{g_guiObjects.load(std::memory_order_relaxed),
                                               g_sqlStatements.load(std::memory_order_relaxed), nowNs()}});
+        memoryCheckpoint(stage);
+    }
+
+    // RSS, peak RSS and malloc's view at the end of each stage, so a stage that grows
+    // the heap (or leaves freed memory held in it) shows where it happened.
+    void memoryCheckpoint(const char *stage) {
+        QJsonObject at = procStatusKb({QStringLiteral("VmRSS"), QStringLiteral("VmHWM")});
+        at.insert(QStringLiteral("malloc"), mallocStats());
+        m_stageMemory.insert(QString::fromLatin1(stage), at);
     }
 
     void onBeforeSync() {
@@ -535,6 +549,7 @@ private:
             }
             m_flickTag.storeRelease(0);
             m_flingTravel = m_grid->property("contentY").toDouble() - m_flingStartContentY;
+            memoryCheckpoint("fling");
             m_stage = Stage::Scroll;
             GuiWatchdog::setStage(QStringLiteral("scroll"));
             QTimer::singleShot(500, this, &Probe::nextScrollSample);
@@ -773,6 +788,7 @@ private:
                 {QStringLiteral("ready_image_items"), images},
                 {QStringLiteral("ready_image_items_mb"), imageBytes / (1024.0 * 1024.0)},
                 {QStringLiteral("threads"), threadCount()},
+                {QStringLiteral("stages"), m_stageMemory},
             };
             if (qEnvironmentVariableIsSet("CHITRA_BENCH_TRIM_PROBE")) {
                 malloc_trim(0);
@@ -1042,6 +1058,7 @@ private:
     QVector<double> m_resizeFrameMs;
 
     QJsonObject m_memory;
+    QJsonObject m_stageMemory;
     QJsonObject m_idle;
     QVector<QPair<QString, Counters>> m_checkpoints;
 };

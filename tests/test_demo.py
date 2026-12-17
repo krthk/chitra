@@ -104,6 +104,7 @@ class DemoModeTests(unittest.TestCase):
         # Sentinels: anything the app adds, changes or removes here shows in tree().
         (self.root / "data/keep.txt").write_text("real data\n")
         (self.root / "cache/keep.txt").write_text("real cache\n")
+        (self.root / "config/keep.txt").write_text("real config\n")
         sidecar = self.root / "sidecar.sh"
         sidecar.write_text(SIDECAR)
         sidecar.chmod(0o755)
@@ -161,9 +162,40 @@ class DemoModeTests(unittest.TestCase):
         self.assertTrue((self.root / "sidecar-started").exists())
         self.assertLess(png_colors(shot), 3000)
 
-    def test_demo_that_cannot_start_opens_normal_chitra(self):
-        """Entering the demo from the start screen closes that window first, so a demo that
-        can't make its folder must still leave the user a window, saying why."""
+    def isolated_binary_without_demo(self) -> Path:
+        """A copy of the real binary with no sibling demo/ or ../share/chitra/demo."""
+        dest = self.root / "isolated/bin/chitra"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(BINARY, dest)
+        return dest
+
+    def test_demo_with_missing_sample_library_exits_nonzero_and_leaves_real_folders_alone(self):
+        """`chitra --demo` must fail instead of falling back to the user's real library."""
+        data_before = tree(self.root / "data")
+        cache_before = tree(self.root / "cache")
+        config_before = tree(self.root / "config")
+        shot = self.root / "missing.png"
+        env = self.env(shot, 500)
+        empty_sys = self.root / "sysdata"
+        empty_sys.mkdir()
+        env["XDG_DATA_DIRS"] = str(empty_sys)
+        result = subprocess.run([str(self.isolated_binary_without_demo()), "--demo"],
+                                env=env, capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        self.assertIn("not installed", result.stderr)
+        self.assertFalse(shot.exists(), "failed --demo opened a window")
+        self.assertEqual(tree(self.root / "data"), data_before)
+        self.assertEqual(tree(self.root / "cache"), cache_before)
+        self.assertEqual(tree(self.root / "config"), config_before)
+        self.assertFalse((self.root / "sidecar-started").exists(), "failed --demo started chitra-sync")
+        self.assertEqual(list((self.root / "tmp").iterdir()), [])
+
+    def test_demo_that_cannot_start_exits_nonzero_and_leaves_real_folders_alone(self):
+        """A demo that can't create its temporary folder must exit non-zero and never touch
+        the real catalog, cache, config or sidecar."""
+        data_before = tree(self.root / "data")
+        cache_before = tree(self.root / "cache")
+        config_before = tree(self.root / "config")
         shot = self.root / "fallback.png"
         env = self.env(shot, 500)
         # A file, not a folder: nothing can be made in it, even as root (CI containers).
@@ -171,10 +203,13 @@ class DemoModeTests(unittest.TestCase):
         not_a_folder.write_text("")
         env["TMPDIR"] = str(not_a_folder)
         result = subprocess.run([BINARY, "--demo"], env=env, capture_output=True, text=True, timeout=60)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual(result.returncode, 0, result.stderr)
         self.assertIn("temporary folder", result.stderr)
-        self.assertTrue(shot.exists())
-        self.assertTrue((self.root / "data/chitra/catalog.db").exists())
+        self.assertFalse(shot.exists(), "failed --demo opened a window")
+        self.assertEqual(tree(self.root / "data"), data_before)
+        self.assertEqual(tree(self.root / "cache"), cache_before)
+        self.assertEqual(tree(self.root / "config"), config_before)
+        self.assertFalse((self.root / "sidecar-started").exists(), "failed --demo started chitra-sync")
 
     def stop(self, proc):
         if proc.poll() is None:
@@ -210,26 +245,50 @@ class DemoModeTests(unittest.TestCase):
             self.stop(normal)
         self.assertNotIn("member=Activate", log.read_text())
 
-    @unittest.skipUnless(PRIVATE_BUS, "needs ctest's private session bus")
-    def test_demo_that_cannot_start_joins_the_running_chitra(self):
-        """A demo that falls back to the real library must not open a second window on it
-        beside a running Chitra: like any launch, it hands over and exits."""
+    @unittest.skipUnless(PRIVATE_BUS and shutil.which("dbus-monitor"), "needs ctest's private session bus")
+    def test_failed_demo_does_not_activate_running_chitra(self):
+        """A demo that cannot start must exit non-zero and never raise or forward to a
+        running Chitra window on the user's real library."""
         normal = subprocess.Popen([BINARY], env=self.env(self.root / "normal.png", 60000),
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        monitor = None
         try:
             wait_for(lambda: chitra_owner() == normal.pid, "normal Chitra owns the name", normal)
-            shot = self.root / "fallback.png"
-            env = self.env(shot, 500)
+            log = self.root / "failed-monitor.log"
+            with log.open("w") as out:
+                monitor = subprocess.Popen(["dbus-monitor", "--session",
+                                            "type='method_call',interface='org.freedesktop.Application'"],
+                                           stdout=out, stderr=subprocess.STDOUT)
+            wait_for(lambda: log.stat().st_size > 0, "dbus-monitor is listening", monitor)
+
+            empty_sys = self.root / "sysdata"
+            empty_sys.mkdir()
             not_a_folder = self.root / "not-a-folder"
             not_a_folder.write_text("")
-            env["TMPDIR"] = str(not_a_folder)
-            result = subprocess.run([BINARY, "--demo"], env=env, capture_output=True, text=True, timeout=120)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("temporary folder", result.stderr)
-            self.assertFalse(shot.exists(), "the failed demo opened a second window on the real library")
-            self.assertEqual(chitra_owner(), normal.pid)
+
+            cases = [
+                ("missing", str(self.isolated_binary_without_demo()),
+                 {"XDG_DATA_DIRS": str(empty_sys)}, "not installed"),
+                ("tmpdir", BINARY, {"TMPDIR": str(not_a_folder)}, "temporary folder"),
+            ]
+            for label, exe, extra_env, expected_err in cases:
+                with self.subTest(case=label):
+                    shot = self.root / f"failed-{label}.png"
+                    env = {**self.env(shot, 500), **extra_env}
+                    result = subprocess.run([exe, "--demo"], env=env,
+                                            capture_output=True, text=True, timeout=120)
+                    self.assertNotEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(expected_err, result.stderr)
+                    self.assertFalse(shot.exists(), "the failed demo opened a window")
+                    self.assertEqual(chitra_owner(), normal.pid)
         finally:
+            if monitor is not None:
+                monitor.terminate()
+                monitor.wait(timeout=30)
             self.stop(normal)
+        bus_log = log.read_text()
+        self.assertNotIn("member=Activate", bus_log)
+        self.assertNotIn("member=Open", bus_log)
 
     @unittest.skipUnless(PRIVATE_BUS, "needs ctest's private session bus")
     def test_normal_launch_beside_a_demo_becomes_the_instance(self):
@@ -257,6 +316,24 @@ class DemoModeTests(unittest.TestCase):
         result = subprocess.run([BINARY, "--help"], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0)
         self.assertIn("--demo", result.stdout)
+
+    def test_config_print_defaults_prints_and_exits_without_starting(self):
+        before = {n: tree(self.root / n) for n in ("data", "cache", "config", "home")}
+        result = subprocess.run([BINARY, "config", "--print-defaults"], env=self.env(self.root / "none.png", 0),
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("[icloud]", result.stdout)
+        self.assertIn("CHITRA_ICLOUD_WRITES", result.stdout)
+        self.assertFalse((self.root / "none.png").exists(), "no window was opened")
+        self.assertEqual(before, {n: tree(self.root / n) for n in before}, "nothing was created")
+        bad = subprocess.run([BINARY, "config"], env=self.env(self.root / "none.png", 0),
+                             capture_output=True, text=True, timeout=30)
+        self.assertEqual(bad.returncode, 2)
+        self.assertIn("--print-defaults", bad.stderr)
+
+    def test_help_lists_config_print_defaults(self):
+        result = subprocess.run([BINARY, "--help"], capture_output=True, text=True, timeout=30)
+        self.assertIn("config --print-defaults", result.stdout)
 
 
 if __name__ == "__main__":

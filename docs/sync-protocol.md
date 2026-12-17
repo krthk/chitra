@@ -105,7 +105,8 @@ sources, already-deleted records and malformed requests are refused. Only one wr
 in flight at a time; a concurrent write is rejected with `write_busy`. A record conflict is
 refetched and retried once; transport errors are never retried. A write CloudKit turns down as
 busy (`TRY_AGAIN_LATER`, `ZONE_BUSY` or `THROTTLED`, in a 409 or on the record) wrote nothing and
-is sent again after 0.5, 1 and 2 s. No 409 counts as a refused session, although pyicloud words
+is sent again after 0.5, 1 and 2 s. So is an atomic batch whose records all failed with only
+`ATOMIC_ERROR`, with no record at fault, as an album change can right after an upload. No 409 counts as a refused session, although pyicloud words
 every 409 as "Authentication required"; a 409 to a sync's changes request is reported as a
 network error and keeps the sync token, as a 5xx does. The catalog is updated only after
 iCloud acknowledges the change. Confirmed writes override stale records already fetched by an
@@ -230,7 +231,7 @@ pending work survives restarts, crashes and lost sessions.
   `upload_discard` (Undo). Nothing reaches iCloud while held. A hold that outlives its UI
   (a crash or a quit) is released by the next `hello`: the user never undid it.
 - **Accepted files**: absolute paths to existing files ending in `.jpg`, `.jpeg`, `.png`,
-  `.gif`, `.heic`, `.heif`, `.tif`, `.tiff`, `.dng`, `.webp`, `.mov`, `.mp4` or `.m4v`
+  `.heic`, `.heif`, `.dng`, `.webp`, `.mov`, `.mp4` or `.m4v` (iCloud refuses GIF and TIFF)
   (`.mov`, `.mp4` and `.m4v` are videos). The optional numbers must be in range
   (`tz_offset_sec` within ±18 h, `capture_ms` within ±10¹³, sizes within 0…2³¹−1). One unusable file or field refuses the whole
   command (`invalid_request`); the UI filters first. Without `canUpload` the reply is

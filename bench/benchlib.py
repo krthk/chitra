@@ -19,7 +19,8 @@ against itself on CI, bench/noise.json):
 * ``time``          wall-clock. Gates only when calibration can distinguish the
                     target slowdown at the calibrated repetition count. Otherwise
                     explicitly reported; consistency alone cannot establish sensitivity.
-* ``absolute``      a fixed limit on the head alone (idle CPU and wakeups, watchdog).
+* ``absolute``      a fixed limit on the head alone (idle CPU and wakeups, watchdog, freed memory
+                    malloc holds); every head run must report it.
 * ``info``          reported, never gated.
 
 A regression lands in one of two bands. In the warn band it fails unless the pull
@@ -93,6 +94,10 @@ POLICY: dict[str, dict[str, Any]] = {
     "rss_after_startup_mb": {"class": "memory", "part": "runtime"},
     "rss_steady_mb": {"class": "memory", "part": "runtime", "budget": 168},
     "rss_anon_mb": {"class": "info", "part": "runtime"},
+    # Memory malloc has freed but still holds at steady state (resident or not, so it also
+    # catches what malloc_trim already returned). Healthy runs hold 6-9 MB; when a reload
+    # landed in another thread's arena the old catalog snapshot stayed held, 26-46 MB (#138).
+    "malloc_free_held_mb": {"class": "absolute", "part": "runtime", "limit": 24.0},
     # Work counters per probe stage (src/benchprobe.cpp): QObjects created on the GUI
     # thread and SQL statements run on any thread. Startup, album open and album sort
     # only inform: on CI their counts swing up to 8x between runs of one build, with
@@ -228,6 +233,7 @@ def full_metrics(f: dict[str, Any]) -> dict[str, Any]:
         "rss_after_startup_mb": _get(f, "memory_mb", "after_startup", "VmRSS"),
         "rss_steady_mb": _get(f, "memory_mb", "steady", "VmRSS"),
         "rss_anon_mb": _get(f, "memory_mb", "steady", "RssAnon"),
+        "malloc_free_held_mb": _get(f, "memory_mb", "steady_breakdown", "malloc", "free_held_mb"),
     }
     for stage in COUNT_STAGES:
         m[f"{stage}_qobjects"] = _get(f, "counts", stage, "qobjects")
@@ -491,6 +497,10 @@ def compare(doc: dict[str, Any], noise: dict[str, Any] | None = None,
         if over_limit:
             row["status"] = "fail"
             row["detail"] = f"above limit {pol['limit']:g}"
+        elif cls == "absolute" and None in head_vals:
+            # A limit judged on the rounds that happened to report it could pass a broken run.
+            row["status"] = "fail"
+            row["detail"] = f"measured in {len(head_vals) - head_vals.count(None)} of {len(head_vals)} head runs"
         if cls in ("absolute", "info") or base is None:
             if base is None and cls not in ("absolute", "info"):
                 row["status"] = "new" if row["status"] != "fail" else "fail"
@@ -651,6 +661,20 @@ def drift_rows(result: dict[str, Any]) -> list[dict[str, Any]]:
     return [r for r in result.get("rows", []) if r.get("status") == "drift"]
 
 
+PERF_DEBT_START = "<!-- perf-debt:start (CI-owned: rewritten on every master push; edit outside this block) -->"
+PERF_DEBT_END = "<!-- perf-debt:end -->"
+
+
+def merge_perf_debt_body(existing: str, section: str) -> str:
+    """Put the CI-owned metrics section into an issue body without touching human text.
+    A body with the markers has only that block replaced; one without (a hand-triaged
+    or older issue) keeps its whole text and gets the block appended."""
+    start, end = existing.find(PERF_DEBT_START), existing.find(PERF_DEBT_END)
+    if start != -1 and end > start:
+        return existing[:start] + section + existing[end + len(PERF_DEBT_END):]
+    return f"{existing.rstrip()}\n\n{section}" if existing.strip() else section
+
+
 def perf_debt_issue(anchor: str, head: str, rows: list[dict[str, Any]],
                     commits: list[dict[str, str]]) -> dict[str, str]:
     """Title and body of the perf-debt issue: what drifted past +10% since the anchor,
@@ -672,4 +696,5 @@ def perf_debt_issue(anchor: str, head: str, rows: list[dict[str, Any]],
         lines.append("None recorded: the drift came in without a Perf-Accepted line (or from the toolchain).")
     lines += ["", "Clean up, then record a new anchor by pushing a `perf-anchor/<date>` tag on master. "
               "This issue is updated by CI on every push to master while the drift lasts."]
-    return {"title": f"Performance drift since {anchor[:12]}", "body": "\n".join(lines)}
+    return {"title": f"Performance drift since {anchor[:12]}",
+            "body": f"{PERF_DEBT_START}\n" + "\n".join(lines) + f"\n{PERF_DEBT_END}"}

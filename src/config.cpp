@@ -4,14 +4,20 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QMutexLocker>
+#include <QRandomGenerator>
 #include <QSaveFile>
 #include <QSet>
 #include <QMap>
 #include <QSettings>
 #include <QStringDecoder>
 
+#include <cerrno>
 #include <cmath>
+#include <cstring>
 #include <optional>
+
+#include <fcntl.h>
+#include <unistd.h>
 
 // Header-only, in this file alone: ~120 KB of binary and nothing to install, where the
 // distribution's shared library would add a runtime package. Formatters aren't needed:
@@ -25,11 +31,14 @@ namespace chitra::config {
 const QVector<Setting> &schema() {
     static const QVector<Setting> settings = {
         // A fixed cache limit in GB instead of Auto (Q20). Unset or 0: Auto.
-        {QStringLiteral("cache.limit_gb"), Type::Number, QVariant(), 0, nullptr, true},
+        {QStringLiteral("cache.limit_gb"), Type::Number, QVariant(), 0, nullptr, true,
+         "A fixed cache limit in GB instead of Auto. 0 is Auto. If the disk runs low, Chitra still uses less."},
         // Background preparation of small previews for uncached photos (Q22).
-        {QStringLiteral("cache.prepare_previews"), Type::Bool, true, 0, nullptr},
+        {QStringLiteral("cache.prepare_previews"), Type::Bool, true, 0, nullptr, false,
+         "Prepare small previews of photos that aren't cached yet, in the background."},
         // The switch every iCloud write sits behind (F0.6). Off by default.
-        {QStringLiteral("icloud.writes"), Type::Bool, false, 0, "CHITRA_ICLOUD_WRITES"},
+        {QStringLiteral("icloud.writes"), Type::Bool, false, 0, "CHITRA_ICLOUD_WRITES", false,
+         "Allow changes to iCloud: favoriting, moving a photo to Recently Deleted, and adding photos."},
     };
     return settings;
 }
@@ -235,6 +244,31 @@ Values resolve(const QString &text) {
     return out;
 }
 
+QString defaultsText() {
+    QString out = QStringLiteral(
+        "# Chitra settings: every setting, commented out at its default.\n"
+        "# Uncomment a line to change that setting. Lines left commented follow Chitra's\n"
+        "# defaults, including any it changes in a later version.\n"
+        "# An environment variable, where a setting has one, wins over this file.\n");
+    QString table;
+    for (const Setting &setting : schema()) {
+        const qsizetype dot = setting.id.indexOf(u'.');
+        if (const QString t = setting.id.left(dot); t != table) {
+            table = t;
+            out += QStringLiteral("\n[%1]\n").arg(table);
+        }
+        out += u'\n';
+        if (setting.help)
+            out += QStringLiteral("# %1\n").arg(QString::fromUtf8(setting.help));
+        if (setting.env)
+            out += QStringLiteral("# Environment variable: %1\n").arg(QString::fromLatin1(setting.env));
+        // Without a default (Auto) the line shows the value that means the same.
+        const QVariant shown = setting.defaultValue.isNull() ? QVariant(setting.min) : setting.defaultValue;
+        out += QStringLiteral("#%1 = %2\n").arg(setting.id.mid(dot + 1), serialize(setting, shown));
+    }
+    return out;
+}
+
 QString withValue(const QString &text, const QString &id, const QVariant &value) {
     const Setting *setting = find(id);
     const Parsed parsed = parse(text);
@@ -331,6 +365,57 @@ QString readText(const QString &path, QString *error) {
         return {};
     }
     return text;
+}
+
+Created createFile(const QString &path, const QByteArray &bytes, QString *error) {
+    const auto fail = [&](const QString &why) {
+        if (error)
+            *error = QStringLiteral("Couldn't create %1: %2").arg(path, why);
+        return Created::Failed;
+    };
+    // Through symlinks to where the file goes, as QSaveFile does for a save.
+    QFileInfo target(path);
+    for (int depth = 0; depth < 128 && target.isSymLink(); ++depth)
+        target.setFile(target.symLinkTarget());
+    if (target.isSymLink())
+        return fail(QStringLiteral("too many symbolic links"));
+    if (target.exists())
+        return Created::Existed;
+    const QString dir = target.absolutePath();
+    if (!QDir().mkpath(dir))
+        return fail(QStringLiteral("its folder can't be made"));
+    // Written beside it first, then linked into place: the file appears whole, and link()
+    // fails rather than replace one that appeared meanwhile. Mode 0666 less the umask, as
+    // QSaveFile gives a new file.
+    const QByteArray tmp = QFile::encodeName(QStringLiteral("%1/.%2.%3.new").arg(
+        dir, target.fileName(), QString::number(QRandomGenerator::global()->generate64(), 36)));
+    const int fd = ::open(tmp.constData(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+    if (fd < 0)
+        return fail(QString::fromLocal8Bit(std::strerror(errno)));
+    qsizetype written = 0;
+    while (written < bytes.size()) {
+        const ssize_t n = ::write(fd, bytes.constData() + written, size_t(bytes.size() - written));
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0)
+            break;
+        written += n;
+    }
+    const bool whole = written == bytes.size() && ::fsync(fd) == 0;
+    const int writeErrno = errno;
+    ::close(fd);
+    if (!whole) {
+        ::unlink(tmp.constData());
+        return fail(QString::fromLocal8Bit(std::strerror(writeErrno)));
+    }
+    const int linked = ::link(tmp.constData(), QFile::encodeName(target.absoluteFilePath()).constData());
+    const int linkErrno = errno;
+    ::unlink(tmp.constData());
+    if (linked == 0)
+        return Created::New;
+    if (linkErrno == EEXIST)
+        return Created::Existed;
+    return fail(QString::fromLocal8Bit(std::strerror(linkErrno)));
 }
 
 Values load(const QString &path, const QString &iniPath) {
@@ -432,6 +517,11 @@ Values Writer::reload() {
             out.values.insert(it.key(), isDefault(*setting, it.value()) ? setting->defaultValue : it.value());
     }
     return out;
+}
+
+Created Writer::createDefaults(QString *error) {
+    QMutexLocker fileLock(&m_fileMutex);
+    return createFile(m_path, defaultsText().toUtf8(), error);
 }
 
 bool Writer::flushLocked(QString *error) {

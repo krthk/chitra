@@ -115,7 +115,7 @@ flowchart LR
 - **Zero UI stalls:** If Apple rate-limits, times out on 2FA/PCS, or `chitra-sync` crashes, the Qt Quick window stays responsive at 60/120fps and keeps browsing cached photos.
 - **Drop-in replaceability:** Any executable implementing the JSONL contract and writing to `catalog.db` + cache dirs can replace `chitra-sync` (e.g., a future Rust binary) with zero C++/QML changes.
 - **Redacted diagnostics:** Secrets (passwords, session cookies, signed URLs) never cross into QML and are scrubbed before hitting any log sink.
-- **Demo mode stays outside it (#178):** `chitra --demo` is a separate `chitra` process with no sidecar at all. It copies the sample library (`share/chitra/demo`, built by `tools/demo/build_demo.py`) into a temporary folder, gives Backend that folder as its data and cache directories, and points `XDG_CACHE_HOME` there so Qt's own caches stay out of `~/.cache/chitra` too. With no sidecar there are no capabilities, so no iCloud writes. It takes no part in single instance (no bus name claimed or forwarded to), so it never stands in for the real library's window; a demo that can't start opens the real library and takes part like any launch. Quitting removes the folder; **Sign in to iCloud** quits and starts normal `chitra --sign-in` with the environment from before the demo. Entering or leaving the demo starts the next process only after this one's window, Backend, sidecar and bus name are gone, so the successor claims the name and never shares the catalog with a sidecar that is still stopping.
+- **Demo mode stays outside it (#178):** `chitra --demo` is a separate `chitra` process with no sidecar at all. It copies the sample library (`share/chitra/demo`, built by `tools/demo/build_demo.py`) into a temporary folder, gives Backend that folder as its data and cache directories, and points `XDG_CACHE_HOME` there so Qt's own caches stay out of `~/.cache/chitra` too. With no sidecar there are no capabilities, so no iCloud writes. It takes no part in single instance (no bus name claimed or forwarded to), so it never stands in for the real library's window; if the demo can't start, it prints the error to stderr and exits non-zero without touching the real library or single instance. Quitting removes the folder; **Sign in to iCloud** quits and starts normal `chitra --sign-in` with the environment from before the demo. Entering or leaving the demo starts the next process only after this one's window, Backend, sidecar and bus name are gone, so the successor claims the name and never shares the catalog with a sidecar that is still stopping.
 
 ---
 
@@ -445,7 +445,13 @@ parsing, validation and saving all read it. Precedence is **environment variable
   once, and the environment variable overriding it) and saves through
   `backend.setSetting`, the same path as above. Labels, help and sections live in the
   sheet, since translations need literal strings; a UI test checks every schema entry
-  has its row.
+  has its row. A setting away from its default, and a section with one, offer a reset
+  (built from the schema too), which sends `setSetting(id, null)`: that always removes
+  the line, even one that spells out the default. *Open config file* (Q34) runs
+  `config::Writer::createDefaults` on the I/O pool, under the save lock: a missing file
+  is written beside its place and `link()`ed in, so it appears whole and never replaces
+  a file (one that appears meanwhile included); then the GUI thread hands the URL to
+  `QDesktopServices` (`Options::openUrl` in tests).
 - **Moving from `settings.ini`.** At startup, user settings an older Chitra kept in
   `settings.ini` move into `config.toml` once: keys the file doesn't set yet are added,
   and each leaves `settings.ini` only after the file holding it is saved (a line the user
@@ -678,7 +684,7 @@ Following `omarchy-make-app` conventions:
 - **Visual details:**
   - Opens scrolled to **newest** with an "N new" badge and a dot on photos added since the newest ones were last seen. Two seconds at the top of All Photos in the focused window counts as seen (saved in `sources.last_opened_epoch_ms`); the marks clear on the next view change or window focus. Clicking the badge jumps to the newest photos.
   - Shows a photo/video glyph on every grid tile, with an additional `LIVE` label on Live Photos and a runtime (`1:23`, `1:02:05`) beside video glyphs when known. CPLAsset `duration` is already milliseconds and is stored directly in `assets.duration_ms` (0 = unknown).
-  - Follows Omarchy live palette (`theme.background`, `theme.foreground`, `theme.accent`, `theme.accentForeground`, `theme.light`), `theme.radius` rounding, desktop font size, and Omarchy translations (`src/i18n/en.json` + `da.json`, RTL-ready).
+  - Follows Omarchy live palette (`theme.background`, `theme.foreground`, `theme.accent`, `theme.accentForeground`, `theme.light`), `theme.radius` rounding, Hyprland's touchpad scroll factor (`theme.touchpadScrollFactor`, which `WheelScroller` compensates when it is below 1), desktop font size, and Omarchy translations (`src/i18n/en.json` + `da.json`, RTL-ready).
 - **Keyboard shortcuts (all disabled while a text field has focus):**
   - `Arrow keys` / `H J K L`: navigate grid tiles; `←`/`→` step in viewer
   - `Enter` / `Space`: open selected photo in viewer (`Esc` returns to grid)

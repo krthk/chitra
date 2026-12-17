@@ -43,6 +43,7 @@ from pyicloud.exceptions import (
 )
 from pyicloud.services.photos.constants import AlbumTypeEnum, DirectionEnum
 from pyicloud.services.photos.exceptions import PhotosAuthError, PhotosRateLimited
+from pyicloud.services.photos.service import PhotoAsset
 
 from .db import (
     ALBUM_RELATIONS_ZONE_KEY,
@@ -237,6 +238,24 @@ def _make_zone_id_req(zone_id: Any, fallback_zone_name: str = "") -> CKZoneIDReq
     return CKZoneIDReq(zoneName=str(zone_id or fallback_zone_name))
 
 
+def _albums_gone(lib: Any, zone_name: str, album_ids: list[str]) -> set[str]:
+    """Those of the albums iCloud says, looking them up by record name, are deleted or don't
+    exist. Raises if the library can't look records up; a name without a clear answer (busy,
+    say) is not among them."""
+    client = lib.all._client
+    zone_id = _make_zone_id_req(getattr(lib, "zone_id", None), fallback_zone_name=zone_name)
+    gone: set[str] = set()
+    per_request = 2 * LOOKUP_BATCH_ASSETS  # as many names as an asset lookup sends
+    for start in range(0, len(album_ids), per_request):
+        response = client.lookup(record_names=album_ids[start:start + per_request], zone_id=zone_id)
+        for rec in getattr(response, "records", None) or ():
+            if (getattr(rec, "deleted", False) is True  # a tombstone
+                    or getattr(rec, "serverErrorCode", None) == "NOT_FOUND"
+                    or _field_val(rec, "isDeleted", 0) or _field_val(rec, "isExpunged", 0)):
+                gone.add(str(getattr(rec, "recordName", "")))
+    return gone
+
+
 def _field_val(record: Any, field_name: str, default: Any = None) -> Any:
     if isinstance(record, dict):
         fields = record.get("fields", record)
@@ -272,6 +291,24 @@ def _normalize_item_type(raw_type: Any) -> str:
     if s in ("movie", "video"):
         return "video"
     return "image"
+
+
+# pyicloud calls every asset it cannot place a "movie", and then offers its video resources
+# (no "thumb"/"medium" JPEGs), so photo formats missing from its UTI table synced and
+# downloaded as videos (#275). Teach it these photo UTIs once, on the class that every
+# library, album and Shared Stream asset (a PhotoAsset subclass) reads them from.
+_PHOTO_UTI_EXTENSIONS = {
+    "org.webmproject.webp": ".WEBP",
+    "public.avif": ".AVIF",
+    "public.jpeg-xl": ".JXL",
+    "com.compuserve.gif": ".GIF",
+    "public.tiff": ".TIFF",
+    "com.microsoft.bmp": ".BMP",
+    "public.jpeg-2000": ".JP2",
+    "com.adobe.photoshop-image": ".PSD",
+}
+PhotoAsset.ITEM_TYPES.update(dict.fromkeys(_PHOTO_UTI_EXTENSIONS, "image"))
+PhotoAsset.FILE_TYPE_EXTENSIONS.update(_PHOTO_UTI_EXTENSIONS)
 
 
 def _extract_record_download_url(record: Any, field_name: str) -> str | None:
@@ -661,6 +698,32 @@ class _Fetch:
     requeue_prio: int | None = None
 
 
+class _WakingEvent(threading.Event):
+    """An Event whose every set() and clear() wakes the waiters of ``conds``.
+
+    The sidecar's idle threads wait on those conditions without a timeout, with this
+    event in their predicate, so no stop or auth change can be missed. Never set or clear
+    it while holding one of ``conds`` (``_dl_cond`` shares the non-reentrant _state_lock).
+    """
+
+    def __init__(self, *conds: threading.Condition) -> None:
+        super().__init__()
+        self._conds = conds
+
+    def set(self) -> None:
+        super().set()
+        self._wake()
+
+    def clear(self) -> None:
+        super().clear()
+        self._wake()
+
+    def _wake(self) -> None:
+        for cond in self._conds:
+            with cond:
+                cond.notify_all()
+
+
 class _RecentIds:
     """A set that forgets the oldest ids beyond ``limit`` (bounded crawl de-duplication)."""
 
@@ -768,8 +831,11 @@ class SyncServer:
         self._api_guard: SessionGuard | None = None  # the claim the open session (_api) signed in under
         self._state_lock = threading.Lock()
         self._lib_lock = threading.Lock()
-        self._stop_event = threading.Event()
-        self._auth_ready = threading.Event()
+        # The resolver waits on _resolve_cond; download workers and uploads on _dl_cond.
+        self._resolve_cond = threading.Condition()
+        self._dl_cond = threading.Condition(self._state_lock)
+        self._stop_event = _WakingEvent(self._resolve_cond, self._dl_cond)
+        self._auth_ready = _WakingEvent(self._resolve_cond, self._dl_cond)
         self._video_lock = threading.Lock()
         self._video_generation = 0
         self._video_stream: Any = None
@@ -821,7 +887,6 @@ class SyncServer:
 
         # Batch resolver coordination for fetch_assets: the resolver looks up assets at the
         # head of the download queue (and any a worker is waiting for) in batched RPCs.
-        self._resolve_cond = threading.Condition()
         self._resolve_wakeup = False
         self._awaiting: set[str] = set()
         self._resolving_assets: set[str] = set()
@@ -850,7 +915,6 @@ class SyncServer:
         # All guarded by _state_lock / _dl_cond.
         self._dl_heap: list[tuple[int, int, int, str, str, int]] = []
         self._viewer_heap: list[tuple[int, int, int, str, str, int]] = []
-        self._dl_cond = threading.Condition(self._state_lock)
         self._dl_seq = itertools.count()
         self._dl_gen = itertools.count(1)
         self._fetch_state: dict[tuple[str, str], _Fetch] = {}
@@ -1007,12 +1071,6 @@ class SyncServer:
                 return found
             return None
 
-    def _wait_for_auth(self) -> bool:
-        while not self._stop_event.is_set():
-            if self._auth_ready.wait(timeout=0.1):
-                return not self._stop_event.is_set()
-        return False
-
     def run_forever(self) -> int:
         server = self
 
@@ -1042,12 +1100,8 @@ class SyncServer:
         return 0
 
     def shutdown(self) -> None:
-        self._stop_event.set()
+        self._stop_event.set()  # wakes every idle wait
         self._close_video()
-        with self._resolve_cond:
-            self._resolve_cond.notify_all()
-        with self._dl_cond:
-            self._dl_cond.notify_all()
         if self._sync_thread and self._sync_thread.is_alive():
             self._sync_thread.join(timeout=2.0)
         if self._resolve_thread.is_alive():
@@ -1267,10 +1321,6 @@ class SyncServer:
         if guard is not None:
             guard.close()
         self._close_video()
-        with self._resolve_cond:
-            self._resolve_cond.notify_all()
-        with self._dl_cond:
-            self._dl_cond.notify_all()
 
     def _successor(self) -> SyncServer:
         successor = SyncServer(
@@ -2582,8 +2632,10 @@ class SyncServer:
     # ------------------------------------------------------------------
     def _discover_user_albums(
         self, zone_name: str, lib: Any,
-    ) -> tuple[set[str], list[tuple[str, Any]]] | None:
-        """Publish album/folder titles without waiting for photos or memberships."""
+    ) -> tuple[set[str], list[tuple[str, Any]], bool] | None:
+        """Publish album/folder titles without waiting for photos or memberships.
+
+        Also says whether the listing showed every album the catalog keeps."""
         if self._sync_stopping():
             return None
         # Discovery is not a completed membership sync. Keep interrupted/failed
@@ -2708,11 +2760,28 @@ class SyncServer:
 
         if self._sync_stopping():
             return None
-        changed = self.db.sync_albums_metadata("icloud", album_rows)
+        # The listing's index can lag an album by seconds, as it does one Chitra just created
+        # (#272). An album it leaves out goes only once a lookup by name says it is gone.
+        listed = {a.album_id for a in album_rows}
+        unlisted = [aid for aid in self.db.get_album_sync_tags("icloud") if aid not in listed]
+        gone: set[str] = set()
+        if unlisted:
+            try:
+                gone = _albums_gone(lib, zone_name, unlisted) & set(unlisted)
+            except Exception as exc:
+                if _is_auth_error(exc):
+                    self._emit_session_expired()
+                    return None
+                self._log(f"Album lookup failed in {zone_name}: {exc}")
+        if self._sync_stopping():
+            return None
+        changed = self.db.sync_albums_metadata("icloud", album_rows, gone=gone)
         if changed > 0:
             self._emit({"event": "albums_updated"})
-        active_album_ids = {a.album_id for a in album_rows if a.kind == "album" and not a.is_deleted}
-        return active_album_ids, albums_to_populate
+        # Every album kept takes relations, the unlisted too: once listed, an album already
+        # known gets no rewind. Ids of folders among them match no relation.
+        active_album_ids = set(self.db.get_album_sync_tags("icloud"))
+        return active_album_ids, albums_to_populate, set(unlisted) <= gone
 
     def _sync_user_albums(
         self,
@@ -2721,7 +2790,7 @@ class SyncServer:
         *,
         has_shared_library: bool = False,
         mode: str = "incremental",
-        discovered: tuple[set[str], list[tuple[str, Any]]] | None = None,
+        discovered: tuple[set[str], list[tuple[str, Any]], bool] | None = None,
     ) -> None:
         """Populate memberships after the top-level album structure is visible."""
         if self._sync_stopping():
@@ -2730,14 +2799,17 @@ class SyncServer:
             discovered = self._discover_user_albums(zone_name, lib)
         if discovered is None or self._sync_stopping():
             return
-        active_album_ids, albums_to_populate = discovered
+        active_album_ids, albums_to_populate, settled = discovered
         changed = 0
         cover_ids: list[str] = []
 
         if albums_to_populate:
             self._emit_sync_progress(zone_name, 0, len(albums_to_populate), "albums", force=True)
 
-        all_members_ok = True
+        # Until the listing shows every album kept, the next sync runs album sync again: the
+        # change that brought this one (a deletion, photos added to an album the listing lags)
+        # won't come again, and an album only a lookup kept had no members crawled.
+        all_members_ok = settled
         for idx, (album_id, album_obj) in enumerate(albums_to_populate):
             if self._sync_stopping():
                 all_members_ok = False
@@ -3081,7 +3153,11 @@ class SyncServer:
         with self._state_lock:
             self._shared_stream_albums = album_map
 
-        meta_changed = self.db.sync_albums_metadata("icloud_shared", album_rows)
+        # Chitra makes no shared album, and their listing is never behind.
+        listed = {a.album_id for a in album_rows}
+        meta_changed = self.db.sync_albums_metadata(
+            "icloud_shared", album_rows,
+            gone=[aid for aid in self.db.get_album_sync_tags("icloud_shared") if aid not in listed])
         if meta_changed > 0:
             self._emit({"event": "albums_updated"})
 
@@ -3456,12 +3532,12 @@ class SyncServer:
         so the assets resolved fit the live-asset cache until they are downloaded and
         an on-screen request is never stuck behind a background backlog.
         """
-        while not self._stop_event.is_set():
-            if not self._wait_for_auth():
-                break
+        while True:
             with self._resolve_cond:
-                while not self._resolve_wakeup and not self._awaiting and not self._stop_event.is_set():
-                    self._resolve_cond.wait(timeout=0.2)
+                # No timeout: work, sign-in and stop all notify _resolve_cond.
+                while not self._stop_event.is_set() and not (
+                        self._auth_ready.is_set() and (self._resolve_wakeup or self._awaiting)):
+                    self._resolve_cond.wait()
                 if self._stop_event.is_set():
                     break
                 self._resolve_wakeup = False
@@ -3710,18 +3786,19 @@ class SyncServer:
             return found
 
     def _download_worker_loop(self, *, viewer_only: bool = False) -> None:
-        while not self._stop_event.is_set():
-            if not self._wait_for_auth():
-                break
+        while True:
             item: tuple[str, str, int] | None = None
             with self._dl_cond:
-                while not self._stop_event.is_set() and self._auth_ready.is_set():
-                    item = self._pop_fetch_locked(viewer_only=viewer_only)
-                    if item is not None:
-                        break
-                    self._dl_cond.wait(timeout=0.2)
-            if item is None or self._stop_event.is_set():
-                continue
+                # No timeout: a queued fetch, a finished download, sign-in and stop all
+                # notify _dl_cond.
+                while not self._stop_event.is_set():
+                    if self._auth_ready.is_set():
+                        item = self._pop_fetch_locked(viewer_only=viewer_only)
+                        if item is not None:
+                            break
+                    self._dl_cond.wait()
+            if item is None:
+                return  # stopped
             aid, tier, gen = item
             if not viewer_only:
                 self._wake_resolver()  # the queue head moved

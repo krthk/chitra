@@ -89,12 +89,15 @@ Rectangle {
 
         readonly property int zoom: 11
         readonly property int tiles: Math.pow(2, zoom)
-        readonly property real originX: spot ? (spot.longitude + 180) / 360 * tiles * 256 - width / 2 : 0
-        readonly property real originY: {
+        // One value, so a new spot moves both axes at once: separate x and y bindings would let a
+        // tile ask for a half-updated position in between. NaN without a spot, so a tile created
+        // before this is evaluated for a new spot has nothing in view and requests nothing.
+        readonly property point origin: {
             if (!spot)
-                return 0
+                return Qt.point(NaN, NaN)
             const lat = Math.max(-85, Math.min(85, spot.latitude)) * Math.PI / 180
-            return (1 - Math.log(Math.tan(lat) + 1 / Math.cos(lat)) / Math.PI) / 2 * tiles * 256 - height / 2
+            return Qt.point((spot.longitude + 180) / 360 * tiles * 256 - width / 2,
+                            (1 - Math.log(Math.tan(lat) + 1 / Math.cos(lat)) / Math.PI) / 2 * tiles * 256 - height / 2)
         }
 
         function check() {
@@ -115,19 +118,22 @@ Rectangle {
             model: tileLayer.spot && tileLayer.width > 0 ? 6 : 0
             delegate: Image {
                 required property int index
-                readonly property int tx: Math.floor(tileLayer.originX / 256) + index % 3
-                readonly property int ty: Math.floor(tileLayer.originY / 256) + Math.floor(index / 3)
-                x: tx * 256 - tileLayer.originX
-                y: ty * 256 - tileLayer.originY
+                // The tile's column and row as one value, for the same reason as `origin`.
+                readonly property point cell: Qt.point(Math.floor(tileLayer.origin.x / 256) + index % 3,
+                                                       Math.floor(tileLayer.origin.y / 256) + Math.floor(index / 3))
+                readonly property bool inView: cell.y >= 0 && cell.y < tileLayer.tiles
+                                               && cell.x * 256 - tileLayer.origin.x < tileLayer.width
+                x: cell.x * 256 - tileLayer.origin.x
+                y: cell.y * 256 - tileLayer.origin.y
                 width: 256
                 height: 256
-                visible: ty >= 0 && ty < tileLayer.tiles && x < tileLayer.width
+                visible: inView
                 asynchronous: true
                 cache: false
                 sourceSize: Qt.size(256, 256)
-                source: tileLayer.spot && ty >= 0 && ty < tileLayer.tiles && x < tileLayer.width
+                source: inView
                     ? "image://maptile/" + (root.lightTheme ? "light" : "dark") + "/" + tileLayer.zoom
-                      + "/" + (((tx % tileLayer.tiles) + tileLayer.tiles) % tileLayer.tiles) + "/" + ty
+                      + "/" + (((cell.x % tileLayer.tiles) + tileLayer.tiles) % tileLayer.tiles) + "/" + cell.y
                     : ""
                 onStatusChanged: Qt.callLater(tileLayer.check)
             }

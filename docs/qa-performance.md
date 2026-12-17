@@ -43,6 +43,15 @@ Old entries are not deleted by this PR. Recheck total usage after a week (#104);
 master's successive immutable cache keys still depend on eviction, so this does
 not claim a hard repository-wide storage cap.
 
+#104 follow-up: the first audit found 48 entries, 10.7 GB. Two causes. The package
+cache was re-saved (417 MB) on every master run, because pacman's empty random
+`download-XXXXXX` directories counted as "downloaded packages"; they are now removed
+before the comparison. The compiler cache was keyed per commit; it is now keyed per
+UTC day and saved only when that day's entry is missing, so each group holds one
+entry per day and GitHub evicts entries unused for 7 days. Cold entries (after a
+snapshot bump) are ~370 MB, steady-state ones were 14-80 MB. This needs no
+`actions: write` permission.
+
 Valgrind is a CI development dependency for instruction counts, not an app runtime
 dependency. The hot-path executable is not installed; no package dependency or
 startup module is added to the installed application.
@@ -217,7 +226,10 @@ the code of `fb93db6` with itself:
 The last failure is not threshold noise. Steady RSS has two levels, ~172 MB and (in 7 of
 240 scenarios) ~211 MB, because freed memory sometimes stays in the heap
 ([#138](https://github.com/krthk/chitra/issues/138)). The old limits fail it too, and the
-memory limits were not raised for it.
+memory limits were not raised for it. The cause was the catalog loader's pool thread
+retiring while the bench browsed for 33 s: its replacement could get another malloc arena,
+so the next library snapshot grew the heap while the old one's ~38 MB stayed held. The
+loader now keeps its thread, and `malloc_free_held_mb` is a head limit.
 
 The policy is unchanged (max of the floor and 4 sigma; timings gate only when 4 sigma is
 within 20%). Timings that gate, and how many of the 30 calibration comparisons catch an

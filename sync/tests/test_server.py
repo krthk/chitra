@@ -159,6 +159,8 @@ class _FakeCloudKitClient:
             elif rn in self._by_master_id:
                 a = self._by_master_id[rn]
                 records.append(_FakeCKRecord(a.master_id, "CPLMaster"))
+            else:  # as CloudKit answers for a record the zone doesn't hold
+                records.append(SimpleNamespace(recordName=rn, serverErrorCode="NOT_FOUND"))
         return SimpleNamespace(records=records)
 
 
@@ -195,11 +197,11 @@ class _FakeAlbum:
         assets_by_master: dict[str, list[str]] = {}
         masters: set[str] = set()
         for rec in records:
-            if rec.recordType == "CPLAsset":
+            if getattr(rec, "recordType", None) == "CPLAsset":
                 mref = rec.fields.get_value("masterRef")
                 mname = getattr(mref, "recordName", None) or rec.recordName
                 assets_by_master.setdefault(mname, []).append(rec.recordName)
-            elif rec.recordType == "CPLMaster":
+            elif getattr(rec, "recordType", None) == "CPLMaster":
                 masters.add(rec.recordName)
         for mname in masters:
             for aid in assets_by_master.get(mname, ()):
@@ -2364,9 +2366,10 @@ class SyncServerTests(unittest.TestCase):
 
                     with patch.object(srv, "_queue_fetches"), patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
                         sync()
-                        stored = srv.db._conn.execute(
-                            "SELECT asset_id FROM album_assets WHERE source_id = ? AND album_id = 'album'", (source,),
-                        ).fetchall()
+                        with srv.db._lock:
+                            stored = srv.db._conn.execute(
+                                "SELECT asset_id FROM album_assets WHERE source_id = ? AND album_id = 'album'", (source,),
+                            ).fetchall()
                         self.assertEqual([r[0] for r in stored], ["photo-2"])
                         if shared:
                             self.assertEqual(srv.db.get_album_sync_tags(source)["album"], "previous")

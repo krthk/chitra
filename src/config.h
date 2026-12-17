@@ -31,6 +31,7 @@ struct Setting {
     double min = 0; // Number only: the smallest valid value
     const char *env = nullptr; // overrides the file when set
     bool live = false; // applies as soon as it changes; otherwise at the next start
+    const char *help = nullptr; // one sentence, printed above the setting by defaultsText()
 };
 
 const QVector<Setting> &schema();
@@ -47,6 +48,14 @@ struct Values {
 // Effective values for config.toml text: environment, then the text, then defaults.
 Values resolve(const QString &text);
 
+// A commented config.toml listing every setting at its default, with what it does and
+// its environment variable. Every setting line is commented out, so the text is safe to
+// leave in place: a default Chitra changes later still reaches the user. Uncommenting a
+// line (it starts with "#" straight before the key) gives that setting its default;
+// cache.limit_gb has none, so its line shows 0, which means Auto.
+// Printed by `chitra config --print-defaults`.
+QString defaultsText();
+
 // text with id set to value, touching only that setting's line (or adding one under its
 // table). A null value, or the default, removes the setting so the default applies.
 QString withValue(const QString &text, const QString &id, const QVariant &value);
@@ -60,6 +69,14 @@ Values load(const QString &path, const QString &iniPath);
 // Reads path, or empty text when it doesn't exist. error is set when it exists but
 // can't be read.
 QString readText(const QString &path, QString *error = nullptr);
+
+enum class Created { New, Existed, Failed };
+
+// Writes bytes to a new file at path, which appears whole, with the permissions a save
+// gives a new file. Never replaces anything: a file already there, even one that appears
+// while this runs, is left as it is (Existed). A symlink to nothing (dotfiles) gets its
+// target created, as a save would. Failed sets error.
+Created createFile(const QString &path, const QByteArray &bytes, QString *error);
 
 // Saves settings changed in the app, off the GUI thread. set() records the newest value
 // per setting; flush() writes everything recorded so far through a temporary file and
@@ -77,6 +94,9 @@ public:
     // load(path, iniPath) after saving what is pending, serialised with saves. Values
     // still waiting to be saved count over what the file says.
     Values reload();
+    // For "Open config file" (Q34): createFile(path, defaultsText()), serialised with
+    // saves so neither replaces the other's file. Values still pending are saved into it.
+    Created createDefaults(QString *error);
 
 private:
     bool flushLocked(QString *error);

@@ -10,7 +10,8 @@
 #include <QVariantMap>
 
 // Follows the Omarchy theme live: its whole palette, whether it is light or
-// dark, and Hyprland's window rounding as radius.
+// dark, and from Hyprland its window rounding as radius and the touchpad
+// scroll_factor that scales every touchpad delta before Chitra sees it.
 class Theme : public QObject {
     Q_OBJECT
     Q_PROPERTY(QColor accent READ accent NOTIFY changed)
@@ -20,6 +21,8 @@ class Theme : public QObject {
     Q_PROPERTY(QVariantMap colors READ colors NOTIFY changed)
     Q_PROPERTY(bool light READ light NOTIFY changed)
     Q_PROPERTY(int radius READ radius NOTIFY changed)
+    // 1 without Hyprland, or until it answers.
+    Q_PROPERTY(qreal touchpadScrollFactor READ touchpadScrollFactor NOTIFY touchpadScrollFactorChanged)
 
 public:
     // Tests pass a temp directory, a fake hyprctl, and their own event socket.
@@ -36,6 +39,7 @@ public:
     QVariantMap colors() const { return m_colorMap; }
     bool light() const { return m_light; }
     int radius() const { return m_radius; }
+    qreal touchpadScrollFactor() const { return m_touchpadScrollFactor; }
 
     struct Palette {
         QHash<QString, QColor> colors;
@@ -45,12 +49,15 @@ public:
 
 signals:
     void changed();
+    // Its own signal: a scroll factor change must not re-evaluate every color binding.
+    void touchpadScrollFactorChanged();
 
 private:
     QColor color(const QString &key) const;
     void reload();
     void rebuildColorMap();
-    void refreshRounding();
+    void refreshHyprland();
+    void readHyprland(const QByteArray &replies);
 
     QString m_directory;
     QHash<QString, QColor> m_colors;
@@ -60,9 +67,10 @@ private:
     QTimer m_debounce;
     QString m_hyprctl;
     int m_radius = 0;
-    bool m_roundingAgain = false;
-    QProcess m_roundingProcess;
-    QTimer m_roundingTimeout;
+    qreal m_touchpadScrollFactor = 1;
+    bool m_hyprctlAgain = false;
+    QProcess m_hyprctlProcess;
+    QTimer m_hyprctlTimeout;
     QLocalSocket m_events;
     QTimer m_reconnect;
 };

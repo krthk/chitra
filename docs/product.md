@@ -10,8 +10,12 @@ IDs such as `F1.1` stay in issue titles so older commits and docs still resolve.
 
 ## Picking work
 
-1. Take the lowest-priority-label open issue (`gh issue list --label P0`, then `P1`, …)
-   that isn't assigned or claimed by an open branch/worktree.
+1. Take the most urgent open issue (`gh issue list --label P0`, then `P1`, …; P0 is
+   most urgent, see the [priority model](issues.md#priority-p0p4-and-future))
+   that isn't assigned or claimed by an open branch/worktree. Until the backlog is
+   re-triaged, an older label may still show its roadmap stage (Q32), so read each
+   candidate's body for impact and release-blocking status before treating a P0 or P1
+   as urgent, and say so on the issue if you re-triage it.
 2. Skip issues labelled `needs-decision` until the owner decides. Never build
    anything listed under [Parked & dropped](#parked--dropped) or [Non-goals](#non-goals-to-prevent-bloat).
 3. Read the library model and performance constitution below before writing code.
@@ -159,8 +163,8 @@ These decisions explain why the backlog looks the way it does. Don't reopen them
 of GitHub’s default Bug, Feature or Task Types on every triaged issue. Bug is
 confirmed incorrect behavior, Feature is a new user-facing capability, and Task
 is investigation, documentation, maintenance, QA infrastructure or an owner
-decision. Keep existing labels for compatibility; no custom Types. This does
-not decide the priority semantics in #196.
+decision. Keep existing labels for compatibility; no custom Types. Priority
+semantics are Q32.
 
 **QA timing authority (#84).** ✅ **Decided (2026-12-10):** Use hosted CI with timing gates supported by calibration evidence. Structural and memory comparisons gate PRs on the same runner; timing metrics gate only where repeated measurements support useful sensitivity. Other timings remain explicit reports. Defer dedicated performance hardware until evidence shows a need. `bin/qa ci` is optional.
 
@@ -389,5 +393,29 @@ A sample library shipped with the app, opened in a process of its own.
   timeline style, heatmap pin and album sort stay app state in `settings.ini`; settings
   for features that don't exist yet arrive with those features; `chitra config
   --print-defaults` is a follow-up issue.
+
+**Q32. What do P0–P4 mean (#196)?** ✅ **Decided (2026-12-16):** Priorities mean urgency and
+user impact, not roadmap stages. P0 is an immediate data-loss or release emergency; P1 a
+broken primary workflow or a release blocker; P2 normal scheduled work; P3 a lower-impact
+improvement; P4 optional polish. `future` is unchanged. Roadmap context goes in the issue
+body. Open issues keep their old labels until they are re-triaged separately, so a label may
+still reflect the old roadmap stage in the meantime; nobody relabels the backlog in bulk.
+
+**Q33. Which planned settings to add (#280)?** ✅ **Decided (2026-12-16):** Three settings for
+existing features, each its own issue: videos start muted (#281), default grid view (#282) and
+drag-out format (#283). Not chosen: a language override, confirm-before-destructive and Live
+Photo autoplay.
+
+**Q34. Reset and open the config file (#279)?** ✅ **Decided (2026-12-16):** When `config.toml`
+doesn't exist, *Open config file* creates a commented file from the same output as `chitra
+config --print-defaults` (#270), then opens it.
+
+**Q35. Updates paused and library discovery (#269)?** ✅ **Decided (2026-12-16):** While
+updates are paused, window focus or `R` opens the libraries only, without a catalog sync. This
+is a small sidecar protocol addition, so `docs/sync-protocol.md` and both contract tests change
+with it.
+
+**Q36. Touchpad hold gesture (#128)?** ✅ **Decided (2026-12-16):** Closed. Chitra has no
+native Wayland hold-gesture code; it waits for Qt to support it.
 
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

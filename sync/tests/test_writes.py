@@ -14,8 +14,8 @@ from pyicloud.common.cloudkit.models import CKRecord
 from pyicloud.services.photos.constants import PRIMARY_ZONE
 from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError
 
-from chitra_sync.server import SyncServer, _asset_to_row
-from chitra_sync.writes import set_favorite
+from chitra_sync.server import SyncServer, _asset_to_row, _is_auth_error, _is_transient_error
+from chitra_sync.writes import busy_code, set_favorite
 from test_server import _FakeAsset, _parse_events
 
 # The zones as chitra_sync.probe._discover_libraries opens them.
@@ -72,6 +72,30 @@ class CloudKit:
             return SimpleNamespace(records=[CKRecord(recordName="photo", recordType="CPLAsset",
                                                      recordChangeTag=str(self.tag), fields={})])
         return SimpleNamespace(records=[self.record()])
+
+
+class BusyCodeTests(unittest.TestCase):
+    def test_an_atomic_batch_with_no_record_at_fault_counts_as_busy_and_never_as_a_sign_out(self):
+        def rejected(*records, **top):
+            detail = "; ".join(f"{r.get('recordName')}: {r.get('serverErrorCode')}" for r in records)
+            return PhotosApiError(f"CloudKit rejected -- {detail}", payload={"records": list(records), **top})
+        atomic = {"recordName": "A401-IN-B", "serverErrorCode": "ATOMIC_ERROR"}  # "401" in the message
+        cases = [  # (error, busy_code)
+            (rejected(atomic), "ATOMIC_ERROR"),
+            (rejected(atomic, {"recordName": "C", "serverErrorCode": "ATOMIC_ERROR"}), "ATOMIC_ERROR"),
+            (rejected(atomic, {"recordName": "C"}), "ATOMIC_ERROR"),  # a record without an error
+            (rejected(atomic, {"recordName": "C", "serverErrorCode": "ZONE_BUSY"}), "ZONE_BUSY"),
+            (rejected(atomic, {"recordName": "C", "serverErrorCode": "BAD_REQUEST"}), None),  # C is at fault
+            (rejected(), None),
+            (rejected({"recordName": "C"}), None),
+            (PhotosApiError("no payload"), None),
+        ]
+        for exc, code in cases:
+            with self.subTest(exc=str(exc)):
+                self.assertEqual(busy_code(exc), code)
+                if code:
+                    self.assertFalse(_is_auth_error(exc))
+                    self.assertTrue(_is_transient_error(exc))
 
 
 class FavoriteWritesTests(unittest.TestCase):

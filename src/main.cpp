@@ -45,22 +45,16 @@ int main(int argc, char *argv[]) {
     app.setApplicationName("chitra");
     app.setApplicationVersion(QStringLiteral(CHITRA_VERSION));
 
-    // Matches the window to chitra.desktop, so the compositor (Wayland app_id)
-    // and the launcher pick up the installed icon. The compiled-in copy covers
-    // a run from build/, and needs qt6-svg's icon engine.
-    app.setDesktopFileName("chitra");
-    app.setWindowIcon(QIcon::fromTheme("chitra", QIcon(":/chitra.svg")));
-
     // Demo mode (#178) lives in a temporary folder of its own; declared before Backend so
     // it outlives everything that writes there, and goes (with the folder) last.
     const QStringList arguments = app.arguments();
     std::unique_ptr<chitra::demo::Session> demo;
     chitra::Backend::Options options;
-    QString demoFailure;
     if (arguments.contains(QStringLiteral("--demo"))) {
         // Built from scratch: the demo reads nothing of the real library, not even its settings.
         const QString sample = chitra::demo::findSampleLibrary(QCoreApplication::applicationDirPath());
         demo = std::make_unique<chitra::demo::Session>();
+        QString demoFailure;
         if (demo->start(sample, &demoFailure)) {
             options.demo = true;
             options.sampleLibrary = sample;
@@ -69,11 +63,18 @@ int main(int argc, char *argv[]) {
             // No sidecar, so no Apple and no iCloud writes; the map stays on its offline basemap.
             options.autoStartICloud = false;
         } else {
-            // The window the user came from has closed: open normal Chitra and say why.
+            // Never fall back to the real library: `--demo` promises to touch nothing of it.
             std::fprintf(stderr, "chitra: %s\n", qPrintable(demoFailure));
-            demo.reset();
+            return 1;
         }
     }
+
+    // Matches the window to chitra.desktop, so the compositor (Wayland app_id)
+    // and the launcher pick up the installed icon. The compiled-in copy covers
+    // a run from build/, and needs qt6-svg's icon engine.
+    app.setDesktopFileName("chitra");
+    app.setWindowIcon(QIcon::fromTheme("chitra", QIcon(":/chitra.svg")));
+
     // Leaving or entering the demo starts the next Chitra once this one has stopped. Declared
     // before SingleInstance, Backend and the engine, so it runs after the window, Backend and
     // its sidecar are gone and the name is free; before the demo, which still owns the folder.
@@ -94,8 +95,7 @@ int main(int argc, char *argv[]) {
 
     // One window per catalog: a later launch hands its files over and exits (F0.5).
     // A demo (#178) has a throwaway catalog of its own, so it neither claims the real
-    // library's name nor forwards to it: each demo is its own window. A demo that could
-    // not start opens the real library, so it takes part like any other launch.
+    // library's name nor forwards to it: each demo is its own window.
     std::unique_ptr<chitra::SingleInstance> instance;
     if (!demo) {
         instance = std::make_unique<chitra::SingleInstance>();
@@ -117,7 +117,6 @@ int main(int argc, char *argv[]) {
     if (!demo) {
         options = chitra::Backend::defaultOptions();
         options.openSignIn = arguments.contains(QStringLiteral("--sign-in"));
-        options.demoFailure = demoFailure;
     }
     chitra::Backend backend(options);
     QObject::connect(&backend, &chitra::Backend::relaunchRequested, &app, [&relaunch, &demo](const QStringList &args) {

@@ -18,6 +18,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QMutex>
 #include <QPointer>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -374,6 +375,58 @@ public:
     }
 };
 
+// A capture holds physical pixels: its size relative to the window is the only reliable scale
+// (under QT_SCALE_FACTOR or fractional scaling the DPR tag and windowHandle DPR can disagree
+// with it). The returned frame carries that scale, so `scene point * frame.devicePixelRatio()`
+// is always the physical pixel.
+static QImage grabScene(QQuickWindow *window) {
+    QImage frame = window->grabWindow();
+    if (!frame.isNull() && window->width() > 0)
+        frame.setDevicePixelRatio(qreal(frame.width()) / window->width());
+    return frame;
+}
+
+// The physical pixels of a scene-coordinate rectangle.
+static QImage cropScene(const QImage &frame, const QRect &scene) {
+    const qreal dpr = frame.devicePixelRatio();
+    return frame.copy(QRect(qRound(scene.x() * dpr), qRound(scene.y() * dpr),
+                            qRound(scene.width() * dpr), qRound(scene.height() * dpr)));
+}
+
+// Records every tile the QML asks for (ids look like "dark/11/1817/1568") and answers at once with a
+// colour that tells the tiles apart. Requests arrive on Qt's image-reader thread.
+class RecordingMapTiles : public QQuickAsyncImageProvider {
+public:
+    static QColor colorOf(int x, int y) { return QColor((x * 7) % 256, (y * 13) % 256, 128); }
+
+    QStringList requests() const {
+        QMutexLocker lock(&m_mutex);
+        return m_requested;
+    }
+    void clear() {
+        QMutexLocker lock(&m_mutex);
+        m_requested.clear();
+    }
+
+    QQuickImageResponse *requestImageResponse(const QString &id, const QSize &) override {
+        {
+            QMutexLocker lock(&m_mutex);
+            m_requested.append(id);
+        }
+        auto *response = new chitra::MapTileResponse(nullptr, id);
+        QImage image(16, 16, QImage::Format_RGB32);
+        image.fill(colorOf(id.section('/', 2, 2).toInt(), id.section('/', 3, 3).toInt()));
+        // Delivered on the response's own thread, and dropped if a cancel deletes it first.
+        QMetaObject::invokeMethod(response, [response, image] { response->finishWithImage(image); },
+                                  Qt::QueuedConnection);
+        return response;
+    }
+
+private:
+    mutable QMutex m_mutex;
+    QStringList m_requested;
+};
+
 struct UiHarness {
     QTemporaryDir dir;
     QLocale oldLocale;
@@ -392,6 +445,13 @@ struct UiHarness {
     bool icloudWrites = false;
     bool demo = false;
     bool openSignIn = false;
+    // Hyprland's input:touchpad:scroll_factor, answered by a fake hyprctl; 0 runs
+    // without Hyprland. Omarchy sets 0.4, and the touchpad recordings were made there.
+    // Use a factor other than 1: init waits until the theme has read it.
+    qreal hyprlandTouchpadScrollFactor = 0;
+    // What the app asked to open in another app (config.toml); nothing is really opened.
+    QList<QUrl> openedUrls;
+    bool openerWorks = true;
 
     ~UiHarness() {
         if (backend) {
@@ -427,7 +487,19 @@ struct UiHarness {
 
         translator = std::make_unique<Translator>(dir.filePath("language"));
         QCoreApplication::installTranslator(translator.get());
-        theme = std::make_unique<Theme>(dir.path());
+        QString hyprctl;
+        if (hyprlandTouchpadScrollFactor > 0) {
+            hyprctl = dir.filePath("hyprctl");
+            if (!writeFile(hyprctl, "#!/bin/sh\necho '{\"option\": \"input:touchpad:scroll_factor\", \"float\": "
+                                        + QByteArray::number(hyprlandTouchpadScrollFactor, 'f', 6)
+                                        + ", \"set\": true }'\n")
+                || !QFile::setPermissions(hyprctl, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner))
+                return false;
+        }
+        theme = std::make_unique<Theme>(dir.path(), nullptr, hyprctl);
+        if (!hyprctl.isEmpty()
+            && !QTest::qWaitFor([&] { return theme->touchpadScrollFactor() == hyprlandTouchpadScrollFactor; }, 5000))
+            return false;
 
         chitra::Backend::Options options;
         options.dataDir = dir.filePath("data");
@@ -445,6 +517,10 @@ struct UiHarness {
         options.sampleLibrary = chitra::demo::findSampleLibrary(QCoreApplication::applicationDirPath());
         options.demo = demo;
         options.openSignIn = openSignIn;
+        options.openUrl = [this](const QUrl &url) {
+            openedUrls << url;
+            return openerWorks;
+        };
         backend = std::make_unique<chitra::Backend>(options, &picker);
         modelTester = std::make_unique<QAbstractItemModelTester>(
             backend->rowModel(), QAbstractItemModelTester::FailureReportingMode::QtTest);
@@ -576,7 +652,7 @@ struct UiHarness {
                 }))
                 return false;
             window->update();
-            const QImage frame = window->grabWindow();
+            const QImage frame = grabScene(window);
             if (frame.isNull() || !tile || tile->property("compositeKey").toString() != compositeKey)
                 return false;
             const QPointF pos = tile->mapToScene(QPointF(tile->width() / 2, tile->height() / 2));
@@ -699,6 +775,83 @@ bool seedCachedICloudPhotos(const QString &dataDir, const QString &rootDir) {
     }
 
     return fixtures::seedAssets(db, icloud.sourceId, cloud);
+}
+
+// #49 fixture: five years of iCloud photos (40 a month, ids "yyyy-MM-i") with no thumbnail on
+// disk, like the years the eager prefetch hasn't reached.
+bool seedUncachedICloudYears(const QString &dataDir, const QString &) {
+    chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+    if (!db.open())
+        return false;
+    chitra::SourceInfo icloud;
+    icloud.sourceId = "icloud";
+    icloud.kind = "icloud";
+    icloud.label = "iCloud Photos";
+    if (!db.upsertSource(icloud))
+        return false;
+    QVector<chitra::LightAsset> assets;
+    for (QDate month(2021, 1, 15); month <= QDate(2025, 12, 15); month = month.addMonths(1)) {
+        for (int i = 0; i < 40; ++i) {
+            chitra::LightAsset a;
+            a.sourceId = icloud.sourceId;
+            a.assetId = QString("%1-%2").arg(month.toString("yyyy-MM")).arg(i);
+            a.filename = a.assetId + ".HEIC";
+            a.thumbChecksum = "t-" + a.assetId;
+            a.localDay = month.year() * 10000 + month.month() * 100 + 15;
+            a.captureEpochMs = QDateTime(month, QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch() - i * 1000;
+            a.width = 96;
+            a.height = 72;
+            assets.push_back(a);
+        }
+    }
+    return fixtures::seedAssets(db, icloud.sourceId, assets);
+}
+
+// A signed-in sidecar that never answers a download and appends every command it gets to
+// <script>.jsonl, in the order the app sent them.
+QString recordingSidecar(const QString &directory) {
+    const QString file = QDir(directory).filePath("recording-sync");
+    const QByteArray script = R"PY(#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+log = Path(sys.argv[0]).with_suffix('.jsonl')
+for line in sys.stdin:
+    msg = json.loads(line)
+    with log.open('a') as out:
+        out.write(json.dumps(msg) + '\n')
+    cmd = msg.get('cmd')
+    if cmd == 'hello':
+        print(json.dumps({'event': 'hello', 'id': msg.get('id'), 'ok': True}), flush=True)
+    elif cmd == 'auth_resume':
+        print(json.dumps({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'qa@example.com', 'hint': ''}), flush=True)
+    elif cmd == 'shutdown':
+        break
+)PY";
+    if (!writeFile(file, script) || !QFile::setPermissions(file, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner))
+        return QString();
+    return file;
+}
+
+// The commands recordingSidecar has logged so far (complete lines only).
+QList<QJsonObject> recordedCommands(const QString &sidecar) {
+    QFile log(QFileInfo(sidecar).path() + "/recording-sync.jsonl");
+    QList<QJsonObject> out;
+    if (!log.open(QIODevice::ReadOnly))
+        return out;
+    QList<QByteArray> lines = log.readAll().split('\n');
+    lines.removeLast(); // empty after the last newline, or a line still being written
+    for (const QByteArray &line : std::as_const(lines))
+        out << QJsonDocument::fromJson(line).object();
+    return out;
+}
+
+bool isThumbFetch(const QJsonObject &cmd, const QString &priority) {
+    return cmd.value("cmd").toString() == "fetch_assets" && cmd.value("tier").toString() == "thumb"
+        && cmd.value("priority").toString() == priority;
+}
+
+bool isThumbCancel(const QJsonObject &cmd) {
+    return cmd.value("cmd").toString() == "cancel_fetches" && cmd.value("tier").toString() == "thumb";
 }
 
 // F0.8c fixture: 4 iCloud photos from Nov 2026 (green cached thumbnails) and 4 from
@@ -1175,7 +1328,7 @@ private slots:
         ui.verifyTileRenderedColor(key, [](const QColor &) { return true; }, "sample photo loaded");
         const auto tileDifference = [&](const QString &file) {
             QQuickItem *tile = ui.visibleTile(key);
-            const QImage frame = ui.window->grabWindow();
+            const QImage frame = grabScene(ui.window);
             const QRect area = tile->mapRectToScene(QRectF(0, 0, tile->width(), tile->height())).toAlignedRect();
             const QImage rendered = frame.copy(QRect(area.topLeft() * frame.devicePixelRatio(),
                                                      area.size() * frame.devicePixelRatio()))
@@ -2098,7 +2251,7 @@ private slots:
             QSignalSpy rendered(ui.window, &QQuickWindow::frameSwapped);
             ui.window->update();
             QVERIFY(rendered.wait(2000));
-            const QImage frame = ui.window->grabWindow();
+            const QImage frame = grabScene(ui.window);
             const QRect bounds = (glyph->mapRectToScene(glyph->boundingRect()).toAlignedRect());
             // Derive the backing-buffer scale: grabWindow's DPR metadata can be rounded
             // differently from its actual dimensions under fractional software rendering.
@@ -2571,7 +2724,7 @@ private slots:
         QVERIFY2(QLineF(ghostCenter, end).length() < 2, qPrintable(QStringLiteral("ghost at %1,%2").arg(ghostCenter.x()).arg(ghostCenter.y())));
         {
             // The cached thumbnail is blue: the placeholder shows it, not an empty card.
-            const QImage frame = ui.window->grabWindow();
+            const QImage frame = grabScene(ui.window);
             const qreal dpr = frame.devicePixelRatio();
             const QPointF probe = ghost->mapToScene(QPointF(22, 22)) * dpr;
             const QColor c = frame.pixelColor(probe.toPoint());
@@ -2851,6 +3004,151 @@ private slots:
             pressKey(ui.window, Qt::Key_Escape);
             QTRY_VERIFY(!dialog->property("visible").toBool());
         }
+        // Ctrl+, opens it again after any way of closing it (the sheet's own Ctrl+, must not
+        // stay armed while hidden, or it makes the sequence ambiguous with the opener's).
+        for (int route = 0; route < 3; ++route) {
+            pressKey(ui.window, Qt::Key_Comma, Qt::ControlModifier);
+            QTRY_VERIFY2(dialog->property("opened").toBool(), qPrintable(QString::number(route)));
+            if (route == 0)
+                pressKey(ui.window, Qt::Key_Comma, Qt::ControlModifier);
+            else if (route == 1)
+                pressKey(ui.window, Qt::Key_Escape);
+            else
+                click(ui.window, named(ui.root, "preferencesCloseButton"));
+            QTRY_VERIFY2(!dialog->property("visible").toBool(), qPrintable(QString::number(route)));
+        }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #279: a reset for each setting away from its default and for its section, by keyboard
+    // and mouse, removing the lines and keeping the rest of config.toml; none for a setting
+    // the environment sets. "Open config file" creates a missing file from defaultsText()
+    // and hands it to the opener (a stub here), and says so when that fails.
+    void preferencesResetAndOpenConfig_data() {
+        preferencesSheet_data();
+    }
+
+    void preferencesResetAndOpenConfig() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        const bool rtl = language == "ar";
+        const QByteArray savedEnv = qgetenv("CHITRA_ICLOUD_WRITES");
+        qputenv("CHITRA_ICLOUD_WRITES", "1");
+        const auto restoreEnv = qScopeGuard([&] {
+            if (savedEnv.isNull())
+                qunsetenv("CHITRA_ICLOUD_WRITES");
+            else
+                qputenv("CHITRA_ICLOUD_WRITES", savedEnv);
+        });
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init(QString::fromLatin1(QTest::currentDataTag()), language, light, seedMultiYearCatalog));
+        const QString configPath = ui.dir.filePath("config/chitra/config.toml");
+        const auto saved = [&] { QFile f(configPath); return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray(); };
+        {
+            QFile config(configPath);
+            QVERIFY(config.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QVERIFY(config.write("# mine\n[cache]\nlimit_gb = 12\nprepare_previews = false # off\n\n"
+                                 "# writes\n[icloud]\nwrites = false\n") > 0);
+        }
+        QTRY_COMPARE(ui.backend->cacheLimitGb(), 12);
+
+        pressKey(ui.window, Qt::Key_Comma, Qt::ControlModifier);
+        auto *dialog = ui.window->findChild<QObject *>("preferencesDialog");
+        QTRY_VERIFY(dialog && dialog->property("opened").toBool());
+        auto *sheet = named(ui.root, "preferencesSheet");
+        auto *sections = named(ui.root, "preferencesSections");
+        QTRY_VERIFY(sections->hasActiveFocus());
+        settle(ui.window);
+        auto *resetLimit = named(ui.root, "settingReset_cache.limit_gb");
+        auto *resetPreviews = named(ui.root, "settingReset_cache.prepare_previews");
+        auto *resetSection = named(ui.root, "preferencesResetSection");
+        auto *previews = named(ui.root, "settingToggle_cache.prepare_previews");
+        auto *autoBox = named(ui.root, "settingAuto_cache.limit_gb");
+        QVERIFY(resetLimit && resetPreviews && resetSection && previews && autoBox);
+        QTRY_VERIFY(resetLimit->isVisible());
+        QVERIFY(resetPreviews->isVisible());
+        QVERIFY(resetSection->isVisible());
+        // Between the title and the control, mirrored in RTL.
+        QCOMPARE(resetPreviews->mapToScene(QPointF()).x() < previews->mapToScene(QPointF()).x(), !rtl);
+        auto *resetIface = QAccessible::queryAccessibleInterface(resetPreviews);
+        QVERIFY(resetIface);
+        QCOMPARE(resetIface->role(), QAccessible::Button);
+        QCOMPARE(resetIface->text(QAccessible::Name), QString("Reset Prepare previews in the background to its default"));
+        QVERIFY(ui.snapshot("preferences-reset"));
+
+        // Keyboard: back from the switch to its reset; Space resets it, the line goes, the
+        // rest stays, the switch has the focus, and the restart label still says when.
+        previews->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Backtab, Qt::ShiftModifier);
+        QTRY_VERIFY(resetPreviews->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Space);
+        QTRY_COMPARE(saved(), QByteArray("# mine\n[cache]\nlimit_gb = 12\n\n# writes\n[icloud]\nwrites = false\n"));
+        QTRY_VERIFY(previews->property("on").toBool());
+        QVERIFY(!resetPreviews->isVisible());
+        QVERIFY(previews->hasActiveFocus());
+        QVERIFY(named(ui.root, "settingRestartNote_cache.prepare_previews")->isVisible());
+
+        // Mouse: the cache limit is back to Auto at once.
+        click(ui.window, resetLimit);
+        QTRY_COMPARE(ui.backend->cacheLimitGb(), 0);
+        QTRY_VERIFY(autoBox->property("on").toBool());
+        QTRY_COMPARE(saved(), QByteArray("# mine\n[cache]\n\n# writes\n[icloud]\nwrites = false\n"));
+        QVERIFY(!resetLimit->isVisible());
+        QVERIFY(!resetSection->isVisible()); // nothing left to reset here
+
+        // The section's reset, by keyboard: first after the sections, Return resets them all
+        // and the focus goes to the first setting.
+        click(ui.window, previews);
+        click(ui.window, autoBox);
+        QTRY_VERIFY(saved().contains("prepare_previews = false"));
+        QTRY_VERIFY(saved().contains("limit_gb = "));
+        QTRY_VERIFY(resetSection->isVisible());
+        sections->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Tab);
+        QTRY_VERIFY(resetSection->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE(saved(), QByteArray("# mine\n[cache]\n\n# writes\n[icloud]\nwrites = false\n"));
+        QTRY_COMPARE(ui.backend->cacheLimitGb(), 0);
+        QVERIFY(!resetSection->isVisible());
+        QTRY_VERIFY(autoBox->hasActiveFocus());
+        QVERIFY(dialog->property("opened").toBool()); // Return didn't close the sheet
+
+        // iCloud: the environment sets writes, so neither it nor the section offers a reset.
+        click(ui.window, named(ui.root, "preferencesSection_icloud"));
+        QTRY_COMPARE(sheet->property("sectionIndex").toInt(), 1);
+        settle(ui.window);
+        QVERIFY(named(ui.root, "settingLockedNote_icloud.writes")->isVisible());
+        QVERIFY(!named(ui.root, "settingReset_icloud.writes")->isVisible());
+        QVERIFY(!resetSection->isVisible());
+
+        // Open config file, with none there: created from defaultsText(), then opened.
+        QVERIFY(QFile::remove(configPath));
+        auto *openButton = named(ui.root, "preferencesOpenConfig");
+        auto *footer = named(ui.root, "preferencesFooterNote");
+        QVERIFY(openButton && footer);
+        const QString footerText = footer->property("text").toString();
+        click(ui.window, openButton);
+        QTRY_COMPARE(ui.openedUrls.size(), 1);
+        QCOMPARE(ui.openedUrls.first(), QUrl::fromLocalFile(configPath));
+        QCOMPARE(QString::fromUtf8(saved()), chitra::config::defaultsText());
+        // By keyboard, with no app to take it: the footer says so until the sheet closes.
+        ui.openerWorks = false;
+        openButton->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY2(footer->property("text").toString().contains("Couldn't open " + configPath),
+                     qPrintable(footer->property("text").toString()));
+        QCOMPARE(ui.openedUrls.size(), 2);
+        QCOMPARE(QString::fromUtf8(saved()), chitra::config::defaultsText());
+        QVERIFY(ui.snapshot("preferences-open-failed"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        pressKey(ui.window, Qt::Key_Comma, Qt::ControlModifier);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QCOMPARE(footer->property("text").toString(), footerText);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
@@ -3104,7 +3402,7 @@ private slots:
         })));
         settle(ui.window);
         const QPoint centre = thumb->mapToScene(QPointF(thumb->width() / 2, thumb->height() / 2)).toPoint();
-        const QImage frame = ui.window->grabWindow();
+        const QImage frame = grabScene(ui.window);
         const QColor seen = frame.pixelColor(qRound(centre.x() * frame.devicePixelRatio()), qRound(centre.y() * frame.devicePixelRatio()));
         QVERIFY2(seen.red() > 180 && seen.green() < 80 && seen.blue() < 80, qPrintable(seen.name()));
 
@@ -3370,7 +3668,7 @@ private slots:
         QVERIFY(heartFrame.wait(1500));
         auto *heartBackground = qobject_cast<QQuickItem *>(heart->property("background").value<QObject *>());
         QVERIFY(heartBackground);
-        const QImage heartPixels = ui.window->grabWindow();
+        const QImage heartPixels = grabScene(ui.window);
         const qreal dpr = heartPixels.devicePixelRatio();
         const QRectF scene = heartBackground->mapRectToScene(heartBackground->boundingRect());
         const QRect border = QRectF(scene.topLeft() * dpr, scene.size() * dpr).toAlignedRect();
@@ -3613,7 +3911,7 @@ private slots:
             if (!glyph || !glyph->isVisible())
                 return {};
             const QRect rect = glyph->mapRectToScene(glyph->boundingRect()).toAlignedRect();
-            return ui.window->grabWindow().copy(rect);
+            return cropScene(grabScene(ui.window), rect);
         };
         QTRY_VERIFY(named(vidTile, "tileMediaGlyph"));
         QCOMPARE(named(vidTile, "tileMediaGlyph")->property("text").toString(), QString(QChar(0xe001)));
@@ -4193,7 +4491,7 @@ private slots:
         QTRY_VERIFY(preview->property("hasPreview").toBool());
         ui.window->update();
         QTest::qWait(50);
-        const QImage frame = ui.window->grabWindow();
+        const QImage frame = grabScene(ui.window);
         const QPointF point = hero->mapToScene(QPointF(hero->width() / 2, hero->height() / 2));
         const QPoint pixel = (point * frame.devicePixelRatio()).toPoint();
         QVERIFY(frame.rect().contains(pixel));
@@ -4493,7 +4791,7 @@ private slots:
             QVERIFY(output);
             const QPointF center = output->mapToScene(QPointF(output->width() / 2, output->height() / 2));
             QTRY_VERIFY_WITH_TIMEOUT(([&] {
-                const QImage frame = ui.window->grabWindow();
+                const QImage frame = grabScene(ui.window);
                 return isGreenPixel(frame.pixelColor((center * frame.devicePixelRatio()).toPoint()));
             })(), 5000);
             QVERIFY(ui.snapshot("first-frame"));
@@ -4707,7 +5005,7 @@ private slots:
         const QPoint stillEdge = zoom->mapToScene(QPointF(zoom->property("originX").toReal() + 8 * fit,
                                                           zoom->property("originY").toReal() + 30 * fit)).toPoint();
         auto pixel = [&](const QPoint &at) {
-            const QImage frame = ui.window->grabWindow();
+            const QImage frame = grabScene(ui.window);
             return frame.pixelColor(at * frame.devicePixelRatio());
         };
         auto isStill = [](const QColor &c) { return c.green() > 110 && c.red() < 80 && c.blue() < 120; };
@@ -4919,7 +5217,7 @@ private slots:
             buttons << b;
         }
         settle(ui.window);
-        const QImage frame = ui.window->grabWindow();
+        const QImage frame = grabScene(ui.window);
         const qreal dpr = frame.devicePixelRatio();
         for (int i = 0; i < buttons.size(); ++i) {
             QQuickItem *b = buttons[i];
@@ -5049,10 +5347,12 @@ private slots:
             return count > 0;
         };
         QTRY_VERIFY(settled());
-        const QPointF sampleLocal(surface->width() / 2, surface->height() / 3);
+        // Off the centre column: an odd-width map centres a tile edge exactly on x = width / 2, where
+        // adjacent tiles round apart and leave a one-pixel seam (#298) that this test is not about.
+        const QPointF sampleLocal(surface->width() / 3, surface->height() / 3);
         const QPointF sampleScene = surface->mapToScene(sampleLocal);
         const auto pixel = [&] {
-            const QImage frame = ui.window->grabWindow();
+            const QImage frame = grabScene(ui.window);
             return frame.pixelColor((sampleScene * frame.devicePixelRatio()).toPoint());
         };
         QCOMPARE(pixel(), QColor("#208050"));
@@ -5099,7 +5399,7 @@ private slots:
         QCOMPARE(map->zoom(), 2.0);
         QTRY_VERIFY(!tiles->pending.isEmpty());
         const QPointF rightEdge = surface->mapToScene(QPointF(1023, surface->height() / 2));
-        const QImage transition = ui.window->grabWindow();
+        const QImage transition = grabScene(ui.window);
         QCOMPARE(transition.pixelColor((rightEdge * transition.devicePixelRatio()).toPoint()), QColor("#208050"));
         tiles->release();
         QTRY_VERIFY(settled());
@@ -5138,7 +5438,7 @@ private slots:
             QTest::mouseMove(ui.window, north ? bottom : top);
             QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, north ? bottom : top);
             QTRY_VERIFY(ready());
-            const QImage frame = ui.window->grabWindow();
+            const QImage frame = grabScene(ui.window);
             QCOMPARE(frame.pixelColor((QPointF(top) * frame.devicePixelRatio()).toPoint()), QColor("#208050"));
             QCOMPARE(frame.pixelColor((QPointF(bottom) * frame.devicePixelRatio()).toPoint()), QColor("#208050"));
         }
@@ -5153,6 +5453,7 @@ private slots:
         QFETCH(QString, language);
         QFETCH(bool, light);
         UiHarness ui;
+        ui.hyprlandTouchpadScrollFactor = 0.4;
         QVERIFY(ui.init("map-filmstrip-" + QString::fromLatin1(QTest::currentDataTag()), language, light,
                         [](const QString &dataDir, const QString &rootDir) {
             chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
@@ -5256,7 +5557,7 @@ private slots:
         QVERIFY(viewer);
         QTRY_COMPARE(viewer->property("status").toInt(), 1);
         const auto green = [&] {
-            const QImage frame = ui.window->grabWindow();
+            const QImage frame = grabScene(ui.window);
             const QPoint point = (viewer->mapToScene(QPointF(viewer->width() / 2, viewer->height() / 2))
                                   * frame.devicePixelRatio()).toPoint();
             return frame.rect().contains(point) && isGreenPixel(frame.pixelColor(point));
@@ -5369,10 +5670,11 @@ private slots:
         QVERIFY(viewport != nullptr);
         const double viewportHeightBeforeDrawer = viewport->height();
         {
-            const QImage frame = ui.window->grabWindow();
+            const QImage frame = grabScene(ui.window);
             const QPointF vpTopLeft = viewport->mapToScene(QPointF(0, 0));
-            const QRect vpRect(int(vpTopLeft.x()), int(vpTopLeft.y()),
-                               int(viewport->width()), int(viewport->height()));
+            const qreal dpr = frame.devicePixelRatio();
+            const QRect vpRect(int(vpTopLeft.x() * dpr), int(vpTopLeft.y() * dpr),
+                               int(viewport->width() * dpr), int(viewport->height() * dpr));
             const QRect clamped = vpRect.intersected(frame.rect());
             int oceanHits = 0;
             int landHits = 0;
@@ -5513,10 +5815,11 @@ private slots:
         })(), 10000);
 
         auto *viewport = named(ui.root, "mapViewport");
-        const QImage frame = ui.window->grabWindow();
+        const QImage frame = grabScene(ui.window);
         const QPointF vpTopLeft = viewport->mapToScene(QPointF(0, 0));
-        const QRect clamped = QRect(int(vpTopLeft.x()), int(vpTopLeft.y()),
-                                    int(viewport->width()), int(viewport->height())).intersected(frame.rect());
+        const qreal dpr = frame.devicePixelRatio();
+        const QRect clamped = QRect(int(vpTopLeft.x() * dpr), int(vpTopLeft.y() * dpr),
+                                    int(viewport->width() * dpr), int(viewport->height() * dpr)).intersected(frame.rect());
         int oceanHits = 0;
         int landHits = 0;
         const QColor expectedOcean("#C6D8E9");
@@ -5880,6 +6183,7 @@ private slots:
     //      top bound holds.
     void touchpadScrollIsPreciseAndCoasts() {
         UiHarness ui;
+        ui.hyprlandTouchpadScrollFactor = 0.4;
         QVERIFY(ui.init("touchpad-scroll", "en", false, seedMultiYearCatalog));
         auto *grid = named(ui.root, "gridList");
         QVERIFY(grid);
@@ -5955,6 +6259,51 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // 13b'. The touchpad gain undoes a Hyprland scroll_factor below 1 (Omarchy sets 0.4)
+    //       and nothing else: on stock Hyprland and other desktops touchpad deltas arrive
+    //       unscaled, and a 3x gain made them scroll ~3x too fast (#182). The mouse wheel
+    //       moves the same distance everywhere.
+    void touchpadGainFollowsHyprlandScrollFactor_data() {
+        QTest::addColumn<qreal>("factor");
+        QTest::addColumn<qreal>("expected");
+        // 20 events of a quarter compositor pixel each.
+        QTest::newRow("omarchy-0.4") << 0.4 << 15.0;
+        QTest::newRow("hyprland-0.5") << 0.5 << 12.0;
+        QTest::newRow("hyprland-1.5") << 1.5 << 5.0;
+        QTest::newRow("no-hyprland") << 0.0 << 5.0;
+    }
+
+    void touchpadGainFollowsHyprlandScrollFactor() {
+        QFETCH(qreal, factor);
+        QFETCH(qreal, expected);
+        UiHarness ui;
+        ui.hyprlandTouchpadScrollFactor = factor;
+        QVERIFY(ui.init("touchpad-gain", "en", false, seedMultiYearCatalog));
+        auto *grid = named(ui.root, "gridList");
+        QVERIFY(grid);
+        auto *scroller = grid->findChild<QObject *>("gridWheelScroller");
+        QVERIFY(scroller);
+        QTRY_VERIFY(grid->property("count").toInt() > 50);
+        settle(ui.window);
+        const QPointF at = grid->mapToScene(QPointF(grid->width() / 2, grid->height() / 2));
+        auto y = [grid] { return grid->property("contentY").toReal(); };
+
+        // Slow enough that the speed boost never starts and nothing coasts.
+        const qreal y0 = y();
+        touchpadScroll(ui.window, at, -3, 20, 8);
+        QVERIFY2(qAbs((y() - y0) - expected) <= 1.0,
+                 qPrintable(QStringLiteral("20 quarter-pixel steps moved %1 px, expected %2").arg(y() - y0).arg(expected)));
+        QVERIFY(!scroller->property("coasting").toBool());
+
+        // One slow notch eases exactly pixelsPerNotch, whatever the touchpad factor.
+        const qreal y1 = y();
+        waylandWheel(ui.window, grid, -1);
+        QTRY_VERIFY(!scroller->property("easing").toBool());
+        QVERIFY2(qAbs((y() - y1) - 140.0) <= 0.5,
+                 qPrintable(QStringLiteral("a wheel notch moved %1 px, expected 140").arg(y() - y1)));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // 13c. Regression for #179: scrolling up to the top of a variable-height ListView
     //      when originY is still a negative estimate (before row 0 is built). Clamping
     //      once before writing contentY writes the stale negative originY; when Qt
@@ -5962,6 +6311,7 @@ private slots:
     //      negative, leaving a blank gap above the newest photos.
     void scrollUpToTopClampsWhenOriginRebases() {
         UiHarness ui;
+        ui.hyprlandTouchpadScrollFactor = 0.4;
         QVERIFY(ui.init("top-bound-origin-rebase", "en", false, seedMultiYearCatalog));
         auto *grid = named(ui.root, "gridList");
         QVERIFY(grid);
@@ -6069,6 +6419,7 @@ private slots:
     //      after lift, slow-touch stop, clean bounds clamping, and clickable scrolled albums.
     void sidebarTouchpadAndWheelScroll() {
         UiHarness ui;
+        ui.hyprlandTouchpadScrollFactor = 0.4;
         QVERIFY(ui.init("sidebar-scroll", "en", false, [](const QString &dataDir, const QString &rootDir) {
             const QString cacheDir = QDir(rootDir).filePath("cache");
             QDir().mkpath(cacheDir);
@@ -6311,6 +6662,7 @@ private slots:
     //      swipes track sub-pixel steps and coast smoothly there too.
     void infoPanelTouchpadScroll() {
         UiHarness ui;
+        ui.hyprlandTouchpadScrollFactor = 0.4;
         QVERIFY(ui.init("info-scroll", "en", false, [](const QString &dataDir, const QString &rootDir) {
             if (!seedInfoCatalog(dataDir, rootDir))
                 return false;
@@ -6368,6 +6720,7 @@ private slots:
     //      the photo grid behind it untouched, and stop active motion when closed.
     void helpOverlayTouchpadAndWheelScroll() {
         UiHarness ui;
+        ui.hyprlandTouchpadScrollFactor = 0.4;
         QVERIFY(ui.init("help-scroll", "en", false, seedMultiYearCatalog));
         ui.window->resize(QSize(900, 400));
         QTRY_COMPARE(ui.window->size(), QSize(900, 400));
@@ -6504,6 +6857,182 @@ private slots:
         QTRY_VERIFY(grid->property("contentY").toReal() > openedY);
         pressKey(ui.window, Qt::Key_Home);
         ui.verifyTileRenderedColor("icloud|2026-12-0", isGreenPixel, "newest asset after returning");
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #49: a sustained wheel spin through photos with no thumbnail on disk asks for the rows
+    // on screen at viewport priority as it goes, not only once the wheel stops (the 120 ms
+    // timer used to restart on every frame of the ease). Requests stay throttled and cover
+    // one screen each, the view at rest gets its own, and nothing runs once it is idle.
+    void wheelSpinPrioritizesVisibleThumbnails() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        const QString sidecar = recordingSidecar(ui.dir.path());
+        QVERIFY(!sidecar.isEmpty());
+        QVERIFY(ui.init("wheel-spin-priority", "en", false, seedUncachedICloudYears, sidecar, true));
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        auto *grid = named(ui.root, "gridList");
+        QVERIFY(grid);
+        auto *scroller = grid->findChild<QObject *>("gridWheelScroller");
+        auto *timer = ui.window->findChild<QObject *>("viewportPrioTimer");
+        QVERIFY(scroller && timer);
+        QTRY_VERIFY(ui.visibleTile("icloud|2025-12-0"));
+        const auto highFetches = [&](const QList<QJsonObject> &cmds) {
+            return int(std::count_if(cmds.cbegin(), cmds.cend(), [](const QJsonObject &c) { return isThumbFetch(c, "high"); }));
+        };
+        QTRY_VERIFY(highFetches(recordedCommands(sidecar)) > 0); // the first screen
+        QTRY_VERIFY(!timer->property("running").toBool());
+        const int columns = ui.backend->rowModel()->columns();
+        const qreal tile = ui.visibleTile("icloud|2025-12-0")->height();
+        const int perScreen = (qCeil(grid->height() / tile) + 2) * columns;
+
+        const int before = int(recordedCommands(sidecar).size());
+        const qreal startY = grid->property("contentY").toReal();
+        QElapsedTimer spin;
+        spin.start();
+        for (int i = 0; i < 40; ++i) {
+            waylandWheel(ui.window, grid, -1, 40);
+            QTest::qWait(40);
+        }
+        const qint64 spinMs = spin.elapsed();
+        QVERIFY2(scroller->property("easing").toBool(), "the view must still be moving when the spin is measured");
+        QVERIFY2(grid->property("contentY").toReal() - startY > 5 * grid->height(),
+                 "the spin must cover several screens of uncached photos");
+        const int duringEnd = int(recordedCommands(sidecar).size());
+        QTRY_VERIFY(!scroller->property("easing").toBool());
+        QTRY_VERIFY(!timer->property("running").toBool());
+        // The view at rest is prioritized.
+        QTRY_VERIFY(highFetches(recordedCommands(sidecar).mid(duringEnd)) > 0);
+        const QList<QJsonObject> all = recordedCommands(sidecar);
+        struct Counts { int high = 0, highIds = 0, maxHighIds = 0, normal = 0, cancels = 0, cancelIds = 0; };
+        const auto count = [&](int from, int to) {
+            Counts n;
+            for (const QJsonObject &c : all.mid(from, to - from)) {
+                const int ids = int(c.value("asset_ids").toArray().size());
+                if (isThumbFetch(c, "high")) {
+                    ++n.high;
+                    n.highIds += ids;
+                    n.maxHighIds = qMax(n.maxHighIds, ids);
+                } else if (isThumbFetch(c, "normal")) {
+                    ++n.normal;
+                } else if (isThumbCancel(c)) {
+                    ++n.cancels;
+                    n.cancelIds += ids;
+                }
+            }
+            return n;
+        };
+        const Counts during = count(before, duringEnd);
+        const Counts total = count(before, int(all.size()));
+        for (const auto &[label, n] : {std::pair{"while spinning", during}, std::pair{"spin to rest", total}})
+            qInfo("%s (%lld ms spin): %d viewport requests (%d ids, at most %d), %d background requests, "
+                  "%d cancels (%d ids)", label, spinMs, n.high, n.highIds, n.maxHighIds, n.normal, n.cancels, n.cancelIds);
+        // Healthy: one every ~120 ms (about 13 here). Broken: none until the wheel stops, or
+        // one per frame (~100).
+        QVERIFY2(during.high >= 3, qPrintable(QStringLiteral("only %1 viewport requests during a %2 ms spin")
+                                                  .arg(during.high).arg(spinMs)));
+        QVERIFY2(during.high <= spinMs / 60 + 2, qPrintable(QStringLiteral("%1 viewport requests during a %2 ms spin")
+                                                                .arg(during.high).arg(spinMs)));
+        QVERIFY2(total.maxHighIds <= perScreen, qPrintable(QStringLiteral("a viewport request asked for %1 photos; "
+                                                                          "a screen holds at most %2")
+                                                               .arg(total.maxHighIds).arg(perScreen)));
+
+        // The photos on screen at rest are what was asked for last.
+        const auto last = std::find_if(all.crbegin(), all.crend(), [](const QJsonObject &c) { return isThumbFetch(c, "high"); });
+        QSet<QString> asked;
+        for (const QJsonValue &id : last->value("asset_ids").toArray())
+            asked.insert(id.toString());
+        int onScreen = 0;
+        QStringList missed;
+        findItem(grid, [&](QQuickItem *i) {
+            const QString key = i->property("compositeKey").toString();
+            if (key.startsWith("icloud|") && inViewport(i, grid)) {
+                ++onScreen;
+                if (!asked.contains(key.mid(7)))
+                    missed << key;
+            }
+            return false;
+        });
+        QVERIFY2(missed.isEmpty(), qPrintable("on screen but not prioritized: " + missed.join(", ")));
+        QVERIFY(onScreen >= columns);
+
+        // Idle: no timer, no more commands.
+        const int settled = int(recordedCommands(sidecar).size());
+        QTest::qWait(500);
+        QCOMPARE(int(recordedCommands(sidecar).size()), settled);
+        QVERIFY(!timer->property("running").toBool());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // The viewport request covers the rows on screen even when the top or bottom probe of the
+    // view falls in the gap between two rows. A top probe in the gap used to fall back to row
+    // 0 and ask for every photo above the view at viewport priority; a bottom one, for 12 rows.
+    void viewportPriorityLooksPastRowGaps() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        const QString sidecar = recordingSidecar(ui.dir.path());
+        QVERIFY(!sidecar.isEmpty());
+        QVERIFY(ui.init("viewport-priority-gaps", "en", false, seedUncachedICloudYears, sidecar, true));
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        auto *grid = named(ui.root, "gridList");
+        auto *timer = ui.window->findChild<QObject *>("viewportPrioTimer");
+        QVERIFY(grid && timer);
+        auto *content = qvariant_cast<QQuickItem *>(grid->property("contentItem"));
+        QVERIFY(content);
+        QTRY_VERIFY(ui.visibleTile("icloud|2025-12-0"));
+        const qreal spacing = grid->property("spacing").toReal();
+        const int columns = ui.backend->rowModel()->columns();
+        const int perScreen = (qCeil(grid->height() / ui.visibleTile("icloud|2025-12-0")->height()) + 2) * columns;
+        const auto lastHighIds = [&](int from) {
+            QSet<QString> ids;
+            const QList<QJsonObject> cmds = recordedCommands(sidecar).mid(from);
+            for (auto it = cmds.crbegin(); it != cmds.crend(); ++it) {
+                if (isThumbFetch(*it, "high")) {
+                    for (const QJsonValue &id : it->value("asset_ids").toArray())
+                        ids.insert(id.toString());
+                    break;
+                }
+            }
+            return ids;
+        };
+        QTRY_VERIFY(!lastHighIds(0).isEmpty());
+        grid->setProperty("contentY", 20 * grid->height()); // a few years down
+        QTRY_VERIFY(!timer->property("running").toBool());
+
+        for (const bool top : {true, false}) {
+            // A row in the middle of the view; rest the probe 2 px below its bottom edge.
+            QQuickItem *row = nullptr;
+            const qreal mid = grid->property("contentY").toReal() + grid->height() / 2;
+            for (QQuickItem *child : content->childItems()) {
+                if (child->isVisible() && child->y() <= mid && child->y() + child->height() > mid)
+                    row = child;
+            }
+            QVERIFY(row);
+            const qreal gapY = row->y() + row->height() + 2;
+            QVERIFY(spacing > 2);
+            const int from = int(recordedCommands(sidecar).size());
+            grid->setProperty("contentY", top ? gapY - 8 : gapY + 8 - grid->height());
+            QTRY_VERIFY(!timer->property("running").toBool());
+            QTRY_VERIFY(!lastHighIds(from).isEmpty());
+            const QSet<QString> asked = lastHighIds(from);
+            QVERIFY2(asked.size() <= perScreen, qPrintable(QStringLiteral("%1 probe in a gap: asked for %2 photos, a "
+                                                                          "screen holds at most %3")
+                                                               .arg(top ? "top" : "bottom").arg(asked.size()).arg(perScreen)));
+            QStringList missed;
+            findItem(grid, [&](QQuickItem *i) {
+                const QString key = i->property("compositeKey").toString();
+                if (key.startsWith("icloud|") && inViewport(i, grid) && !asked.contains(key.mid(7)))
+                    missed << key;
+                return false;
+            });
+            QVERIFY2(missed.isEmpty(), qPrintable("on screen but not prioritized: " + missed.join(", ")));
+        }
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
@@ -6826,7 +7355,7 @@ private slots:
         auto *image = coverImage("sharedAlbum_0");
         QVERIFY(image != nullptr);
         auto coverPixel = [&] {
-            const QImage frame = ui.window->grabWindow();
+            const QImage frame = grabScene(ui.window);
             const QPoint sample = (image->mapToScene(QPointF(image->width() / 2, image->height() / 2))
                                    * frame.devicePixelRatio()).toPoint();
             return frame.rect().contains(sample) ? frame.pixelColor(sample) : QColor();
@@ -7115,7 +7644,7 @@ private slots:
         // Share of the map that is bare placeholder, i.e. has no tile drawn over it.
         const QColor placeholder(ui.theme->colors().value("selection").toString());
         const auto blankShare = [&] {
-            const QImage frame = ui.window->grabWindow();
+            const QImage frame = grabScene(ui.window);
             const QRectF r = map->mapRectToScene(QRectF(0, 0, map->width(), map->height()));
             int blank = 0, total = 0;
             for (qreal x = r.left() + 8; x < r.right() - 8; x += 12) {
@@ -7128,7 +7657,7 @@ private slots:
             return double(blank) / total;
         };
         QTRY_VERIFY(blankShare() < 0.5);
-        const QImage lisbon = ui.window->grabWindow().copy(map->mapRectToScene(map->boundingRect()).toRect());
+        const QImage lisbon = cropScene(grabScene(ui.window), map->mapRectToScene(map->boundingRect()).toRect());
 
         // Two photos away, so its details were not read ahead.
         QVERIFY(!ui.backend->info()->isCached("icloud|info-2"));
@@ -7142,7 +7671,7 @@ private slots:
         while (!arrived && timer.elapsed() < 5000) {
             QVERIFY2(mapVisibility.isEmpty(), "the map collapsed between two photos that both have a location");
             QVERIFY2(blankShare() < 0.5, "the map went blank between two photos");
-            const QImage now = ui.window->grabWindow().copy(map->mapRectToScene(map->boundingRect()).toRect());
+            const QImage now = cropScene(grabScene(ui.window), map->mapRectToScene(map->boundingRect()).toRect());
             arrived = title->property("text").toString() != QStringLiteral("Lisbon") && now != lisbon;
             QCoreApplication::processEvents();
         }
@@ -7207,7 +7736,8 @@ private slots:
         }
         const auto centreColor = [&] {
             const QPointF p = zoom->mapToScene(QPointF(zoom->width() / 2, zoom->height() / 2));
-            return ui.window->grabWindow().pixelColor((p * ui.window->devicePixelRatio()).toPoint());
+            const QImage frame = grabScene(ui.window);
+            return frame.pixelColor((p * frame.devicePixelRatio()).toPoint());
         };
         for (int i = 1; i < colors.size(); ++i) {
             QTest::keyClick(ui.window, Qt::Key_Right);
@@ -7216,6 +7746,122 @@ private slots:
             settle(ui.window);
             QCOMPARE(centreColor().rgb(), colors.at(i).rgb());
         }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // The drawer's map asks only for the tiles around the photo's real position: never a tile for a
+    // position that is half old, half new while a switch updates the origin one axis at a time.
+    void infoDrawerMapRequestsOnlyTilesAroundThePhoto() {
+        UiHarness ui;
+        QVERIFY(ui.init("info-map-tiles", "en", false, [](const QString &dataDir, const QString &rootDir) {
+            if (!seedInfoCatalog(dataDir, rootDir))
+                return false;
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            return db.open() && db.setAssetLocation("icloud", "info-2", 35.6762, 139.6503);
+        }));
+        ui.backend->detachMapTileProvider();
+        ui.engine.removeImageProvider("maptile");
+        auto *tiles = new RecordingMapTiles;
+        ui.engine.addImageProvider("maptile", tiles);
+
+        click(ui.window, ui.visibleTile("icloud|info-0"));
+        ui.backend->info()->toggle();
+        QTRY_VERIFY(named(ui.root, "infoPanel"));
+        auto *drawer = named(ui.root, "infoPanel");
+        auto *gps = named(drawer, "infoGps");
+        auto *map = named(drawer, "infoMap");
+        QVERIFY(gps && map);
+        const auto gpsText = [&] { return gps->property("text").toString(); };
+        QTRY_VERIFY(map->isVisible());
+        const QString lisbonGps = gpsText();
+        QTRY_VERIFY(map->isVisible() && map->width() > 200);
+
+        // Where a spot sits on the zoom 11 world, relative to the map item's top left.
+        const int n = 2048;
+        const auto originOf = [&](double lat, double lon) {
+            const double rad = lat * M_PI / 180;
+            return QPointF((lon + 180) / 360 * n * 256 - map->width() / 2,
+                           (1 - std::log(std::tan(rad) + 1 / std::cos(rad)) / M_PI) / 2 * n * 256 - map->height() / 2);
+        };
+        // The tiles the drawer draws for a spot: 3 x 2 around it, those in view.
+        const auto expectedAround = [&](double lat, double lon) {
+            const QPointF o = originOf(lat, lon);
+            QSet<QString> ids;
+            for (int i = 0; i < 6; ++i) {
+                const int tx = int(std::floor(o.x() / 256)) + i % 3;
+                const int ty = int(std::floor(o.y() / 256)) + i / 3;
+                if (ty >= 0 && ty < n && tx * 256 - o.x() < map->width())
+                    ids.insert(QStringLiteral("dark/11/%1/%2").arg(((tx % n) + n) % n).arg(ty));
+            }
+            return ids;
+        };
+        // The colour drawn a little off the photo's own spot, clear of the marker dot.
+        const auto colorNear = [&](double lat, double lon) {
+            const QPointF world = originOf(lat, lon) + QPointF(map->width() / 2 + 40, map->height() / 2 + 20);
+            return RecordingMapTiles::colorOf(int(std::floor(world.x() / 256)) % n, int(std::floor(world.y() / 256)));
+        };
+        const auto drawnColor = [&] {
+            const QImage frame = grabScene(ui.window);
+            const QPointF at = map->mapToScene(QPointF(map->width() / 2 + 40, map->height() / 2 + 20));
+            return frame.pixelColor((at * frame.devicePixelRatio()).toPoint());
+        };
+        const QSet<QString> lisbon = expectedAround(38.7139, -9.1334);
+        const QSet<QString> tokyo = expectedAround(35.6762, 139.6503);
+        QCOMPARE(lisbon.size(), 4);
+        QCOMPARE(tokyo.size(), 4);
+        const auto requestedSet = [&] {
+            const QStringList all = tiles->requests();
+            return QSet<QString>(all.begin(), all.end());
+        };
+        // Every tile image has finished loading, so every request this switch makes has been made.
+        const std::function<int(QQuickItem *)> loadingTiles = [&](QQuickItem *item) {
+            int loading = 0;
+            for (auto *child : item->childItems()) {
+                if (child->inherits("QQuickImage") && child->property("status").toInt() == 2) // Image.Loading
+                    ++loading;
+                loading += loadingTiles(child);
+            }
+            return loading;
+        };
+        const auto tilesLoaded = [&] {
+            return loadingTiles(map) == 0 && !tiles->requests().isEmpty();
+        };
+
+        // Opening the map requests the 4 tiles around Lisbon, each once.
+        QTRY_VERIFY(tilesLoaded());
+        QCOMPARE(requestedSet(), lisbon);
+        QCOMPARE(tiles->requests().size(), lisbon.size());
+        QTRY_COMPARE(drawnColor(), colorNear(38.7139, -9.1334));
+
+        // One switch to Tokyo: exactly the 4 tiles around Tokyo, none for a half-moved position.
+        tiles->clear();
+        click(ui.window, ui.visibleTile("icloud|info-2"));
+        QTRY_VERIFY(gpsText() != lisbonGps);
+        QTRY_VERIFY(tilesLoaded());
+        QCOMPARE(requestedSet(), tokyo);
+        QCOMPARE(tiles->requests().size(), tokyo.size());
+        QTRY_COMPARE(drawnColor(), colorNear(35.6762, 139.6503));
+
+        // Quick switches through a photo without a location and back: only ever tiles around a
+        // real position, and the last map drawn is the right one.
+        tiles->clear();
+        click(ui.window, ui.visibleTile("icloud|info-1"));
+        click(ui.window, ui.visibleTile("icloud|info-0"));
+        click(ui.window, ui.visibleTile("icloud|info-2"));
+        click(ui.window, ui.visibleTile("icloud|info-1"));
+        QTRY_VERIFY(!map->isVisible());
+        click(ui.window, ui.visibleTile("icloud|info-0"));
+        QTRY_COMPARE(gpsText(), lisbonGps);
+        QTRY_VERIFY(map->isVisible());
+        QTRY_VERIFY(tilesLoaded());
+        QTRY_COMPARE(drawnColor(), colorNear(38.7139, -9.1334));
+        // The log is not cleared here: a request still being dispatched by the image-reader thread
+        // for an earlier switch could land after a clear. Over the whole run, every request is for
+        // a tile around Lisbon or Tokyo, and Lisbon's tiles were all asked for.
+        const QSet<QString> allowed = QSet<QString>(lisbon).unite(tokyo);
+        QVERIFY2(allowed.contains(requestedSet()),
+                 qPrintable("unexpected tiles: " + QSet<QString>(requestedSet()).subtract(allowed).values().join(' ')));
+        QVERIFY(requestedSet().contains(lisbon));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
@@ -7287,9 +7933,9 @@ private slots:
                     const qreal left = (zoom->width() - 600 * fit) / 2;
                     const qreal top = (zoom->height() - 800 * fit) / 2;
                     const QPointF p = zoom->mapToScene(QPointF(left + 300 * fit, top + y * fit));
-                    const QImage frame = ui.window->grabWindow();
+                    const QImage frame = grabScene(ui.window);
                     // Offscreen grabs contain physical pixels but can carry a DPR tag of 1.
-                    const QPoint pixel = (p * ui.window->devicePixelRatio()).toPoint();
+                    const QPoint pixel = (p * frame.devicePixelRatio()).toPoint();
                     return frame.rect().contains(pixel) && isGreenPixel(frame.pixelColor(pixel));
                 })());
             }
@@ -7429,6 +8075,12 @@ private slots:
             const qreal oy = zoom->property("originY").toReal();
             return zoom->mapToScene(QPointF(ox + cx * s, oy + cy * s)).toPoint();
         };
+        // Unrounded: whole scene points are a whole texel off the centre once a texel is ~1 DIP.
+        const auto exactSceneFor = [&](qreal cx, qreal cy) {
+            const qreal s = zoom->property("zoomScale").toReal();
+            return zoom->mapToScene(QPointF(zoom->property("originX").toReal() + cx * s,
+                                            zoom->property("originY").toReal() + cy * s));
+        };
         const auto contentAt = [&](const QPoint &scene) {
             const QPointF local = zoom->mapFromScene(scene);
             const qreal s = zoom->property("zoomScale").toReal();
@@ -7436,10 +8088,10 @@ private slots:
             const qreal oy = zoom->property("originY").toReal();
             return QPointF((local.x() - ox) / s, (local.y() - oy) / s);
         };
-        const auto pixelAt = [&](const QPoint &scene) {
+        const auto pixelAt = [&](const QPointF &scene) {
             ui.window->update();
-            const QImage frame = ui.window->grabWindow();
-            const QPoint px = (QPointF(scene) * frame.devicePixelRatio()).toPoint();
+            const QImage frame = grabScene(ui.window);
+            const QPoint px = (scene * frame.devicePixelRatio()).toPoint();
             return frame.rect().contains(px) ? frame.pixelColor(px) : QColor();
         };
 
@@ -7497,6 +8149,8 @@ private slots:
 
         pressKey(ui.window, Qt::Key_1);
         QTRY_VERIFY(zoom->property("userZoomed").toBool());
+        // userZoomed turns true when the glide starts; pan from the settled 1:1 view, not mid-glide.
+        QTRY_VERIFY(!zoom->property("zoomAnimating").toBool());
         const qreal ox = zoom->property("originX").toReal();
         const QPoint dragEnd = pressAndDrag(ui.window, zoom, QPoint(60, -30));
         QVERIFY(!ui.backend->dragOutPreparing());
@@ -7551,8 +8205,8 @@ private slots:
         // The detail is filtered smoothly (nearest-neighbour turned a zoom into blocks), so a
         // one-pixel checker blends a little at a screen pixel off the texel centre. A detail
         // misplaced by a source pixel would swap dark and light outright.
-        const QColor dark = pixelAt(sceneFor(1000.5, 800.5));
-        const QColor light = pixelAt(sceneFor(1001.5, 800.5));
+        const QColor dark = pixelAt(exactSceneFor(1000.5, 800.5));
+        const QColor light = pixelAt(exactSceneFor(1001.5, 800.5));
         QVERIFY2(dark.red() < 70 && light.red() > 170,
                  qPrintable(QStringLiteral("detail pixels %1 / %2").arg(dark.name(), light.name())));
         {
@@ -7785,8 +8439,8 @@ private slots:
         QVERIFY(!named(ui.root, "viewerOriginalStatus"));
 
         auto pixelAtScene = [&](const QPointF &pt) {
-            const QImage frame = ui.window->grabWindow();
-            return frame.pixelColor((pt * ui.window->devicePixelRatio()).toPoint());
+            const QImage frame = grabScene(ui.window);
+            return frame.pixelColor((pt * frame.devicePixelRatio()).toPoint());
         };
         auto assertNoCenteredSpinner = [&] {
             const QRectF cRect = canvas->mapRectToScene(canvas->boundingRect());
@@ -8070,8 +8724,8 @@ private slots:
         QVERIFY(canvas && zoom && pill && label && spinner && liveBtn && zoomLabel);
 
         auto pixelAtScene = [&](const QPointF &pt) {
-            const QImage frame = ui.window->grabWindow();
-            return frame.pixelColor((pt * ui.window->devicePixelRatio()).toPoint());
+            const QImage frame = grabScene(ui.window);
+            return frame.pixelColor((pt * frame.devicePixelRatio()).toPoint());
         };
 
         // 1. Video download: retained blue still, bottom-trailing corner ABOVE controls band.
@@ -8226,8 +8880,8 @@ private slots:
 
             auto pixelAtCenter = [&] {
                 const QPointF center = zoom->mapToScene(QPointF(zoom->width() / 2, zoom->height() / 2));
-                const QImage frame = ui.window->grabWindow();
-                return frame.pixelColor((center * ui.window->devicePixelRatio()).toPoint());
+                const QImage frame = grabScene(ui.window);
+                return frame.pixelColor((center * frame.devicePixelRatio()).toPoint());
             };
 
             QTRY_VERIFY(ui.visibleTile("icloud|corrupt"));
@@ -8526,8 +9180,8 @@ private slots:
 
         auto pixelAtCenter = [&] {
             const QPointF center = zoom->mapToScene(QPointF(zoom->width() / 2, zoom->height() / 2));
-            const QImage frame = ui.window->grabWindow();
-            return frame.pixelColor((center * ui.window->devicePixelRatio()).toPoint());
+            const QImage frame = grabScene(ui.window);
+            return frame.pixelColor((center * frame.devicePixelRatio()).toPoint());
         };
 
         // Open slow-a -> wait until corner pill is shown -> step to cached-b.

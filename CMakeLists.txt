@@ -122,6 +122,18 @@ target_link_libraries(chitra_ui_tests PRIVATE chitra_core Qt6::Test Qt6::QuickTe
 add_dependencies(chitra_ui_tests chitra_demo)
 chitra_qt_test(chitra_ui_tests)
 set_tests_properties(chitra_ui_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+# The same suite's pixel-sampling tests on a 2x display (the whole suite takes ~2 min more than
+# this subset). Their capture-to-pixel maths must not assume a 1:1 backing buffer.
+add_test(NAME chitra_ui_tests_hidpi
+  COMMAND chitra_ui_tests -o -,txt -o "${CHITRA_TEST_REPORTS}/chitra_ui_tests_hidpi.xml,junitxml"
+    delayedGridThumbnailKeepsPlaceholderThenShowsCorrectPixels compressedYearKeepsPreviewOffline
+    dragOutPlaceholderWhileDownloading mapVerticalDragNeverExposesOutsideWorldPixels
+    mapWheelZoomKeepsPixelsWhileReplacementTilesWait viewerZoomsAtCursorAndPans
+    videoAndLivePhotoViewerPlayback demoModeShowsSamplesReadOnly
+    uploadDropPasteImportAndUndoInTheWindow icloudAuthSyncBannerAndMediaBadges mapZoomControlsAlignAndWork
+    mapViewClusterZoomDrawerAndViewerRoundTrip mapViewLightThemeBasemap
+    infoDrawerMapRequestsOnlyTilesAroundThePhoto viewerStepsOntoNeighboursReadAhead)
+set_tests_properties(chitra_ui_tests_hidpi PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_SCALE_FACTOR=2")
 
 # Single instance (F0.5): real second processes on a private session bus.
 add_executable(chitra_single_instance_tests tests/single_instance_tests.cpp)

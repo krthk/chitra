@@ -2,6 +2,12 @@
 #include <QClipboard>
 #include <QAbstractItemModelTester>
 #include <QColorSpace>
+#include <QDBusConnection>
+#include <QDBusError>
+#include <QDBusMessage>
+#include <QDBusMetaType>
+#include <QDBusObjectPath>
+#include <QDBusVirtualObject>
 #include <QDir>
 #include <QDirIterator>
 #include <QElapsedTimer>
@@ -38,6 +44,7 @@
 #include <sqlite3.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <atomic>
 #include <cstdio>
 #include <unistd.h>
 
@@ -59,6 +66,7 @@
 #include "cli.h"
 #include "demo.h"
 #include "filepicker.h"
+#include "portalfilepicker.h"
 #include "guiwatchdog.h"
 #include <QResource>
 #include "basemap.h"
@@ -234,6 +242,67 @@ public:
         else
             emit cancelled();
     }
+};
+
+// xdg-desktop-portal's FileChooser as a test answers it, on the session bus under a name of
+// its own, so no real portal (and no real dialog) is ever involved. Until start() there is no
+// portal at all; without a file chooser it answers as xdg-desktop-portal does when no backend
+// for the desktop provides one.
+class FakePortal : public QDBusVirtualObject {
+public:
+    // A per-process name, apart from parallel test runs. Empty without a session bus.
+    static QString serviceName() {
+        if (!QDBusConnection::sessionBus().isConnected())
+            return {};
+        return QStringLiteral("org.chitra.Test.Portal.p%1").arg(QCoreApplication::applicationPid());
+    }
+
+    explicit FakePortal(const QString &service)
+        : m_service(service),
+          m_bus(QDBusConnection::connectToBus(QDBusConnection::SessionBus, QStringLiteral("fake-") + service)) {}
+    ~FakePortal() override {
+        m_bus.unregisterObject(QStringLiteral("/org/freedesktop/portal/desktop"));
+        m_bus.unregisterService(m_service);
+        QDBusConnection::disconnectFromBus(m_bus.name());
+    }
+
+    bool start() {
+        return m_bus.registerService(m_service)
+            && m_bus.registerVirtualObject(QStringLiteral("/org/freedesktop/portal/desktop"), this);
+    }
+
+    bool fileChooser = true;
+    uint response = 0; // 0 picked, 1 cancelled
+    QStringList uris;
+    QList<QDBusMessage> calls;
+
+    QString introspect(const QString &) const override { return {}; }
+    bool handleMessage(const QDBusMessage &message, const QDBusConnection &connection) override {
+        if (message.interface() != QLatin1String("org.freedesktop.portal.FileChooser"))
+            return false;
+        if (!fileChooser) {
+            connection.send(message.createErrorReply(
+                QDBusError::UnknownMethod, QStringLiteral("No such interface “org.freedesktop.portal.FileChooser”")));
+            return true;
+        }
+        calls << message;
+        const QVariantMap options = qdbus_cast<QVariantMap>(message.arguments().value(2));
+        const QString sender = message.service().mid(1).replace(QLatin1Char('.'), QLatin1Char('_'));
+        const QString request = QStringLiteral("/org/freedesktop/portal/desktop/request/%1/%2")
+                                    .arg(sender, options.value(QStringLiteral("handle_token")).toString());
+        connection.send(message.createReply(QVariant::fromValue(QDBusObjectPath(request))));
+        QDBusMessage answer = QDBusMessage::createSignal(request, QStringLiteral("org.freedesktop.portal.Request"),
+                                                         QStringLiteral("Response"));
+        answer << response << QVariantMap{{QStringLiteral("uris"), uris}};
+        connection.send(answer);
+        return true;
+    }
+
+    QVariantMap options(int call) const { return qdbus_cast<QVariantMap>(calls.at(call).arguments().value(2)); }
+
+private:
+    QString m_service;
+    QDBusConnection m_bus;
 };
 
 chitra::Backend::Options backendOptions(const QTemporaryDir &dir) {
@@ -548,6 +617,36 @@ QByteArray syncUpsertSql(const QVector<SyncRow> &rows) {
     }
     return sql + "COMMIT;\n";
 }
+
+// Counts the database pages (SQLite page-cache hits and misses) that statements read on
+// connections opened while it exists: a deterministic measure of how many b-tree pages
+// a query walked, so a query that looks up every table row shows up without timing it.
+class PageReadCounter {
+public:
+    PageReadCounter() { sqlite3_auto_extension(reinterpret_cast<void (*)()>(&attach)); }
+    ~PageReadCounter() { sqlite3_cancel_auto_extension(reinterpret_cast<void (*)()>(&attach)); }
+    PageReadCounter(const PageReadCounter &) = delete;
+    PageReadCounter &operator=(const PageReadCounter &) = delete;
+    // Pages read since the last take().
+    qint64 take() { return s_pages.exchange(0); }
+
+private:
+    static int attach(sqlite3 *db, const char **, const void *) {
+        sqlite3_trace_v2(db, SQLITE_TRACE_STMT | SQLITE_TRACE_PROFILE, &trace, nullptr);
+        return SQLITE_OK;
+    }
+    // Resets the connection's counters when a statement starts and adds them up when it ends.
+    static int trace(unsigned type, void *, void *stmt, void *) {
+        sqlite3 *db = sqlite3_db_handle(static_cast<sqlite3_stmt *>(stmt));
+        int hit = 0, miss = 0, high = 0;
+        sqlite3_db_status(db, SQLITE_DBSTATUS_CACHE_HIT, &hit, &high, 1);
+        sqlite3_db_status(db, SQLITE_DBSTATUS_CACHE_MISS, &miss, &high, 1);
+        if (type == SQLITE_TRACE_PROFILE)
+            s_pages += hit + miss;
+        return 0;
+    }
+    static inline std::atomic<qint64> s_pages{0};
+};
 
 bool execSql(const QString &dbPath, const QByteArray &sql) {
     sqlite3 *db = nullptr;
@@ -885,6 +984,10 @@ private slots:
         char *verArgs[] = {prog, ver};
         QVERIFY(cli::isCliInvocation(2, verArgs));
 
+        char config[] = "config";
+        char *configArgs[] = {prog, config};
+        QVERIFY(cli::isCliInvocation(2, configArgs));
+
         // Window flags (#178), not unknown options.
         char demo[] = "--demo";
         char signIn[] = "--sign-in";
@@ -1111,6 +1214,23 @@ private slots:
         const QImage decoded = chitra::CacheManager::decodeImage(p3File, QSize(32, 32));
         QVERIFY(!decoded.isNull());
         QCOMPARE(decoded.colorSpace(), QColorSpace(QColorSpace::SRgb));
+    }
+
+    void cacheManagerDecodesAWebPOriginal() {
+        // WebP photos sync as photos (#275); the viewer and exports decode them through this path.
+        // qt6-imageformats is a runtime dependency, so the plugin must exist.
+        QTemporaryDir dir;
+        QImage src(64, 48, QImage::Format_RGB32);
+        src.fill(QColor(20, 40, 220));
+        for (int y = 0; y < 24; ++y)
+            for (int x = 0; x < 32; ++x)
+                src.setPixelColor(x, y, QColor(220, 30, 30));
+        const QString file = dir.filePath("photo.webp");
+        QVERIFY(src.save(file, "WEBP", 100)); // quality 100 is lossless
+        const QImage decoded = chitra::CacheManager::decodeImage(file);
+        QCOMPARE(decoded.size(), src.size());
+        QCOMPARE(decoded.pixelColor(8, 8), QColor(220, 30, 30));
+        QCOMPARE(decoded.pixelColor(56, 40), QColor(20, 40, 220));
     }
 
     void photoRowModelScalesToFiftyThousandAssets() {
@@ -2072,6 +2192,107 @@ private slots:
         QCOMPARE(viewerKey(), key(6));
     }
 
+    // #183: the portal is told which window to open its dialog over. On X11 that is the
+    // window's id in hex; Wayland would need an xdg-foreign handle (see portalParentWindow).
+    void portalParentWindowNamesTheX11Window() {
+        QCOMPARE(chitra::portalParentWindow("xcb", 0x3a00007), QString("x11:3a00007"));
+        QCOMPARE(chitra::portalParentWindow("xcb", 0), QString());
+        QCOMPARE(chitra::portalParentWindow("wayland", 42), QString());
+        QCOMPARE(chitra::portalParentWindow("offscreen", 42), QString());
+    }
+
+    // #183: against a stand-in portal. With no portal, or a portal without a file chooser
+    // backend, the picker says what to install; it then cancels and picks normally once one
+    // is there, without restarting the app.
+    void portalPickerExplainsAMissingPortalAndRecovers() {
+        const QString service = FakePortal::serviceName();
+        if (service.isEmpty())
+            QSKIP("no session bus");
+        QTemporaryDir dir;
+        chitra::PortalFilePicker picker(QDBusConnection::sessionBus(), service);
+        QSignalSpy failed(&picker, &chitra::FilePicker::failed);
+        QSignalSpy cancelled(&picker, &chitra::FilePicker::cancelled);
+        QSignalSpy saved(&picker, &chitra::FilePicker::savePathPicked);
+        const auto explainsTheFix = [](const QString &message) {
+            return message.contains("xdg-desktop-portal ") && message.contains("xdg-desktop-portal-gtk")
+                && !message.contains("org.freedesktop");
+        };
+
+        picker.pickDirectory("Choose Export Folder");
+        QTRY_COMPARE(failed.size(), 1);
+        QVERIFY2(explainsTheFix(failed.at(0).at(0).toString()), qPrintable(failed.at(0).at(0).toString()));
+
+        FakePortal portal(service);
+        portal.fileChooser = false;
+        QVERIFY(portal.start());
+        picker.saveFile("Export Original", "a.jpg");
+        QTRY_COMPARE(failed.size(), 2);
+        QVERIFY2(explainsTheFix(failed.at(1).at(0).toString()), qPrintable(failed.at(1).at(0).toString()));
+
+        // A backend is installed; the user tries again.
+        portal.fileChooser = true;
+        portal.response = 1;
+        picker.saveFile("Export Original", "a.jpg");
+        QTRY_COMPARE(cancelled.size(), 1);
+        portal.response = 0;
+        portal.uris = {QUrl::fromLocalFile(dir.filePath("a.jpg")).toString()};
+        picker.saveFile("Export Original", "a.jpg");
+        QTRY_COMPARE(saved.size(), 1);
+        QCOMPARE(saved.at(0).at(0).toString(), dir.filePath("a.jpg"));
+        QCOMPARE(failed.size(), 2);
+        QCOMPARE(cancelled.size(), 1);
+
+        QCOMPARE(portal.calls.size(), 2);
+        const QDBusMessage &call = portal.calls.last();
+        QCOMPARE(call.member(), QString("SaveFile"));
+        QCOMPARE(call.arguments().value(1).toString(), QString("Export Original"));
+        QCOMPARE(portal.options(1).value("current_name").toString(), QString("a.jpg"));
+        QCOMPARE(portal.options(1).value("modal").toBool(), true);
+    }
+
+    // #183, export's side: no portal leaves the selection unexported with the fix named, and
+    // exporting again once a portal is there writes the files.
+    void exportWithoutAPortalSaysWhatToInstallAndWorksOnRetry() {
+        const QString service = FakePortal::serviceName();
+        if (service.isEmpty())
+            QSKIP("no session bus");
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("photos") && QDir(dir.path()).mkpath("exports"));
+        {
+            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+            QVERIFY(QDir().mkpath(dir.filePath("data")) && db.open());
+            QVector<chitra::LightAsset> assets;
+            QHash<QString, QString> files;
+            for (const char *id : {"red", "blue"}) {
+                chitra::LightAsset a = lightAsset(id, 20261209, 1765000000000LL);
+                a.filename = QStringLiteral("%1.png").arg(id);
+                files.insert(a.assetId, dir.filePath("photos/" + a.filename));
+                QVERIFY(writeTestImage(files.value(a.assetId), id == QLatin1String("red") ? Qt::red : Qt::blue));
+                assets << a;
+            }
+            QVERIFY(fixtures::seedAssets(db, QStringLiteral("icloud"), assets, files));
+        }
+        FakePortal portal(service);
+        chitra::PortalFilePicker picker(QDBusConnection::sessionBus(), service);
+        chitra::Backend backend(backendOptions(dir), &picker);
+        QTRY_COMPARE(backend.totalCount(), 2);
+        backend.toggleSelected(0);
+        backend.toggleSelected(1);
+
+        backend.exportCurrentOrSelected();
+        QTRY_VERIFY2(backend.errorMessage().contains("xdg-desktop-portal"), qPrintable(backend.errorMessage()));
+        QVERIFY(QDir(dir.filePath("exports")).isEmpty());
+
+        QVERIFY(portal.start());
+        portal.uris = {QUrl::fromLocalFile(dir.filePath("exports")).toString()};
+        backend.exportCurrentOrSelected();
+        QTRY_COMPARE(QDir(dir.filePath("exports")).entryList(QDir::Files),
+                     QStringList({"blue.png", "red.png"}));
+        QCOMPARE(portal.calls.size(), 1);
+        QCOMPARE(portal.calls.first().member(), QString("OpenFile"));
+        QCOMPARE(portal.options(0).value("directory").toBool(), true);
+    }
+
     void backendBatchExportHandlesDuplicateFilenames() {
         QTemporaryDir dir;
         QVERIFY(QDir(dir.path()).mkpath("photos/sub1"));
@@ -2746,6 +2967,62 @@ private slots:
         QCOMPARE(config::resolve(QString()).value("icloud.writes"), QVariant(true));
         qputenv("CHITRA_ICLOUD_WRITES", "");
         QCOMPARE(config::resolve(text).value("icloud.writes"), QVariant(true)); // empty doesn't count
+
+        if (saved.isNull())
+            qunsetenv("CHITRA_ICLOUD_WRITES");
+        else
+            qputenv("CHITRA_ICLOUD_WRITES", saved);
+    }
+
+    // #270: `chitra config --print-defaults`. The text may be left in place as config.toml
+    // (#279), so as printed it sets nothing, and with its setting lines uncommented it
+    // sets every setting to its default.
+    void configDefaultsTextListsEverySettingCommentedOut() {
+        namespace config = chitra::config;
+        const QByteArray saved = qgetenv("CHITRA_ICLOUD_WRITES");
+        qunsetenv("CHITRA_ICLOUD_WRITES");
+
+        const QString text = config::defaultsText();
+        for (const config::Setting &setting : config::schema()) {
+            const QString key = setting.id.mid(setting.id.indexOf('.') + 1);
+            QVERIFY2(text.contains(QStringLiteral("\n#%1 = ").arg(key)), qPrintable(setting.id));
+            QVERIFY2(text.contains(QStringLiteral("[%1]\n").arg(setting.id.left(setting.id.indexOf('.')))),
+                     qPrintable(setting.id));
+            if (setting.env)
+                QVERIFY2(text.contains(QString::fromLatin1(setting.env)), qPrintable(setting.id));
+            QVERIFY2(setting.help, qPrintable(setting.id + " has no help text"));
+            QVERIFY2(text.contains(QString::fromUtf8(setting.help)), qPrintable(setting.id));
+        }
+
+        // As printed: no setting, no warning.
+        config::Values v = config::resolve(text);
+        QVERIFY2(v.warnings.isEmpty(), qPrintable(v.warnings.join('\n')));
+        QVERIFY(!v.readFailed);
+        QCOMPARE(v.values, config::resolve(QString()).values);
+
+        // Setting lines uncommented: every setting is in the file, at its default.
+        QStringList lines;
+        int uncommented = 0;
+        static const QRegularExpression settingLine(QStringLiteral("^#(\\w+ = .*)$"));
+        for (const QString &line : text.split('\n')) {
+            const auto m = settingLine.match(line);
+            lines << (m.hasMatch() ? m.captured(1) : line);
+            uncommented += m.hasMatch();
+        }
+        QCOMPARE(uncommented, int(config::schema().size()));
+        v = config::resolve(lines.join('\n'));
+        QVERIFY2(v.warnings.isEmpty(), qPrintable(v.warnings.join('\n')));
+        for (const config::Setting &setting : config::schema()) {
+            if (setting.defaultValue.isNull()) // Auto: the line says 0, which means Auto
+                QVERIFY2(!chitra::cachelimit::fixedBytes(v.value(setting.id)).has_value(), qPrintable(setting.id));
+            else
+                QCOMPARE(v.value(setting.id), setting.defaultValue);
+        }
+
+        // Preferences can still change a setting in the file as printed.
+        const QString saved1 = config::withValue(text, "icloud.writes", true);
+        QCOMPARE(config::resolve(saved1).value("icloud.writes"), QVariant(true));
+        QVERIFY(config::resolve(saved1).warnings.isEmpty());
 
         if (saved.isNull())
             qunsetenv("CHITRA_ICLOUD_WRITES");
@@ -4510,7 +4787,7 @@ private slots:
     void themeAsksHyprlandAgainOnlyWhenItReloads() {
         QTemporaryDir dir, hypr;
         const QString command = fakeHyprctl(hypr.path());
-        QVERIFY(write(hypr.filePath("response.json"), "{\"int\":4}"));
+        QVERIFY(write(hypr.filePath("response.json"), "{\"option\": \"decoration:rounding\", \"int\": 4}"));
         QLocalServer events;
         QVERIFY(events.listen(hypr.filePath("events.sock")));
 
@@ -4520,7 +4797,7 @@ private slots:
         QTRY_COMPARE(lines(hypr.filePath("calls")), 2);
         QTRY_COMPARE(theme.radius(), 4);
 
-        QVERIFY(write(hypr.filePath("response.json"), "{\"int\":10}"));
+        QVERIFY(write(hypr.filePath("response.json"), "{\"option\": \"decoration:rounding\", \"int\": 10}"));
         QTest::qWait(300);
         QCOMPARE(lines(hypr.filePath("calls")), 2);
         hyprland->write("activewindow>>kitty,~\nconfigrel");
@@ -4535,15 +4812,77 @@ private slots:
     void themeReachesHyprlandOnceItListens() {
         QTemporaryDir dir, hypr;
         const QString command = fakeHyprctl(hypr.path());
-        QVERIFY(write(hypr.filePath("response.json"), "{\"int\":4}"));
+        QVERIFY(write(hypr.filePath("response.json"), "{\"option\": \"decoration:rounding\", \"int\": 4}"));
         Theme theme(dir.path(), nullptr, command, hypr.filePath("events.sock"));
         QTRY_COMPARE(theme.radius(), 4);
 
-        QVERIFY(write(hypr.filePath("response.json"), "{\"int\":8}"));
+        QVERIFY(write(hypr.filePath("response.json"), "{\"option\": \"decoration:rounding\", \"int\": 8}"));
         QLocalServer events;
         QVERIFY(events.listen(hypr.filePath("events.sock")));
         QTRY_VERIFY_WITH_TIMEOUT(events.hasPendingConnections(), 5000);
         QTRY_COMPARE(theme.radius(), 8);
+    }
+
+    // #182: WheelScroller undoes Omarchy's touchpad scroll_factor of 0.4, and only a
+    // factor Hyprland reports. One hyprctl batch answers both options, one JSON object
+    // each, and is asked again when Hyprland reloads its config.
+    void themeReadsHyprlandTouchpadScrollFactor() {
+        QTemporaryDir dir, hypr;
+        Theme plain(dir.path());
+        QCOMPARE(plain.touchpadScrollFactor(), 1.0);
+
+        const QString command = fakeHyprctl(hypr.path());
+        // The shape Hyprland 0.5x prints for `hyprctl --batch "j/getoption ...;j/getoption ..."`.
+        QVERIFY(write(hypr.filePath("response.json"),
+                      "{\"option\": \"decoration:rounding\", \"int\": 4, \"set\": true }\n\n\n"
+                      "{\"option\": \"input:touchpad:scroll_factor\", \"float\": 0.400000, \"set\": true }\n"));
+        QLocalServer events;
+        QVERIFY(events.listen(hypr.filePath("events.sock")));
+        Theme theme(dir.path(), nullptr, command, events.fullServerName());
+        QSignalSpy colors(&theme, &Theme::changed);
+        QSignalSpy factor(&theme, &Theme::touchpadScrollFactorChanged);
+        QTRY_COMPARE(theme.touchpadScrollFactor(), 0.4);
+        QCOMPARE(theme.radius(), 4);
+        QCOMPARE(factor.count(), 1);
+        QCOMPARE(colors.count(), 1); // the radius: a scroll factor redraws nothing
+        QTRY_VERIFY(events.hasPendingConnections());
+        QLocalSocket *hyprland = events.nextPendingConnection();
+        QTRY_COMPARE(lines(hypr.filePath("calls")), 2);
+
+        // Scroll factors it can't use leave the last good one: an older Hyprland without
+        // the option, garbled JSON, nonsense numbers. Each reply also moves the radius,
+        // which shows it has been read.
+        const QList<QByteArray> unusable{
+            "no such option",
+            "{\"option\": \"input:touchpad:scroll_factor\", \"float\": 0, \"set\": true }",
+            "{\"option\": \"input:touchpad:scroll_factor\", \"float\": -2, \"set\": true }",
+            "{\"option\": \"input:touchpad:scroll_factor\", \"int\": 2, \"set\": true }",
+            "{\"option\": \"input:touchpad:scroll_factor\", \"float\": \"0.5\"}",
+            "{\"option\": \"input:touchpad:scroll_factor\", \"float\": 0.5",
+            "",
+        };
+        int radius = 4;
+        for (const QByteArray &reply : unusable) {
+            ++radius;
+            QVERIFY(write(hypr.filePath("response.json"),
+                          "{\"option\": \"decoration:rounding\", \"int\": " + QByteArray::number(radius) + "}\n\n\n"
+                              + reply + "\n"));
+            hyprland->write("configreloaded>>\n");
+            hyprland->flush();
+            QTRY_COMPARE(theme.radius(), radius);
+            QVERIFY2(theme.touchpadScrollFactor() == 0.4, reply.constData());
+        }
+        QCOMPARE(factor.count(), 1);
+
+        // Multi-line objects (older hyprctl) in any order, after a reload to stock 1.0.
+        QVERIFY(write(hypr.filePath("response.json"),
+                      "{\n    \"option\": \"input:touchpad:scroll_factor\",\n    \"float\": 1.000000,\n"
+                      "    \"set\": false\n}\n\n{\n    \"option\": \"decoration:rounding\",\n    \"int\": 4\n}\n"));
+        hyprland->write("configreloaded>>\n");
+        hyprland->flush();
+        QTRY_COMPARE(theme.touchpadScrollFactor(), 1.0);
+        QCOMPARE(theme.radius(), 4);
+        QCOMPARE(factor.count(), 2);
     }
 
     void translatorFallsBackToEnglish() {
@@ -5141,6 +5480,105 @@ private slots:
                                 .arg(streamMs).arg(daysMs).arg(countMs)));
     }
 
+    // #51: library views leave out Shared Albums. Testing each row's source_id made the
+    // startup counts look up every library row in the table, since their covering indexes
+    // have no source_id (at 300k, the geo count went from ~5 ms to ~200 ms). The counts must
+    // read about as many pages as a library without Shared Albums, and give the same numbers.
+    void libraryCountsSkipSharedAlbumsWithoutReadingEveryRow() {
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db");
+        {
+            chitra::CatalogDb schema(dbPath);
+            QVERIFY(schema.open());
+        }
+        // Library rows go in out of day and latitude order, as a synced library's do, so
+        // following an index visits the table's pages in no particular order. The Shared
+        // Albums share some of the library's days and have a day of their own.
+        QVERIFY(execSql(dbPath,
+            "BEGIN;"
+            "INSERT INTO sources (source_id, kind, label) VALUES ('icloud', 'icloud', 'iCloud Photos'),"
+            "  ('icloud_shared', 'icloud_shared', 'Shared Albums');"
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < 20000) "
+            "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, local_day, "
+            "  added_epoch_ms, is_favorite, is_hidden, is_deleted, has_adjustments, latitude, longitude, media_kinds) "
+            "SELECT 'icloud', printf('p%05d', i), 'PrimarySync', '', 1600000000000 + ((i * 7919) % 3000) * 86400000 + i, "
+            "  20200000 + (i * 7919) % 3000, 1700000000000 + i * 1000, i % 13 = 0, i % 97 = 0, i % 89 = 0, i % 17 = 0, "
+            "  CASE WHEN i % 3 != 0 THEN (i * 31) % 170 - 85.0 END, CASE WHEN i % 3 != 0 THEN (i * 17) % 350 - 175.0 END, "
+            "  (CASE WHEN i % 11 = 0 THEN 1 ELSE 0 END) | (CASE WHEN i % 7 = 0 THEN 2 ELSE 0 END) FROM n;"
+            "WITH RECURSIVE n(j) AS (SELECT 0 UNION ALL SELECT j + 1 FROM n WHERE j + 1 < 40) "
+            "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, local_day, "
+            "  added_epoch_ms, is_favorite, is_hidden, is_deleted, has_adjustments, latitude, longitude, media_kinds) "
+            "SELECT 'icloud_shared', printf('s%02d', j), 'SharedStream:s', '', 1600000000000 + j, "
+            "  CASE WHEN j < 30 THEN 20200000 + j * 5 ELSE 20209999 END, 1720000000000 + j, j % 4 = 0, 0, j = 39, "
+            "  j % 5 = 0, CASE WHEN j % 2 = 0 THEN 10.0 END, CASE WHEN j % 2 = 0 THEN 20.0 END, j % 3 FROM n;"
+            "COMMIT;"));
+
+        PageReadCounter pages;
+        chitra::CatalogDb db(dbPath);
+        QVERIFY(db.open());
+        struct Counts {
+            QVector<QPair<int, int>> days, favoriteDays, videoDays;
+            int all = 0, favorites = 0, videos = 0, recent = 0, edited = 0, geo = 0;
+            QVector<int> kinds;
+            qint64 pagesRead = 0;
+        };
+        auto read = [&] {
+            chitra::CatalogFilter favorites;
+            favorites.favoritesOnly = true;
+            chitra::CatalogFilter videos;
+            videos.mediaKinds = chitra::MediaVideo;
+            chitra::CatalogFilter recent;
+            recent.addedSinceMs = 1700000000000LL + 15000 * 1000;
+            chitra::CatalogFilter edited;
+            edited.editedOnly = true;
+            Counts c;
+            pages.take();
+            c.days = db.loadDayCounts({});
+            c.favoriteDays = db.loadDayCounts(favorites);
+            c.videoDays = db.loadDayCounts(videos);
+            c.all = db.countAssetsForFilter({});
+            c.favorites = db.countAssetsForFilter(favorites);
+            c.videos = db.countAssetsForFilter(videos);
+            c.recent = db.countAssetsForFilter(recent);
+            c.edited = db.countAssetsForFilter(edited);
+            c.geo = db.countGeoAssets();
+            c.kinds = db.countMediaKinds();
+            c.pagesRead = pages.take();
+            return c;
+        };
+        auto compare = [](const Counts &got, const Counts &want) {
+            QCOMPARE(got.days, want.days);
+            QCOMPARE(got.favoriteDays, want.favoriteDays);
+            QCOMPARE(got.videoDays, want.videoDays);
+            QCOMPARE(got.all, want.all);
+            QCOMPARE(got.favorites, want.favorites);
+            QCOMPARE(got.videos, want.videos);
+            QCOMPARE(got.recent, want.recent);
+            QCOMPARE(got.edited, want.edited);
+            QCOMPARE(got.geo, want.geo);
+            QCOMPARE(got.kinds, want.kinds);
+        };
+
+        const Counts withShared = read();
+        QVERIFY(execSql(dbPath, "DELETE FROM assets WHERE source_id = 'icloud_shared';"));
+        const Counts sharedEmpty = read();
+        QVERIFY(execSql(dbPath, "DELETE FROM sources WHERE source_id = 'icloud_shared';"));
+        const Counts library = read();
+
+        // The fixture exercises every count, and none of them includes a Shared Album photo.
+        QVERIFY(library.days.size() > 1000);
+        QVERIFY(library.favorites > 0 && library.videos > 0 && library.recent > 0 && library.edited > 0);
+        QVERIFY(library.geo > 0 && library.kinds.value(0) > 0 && library.kinds.value(1) > 0);
+        compare(withShared, library);
+        compare(sharedEmpty, library);
+
+        // Reading every library row costs tens of thousands of pages here; leaving out 40
+        // Shared Album photos costs a few pages per photo per count.
+        QVERIFY2(withShared.pagesRead < library.pagesRead + 4000,
+                 qPrintable(QStringLiteral("library counts read %1 pages with Shared Albums, %2 without")
+                                .arg(withShared.pagesRead).arg(library.pagesRead)));
+    }
+
     // chitra-sync writes the catalog in transactions while the UI reads it. The image
     // loader's LRU touch for a viewer image is a write on the UI's shared connection: it
     // used to wait out sync's lock (up to 5 s) while holding that connection, so every
@@ -5429,6 +5867,8 @@ private slots:
         QVERIFY(write(root + "/day 2/IMG_2.jpg", tinyJpeg()));
         QVERIFY(write(root + "/day 2/clip.MOV", "not really a video"));
         QVERIFY(write(root + "/notes.txt", "hello"));
+        QVERIFY(write(root + "/anim.gif", "GIF89a")); // iCloud refuses GIF and TIFF with 415 (#235)
+        QVERIFY(write(root + "/scan.TIFF", "II*"));
         QVERIFY(write(root + "/.thumbnails/t.jpg", tinyJpeg()));
         QVERIFY(write(root + "/.hidden.jpg", tinyJpeg()));
 
@@ -5438,7 +5878,7 @@ private slots:
         for (const auto &f : scan.files)
             names << QDir(root).relativeFilePath(f.path);
         QCOMPARE(names, QStringList({"IMG_1.JPG", "day 2/IMG_2.jpg", "day 2/clip.MOV"})); // each once
-        QCOMPARE(scan.skipped, QStringList({"notes.txt"}));
+        QCOMPARE(scan.skipped, QStringList({"anim.gif", "notes.txt", "scan.TIFF"}));
 
         const chitra::uploads::File &shot = scan.files.at(0);
         QCOMPARE(shot.captureMs, QDateTime(QDate(2025, 9, 12), QTime(12, 30, 5), QTimeZone::UTC).toMSecsSinceEpoch());
@@ -5875,6 +6315,52 @@ private slots:
         QCOMPARE(backend.totalCount(), 0);
     }
 
+    // #183, import's side: Add Photos and Add Folder without a portal name the fix and send
+    // nothing; Add Photos again once a portal is there uploads the picked file.
+    void importWithoutAPortalSaysWhatToInstallAndWorksOnRetry() {
+        const QString service = FakePortal::serviceName();
+        if (service.isEmpty())
+            QSKIP("no session bus");
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString script = dir.filePath("upload.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        opts.autoStartICloud = true;
+        opts.syncExecutable = script;
+        QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
+        QVERIFY(write(dir.filePath("a.jpg"), tinyJpeg()));
+        const auto uploadedFiles = [&] {
+            QStringList out;
+            for (const QByteArray &line : readFile(script.left(script.size() - 3) + ".commands").split('\n')) {
+                const QJsonObject o = QJsonDocument::fromJson(line).object();
+                if (o.value("cmd").toString() == "upload")
+                    for (const QJsonValue &f : o.value("files").toArray())
+                        out << f.toObject().value("path").toString();
+            }
+            return out;
+        };
+
+        FakePortal portal(service);
+        chitra::PortalFilePicker picker(QDBusConnection::sessionBus(), service);
+        chitra::Backend backend(opts, &picker);
+        QTRY_VERIFY(backend.canUpload());
+        for (const bool folder : {false, true}) {
+            backend.clearNotice();
+            folder ? backend.uploads()->importFolder() : backend.uploads()->importFiles();
+            QTRY_VERIFY2(backend.errorMessage().contains("xdg-desktop-portal"), qPrintable(backend.errorMessage()));
+        }
+
+        QVERIFY(portal.start());
+        portal.uris = {QUrl::fromLocalFile(dir.filePath("a.jpg")).toString()};
+        backend.uploads()->importFiles();
+        QTRY_COMPARE(uploadedFiles().size(), 1);
+        QCOMPARE(portal.calls.size(), 1);
+        QCOMPARE(portal.options(0).value("multiple").toBool(), true);
+    }
+
     // F0.4: config.toml is read at startup (after moving an old settings.ini's settings
     // into it), saved when the app changes a setting, and applied live when edited on disk,
     // including by editors that save by renaming a new file over it. A mistake warns and
@@ -5946,6 +6432,155 @@ private slots:
         backend.setSetting("icloud.writes", false);
         QTest::qWait(200);
         QVERIFY2(chitra::config::readText(opts.configPath) == withoutLimit, qPrintable(savedState()));
+    }
+
+    // #279: Preferences' reset sends a null value. It removes the setting's line even when
+    // the line spells out the default (no value changes, so nothing else would), and keeps
+    // the rest of the file: other settings, comments, blank lines.
+    void resetRemovesALineThatHoldsTheDefault() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(writeConfig(opts, "# mine\n[cache]\nlimit_gb = 0 # Auto\nprepare_previews = true\n\n"
+                                  "# writes\n[icloud]\nwrites = false\n"));
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QCOMPARE(backend.cacheLimitGb(), 0);
+        const auto state = [&] {
+            return chitra::config::readText(opts.configPath) + "\n-- error: " + backend.errorMessage();
+        };
+
+        backend.setSetting("cache.prepare_previews", QVariant());
+        QTRY_VERIFY2(chitra::config::readText(opts.configPath)
+                         == "# mine\n[cache]\nlimit_gb = 0 # Auto\n\n# writes\n[icloud]\nwrites = false\n",
+                     qPrintable(state()));
+        backend.setSetting("icloud.writes", QVariant());
+        QTRY_VERIFY2(chitra::config::readText(opts.configPath) == "# mine\n[cache]\nlimit_gb = 0 # Auto\n\n# writes\n[icloud]\n",
+                     qPrintable(state()));
+        // limit_gb = 0 is Auto already; the reset goes the cache limit's way and still
+        // removes the line.
+        backend.setSetting("cache.limit_gb", QVariant());
+        QTRY_VERIFY2(chitra::config::readText(opts.configPath) == "# mine\n[cache]\n\n# writes\n[icloud]\n",
+                     qPrintable(state()));
+        QCOMPARE(backend.cacheLimitGb(), 0);
+        QVERIFY2(backend.errorMessage().isEmpty(), qPrintable(backend.errorMessage()));
+    }
+
+    // #279, Q34: "Open config file" makes a missing config.toml from defaultsText(), the way a
+    // save makes one (permissions, through a dotfiles symlink), and never replaces a file.
+    void configCreateFileNeverReplacesOne() {
+        namespace config = chitra::config;
+        QTemporaryDir dir;
+        QString error;
+        const QByteArray text = config::defaultsText().toUtf8();
+        const auto contents = [](const QString &path) {
+            QFile f(path);
+            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray("<unreadable>");
+        };
+
+        // New, in folders that don't exist yet, with what a save gives a new file.
+        const QString fresh = dir.filePath("a/chitra/config.toml");
+        QCOMPARE(config::createFile(fresh, text, &error), config::Created::New);
+        QCOMPARE(contents(fresh), text);
+        config::Writer saver(dir.filePath("b/config.toml"), QString());
+        saver.set("cache.prepare_previews", false);
+        QVERIFY(saver.flush(&error));
+        QCOMPARE(QFileInfo(fresh).permissions(), QFileInfo(saver.path()).permissions());
+        QVERIFY(QDir(dir.filePath("a/chitra")).entryList(QDir::Files | QDir::Hidden) == QStringList{"config.toml"});
+
+        // Anything already there stays as it is: a file with a mistake, one that can't be read.
+        const QByteArray broken = "[cache\nlimit_gb = ";
+        QVERIFY(write(fresh, broken));
+        QCOMPARE(config::createFile(fresh, text, &error), config::Created::Existed);
+        QCOMPARE(contents(fresh), broken);
+        QVERIFY(QFile::setPermissions(fresh, QFileDevice::WriteOwner));
+        QCOMPARE(config::createFile(fresh, text, &error), config::Created::Existed);
+        QVERIFY(QFile::setPermissions(fresh, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+        QCOMPARE(contents(fresh), broken);
+
+        // A dotfiles symlink to nothing yet: its target is made, and the link stays.
+        QVERIFY(QDir().mkpath(dir.filePath("dotfiles")));
+        QVERIFY(QDir().mkpath(dir.filePath("c")));
+        const QString link = dir.filePath("c/config.toml");
+        QVERIFY(QFile::link("../dotfiles/chitra.toml", link));
+        QCOMPARE(config::createFile(link, text, &error), config::Created::New);
+        QVERIFY(QFileInfo(link).isSymLink());
+        QCOMPARE(contents(dir.filePath("dotfiles/chitra.toml")), text);
+        QCOMPARE(config::createFile(link, "other", &error), config::Created::Existed);
+        QCOMPARE(contents(link), text);
+
+        // A folder that takes no new files: an error, and nothing left behind.
+        QVERIFY(QDir().mkpath(dir.filePath("locked")));
+        QVERIFY(QFile::setPermissions(dir.filePath("locked"), QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+        const auto unlock = qScopeGuard([&] {
+            QFile::setPermissions(dir.filePath("locked"), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        });
+        error.clear();
+        QCOMPARE(config::createFile(dir.filePath("locked/config.toml"), text, &error), config::Created::Failed);
+        QVERIFY2(error.startsWith("Couldn't create " + dir.filePath("locked/config.toml")), qPrintable(error));
+        QVERIFY(QDir(dir.filePath("locked")).isEmpty(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot));
+    }
+
+    // #279: the Preferences button. A missing file is created from defaultsText() off the GUI
+    // thread, then handed to the opener; resetting settings in it leaves defaultsText() again.
+    // An existing file is opened as it is; failures are reported, never a replaced file.
+    void openConfigFileCreatesAMissingOneAndOpensIt() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QList<QUrl> opened;
+        bool openerWorks = true;
+        opts.openUrl = [&](const QUrl &url) { opened << url; return openerWorks; };
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QSignalSpy failed(&backend, &chitra::Backend::configFileOpenFailed);
+        const QString defaults = chitra::config::defaultsText();
+
+        QVERIFY(!QFile::exists(opts.configPath));
+        backend.openConfigFile();
+        QTRY_COMPARE(opened.size(), 1);
+        QCOMPARE(opened.first(), QUrl::fromLocalFile(opts.configPath));
+        QCOMPARE(chitra::config::readText(opts.configPath), defaults);
+        QCOMPARE(failed.count(), 0);
+        QVERIFY(backend.debugLogs().join('\n').contains("Created " + opts.configPath));
+
+        // Settings changed and reset in that file: back to it exactly, defaults in force.
+        backend.setSetting("cache.prepare_previews", false);
+        backend.setSetting("icloud.writes", true);
+        backend.setSetting("cache.limit_gb", 7);
+        QTRY_VERIFY(chitra::config::readText(opts.configPath).contains("limit_gb = 7"));
+        QVERIFY(chitra::config::readText(opts.configPath).contains("prepare_previews = false"));
+        QCOMPARE(backend.cacheLimitGb(), 7);
+        for (const auto &setting : chitra::config::schema())
+            backend.setSetting(setting.id, QVariant());
+        QTRY_COMPARE(chitra::config::readText(opts.configPath), defaults);
+        QCOMPARE(backend.cacheLimitGb(), 0);
+        QVERIFY2(backend.errorMessage().isEmpty(), qPrintable(backend.errorMessage()));
+
+        // A file with a mistake is opened as it is, to be fixed.
+        const QByteArray broken = "[cache\n";
+        QVERIFY(writeConfig(opts, broken));
+        backend.openConfigFile();
+        QTRY_COMPARE(opened.size(), 2);
+        QCOMPARE(chitra::config::readText(opts.configPath), QString(broken));
+
+        // No app takes it: the sheet is told.
+        openerWorks = false;
+        backend.openConfigFile();
+        QTRY_COMPARE(failed.count(), 1);
+        QVERIFY2(failed.last().first().toString().contains(opts.configPath), qPrintable(failed.last().first().toString()));
+
+        // It can't be made: the sheet is told, and nothing is opened.
+        QVERIFY(QFile::remove(opts.configPath));
+        const QString configDir = QFileInfo(opts.configPath).absolutePath();
+        QVERIFY(QFile::setPermissions(configDir, QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+        const auto reopen = qScopeGuard([&] {
+            QFile::setPermissions(configDir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        });
+        openerWorks = true;
+        backend.openConfigFile();
+        QTRY_COMPARE(failed.count(), 2);
+        QVERIFY2(failed.last().first().toString().startsWith("Couldn't create"), qPrintable(failed.last().first().toString()));
+        QCOMPARE(opened.size(), 3);
+        QVERIFY(!QFile::exists(opts.configPath));
     }
 
     void configAppliesLiveAndSavesFromTheApp() {
@@ -7621,13 +8256,6 @@ private slots:
         QVERIFY(!missing.sampleLibraryAvailable());
         QVERIFY(missing.errorMessage().isEmpty());
 
-        // `--demo` that couldn't start falls back to normal Chitra and says why.
-        opts.dataDir = dir.filePath("data-failed");
-        opts.demoFailure = QStringLiteral("disk full");
-        chitra::Backend failed(opts);
-        QVERIFY(failed.errorMessage().contains("sample library") && failed.errorMessage().contains("disk full"));
-        opts.demoFailure.clear();
-
         opts.dataDir = dir.filePath("data2");
         opts.sampleLibrary = chitra::demo::findSampleLibrary(QCoreApplication::applicationDirPath());
         chitra::Backend normal(opts);
@@ -7678,6 +8306,100 @@ private slots:
                 QCOMPARE(qEnvironmentVariable("XDG_CACHE_HOME"), realCache);
         }
         QVERIFY(!QFileInfo::exists(realCache));
+    }
+
+    // Empty or catalog-only chitra/demo directories earlier in XDG data search order must not
+    // hide a complete sample library (catalog.db + media/) later in XDG_DATA_DIRS.
+    void demoFindSampleLibrarySkipsIncompleteDataDir() {
+        const bool hadDataHome = qEnvironmentVariableIsSet("XDG_DATA_HOME");
+        const QByteArray savedDataHome = qgetenv("XDG_DATA_HOME");
+        const bool hadDataDirs = qEnvironmentVariableIsSet("XDG_DATA_DIRS");
+        const QByteArray savedDataDirs = qgetenv("XDG_DATA_DIRS");
+        const auto restore = qScopeGuard([&] {
+            if (hadDataHome)
+                qputenv("XDG_DATA_HOME", savedDataHome);
+            else
+                qunsetenv("XDG_DATA_HOME");
+            if (hadDataDirs)
+                qputenv("XDG_DATA_DIRS", savedDataDirs);
+            else
+                qunsetenv("XDG_DATA_DIRS");
+        });
+
+        QTemporaryDir root;
+        const QString appDir = root.filePath("isolated/bin");
+        const QString emptyDir = root.filePath("home-data/chitra/demo");
+        const QString catalogOnly = root.filePath("partial-data/chitra/demo");
+        const QString valid = root.filePath("sys-data/chitra/demo");
+        QVERIFY(QDir().mkpath(appDir));
+        QVERIFY(QDir().mkpath(emptyDir));
+        QVERIFY(QDir().mkpath(catalogOnly));
+        QVERIFY(QDir().mkpath(QDir(valid).filePath("media")));
+
+        auto touch = [](const QString &path) {
+            QFile f(path);
+            return f.open(QIODevice::WriteOnly);
+        };
+        QVERIFY(touch(QDir(catalogOnly).filePath("catalog.db")));
+        QVERIFY(touch(QDir(valid).filePath("catalog.db")));
+        QVERIFY(touch(QDir(valid).filePath("media/photo.jpg")));
+
+        qputenv("XDG_DATA_HOME", root.filePath("home-data").toUtf8());
+        qputenv("XDG_DATA_DIRS",
+                (root.filePath("partial-data") + ':' + root.filePath("sys-data")).toUtf8());
+        QCOMPARE(chitra::demo::findSampleLibrary(appDir), QDir(valid).canonicalPath());
+    }
+
+    // If copying the sample catalog or media fails after XDG_CACHE_HOME is redirected,
+    // Session::start() must restore XDG_CACHE_HOME, remove its temporary folder and leave
+    // the real cache directory untouched.
+    void demoSessionCleansUpAfterCopyFailure() {
+        const bool hadCacheHome = qEnvironmentVariableIsSet("XDG_CACHE_HOME");
+        const QByteArray savedCacheHome = qgetenv("XDG_CACHE_HOME");
+        const bool hadTmpDir = qEnvironmentVariableIsSet("TMPDIR");
+        const QByteArray savedTmpDir = qgetenv("TMPDIR");
+        const auto restore = qScopeGuard([&] {
+            if (hadCacheHome)
+                qputenv("XDG_CACHE_HOME", savedCacheHome);
+            else
+                qunsetenv("XDG_CACHE_HOME");
+            if (hadTmpDir)
+                qputenv("TMPDIR", savedTmpDir);
+            else
+                qunsetenv("TMPDIR");
+        });
+
+        QTemporaryDir outer;
+        const QString tmpRoot = outer.filePath("tmp");
+        const QString realCache = outer.filePath("real-cache");
+        const QString noCatalog = outer.filePath("broken-no-catalog");
+        const QString noMedia = outer.filePath("broken-no-media");
+        QVERIFY(QDir().mkpath(tmpRoot));
+        QVERIFY(QDir().mkpath(noCatalog));
+        QVERIFY(QDir().mkpath(noMedia));
+        QFile f(QDir(noMedia).filePath("catalog.db"));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.close();
+
+        qputenv("TMPDIR", tmpRoot.toUtf8());
+        for (const QString &brokenSample : {noCatalog, noMedia}) {
+            for (const bool set : {true, false}) {
+                if (set)
+                    qputenv("XDG_CACHE_HOME", realCache.toUtf8());
+                else
+                    qunsetenv("XDG_CACHE_HOME");
+                chitra::demo::Session session;
+                QString error;
+                QVERIFY(!session.start(brokenSample, &error));
+                QVERIFY(!error.isEmpty());
+                QVERIFY(session.root().isEmpty());
+                QVERIFY(QDir(tmpRoot).entryList(QDir::NoDotAndDotDot | QDir::AllEntries).isEmpty());
+                QCOMPARE(qEnvironmentVariableIsSet("XDG_CACHE_HOME"), set);
+                if (set)
+                    QCOMPARE(qEnvironmentVariable("XDG_CACHE_HOME"), realCache);
+                QVERIFY(!QFileInfo::exists(realCache));
+            }
+        }
     }
 
 };

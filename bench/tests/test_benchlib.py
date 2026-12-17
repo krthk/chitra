@@ -68,7 +68,8 @@ class FlattenTests(unittest.TestCase):
         "scroll": {"thumbs_ready_ms": {"p50": 20.0, "p95": 30.0}, "timeouts": 0},
         "albums": {"albums": 27, "open_ms": {"p95": 20.0}, "back_to_library_ms": {"p95": 40.0},
                    "switch_call_ms": {"p50": 1.0, "max": 3.0}, "sort_call_ms": {"p50": 1.0, "max": 3.0}, "timeouts": 0},
-        "memory_mb": {"after_startup": {"VmRSS": 200.0}, "steady": {"VmRSS": 300.0, "RssAnon": 250.0}},
+        "memory_mb": {"after_startup": {"VmRSS": 200.0}, "steady": {"VmRSS": 300.0, "RssAnon": 250.0},
+                      "steady_breakdown": {"malloc": {"free_held_mb": 7.5}}},
         "counts": {"startup": {"qobjects": 4592, "sql_statements": 184}, "viewer": {"qobjects": 1962, "sql_statements": 183}},
         "idle": {"unfocused": {"cpu_percent": 0.001, "context_switches": 2.0},
                  "hidden": {"cpu_percent": 0.0, "context_switches": 1.0}},
@@ -82,6 +83,7 @@ class FlattenTests(unittest.TestCase):
         self.assertEqual(m["startup_qobjects"], 4592)
         self.assertEqual(m["viewer_sql_statements"], 183)
         self.assertIsNone(m["layout_qobjects"])  # an older base without the counters
+        self.assertEqual(m["malloc_free_held_mb"], 7.5)
 
     def test_startup_and_idle_metrics(self):
         self.assertEqual(benchlib.startup_metrics({"startup": {"first_grid_frame_ms": 300.0, "first_frame_ms": 290.0}}),
@@ -308,6 +310,24 @@ class GateTests(unittest.TestCase):
         self.assertEqual(status(res, "album_sort_call_p50_ms"), "fail")
         self.assertIn("above limit 250", row(res, "album_sort_call_p50_ms")["detail"])
 
+    def test_freed_memory_malloc_keeps_holding_fails_the_head(self):
+        # #138: a catalog reload in another thread's malloc arena left the old snapshot held.
+        ok = benchlib.compare(doc({"malloc_free_held_mb": ([7.5, 7.6, 7.4], [7.9, 19.3, 8.1])}))
+        self.assertEqual(status(ok, "malloc_free_held_mb"), "ok")  # one outlier round is not the median
+        held = benchlib.compare(doc({"malloc_free_held_mb": ([7.5, 7.6, 7.4], [45.9, 46.0, 8.0])}),
+                                context=accepted("Perf-Accepted: malloc_free_held_mb +600%, x", labels=["perf-approved"]))
+        self.assertEqual(status(held, "malloc_free_held_mb"), "fail")
+        self.assertIn("above limit 24", row(held, "malloc_free_held_mb")["detail"])
+        # A head that didn't report it, in every run or in some, fails instead of passing.
+        missing = benchlib.compare(doc({"malloc_free_held_mb": ([7.5, 7.6, 7.4], [None, None, None])}))
+        self.assertEqual(status(missing, "malloc_free_held_mb"), "fail")
+        partial = benchlib.compare(doc({"malloc_free_held_mb": ([7.5, 7.6, 7.4], [7.9, None, None])}))
+        self.assertEqual(status(partial, "malloc_free_held_mb"), "fail")
+        self.assertIn("measured in 1 of 3 head runs", row(partial, "malloc_free_held_mb")["detail"])
+        # An older base without the probe's malloc stats doesn't matter: the limit is on the head.
+        old_base = benchlib.compare(doc({"malloc_free_held_mb": ([None] * 3, [7.9, 8.0, 8.1])}))
+        self.assertEqual(status(old_base, "malloc_free_held_mb"), "ok")
+
     def test_one_preempted_album_call_does_not_fail(self):
         res = benchlib.compare(doc({"album_sort_call_p50_ms": ([20.0, 22.0, 21.0], [24.0, 230.0, 21.0])}), TIMING_NOISE)
         self.assertEqual(status(res, "album_sort_call_p50_ms"), "ok")
@@ -428,6 +448,22 @@ class DriftTests(unittest.TestCase):
         self.assertNotIn("bbbbbbbbbbbb", issue["body"])
         empty = benchlib.perf_debt_issue("c" * 40, "d" * 40, rows, commits[1:])
         self.assertIn("None recorded", empty["body"])
+
+    def test_merge_perf_debt_body_keeps_human_text(self):
+        rows = [{"metric": "rss_steady_mb", "base": 150.0, "head": 170.0, "change_pct": 13.3}]
+        fresh = benchlib.perf_debt_issue("c" * 40, "d" * 40, rows, [])["body"]
+        newer = benchlib.perf_debt_issue("c" * 40, "e" * 40, rows, [])["body"]
+        human = "## Triage\n\n- Size: size:S\n"
+        self.assertEqual(benchlib.merge_perf_debt_body("", fresh), fresh)
+        appended = benchlib.merge_perf_debt_body(human, fresh)  # an issue with no markers yet
+        self.assertTrue(appended.startswith(human.rstrip()))
+        self.assertIn(fresh, appended)
+        again = benchlib.merge_perf_debt_body(appended + "\n\nHuman note after.", newer)
+        self.assertTrue(again.startswith(human.rstrip()))
+        self.assertTrue(again.endswith("Human note after."))
+        self.assertIn("`eeeeeeeeeeee`", again)
+        self.assertNotIn("`dddddddddddd`", again)
+        self.assertEqual(again.count(benchlib.PERF_DEBT_START), 1)
 
 
 class CalibrationTests(unittest.TestCase):
