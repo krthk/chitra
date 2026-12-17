@@ -45,13 +45,15 @@ def unlocked_uses(path: Path) -> list[str]:
     found: list[str] = []
 
     def visit(node: ast.AST, locked: frozenset[str], function: str) -> None:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            function = node.name
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            # A function defined under a lock may run after the lock is released.
+            function, locked = getattr(node, "name", "<lambda>"), frozenset()
         if isinstance(node, ast.With):
             locked |= {db for item in node.items if (db := _locked_database(item.context_expr))}
         database = _shared_conn_database(node, in_db_module)
-        # SyncDatabase.__init__ sets the connection up before any thread can see it.
-        if database and database not in locked and function != "__init__":
+        # SyncDatabase.__init__ sets its connection up before any thread can see it.
+        setup = in_db_module and database == "self" and function == "__init__"
+        if database and database not in locked and not setup:
             found.append(f"{path.relative_to(TESTS.parent)}:{node.lineno}")
         for child in ast.iter_child_nodes(node):
             visit(child, locked, function)
