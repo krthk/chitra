@@ -43,7 +43,7 @@ from pyicloud.exceptions import (
 )
 from pyicloud.services.photos.constants import AlbumTypeEnum, DirectionEnum, SmartAlbumEnum
 from pyicloud.services.photos.exceptions import PhotosAuthError, PhotosRateLimited
-from pyicloud.services.photos.service import PhotoLibrary, SmartPhotoAlbum
+from pyicloud.services.photos.service import PhotoAsset, PhotoLibrary, SmartPhotoAlbum
 
 from .db import (
     ALBUM_RELATIONS_ZONE_KEY,
@@ -251,6 +251,24 @@ def _make_zone_id_req(zone_id: Any, fallback_zone_name: str = "") -> CKZoneIDReq
     return CKZoneIDReq(zoneName=str(zone_id or fallback_zone_name))
 
 
+def _albums_gone(lib: Any, zone_name: str, album_ids: list[str]) -> set[str]:
+    """Those of the albums iCloud says, looking them up by record name, are deleted or don't
+    exist. Raises if the library can't look records up; a name without a clear answer (busy,
+    say) is not among them."""
+    client = lib.all._client
+    zone_id = _make_zone_id_req(getattr(lib, "zone_id", None), fallback_zone_name=zone_name)
+    gone: set[str] = set()
+    per_request = 2 * LOOKUP_BATCH_ASSETS  # as many names as an asset lookup sends
+    for start in range(0, len(album_ids), per_request):
+        response = client.lookup(record_names=album_ids[start:start + per_request], zone_id=zone_id)
+        for rec in getattr(response, "records", None) or ():
+            if (getattr(rec, "deleted", False) is True  # a tombstone
+                    or getattr(rec, "serverErrorCode", None) == "NOT_FOUND"
+                    or _field_val(rec, "isDeleted", 0) or _field_val(rec, "isExpunged", 0)):
+                gone.add(str(getattr(rec, "recordName", "")))
+    return gone
+
+
 def _field_val(record: Any, field_name: str, default: Any = None) -> Any:
     if isinstance(record, dict):
         fields = record.get("fields", record)
@@ -286,6 +304,24 @@ def _normalize_item_type(raw_type: Any) -> str:
     if s in ("movie", "video"):
         return "video"
     return "image"
+
+
+# pyicloud calls every asset it cannot place a "movie", and then offers its video resources
+# (no "thumb"/"medium" JPEGs), so photo formats missing from its UTI table synced and
+# downloaded as videos (#275). Teach it these photo UTIs once, on the class that every
+# library, album and Shared Stream asset (a PhotoAsset subclass) reads them from.
+_PHOTO_UTI_EXTENSIONS = {
+    "org.webmproject.webp": ".WEBP",
+    "public.avif": ".AVIF",
+    "public.jpeg-xl": ".JXL",
+    "com.compuserve.gif": ".GIF",
+    "public.tiff": ".TIFF",
+    "com.microsoft.bmp": ".BMP",
+    "public.jpeg-2000": ".JP2",
+    "com.adobe.photoshop-image": ".PSD",
+}
+PhotoAsset.ITEM_TYPES.update(dict.fromkeys(_PHOTO_UTI_EXTENSIONS, "image"))
+PhotoAsset.FILE_TYPE_EXTENSIONS.update(_PHOTO_UTI_EXTENSIONS)
 
 
 def _extract_record_download_url(record: Any, field_name: str) -> str | None:
@@ -2603,8 +2639,10 @@ class SyncServer:
     # ------------------------------------------------------------------
     def _discover_user_albums(
         self, zone_name: str, lib: Any,
-    ) -> tuple[set[str], list[tuple[str, Any]]] | None:
-        """Publish album/folder titles without waiting for photos or memberships."""
+    ) -> tuple[set[str], list[tuple[str, Any]], bool] | None:
+        """Publish album/folder titles without waiting for photos or memberships.
+
+        Also says whether the listing showed every album the catalog keeps."""
         if self._sync_stopping():
             return None
         # Discovery is not a completed membership sync. Keep interrupted/failed
@@ -2731,11 +2769,28 @@ class SyncServer:
 
         if self._sync_stopping():
             return None
-        changed = self.db.sync_albums_metadata("icloud", album_rows)
+        # The listing's index can lag an album by seconds, as it does one Chitra just created
+        # (#272). An album it leaves out goes only once a lookup by name says it is gone.
+        listed = {a.album_id for a in album_rows}
+        unlisted = [aid for aid in self.db.get_album_sync_tags("icloud") if aid not in listed]
+        gone: set[str] = set()
+        if unlisted:
+            try:
+                gone = _albums_gone(lib, zone_name, unlisted) & set(unlisted)
+            except Exception as exc:
+                if _is_auth_error(exc):
+                    self._emit_session_expired()
+                    return None
+                self._log(f"Album lookup failed in {zone_name}: {exc}")
+        if self._sync_stopping():
+            return None
+        changed = self.db.sync_albums_metadata("icloud", album_rows, gone=gone)
         if changed > 0:
             self._emit({"event": "albums_updated"})
-        active_album_ids = {a.album_id for a in album_rows if a.kind == "album" and not a.is_deleted}
-        return active_album_ids, albums_to_populate
+        # Every album kept takes relations, the unlisted too: once listed, an album already
+        # known gets no rewind. Ids of folders among them match no relation.
+        active_album_ids = set(self.db.get_album_sync_tags("icloud"))
+        return active_album_ids, albums_to_populate, set(unlisted) <= gone
 
     def _sync_user_albums(
         self,
@@ -2744,7 +2799,7 @@ class SyncServer:
         *,
         has_shared_library: bool = False,
         mode: str = "incremental",
-        discovered: tuple[set[str], list[tuple[str, Any]]] | None = None,
+        discovered: tuple[set[str], list[tuple[str, Any]], bool] | None = None,
     ) -> None:
         """Populate memberships after the top-level album structure is visible."""
         if self._sync_stopping():
@@ -2753,14 +2808,17 @@ class SyncServer:
             discovered = self._discover_user_albums(zone_name, lib)
         if discovered is None or self._sync_stopping():
             return
-        active_album_ids, albums_to_populate = discovered
+        active_album_ids, albums_to_populate, settled = discovered
         changed = 0
         cover_ids: list[str] = []
 
         if albums_to_populate:
             self._emit_sync_progress(zone_name, 0, len(albums_to_populate), "albums", force=True)
 
-        all_members_ok = True
+        # Until the listing shows every album kept, the next sync runs album sync again: the
+        # change that brought this one (a deletion, photos added to an album the listing lags)
+        # won't come again, and an album only a lookup kept had no members crawled.
+        all_members_ok = settled
         for idx, (album_id, album_obj) in enumerate(albums_to_populate):
             if self._sync_stopping():
                 all_members_ok = False
@@ -3104,7 +3162,11 @@ class SyncServer:
         with self._state_lock:
             self._shared_stream_albums = album_map
 
-        meta_changed = self.db.sync_albums_metadata("icloud_shared", album_rows)
+        # Chitra makes no shared album, and their listing is never behind.
+        listed = {a.album_id for a in album_rows}
+        meta_changed = self.db.sync_albums_metadata(
+            "icloud_shared", album_rows,
+            gone=[aid for aid in self.db.get_album_sync_tags("icloud_shared") if aid not in listed])
         if meta_changed > 0:
             self._emit({"event": "albums_updated"})
 

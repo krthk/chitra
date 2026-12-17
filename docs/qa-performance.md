@@ -226,7 +226,10 @@ the code of `fb93db6` with itself:
 The last failure is not threshold noise. Steady RSS has two levels, ~172 MB and (in 7 of
 240 scenarios) ~211 MB, because freed memory sometimes stays in the heap
 ([#138](https://github.com/krthk/chitra/issues/138)). The old limits fail it too, and the
-memory limits were not raised for it.
+memory limits were not raised for it. The cause was the catalog loader's pool thread
+retiring while the bench browsed for 33 s: its replacement could get another malloc arena,
+so the next library snapshot grew the heap while the old one's ~38 MB stayed held. The
+loader now keeps its thread, and `malloc_free_held_mb` is a head limit.
 
 The policy is unchanged (max of the floor and 4 sigma; timings gate only when 4 sigma is
 within 20%). Timings that gate, and how many of the 30 calibration comparisons catch an

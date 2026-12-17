@@ -13,6 +13,11 @@ CatalogLoader::CatalogLoader(const QString &dbPath, QObject *parent)
     : QObject(parent), m_dbPath(dbPath) {
     // One thread, so jobs run in order and the connection is never used concurrently.
     m_pool.setMaxThreadCount(1);
+    // Kept for the loader's life. A snapshot's text is ~300k small blocks in the malloc
+    // arena of the thread that read it; a pool thread retires after 30 s idle, and a new
+    // one can be handed another arena, so the next snapshot grew the heap while the old
+    // one's ~38 MB stayed held (#138). The same thread reuses that memory.
+    m_pool.setExpiryTimeout(-1);
     m_albumPool.setMaxThreadCount(1);
 }
 

@@ -323,7 +323,10 @@ file with a TOML syntax error isn't used until it's fixed, and the settings in f
 stay. Preferences saves to the same file, changing only the line of the setting you
 changed and keeping your comments. A setting an environment variable sets can't be
 changed in Preferences. Settings from older versions' `settings.ini` move there
-on the first start.
+on the first start. **Reset** next to a setting, or **Reset all** for a section, removes
+its line from the file so the default applies again. **Open config file** opens the file
+in your text editor, first creating it from `chitra config --print-defaults` if you don't
+have one yet; an existing file is never replaced.
 
 ```toml
 [cache]

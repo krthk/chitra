@@ -1,7 +1,9 @@
 // Preferences (F0.4, owner decision Q31): the content of an in-window sheet, loaded by
 // Main.qml on first open, so it costs nothing until then. One control per setting in
 // config::schema() (backend.settings), grouped into sections; each change saves to
-// config.toml at once. Labels live here because qsTr needs literal strings.
+// config.toml at once. A setting away from its default, and a section with one, offer a
+// reset, which removes the lines from config.toml (#279). Labels live here because qsTr
+// needs literal strings.
 
 pragma ComponentBehavior: Bound
 
@@ -75,6 +77,35 @@ Item {
     }
     onBackendRefChanged: schemaIds = (backendRef ? backendRef.settings : []).map(setting => setting.id)
 
+    // Whether a setting is at its default. Without a default (Auto), unset or not a positive
+    // number is Auto.
+    function atDefault(setting: var): bool {
+        if (setting.defaultValue === undefined)
+            return !(setting.value > 0)
+        return setting.value === setting.defaultValue
+    }
+    // Settings of the shown section that a reset can change: not set by the environment.
+    readonly property var sectionResettable: schemaIds.filter(id => {
+        const setting = current[id]
+        return (presentation[id] || {}).section === currentSection && !!setting && !setting.lockedBy
+    })
+    readonly property bool sectionAtDefault: sectionResettable.every(id => atDefault(current[id]))
+
+    function resetSection() {
+        const ids = root.sectionResettable
+        root.focusFirstSetting() // the button goes once nothing is left to reset
+        for (const id of ids)
+            root.backendRef.setSetting(id, null) // also removes lines that hold the default
+    }
+
+    // Why "Open config file" failed, until it is tried again or the sheet closes.
+    property string openError: ""
+    onVisibleChanged: if (!visible) openError = ""
+    Connections {
+        target: root.backendRef
+        function onConfigFileOpenFailed(message: string) { root.openError = message }
+    }
+
     function focusSections() {
         sectionList.forceActiveFocus()
     }
@@ -122,6 +153,33 @@ Item {
                 color: toggle.on ? (root.themeObj ? root.themeObj.accentForeground : "black") : root.muted
                 Behavior on x { NumberAnimation { duration: 90 } }
             }
+        }
+    }
+
+    // Drawn like Main.qml's SecondaryButton (Diagnostics' Close).
+    component SheetButton: AbstractButton {
+        id: sheetButton
+        focusPolicy: Qt.StrongFocus
+        implicitHeight: 34
+        implicitWidth: buttonLabel.implicitWidth + 24
+        Accessible.role: Accessible.Button
+        Accessible.name: text
+        Keys.onReturnPressed: clicked()
+        Keys.onEnterPressed: clicked()
+        background: Rectangle {
+            radius: Math.min(6, root.cornerRadius)
+            color: sheetButton.down ? root.line : "transparent"
+            border.width: 1
+            border.color: sheetButton.activeFocus ? root.accent : sheetButton.hovered ? root.muted : root.line
+        }
+        contentItem: Label {
+            id: buttonLabel
+            text: sheetButton.text
+            color: root.fg
+            font: sheetButton.font
+            textFormat: Text.PlainText
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
         }
     }
 
@@ -226,11 +284,26 @@ Item {
                     width: settingsScroll.width
                     spacing: 18
 
-                    Label {
-                        text: root.sections[root.sectionIndex].title
-                        font.pixelSize: 16
-                        font.bold: true
-                        color: root.fg
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: root.sections[root.sectionIndex].title
+                            font.pixelSize: 16
+                            font.bold: true
+                            color: root.fg
+                        }
+                        SheetButton {
+                            objectName: "preferencesResetSection"
+                            visible: !root.sectionAtDefault
+                            implicitHeight: 26
+                            font.pixelSize: 12
+                            text: qsTr("Reset all")
+                            Accessible.name: qsTr("Reset all %1 settings to their defaults").arg(root.sections[root.sectionIndex].title)
+                            onClicked: root.resetSection()
+                        }
                     }
 
                     Repeater {
@@ -271,6 +344,20 @@ Item {
                                     font.pixelSize: 13
                                     wrapMode: Text.Wrap
                                     textFormat: Text.PlainText
+                                }
+
+                                // Between the title and the control, so the control never moves.
+                                SheetButton {
+                                    objectName: "settingReset_" + row.modelData
+                                    visible: !row.locked && row.setting.id !== undefined && !root.atDefault(row.setting)
+                                    implicitHeight: 26
+                                    font.pixelSize: 12
+                                    text: qsTr("Reset")
+                                    Accessible.name: qsTr("Reset %1 to its default").arg(row.shown.title)
+                                    onClicked: {
+                                        row.focusControl() // this button goes with the reset
+                                        root.backendRef.setSetting(row.modelData, null)
+                                    }
                                 }
 
                                 Toggle {
@@ -370,36 +457,26 @@ Item {
             Layout.fillWidth: true
 
             Hint {
-                text: qsTr("Saved to config.toml as you change them.")
+                objectName: "preferencesFooterNote"
+                text: root.openError !== "" ? root.openError : qsTr("Saved to config.toml as you change them.")
+                color: root.openError !== "" && root.themeObj ? (root.themeObj.colors.red || root.fg) : root.muted
             }
 
-            // Drawn like Main.qml's SecondaryButton (Diagnostics' Close).
-            AbstractButton {
-                id: closeButton
+            // Creates the file with every setting commented out when there is none (Q34).
+            SheetButton {
+                objectName: "preferencesOpenConfig"
+                text: qsTr("Open config file")
+                Accessible.description: qsTr("Opens config.toml in your text editor")
+                onClicked: {
+                    root.openError = ""
+                    root.backendRef.openConfigFile()
+                }
+            }
+
+            SheetButton {
                 objectName: "preferencesCloseButton"
                 text: qsTr("Close")
-                focusPolicy: Qt.StrongFocus
-                implicitHeight: 34
-                implicitWidth: closeLabel.implicitWidth + 24
-                Accessible.role: Accessible.Button
-                Accessible.name: text
-                Keys.onReturnPressed: clicked()
-                Keys.onEnterPressed: clicked()
                 onClicked: root.closeRequested()
-                background: Rectangle {
-                    radius: Math.min(6, root.cornerRadius)
-                    color: closeButton.down ? root.line : "transparent"
-                    border.width: 1
-                    border.color: closeButton.activeFocus ? root.accent : closeButton.hovered ? root.muted : root.line
-                }
-                contentItem: Label {
-                    id: closeLabel
-                    text: closeButton.text
-                    color: root.fg
-                    textFormat: Text.PlainText
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                }
             }
         }
     }
