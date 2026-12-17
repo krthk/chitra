@@ -20,6 +20,7 @@
 #include <QPair>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QScopedValueRollback>
 #include <QSettings>
 #include <QStorageInfo>
 #include <QStandardPaths>
@@ -753,9 +754,11 @@ void Backend::attachSource(ICloudSource *source) {
             requestMissingAlbumCovers();
     });
 
-    connect(source, &ICloudSource::errorOccurred, this, [this](const QString &msg) {
+    connect(source, &ICloudSource::errorOccurred, this, [this, source](const QString &msg) {
         appendDebugLog(QStringLiteral("Source error: %1").arg(msg));
         setError(msg);
+        // Only a sidecar error event keeps its reason for retranslation; process failures don't.
+        m_errorFromICloud = !msg.isEmpty() && msg == source->retranslateLastError();
     });
 }
 
@@ -1427,7 +1430,7 @@ void Backend::scheduleInfoUpdate() {
 }
 
 void Backend::updateInfoSubject() {
-    if (!m_info)
+    if (!m_info || m_reformattingDates)
         return;
     auto loadedAt = [this](int idx) -> std::optional<LightAsset> {
         if (idx < 0)
@@ -3565,6 +3568,7 @@ void Backend::onLibraryCleared() {
 void Backend::clearNotice() {
     m_noticeTimer.stop();
     m_exportFailures.clear();
+    m_errorFromICloud = false;
     if (!m_errorMessage.isEmpty() || !m_noticeMessage.isEmpty()) {
         m_errorMessage.clear();
         m_noticeMessage.clear();
@@ -3578,6 +3582,24 @@ void Backend::reformatDates() {
     if (m_rowModel.rowCount() > 0) {
         const int row = (m_focusedIndex >= 0) ? m_rowModel.rowForAssetIndex(m_focusedIndex) : 0;
         updateActiveMonthForRow(qMax(0, row));
+    }
+    if (m_info)
+        m_info->reformatDates();
+    if (m_viewerOpen) {
+        QScopedValueRollback<bool> guard(m_reformattingDates, true);
+        emit viewerChanged();
+    }
+    if (m_icloudSource) {
+        const QString translated = m_icloudSource->retranslateAuthHint();
+        if (translated != m_authHint) {
+            m_authHint = translated;
+            emit authChanged();
+        }
+        if (m_errorFromICloud) {
+            const QString translatedErr = m_icloudSource->retranslateLastError();
+            setError(translatedErr);
+            m_errorFromICloud = !translatedErr.isEmpty();
+        }
     }
 }
 
@@ -3810,6 +3832,7 @@ void Backend::reportConfigWarnings(const QStringList &warnings) {
 
 void Backend::setNotice(const QString &msg) {
     m_exportFailures.clear();
+    m_errorFromICloud = false;
     m_errorMessage.clear();
     m_noticeMessage = msg;
     if (!m_noticeMessage.isEmpty())
@@ -3821,6 +3844,7 @@ void Backend::setNotice(const QString &msg) {
 
 void Backend::setError(const QString &msg) {
     m_noticeTimer.stop();
+    m_errorFromICloud = false;
     // A failed export stays readable when something else goes wrong or another export ends.
     QStringList lines = m_exportFailures;
     if (!msg.isEmpty())

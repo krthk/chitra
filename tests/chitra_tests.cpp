@@ -5140,18 +5140,256 @@ private slots:
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
     }
 
+    void translatorDetectsSystemLocale() {
+        QTemporaryDir dir;
+        for (const char *code : {"en", "da", "es", "no", "pt", "pt-BR", "zh-CN", "zh-TW", "ar"})
+            QVERIFY(write(dir.path() + "/" + code + ".json", R"({"Save": "X"})"));
+
+        QCOMPARE(Translator::detectLanguageForLocale(QLocale(QStringLiteral("zh_CN")), dir.path()), QString("zh-CN"));
+        QCOMPARE(Translator::detectLanguageForLocale(QLocale(QStringLiteral("zh_SG")), dir.path()), QString("zh-CN"));
+        QCOMPARE(Translator::detectLanguageForLocale(QLocale(QStringLiteral("zh_TW")), dir.path()), QString("zh-TW"));
+        QCOMPARE(Translator::detectLanguageForLocale(QLocale(QStringLiteral("zh_HK")), dir.path()), QString("zh-TW"));
+        QCOMPARE(Translator::detectLanguageForLocale(QLocale(QStringLiteral("zh_Hans_TW")), dir.path()), QString("zh-CN"));
+        QCOMPARE(Translator::detectLanguageForLocale(QLocale(QStringLiteral("zh_Hant_CN")), dir.path()), QString("zh-TW"));
+        QCOMPARE(Translator::detectLanguageForLocale(QLocale(QStringLiteral("pt_BR")), dir.path()), QString("pt-BR"));
+        QCOMPARE(Translator::detectLanguageForLocale(QLocale(QStringLiteral("pt_PT")), dir.path()), QString("pt"));
+        QCOMPARE(Translator::detectLanguageForLocale(QLocale(QStringLiteral("es_ES")), dir.path()), QString("es"));
+        QCOMPARE(Translator::detectLanguageForLocale(QLocale(QStringLiteral("es_MX")), dir.path()), QString("es"));
+        QCOMPARE(Translator::detectLanguageForLocale(QLocale(QStringLiteral("nb_NO")), dir.path()), QString("no"));
+        QCOMPARE(Translator::detectLanguageForLocale(QLocale(QStringLiteral("ar_AE")), dir.path()), QString("ar"));
+        QCOMPARE(Translator::detectLanguageForLocale(QLocale(QStringLiteral("da_DK")), dir.path()), QString("da"));
+        QCOMPARE(Translator::detectLanguageForLocale(QLocale(QStringLiteral("fi_FI")), dir.path()), QString("en"));
+    }
+
+    void translatorSpanishPluralCategory() {
+        for (const QString &code : {QStringLiteral("es"), QStringLiteral("es-MX")}) {
+            QCOMPARE(Translator::pluralCategory(code, 0), QString("other"));
+            QCOMPARE(Translator::pluralCategory(code, 1), QString("one"));
+            QCOMPARE(Translator::pluralCategory(code, 2), QString("other"));
+            QCOMPARE(Translator::pluralCategory(code, 1000000), QString("many"));
+        }
+    }
+
+    void monthLabelsFollowLocaleOrder() {
+        const QDate date(2026, 12, 1);
+        const QDate jan(2026, 1, 1);
+        QCOMPARE(Translator::formatYearMonth(QLocale(QStringLiteral("en_US")), date, true), QString("December 2026"));
+        QCOMPARE(Translator::formatYearMonth(QLocale(QStringLiteral("en_US")), date, false), QString("Dec 2026"));
+        QCOMPARE(Translator::formatYearMonth(QLocale(QStringLiteral("ja_JP")), date, true), QString("2026年12月"));
+        QCOMPARE(Translator::formatYearMonth(QLocale(QStringLiteral("zh_CN")), date, true), QString("2026年12月"));
+        QCOMPARE(Translator::formatYearMonth(QLocale(QStringLiteral("zh_TW")), date, false), QString("2026年12月"));
+        QCOMPARE(Translator::formatYearMonth(QLocale(QStringLiteral("ko_KR")), date, true), QString("2026년 12월"));
+        // Non-CJK standalone month avoids genitive inflection in Slavic languages.
+        const QString ruFull = Translator::formatYearMonth(QLocale(QStringLiteral("ru_RU")), date, true);
+        QVERIFY2(ruFull.contains(QStringLiteral("2026")), qPrintable(ruFull));
+        QCOMPARE(ruFull, QLocale(QStringLiteral("ru_RU")).standaloneMonthName(12, QLocale::LongFormat) + " 2026");
+
+        // Same-year ranges put the year on the leading endpoint for all year-first locales (CJK & non-CJK).
+        QCOMPARE(Translator::formatYearMonthRange(QLocale(QStringLiteral("en_US")), jan, date, false),
+                 QString("Jan–Dec 2026"));
+        QCOMPARE(Translator::formatYearMonthRange(QLocale(QStringLiteral("ja_JP")), jan, date, false),
+                 QString("2026年1月–12月"));
+        const QLocale hu(QStringLiteral("hu_HU"));
+        QVERIFY(Translator::yearPrecedesMonth(hu));
+        QCOMPARE(Translator::formatYearMonthRange(hu, jan, date, false),
+                 QStringLiteral("%1–%2").arg(Translator::formatYearMonth(hu, jan, false),
+                                             hu.standaloneMonthName(12, QLocale::ShortFormat)));
+    }
+
+    void infoPanelReformatsDatesOnLanguageChange() {
+        const QLocale savedDefault;
+        const auto restore = qScopeGuard([savedDefault] { QLocale::setDefault(savedDefault); });
+
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(dir.filePath("data")));
+        QVERIFY(QDir().mkpath(dir.filePath("cache")));
+        const QString dbPath = dir.filePath("data/catalog.db");
+        chitra::LightAsset a;
+        a.sourceId = QStringLiteral("icloud");
+        a.assetId = QStringLiteral("p1");
+        a.filename = QStringLiteral("IMG_1.JPG");
+        a.width = 4000;
+        a.height = 3000;
+        a.captureEpochMs = QDateTime(QDate(2026, 12, 5), QTime(14, 30), QTimeZone::UTC).toMSecsSinceEpoch();
+        a.addedEpochMs = QDateTime(QDate(2026, 12, 6), QTime(9, 0), QTimeZone::UTC).toMSecsSinceEpoch();
+        a.localDay = 20261205;
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({QStringLiteral("icloud"), QStringLiteral("icloud"), QStringLiteral("iCloud"), QStringLiteral("{}"), 0, 0}));
+            QVERIFY(fixtures::seedAssets(db, QStringLiteral("icloud"), {a}));
+            QVERIFY(db.upsertAlbum({QStringLiteral("icloud"), QStringLiteral("alb-1"), QStringLiteral("PrimarySync"),
+                                    QStringLiteral("album"), QStringLiteral("Trips"), QString(), 0, true, a.assetId, 1}));
+        }
+        QVERIFY(execSql(dbPath,
+                        "INSERT INTO album_assets (source_id, album_id, asset_id) VALUES ('icloud', 'alb-1', 'p1');"));
+
+        QLocale::setDefault(QLocale(QStringLiteral("en_US")));
+        chitra::Backend::Options opts = backendOptions(dir);
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QTRY_COMPARE(backend.totalCount(), 1);
+        backend.openViewer(0);
+        chitra::InfoPanel *info = backend.info();
+        QTRY_VERIFY(info->details().value(QStringLiteral("ready")).toBool());
+        QCOMPARE(info->details().value(QStringLiteral("albums")).toString(), QString("Trips"));
+        const QString enDate = info->details().value(QStringLiteral("dateText")).toString();
+        const QString enViewerDate = backend.viewerAsset().value(QStringLiteral("dateText")).toString();
+
+        // Simulate thumbnailArrived() evicting m_fetched right before a live language change:
+        // Backend::reformatDates() emits viewerChanged() without resetting the Info subject, so
+        // published fetched fields (ready, albums) stay intact while both viewer and Info dates reformat.
+        info->thumbnailArrived(a.compositeKey());
+        QLocale::setDefault(QLocale(QStringLiteral("ja_JP")));
+        backend.reformatDates();
+        const QString jaDate = info->details().value(QStringLiteral("dateText")).toString();
+        const QString jaViewerDate = backend.viewerAsset().value(QStringLiteral("dateText")).toString();
+        QVERIFY2(jaDate != enDate, qPrintable(enDate + " vs " + jaDate));
+        QVERIFY2(jaDate.contains(QStringLiteral("2026")), qPrintable(jaDate));
+        QVERIFY2(jaViewerDate != enViewerDate, qPrintable(enViewerDate + " vs " + jaViewerDate));
+        QVERIFY(info->details().value(QStringLiteral("ready")).toBool());
+        QCOMPARE(info->details().value(QStringLiteral("albums")).toString(), QString("Trips"));
+
+        chitra::LightAsset b = a;
+        b.assetId = QStringLiteral("p2");
+        b.captureEpochMs = QDateTime(QDate(2026, 12, 10), QTime(10, 0), QTimeZone::UTC).toMSecsSinceEpoch();
+        info->setSelection({a, b});
+        const QString jaRange = info->details().value(QStringLiteral("dateRange")).toString();
+        QLocale::setDefault(QLocale(QStringLiteral("de_DE")));
+        info->reformatDates();
+        const QString deRange = info->details().value(QStringLiteral("dateRange")).toString();
+        QVERIFY2(deRange != jaRange, qPrintable(jaRange + " vs " + deRange));
+    }
+
+    void sidecarAuthReasonsLocalizeAndFallBack() {
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(dir.filePath("data")));
+        QVERIFY(QDir().mkpath(dir.filePath("cache")));
+        const QString langFile = dir.filePath("language");
+        QVERIFY(write(langFile, "da\n"));
+        Translator translator(langFile);
+        QCoreApplication::installTranslator(&translator);
+        const auto uninstall = qScopeGuard([&] { QCoreApplication::removeTranslator(&translator); });
+
+        QCOMPARE(chitra::ICloudSource::localizedError(
+                     QStringLiteral("invalid_credentials"), QStringLiteral("raw fallback")),
+                 QString("Forkert Apple-konto-e-mail eller adgangskode."));
+        QCOMPARE(chitra::ICloudSource::localizedError(
+                     QStringLiteral("unknown_future_reason"), QStringLiteral("raw fallback")),
+                 QString("raw fallback"));
+        QCOMPARE(chitra::ICloudSource::localizedAuthHint(
+                     QStringLiteral("sign_in_first"), QStringLiteral("raw hint")),
+                 QString("Log ind først."));
+        QCOMPARE(chitra::ICloudSource::localizedAuthHint(
+                     QStringLiteral("unknown_hint"), QStringLiteral("raw hint")),
+                 QString("raw hint"));
+
+        // End-to-end JSONL dispatch through a fake sidecar into Backend + live retranslation.
+        const QString fakeSync = dir.filePath("fake-auth-sync");
+        QVERIFY(write(fakeSync, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "def send(obj):\n"
+            "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
+            "    sys.stdout.flush()\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    cmd = msg.get('cmd')\n"
+            "    if cmd == 'hello':\n"
+            "        send({'event': 'hello', 'id': msg.get('id'), 'protocol': 8, 'ok': True})\n"
+            "        send({'event': 'auth_state', 'state': 'adp_blocked', 'apple_id': 'a@example.com',\n"
+            "              'hint': 'raw adp hint', 'hint_code': 'adp_web_access'})\n"
+            "    elif cmd == 'auth_login':\n"
+            "        if msg.get('password') == 'crash':\n"
+            "            sys.exit(3)\n"
+            "        if msg.get('password') == 'bad':\n"
+            "            send({'event': 'error', 'code': 'auth', 'reason': 'invalid_credentials',\n"
+            "                  'message': 'raw cred error'})\n"
+            "        else:\n"
+            "            send({'event': 'error', 'code': 'auth', 'reason': 'future_reason',\n"
+            "                  'message': 'unmapped sidecar message'})\n"
+            "            send({'event': 'auth_state', 'state': 'needs_login', 'hint': 'raw custom hint',\n"
+            "                  'hint_code': 'future_hint_code'})\n"
+            "    elif cmd == 'shutdown':\n"
+            "        send({'event': 'shutdown', 'id': msg.get('id'), 'ok': True})\n"
+            "        break\n")));
+        QVERIFY(QFile::setPermissions(fakeSync, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+
+        chitra::Backend::Options opts = backendOptions(dir);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = fakeSync;
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QObject::connect(&translator, &Translator::changed, &backend, &chitra::Backend::reformatDates);
+
+        QTRY_COMPARE(backend.authState(), QString("adp_blocked"));
+        QCOMPARE(backend.authHint(),
+                 QString("Slå Indstillinger → [Dit navn] → iCloud → Få adgang til iCloud-data på nettet til, og prøv igen."));
+
+        // Live language switch updates the active sidecar auth hint without re-emitting auth_state.
+        QVERIFY(write(langFile, "en\n"));
+        QTRY_COMPARE(translator.language(), QString("en"));
+        QTRY_COMPARE(backend.authHint(),
+                     QString("Enable Settings → [Your Name] → iCloud → Access iCloud Data on the Web, then retry."));
+
+        // Switch back to Danish and verify structured error translation + live retranslation + fallback.
+        QVERIFY(write(langFile, "da\n"));
+        QTRY_COMPARE(translator.language(), QString("da"));
+        backend.signIn(QStringLiteral("a@example.com"), QStringLiteral("bad"));
+        QTRY_COMPARE(backend.errorMessage(), QString("Forkert Apple-konto-e-mail eller adgangskode."));
+
+        // Live language switch retranslates an active sidecar auth error too.
+        QVERIFY(write(langFile, "en\n"));
+        QTRY_COMPARE(translator.language(), QString("en"));
+        QTRY_COMPARE(backend.errorMessage(), QString("Incorrect Apple Account email or password."));
+
+        QVERIFY(write(langFile, "da\n"));
+        QTRY_COMPARE(translator.language(), QString("da"));
+        QTRY_COMPARE(backend.errorMessage(), QString("Forkert Apple-konto-e-mail eller adgangskode."));
+
+        backend.signIn(QStringLiteral("a@example.com"), QStringLiteral("other"));
+        QTRY_COMPARE(backend.errorMessage(), QString("unmapped sidecar message"));
+        QTRY_COMPARE(backend.authHint(), QString("raw custom hint"));
+
+        // A sidecar crash has no structured reason: a language change must neither clear its
+        // message nor replace it with the earlier auth error.
+        backend.signIn(QStringLiteral("a@example.com"), QStringLiteral("crash"));
+        QTRY_VERIFY(backend.errorMessage().contains(QLatin1String("(kode 3)")));
+        const QString crashMessage = backend.errorMessage();
+        QTRY_COMPARE(backend.authState(), QString("offline"));
+        QCOMPARE(backend.authHint(), QString());
+        QVERIFY(write(langFile, "en\n"));
+        QTRY_COMPARE(translator.language(), QString("en"));
+        QCOMPARE(backend.errorMessage(), crashMessage);
+        QCOMPARE(backend.authHint(), QString()); // the pre-crash hint must not come back
+    }
+
     void catalogsMatchTheEnglishOne() {
         const QString folder = QFileInfo(QFINDTESTDATA("../src/i18n/en.json")).absolutePath();
         const QJsonObject english = readCatalog(folder + "/en.json");
+        QFile desktopFile(QFileInfo(QFINDTESTDATA("../share/chitra.desktop")).absoluteFilePath());
+        QVERIFY(desktopFile.open(QIODevice::ReadOnly));
+        const QString desktopText = QString::fromUtf8(desktopFile.readAll());
         QStringList problems;
         for (const QFileInfo &file : QDir(folder).entryInfoList({"*.json"}, QDir::Files)) {
             const QString code = file.completeBaseName();
             const QJsonObject catalog = readCatalog(file.filePath());
             if (catalog.isEmpty())
                 problems << code + ": not a JSON object, or empty";
+            if (!QFileInfo::exists(QStringLiteral(":/i18n/%1.json").arg(code)))
+                problems << code + ": not embedded in :/i18n/";
+            if (code != QLatin1String("en")) {
+                const QString desktopCode = QString(code).replace('-', '_');
+                if (!desktopText.contains(QStringLiteral("\nComment[%1]=").arg(desktopCode)))
+                    problems << code + ": missing Comment[" + desktopCode + "]= in share/chitra.desktop";
+            }
             QSet<QString> categories{"other", Translator::pluralCategory(code, 1000000)};
             for (long long n = 0; n <= 1000; ++n)
                 categories << Translator::pluralCategory(code, n);
+            for (auto it = english.begin(); it != english.end(); ++it) {
+                if (!catalog.contains(it.key()))
+                    problems << code + ": missing translation for: " + it.key();
+            }
             for (auto it = catalog.begin(); it != catalog.end(); ++it) {
                 const QString where = code + ": " + it.key() + ": ";
                 const QJsonValue source = english.value(it.key());
