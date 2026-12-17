@@ -318,6 +318,15 @@ class GateTests(unittest.TestCase):
                                 context=accepted("Perf-Accepted: malloc_free_held_mb +600%, x", labels=["perf-approved"]))
         self.assertEqual(status(held, "malloc_free_held_mb"), "fail")
         self.assertIn("above limit 24", row(held, "malloc_free_held_mb")["detail"])
+        # A head that didn't report it, in every run or in some, fails instead of passing.
+        missing = benchlib.compare(doc({"malloc_free_held_mb": ([7.5, 7.6, 7.4], [None, None, None])}))
+        self.assertEqual(status(missing, "malloc_free_held_mb"), "fail")
+        partial = benchlib.compare(doc({"malloc_free_held_mb": ([7.5, 7.6, 7.4], [7.9, None, None])}))
+        self.assertEqual(status(partial, "malloc_free_held_mb"), "fail")
+        self.assertIn("measured in 1 of 3 head runs", row(partial, "malloc_free_held_mb")["detail"])
+        # An older base without the probe's malloc stats doesn't matter: the limit is on the head.
+        old_base = benchlib.compare(doc({"malloc_free_held_mb": ([None] * 3, [7.9, 8.0, 8.1])}))
+        self.assertEqual(status(old_base, "malloc_free_held_mb"), "ok")
 
     def test_one_preempted_album_call_does_not_fail(self):
         res = benchlib.compare(doc({"album_sort_call_p50_ms": ([20.0, 22.0, 21.0], [24.0, 230.0, 21.0])}), TIMING_NOISE)
