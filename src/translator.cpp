@@ -23,35 +23,46 @@ bool hasCatalog(const QString &catalogDirectory, const QString &code) {
     return !code.isEmpty() && QFileInfo::exists(catalogDirectory + "/" + code + ".json");
 }
 
-bool yearPrecedesMonth(const QLocale &locale) {
+} // namespace
+
+bool Translator::yearPrecedesMonth(const QLocale &locale) {
+    if (locale.language() == QLocale::Chinese || locale.language() == QLocale::Japanese
+        || locale.language() == QLocale::Korean)
+        return true;
     const QString fmt = locale.dateFormat(QLocale::LongFormat);
     const qsizetype yPos = fmt.indexOf(QLatin1Char('y'));
     const qsizetype mPos = fmt.indexOf(QLatin1Char('M'));
     return yPos >= 0 && mPos >= 0 && yPos < mPos;
 }
 
-} // namespace
-
 QString Translator::detectLanguageForLocale(const QLocale &sys, const QString &catalogDirectory) {
     const QString bcp47 = sys.bcp47Name().replace('_', '-');
     const QString nameTag = sys.name().replace('_', '-');
     const QString base = bcp47.section('-', 0, 0).toLower();
 
+    // For Chinese, resolve the writing system before territory so explicit script tags
+    // (zh_Hans_TW, zh_Hant_CN) match the requested script instead of the territory.
+    if (sys.language() == QLocale::Chinese) {
+        if (sys.script() == QLocale::TraditionalChineseScript
+            || bcp47.startsWith(QLatin1String("zh-Hant"))) {
+            if (hasCatalog(catalogDirectory, QStringLiteral("zh-TW")))
+                return QStringLiteral("zh-TW");
+        } else if (sys.script() == QLocale::SimplifiedChineseScript
+                   || bcp47.startsWith(QLatin1String("zh-Hans"))) {
+            if (hasCatalog(catalogDirectory, QStringLiteral("zh-CN")))
+                return QStringLiteral("zh-CN");
+        }
+    }
+
     // Check language-territory first: Qt 6 strips the most populous territory from
-    // bcp47Name() (pt_BR -> "pt", zh_CN -> "zh-Hans"), which would otherwise shadow a
-    // regional catalog like pt-BR.json when base pt.json also exists.
+    // bcp47Name() (pt_BR -> "pt"), which would otherwise shadow a regional catalog
+    // like pt-BR.json when base pt.json also exists.
     for (const QString &candidate : {nameTag, bcp47}) {
         if (hasCatalog(catalogDirectory, candidate))
             return candidate;
     }
-    if (sys.language() == QLocale::Chinese) {
-        const QString chinese = (sys.script() == QLocale::TraditionalChineseScript
-                                 || bcp47.startsWith(QLatin1String("zh-Hant")))
-                                    ? QStringLiteral("zh-TW")
-                                    : QStringLiteral("zh-CN");
-        if (hasCatalog(catalogDirectory, chinese))
-            return chinese;
-    }
+    if (sys.language() == QLocale::Chinese && hasCatalog(catalogDirectory, QStringLiteral("zh-CN")))
+        return QStringLiteral("zh-CN");
     if ((base == QLatin1String("nb") || base == QLatin1String("nn"))
         && hasCatalog(catalogDirectory, QStringLiteral("no")))
         return QStringLiteral("no");
@@ -73,6 +84,22 @@ QString Translator::formatYearMonth(const QLocale &locale, const QDate &date, bo
     return yearPrecedesMonth(locale)
         ? QStringLiteral("%1 %2").arg(yearText, monthName)
         : QStringLiteral("%1 %2").arg(monthName, yearText);
+}
+
+QString Translator::formatYearMonthRange(const QLocale &locale, const QDate &start, const QDate &end, bool full) {
+    if (!start.isValid() || !end.isValid())
+        return {};
+    if (start.year() == end.year() && start.month() == end.month())
+        return formatYearMonth(locale, end, full);
+    if (start.year() == end.year()) {
+        const QLocale::FormatType fmt = full ? QLocale::LongFormat : QLocale::ShortFormat;
+        if (yearPrecedesMonth(locale))
+            return QStringLiteral("%1–%2").arg(formatYearMonth(locale, start, full),
+                                               locale.standaloneMonthName(end.month(), fmt));
+        return QStringLiteral("%1–%2").arg(locale.standaloneMonthName(start.month(), fmt),
+                                           formatYearMonth(locale, end, full));
+    }
+    return QStringLiteral("%1–%2").arg(start.year()).arg(end.year());
 }
 
 QString Translator::formatYearMonth(const QDateTime &dateTime, bool full) const {

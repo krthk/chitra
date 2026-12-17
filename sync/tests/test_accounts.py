@@ -634,6 +634,7 @@ class SavedAppleIdTests(AccountTestCase):
         import requests
         from pyicloud.exceptions import (
             PyiCloudAccountLockedException,
+            PyiCloudConnectionException,
             PyiCloudFailedLoginException,
             PyiCloudPCSTimeoutException,
             PyiCloudSecurityKeyException,
@@ -657,6 +658,9 @@ class SavedAppleIdTests(AccountTestCase):
         with patch.object(self.srv._unverified_api, "validate_2fa_code", return_value=False):
             self.srv._do_auth_2fa("000000")
         self.assertEqual(self.events("error")[-1].get("reason"), "invalid_2fa_code")
+        with patch.object(self.srv._unverified_api, "validate_2fa_code", side_effect=PyiCloudConnectionException("offline")):
+            self.srv._do_auth_2fa("123456")
+        self.assertEqual(self.events("error")[-1].get("reason"), "icloud_unreachable")
 
         original_factory = self.srv._factory
         try:
@@ -677,6 +681,10 @@ class SavedAppleIdTests(AccountTestCase):
             self.srv._factory = adp_factory
             self.srv._do_auth_login(ALICE, "pw")
             self.assertEqual(self.events("auth_state")[-1].get("hint_code"), "adp_web_access")
+
+            self.srv._do_auth_resume(ALICE)
+            self.assertEqual(self.events("auth_state")[-1].get("state"), "adp_blocked")
+            self.assertEqual(self.events("auth_state")[-1].get("hint_code"), "adp_blocked")
         finally:
             self.srv._factory = original_factory
 

@@ -342,9 +342,18 @@ void InfoPanel::clearSubject() {
 
 void InfoPanel::reformatDates() {
     if (!m_subjectKey.isEmpty()) {
-        QVariantMap d = immediateDetails(m_subject);
-        if (auto it = m_fetched.constFind(m_subjectKey); it != m_fetched.constEnd())
-            mergeFetched(d, *it);
+        // Preserve already-published fetched fields (place, EXIF, albums, ready) even if
+        // thumbnailArrived() temporarily evicted m_subjectKey from m_fetched while refreshing.
+        QVariantMap d = m_details;
+        const QVariantMap fresh = immediateDetails(m_subject);
+        for (const QLatin1String field : {QLatin1String("sizeText"), QLatin1String("dateText"),
+                                          QLatin1String("timeText"), QLatin1String("offsetText"),
+                                          QLatin1String("addedText")}) {
+            if (fresh.contains(field))
+                d.insert(field, fresh.value(field));
+            else
+                d.remove(field);
+        }
         publish(std::move(d));
         return;
     }

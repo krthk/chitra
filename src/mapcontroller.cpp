@@ -907,17 +907,7 @@ QString MapController::formatDateSpan(const QVector<int> &indices) const {
     const QDate dMin = QDateTime::fromMSecsSinceEpoch(minMs).date();
     const QDate dMax = QDateTime::fromMSecsSinceEpoch(maxMs).date();
     const QLocale loc;
-    if (dMin.year() == dMax.year() && dMin.month() == dMax.month())
-        return Translator::formatYearMonth(loc, dMax, false);
-    if (dMin.year() == dMax.year()) {
-        if (loc.language() == QLocale::Chinese || loc.language() == QLocale::Japanese
-            || loc.language() == QLocale::Korean)
-            return QStringLiteral("%1–%2").arg(Translator::formatYearMonth(loc, dMin, false),
-                                               loc.standaloneMonthName(dMax.month(), QLocale::ShortFormat));
-        return QStringLiteral("%1–%2").arg(loc.standaloneMonthName(dMin.month(), QLocale::ShortFormat),
-                                           Translator::formatYearMonth(loc, dMax, false));
-    }
-    return QStringLiteral("%1–%2").arg(dMin.year()).arg(dMax.year());
+    return Translator::formatYearMonthRange(loc, dMin, dMax, false);
 }
 
 QVariantMap MapController::pointToDrawerVariant(int pointIndex) const {

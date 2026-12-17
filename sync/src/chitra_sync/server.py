@@ -1546,7 +1546,7 @@ class SyncServer:
         return successor
 
     def _do_auth_resume(self, apple_id: str) -> None:
-        state, hint = "session_expired", ""
+        state, hint, hint_code = "session_expired", "", ""
         guard: SessionGuard | None = None
         try:
             resolved = apple_id or (self._load_apple_id() or "")
@@ -1573,7 +1573,9 @@ class SyncServer:
                 self._open_session(candidate, guard)
                 return
         except PyiCloudPCSTimeoutException as exc:
-            state, hint = "adp_blocked", redact_text(f"Advanced Data Protection web access timed out: {exc}")
+            state = "adp_blocked"
+            hint = redact_text(f"Advanced Data Protection web access timed out: {exc}")
+            hint_code = "adp_blocked"
         except PyiCloudConnectionException as exc:
             state = "offline"
             self._log(f"Offline during auth_resume: {exc}")
@@ -1583,7 +1585,10 @@ class SyncServer:
         if guard is not None and self._session_guard is not guard:
             return  # a newer sign-in took over while this one waited for the network
         self._auth_ready.clear()
-        self._emit_auth_state({"event": "auth_state", "state": state, "apple_id": self._apple_id, "hint": hint})
+        payload: dict[str, Any] = {"event": "auth_state", "state": state, "apple_id": self._apple_id, "hint": hint}
+        if hint_code:
+            payload["hint_code"] = hint_code
+        self._emit_auth_state(payload)
 
     def _do_auth_login(self, apple_id: str, password: str) -> None:
         if not apple_id or not password:
@@ -1691,6 +1696,11 @@ class SyncServer:
                 return
             if not getattr(api, "is_trusted_session", False):
                 api.trust_session()
+        except PyiCloudConnectionException:
+            self._emit({"event": "error", "code": "auth", "reason": "icloud_unreachable",
+                        "message": "Could not reach Apple's iCloud servers. Check your internet connection and retry."})
+            self._emit_auth_state({"event": "auth_state", "state": "needs_2fa", "apple_id": self._apple_id, "hint": ""})
+            return
         except (
             PyiCloudTrustedDeviceVerificationException,
             PyiCloudTrustedDevicePromptException,

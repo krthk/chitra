@@ -5149,6 +5149,8 @@ private slots:
         QCOMPARE(Translator::detectLanguageForLocale(QLocale(QStringLiteral("zh_SG")), dir.path()), QString("zh-CN"));
         QCOMPARE(Translator::detectLanguageForLocale(QLocale(QStringLiteral("zh_TW")), dir.path()), QString("zh-TW"));
         QCOMPARE(Translator::detectLanguageForLocale(QLocale(QStringLiteral("zh_HK")), dir.path()), QString("zh-TW"));
+        QCOMPARE(Translator::detectLanguageForLocale(QLocale(QStringLiteral("zh_Hans_TW")), dir.path()), QString("zh-CN"));
+        QCOMPARE(Translator::detectLanguageForLocale(QLocale(QStringLiteral("zh_Hant_CN")), dir.path()), QString("zh-TW"));
         QCOMPARE(Translator::detectLanguageForLocale(QLocale(QStringLiteral("pt_BR")), dir.path()), QString("pt-BR"));
         QCOMPARE(Translator::detectLanguageForLocale(QLocale(QStringLiteral("pt_PT")), dir.path()), QString("pt"));
         QCOMPARE(Translator::detectLanguageForLocale(QLocale(QStringLiteral("es_ES")), dir.path()), QString("es"));
@@ -5170,6 +5172,7 @@ private slots:
 
     void monthLabelsFollowLocaleOrder() {
         const QDate date(2026, 12, 1);
+        const QDate jan(2026, 1, 1);
         QCOMPARE(Translator::formatYearMonth(QLocale(QStringLiteral("en_US")), date, true), QString("December 2026"));
         QCOMPARE(Translator::formatYearMonth(QLocale(QStringLiteral("en_US")), date, false), QString("Dec 2026"));
         QCOMPARE(Translator::formatYearMonth(QLocale(QStringLiteral("ja_JP")), date, true), QString("2026年12月"));
@@ -5180,14 +5183,27 @@ private slots:
         const QString ruFull = Translator::formatYearMonth(QLocale(QStringLiteral("ru_RU")), date, true);
         QVERIFY2(ruFull.contains(QStringLiteral("2026")), qPrintable(ruFull));
         QCOMPARE(ruFull, QLocale(QStringLiteral("ru_RU")).standaloneMonthName(12, QLocale::LongFormat) + " 2026");
+
+        // Same-year ranges put the year on the leading endpoint for all year-first locales (CJK & non-CJK).
+        QCOMPARE(Translator::formatYearMonthRange(QLocale(QStringLiteral("en_US")), jan, date, false),
+                 QString("Jan–Dec 2026"));
+        QCOMPARE(Translator::formatYearMonthRange(QLocale(QStringLiteral("ja_JP")), jan, date, false),
+                 QString("2026年1月–12月"));
+        const QLocale hu(QStringLiteral("hu_HU"));
+        QVERIFY(Translator::yearPrecedesMonth(hu));
+        QCOMPARE(Translator::formatYearMonthRange(hu, jan, date, false),
+                 QStringLiteral("%1–%2").arg(Translator::formatYearMonth(hu, jan, false),
+                                             hu.standaloneMonthName(12, QLocale::ShortFormat)));
     }
 
     void infoPanelReformatsDatesOnLanguageChange() {
         const QLocale savedDefault;
         const auto restore = qScopeGuard([savedDefault] { QLocale::setDefault(savedDefault); });
 
-        QLocale::setDefault(QLocale(QStringLiteral("en_US")));
-        chitra::InfoPanel panel(nullptr, nullptr, {});
+        QTemporaryDir dir;
+        chitra::CatalogDb db(dir.filePath("catalog.db"));
+        QVERIFY(db.open());
+        QVERIFY(db.upsertSource({QStringLiteral("icloud"), QStringLiteral("icloud"), QStringLiteral("iCloud"), QStringLiteral("{}"), 0, 0}));
         chitra::LightAsset a;
         a.sourceId = QStringLiteral("icloud");
         a.assetId = QStringLiteral("p1");
@@ -5196,14 +5212,30 @@ private slots:
         a.height = 3000;
         a.captureEpochMs = QDateTime(QDate(2026, 12, 5), QTime(14, 30), QTimeZone::UTC).toMSecsSinceEpoch();
         a.addedEpochMs = QDateTime(QDate(2026, 12, 6), QTime(9, 0), QTimeZone::UTC).toMSecsSinceEpoch();
+        a.localDay = 20261205;
+        QVERIFY(fixtures::seedAssets(db, QStringLiteral("icloud"), {a}));
+        QVERIFY(db.upsertAlbum({QStringLiteral("icloud"), QStringLiteral("alb-1"), QStringLiteral("PrimarySync"),
+                                QStringLiteral("album"), QStringLiteral("Trips"), QString(), 0, true, a.assetId, 1}));
+        QVERIFY(execSql(dir.filePath("catalog.db"),
+                        "INSERT INTO album_assets (source_id, album_id, asset_id) VALUES ('icloud', 'alb-1', 'p1');"));
+
+        QLocale::setDefault(QLocale(QStringLiteral("en_US")));
+        chitra::InfoPanel panel(&db, nullptr, {});
         panel.setSubject(a, {}, true);
+        QTRY_VERIFY(panel.details().value(QStringLiteral("ready")).toBool());
+        QCOMPARE(panel.details().value(QStringLiteral("albums")).toString(), QString("Trips"));
         const QString enDate = panel.details().value(QStringLiteral("dateText")).toString();
 
+        // Simulate thumbnailArrived() evicting m_fetched right before a live language change:
+        // published fetched fields (ready, albums) must stay intact while dateText reformats.
+        panel.thumbnailArrived(a.compositeKey());
         QLocale::setDefault(QLocale(QStringLiteral("ja_JP")));
         panel.reformatDates();
         const QString jaDate = panel.details().value(QStringLiteral("dateText")).toString();
         QVERIFY2(jaDate != enDate, qPrintable(enDate + " vs " + jaDate));
         QVERIFY2(jaDate.contains(QStringLiteral("2026")), qPrintable(jaDate));
+        QVERIFY(panel.details().value(QStringLiteral("ready")).toBool());
+        QCOMPARE(panel.details().value(QStringLiteral("albums")).toString(), QString("Trips"));
 
         chitra::LightAsset b = a;
         b.assetId = QStringLiteral("p2");
@@ -5218,8 +5250,11 @@ private slots:
 
     void sidecarAuthReasonsLocalizeAndFallBack() {
         QTemporaryDir dir;
-        QVERIFY(write(dir.path() + "/language", "da\n"));
-        Translator translator(dir.path() + "/language");
+        QVERIFY(QDir().mkpath(dir.filePath("data")));
+        QVERIFY(QDir().mkpath(dir.filePath("cache")));
+        const QString langFile = dir.filePath("language");
+        QVERIFY(write(langFile, "da\n"));
+        Translator translator(langFile);
         QCoreApplication::installTranslator(&translator);
         const auto uninstall = qScopeGuard([&] { QCoreApplication::removeTranslator(&translator); });
 
@@ -5235,6 +5270,62 @@ private slots:
         QCOMPARE(chitra::ICloudSource::localizedAuthHint(
                      QStringLiteral("unknown_hint"), QStringLiteral("raw hint")),
                  QString("raw hint"));
+
+        // End-to-end JSONL dispatch through a fake sidecar into Backend + live retranslation.
+        const QString fakeSync = dir.filePath("fake-auth-sync");
+        QVERIFY(write(fakeSync, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "def send(obj):\n"
+            "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
+            "    sys.stdout.flush()\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    cmd = msg.get('cmd')\n"
+            "    if cmd == 'hello':\n"
+            "        send({'event': 'hello', 'id': msg.get('id'), 'protocol': 8, 'ok': True})\n"
+            "        send({'event': 'auth_state', 'state': 'adp_blocked', 'apple_id': 'a@example.com',\n"
+            "              'hint': 'raw adp hint', 'hint_code': 'adp_web_access'})\n"
+            "    elif cmd == 'auth_login':\n"
+            "        if msg.get('password') == 'bad':\n"
+            "            send({'event': 'error', 'code': 'auth', 'reason': 'invalid_credentials',\n"
+            "                  'message': 'raw cred error'})\n"
+            "        else:\n"
+            "            send({'event': 'error', 'code': 'auth', 'reason': 'future_reason',\n"
+            "                  'message': 'unmapped sidecar message'})\n"
+            "            send({'event': 'auth_state', 'state': 'needs_login', 'hint': 'raw custom hint',\n"
+            "                  'hint_code': 'future_hint_code'})\n"
+            "    elif cmd == 'shutdown':\n"
+            "        send({'event': 'shutdown', 'id': msg.get('id'), 'ok': True})\n"
+            "        break\n")));
+        QVERIFY(QFile::setPermissions(fakeSync, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+
+        chitra::Backend::Options opts = backendOptions(dir);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = fakeSync;
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QObject::connect(&translator, &Translator::changed, &backend, &chitra::Backend::reformatDates);
+
+        QTRY_COMPARE(backend.authState(), QString("adp_blocked"));
+        QCOMPARE(backend.authHint(),
+                 QString("Slå Indstillinger → [Dit navn] → iCloud → Få adgang til iCloud-data på nettet til, og prøv igen."));
+
+        // Live language switch updates the active sidecar auth hint without re-emitting auth_state.
+        QVERIFY(write(langFile, "en\n"));
+        QTRY_COMPARE(translator.language(), QString("en"));
+        QTRY_COMPARE(backend.authHint(),
+                     QString("Enable Settings → [Your Name] → iCloud → Access iCloud Data on the Web, then retry."));
+
+        // Switch back to Danish and verify structured error translation + unknown-code fallback.
+        QVERIFY(write(langFile, "da\n"));
+        QTRY_COMPARE(translator.language(), QString("da"));
+        backend.signIn(QStringLiteral("a@example.com"), QStringLiteral("bad"));
+        QTRY_COMPARE(backend.errorMessage(), QString("Forkert Apple-konto-e-mail eller adgangskode."));
+
+        backend.signIn(QStringLiteral("a@example.com"), QStringLiteral("other"));
+        QTRY_COMPARE(backend.errorMessage(), QString("unmapped sidecar message"));
+        QTRY_COMPARE(backend.authHint(), QString("raw custom hint"));
     }
 
     void catalogsMatchTheEnglishOne() {

@@ -27,6 +27,7 @@ class I18nChecksTest(unittest.TestCase):
                     '    Text { text: qsTr("Export") }',
                     '    Text { text: "Chitra" }',
                     '    Text { text: "\\ue000" }',
+                    '    Text { text: mode === "offline" ? qsTr("Offline") : qsTr("Online") }',
                     '    Text { text: "Hardcoded button" }',
                     '    // Text { text: "Ignored comment" }',
                     '    Button { Accessible.name: "Missing qsTr" }',
@@ -38,6 +39,47 @@ class I18nChecksTest(unittest.TestCase):
             self.assertEqual(len(problems), 2, problems)
             self.assertIn("Hardcoded button", problems[0])
             self.assertIn("Missing qsTr", problems[1])
+
+    def test_qml_lint_catches_ternary_multiline_block_label_and_comment_markers_in_strings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp)
+            (src / "EdgeCases.qml").write_text(
+                "\n".join([
+                    'import QtQuick',
+                    'Item {',
+                    '    Text { text: enabled ? "Export now" : "Cancel now" }',
+                    '    Text {',
+                    '        text:',
+                    '            "Next line literal"',
+                    '    }',
+                    '    Text {',
+                    '        text: {',
+                    '            if (state === "ready") return "Block literal"',
+                    '            return qsTr("OK")',
+                    '        }',
+                    '    }',
+                    '    SidebarViewRow { label: "New filter" }',
+                    '    Text { text: "Visit https://example.invalid for help" }',
+                    '    Text { text: "Contains /* marker" }',
+                    '    Text { text: "After slash star marker" }',
+                    '}',
+                ]),
+                encoding="utf-8",
+            )
+            problems = i18n.check_qml_literals(src)
+            joined = "\n".join(problems)
+            for expected in (
+                "Export now",
+                "Cancel now",
+                "Next line literal",
+                "Block literal",
+                "New filter",
+                "Visit https://example.invalid for help",
+                "Contains /* marker",
+                "After slash star marker",
+            ):
+                self.assertIn(expected, joined, f"missed {expected!r} in:\n{joined}")
+            self.assertEqual(len(problems), 8, problems)
 
     def test_catalog_check_catches_missing_key_placeholder_and_desktop_comment(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
