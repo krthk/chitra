@@ -277,8 +277,7 @@ album names and locations. Never share session files.
 
 ## Keyboard and mouse
 
-Press `?` in the app for shortcut help. Use the mouse wheel to zoom, drag to pan,
-and double-click to switch between fit and full detail.
+Press `?` in the app for shortcut help. Pinch on a trackpad or use `Ctrl`+wheel in the gallery to resize tiles smoothly and cross between Days, Months, and Years. In the viewer, use the mouse wheel or pinch to zoom, drag to pan, and double-click to switch between fit and full detail.
 
 <details>
 <summary>All keyboard shortcuts</summary>
@@ -289,8 +288,9 @@ and double-click to switch between fit and full detail.
 | `PgUp` / `PgDn` / `Home` / `End` | Jump by page or to start/end of the grid |
 | `g` `g` / `G` | Go to the top or the bottom of the grid (press `g` twice within a second, without moving in between) |
 | `[` / `]` | Go to the month above or below the focused photo (`AltGr+8` / `AltGr+9` on a Danish keyboard) |
-| Mouse wheel | Zoom a photo at the cursor (drag pans while zoomed; double-click toggles fit and 100%) |
-| `+` / `-` / `0` / `1` | Zoom a photo or the map: in, out, fit, or 100% |
+| Mouse wheel | Zoom a photo or the map at the cursor (in the viewer, drag pans while zoomed and double-click toggles fit and 100%) |
+| `Ctrl`+wheel / trackpad pinch | Resize gallery tiles continuously (zooming out past the densest tiles steps into Months and Years) |
+| `+` / `-` / `0` / `1` | Zoom gallery tiles, a photo, or the map: in, out, auto/fit, or 100% (`Ctrl++` / `Ctrl+=` / `Ctrl+-` / `Ctrl+0` also work in the gallery) |
 | `1` / `2` / `3` / `4` | Switch Years / Months / Days / All Photos views (in grid) |
 | `Ctrl+G` | Go to a date: type `2019`, `2019-07`, `Jul 2019`, `2019-07-14` or `14 July 2019` |
 | `T` | Switch timeline rail style |

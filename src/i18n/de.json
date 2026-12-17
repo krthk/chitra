@@ -8,6 +8,10 @@
     "one": "%Ln aktiver Monat",
     "other": "%Ln aktive Monate"
   },
+  "%Ln columns": {
+    "one": "%Ln Spalte",
+    "other": "%Ln Spalten"
+  },
   "%Ln geotagged photos": {
     "one": "%Ln Foto mit Ort",
     "other": "%Ln Fotos mit Ort"
@@ -235,7 +239,13 @@
   "View months →": "Monate ansehen →",
   "Years": "Jahre",
   "Yesterday": "Gestern",
-  "Zoom a photo or the map": "Foto oder Karte zoomen",
+  "Zoom gallery tiles, a photo, or the map": "Galeriekacheln, Foto oder Karte zoomen",
+  "Zoom gallery tiles in, out, or back to Auto": "Galeriekacheln vergrößern, verkleinern oder auf Auto zurücksetzen",
+  "Resize gallery tiles; zoom out past the densest into Months and Years": "Größe der Galeriekacheln ändern; über die dichteste Ansicht hinaus zu Monaten und Jahren herauszoomen",
+  "→ Days": "→ Tage",
+  "\u2192 All Photos": "→ Alle Fotos",
+  "→ Months": "→ Monate",
+  "→ Years": "→ Jahre",
   "Zoom in": "Vergrößern",
   "Zoom out": "Verkleinern",
   "iCloud connected": "Mit iCloud verbunden",

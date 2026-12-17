@@ -60,6 +60,7 @@ ApplicationWindow {
     readonly property bool viewerIsVideo: backend.viewerOpen && Boolean(backend.viewerAsset.isVideo)
     readonly property bool viewerIsLivePhoto: backend.viewerOpen && Boolean(backend.viewerAsset.isLivePhoto && !backend.viewerAsset.isVideo)
     readonly property bool inMap: backend.activeView === "map" && !backend.viewerOpen
+    readonly property bool inGrid: !backend.viewerOpen && !win.inMap && backend.totalCount > 0
     readonly property var activeVideoPlayer: videoPlayerLoader.item
     readonly property var activeMapView: mapViewLoader.item
     readonly property var activeCompressedView: compressedViewsLoader.item
@@ -454,7 +455,12 @@ ApplicationWindow {
                 }
             }
             gridArea.updateActiveMonth()
-            viewportPrioTimer.restart()
+            // Each column change during a zoom also lands here: throttle, or a steady
+            // pinch keeps postponing the visible tiles' priority until it stops.
+            if (!gridArea.zoomBusy)
+                viewportPrioTimer.restart()
+            else if (!viewportPrioTimer.running)
+                viewportPrioTimer.start()
         }
         function onViewChanged() {
             if (photoContextMenu.opened)
@@ -488,18 +494,24 @@ ApplicationWindow {
         interval: 120
         repeat: false
         onTriggered: {
-            if (gridList.count <= 0 || backend.viewerOpen || backend.activeView === "map")
+            if (gridList.count <= 0 || backend.viewerOpen || backend.activeView === "map"
+                    || gridArea.isCompressedView)
                 return
+            // The rows on screen through a running zoom's scale: a pinch can last seconds, and
+            // the tiles it shows need priority before it ends.
+            const topY = gridList.contentY + Math.max(0, gridList.mapFromItem(gridViewportClip, 0, 0).y)
+            const botY = gridList.contentY + Math.min(gridList.height,
+                                                      gridList.mapFromItem(gridViewportClip, 0, gridViewportClip.height).y)
             // A probe can fall in the gap between rows: look past it. Falling back to row 0
             // asked for every photo above the view.
-            let first = gridList.indexAt(16, gridList.contentY + 8)
+            let first = gridList.indexAt(16, topY + 8)
             if (first < 0)
-                first = gridList.indexAt(16, gridList.contentY + 8 + gridList.spacing + 1)
+                first = gridList.indexAt(16, topY + 8 + gridList.spacing + 1)
             if (first < 0)
                 return // rows not built yet (no row lies under either probe)
-            let last = gridList.indexAt(16, gridList.contentY + gridList.height - 8)
+            let last = gridList.indexAt(16, botY - 8)
             if (last < 0)
-                last = gridList.indexAt(16, gridList.contentY + gridList.height - 8 - gridList.spacing - 1)
+                last = gridList.indexAt(16, botY - 8 - gridList.spacing - 1)
             if (last < first)
                 last = Math.min(gridList.count - 1, first + 12)
             backend.prioritizeViewport(first, last)
@@ -583,23 +595,42 @@ ApplicationWindow {
     Shortcut { sequence: "Alt+Right"; enabled: !win.typing; onActivated: backend.goForward() }
     Shortcut {
         sequence: "+"
-        enabled: !win.typing && (win.inMap || (backend.viewerOpen && !win.viewerIsVideo))
-        onActivated: win.inMap ? backend.mapController.zoomIn() : viewerZoom.zoomIn()
+        enabled: !win.typing && (win.inMap || (backend.viewerOpen && !win.viewerIsVideo) || win.inGrid)
+        onActivated: win.inMap ? backend.mapController.zoomIn()
+                               : (backend.viewerOpen ? viewerZoom.zoomIn() : gridArea.stepZoom(1, -1, -1, false))
     }
     Shortcut {
         sequence: "="
-        enabled: !win.typing && (win.inMap || (backend.viewerOpen && !win.viewerIsVideo))
-        onActivated: win.inMap ? backend.mapController.zoomIn() : viewerZoom.zoomIn()
+        enabled: !win.typing && (win.inMap || (backend.viewerOpen && !win.viewerIsVideo) || win.inGrid)
+        onActivated: win.inMap ? backend.mapController.zoomIn()
+                               : (backend.viewerOpen ? viewerZoom.zoomIn() : gridArea.stepZoom(1, -1, -1, false))
     }
     Shortcut {
         sequence: "-"
-        enabled: !win.typing && (win.inMap || (backend.viewerOpen && !win.viewerIsVideo))
-        onActivated: win.inMap ? backend.mapController.zoomOut() : viewerZoom.zoomOut()
+        enabled: !win.typing && (win.inMap || (backend.viewerOpen && !win.viewerIsVideo) || win.inGrid)
+        onActivated: win.inMap ? backend.mapController.zoomOut()
+                               : (backend.viewerOpen ? viewerZoom.zoomOut() : gridArea.stepZoom(-1, -1, -1, false))
     }
     Shortcut {
         sequence: "0"
-        enabled: !win.typing && (win.inMap || (backend.viewerOpen && !win.viewerIsVideo))
-        onActivated: win.inMap ? backend.mapController.fitAllPhotos() : viewerZoom.zoomToFit()
+        enabled: !win.typing && (win.inMap || (backend.viewerOpen && !win.viewerIsVideo) || win.inGrid)
+        onActivated: win.inMap ? backend.mapController.fitAllPhotos()
+                               : (backend.viewerOpen ? viewerZoom.zoomToFit() : gridArea.resetZoom())
+    }
+    Shortcut {
+        sequences: ["Ctrl++", "Ctrl+="]
+        enabled: !win.typing && win.inGrid
+        onActivated: gridArea.stepZoom(1, -1, -1, false)
+    }
+    Shortcut {
+        sequence: "Ctrl+-"
+        enabled: !win.typing && win.inGrid
+        onActivated: gridArea.stepZoom(-1, -1, -1, false)
+    }
+    Shortcut {
+        sequence: "Ctrl+0"
+        enabled: !win.typing && win.inGrid
+        onActivated: gridArea.resetZoom()
     }
     Shortcut {
         sequence: "1"
@@ -637,12 +668,14 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Return"
-        enabled: !win.typing && !win.headerControlFocused && !backend.viewerOpen && !win.inMap && backend.totalCount > 0
+        enabled: !win.typing && !win.headerControlFocused && !zoomHudResetBtn.activeFocus
+                 && !backend.viewerOpen && !win.inMap && backend.totalCount > 0
         onActivated: backend.openFocused()
     }
     Shortcut {
         sequence: "Space"
-        enabled: !win.typing && !win.headerControlFocused && !viewerFavoriteButton.activeFocus
+        enabled: !win.typing && !win.headerControlFocused && !zoomHudResetBtn.activeFocus
+                 && !viewerFavoriteButton.activeFocus
                  && !viewerMediaRetryButton.activeFocus && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
         onActivated: {
             if (!backend.viewerOpen) {
@@ -2393,18 +2426,731 @@ ApplicationWindow {
                             Layout.fillHeight: true
 
                             readonly property bool isCompressedView: backend.gridGranularity === "years" || backend.gridGranularity === "months"
+                            readonly property bool isDenseMode: backend.gridGranularity === "all"
+                            // The tile grid (Days or All Photos) that zooming in from Months returns to.
+                            property string lastGridMode: "days"
+                            Connections {
+                                target: backend
+                                function onGridGranularityChanged() {
+                                    const g = backend.gridGranularity
+                                    if (g === "days" || g === "all")
+                                        gridArea.lastGridMode = g
+                                }
+                            }
                             readonly property bool showTimeline: backend.rowModel.monthBucketCount > 1 && backend.rowModel.yearBucketCount > 0
                             readonly property int scrubberWidth: showTimeline ? scrubberRail.restingWidth : 0
                             readonly property int usableWidth: Math.max(200, width - scrubberWidth - 24)
-                            readonly property int targetTileWidth: backend.gridGranularity === "all" ? 112 : 168
-                            readonly property int computedColumns: Math.max(2, Math.floor(usableWidth / targetTileWidth))
-                            readonly property real tileGap: 4
-                            readonly property real tileSize: Math.floor((usableWidth - tileGap * (computedColumns - 1)) / computedColumns)
+                            readonly property real currentTileZoom: isDenseMode ? backend.allTileZoom : backend.daysTileZoom
+                            readonly property var gridMetrics: backend.computeGridLayout(
+                                isDenseMode, usableWidth, Screen.width, Screen.devicePixelRatio, currentTileZoom)
+                            readonly property int computedColumns: Number(gridMetrics.columns)
+                            // Auto's column count: a zoom step rung, so stepping back to it restores Auto.
+                            readonly property int autoColumns: Number(backend.computeGridLayout(
+                                isDenseMode, usableWidth, Screen.width, Screen.devicePixelRatio, 1.0).columns)
+                            readonly property int minColumns: Number(gridMetrics.minColumns)
+                            readonly property int maxColumns: Number(gridMetrics.maxColumns)
+                            readonly property real tileGap: Number(gridMetrics.tileGap)
+                            readonly property int tileRadius: Math.min(Number(gridMetrics.tileRadius), theme.radius)
+                            readonly property real tileSize: Number(gridMetrics.tileSize)
+                            readonly property int chromeTier: Number(gridMetrics.chromeTier)
+                            readonly property int targetDecodePixels: Number(gridMetrics.decodeBucketPx)
+                            property int settledDecodePixels: 160
                             property string activeMonthLabel: ""
                             property int activeYear: 0
                             property int activeMonth: 0
                             // The row a jump positions again once laid out; -1 once focus moves on.
                             property int jumpRow: -1
+
+                            // Smooth GPU zoom state: scales the visible grid/cards cleanly during
+                            // pinch gestures and eases stepped transitions via a self-stopping
+                            // FrameAnimation (0% idle CPU at rest).
+                            property real visualScale: 1.0
+                            property real pinchAccumScale: 1.0
+                            property bool pinchCrossedGranularity: false
+                            property real visualOpacity: 1.0
+                            // The fixed point of visualScale, in gridArea coordinates: each scaled view
+                            // converts it to its own (the grid's margin, the rail's side in RTL).
+                            property real visualOriginX: width * 0.5
+                            property real visualOriginY: height * 0.4
+                            readonly property real listOriginX: gridViewportClip.x + gridList.x
+                            readonly property real listOriginY: gridViewportClip.y + gridList.y
+                            property real detentProgress: 0.0
+                            property int detentDirection: 0
+                            property bool zoomHudVisible: false
+                            property bool zoomTransactionActive: false
+                            property real wheelAngleAccum: 0
+                            property var pendingZoomAnchor: null
+                            readonly property bool zoomBusy: gridPinch.active || zoomSettleAnim.running
+                                                             || touchCtrlWheelSettleTimer.running || zoomTransactionActive
+                            readonly property bool zoomIsCustom: !isCompressedView && Math.abs(currentTileZoom - 1.0) > 1e-4
+
+                            function setCurrentTileZoom(zoom) {
+                                if (isDenseMode)
+                                    backend.allTileZoom = zoom
+                                else
+                                    backend.daysTileZoom = zoom
+                            }
+
+                            function wakeZoomHud() {
+                                zoomHudVisible = true
+                                zoomHudTimer.restart()
+                            }
+
+                            function animateVisualSettle(fromScale, ox, oy, durationMs, withFade) {
+                                zoomSettleAnim.stop()
+                                visualOriginX = ox >= 0 ? ox : listOriginX + gridList.width * 0.5
+                                visualOriginY = oy >= 0 ? oy : listOriginY + gridList.height * 0.4
+                                // The old-to-new size ratio as is: clamping it would jump the tiles
+                                // before the animation starts. Only guard against nonsense values.
+                                const clampedStart = Math.max(0.2, Math.min(5.0, fromScale))
+                                zoomSettleAnim.fromScale = clampedStart
+                                zoomSettleAnim.durationMs = durationMs > 0 ? durationMs : 165
+                                zoomSettleAnim.withFade = Boolean(withFade)
+                                zoomSettleAnim.elapsedMs = 0
+                                visualScale = clampedStart
+                                visualOpacity = withFade ? 0.62 : 1.0
+                                zoomSettleAnim.start()
+                            }
+
+                            function switchGranularitySmooth(nextGranularity, anchor, animate) {
+                                if (backend.gridGranularity === nextGranularity)
+                                    return
+                                const order = ["years", "months", "days", "all"]
+                                const dir = order.indexOf(nextGranularity) > order.indexOf(backend.gridGranularity) ? 1 : -1
+                                const targetYear = (anchor && anchor.year > 0) ? anchor.year : activeYear
+                                const targetMonth = (anchor && anchor.month > 0) ? anchor.month : activeMonth
+                                const ox = (anchor && anchor.originX >= 0) ? anchor.originX : width * 0.5
+                                const oy = (anchor && anchor.originY >= 0) ? anchor.originY : height * 0.4
+                                detentProgress = 0
+                                detentDirection = 0
+                                gridWheelHandler.stop()
+                                gridList.cancelFlick()
+                                if (win.activeCompressedView)
+                                    win.activeCompressedView.stopScroll()
+                                backend.gridGranularity = nextGranularity
+                                if (nextGranularity === "years" || nextGranularity === "months") {
+                                    if (targetYear > 0) {
+                                        Qt.callLater(() => {
+                                            if (win.activeCompressedView) {
+                                                if (nextGranularity === "months" && targetMonth > 0)
+                                                    win.activeCompressedView.scrollToYearMonth(targetYear, targetMonth)
+                                                else
+                                                    win.activeCompressedView.scrollToYear(targetYear)
+                                            }
+                                        })
+                                    }
+                                } else if (targetYear > 0 && targetMonth > 0) {
+                                    Qt.callLater(() => gridArea.jumpGridToYearMonth(targetYear, targetMonth, ""))
+                                } else if (targetYear > 0) {
+                                    Qt.callLater(() => gridArea.jumpGridToYear(targetYear))
+                                }
+                                if (animate !== false)
+                                    animateVisualSettle(dir > 0 ? 0.90 : 1.12, ox, oy, 210, true)
+                                wakeZoomHud()
+                            }
+
+                            // The focused photo if its row is on screen, else -1. Uses the delegate's
+                            // geometry: an indexAt() probe can land in a row gap and return -1.
+                            function visibleFocusedIndex() {
+                                const focused = backend.focusedIndex
+                                const row = focused >= 0 ? backend.rowModel.rowForAssetIndex(focused) : -1
+                                const item = row >= 0 ? gridList.itemAtIndex(row) : null
+                                return item && item.y + item.height > gridList.contentY
+                                    && item.y < gridList.contentY + gridList.height ? focused : -1
+                            }
+
+                            function focalAnchor(localX, localY) {
+                                if (isCompressedView) {
+                                    const cx = localX >= 0 ? localX : width * 0.5
+                                    const cy = localY >= 0 ? localY : height * 0.4
+                                    const view = win.activeCompressedView
+                                    // Keyboard zoom (no pointer) follows the active date, the one the
+                                    // rail and the last jump picked, not whatever card is mid-screen.
+                                    const vp = view && localX >= 0 && localY >= 0 ? view.mapFromItem(gridArea, cx, cy) : null
+                                    const d = vp
+                                        ? view.focalDateAt(vp.x, vp.y)
+                                        : ({ year: activeYear, month: activeMonth })
+                                    return {
+                                        atTop: false, asset: -1, header: false, focused: -1,
+                                        year: d.year > 0 ? d.year : activeYear,
+                                        month: d.month > 0 ? d.month : activeMonth,
+                                        screenY: cy, originX: cx, originY: cy
+                                    }
+                                }
+                                if (gridList.count <= 0)
+                                    return null
+                                const hasPointer = localX >= 0 && localY >= 0
+                                // ox/oy in gridArea coordinates (the scale origin); screenY below is
+                                // list-local: where the anchored row's center should end up.
+                                const ox = hasPointer ? localX : listOriginX + gridList.width * 0.5
+                                const oy = hasPointer ? localY : listOriginY + gridList.height * 0.4
+                                if (gridList.atYBeginning && !hasPointer) {
+                                    const firstRow = gridList.indexAt(16, gridList.contentY + 8)
+                                    const hdr = firstRow >= 0 && backend.rowModel.assetIndexAt(firstRow, 0) < 0
+                                    const a = firstRow >= 0
+                                        ? (hdr ? backend.rowModel.assetIndexAt(firstRow + 1, 0)
+                                               : backend.rowModel.assetIndexAt(firstRow, 0))
+                                        : 0
+                                    return {
+                                        atTop: true, asset: a, header: hdr, focused: visibleFocusedIndex(),
+                                        year: activeYear, month: activeMonth,
+                                        screenY: oy - listOriginY, originX: ox, originY: oy
+                                    }
+                                }
+                                let asset = -1
+                                let screenY = oy - listOriginY
+                                // For a pointer zoom: the pointer's list-local y and where it sat within
+                                // its row, so the restore keeps that point (not the row center) under it.
+                                let pointerY = -1
+                                let rowFrac = -1
+                                let onHeader = false
+                                if (hasPointer) {
+                                    // mapFromItem, not an offset: a running settle scales gridList.
+                                    const gp = gridList.mapFromItem(gridArea, localX, localY)
+                                    const ly = gridList.contentY + Math.max(0, Math.min(gridList.height - 1, gp.y))
+                                    let row = gridList.indexAt(16, ly)
+                                    if (row < 0)
+                                        row = gridList.indexAt(16, ly + gridList.spacing + 1)
+                                    if (row >= 0) {
+                                        const firstInRow = backend.rowModel.assetIndexAt(row, 0)
+                                        if (firstInRow < 0) {
+                                            // A date header: anchor the header itself (restored as the
+                                            // row before its day's first photo), not that photo.
+                                            asset = backend.rowModel.assetIndexAt(row + 1, 0)
+                                            onHeader = asset >= 0
+                                        } else {
+                                            // Empty slots are invisible, so Row lays out only the row's own
+                                            // tiles: an RTL tail row runs right-to-left within their span.
+                                            let cols = 1
+                                            while (cols < backend.rowModel.columns && backend.rowModel.assetIndexAt(row, cols) >= 0)
+                                                ++cols
+                                            const stride = Math.max(1, tileSize + tileGap)
+                                            const rawCol = Math.floor(Math.max(0, gp.x) / stride)
+                                            const logicalCol = Math.max(0, Math.min(cols - 1, win.rightToLeft ? (cols - 1 - rawCol) : rawCol))
+                                            asset = backend.rowModel.assetIndexAt(row, logicalCol)
+                                            if (asset < 0)
+                                                asset = firstInRow
+                                        }
+                                        const rowItem = gridList.itemAtIndex(row)
+                                        if (rowItem) {
+                                            screenY = (rowItem.y - gridList.contentY) + rowItem.height * 0.5
+                                            if ((firstInRow >= 0 || onHeader) && rowItem.height > 0) {
+                                                pointerY = Math.max(0, Math.min(gridList.height, localY - listOriginY))
+                                                rowFrac = Math.max(0, Math.min(1, (ly - rowItem.y) / rowItem.height))
+                                            }
+                                        }
+                                    }
+                                }
+                                if (asset < 0 && backend.focusedIndex >= 0) {
+                                    const fRow = backend.rowModel.rowForAssetIndex(backend.focusedIndex)
+                                    const fItem = fRow >= 0 ? gridList.itemAtIndex(fRow) : null
+                                    if (fItem && fItem.y + fItem.height > gridList.contentY
+                                            && fItem.y < gridList.contentY + gridList.height) {
+                                        asset = backend.focusedIndex
+                                        screenY = (fItem.y - gridList.contentY) + fItem.height * 0.5
+                                    }
+                                }
+                                if (asset < 0) {
+                                    const cy = gridList.contentY + gridList.height * 0.4
+                                    let row = gridList.indexAt(16, cy)
+                                    if (row < 0)
+                                        row = gridList.indexAt(16, cy + gridList.spacing + 1)
+                                    if (row >= 0) {
+                                        asset = backend.rowModel.assetIndexAt(row, 0)
+                                        if (asset < 0)
+                                            asset = backend.rowModel.assetIndexAt(row + 1, 0)
+                                        const rowItem = gridList.itemAtIndex(row)
+                                        if (rowItem)
+                                            screenY = (rowItem.y - gridList.contentY) + rowItem.height * 0.5
+                                    }
+                                }
+                                let y = activeYear
+                                let m = activeMonth
+                                if (asset >= 0) {
+                                    const info = backend.rowModel.assetAt(asset)
+                                    const ld = Number(info && info.localDay ? info.localDay : 0)
+                                    if (ld > 0) {
+                                        y = Math.floor(ld / 10000)
+                                        m = Math.floor(ld / 100) % 100
+                                    } else {
+                                        const rowForDate = backend.rowModel.rowForAssetIndex(asset)
+                                        if (rowForDate >= 0) {
+                                            y = backend.rowModel.yearForRow(rowForDate)
+                                            m = backend.rowModel.monthForRow(rowForDate)
+                                        }
+                                    }
+                                }
+                                const clampedY = Math.max(0, Math.min(gridList.height, screenY))
+                                return {
+                                    atTop: false, asset: asset, header: onHeader,
+                                    focused: hasPointer ? -1 : visibleFocusedIndex(),
+                                    year: y, month: m,
+                                    screenY: clampedY, pointerY: pointerY, rowFrac: rowFrac,
+                                    originX: ox, originY: hasPointer ? oy : listOriginY + clampedY
+                                }
+                            }
+
+                            function restoreFocalAnchor(anchor) {
+                                if (!anchor || anchor.asset < 0 || gridList.count <= 0)
+                                    return
+                                const assetRow = anchor.atTop ? -1 : backend.rowModel.rowForAssetIndex(anchor.asset)
+                                const row = anchor.header && assetRow > 0 ? assetRow - 1 : assetRow
+                                if (anchor.atTop) {
+                                    gridList.positionViewAtBeginning()
+                                } else if (row >= 0 && row < gridList.count) {
+                                    // Rows above may have their new height but not yet their new y.
+                                    gridList.forceLayout()
+                                    gridList.positionViewAtIndex(row, ListView.Center)
+                                    const item = gridList.itemAtIndex(row)
+                                    if (item && anchor.screenY >= 0) {
+                                        // Keep the point under the pointer under it: the same fraction of
+                                        // the (resized) row sits at the pointer's y.
+                                        const wantCenterY = anchor.rowFrac >= 0
+                                            ? anchor.pointerY + (0.5 - anchor.rowFrac) * item.height
+                                            : anchor.screenY
+                                        const curScreenY = (item.y - gridList.contentY) + item.height * 0.5
+                                        gridWheelHandler.setPosition(gridList.contentY + (curScreenY - wantCenterY))
+                                    }
+                                } else {
+                                    return
+                                }
+                                if (anchor.focused >= 0) {
+                                    const fRow = backend.rowModel.rowForAssetIndex(anchor.focused)
+                                    if (fRow >= 0 && fRow < gridList.count)
+                                        gridList.positionViewAtIndex(fRow, ListView.Contain)
+                                }
+                            }
+
+                            function stepZoom(dir, localX, localY, useDetent) {
+                                if (dir === 0 || backend.totalCount <= 0)
+                                    return
+                                const anchor = focalAnchor(localX, localY)
+                                const g = backend.gridGranularity
+                                if (g === "years") {
+                                    if (dir > 0) {
+                                        switchGranularitySmooth("months", anchor, true)
+                                    } else {
+                                        animateVisualSettle(0.96, anchor ? anchor.originX : -1, anchor ? anchor.originY : -1, 120, false)
+                                        wakeZoomHud()
+                                    }
+                                    return
+                                }
+                                if (g === "months") {
+                                    switchGranularitySmooth(dir > 0 ? lastGridMode : "years", anchor, true)
+                                    return
+                                }
+                                const nextCols = backend.steppedGridColumns(computedColumns, dir, minColumns, maxColumns, autoColumns)
+                                if (nextCols <= 0) {
+                                    if (dir < 0) {
+                                        // Crossing from densest tile grid out to Months.
+                                        if (useDetent) {
+                                            detentDirection = -1
+                                            detentProgress = Math.min(1.0, detentProgress + 0.5)
+                                            detentResetTimer.restart()
+                                            wakeZoomHud()
+                                            if (detentProgress >= 1.0)
+                                                switchGranularitySmooth("months", anchor, true)
+                                            else
+                                                animateVisualSettle(0.95, anchor ? anchor.originX : -1, anchor ? anchor.originY : -1, 120, false)
+                                        } else {
+                                            switchGranularitySmooth("months", anchor, true)
+                                        }
+                                    } else {
+                                        animateVisualSettle(1.045, anchor ? anchor.originX : -1, anchor ? anchor.originY : -1, 120, false)
+                                        wakeZoomHud()
+                                    }
+                                    return
+                                }
+                                detentProgress = 0
+                                detentDirection = 0
+                                // The size on screen, which a still-running settle scales.
+                                const oldTileSize = tileSize * visualScale
+                                zoomTransactionActive = true
+                                try {
+                                    pendingZoomAnchor = anchor
+                                    const nextZoom = backend.zoomForGridColumns(
+                                        isDenseMode, nextCols, usableWidth, Screen.width, Screen.devicePixelRatio)
+                                    setCurrentTileZoom(nextZoom)
+                                    pendingZoomAnchor = null
+                                    const ratio = oldTileSize / Math.max(1, tileSize)
+                                    animateVisualSettle(ratio, anchor ? anchor.originX : -1, anchor ? anchor.originY : -1, 165, false)
+                                } finally {
+                                    pendingZoomAnchor = null
+                                    zoomTransactionActive = false
+                                }
+                                wakeZoomHud()
+                            }
+
+                            function resetZoom() {
+                                if (backend.totalCount <= 0)
+                                    return
+                                if (zoomHudResetBtn.activeFocus)
+                                    gridArea.forceActiveFocus(Qt.OtherFocusReason)
+                                detentProgress = 0
+                                detentDirection = 0
+                                if (isCompressedView) {
+                                    const mode = lastGridMode
+                                    switchGranularitySmooth(mode, focalAnchor(-1, -1), true)
+                                    backend.resetTileZoom(mode)
+                                    wakeZoomHud()
+                                    return
+                                }
+                                const oldTileSize = tileSize * visualScale
+                                const anchor = focalAnchor(-1, -1)
+                                zoomTransactionActive = true
+                                try {
+                                    pendingZoomAnchor = anchor
+                                    backend.resetTileZoom(isDenseMode ? "all" : "days")
+                                    pendingZoomAnchor = null
+                                    if (Math.abs(oldTileSize - tileSize) > 0.5) {
+                                        animateVisualSettle(oldTileSize / Math.max(1, tileSize),
+                                                            anchor ? anchor.originX : -1, anchor ? anchor.originY : -1, 165, false)
+                                    } else {
+                                        // Already drawn at Auto's size: end any settle where it is.
+                                        zoomSettleAnim.stop()
+                                        visualScale = 1.0
+                                        visualOpacity = 1.0
+                                    }
+                                } finally {
+                                    pendingZoomAnchor = null
+                                    zoomTransactionActive = false
+                                }
+                                wakeZoomHud()
+                            }
+
+                            // A gesture that interrupts a settle carries on from what is drawn: its
+                            // scale and, until the next column change or crossing, its origin (moving
+                            // the origin while scaled would shift the tiles).
+                            property bool pinchHoldOrigin: false
+                            function beginZoomGesture() {
+                                const carried = zoomSettleAnim.running && Math.abs(visualScale - 1.0) > 0.002
+                                zoomSettleAnim.stop()
+                                pinchAccumScale = carried ? visualScale : 1.0
+                                if (!carried)
+                                    visualScale = 1.0
+                                visualOpacity = 1.0
+                                pinchHoldOrigin = carried
+                                pinchCrossedGranularity = false
+                            }
+
+                            // A pinch crossed a column threshold: lay out at the new count around the
+                            // fingers, and keep drawing the gesture's size as a residual scale.
+                            function commitPinchColumns(cols, targetTile, cx, cy) {
+                                const anchor = focalAnchor(cx, cy)
+                                zoomTransactionActive = true
+                                try {
+                                    pendingZoomAnchor = anchor
+                                    setCurrentTileZoom(backend.zoomForGridColumns(
+                                        isDenseMode, cols, usableWidth, Screen.width, Screen.devicePixelRatio))
+                                } finally {
+                                    pendingZoomAnchor = null
+                                    zoomTransactionActive = false
+                                }
+                                const residual = targetTile / Math.max(1, tileSize)
+                                pinchHoldOrigin = false
+                                visualOriginX = cx >= 0 ? cx : width * 0.5
+                                visualOriginY = cy >= 0 ? cy : height * 0.4
+                                pinchAccumScale = residual
+                                visualScale = residual
+                                detentProgress = 0
+                                detentDirection = 0
+                                wakeZoomHud()
+                            }
+
+                            function applyPinchDelta(ratio, cx, cy) {
+                                if (!isFinite(ratio) || ratio <= 0 || backend.totalCount <= 0)
+                                    return
+                                zoomSettleAnim.stop()
+                                if (!pinchHoldOrigin) {
+                                    visualOriginX = cx >= 0 ? cx : width * 0.5
+                                    visualOriginY = cy >= 0 ? cy : height * 0.4
+                                }
+                                pinchAccumScale = Math.max(0.4, Math.min(2.5, pinchAccumScale * ratio))
+                                const g = backend.gridGranularity
+
+                                if (g === "years" || g === "months") {
+                                    if (pinchCrossedGranularity) {
+                                        // One granularity crossing per pinch gesture so a fast pinch
+                                        // lands cleanly on Months instead of overshooting to Years/Days.
+                                        detentProgress = 0
+                                        detentDirection = 0
+                                        visualScale = Math.max(0.94, Math.min(1.06, 1.0 + (pinchAccumScale - 1.0) * 0.18))
+                                        return
+                                    }
+                                    if (pinchAccumScale >= 1.22) {
+                                        switchGranularitySmooth(g === "years" ? "months" : lastGridMode, focalAnchor(cx, cy), false)
+                                        pinchCrossedGranularity = true
+                                        pinchHoldOrigin = false
+                                        pinchAccumScale = 1.0
+                                        visualScale = 0.92
+                                        visualOpacity = 1.0
+                                        wakeZoomHud()
+                                        return
+                                    }
+                                    if (g === "months" && pinchAccumScale <= 0.80) {
+                                        switchGranularitySmooth("years", focalAnchor(cx, cy), false)
+                                        pinchCrossedGranularity = true
+                                        pinchHoldOrigin = false
+                                        pinchAccumScale = 1.0
+                                        visualScale = 1.08
+                                        visualOpacity = 1.0
+                                        wakeZoomHud()
+                                        return
+                                    }
+                                    detentDirection = pinchAccumScale >= 1.0 ? 1 : -1
+                                    detentProgress = pinchAccumScale >= 1.0
+                                        ? Math.min(1.0, (pinchAccumScale - 1.0) / 0.22)
+                                        : (g === "years" ? 0.0 : Math.min(1.0, (1.0 - pinchAccumScale) / 0.20))
+                                    visualScale = g === "years" && pinchAccumScale < 1.0
+                                        ? Math.max(0.92, 1.0 - (1.0 - pinchAccumScale) * 0.25)
+                                        : Math.max(0.84, Math.min(1.20, pinchAccumScale))
+                                    wakeZoomHud()
+                                    return
+                                }
+
+                                // Days / All Photos: smooth GPU scale + live column-boundary handoff with hysteresis.
+                                // Gate each transition on the current delta direction so a monotonic pinch
+                                // never bounces backward across a column boundary.
+                                const targetTile = tileSize * pinchAccumScale
+                                const upCols = backend.steppedGridColumns(computedColumns, 1, minColumns, maxColumns, autoColumns)
+                                const downCols = backend.steppedGridColumns(computedColumns, -1, minColumns, maxColumns, autoColumns)
+
+                                // Find the last threshold one update crosses (a fast swipe can cross
+                                // several) from the layout arithmetic alone, then reflow once.
+                                if ((ratio > 1.0 && pinchAccumScale > 1.0 && upCols > 0)
+                                        || (ratio < 1.0 && pinchAccumScale < 1.0 && downCols > 0)) {
+                                    const dir = ratio > 1.0 ? 1 : -1
+                                    let cols = computedColumns
+                                    let colTile = tileSize
+                                    let next = dir > 0 ? upCols : downCols
+                                    for (let guard = 0; guard < 32 && next > 0; ++guard) {
+                                        const nextTile = (usableWidth - tileGap * (next - 1)) / next
+                                        const threshold = colTile + (nextTile - colTile) * 0.62
+                                        if (dir > 0 ? targetTile < threshold : targetTile > threshold)
+                                            break
+                                        cols = next
+                                        colTile = nextTile
+                                        next = backend.steppedGridColumns(cols, dir, minColumns, maxColumns, autoColumns)
+                                    }
+                                    if (cols !== computedColumns) {
+                                        commitPinchColumns(cols, targetTile, cx, cy)
+                                        return
+                                    }
+                                } else if (ratio < 1.0 && pinchAccumScale < 1.0 && downCols <= 0) {
+                                    // At densest column floor: springy detent before crossing into Months.
+                                    const pull = (1.0 - pinchAccumScale) / 0.22
+                                    detentDirection = -1
+                                    detentProgress = Math.min(1.0, Math.max(0.0, pull))
+                                    if (pull >= 1.0 && !pinchCrossedGranularity) {
+                                        switchGranularitySmooth("months", focalAnchor(cx, cy), false)
+                                        pinchCrossedGranularity = true
+                                        pinchHoldOrigin = false
+                                        pinchAccumScale = 1.0
+                                        visualScale = 1.08
+                                        visualOpacity = 1.0
+                                        wakeZoomHud()
+                                        return
+                                    }
+                                    visualScale = Math.max(0.86, 1.0 - (1.0 - pinchAccumScale) * 0.55)
+                                    wakeZoomHud()
+                                    return
+                                } else if (ratio > 1.0 && pinchAccumScale > 1.0 && upCols <= 0) {
+                                    detentProgress = 0
+                                    detentDirection = 0
+                                    visualScale = Math.min(1.12, 1.0 + (pinchAccumScale - 1.0) * 0.28)
+                                    wakeZoomHud()
+                                    return
+                                }
+
+                                detentProgress = 0
+                                detentDirection = 0
+                                // Follow the fingers up to the neighbouring column threshold; resist
+                                // only past the column limits.
+                                if (pinchAccumScale > 1.0 && upCols <= 0)
+                                    visualScale = Math.min(1.12, 1.0 + (pinchAccumScale - 1.0) * 0.28)
+                                else if (pinchAccumScale < 1.0 && downCols <= 0)
+                                    visualScale = Math.max(0.86, 1.0 - (1.0 - pinchAccumScale) * 0.55)
+                                else
+                                    visualScale = pinchAccumScale
+                                wakeZoomHud()
+                            }
+
+                            function endPinch() {
+                                touchCtrlWheelSettleTimer.stop()
+                                pinchAccumScale = 1.0
+                                pinchCrossedGranularity = false
+                                pinchHoldOrigin = false
+                                detentProgress = 0
+                                detentDirection = 0
+                                if (Math.abs(visualScale - 1.0) > 0.002 || visualOpacity < 0.999)
+                                    animateVisualSettle(visualScale, visualOriginX, visualOriginY, 165, false)
+                                if (zoomHudVisible && !zoomHudResetBtn.activeFocus)
+                                    zoomHudTimer.restart()
+                                if (settledDecodePixels !== targetDecodePixels)
+                                    decodeSettleTimer.restart()
+                                viewportPrioTimer.restart()
+                            }
+
+                            function handleSceneControlWheel(sceneX, sceneY, angleY, pixelY, phase) {
+                                const p = gridArea.mapFromItem(null, sceneX, sceneY)
+                                handleControlWheel(p.x, p.y, angleY, pixelY, phase)
+                            }
+
+                            function handleControlWheel(localX, localY, angleY, pixelY, phase) {
+                                if (backend.totalCount <= 0)
+                                    return
+                                if (phase !== Qt.NoScrollPhase) {
+                                    if (phase === Qt.ScrollEnd) {
+                                        touchCtrlWheelSettleTimer.stop()
+                                        if (!gridPinch.active)
+                                            endPinch()
+                                        return
+                                    }
+                                    const deltaPx = angleY !== 0 ? (angleY / 12.0) : pixelY
+                                    if (deltaPx === 0)
+                                        return
+                                    if (!touchCtrlWheelSettleTimer.running && !gridPinch.active)
+                                        beginZoomGesture()
+                                    touchCtrlWheelSettleTimer.restart()
+                                    applyPinchDelta(Math.exp(deltaPx * 0.0045), localX, localY)
+                                    return
+                                }
+                                const rawDelta = angleY !== 0 ? angleY : (pixelY > 0 ? 120 : (pixelY < 0 ? -120 : 0))
+                                if (rawDelta === 0)
+                                    return
+                                if (wheelAngleAccum !== 0 && wheelAngleAccum * rawDelta < 0)
+                                    wheelAngleAccum = 0
+                                wheelAngleAccum += rawDelta
+                                wheelAccumResetTimer.restart()
+                                while (Math.abs(wheelAngleAccum) >= 120) {
+                                    const stepDir = wheelAngleAccum > 0 ? 1 : -1
+                                    wheelAngleAccum -= stepDir * 120
+                                    const before = backend.gridGranularity
+                                    stepZoom(stepDir, localX, localY, true)
+                                    if (backend.gridGranularity !== before) {
+                                        // One view change per event: the destination positions
+                                        // itself later, and a second crossing would read its
+                                        // not-yet-positioned date.
+                                        wheelAngleAccum = 0
+                                        break
+                                    }
+                                }
+                            }
+
+                            FrameAnimation {
+                                id: zoomSettleAnim
+                                property real fromScale: 1.0
+                                property real durationMs: 165
+                                property real elapsedMs: 0
+                                property bool withFade: false
+                                onTriggered: {
+                                    elapsedMs += Math.max(1, Math.min(50, frameTime * 1000))
+                                    const t = Math.min(1.0, elapsedMs / Math.max(1, durationMs))
+                                    const ease = 1.0 - Math.pow(1.0 - t, 3)
+                                    gridArea.visualScale = fromScale + (1.0 - fromScale) * ease
+                                    gridArea.visualOpacity = withFade ? (0.62 + 0.38 * ease) : 1.0
+                                    if (t >= 1.0) {
+                                        gridArea.visualScale = 1.0
+                                        gridArea.visualOpacity = 1.0
+                                        stop()
+                                        if (gridArea.settledDecodePixels !== gridArea.targetDecodePixels)
+                                            decodeSettleTimer.restart()
+                                        viewportPrioTimer.restart()
+                                    }
+                                }
+                            }
+
+                            Timer {
+                                id: decodeSettleTimer
+                                interval: 140
+                                onTriggered: {
+                                    if (!gridArea.zoomBusy)
+                                        gridArea.settledDecodePixels = gridArea.targetDecodePixels
+                                }
+                            }
+                            Timer {
+                                id: zoomHudTimer
+                                interval: 1350
+                                onTriggered: if (!gridPinch.active && !touchCtrlWheelSettleTimer.running && !zoomHudResetBtn.activeFocus
+                                                 && !zoomResetMouse.containsMouse) gridArea.zoomHudVisible = false
+                            }
+                            Timer {
+                                id: detentResetTimer
+                                interval: 600
+                                onTriggered: {
+                                    if (!gridPinch.active) {
+                                        gridArea.detentProgress = 0
+                                        gridArea.detentDirection = 0
+                                    }
+                                }
+                            }
+                            Timer {
+                                id: touchCtrlWheelSettleTimer
+                                interval: 120
+                                onTriggered: if (!gridPinch.active) gridArea.endPinch()
+                            }
+                            Timer {
+                                id: wheelAccumResetTimer
+                                interval: 300
+                                onTriggered: gridArea.wheelAngleAccum = 0
+                            }
+
+                            onTargetDecodePixelsChanged: {
+                                if (!zoomBusy)
+                                    settledDecodePixels = targetDecodePixels
+                                else
+                                    decodeSettleTimer.restart()
+                            }
+                            onZoomBusyChanged: {
+                                if (!zoomBusy && settledDecodePixels !== targetDecodePixels)
+                                    decodeSettleTimer.restart()
+                            }
+
+                            // Ctrl+wheel that misses the grid's own WheelScroller: a zoom settle scales
+                            // the grid down around the focal row, which can leave the cursor outside it.
+                            WheelHandler {
+                                objectName: "gridCtrlWheelFallback"
+                                target: null
+                                enabled: win.inGrid
+                                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                                acceptedModifiers: Qt.ControlModifier
+                                onWheel: function(event) {
+                                    event.accepted = true
+                                    gridArea.handleControlWheel(point.position.x, point.position.y, event.angleDelta.y,
+                                                                event.pixelDelta.y, event.phase)
+                                }
+                            }
+
+                            // Native Wayland touchpad pinch (zwp_pointer_gestures) zooms tile size
+                            // continuously around the fingers and crosses Years/Months/Days at extremes.
+                            PinchHandler {
+                                id: gridPinch
+                                objectName: "gridPinchHandler"
+                                target: null
+                                enabled: win.inGrid
+                                property real lastScale: 1.0
+                                onActiveChanged: {
+                                    lastScale = 1.0
+                                    if (active) {
+                                        touchCtrlWheelSettleTimer.stop()
+                                        gridArea.beginZoomGesture()
+                                        gridWheelHandler.undoRecentTouchpadScroll(120)
+                                        gridList.cancelFlick()
+                                        if (win.activeCompressedView)
+                                            win.activeCompressedView.undoRecentTouchpadScroll(120)
+                                        gridArea.wakeZoomHud()
+                                    } else {
+                                        gridArea.endPinch()
+                                    }
+                                }
+                                onActiveScaleChanged: {
+                                    if (!active || activeScale <= 0)
+                                        return
+                                    const ratio = activeScale / Math.max(1e-4, lastScale)
+                                    lastScale = activeScale
+                                    gridArea.applyPinchDelta(ratio, centroid.position.x, centroid.position.y)
+                                }
+                            }
 
                             function updateActiveMonthFromFocus() {
                                 if (backend.viewerOpen || win.inMap || isCompressedView || backend.focusedIndex < 0)
@@ -2524,35 +3270,57 @@ ApplicationWindow {
                             }
 
                             onComputedColumnsChanged: {
-                                const anchor = viewAnchor()
+                                const zoomAnchor = pendingZoomAnchor
+                                const anchor = zoomAnchor ? zoomAnchor : viewAnchor()
                                 backend.rowModel.columns = computedColumns
-                                restoreViewAnchor(anchor)
+                                if (zoomAnchor) {
+                                    restoreFocalAnchor(zoomAnchor)
+                                    // Row heights follow tileSize, whose binding can update after this
+                                    // handler: correct once the new heights are in, unless a scroll
+                                    // has started since.
+                                    Qt.callLater(() => {
+                                        if (!gridWheelHandler.easing && !gridWheelHandler.coasting && !gridList.moving)
+                                            restoreFocalAnchor(zoomAnchor)
+                                    })
+                                } else
+                                    restoreViewAnchor(anchor)
                             }
 
                             // Tiles kept alive (visible rows plus the ListView cacheBuffer) and their
-                            // device-pixel size size the decoded-thumbnail memory budget.
+                            // quantized decode bucket size the decoded-thumbnail memory budget.
                             readonly property int liveTiles: computedColumns
                                 * (Math.ceil((height + 2 * gridList.cacheBuffer) / Math.max(1, tileSize + tileGap)) + 1)
-                            readonly property int tilePixels: Math.ceil(tileSize * Screen.devicePixelRatio)
+                            readonly property int tilePixels: settledDecodePixels
                             function reportThumbnailViewport() {
                                 backend.setThumbnailViewport(liveTiles, tilePixels)
                             }
                             onLiveTilesChanged: Qt.callLater(gridArea.reportThumbnailViewport)
                             onTilePixelsChanged: Qt.callLater(gridArea.reportThumbnailViewport)
                             Component.onCompleted: {
+                                if (isDenseMode)
+                                    lastGridMode = "all"
+                                settledDecodePixels = targetDecodePixels
                                 backend.rowModel.columns = computedColumns
                                 Qt.callLater(gridArea.updateActiveMonth)
                                 Qt.callLater(gridArea.reportThumbnailViewport)
                             }
 
-                            ListView {
-                                id: gridList
-                                objectName: "gridList"
-                                visible: !gridArea.isCompressedView
+                            // Unscaled viewport clip so pinch / settle GPU transforms never paint over
+                            // the toolbar, sidebar, or timeline rail when visualScale > 1.
+                            Item {
+                                id: gridViewportClip
+                                objectName: "gridViewportClip"
                                 anchors.top: parent.top
                                 anchors.bottom: parent.bottom
                                 anchors.left: parent.left
                                 anchors.right: scrubberRail.visible ? scrubberRail.left : parent.right
+                                clip: true
+
+                            ListView {
+                                id: gridList
+                                objectName: "gridList"
+                                visible: !gridArea.isCompressedView
+                                anchors.fill: parent
                                 anchors.leftMargin: 12
                                 anchors.rightMargin: 12
                                 clip: true
@@ -2565,6 +3333,13 @@ ApplicationWindow {
                                 acceptedButtons: Qt.NoButton
                                 model: backend.rowModel
                                 spacing: gridArea.tileGap
+                                opacity: gridArea.visualOpacity
+                                transform: Scale {
+                                    xScale: gridArea.visualScale
+                                    yScale: gridArea.visualScale
+                                    origin.x: gridArea.visualOriginX - gridViewportClip.x - gridList.x
+                                    origin.y: gridArea.visualOriginY - gridViewportClip.y - gridList.y
+                                }
                                 onContentYChanged: {
                                     gridArea.updateActiveMonth()
                                     // Throttle, not debounce: a wheel ease moves the view every
@@ -2574,7 +3349,11 @@ ApplicationWindow {
                                 }
                                 onCountChanged: {
                                     gridArea.updateActiveMonth()
-                                    viewportPrioTimer.restart()
+                                    // Mid-gesture, column changes keep coming: throttle so it still fires.
+                                    if (!gridArea.zoomBusy)
+                                        viewportPrioTimer.restart()
+                                    else if (!viewportPrioTimer.running)
+                                        viewportPrioTimer.start()
                                 }
 
                                 // Web-page-like wheel scrolling: eased, faster the faster the wheel spins.
@@ -2582,6 +3361,10 @@ ApplicationWindow {
                                     id: gridWheelHandler
                                     objectName: "gridWheelScroller"
                                     flickable: gridList
+                                    emitControlWheel: true
+                                    onControlWheel: function(sceneX, sceneY, angleY, pixelY, phase) {
+                                        gridArea.handleSceneControlWheel(sceneX, sceneY, angleY, pixelY, phase)
+                                    }
                                 }
 
                                 delegate: Item {
@@ -2653,7 +3436,7 @@ ApplicationWindow {
                                                 visible: tileData !== null
                                                 width: gridArea.tileSize
                                                 height: gridArea.tileSize
-                                                radius: Math.min(4, theme.radius)
+                                                radius: gridArea.tileRadius
                                                 clip: true
                                                 color: theme.colors.lighter_background || theme.colors.selection
 
@@ -2724,8 +3507,8 @@ ApplicationWindow {
                                                             ? (tile.tileData.thumbUrl + (tile.thumbRetryRev > 0 ? "&v=" + tile.thumbRetryRev : ""))
                                                             : ""
                                                     sourceSize: Qt.size(
-                                                        Math.ceil(gridArea.tileSize * Screen.devicePixelRatio),
-                                                        Math.ceil(gridArea.tileSize * Screen.devicePixelRatio)
+                                                        gridArea.settledDecodePixels,
+                                                        gridArea.settledDecodePixels
                                                     )
                                                 }
 
@@ -2735,7 +3518,8 @@ ApplicationWindow {
                                                 // Subtle centered play indicator on blank video tiles while loading or on error
                                                 Loader {
                                                     active: Boolean(tile.tileData && tile.tileData.isVideo)
-                                                            && tileImg.status !== Image.Ready && !tileFallback.hasPreview
+                                                            && tileImg.status !== Image.Ready && !tileImg.retainTexture
+                                                            && !tileFallback.hasPreview
                                                     anchors.centerIn: parent
                                                     sourceComponent: Rectangle {
                                                         width: 40
@@ -2778,10 +3562,10 @@ ApplicationWindow {
                                                     visible: Boolean(tile.tileData && tile.tileData.isNew)
                                                     anchors.top: parent.top
                                                     anchors.left: parent.left
-                                                    anchors.margins: 6
-                                                    width: 8
-                                                    height: 8
-                                                    radius: 4
+                                                    anchors.margins: gridArea.chromeTier === 2 ? 6 : 4
+                                                    width: gridArea.chromeTier === 2 ? 8 : 6
+                                                    height: width
+                                                    radius: width / 2
                                                     color: theme.accent
                                                 }
 
@@ -2790,16 +3574,16 @@ ApplicationWindow {
                                                     active: tile.isTileSelected
                                                     anchors.top: parent.top
                                                     anchors.right: parent.right
-                                                    anchors.margins: 6
+                                                    anchors.margins: gridArea.chromeTier === 2 ? 6 : 4
                                                     sourceComponent: Rectangle {
-                                                        width: 20
-                                                        height: 20
-                                                        radius: 10
+                                                        width: gridArea.chromeTier === 2 ? 20 : 16
+                                                        height: width
+                                                        radius: width / 2
                                                         color: theme.accent
                                                         Label {
                                                             anchors.centerIn: parent
                                                             text: "✓"
-                                                            font.pixelSize: 12
+                                                            font.pixelSize: gridArea.chromeTier === 2 ? 12 : 10
                                                             font.bold: true
                                                             color: theme.accentForeground
                                                         }
@@ -2807,27 +3591,33 @@ ApplicationWindow {
                                                 }
 
                                                 // Two bundled font glyphs share the text renderer and its glyph cache.
+                                                // At compact/dense tile sizes, hide text (and generic photo glyph in dense
+                                                // mosaic) so badges never clip or collide with the corner heart.
                                                 Rectangle {
                                                     objectName: "tileMediaOverlay"
                                                     visible: Boolean(tile.tileData)
+                                                             && (gridArea.chromeTier >= 1
+                                                                 || tile.tileData.isVideo
+                                                                 || tile.tileData.isLivePhoto)
                                                     anchors.bottom: parent.bottom
                                                     anchors.left: parent.left
-                                                    anchors.margins: 5
-                                                    radius: Math.min(4, theme.radius)
+                                                    anchors.margins: gridArea.chromeTier === 2 ? 5 : (gridArea.chromeTier === 1 ? 4 : 3)
+                                                    radius: Math.min(gridArea.tileRadius, theme.radius)
                                                     color: "#B3000000"
-                                                    width: mediaGlyph.width + 10 + (kindLbl.visible ? kindLbl.implicitWidth + 4 : 0)
-                                                    height: 18
+                                                    readonly property int hPad: gridArea.chromeTier === 2 ? 5 : 3
+                                                    width: mediaGlyph.width + hPad * 2 + (kindLbl.visible ? kindLbl.implicitWidth + 4 : 0)
+                                                    height: gridArea.chromeTier === 2 ? 18 : (gridArea.chromeTier === 1 ? 16 : 14)
                                                     Text {
                                                         id: mediaGlyph
                                                         objectName: "tileMediaGlyph"
                                                         anchors.left: parent.left
-                                                        anchors.leftMargin: 5
+                                                        anchors.leftMargin: parent.hPad
                                                         anchors.verticalCenter: parent.verticalCenter
-                                                        width: 14
-                                                        height: 14
+                                                        width: gridArea.chromeTier === 2 ? 14 : (gridArea.chromeTier === 1 ? 12 : 10)
+                                                        height: width
                                                         text: tile.tileData && tile.tileData.isVideo ? "\ue001" : "\ue000"
                                                         font.family: mediaGlyphFont.name
-                                                        font.pixelSize: 14
+                                                        font.pixelSize: width
                                                         color: "#FFFFFF"
                                                         horizontalAlignment: Text.AlignHCenter
                                                         verticalAlignment: Text.AlignVCenter
@@ -2839,7 +3629,10 @@ ApplicationWindow {
                                                         readonly property string badgeText: !tile.tileData ? ""
                                                             : tile.tileData.isVideo ? (tile.tileData.durationText || "")
                                                             : tile.tileData.isLivePhoto ? qsTr("LIVE") : ""
-                                                        visible: text.length > 0
+                                                        // Compact tiles keep LIVE: a Live Photo has no glyph of its
+                                                        // own (videos do), so it is the only thing telling it apart.
+                                                        visible: text.length > 0 && (gridArea.chromeTier === 2
+                                                            || (gridArea.chromeTier === 1 && tile.tileData.isLivePhoto && !tile.tileData.isVideo))
                                                         anchors.left: mediaGlyph.right
                                                         anchors.leftMargin: 4
                                                         anchors.verticalCenter: parent.verticalCenter
@@ -2858,10 +3651,11 @@ ApplicationWindow {
                                                 TileCornerBadge {
                                                     uploadState: tile.tileData && tile.tileData.sourceId === "upload"
                                                         ? (backend.uploads.tileStates[tile.tileData.assetId] || "waiting") : ""
+                                                    badgeSize: gridArea.chromeTier === 2 ? 20 : (gridArea.chromeTier === 1 ? 16 : 14)
                                                     active: uploadState !== "" || Boolean(tile.tileData && tile.tileData.isFavorite)
                                                     anchors.bottom: parent.bottom
                                                     anchors.right: parent.right
-                                                    anchors.margins: 5
+                                                    anchors.margins: gridArea.chromeTier === 2 ? 5 : (gridArea.chromeTier === 1 ? 4 : 3)
                                                     sourceComponent: uploadState !== "" ? tileUploadBadge : tileFavoriteBadge
                                                 }
 
@@ -2928,46 +3722,20 @@ ApplicationWindow {
                                 }
                             }
 
-                            // Floating sticky date pill in dense All Photos view (no inline date headers)
-                            Rectangle {
-                                id: denseDatePill
-                                objectName: "denseDatePill"
-                                visible: backend.gridGranularity === "all" && backend.totalCount > 0 && gridArea.activeYear > 0
-                                z: 10
-                                anchors.top: parent.top
-                                anchors.left: parent.left
-                                anchors.topMargin: 10
-                                anchors.leftMargin: 20
-                                width: densePillLabel.implicitWidth + 22
-                                height: 28
-                                radius: 14
-                                color: Qt.rgba(theme.background.r, theme.background.g, theme.background.b, 0.9)
-                                border.width: 1
-                                border.color: theme.colors.selection || theme.accent
-
-                                Label {
-                                    id: densePillLabel
-                                    anchors.centerIn: parent
-                                    text: {
-                                        const _lang = translator.language
-                                        return backend.rowModel.fullMonthLabel(gridArea.activeYear, gridArea.activeMonth)
-                                    }
-                                    font.pixelSize: 12
-                                    font.bold: true
-                                    color: theme.foreground
-                                }
-                            }
-
                             // Lazy-loaded Apple Photos-style compressed Years / Months views (zero cost in Days/All)
                             Loader {
                                 id: compressedViewsLoader
                                 objectName: "compressedViewsLoader"
                                 active: gridArea.isCompressedView && backend.totalCount > 0
                                 visible: active
-                                anchors.top: parent.top
-                                anchors.bottom: parent.bottom
-                                anchors.left: parent.left
-                                anchors.right: scrubberRail.visible ? scrubberRail.left : parent.right
+                                anchors.fill: parent
+                                opacity: gridArea.visualOpacity
+                                transform: Scale {
+                                    xScale: gridArea.visualScale
+                                    yScale: gridArea.visualScale
+                                    origin.x: gridArea.visualOriginX - gridViewportClip.x - compressedViewsLoader.x
+                                    origin.y: gridArea.visualOriginY - gridViewportClip.y - compressedViewsLoader.y
+                                }
                                 source: "qrc:/CompressedViews.qml"
                                 onLoaded: {
                                     const v = item
@@ -2998,7 +3766,155 @@ ApplicationWindow {
                                         gridArea.activeMonthLabel = label
                                         backend.noteViewportTop(-1, year, month)
                                     })
+                                    v.controlWheelRequested.connect(gridArea.handleSceneControlWheel)
                                     Qt.callLater(() => v.syncActiveFromView())
+                                }
+                            }
+                            } // end gridViewportClip
+
+                            // Floating sticky date pill in dense All Photos view (no inline date headers)
+                            Rectangle {
+                                id: denseDatePill
+                                objectName: "denseDatePill"
+                                visible: backend.gridGranularity === "all" && backend.totalCount > 0 && gridArea.activeYear > 0
+                                z: 10
+                                anchors.top: parent.top
+                                anchors.left: parent.left
+                                anchors.topMargin: 10
+                                anchors.leftMargin: 20
+                                width: densePillLabel.implicitWidth + 22
+                                height: 28
+                                radius: 14
+                                color: Qt.rgba(theme.background.r, theme.background.g, theme.background.b, 0.9)
+                                border.width: 1
+                                border.color: theme.colors.selection || theme.accent
+
+                                Label {
+                                    id: densePillLabel
+                                    anchors.centerIn: parent
+                                    text: {
+                                        const _lang = translator.language
+                                        return backend.rowModel.fullMonthLabel(gridArea.activeYear, gridArea.activeMonth)
+                                    }
+                                    font.pixelSize: 12
+                                    font.bold: true
+                                    color: theme.foreground
+                                }
+                            }
+
+                            // Transient zero-chrome zoom HUD (Option D): wakes during pinch / Ctrl+Wheel / + - 0
+                            // and fades away cleanly once settled.
+                            Rectangle {
+                                id: gridZoomHud
+                                objectName: "gridZoomHud"
+                                z: 14
+                                anchors.top: parent.top
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                anchors.topMargin: 10
+                                width: zoomHudRow.implicitWidth + 20
+                                height: 30
+                                radius: 15
+                                color: Qt.rgba(theme.background.r, theme.background.g, theme.background.b, 0.9)
+                                border.width: 1
+                                border.color: theme.colors.selection || theme.accent
+                                opacity: gridArea.zoomHudVisible && backend.totalCount > 0 ? 1 : 0
+                                visible: opacity > 0.01
+                                Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+
+                                RowLayout {
+                                    id: zoomHudRow
+                                    anchors.centerIn: parent
+                                    spacing: 8
+
+                                    Label {
+                                        objectName: "gridZoomHudLabel"
+                                        text: {
+                                            const _lang = translator.language
+                                            const g = backend.gridGranularity
+                                            if (gridArea.detentProgress > 0.08 && gridArea.detentDirection < 0 && !gridArea.isCompressedView)
+                                                return qsTr("→ Months")
+                                            if (gridArea.detentProgress > 0.08 && g === "months")
+                                                return gridArea.detentDirection < 0 ? qsTr("→ Years")
+                                                    : (gridArea.lastGridMode === "all" ? qsTr("→ All Photos") : qsTr("→ Days"))
+                                            if (gridArea.detentProgress > 0.08 && g === "years" && gridArea.detentDirection > 0)
+                                                return qsTr("→ Months")
+                                            if (g === "years")
+                                                return qsTr("Years")
+                                            if (g === "months")
+                                                return qsTr("Months")
+                                            return qsTr("%Ln columns", "", gridArea.computedColumns)
+                                        }
+                                        font.pixelSize: 12
+                                        font.bold: true
+                                        font.features: { "tnum": 1 }
+                                        color: theme.foreground
+                                    }
+
+                                    Rectangle {
+                                        visible: gridArea.detentProgress > 0.05
+                                        Layout.preferredWidth: 42
+                                        Layout.preferredHeight: 4
+                                        radius: 2
+                                        color: theme.colors.selection || theme.background
+                                        clip: true
+                                        Rectangle {
+                                            anchors.left: parent.left
+                                            anchors.top: parent.top
+                                            anchors.bottom: parent.bottom
+                                            width: Math.round(parent.width * Math.max(0, Math.min(1, gridArea.detentProgress)))
+                                            radius: 2
+                                            color: theme.accent
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        id: zoomHudResetBtn
+                                        objectName: "gridZoomHudReset"
+                                        visible: gridArea.zoomIsCustom
+                                        // Hidden (Auto again, or another view), it must not keep the keys.
+                                        onVisibleChanged: if (!visible && activeFocus) gridArea.forceActiveFocus(Qt.OtherFocusReason)
+                                        Layout.preferredHeight: 20
+                                        Layout.preferredWidth: zoomResetLbl.implicitWidth + 12
+                                        radius: 10
+                                        activeFocusOnTab: true
+                                        color: (zoomResetMouse.containsMouse || activeFocus) ? theme.accent : (theme.colors.selection || theme.background)
+                                        border.width: activeFocus ? 2 : 0
+                                        border.color: theme.foreground
+                                        Accessible.role: Accessible.Button
+                                        Accessible.name: qsTr("Reset")
+                                        Accessible.focusable: true
+                                        Accessible.onPressAction: gridArea.resetZoom()
+                                        Keys.onReturnPressed: gridArea.resetZoom()
+                                        Keys.onEnterPressed: gridArea.resetZoom()
+                                        Keys.onSpacePressed: gridArea.resetZoom()
+                                        onActiveFocusChanged: {
+                                            if (activeFocus) {
+                                                gridArea.zoomHudVisible = true
+                                                zoomHudTimer.stop()
+                                            } else if (gridArea.zoomHudVisible) {
+                                                zoomHudTimer.restart()
+                                            }
+                                        }
+                                        Label {
+                                            id: zoomResetLbl
+                                            anchors.centerIn: parent
+                                            text: {
+                                                const _lang = translator.language
+                                                return qsTr("Reset")
+                                            }
+                                            font.pixelSize: 11
+                                            font.bold: true
+                                            color: (zoomResetMouse.containsMouse || zoomHudResetBtn.activeFocus) ? theme.accentForeground : theme.foreground
+                                        }
+                                        MouseArea {
+                                            id: zoomResetMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            onClicked: gridArea.resetZoom()
+                                            // Hover holds the HUD like focus does, so a click can't lose its target.
+                                            onContainsMouseChanged: if (!containsMouse && gridArea.zoomHudVisible) zoomHudTimer.restart()
+                                        }
+                                    }
                                 }
                             }
 
@@ -5330,7 +6246,9 @@ ApplicationWindow {
                             { keys: "Shift+R", action: qsTr("Pause or resume library updates") },
                             { keys: "P", action: qsTr("Open or close Places map") },
                             { keys: "Alt+← / Alt+→", action: qsTr("Go back or forward (or the mouse side buttons)") },
-                            { keys: "+ / - / 0 / 1", action: qsTr("Zoom a photo or the map") },
+                            { keys: "+ / - / 0 / 1", action: qsTr("Zoom gallery tiles, a photo, or the map") },
+                            { keys: "Ctrl+= / Ctrl+- / Ctrl+0", action: qsTr("Zoom gallery tiles in, out, or back to Auto") },
+                            { keys: "Ctrl+wheel / pinch", action: qsTr("Resize gallery tiles; zoom out past the densest into Months and Years") },
                             { keys: "1 / 2 / 3 / 4", action: qsTr("Switch Years / Months / Days / All Photos") },
                             { keys: "Ctrl+G", action: qsTr("Go to a date") },
                             { keys: "T", action: qsTr("Switch timeline style") },
@@ -5377,16 +6295,18 @@ ApplicationWindow {
     // A grid tile's corner badge and the two badges it shows, shared by every tile.
     component TileCornerBadge: Loader {
         property string uploadState
+        property int badgeSize: 20
     }
     Component {
         id: tileUploadBadge
         Rectangle {
             objectName: "tileUploadBadge"
             readonly property string uploadState: (parent as TileCornerBadge)?.uploadState ?? ""
+            readonly property int sz: (parent as TileCornerBadge)?.badgeSize ?? 20
             readonly property bool failed: uploadState === "failed"
-            width: 20
-            height: 20
-            radius: 10
+            width: sz
+            height: sz
+            radius: sz / 2
             color: failed ? (theme.colors.red || theme.accent) : "#B3000000"
             Accessible.role: Accessible.StaticText
             Accessible.name: failed ? qsTr("Upload failed")
@@ -5395,7 +6315,7 @@ ApplicationWindow {
             Label {
                 anchors.centerIn: parent
                 text: parent.failed ? "!" : "↑"
-                font.pixelSize: 12
+                font.pixelSize: Math.max(9, Math.round(parent.sz * 0.6))
                 font.bold: true
                 color: "#FFFFFF"
                 opacity: parent.uploadState === "uploading" || parent.failed ? 1
@@ -5407,14 +6327,15 @@ ApplicationWindow {
     Component {
         id: tileFavoriteBadge
         Rectangle {
-            width: 20
-            height: 20
-            radius: 10
+            readonly property int sz: (parent as TileCornerBadge)?.badgeSize ?? 20
+            width: sz
+            height: sz
+            radius: sz / 2
             color: "#B3000000"
             Label {
                 anchors.centerIn: parent
                 text: "♥"
-                font.pixelSize: 11
+                font.pixelSize: Math.max(8, Math.round(parent.sz * 0.55))
                 color: "#FFFFFF"
             }
         }

@@ -8,6 +8,10 @@
     "one": "%Ln actieve maand",
     "other": "%Ln actieve maanden"
   },
+  "%Ln columns": {
+    "one": "%Ln kolom",
+    "other": "%Ln kolommen"
+  },
   "%Ln geotagged photos": {
     "one": "%Ln foto met locatie",
     "other": "%Ln foto's met locatie"
@@ -235,7 +239,13 @@
   "View months →": "Bekijk maanden →",
   "Years": "Jaren",
   "Yesterday": "Gisteren",
-  "Zoom a photo or the map": "Zoom in op een foto of de kaart",
+  "Zoom gallery tiles, a photo, or the map": "Zoom in op galerijtegels, een foto of de kaart",
+  "Zoom gallery tiles in, out, or back to Auto": "Galerijtegels in- of uitzoomen, of terug naar Auto",
+  "Resize gallery tiles; zoom out past the densest into Months and Years": "Galerijtegels vergroten of verkleinen; voorbij de dichtste weergave uitzoomen gaat naar Maanden en Jaren",
+  "→ Days": "→ Dagen",
+  "\u2192 All Photos": "→ Alle foto's",
+  "→ Months": "→ Maanden",
+  "→ Years": "→ Jaren",
   "Zoom in": "Zoom in",
   "Zoom out": "Zoom uit",
   "iCloud connected": "Verbonden met iCloud",

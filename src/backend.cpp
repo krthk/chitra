@@ -35,6 +35,7 @@
 #include "datequery.h"
 #include "demo.h"
 #include "dragout.h"
+#include "gridlayout.h"
 #include "memorytuning.h"
 #include "thumbnailcap.h"
 #include "portalfilepicker.h"
@@ -124,6 +125,7 @@ Backend::~Backend() {
     m_previews.reset(); // joins preview reads/decodes before storage or the sidecar goes
     m_budgetTimer.stop();
     m_noticeTimer.stop();
+    m_tileZoomSaveTimer.stop();
     if (m_icloudSource) {
         // Stopping resets its capabilities; nothing here should react to that any more.
         disconnect(m_icloudSource.get(), nullptr, this, nullptr);
@@ -132,6 +134,13 @@ Backend::~Backend() {
         m_icloudSource.reset();
     }
     m_ioPool.waitForDone();
+    if (m_tileZoomDirty) {
+        QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
+        settings.setValue(QStringLiteral("ui/days_tile_zoom"), m_daysTileZoom);
+        settings.setValue(QStringLiteral("ui/all_tile_zoom"), m_allTileZoom);
+        settings.sync();
+        m_tileZoomDirty = false;
+    }
 }
 
 void Backend::initialize(bool autoStartICloud) {
@@ -175,6 +184,11 @@ void Backend::initialize(bool autoStartICloud) {
     const QString savedStyle = settings.value(QStringLiteral("ui/timeline_style"), QStringLiteral("fisheye")).toString();
     m_timelineStyle = (savedStyle == QLatin1String("heatmap")) ? QStringLiteral("heatmap") : QStringLiteral("fisheye");
     m_heatmapPinned = settings.value(QStringLiteral("ui/heatmap_pinned"), true).toBool();
+    m_daysTileZoom = grid::clampZoom(settings.value(QStringLiteral("ui/days_tile_zoom"), 1.0).toDouble());
+    m_allTileZoom = grid::clampZoom(settings.value(QStringLiteral("ui/all_tile_zoom"), 1.0).toDouble());
+    m_tileZoomSaveTimer.setSingleShot(true);
+    m_tileZoomSaveTimer.setInterval(250);
+    connect(&m_tileZoomSaveTimer, &QTimer::timeout, this, &Backend::flushTileZoomAsync);
     m_syncPaused = settings.value(QStringLiteral("icloud/sync_paused"), false).toBool();
     m_albumSortOrder = normalizeAlbumSortOrder(
         settings.value(QStringLiteral("albums/sort_order"), QStringLiteral("recent")).toString());
@@ -2860,6 +2874,80 @@ void Backend::setGridGranularity(const QString &granularity) {
     m_rowModel.setDenseMode(norm == QLatin1String("all"));
     rebuildSummariesIfActive();
     emit gridGranularityChanged();
+}
+
+void Backend::flushTileZoomAsync() {
+    if (!m_tileZoomDirty || m_tileZoomSaveInFlight || m_stopping.load())
+        return;
+    const QString iniPath = QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini"));
+    const double daysZoom = m_daysTileZoom;
+    const double allZoom = m_allTileZoom;
+    m_tileZoomDirty = false;
+    m_tileZoomSaveInFlight = true;
+    const QPointer<Backend> self(this);
+    m_ioPool.start([self, iniPath, daysZoom, allZoom] {
+        QSettings settings(iniPath, QSettings::IniFormat);
+        settings.setValue(QStringLiteral("ui/days_tile_zoom"), daysZoom);
+        settings.setValue(QStringLiteral("ui/all_tile_zoom"), allZoom);
+        settings.sync();
+        if (!self)
+            return;
+        QMetaObject::invokeMethod(self, [self] {
+            if (!self)
+                return;
+            self->m_tileZoomSaveInFlight = false;
+            if (self->m_tileZoomDirty && !self->m_tileZoomSaveTimer.isActive())
+                self->flushTileZoomAsync();
+        }, Qt::QueuedConnection);
+    });
+}
+
+void Backend::setDaysTileZoom(double zoom) {
+    const double clamped = grid::clampZoom(zoom);
+    if (std::abs(m_daysTileZoom - clamped) < 1e-4)
+        return;
+    m_daysTileZoom = clamped;
+    m_tileZoomDirty = true;
+    m_tileZoomSaveTimer.start();
+    emit tileZoomChanged();
+}
+
+void Backend::setAllTileZoom(double zoom) {
+    const double clamped = grid::clampZoom(zoom);
+    if (std::abs(m_allTileZoom - clamped) < 1e-4)
+        return;
+    m_allTileZoom = clamped;
+    m_tileZoomDirty = true;
+    m_tileZoomSaveTimer.start();
+    emit tileZoomChanged();
+}
+
+void Backend::resetTileZoom(const QString &mode) {
+    if (mode == QLatin1String("all"))
+        setAllTileZoom(1.0);
+    else
+        setDaysTileZoom(1.0);
+}
+
+QVariantMap Backend::computeGridLayout(bool dense, double usableWidth, double screenWidth, double dpr, double zoom) const {
+    return grid::toVariantMap(grid::computeMetrics(dense, usableWidth, screenWidth, dpr, zoom));
+}
+
+int Backend::steppedGridColumns(int currentColumns, int dir, int minColumns, int maxColumns,
+                                int autoColumns) const {
+    return grid::steppedColumns(currentColumns, dir, minColumns, maxColumns, autoColumns);
+}
+
+double Backend::zoomForGridColumns(bool dense, int columns, double usableWidth, double screenWidth, double dpr) const {
+    return grid::zoomForColumns(dense, columns, usableWidth, screenWidth, dpr);
+}
+
+QVariantMap Backend::computeMonthCardLayout(double usableWidth, double screenWidth, double dpr) const {
+    return grid::toVariantMap(grid::computeMonthCards(usableWidth, screenWidth, dpr));
+}
+
+QVariantMap Backend::computeYearCardLayout(double usableWidth) const {
+    return grid::toVariantMap(grid::computeYearCards(usableWidth));
 }
 
 void Backend::setTimelineStyle(const QString &style) {

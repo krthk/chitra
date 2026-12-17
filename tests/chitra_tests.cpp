@@ -66,6 +66,7 @@
 #include "cachemanager.h"
 #include "catalogdb.h"
 #include "dragout.h"
+#include "gridlayout.h"
 #include "cli.h"
 #include "datequery.h"
 #include "demo.h"
@@ -11005,6 +11006,187 @@ private slots:
                 if (set)
                     QCOMPARE(qEnvironmentVariable("XDG_CACHE_HOME"), realCache);
                 QVERIFY(!QFileInfo::exists(realCache));
+            }
+        }
+    }
+
+    void dynamicGridSizingAndZoomPersistence() {
+        using namespace chitra::grid;
+
+        // Dynamic baseline stays anchored at 168px on standard 1080p/laptop sizes and grows
+        // on wider / higher-resolution monitors (1440p, 4K@1.5x, ultrawide).
+        const int baseLaptop = dynamicBaseTileWidth(false, 828, 1440, 2.0);
+        const int base1080 = dynamicBaseTileWidth(false, 828, 1920, 1.0);
+        const int base4k = dynamicBaseTileWidth(false, 2268, 2560, 1.5);
+        const int baseUltra = dynamicBaseTileWidth(false, 3148, 3440, 1.0);
+        QCOMPARE(base1080, 168);
+        QVERIFY(baseLaptop < base1080);
+        QVERIFY(base1080 < base4k);
+        QVERIFY(base4k < baseUltra);
+
+        // Dense All Photos baseline stays noticeably denser than Days on every monitor.
+        QVERIFY(dynamicBaseTileWidth(true, 1600, 1920, 1.0) < dynamicBaseTileWidth(false, 1600, 1920, 1.0));
+        QVERIFY(dynamicBaseTileWidth(true, 2268, 2560, 1.5) < base4k);
+
+        // Standard window resize sequences change column counts across every step.
+        for (const double scrW : {800.0, 1280.0, 1920.0, 2560.0}) {
+            const QList<double> widths = {1400, 760, 1700, 1000, 1400};
+            int prevCols = -1;
+            for (const double winW : widths) {
+                const double usable = qMax(200.0, winW - 292.0);
+                const Metrics m = computeMetrics(false, usable, scrW, 1.0, 1.0);
+                QVERIFY2(m.columns != prevCols, qPrintable(QString("scr=%1 win=%2 stuck at %3").arg(scrW).arg(winW).arg(m.columns)));
+                prevCols = m.columns;
+            }
+        }
+
+        // Stepped column navigation has no dead steps from minColumns to maxColumns and back,
+        // and opposite steps (+ / -) are exact inverses across the canonical column ladder.
+        {
+            const double usable = 1200.0;
+            const Metrics start = computeMetrics(false, usable, 1920.0, 1.0, 1.0);
+            int cur = start.columns;
+            int guard = 0;
+            while (int next = steppedColumns(cur, 1, start.minColumns, start.maxColumns)) {
+                QVERIFY(next < cur);
+                const double z = zoomForColumns(false, next, usable, 1920.0, 1.0);
+                QCOMPARE(computeMetrics(false, usable, 1920.0, 1.0, z).columns, next);
+                cur = next;
+                QVERIFY(++guard < 30);
+            }
+            QCOMPARE(cur, start.minColumns);
+            QCOMPARE(steppedColumns(cur, 1, start.minColumns, start.maxColumns), 0);
+
+            guard = 0;
+            QList<int> ladder;
+            ladder.append(cur);
+            while (int next = steppedColumns(cur, -1, start.minColumns, start.maxColumns)) {
+                QVERIFY(next > cur);
+                const double z = zoomForColumns(false, next, usable, 1920.0, 1.0);
+                QCOMPARE(computeMetrics(false, usable, 1920.0, 1.0, z).columns, next);
+                cur = next;
+                ladder.append(cur);
+                QVERIFY(++guard < 30);
+            }
+            QCOMPARE(cur, start.maxColumns);
+            QCOMPARE(steppedColumns(cur, -1, start.minColumns, start.maxColumns), 0);
+
+            // Walking back up the ladder hits the exact same rungs in reverse (strict inverse).
+            for (int i = ladder.size() - 1; i > 0; --i) {
+                QCOMPARE(steppedColumns(ladder[i], 1, start.minColumns, start.maxColumns), ladder[i - 1]);
+                QCOMPARE(steppedColumns(ladder[i - 1], -1, start.minColumns, start.maxColumns), ladder[i]);
+            }
+        }
+
+        // Wide and ultra-high-resolution displays (1080p, 4K@1x, 8K@1x) round-trip every
+        // column from minColumns to maxColumns in both Days and All Photos.
+        struct DisplayCase { double usable; double screen; double dpr; };
+        for (const DisplayCase &dc : QList<DisplayCase>{{1600, 1920, 1.0}, {3548, 3840, 1.0}, {7400, 7680, 1.0}}) {
+            for (const bool dense : {false, true}) {
+                const Metrics m = computeMetrics(dense, dc.usable, dc.screen, dc.dpr, 1.0);
+                QVERIFY(m.minColumns >= kMinColumns);
+                QVERIFY(m.minColumns < m.maxColumns);
+                for (int cols = m.minColumns; cols <= m.maxColumns; ++cols) {
+                    const double z = zoomForColumns(dense, cols, dc.usable, dc.screen, dc.dpr);
+                    QCOMPARE(computeMetrics(dense, dc.usable, dc.screen, dc.dpr, z).columns, cols);
+                }
+            }
+        }
+
+        // Auto is a step rung even when it isn't on the ladder, and maps back to exactly 1.0,
+        // so + then - from Auto returns to Auto and hides Reset (0 means no step: at a limit).
+        {
+            const QSet<int> ladder{2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 19, 22, 24};
+            int offLadder = 0;
+            for (double usable = 600; usable <= 7600; usable += 23) {
+                for (const bool dense : {false, true}) {
+                    const Metrics m = computeMetrics(dense, usable, 7680, 1.0, 1.0);
+                    offLadder += ladder.contains(m.columns) ? 0 : 1;
+                    QCOMPARE(zoomForColumns(dense, m.columns, usable, 7680, 1.0), 1.0);
+                    const int in = steppedColumns(m.columns, +1, m.minColumns, m.maxColumns, m.columns);
+                    const int out = steppedColumns(m.columns, -1, m.minColumns, m.maxColumns, m.columns);
+                    if (in > 0)
+                        QCOMPARE(steppedColumns(in, -1, m.minColumns, m.maxColumns, m.columns), m.columns);
+                    if (out > 0)
+                        QCOMPARE(steppedColumns(out, +1, m.minColumns, m.maxColumns, m.columns), m.columns);
+                }
+            }
+            QVERIFY2(offLadder > 0, "the sweep must cover an Auto count that is not a ladder rung");
+        }
+
+        // Adaptive chrome tiers & gap tighten cleanly as tiles shrink.
+        {
+            const Metrics large = computeMetrics(false, 1000, 1920, 1.0, zoomForColumns(false, 3, 1000, 1920, 1.0));
+            const Metrics compact = computeMetrics(false, 1000, 1920, 1.0, zoomForColumns(false, 11, 1000, 1920, 1.0));
+            const Metrics dense = computeMetrics(true, 1000, 1920, 1.0, zoomForColumns(true, 18, 1000, 1920, 1.0));
+            QCOMPARE(large.chromeTier, 2);
+            QCOMPARE(compact.chromeTier, 1);
+            QCOMPARE(dense.chromeTier, 0);
+            QVERIFY(dense.tileGap < large.tileGap);
+            QVERIFY(dense.tileRadius <= large.tileRadius);
+        }
+
+        // Quantized decode buckets stay bounded [96..512] and decode at native sharpness.
+        QCOMPARE(decodeBucketForPixels(64), 96);
+        QCOMPARE(decodeBucketForPixels(162), 160);
+        QCOMPARE(decodeBucketForPixels(170), 208);
+        QCOMPARE(decodeBucketForPixels(204), 208);
+        QCOMPARE(decodeBucketForPixels(324), 320);
+        QCOMPARE(decodeBucketForPixels(960), 512);
+
+        // Compressed Months & Years card sizing adapts to viewport width and resolution.
+        {
+            const MonthCardMetrics mNarrow = computeMonthCards(520, 1920, 1.0);
+            const MonthCardMetrics mWide = computeMonthCards(1800, 2560, 1.5);
+            QVERIFY(mWide.columns > mNarrow.columns);
+            QVERIFY(mWide.cardHeight > 152);
+
+            const YearCardMetrics yNarrow = computeYearCards(700);
+            const YearCardMetrics yWide = computeYearCards(1400);
+            QCOMPARE(yNarrow.columns, 1);
+            QCOMPARE(yWide.columns, 2);
+            QVERIFY(yWide.cardHeight >= 210 && yWide.cardHeight <= 310);
+        }
+
+        // Independent Days / All Photos zoom memory persists across restarts in settings.ini.
+        {
+            QTemporaryDir dir;
+            QVERIFY(dir.isValid());
+            chitra::Backend::Options opts = backendOptions(dir);
+            FakeFilePicker picker;
+            {
+                chitra::Backend b(opts, &picker);
+                QCOMPARE(b.daysTileZoom(), 1.0);
+                QCOMPARE(b.allTileZoom(), 1.0);
+                b.setDaysTileZoom(1.45);
+                b.setAllTileZoom(0.65);
+                QVERIFY(std::abs(b.daysTileZoom() - 1.45) < 1e-4);
+                QVERIFY(std::abs(b.allTileZoom() - 0.65) < 1e-4);
+                // The write happens in the background while the app runs, not only at exit:
+                // a later change is saved too.
+                const QString ini = QDir(opts.dataDir).filePath(QStringLiteral("settings.ini"));
+                const auto saved = [&ini](const char *key) {
+                    return QSettings(ini, QSettings::IniFormat).value(QLatin1String(key), -1.0).toDouble();
+                };
+                QTRY_VERIFY(std::abs(saved("ui/days_tile_zoom") - 1.45) < 1e-4);
+                QTRY_VERIFY(std::abs(saved("ui/all_tile_zoom") - 0.65) < 1e-4);
+                b.setDaysTileZoom(1.5);
+                QTRY_VERIFY(std::abs(saved("ui/days_tile_zoom") - 1.5) < 1e-4);
+                b.setDaysTileZoom(1.45);
+            }
+            {
+                chitra::Backend b(opts, &picker);
+                QVERIFY(std::abs(b.daysTileZoom() - 1.45) < 1e-4);
+                QVERIFY(std::abs(b.allTileZoom() - 0.65) < 1e-4);
+                // Resetting Days leaves All Photos untouched.
+                b.resetTileZoom(QStringLiteral("days"));
+                QCOMPARE(b.daysTileZoom(), 1.0);
+                QVERIFY(std::abs(b.allTileZoom() - 0.65) < 1e-4);
+                // Invalid values clamp safely.
+                b.setAllTileZoom(99.0);
+                QCOMPARE(b.allTileZoom(), kMaxTileZoom);
+                b.setAllTileZoom(-5.0);
+                QCOMPARE(b.allTileZoom(), 1.0);
             }
         }
     }
