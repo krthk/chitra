@@ -130,6 +130,7 @@ class Backend : public QObject {
     // "number"), value, defaultValue, min, live (applies at once, else at the next start)
     // and lockedBy (the environment variable overriding it, or empty).
     Q_PROPERTY(QVariantList settings READ settings NOTIFY settingsChanged)
+    Q_PROPERTY(bool videosStartMuted READ videosStartMuted NOTIFY settingsChanged)
     Q_PROPERTY(double cacheLimitInForceGb READ cacheLimitInForceGb NOTIFY cacheChanged)
     Q_PROPERTY(bool cacheLowDisk READ cacheLowDisk NOTIFY cacheChanged)
     Q_PROPERTY(double cacheThumbMb READ cacheThumbMb NOTIFY cacheChanged)
@@ -280,6 +281,7 @@ public:
     // when there is none (Q34). Never replaces a file; the file work runs off the GUI thread.
     Q_INVOKABLE void openConfigFile();
     double cacheLimitInForceGb() const;
+    bool videosStartMuted() const { return m_config.value(QStringLiteral("viewer.videos_start_muted")).toBool(); }
     bool cacheLowDisk() const { return m_cacheLimit.lowDisk; }
     double cacheThumbMb() const;
     double cacheOriginalsMb() const;

@@ -54,6 +54,11 @@ Item {
                 title: qsTr("Allow changes to iCloud"),
                 help: qsTr("Favorite photos, move them to Recently Deleted and add new ones. Off by default.")
             },
+            "viewer.videos_start_muted": {
+                section: "viewer",
+                title: qsTr("Start videos muted"),
+                help: qsTr("Videos and Live Photos open without sound. If you mute or unmute in the viewer, that choice lasts until you quit.")
+            },
             "grid.default_view": {
                 section: "view",
                 title: qsTr("Grid view at startup"),
@@ -83,6 +88,7 @@ Item {
             { id: "storage", title: qsTr("Storage") },
             { id: "icloud", title: qsTr("iCloud") },
             { id: "sharing", title: qsTr("Sharing") },
+            { id: "viewer", title: qsTr("Viewer") },
             { id: "view", title: qsTr("View") }
         ]
     }

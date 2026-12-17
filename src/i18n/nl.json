@@ -516,6 +516,9 @@
   "Automatic": "Automatisch",
   "JPEG": "JPEG",
   "Original": "Origineel",
+  "Viewer": "Viewer",
+  "Start videos muted": "Video's met geluid uit starten",
+  "Videos and Live Photos open without sound. If you mute or unmute in the viewer, that choice lasts until you quit.": "Video's en Live Photos openen zonder geluid. Als je in de viewer het geluid dempt of aanzet, geldt die keuze tot je afsluit.",
   "View": "Weergave",
   "Grid view at startup": "Rasterweergave bij het opstarten",
   "The view Chitra opens in. Keys 1-4 switch views afterwards without changing this.": "De weergave waarin Chitra opent. Met de toetsen 1-4 wissel je daarna van weergave zonder deze instelling te wijzigen."

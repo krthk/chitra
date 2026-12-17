@@ -254,6 +254,12 @@ blocking GUI dispatches and causes `bin/bench` (with `--require-watchdog` or
 any Debug build) to fail if stalls occur during scripted runs; Release builds
 compile the watchdog out completely.
 
+When an exception escapes a Qt test function, QTest reports only `Caught unhandled
+exception` and rethrows it from its own frame, losing the stack that threw. For a
+failed allocation (`std::bad_alloc`) the Qt suites print that stack first, in every
+build type (`tests/throw_trace.cpp`, #345): look for `chitra: St9bad_alloc thrown on
+thread N at:` in the test log, and pipe the frames through `c++filt` to read them.
+
 Automation architecture: use Qt Test against real QML and synthetic SQLite/local
 images, alongside Python sidecar tests. Keep external services behind controlled
 boundaries. `QAbstractItemModelTester` checks the row model during UI operations.

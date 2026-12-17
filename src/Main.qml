@@ -30,7 +30,32 @@ ApplicationWindow {
     property bool sidebarOpen: true
     // Room the page headers leave for showSidebarButton while the sidebar is hidden.
     readonly property int sidebarButtonInset: sidebarOpen ? 0 : 44
+    // Mute of the video or Live Photo in the viewer. A new clip starts with the "start videos
+    // muted" setting, unless the user has muted or unmuted in the viewer: that choice holds for
+    // the session. The setting is sampled as a clip starts, so changing it never alters
+    // one that is playing.
     property bool videoMuted: false
+    property bool videoMuteChosen: false
+    function setVideoMuted(muted) {
+        videoMuted = muted
+        videoMuteChosen = true
+    }
+    property string videoMuteSampledFor: ""
+    // Once per clip: when the viewer steps to another asset, and (forced) when a player loads,
+    // which also covers replaying the same Live Photo. Signals that fire during a clip (download
+    // progress, favorite) never reach the setting.
+    function sampleVideoMute(forced) {
+        const id = backend.viewerAsset.assetId || ""
+        if (!forced && id === videoMuteSampledFor)
+            return
+        videoMuteSampledFor = id
+        if (!videoMuteChosen)
+            videoMuted = backend.videosStartMuted
+    }
+    Connections {
+        target: backend
+        function onViewerChanged() { win.sampleVideoMute(false) }
+    }
 
     readonly property bool viewerIsVideo: backend.viewerOpen && Boolean(backend.viewerAsset.isVideo)
     readonly property bool viewerIsLivePhoto: backend.viewerOpen && Boolean(backend.viewerAsset.isLivePhoto && !backend.viewerAsset.isVideo)
@@ -610,7 +635,7 @@ ApplicationWindow {
     Shortcut {
         sequence: "M"
         enabled: !win.typing && (win.viewerIsVideo || win.viewerIsLivePhoto)
-        onActivated: win.videoMuted = !win.videoMuted
+        onActivated: win.setVideoMuted(!win.videoMuted)
     }
     Shortcut {
         sequence: ","
@@ -996,7 +1021,7 @@ ApplicationWindow {
             if (win.activeVideoPlayer && !win.activeVideoPlayer.hasError)
                 win.activeVideoPlayer.togglePlayPause()
         } else if (actionId === "videoMute") {
-            win.videoMuted = !win.videoMuted
+            win.setVideoMuted(!win.videoMuted)
         } else if (actionId === "zoomToggle") {
             if (viewerZoom.userZoomed)
                 viewerZoom.zoomToFit()
@@ -3617,6 +3642,7 @@ ApplicationWindow {
                                     const p = win.activeVideoPlayer
                                     if (!p)
                                         return
+                                    win.sampleVideoMute(true)
                                     p.mediaSource = Qt.binding(() => backend.viewerMediaUrl)
                                     p.livePhotoMode = Qt.binding(() => win.viewerIsLivePhoto)
                                     p.muted = Qt.binding(() => win.videoMuted)
@@ -3630,7 +3656,7 @@ ApplicationWindow {
                                     p.livePlaybackFinished.connect(() => backend.stopLivePhotoPlayback())
                                     p.livePlaybackFailed.connect(err => backend.reportPlaybackError(err))
                                     p.playbackFailed.connect(() => backend.fallbackViewerStream())
-                                    p.muteRequested.connect(m => { win.videoMuted = m })
+                                    p.muteRequested.connect(m => { win.setVideoMuted(m) })
                                 }
                             }
 

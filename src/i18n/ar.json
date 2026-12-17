@@ -648,6 +648,9 @@
   "Automatic": "تلقائي",
   "JPEG": "JPEG",
   "Original": "الأصل",
+  "Viewer": "العارض",
+  "Start videos muted": "بدء الفيديو بدون صوت",
+  "Videos and Live Photos open without sound. If you mute or unmute in the viewer, that choice lasts until you quit.": "تُفتح الفيديوهات وصور Live Photo بدون صوت. إذا كتمت الصوت أو ألغيت كتمه في العارض، يبقى اختيارك حتى تغلق التطبيق.",
   "View": "العرض",
   "Grid view at startup": "عرض الشبكة عند البدء",
   "The view Chitra opens in. Keys 1-4 switch views afterwards without changing this.": "العرض الذي يفتح به Chitra. تبدّل المفاتيح 1-4 العرض بعد ذلك دون تغيير هذا الإعداد."

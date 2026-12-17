@@ -549,6 +549,9 @@
   "Automatic": "Automático",
   "JPEG": "JPEG",
   "Original": "Original",
+  "Viewer": "Visualizador",
+  "Start videos muted": "Iniciar vídeos silenciados",
+  "Videos and Live Photos open without sound. If you mute or unmute in the viewer, that choice lasts until you quit.": "Os vídeos e as Live Photos abrem sem som. Se silenciar ou repor o som no visualizador, essa escolha mantém-se até sair.",
   "View": "Vista",
   "Grid view at startup": "Vista da grelha ao iniciar",
   "The view Chitra opens in. Keys 1-4 switch views afterwards without changing this.": "A vista em que o Chitra abre. As teclas 1-4 mudam de vista depois, sem alterar esta definição."
