@@ -18,6 +18,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QMutex>
 #include <QPointer>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -374,27 +375,38 @@ public:
     }
 };
 
-// Records every tile the QML asks for (ids look like "dark/11/1817/1568"), answering at once.
+// Records every tile the QML asks for (ids look like "dark/11/1817/1568") and answers at once with a
+// colour that tells the tiles apart. Requests arrive on Qt's image-reader thread.
 class RecordingMapTiles : public QQuickAsyncImageProvider {
 public:
-    QStringList requested;
+    static QColor colorOf(int x, int y) { return QColor((x * 7) % 256, (y * 13) % 256, 128); }
+
+    QStringList requests() const {
+        QMutexLocker lock(&m_mutex);
+        return m_requested;
+    }
+    void clear() {
+        QMutexLocker lock(&m_mutex);
+        m_requested.clear();
+    }
 
     QQuickImageResponse *requestImageResponse(const QString &id, const QSize &) override {
-        requested.append(id);
+        {
+            QMutexLocker lock(&m_mutex);
+            m_requested.append(id);
+        }
         auto *response = new chitra::MapTileResponse(nullptr, id);
-        const QPointer<chitra::MapTileResponse> guarded(response);
-        QMetaObject::invokeMethod(&delivery, [guarded] {
-            if (!guarded)
-                return;
-            QImage image(16, 16, QImage::Format_RGB32);
-            image.fill(QColor("#2050d0"));
-            guarded->finishWithImage(image);
-        }, Qt::QueuedConnection);
+        QImage image(16, 16, QImage::Format_RGB32);
+        image.fill(colorOf(id.section('/', 2, 2).toInt(), id.section('/', 3, 3).toInt()));
+        // Delivered on the response's own thread, and dropped if a cancel deletes it first.
+        QMetaObject::invokeMethod(response, [response, image] { response->finishWithImage(image); },
+                                  Qt::QueuedConnection);
         return response;
     }
 
 private:
-    QObject delivery;
+    mutable QMutex m_mutex;
+    QStringList m_requested;
 };
 
 struct UiHarness {
@@ -7202,64 +7214,90 @@ private slots:
         const QString lisbonGps = gpsText();
         QTRY_VERIFY(map->isVisible() && map->width() > 200);
 
-        // The tiles the drawer draws for a spot: zoom 11, 3 x 2 around it, those in view.
-        const auto expectedAround = [&](double lat, double lon) {
-            const int n = 2048;
-            const double ox = (lon + 180) / 360 * n * 256 - map->width() / 2;
+        // Where a spot sits on the zoom 11 world, relative to the map item's top left.
+        const int n = 2048;
+        const auto originOf = [&](double lat, double lon) {
             const double rad = lat * M_PI / 180;
-            const double oy = (1 - std::log(std::tan(rad) + 1 / std::cos(rad)) / M_PI) / 2 * n * 256 - map->height() / 2;
+            return QPointF((lon + 180) / 360 * n * 256 - map->width() / 2,
+                           (1 - std::log(std::tan(rad) + 1 / std::cos(rad)) / M_PI) / 2 * n * 256 - map->height() / 2);
+        };
+        // The tiles the drawer draws for a spot: 3 x 2 around it, those in view.
+        const auto expectedAround = [&](double lat, double lon) {
+            const QPointF o = originOf(lat, lon);
             QSet<QString> ids;
             for (int i = 0; i < 6; ++i) {
-                const int tx = int(std::floor(ox / 256)) + i % 3;
-                const int ty = int(std::floor(oy / 256)) + i / 3;
-                if (ty >= 0 && ty < n && tx * 256 - ox < map->width())
+                const int tx = int(std::floor(o.x() / 256)) + i % 3;
+                const int ty = int(std::floor(o.y() / 256)) + i / 3;
+                if (ty >= 0 && ty < n && tx * 256 - o.x() < map->width())
                     ids.insert(QStringLiteral("dark/11/%1/%2").arg(((tx % n) + n) % n).arg(ty));
             }
             return ids;
+        };
+        // The colour drawn a little off the photo's own spot, clear of the marker dot.
+        const auto colorNear = [&](double lat, double lon) {
+            const QPointF world = originOf(lat, lon) + QPointF(map->width() / 2 + 40, map->height() / 2 + 20);
+            return RecordingMapTiles::colorOf(int(std::floor(world.x() / 256)) % n, int(std::floor(world.y() / 256)));
+        };
+        const auto drawnColor = [&] {
+            const QImage frame = ui.window->grabWindow();
+            const QPointF at = map->mapToScene(QPointF(map->width() / 2 + 40, map->height() / 2 + 20));
+            return frame.pixelColor((at * frame.devicePixelRatio()).toPoint());
         };
         const QSet<QString> lisbon = expectedAround(38.7139, -9.1334);
         const QSet<QString> tokyo = expectedAround(35.6762, 139.6503);
         QCOMPARE(lisbon.size(), 4);
         QCOMPARE(tokyo.size(), 4);
-        const auto requestedSet = [&] { return QSet<QString>(tiles->requested.begin(), tiles->requested.end()); };
-        const auto settle = [&] {
-            // Let queued requests and image deliveries run out, then look again.
-            QTest::qWait(0);
-            for (int i = 0; i < 5; ++i)
-                QCoreApplication::processEvents();
+        const auto requestedSet = [&] {
+            const QStringList all = tiles->requests();
+            return QSet<QString>(all.begin(), all.end());
+        };
+        // Every tile image has finished loading, so every request this switch makes has been made.
+        const std::function<int(QQuickItem *)> loadingTiles = [&](QQuickItem *item) {
+            int loading = 0;
+            for (auto *child : item->childItems()) {
+                if (child->inherits("QQuickImage") && child->property("status").toInt() == 2) // Image.Loading
+                    ++loading;
+                loading += loadingTiles(child);
+            }
+            return loading;
+        };
+        const auto tilesLoaded = [&] {
+            return loadingTiles(map) == 0 && !tiles->requests().isEmpty();
         };
 
         // Opening the map requests the 4 tiles around Lisbon, each once.
-        settle();
+        QTRY_VERIFY(tilesLoaded());
         QCOMPARE(requestedSet(), lisbon);
-        QCOMPARE(tiles->requested.size(), lisbon.size());
+        QCOMPARE(tiles->requests().size(), lisbon.size());
+        QTRY_COMPARE(drawnColor(), colorNear(38.7139, -9.1334));
 
         // One switch to Tokyo: exactly the 4 tiles around Tokyo, none for a half-moved position.
-        tiles->requested.clear();
+        tiles->clear();
         click(ui.window, ui.visibleTile("icloud|info-2"));
         QTRY_VERIFY(gpsText() != lisbonGps);
-        settle();
+        QTRY_VERIFY(tilesLoaded());
         QCOMPARE(requestedSet(), tokyo);
-        QCOMPARE(tiles->requested.size(), tokyo.size());
+        QCOMPARE(tiles->requests().size(), tokyo.size());
+        QTRY_COMPARE(drawnColor(), colorNear(35.6762, 139.6503));
 
         // Quick switches through a photo without a location and back: only ever tiles around a
-        // real position, nothing while there is no location, and the last map is the right one.
-        tiles->requested.clear();
+        // real position, and the last map drawn is the right one.
+        tiles->clear();
         click(ui.window, ui.visibleTile("icloud|info-1"));
         click(ui.window, ui.visibleTile("icloud|info-0"));
         click(ui.window, ui.visibleTile("icloud|info-2"));
         click(ui.window, ui.visibleTile("icloud|info-1"));
         QTRY_VERIFY(!map->isVisible());
-        settle();
         const QSet<QString> allowed = QSet<QString>(lisbon).unite(tokyo);
         QVERIFY2(allowed.contains(requestedSet()),
                  qPrintable("unexpected tiles: " + QSet<QString>(requestedSet()).subtract(allowed).values().join(' ')));
-        tiles->requested.clear();
+        tiles->clear();
         click(ui.window, ui.visibleTile("icloud|info-0"));
         QTRY_COMPARE(gpsText(), lisbonGps);
         QTRY_VERIFY(map->isVisible());
-        settle();
+        QTRY_VERIFY(tilesLoaded());
         QCOMPARE(requestedSet(), lisbon);
+        QTRY_COMPARE(drawnColor(), colorNear(38.7139, -9.1334));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
