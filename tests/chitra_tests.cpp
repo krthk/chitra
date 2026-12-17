@@ -3796,12 +3796,13 @@ private slots:
             return out;
         };
         // Commands reach the sidecar in order: once this auth_resume is logged, everything
-        // sent before it is logged too.
+        // sent before it is logged too. Then wait out "resuming", or the next step sends nothing.
         int resumes = 1;
         const auto sent = [&](chitra::Backend &backend, const QString &name) {
             backend.retryAuth();
             ++resumes;
             [&] { QTRY_COMPARE(commands("auth_resume").size(), resumes); }();
+            [&] { QTRY_COMPARE(backend.authState(), QString("authenticated")); }();
             return commands(name).size();
         };
 

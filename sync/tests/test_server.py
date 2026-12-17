@@ -2793,6 +2793,36 @@ class SyncProtocolV2Tests(unittest.TestCase):
         discover.assert_not_called()
         self.assertEqual(len(_parse_events(self.out)), before + 1)
 
+    def test_libraries_open_after_a_listing_that_opened_only_the_shared_library(self) -> None:
+        # A failed private listing is skipped, so discovery can open a Shared Library alone.
+        self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 9, "icloud_writes": True})
+        self.srv.handle_command({"id": 2, "cmd": "sync_stop"})
+        shared = _FakeLibrary("SharedSync-0001", [])
+        with patch("chitra_sync.server._discover_libraries", return_value={"shared:SharedSync-0001": shared}):
+            self._resume()
+        self.assertFalse(self._last_caps()["canAlbums"])
+        self.srv.handle_command({"id": 3, "cmd": "libraries_open"})
+        self._discovered()
+        self.assertTrue(self._last_caps()["canAlbums"])
+
+    def test_focus_just_as_sign_in_opens_starts_one_discovery(self) -> None:
+        # The UI hears "authenticated" before the sidecar starts its own discovery.
+        self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 9, "icloud_writes": True})
+        self.srv.handle_command({"id": 2, "cmd": "sync_stop"})
+        started, release, calls = self._discovery_that_waits(requests.ConnectionError("offline"))
+        real_emit = self.srv._emit_auth_state
+
+        def focus_meanwhile(payload: dict) -> None:
+            real_emit(payload)
+            if payload.get("state") == "authenticated":
+                self.srv.handle_command({"id": 3, "cmd": "libraries_open"})
+        with patch.object(self.srv, "_emit_auth_state", side_effect=focus_meanwhile):
+            self.srv._do_auth_resume("alice@example.com")
+        self.assertTrue(started.wait(10))
+        release.set()
+        self._discovered()
+        self.assertEqual(len(calls), 1)  # a failure waits for the next focus, not a second try
+
     def test_libraries_open_needs_a_usable_session(self) -> None:
         self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 9, "icloud_writes": True})
         with patch("chitra_sync.server._discover_libraries") as discover:

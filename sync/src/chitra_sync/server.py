@@ -854,6 +854,7 @@ class SyncServer:
         self._favorite_lock = threading.Lock()
         self._favorite_thread: threading.Thread | None = None
         self._discovery_thread: threading.Thread | None = None
+        self._discovery_api: Any | None = None  # the session _discovery_thread was started for
         # A session opening and an older session's failure being reported take turns, so the
         # failure can't land after the new session's "authenticated" (see _discover_after_sign_in).
         self._session_lock = threading.Lock()
@@ -1385,26 +1386,33 @@ class SyncServer:
             self._start_discovery()
 
     def _open_libraries(self) -> None:
-        """libraries_open: while paused, focus and R open libraries a failed discovery left
-        closed (#269). Nothing else: no sync, no progress, and the pause stays."""
+        """libraries_open: while paused, focus and R open the Personal library a failed
+        discovery left closed (#269). Nothing else: no sync, no progress, and the pause stays."""
         with self._state_lock:
-            if self._api is None or self._libraries or not self._auth_ready.is_set():
+            if self._api is None or not self._auth_ready.is_set():
                 return
-        discovery = self._discovery_thread
-        if discovery is not None and discovery.is_alive():
-            return  # one is under way: its result is this one's
-        self._start_discovery()
+            # Not "any library": a failed private listing still opens the shared ones.
+            if any((getattr(lib, "zone_id", None) or {}).get("zoneName") == PERSONAL_ZONE
+                   for lib in self._libraries.values()):
+                return
+        self._start_discovery(force_refresh=True)
 
-    def _start_discovery(self) -> None:
-        discovery = threading.Thread(target=self._discover_after_sign_in, daemon=True, name="chitra-discovery")
-        self._discovery_thread = discovery
-        discovery.start()
+    def _start_discovery(self, *, force_refresh: bool = False) -> None:
+        """Open the libraries on a thread, unless one is already opening this session's."""
+        with self._state_lock:
+            running = self._discovery_thread
+            if running is not None and running.is_alive() and self._discovery_api is self._api:
+                return  # its result is this one's: focus twice, or focus just as sign-in opens
+            discovery = threading.Thread(target=self._discover_after_sign_in, kwargs={"force_refresh": force_refresh},
+                                         daemon=True, name="chitra-discovery")
+            self._discovery_thread, self._discovery_api = discovery, self._api
+            discovery.start()
 
-    def _discover_after_sign_in(self) -> None:
+    def _discover_after_sign_in(self, *, force_refresh: bool = False) -> None:
         """Open the libraries; a failure that ends the session ends it as a sync's would."""
         session = self._current_session()
         try:
-            self._ensure_libraries()
+            self._ensure_libraries(force_refresh=force_refresh)
         except Exception as exc:
             if _is_refusal(exc):
                 self._report_refused(session, exc)
