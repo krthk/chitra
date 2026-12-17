@@ -2893,25 +2893,27 @@ ApplicationWindow {
                                 const upCols = backend.steppedGridColumns(computedColumns, 1, minColumns, maxColumns, autoColumns)
                                 const downCols = backend.steppedGridColumns(computedColumns, -1, minColumns, maxColumns, autoColumns)
 
-                                // Commit every threshold one update crosses (a fast swipe can cross
-                                // several), so the release settles where the fingers went.
-                                const crossed = function(cols, dir) {
-                                    const nextTile = (usableWidth - tileGap * (cols - 1)) / cols
-                                    const threshold = tileSize + (nextTile - tileSize) * 0.62
-                                    return dir > 0 ? targetTile >= threshold : targetTile <= threshold
-                                }
+                                // Find the last threshold one update crosses (a fast swipe can cross
+                                // several) from the layout arithmetic alone, then reflow once.
                                 if ((ratio > 1.0 && pinchAccumScale > 1.0 && upCols > 0)
                                         || (ratio < 1.0 && pinchAccumScale < 1.0 && downCols > 0)) {
                                     const dir = ratio > 1.0 ? 1 : -1
+                                    let cols = computedColumns
+                                    let colTile = tileSize
                                     let next = dir > 0 ? upCols : downCols
-                                    let committed = false
-                                    for (let guard = 0; guard < 32 && next > 0 && crossed(next, dir); ++guard) {
-                                        commitPinchColumns(next, targetTile, cx, cy)
-                                        committed = true
-                                        next = backend.steppedGridColumns(computedColumns, dir, minColumns, maxColumns, autoColumns)
+                                    for (let guard = 0; guard < 32 && next > 0; ++guard) {
+                                        const nextTile = (usableWidth - tileGap * (next - 1)) / next
+                                        const threshold = colTile + (nextTile - colTile) * 0.62
+                                        if (dir > 0 ? targetTile < threshold : targetTile > threshold)
+                                            break
+                                        cols = next
+                                        colTile = nextTile
+                                        next = backend.steppedGridColumns(cols, dir, minColumns, maxColumns, autoColumns)
                                     }
-                                    if (committed)
+                                    if (cols !== computedColumns) {
+                                        commitPinchColumns(cols, targetTile, cx, cy)
                                         return
+                                    }
                                 } else if (ratio < 1.0 && pinchAccumScale < 1.0 && downCols <= 0) {
                                     // At densest column floor: springy detent before crossing into Months.
                                     const pull = (1.0 - pinchAccumScale) / 0.22

@@ -11753,10 +11753,9 @@ private slots:
         // One pinch update that doubles the size crosses several column thresholds: all of
         // them are committed, so the release settles near half the columns, not one step in.
         {
-            for (int i = 0; i < 8 && cols() < 9; ++i) {
-                pressChar(ui.window, '-');
-                QVERIFY(waitIdle());
-            }
+            ui.backend->setDaysTileZoom(0.5);
+            QVERIFY(waitIdle());
+            QTRY_VERIFY(cols() >= 9);
             const int before = cols();
             QVERIFY(before >= 9);
             sendGesture(Qt::BeginNativeGesture, 0);
@@ -11812,10 +11811,14 @@ private slots:
         QVERIFY(daysZoom > 1.0);
         pressChar(ui.window, '4');
         QTRY_COMPARE(ui.backend->gridGranularity(), QString("all"));
+        // Straight to the densest tiles (the column floor), then one '-' crosses into Months:
+        // stepping there key by key only repeats what the step tests already cover.
         auto zoomOutToMonths = [&] {
-            for (int i = 0; i < 24 && ui.backend->gridGranularity() == QString("all"); ++i) {
-                QVERIFY(waitIdle());
+            ui.backend->setAllTileZoom(0.15);
+            QVERIFY(waitIdle());
+            for (int i = 0; i < 4 && ui.backend->gridGranularity() == QString("all"); ++i) {
                 pressChar(ui.window, '-');
+                QVERIFY(waitIdle());
             }
             QTRY_COMPARE(ui.backend->gridGranularity(), QString("months"));
             QVERIFY(waitIdle());
