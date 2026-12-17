@@ -459,6 +459,53 @@ private:
     QStringList m_requested;
 };
 
+// Controls a pointer can operate (buttons, MouseAreas and TapHandlers taking left or right
+// clicks) whose screen-reader name is missing: the nearest item carrying an Accessible role,
+// the control itself or one it sits in (custom controls put the role on their outer item),
+// has no name. A MouseArea marked Accessible.ignored is a convenience, not a control.
+QStringList unnamedControls(QQuickItem *root) {
+    QStringList missing;
+    const auto ignored = [](QQuickItem *item) {
+        for (QObject *child : item->children()) {
+            if (child->inherits("QQuickAccessibleAttached") && child->property("ignored").toBool())
+                return true;
+        }
+        return false;
+    };
+    const auto named = [](QQuickItem *item) {
+        for (int depth = 0; item && depth < 4; ++depth, item = item->parentItem()) {
+            QAccessibleInterface *iface = QAccessible::queryAccessibleInterface(item);
+            if (iface && iface->role() != QAccessible::Client && iface->role() != QAccessible::NoRole)
+                return !iface->text(QAccessible::Name).trimmed().isEmpty();
+        }
+        return false;
+    };
+    const auto describe = [](QQuickItem *item) {
+        QStringList path;
+        for (QQuickItem *i = item; i && path.size() < 4; i = i->parentItem())
+            path << (i->objectName().isEmpty() ? QString::fromLatin1(i->metaObject()->className()) : i->objectName());
+        return path.join(QStringLiteral(" < "));
+    };
+    std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+        if (!item->isVisible() || item->opacity() <= 0)
+            return;
+        const bool hasTap = std::any_of(item->children().cbegin(), item->children().cend(), [](QObject *c) {
+            return c->inherits("QQuickTapHandler");
+        });
+        const bool interactive = item->inherits("QQuickMouseArea") || item->inherits("QQuickAbstractButton") || hasTap;
+        const bool clickable = !item->inherits("QQuickMouseArea")
+            || (item->property("acceptedButtons").toInt() & (Qt::LeftButton | Qt::RightButton));
+        if (interactive && clickable && item->isEnabled() && item->width() > 0 && item->height() > 0
+            && !ignored(item) && !named(item))
+            missing << describe(item);
+        for (QQuickItem *child : item->childItems())
+            walk(child);
+    };
+    walk(root);
+    missing.removeDuplicates();
+    return missing;
+}
+
 struct UiHarness {
     QTemporaryDir dir;
     QLocale oldLocale;
@@ -10700,8 +10747,28 @@ private slots:
             return ui.visibleTile(key);
         };
 
-        // 1. Right-click tile 0 -> Delete… -> Cancel is default focused; pressing Return aborts safely.
+        // 0. Ctrl+A selects all three, and nothing then offers a delete: Del does nothing and the
+        //    menu for the selection has no Delete. Delete stays a one-photo, confirmed action.
         QQuickItem *tile0 = waitTile("icloud|info-0");
+        QVERIFY(tile0);
+        pressKey(ui.window, Qt::Key_A, Qt::ControlModifier);
+        QTRY_COMPARE(ui.backend->selectedCount(), 3);
+        pressKey(ui.window, Qt::Key_Delete);
+        pressKey(ui.window, Qt::Key_Backspace);
+        QTest::qWait(100);
+        QVERIFY(!dialogOpen());
+        pressKey(ui.window, Qt::Key_Menu);
+        QTRY_VERIFY(menuOpen());
+        QTRY_VERIFY(named(ui.root, "contextMenuItem_clearSelection")); // the menu for the selection
+        QVERIFY(!named(ui.root, "contextMenuItem_delete") || !named(ui.root, "contextMenuItem_delete")->isVisible());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!menuOpen());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_COMPARE(ui.backend->selectedCount(), 0);
+        QCOMPARE(ui.backend->totalCount(), 3);
+
+        // 1. Right-click tile 0 -> Delete… -> Cancel is default focused; pressing Return aborts safely.
+        tile0 = waitTile("icloud|info-0");
         QVERIFY(tile0);
         rightClick(ui.window, tile0);
         QTRY_VERIFY(menuOpen());
@@ -11166,6 +11233,275 @@ private slots:
             QVERIFY(!isDeletedInDb(ui.dir.filePath("data/catalog.db"), "geo-0"));
             QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
         }
+    }
+
+    // F1.17: grid tiles say what they are (kind, day, favorite, selected) and expose their
+    // focus and selection, but only while a screen reader listens; every control a pointer
+    // can operate has a name in the main views, popups and dialogs.
+    void accessibleNamesCoverTilesAndControls() {
+        UiHarness ui;
+        QVERIFY(ui.init("a11y-names", "en", false, seedMultiYearCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0"));
+        const auto tileIface = [&](const QString &key) {
+            QQuickItem *tile = ui.visibleTile(key);
+            return tile ? QAccessible::queryAccessibleInterface(tile) : nullptr;
+        };
+        const QString day = ui.backend->rowModel()->dayLabel(20261215); // the grid's own heading
+        QVERIFY(!day.isEmpty());
+
+        // Nobody listening: tiles format no names while they scroll.
+        QVERIFY(tileIface("icloud|2026-12-0"));
+        QCOMPARE(tileIface("icloud|2026-12-0")->text(QAccessible::Name), QString());
+
+        QAccessible::setActive(true);
+        const auto inactive = qScopeGuard([] { QAccessible::setActive(false); });
+        QTRY_COMPARE(tileIface("icloud|2026-12-0")->text(QAccessible::Name), "Photo, " + day + ", favorite");
+        QAccessibleInterface *first = tileIface("icloud|2026-12-0");
+        QCOMPARE(first->role(), QAccessible::ListItem);
+        QVERIFY(first->state().focusable && first->state().selectable);
+        QCOMPARE(ui.backend->focusedIndex(), 0);
+        QVERIFY(first->state().focused);
+        QVERIFY(!first->state().selected);
+        QCOMPARE(tileIface("icloud|2026-12-1")->text(QAccessible::Name), "Photo, " + day);
+        QVERIFY(!tileIface("icloud|2026-12-1")->state().focused);
+
+        pressChar(ui.window, 'X');
+        QTRY_COMPARE(tileIface("icloud|2026-12-0")->text(QAccessible::Name), "Photo, " + day + ", favorite, selected");
+        QVERIFY(tileIface("icloud|2026-12-0")->state().selected);
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!tileIface("icloud|2026-12-0")->state().selected);
+
+        // The screen reader's focus action moves the grid's focus, and keys then act on that photo.
+        const auto focusedKey = [&] {
+            return ui.backend->rowModel()->assetAt(ui.backend->focusedIndex()).value("compositeKey").toString();
+        };
+        tileIface("icloud|2026-12-2")->actionInterface()->doAction(QAccessibleActionInterface::setFocusAction());
+        QTRY_COMPARE(focusedKey(), QString("icloud|2026-12-2"));
+        QVERIFY(tileIface("icloud|2026-12-2")->state().focused);
+        QVERIFY(!tileIface("icloud|2026-12-0")->state().focused);
+        QVERIFY(named(ui.root, "gridArea")->hasActiveFocus());
+        pressChar(ui.window, 'X');
+        QTRY_VERIFY(tileIface("icloud|2026-12-2")->state().selected);
+        QVERIFY(!tileIface("icloud|2026-12-0")->state().selected);
+        QCOMPARE(ui.backend->selectedCount(), 1);
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_COMPARE(ui.backend->selectedCount(), 0);
+
+        // The screen reader's press opens the photo.
+        tileIface("icloud|2026-12-1")->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->viewerAsset().value("compositeKey").toString(), QString("icloud|2026-12-1"));
+        auto *canvas = QAccessible::queryAccessibleInterface(named(ui.root, "viewerCanvas"));
+        QVERIFY(canvas);
+        QCOMPARE(canvas->role(), QAccessible::Graphic);
+        QCOMPARE(canvas->text(QAccessible::Name), "Photo, " + day);
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+
+        const auto audit = [&](const QString &state) {
+            settle(ui.window);
+            const QStringList gaps = unnamedControls(ui.root);
+            QVERIFY2(gaps.isEmpty(), qPrintable(state + ": no accessible name for\n  " + gaps.join("\n  ")));
+        };
+        audit("grid");
+        pressChar(ui.window, 'I');
+        QTRY_VERIFY(named(ui.root, "infoPanel") && named(ui.root, "infoPanel")->isVisible());
+        audit("info drawer");
+        pressChar(ui.window, 'I');
+        pressKey(ui.window, Qt::Key_Menu);
+        QTRY_VERIFY(ui.window->findChild<QObject *>("contextMenu")->property("opened").toBool());
+        audit("context menu");
+        pressKey(ui.window, Qt::Key_Escape);
+        for (const char *popupName : {"help", "debugDialog", "preferencesDialog", "aboutDialog", "applicationMenu", "signInDialog",
+                                       "twoFactorDialog", "accountDialog", "uploadConfirmDialog", "deleteDialog"}) {
+            auto *popup = ui.window->findChild<QObject *>(popupName);
+            QVERIFY2(popup, popupName);
+            QMetaObject::invokeMethod(popup, "open");
+            QTRY_VERIFY2(popup->property("opened").toBool(), popupName);
+            audit(QString::fromLatin1(popupName));
+            QMetaObject::invokeMethod(popup, "close");
+            QTRY_VERIFY2(!popup->property("visible").toBool(), popupName);
+        }
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        audit("viewer");
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+        pressChar(ui.window, 'P');
+        QTRY_VERIFY(named(ui.root, "mapView") && named(ui.root, "mapView")->isVisible());
+        audit("map");
+        pressChar(ui.window, 'P');
+        QTRY_VERIFY(!named(ui.root, "mapView") || !named(ui.root, "mapView")->isVisible());
+        for (char view : {'2', '1'}) {
+            pressChar(ui.window, view);
+            QTRY_COMPARE(ui.backend->gridGranularity(), QString(view == '2' ? "months" : "years"));
+            audit(view == '2' ? "months" : "years");
+        }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // F1.17: g g / G go to the top and bottom, [ and ] to the month above or below, Ctrl+A
+    // selects the whole view; each is off where it makes no sense. Checked by photo identity.
+    void keyboardJumpsAndSelectAll() {
+        QTemporaryDir script;
+        UiHarness ui;
+        QVERIFY(ui.init("keys-jumps", "en", false, seedMultiYearCatalog, catalogBatchSidecar(script.path()), true));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0"));
+        const auto focusedKey = [&] { return ui.backend->rowModel()->compositeKeyAt(ui.backend->focusedIndex()); };
+        const auto landsOn = [&](const QString &key) {
+            QTRY_COMPARE(focusedKey(), key);
+            QTRY_VERIFY2(ui.visibleTile(key), qPrintable(key + " is not on screen"));
+        };
+        QCOMPARE(focusedKey(), QString("icloud|2026-12-0"));
+
+        pressKey(ui.window, Qt::Key_BracketRight);
+        landsOn("icloud|2026-11-0");
+        pressKey(ui.window, Qt::Key_Right);
+        pressKey(ui.window, Qt::Key_Right);
+        landsOn("icloud|2026-11-2");
+        pressKey(ui.window, Qt::Key_BracketLeft); // from inside November: the month above
+        landsOn("icloud|2026-12-0");
+        pressKey(ui.window, Qt::Key_BracketLeft); // nothing above the newest month
+        QTest::qWait(50);
+        QCOMPARE(focusedKey(), QString("icloud|2026-12-0"));
+        for (int i = 0; i < 3; ++i)
+            pressKey(ui.window, Qt::Key_BracketRight);
+        landsOn("icloud|2026-09-0");
+
+        pressKey(ui.window, Qt::Key_G, Qt::ShiftModifier);
+        landsOn("icloud|2018-01-5");
+        pressKey(ui.window, Qt::Key_BracketRight); // nothing below the oldest month
+        QTest::qWait(50);
+        QCOMPARE(focusedKey(), QString("icloud|2018-01-5"));
+        pressKey(ui.window, Qt::Key_BracketLeft);
+        landsOn("icloud|2018-02-0");
+
+        // Two g's more than a second apart are not g g; the next quick one is.
+        pressKey(ui.window, Qt::Key_G);
+        QTest::qWait(1100);
+        pressKey(ui.window, Qt::Key_G);
+        QTest::qWait(50);
+        QCOMPARE(focusedKey(), QString("icloud|2018-02-0"));
+        pressKey(ui.window, Qt::Key_G);
+        landsOn("icloud|2026-12-0");
+        // Moving in between cancels it: g, Right, g stays put, and that g starts a new g g.
+        pressKey(ui.window, Qt::Key_G);
+        pressKey(ui.window, Qt::Key_Right);
+        landsOn("icloud|2026-12-1");
+        pressKey(ui.window, Qt::Key_G);
+        QTest::qWait(50);
+        QCOMPARE(focusedKey(), QString("icloud|2026-12-1"));
+        pressKey(ui.window, Qt::Key_G);
+        landsOn("icloud|2026-12-0");
+        // So does moving the keyboard focus: g, Tab, g stays put too.
+        pressKey(ui.window, Qt::Key_Right);
+        landsOn("icloud|2026-12-1");
+        QQuickItem *grid = named(ui.root, "gridArea");
+        grid->forceActiveFocus(Qt::OtherFocusReason);
+        QVERIFY(grid->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_G);
+        pressKey(ui.window, Qt::Key_Tab);
+        QTRY_VERIFY(!grid->hasActiveFocus());
+        QVERIFY(!ui.window->property("typing").toBool()); // the second g still reaches the shortcut
+        pressKey(ui.window, Qt::Key_G);
+        QTest::qWait(50);
+        QCOMPARE(focusedKey(), QString("icloud|2026-12-1"));
+        grid->forceActiveFocus(Qt::OtherFocusReason);
+        pressKey(ui.window, Qt::Key_G);
+        pressKey(ui.window, Qt::Key_G);
+        landsOn("icloud|2026-12-0");
+
+        // Ctrl+A selects the view; X takes the focused photo out; Esc clears.
+        pressKey(ui.window, Qt::Key_A, Qt::ControlModifier);
+        QTRY_COMPARE(ui.backend->selectedCount(), 648);
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0")->property("isTileSelected").toBool());
+        QVERIFY(ui.visibleTile("icloud|2026-12-1")->property("isTileSelected").toBool());
+        QVERIFY(ui.backend->isSelected(647));
+        pressChar(ui.window, 'X');
+        QTRY_COMPARE(ui.backend->selectedCount(), 647);
+        QTRY_VERIFY(!ui.visibleTile("icloud|2026-12-0")->property("isTileSelected").toBool());
+        QVERIFY(ui.visibleTile("icloud|2026-12-1")->property("isTileSelected").toBool());
+        // A photo that arrives meanwhile is in the view, so it is selected too; the one taken out stays out.
+        QVERIFY(addNewestPhoto(ui.dir.filePath("data"), "arrived", 16, 3000));
+        ui.backend->refreshNow();
+        QTRY_COMPARE(ui.backend->totalCount(), 649);
+        QTRY_VERIFY(ui.visibleTile("icloud|arrived") && ui.visibleTile("icloud|arrived")->property("isTileSelected").toBool());
+        QCOMPARE(ui.backend->selectedCount(), 648);
+        QVERIFY(!ui.visibleTile("icloud|2026-12-0")->property("isTileSelected").toBool());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_COMPARE(ui.backend->selectedCount(), 0);
+        QTRY_VERIFY(!ui.visibleTile("icloud|2026-12-1")->property("isTileSelected").toBool());
+        pressKey(ui.window, Qt::Key_Home);
+        landsOn("icloud|arrived");
+        pressKey(ui.window, Qt::Key_Right);
+        landsOn("icloud|2026-12-0");
+
+        // In All, rows run across months: ] still lands on the month's first photo.
+        pressChar(ui.window, '4');
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("all"));
+        pressKey(ui.window, Qt::Key_BracketRight);
+        landsOn("icloud|2026-11-0");
+        pressKey(ui.window, Qt::Key_BracketRight);
+        landsOn("icloud|2026-10-0");
+        pressChar(ui.window, '3');
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("days"));
+
+
+        // Off in the viewer, Places, Years/Months, dialogs and while typing.
+        const auto keysDoNothing = [&](const char *where) {
+            const QString before = focusedKey();
+            pressKey(ui.window, Qt::Key_BracketRight);
+            pressKey(ui.window, Qt::Key_BracketLeft);
+            pressKey(ui.window, Qt::Key_G, Qt::ShiftModifier);
+            pressKey(ui.window, Qt::Key_A, Qt::ControlModifier);
+            QTest::qWait(50);
+            QVERIFY2(focusedKey() == before, where);
+            QVERIFY2(ui.backend->selectedCount() == 0, where);
+        };
+        const QString opened = focusedKey();
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        keysDoNothing("viewer");
+        QCOMPARE(ui.backend->viewerAsset().value("compositeKey").toString(), opened);
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+        for (char view : {'2', '1'}) {
+            pressChar(ui.window, view);
+            QTRY_COMPARE(ui.backend->gridGranularity(), QString(view == '2' ? "months" : "years"));
+            keysDoNothing(view == '2' ? "months" : "years");
+        }
+        pressChar(ui.window, '3');
+        auto *prefs = ui.window->findChild<QObject *>("preferencesDialog");
+        QMetaObject::invokeMethod(prefs, "open");
+        QTRY_VERIFY(prefs->property("opened").toBool());
+        keysDoNothing("preferences");
+        QMetaObject::invokeMethod(prefs, "close");
+        QTRY_VERIFY(!prefs->property("visible").toBool());
+        pressChar(ui.window, 'P');
+        QTRY_VERIFY(named(ui.root, "mapView") && named(ui.root, "mapView")->isVisible());
+        keysDoNothing("places");
+        auto *search = named(ui.root, "mapSearchInput");
+        QVERIFY(search);
+        click(ui.window, search);
+        QTRY_VERIFY(search->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_BracketRight);
+        QTRY_COMPARE(search->property("text").toString(), QString("]"));
+        keysDoNothing("typing in the place search");
+        pressKey(ui.window, Qt::Key_Escape);
+
+        // The ? overlay lists them.
+        pressKey(ui.window, Qt::Key_Escape);
+        auto *help = ui.window->findChild<QObject *>("help");
+        QMetaObject::invokeMethod(help, "open");
+        QTRY_VERIFY(help->property("opened").toBool());
+        for (const char *keys : {"g g / G", "[ / ]", "Ctrl+A"}) {
+            QVERIFY2(findItem(ui.root, [&](QQuickItem *i) {
+                         return i->isVisible() && i->property("text").toString() == QLatin1String(keys);
+                     }), keys);
+        }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 };
 

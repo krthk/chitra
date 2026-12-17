@@ -532,5 +532,11 @@
   "A year, month or day, like 2019, Jul 2019 or 14 July 2019": "Ein Jahr, Monat oder Tag, z. B. 2019, Juli 2019 oder 14. Juli 2019",
   "No photos here have a date.": "Keines der Fotos hier hat ein Datum.",
   "No photos from %1 or later. Showing the closest earlier day, %2.": "Keine Fotos ab %1. Angezeigt wird der nächste frühere Tag, %2.",
-  "No photos from %1. Showing the next day with photos, %2.": "Keine Fotos aus %1. Angezeigt wird der nächste Tag mit Fotos, %2."
+  "No photos from %1. Showing the next day with photos, %2.": "Keine Fotos aus %1. Angezeigt wird der nächste Tag mit Fotos, %2.",
+  "Go to the top or the bottom": "Zum Anfang oder Ende springen",
+  "Go to the month above or below": "Zum Monat darüber oder darunter springen",
+  "Select every photo in the view": "Alle Fotos der Ansicht auswählen",
+  "%1, %2": "%1, %2",
+  "%1, favorite": "%1, Favorit",
+  "%1, selected": "%1, ausgewählt"
 }

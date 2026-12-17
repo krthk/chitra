@@ -433,5 +433,11 @@
   "Invalid 2FA verification code.": "Ugyldig 2FA-bekræftelseskode.",
   "Viewer": "Fremviser",
   "Start videos muted": "Start videoer uden lyd",
-  "Videos and Live Photos open without sound. If you mute or unmute in the viewer, that choice lasts until you quit.": "Videoer og Live Photos åbner uden lyd. Hvis du slår lyden fra eller til i fremviseren, gælder det valg, indtil du afslutter."
+  "Videos and Live Photos open without sound. If you mute or unmute in the viewer, that choice lasts until you quit.": "Videoer og Live Photos åbner uden lyd. Hvis du slår lyden fra eller til i fremviseren, gælder det valg, indtil du afslutter.",
+  "Go to the top or the bottom": "Gå til toppen eller bunden",
+  "Go to the month above or below": "Gå til måneden ovenfor eller nedenfor",
+  "Select every photo in the view": "Vælg alle fotos i visningen",
+  "%1, %2": "%1, %2",
+  "%1, favorite": "%1, favorit",
+  "%1, selected": "%1, valgt"
 }

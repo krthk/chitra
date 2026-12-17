@@ -21,6 +21,7 @@
 #include <atomic>
 #include <memory>
 
+#include "catalogsnapshot.h"
 #include "types.h"
 
 namespace chitra {
@@ -55,7 +56,9 @@ public:
     // What to describe. `active` is false when nothing is on screen that needs details
     // (grid with the drawer closed, Places). Neighbours are read ahead into the cache.
     void setSubject(const LightAsset &asset, const QVector<LightAsset> &neighbours, bool active);
-    void setSelection(const QVector<LightAsset> &assets);
+    // A summary of several photos. GridAssets share their text with the snapshot, so a
+    // selection of the whole library is copied without building a string per photo.
+    void setSelection(const QVector<GridAsset> &assets);
     void clearSubject();
     // A photo's thumbnail (where its EXIF lives) just arrived: read it again if it was read without.
     void thumbnailArrived(const QString &compositeKey);
@@ -116,7 +119,7 @@ private:
     bool m_open = false;
     QVariantMap m_details;
     QString m_subjectKey;             // single photo shown, or empty
-    QStringList m_selectionKeys;      // selection summarised, or empty
+    size_t m_selectionHash = 0;       // keys of the selection summarised, or 0
     qint64 m_selectionFirstMs = 0;    // earliest capture in the multi-selection
     qint64 m_selectionLastMs = 0;     // latest capture in the multi-selection
     std::atomic<quint64> m_selectionGeneration{0}; // drops stale results (read by the worker)

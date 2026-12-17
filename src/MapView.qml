@@ -241,10 +241,12 @@ Item {
                         border.color: placeSearchInput.activeFocus ? root.accentColor : root.hudBorder
                         border.width: 1
 
+                        // Widens the field's click target; the field itself is the control.
                         MouseArea {
                             anchors.fill: parent
                             cursorShape: Qt.IBeamCursor
                             onClicked: placeSearchInput.forceActiveFocus()
+                            Accessible.ignored: true
                         }
 
                         RowLayout {
@@ -353,6 +355,11 @@ Item {
                 objectName: "mapViewport"
                 anchors.fill: parent
                 clip: true
+                Accessible.role: Accessible.Graphic
+                Accessible.name: {
+                    const _l = root.languageKey
+                    return qsTr("Places")
+                }
 
                 function syncMetrics() {
                     if (root.controller && width > 0 && height > 0)

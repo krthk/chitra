@@ -300,7 +300,7 @@ void InfoPanel::setSubject(const LightAsset &asset, const QVector<LightAsset> &n
         return;
     }
     ++m_selectionGeneration;
-    m_selectionKeys.clear();
+    m_selectionHash = 0;
     m_selectionFirstMs = 0;
     m_selectionLastMs = 0;
     const QString key = asset.compositeKey();
@@ -334,7 +334,7 @@ void InfoPanel::thumbnailArrived(const QString &compositeKey) {
 void InfoPanel::clearSubject() {
     ++m_selectionGeneration;
     m_subjectKey.clear();
-    m_selectionKeys.clear();
+    m_selectionHash = 0;
     m_selectionFirstMs = 0;
     m_selectionLastMs = 0;
     publish({});
@@ -371,20 +371,23 @@ void InfoPanel::reformatDates() {
     }
 }
 
-void InfoPanel::setSelection(const QVector<LightAsset> &assets) {
+void InfoPanel::setSelection(const QVector<GridAsset> &assets) {
     m_subjectKey.clear();
-    QStringList keys;
-    keys.reserve(assets.size());
-    for (const LightAsset &a : assets)
-        keys.push_back(a.compositeKey());
+    size_t hash = qHash(assets.size());
+    for (const GridAsset &a : assets) {
+        const std::string_view source = a.field(GridAsset::SourceId), id = a.field(GridAsset::AssetId);
+        hash = qHashMulti(hash, QByteArrayView(source.data(), qsizetype(source.size())),
+                          QByteArrayView(id.data(), qsizetype(id.size())));
+    }
+    hash = hash ? hash : 1;
     // Catalog refreshes during a sync re-send the same selection; keep its summary.
-    if (keys == m_selectionKeys && m_details.value(QStringLiteral("multi")).toBool())
+    if (hash == m_selectionHash && m_details.value(QStringLiteral("multi")).toBool())
         return;
-    m_selectionKeys = keys;
+    m_selectionHash = hash;
     const quint64 generation = ++m_selectionGeneration;
     int videos = 0;
     qint64 first = 0, last = 0;
-    for (const LightAsset &a : assets) {
+    for (const GridAsset &a : assets) {
         videos += a.isVideo() ? 1 : 0;
         if (a.captureEpochMs <= 0)
             continue;
@@ -417,10 +420,10 @@ void InfoPanel::setSelection(const QVector<LightAsset> &assets) {
     m_pool.start([self, this, assets, generation] {
         QHash<QString, int> counts;
         Basemap *bm = m_basemap.load();
-        for (const LightAsset &a : assets) {
+        for (const GridAsset &a : assets) {
             if (!m_db || !bm || m_selectionGeneration.load() != generation)
                 break;
-            const CatalogDb::AssetExtras x = m_db->loadAssetExtras(a.sourceId, a.assetId, false);
+            const CatalogDb::AssetExtras x = m_db->loadAssetExtras(a.sourceId(), a.assetId(), false);
             if (x.latitude && x.longitude && !(*x.latitude == 0 && *x.longitude == 0)) {
                 const QString place = bm->nearestPlaceName(*x.latitude, *x.longitude);
                 if (!place.isEmpty())

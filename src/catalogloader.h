@@ -52,6 +52,9 @@ public:
     static constexpr int kMaxRuns = 256;
 
     explicit CatalogLoader(const QString &dbPath, QObject *parent = nullptr);
+    // Tests: runs on the loader thread once a full load has posted its first part, before it
+    // reads on, so a test can hold the rest of the load back.
+    void setAfterFirstPart(std::function<void()> hook) { m_afterFirstPart = std::move(hook); }
     ~CatalogLoader() override;
 
     void setHandler(Handler handler) { m_handler = std::move(handler); }
@@ -88,6 +91,7 @@ private:
     std::atomic<bool> m_albumsQueued{false};
     std::atomic<int> m_minGeneration{0};
     Handler m_handler;
+    std::function<void()> m_afterFirstPart;
 
     QMutex m_queueMutex;
     QWaitCondition m_queueCond;

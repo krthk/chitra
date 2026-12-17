@@ -433,5 +433,11 @@
   "Invalid 2FA verification code.": "Invalid 2FA verification code.",
   "Viewer": "Viewer",
   "Start videos muted": "Start videos muted",
-  "Videos and Live Photos open without sound. If you mute or unmute in the viewer, that choice lasts until you quit.": "Videos and Live Photos open without sound. If you mute or unmute in the viewer, that choice lasts until you quit."
+  "Videos and Live Photos open without sound. If you mute or unmute in the viewer, that choice lasts until you quit.": "Videos and Live Photos open without sound. If you mute or unmute in the viewer, that choice lasts until you quit.",
+  "Go to the top or the bottom": "Go to the top or the bottom",
+  "Go to the month above or below": "Go to the month above or below",
+  "Select every photo in the view": "Select every photo in the view",
+  "%1, %2": "%1, %2",
+  "%1, favorite": "%1, favorite",
+  "%1, selected": "%1, selected"
 }

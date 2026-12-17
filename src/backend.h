@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <QAccessible>
 #include <QColor>
 #include <QDate>
 #include <QFileSystemWatcher>
@@ -45,7 +46,7 @@
 namespace chitra {
 
 
-class Backend : public QObject {
+class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_OBJECT
     Q_PROPERTY(QObject *rowModel READ rowModelObject CONSTANT)
     Q_PROPERTY(QObject *mapController READ mapControllerObject CONSTANT)
@@ -54,6 +55,9 @@ class Backend : public QObject {
     Q_PROPERTY(QObject *uploads READ uploadsObject CONSTANT)
     // Demo mode (#178): a sample library in its own process, read-only and never signed in.
     Q_PROPERTY(bool demoMode READ demoMode CONSTANT)
+    // A screen reader (or other assistive tool) is listening. Grid tiles describe themselves
+    // only then, so scrolling formats no names nobody reads.
+    Q_PROPERTY(bool accessibilityActive READ accessibilityActive NOTIFY accessibilityChanged)
     Q_PROPERTY(bool sampleLibraryAvailable READ sampleLibraryAvailable CONSTANT)
     // Started by Sign in to iCloud in demo mode: open the sign-in dialog once auth allows it.
     Q_PROPERTY(bool signInOnStart READ signInOnStart CONSTANT)
@@ -177,6 +181,8 @@ public:
         // Opens a file in the user's app for it; tests record the URL. Empty:
         // QDesktopServices::openUrl.
         std::function<bool(const QUrl &)> openUrl;
+        // Tests: see CatalogLoader::setAfterFirstPart.
+        std::function<void()> afterLoaderFirstPart;
     };
 
     // The real data, cache and session folders, config.toml, the installed sidecar and
@@ -253,10 +259,15 @@ public:
     bool viewerOriginalReady() const { return m_viewerOriginalReady; }
     bool viewerOriginalFailed() const { return m_viewerOriginalFailed; }
     int focusedIndex() const { return m_focusedIndex; }
-    int selectedCount() const { return int(m_selectedKeys.size()); }
+    // After Select All, the photos loaded so far (more join as a startup load streams in),
+    // less the ones taken out; export and drag take exactly these.
+    int selectedCount() const {
+        return m_selectAll ? qMax(0, m_rowModel.loadedCount() - int(m_selectedKeys.size())) : int(m_selectedKeys.size());
+    }
     int selectionRevision() const { return m_selectionRevision; }
     QString authState() const { return m_authState; }
     bool demoMode() const { return m_opts.demo; }
+    bool accessibilityActive() const { return m_accessibilityActive; }
     bool sampleLibraryAvailable() const { return !m_opts.sampleLibrary.isEmpty(); }
     bool signInOnStart() const { return m_opts.openSignIn; }
     QString authHint() const { return m_authHint; }
@@ -360,6 +371,8 @@ public:
     // Multi-select (keyed by compositeKey so reloads never shift selection!)
     Q_INVOKABLE void toggleSelected(int flatIndex);
     Q_INVOKABLE void selectRangeTo(int flatIndex);
+    // Ctrl+A: every photo in the view, including any that arrive while it stays selected.
+    Q_INVOKABLE void selectAll();
     Q_INVOKABLE void clearSelection();
     Q_INVOKABLE bool isSelected(int flatIndex) const;
 
@@ -435,6 +448,7 @@ signals:
     void focusChanged();
     void viewLoadingChanged();
     void selectionChanged();
+    void accessibilityChanged();
     void authChanged();
     // main() quits, then starts Chitra again with these arguments.
     void relaunchRequested(const QStringList &arguments);
@@ -504,6 +518,10 @@ private:
     std::optional<LightAsset> currentViewerLightAsset() const;
     // Points the info panel at the viewer photo, the focused photo or the selection.
     void updateInfoSubject();
+    // The selected photos that have loaded, in grid order.
+    QList<int> selectedIndices() const;
+    // Select All with every photo taken out again is no selection: later photos stay unselected.
+    void dropEmptySelectAll();
     void openMapView(bool autoFit);
     // Switches the grid to a view and filter without touching history.
     void applyGridView(const QString &view, const QString &sourceId, const QString &albumSourceId,
@@ -671,9 +689,20 @@ private:
     QSet<QString> m_activeViewportThumbIds;
     int m_focusedIndex = -1;
     AssetLocator m_focused;                     // empty while the focused photo is still loading
-    QHash<QString, AssetLocator> m_selectedKeys; // compositeKey -> where it was
+    // compositeKey -> where it was: the selected photos, or after Select All (m_selectAll) the
+    // ones deselected since. Select All stores no key per photo, so it costs the same at 300k.
+    QHash<QString, AssetLocator> m_selectedKeys;
+    bool m_selectAll = false;
+    bool m_accessibilityActive = QAccessible::isActive();
+    void accessibilityActiveChanged(bool active) override {
+        if (active == m_accessibilityActive)
+            return;
+        m_accessibilityActive = active;
+        emit accessibilityChanged();
+    }
     AssetLocator m_lastSelectedAnchor;
     int m_selectionRevision = 0;
+    int m_infoSelectionRevision = -1; // selection the Info drawer last summarised, or -1
 
     QString m_authState = QStringLiteral("offline");
     QString m_authHint;

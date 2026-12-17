@@ -555,9 +555,9 @@ int PhotoRowModel::rowForAssetIndex(int flatIndex) const {
     return m_firstRow[d] + 1 + (flatIndex - m_snap->days[d].first) / m_columns;
 }
 
-int PhotoRowModel::firstRowForYearMonth(int year, int month) const {
+int PhotoRowModel::dayForYearMonth(int year, int month) const {
     if (!m_snap || m_snap->days.isEmpty())
-        return 0;
+        return -1;
     const int ym = year * 100 + month;
     int bestInYearDay = -1;
     int bestInYearDist = 999;
@@ -569,7 +569,7 @@ int PhotoRowModel::firstRowForYearMonth(int year, int month) const {
         const int dy = m_snap->days[d].localDay / 10000;
         const int dm = (m_snap->days[d].localDay / 100) % 100;
         if (dy * 100 + dm == ym)
-            return m_denseMode ? (m_snap->days[d].first / m_columns) : m_firstRow[d];
+            return d;
         if (dy == year) {
             const int dist = std::abs(dm - month);
             if (dist < bestInYearDist) {
@@ -583,26 +583,62 @@ int PhotoRowModel::firstRowForYearMonth(int year, int month) const {
             bestOverallDay = d;
         }
     }
-    const int chosen = bestInYearDay >= 0 ? bestInYearDay : bestOverallDay;
-    return m_denseMode ? (m_snap->days[chosen].first / m_columns) : m_firstRow[chosen];
+    return bestInYearDay >= 0 ? bestInYearDay : bestOverallDay;
 }
 
-int PhotoRowModel::firstRowForYear(int year) const {
+int PhotoRowModel::dayForYear(int year) const {
     if (!m_snap || m_snap->days.isEmpty())
-        return 0;
+        return -1;
     int bestDay = 0;
     int bestDist = 999999;
     for (int d = 0; d < m_snap->days.size(); ++d) {
         const int dy = m_snap->days[d].localDay / 10000;
         if (dy == year)
-            return m_denseMode ? (m_snap->days[d].first / m_columns) : m_firstRow[d];
+            return d;
         const int dist = std::abs(dy - year);
         if (dist < bestDist) {
             bestDist = dist;
             bestDay = d;
         }
     }
-    return m_denseMode ? (m_snap->days[bestDay].first / m_columns) : m_firstRow[bestDay];
+    return bestDay;
+}
+
+int PhotoRowModel::firstRowOfDay(int d) const {
+    if (d < 0)
+        return 0;
+    return m_denseMode ? (m_snap->days[d].first / m_columns) : m_firstRow[d];
+}
+
+int PhotoRowModel::firstRowForYearMonth(int year, int month) const {
+    return firstRowOfDay(dayForYearMonth(year, month));
+}
+
+int PhotoRowModel::firstRowForYear(int year) const {
+    return firstRowOfDay(dayForYear(year));
+}
+
+int PhotoRowModel::firstIndexForYearMonth(int year, int month) const {
+    const int d = dayForYearMonth(year, month);
+    return d < 0 ? -1 : m_snap->days[d].first;
+}
+
+int PhotoRowModel::firstIndexForYear(int year) const {
+    const int d = dayForYear(year);
+    return d < 0 ? -1 : m_snap->days[d].first;
+}
+
+int PhotoRowModel::adjacentYearMonth(int flatIndex, int step) const {
+    const int d = m_snap ? m_snap->dayOfAsset(flatIndex) : -1;
+    if (d < 0 || step == 0)
+        return -1;
+    const auto yearMonth = [this](int day) { return m_snap->days[day].localDay / 100; };
+    const int from = yearMonth(d);
+    for (int k = d + (step > 0 ? 1 : -1); k >= 0 && k < m_snap->days.size(); k += step > 0 ? 1 : -1) {
+        if (yearMonth(k) != from)
+            return yearMonth(k);
+    }
+    return -1;
 }
 
 int PhotoRowModel::assetIndexAt(int row, int col) const {

@@ -532,5 +532,11 @@
   "A year, month or day, like 2019, Jul 2019 or 14 July 2019": "Een jaar, maand of dag, zoals 2019, juli 2019 of 14 juli 2019",
   "No photos here have a date.": "Geen enkele foto hier heeft een datum.",
   "No photos from %1 or later. Showing the closest earlier day, %2.": "Geen foto's vanaf %1. De dichtstbijzijnde eerdere dag wordt getoond, %2.",
-  "No photos from %1. Showing the next day with photos, %2.": "Geen foto's uit %1. De volgende dag met foto's wordt getoond, %2."
+  "No photos from %1. Showing the next day with photos, %2.": "Geen foto's uit %1. De volgende dag met foto's wordt getoond, %2.",
+  "Go to the top or the bottom": "Naar boven of beneden gaan",
+  "Go to the month above or below": "Naar de maand erboven of eronder gaan",
+  "Select every photo in the view": "Alle foto's in de weergave selecteren",
+  "%1, %2": "%1, %2",
+  "%1, favorite": "%1, favoriet",
+  "%1, selected": "%1, geselecteerd"
 }
