@@ -515,5 +515,8 @@
   "Automatic gives other apps the original when browsers and chat apps accept it (JPEG, PNG, GIF, WebP), else iCloud's JPEG version. JPEG always hands over iCloud's JPEG version, with your edits; on rare occasions iCloud supplies a HEIC instead, which keeps its own name. Original always hands over the original file, without edits. Videos are always handed over as they are.": "Automatisch gibt anderen Apps das Original, wenn Browser und Chat-Apps es annehmen (JPEG, PNG, GIF, WebP), sonst die JPEG-Version von iCloud. JPEG übergibt immer die JPEG-Version von iCloud mit deinen Bearbeitungen; in seltenen Fällen liefert iCloud stattdessen eine HEIC-Datei, die ihren eigenen Namen behält. Original übergibt immer die Originaldatei ohne Bearbeitungen. Videos werden immer unverändert übergeben.",
   "Automatic": "Automatisch",
   "JPEG": "JPEG",
-  "Original": "Original"
+  "Original": "Original",
+  "Viewer": "Anzeige",
+  "Start videos muted": "Videos stumm starten",
+  "Videos and Live Photos open without sound. If you mute or unmute in the viewer, that choice lasts until you quit.": "Videos und Live Photos starten ohne Ton. Wenn du in der Anzeige den Ton aus- oder einschaltest, gilt diese Wahl, bis du Chitra beendest."
 }

@@ -416,5 +416,8 @@
   "Automatic gives other apps the original when browsers and chat apps accept it (JPEG, PNG, GIF, WebP), else iCloud's JPEG version. JPEG always hands over iCloud's JPEG version, with your edits; on rare occasions iCloud supplies a HEIC instead, which keeps its own name. Original always hands over the original file, without edits. Videos are always handed over as they are.": "「自動」は、ブラウザやチャットアプリが受け付ける場合 (JPEG、PNG、GIF、WebP) はオリジナルを、それ以外の場合は iCloud の JPEG 版を他のアプリに渡します。「JPEG」は常に編集内容を含む iCloud の JPEG 版を渡します。まれに iCloud が代わりに HEIC を提供することがあり、その場合は元の名前のままになります。「オリジナル」は常に編集なしのオリジナルファイルを渡します。ビデオは常にそのまま渡されます。",
   "Automatic": "自動",
   "JPEG": "JPEG",
-  "Original": "オリジナル"
+  "Original": "オリジナル",
+  "Viewer": "ビューア",
+  "Start videos muted": "ビデオを消音で開始",
+  "Videos and Live Photos open without sound. If you mute or unmute in the viewer, that choice lasts until you quit.": "ビデオと Live Photos は音なしで開きます。ビューアで消音または消音解除すると、その選択は終了するまで有効です。"
 }
