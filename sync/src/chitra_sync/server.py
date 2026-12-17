@@ -43,6 +43,7 @@ from pyicloud.exceptions import (
 )
 from pyicloud.services.photos.constants import AlbumTypeEnum, DirectionEnum
 from pyicloud.services.photos.exceptions import PhotosAuthError, PhotosRateLimited
+from pyicloud.services.photos.service import PhotoAsset
 
 from .db import (
     ALBUM_RELATIONS_ZONE_KEY,
@@ -270,6 +271,24 @@ def _normalize_item_type(raw_type: Any) -> str:
     if s in ("movie", "video"):
         return "video"
     return "image"
+
+
+# pyicloud calls every asset it cannot place a "movie", and then offers its video resources
+# (no "thumb"/"medium" JPEGs), so photo formats missing from its UTI table synced and
+# downloaded as videos (#275). Teach it these photo UTIs once, on the class that every
+# library, album and Shared Stream asset (a PhotoAsset subclass) reads them from.
+_PHOTO_UTI_EXTENSIONS = {
+    "org.webmproject.webp": ".WEBP",
+    "public.avif": ".AVIF",
+    "public.jpeg-xl": ".JXL",
+    "com.compuserve.gif": ".GIF",
+    "public.tiff": ".TIFF",
+    "com.microsoft.bmp": ".BMP",
+    "public.jpeg-2000": ".JP2",
+    "com.adobe.photoshop-image": ".PSD",
+}
+PhotoAsset.ITEM_TYPES.update(dict.fromkeys(_PHOTO_UTI_EXTENSIONS, "image"))
+PhotoAsset.FILE_TYPE_EXTENSIONS.update(_PHOTO_UTI_EXTENSIONS)
 
 
 def _extract_record_download_url(record: Any, field_name: str) -> str | None:

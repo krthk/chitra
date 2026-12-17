@@ -1216,6 +1216,23 @@ private slots:
         QCOMPARE(decoded.colorSpace(), QColorSpace(QColorSpace::SRgb));
     }
 
+    void cacheManagerDecodesAWebPOriginal() {
+        // WebP photos sync as photos (#275); the viewer and exports decode them through this path.
+        // qt6-imageformats is a runtime dependency, so the plugin must exist.
+        QTemporaryDir dir;
+        QImage src(64, 48, QImage::Format_RGB32);
+        src.fill(QColor(20, 40, 220));
+        for (int y = 0; y < 24; ++y)
+            for (int x = 0; x < 32; ++x)
+                src.setPixelColor(x, y, QColor(220, 30, 30));
+        const QString file = dir.filePath("photo.webp");
+        QVERIFY(src.save(file, "WEBP", 100)); // quality 100 is lossless
+        const QImage decoded = chitra::CacheManager::decodeImage(file);
+        QCOMPARE(decoded.size(), src.size());
+        QCOMPARE(decoded.pixelColor(8, 8), QColor(220, 30, 30));
+        QCOMPARE(decoded.pixelColor(56, 40), QColor(20, 40, 220));
+    }
+
     void photoRowModelScalesToFiftyThousandAssets() {
         QVector<chitra::LightAsset> items;
         items.reserve(50000);

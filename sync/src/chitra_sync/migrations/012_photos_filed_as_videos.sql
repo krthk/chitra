@@ -1,0 +1,1 @@
+../../../../share/migrations/012_photos_filed_as_videos.sql
