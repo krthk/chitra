@@ -3639,14 +3639,20 @@ void Backend::setSetting(const QString &id, const QVariant &value) {
     const config::Setting *setting = config::find(id);
     if (!setting || (setting->env && !qEnvironmentVariable(setting->env).trimmed().isEmpty()))
         return;
+    // A reset (null) always reaches the file, even when the value in force is the default
+    // already: it removes a line that spells the default out.
+    const bool reset = value.isNull();
     if (id == QLatin1String("cache.limit_gb")) { // applies at once, as Diagnostics shows
-        setCacheLimitGb(value.isNull() ? 0 : qRound(value.toDouble()));
+        if (reset && cacheLimitGb() == 0)
+            saveSetting(id, QVariant()); // Auto already (limit_gb = 0)
+        else
+            setCacheLimitGb(reset ? 0 : qRound(value.toDouble()));
         return;
     }
-    const QVariant requested = value.isNull() ? setting->defaultValue : value;
+    const QVariant requested = reset ? setting->defaultValue : value;
     const QVariant wanted = setting->type == config::Type::Bool ? QVariant(requested.toBool())
                                                                  : QVariant(requested.toDouble());
-    if (wanted == m_config.value(id))
+    if (!reset && wanted == m_config.value(id))
         return;
     saveSetting(id, wanted == setting->defaultValue ? QVariant() : wanted);
 }

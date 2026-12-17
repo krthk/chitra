@@ -6094,6 +6094,37 @@ private slots:
         QVERIFY2(chitra::config::readText(opts.configPath) == withoutLimit, qPrintable(savedState()));
     }
 
+    // #279: Preferences' reset sends a null value. It removes the setting's line even when
+    // the line spells out the default (no value changes, so nothing else would), and keeps
+    // the rest of the file: other settings, comments, blank lines.
+    void resetRemovesALineThatHoldsTheDefault() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(writeConfig(opts, "# mine\n[cache]\nlimit_gb = 0 # Auto\nprepare_previews = true\n\n"
+                                  "# writes\n[icloud]\nwrites = false\n"));
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QCOMPARE(backend.cacheLimitGb(), 0);
+        const auto state = [&] {
+            return chitra::config::readText(opts.configPath) + "\n-- error: " + backend.errorMessage();
+        };
+
+        backend.setSetting("cache.prepare_previews", QVariant());
+        QTRY_VERIFY2(chitra::config::readText(opts.configPath)
+                         == "# mine\n[cache]\nlimit_gb = 0 # Auto\n\n# writes\n[icloud]\nwrites = false\n",
+                     qPrintable(state()));
+        backend.setSetting("icloud.writes", QVariant());
+        QTRY_VERIFY2(chitra::config::readText(opts.configPath) == "# mine\n[cache]\nlimit_gb = 0 # Auto\n\n# writes\n[icloud]\n",
+                     qPrintable(state()));
+        // limit_gb = 0 is Auto already; the reset goes the cache limit's way and still
+        // removes the line.
+        backend.setSetting("cache.limit_gb", QVariant());
+        QTRY_VERIFY2(chitra::config::readText(opts.configPath) == "# mine\n[cache]\n\n# writes\n[icloud]\n",
+                     qPrintable(state()));
+        QCOMPARE(backend.cacheLimitGb(), 0);
+        QVERIFY2(backend.errorMessage().isEmpty(), qPrintable(backend.errorMessage()));
+    }
+
     void configAppliesLiveAndSavesFromTheApp() {
         QTemporaryDir dir;
         auto opts = backendOptions(dir);
