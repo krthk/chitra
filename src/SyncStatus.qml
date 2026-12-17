@@ -138,7 +138,25 @@ Item {
                         event.accepted = true
                 }
                 Keys.onDownPressed: status.applicationMenuRequested(true)
-                onClicked: status.applicationMenuRequested(activeFocus)
+                // A mouse click can land on a button that already has keyboard focus, so the
+                // focus state says nothing about how it was activated: tell Space from a press.
+                property bool spaceHeld: false
+                property bool mousePressed: false
+                Keys.onPressed: event => {
+                    mousePressed = false
+                    if (event.key === Qt.Key_Space)
+                        spaceHeld = true
+                }
+                Keys.onReleased: event => {
+                    if (event.key === Qt.Key_Space)
+                        spaceHeld = false
+                }
+                onPressed: mousePressed = !spaceHeld
+                onClicked: {
+                    const fromKeyboard = !mousePressed
+                    mousePressed = false
+                    status.applicationMenuRequested(fromKeyboard)
+                }
                 background: Rectangle {
                     radius: Math.min(5, theme.radius)
                     color: appMenuButton.down || appMenuButton.hovered ? theme.colors.selection : "transparent"
