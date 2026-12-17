@@ -170,8 +170,6 @@ public:
         // This process is the demo: dataDir and cacheDir are its temporary folder.
         bool demo = false;
         bool openSignIn = false;
-        // Why `--demo` fell back to a normal launch; shown as an error.
-        QString demoFailure;
     };
 
     // The real data, cache and session folders, config.toml, the installed sidecar and

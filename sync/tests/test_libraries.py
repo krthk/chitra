@@ -13,7 +13,7 @@ from pathlib import Path
 import tempfile
 import time
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Callable
 import unittest
 from unittest.mock import patch
 from urllib.parse import urlsplit
@@ -35,6 +35,13 @@ PERSONAL = {"zoneName": "PrimarySync", "zoneType": "REGULAR_CUSTOM_ZONE"}
 # What CloudKit answered the live probe's album add straight after its upload (#267).
 BUSY = (409, {"serverErrorCode": "TRY_AGAIN_LATER", "reason": "Sync zone CAS Op-Lock failed. There was a "
               "concurrent write and this operation was rejected. Retry request..."})
+
+
+def atomic_error(record_name: str) -> tuple[int, dict[str, Any]]:
+    """What CloudKit answered the third live probe's album add straight after its upload (#274):
+    a 200 whose only record failed with ATOMIC_ERROR, nothing else at fault."""
+    return (200, {"records": [{"recordName": record_name, "serverErrorCode": "ATOMIC_ERROR",
+                               "reason": "atomic batch failed"}]})
 
 
 def _zone(name: str, owner: str, token: str) -> dict[str, Any]:
@@ -285,7 +292,11 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
             time.sleep(0.01)
         return self.events(event)[-1]
 
-    def test_an_album_add_icloud_turns_down_as_busy_is_sent_again_and_the_photo_joins(self) -> None:
+    def upload_into_new_album(self, answers: Callable[[str], list[tuple[int, dict[str, Any]]]]
+                              ) -> tuple[dict[str, Any], int, list[str]]:
+        """Upload one photo into a new album while CloudKit gives ``answers(relation name)`` to
+        the album adds. Returns the upload's last state, how many adds were sent, and the
+        album's members in the catalog."""
         self.srv._ensure_libraries()
         album = self.create_album("Trip")
         lib = self.srv._libraries["root"]
@@ -295,23 +306,55 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
             "A_new", "a.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc))
         photo = self.root / "a.jpg"
         photo.write_bytes(b"synthetic")
-        self.hosts.modify_answers = [BUSY]  # straight after the upload, as the live probe saw
+        self.hosts.modify_answers = answers(f"A_new-IN-{album['album_id']}")
         with patch.object(writes_mod, "BUSY_BACKOFF_S", (0, 0, 0)):
             self.srv.handle_command({"cmd": "upload", "id": 3, "album_id": album["album_id"],
                                      "files": [{"path": str(photo)}]})
             self.srv._uploader.join(timeout=10)
         self.assertIsNone(self.srv._uploader._thread)
-        state = self.events("upload_state")[-1]
-        self.assertEqual((state["state"], state.get("code")), ("done", None))
+        self.assertEqual(self.hosts.modify_answers, [])  # every answer was used
         relations = [b for _, b in self.hosts.sent("/records/modify")
                      if b["operations"][0]["record"]["recordType"] == "CPLContainerRelation"]
-        self.assertEqual(len(relations), 2)  # turned down once, then taken
         with self.srv.db._lock:
             members = self.srv.db._conn.execute("SELECT asset_id FROM album_assets WHERE album_id = ?",
                                                 (album["album_id"],)).fetchall()
-        self.assertEqual([tuple(m) for m in members], [("A_new",)])
+        return self.events("upload_state")[-1], len(relations), [m[0] for m in members]
+
+    def test_an_album_add_icloud_turns_down_as_busy_is_sent_again_and_the_photo_joins(self) -> None:
+        # Straight after the upload, as the live probe saw.
+        state, sent, members = self.upload_into_new_album(lambda relation: [BUSY])
+        self.assertEqual((state["state"], state.get("code")), ("done", None))
+        self.assertEqual(sent, 2)  # turned down once, then taken
+        self.assertEqual(members, ["A_new"])
         self.assertEqual(self.events("auth_state"), [])
         self.assertIn("iCloud was busy (TRY_AGAIN_LATER)", self.err.getvalue())
+
+    def test_an_album_add_turned_down_only_as_an_atomic_batch_is_sent_again_and_the_photo_joins(self) -> None:
+        # The live probe's third run (#274): the lone relation came back with nothing but
+        # ATOMIC_ERROR, and the photo never joined the album.
+        state, sent, members = self.upload_into_new_album(lambda relation: [atomic_error(relation)])
+        self.assertEqual((state["state"], state.get("code")), ("done", None))
+        self.assertEqual(sent, 2)
+        self.assertEqual(members, ["A_new"])
+        self.assertEqual(self.events("auth_state"), [])
+        self.assertIn("iCloud was busy (ATOMIC_ERROR)", self.err.getvalue())
+
+    def test_an_album_add_icloud_keeps_turning_down_leaves_the_photo_uploaded_outside_it(self) -> None:
+        state, sent, members = self.upload_into_new_album(lambda relation: [atomic_error(relation)] * 4)
+        self.assertEqual((state["state"], state.get("code")), ("done", "album_failed"))
+        self.assertEqual(sent, 4)  # bounded
+        self.assertEqual(members, [])
+        with self.srv.db._lock:
+            kept = self.srv.db._conn.execute("SELECT COUNT(*) FROM assets WHERE asset_id = 'A_new'").fetchone()[0]
+        self.assertEqual(kept, 1)
+
+    def test_an_atomic_error_beside_a_record_at_fault_is_not_sent_again(self) -> None:
+        # The record at fault says why; sending the batch again can't change that.
+        def answers(relation: str) -> list[tuple[int, dict[str, Any]]]:
+            return [(200, {"records": [{"recordName": relation, "serverErrorCode": "ATOMIC_ERROR"},
+                                       {"recordName": "OTHER", "serverErrorCode": "BAD_REQUEST"}]})]
+        state, sent, members = self.upload_into_new_album(answers)
+        self.assertEqual((state.get("code"), sent, members), ("album_failed", 1, []))
 
     def test_favorite_and_delete_icloud_turns_down_as_busy_never_end_the_session(self) -> None:
         self.srv._ensure_libraries()
@@ -319,7 +362,8 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
             _FakeAsset("A1", "a.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)), "PrimarySync")])
         per_record = (200, {"records": [{"recordName": "A1", "serverErrorCode": "ZONE_BUSY"}]})
         cases = [  # (what CloudKit answers the writes, whether the write goes through)
-            ([BUSY], True), ([per_record], True), ([BUSY] * 4, False)]
+            ([BUSY], True), ([per_record], True), ([BUSY] * 4, False),
+            ([atomic_error("A1")], True), ([atomic_error("A1")] * 4, False)]  # #274
         for answers, taken in cases:
             for cmd, event in (("set_favorite", "favorite_result"), ("delete_asset", "delete_result")):
                 with self.subTest(cmd=cmd, answers=len(answers), taken=taken):

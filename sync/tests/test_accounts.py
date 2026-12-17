@@ -77,8 +77,8 @@ class AccountTestCase(unittest.TestCase):
         return [e for e in self.events("sync_progress") if e["phase"] == phase]
 
     def stored(self) -> set[str]:
-        rows = self.srv.db._conn.execute("SELECT asset_id FROM assets WHERE is_deleted = 0")
-        return {r[0] for r in rows.fetchall()}
+        with self.srv.db._lock:  # the server's download threads share this connection
+            return {r[0] for r in self.srv.db._conn.execute("SELECT asset_id FROM assets WHERE is_deleted = 0")}
 
     def session_files(self) -> list[str]:
         return sorted(p.name for p in self.sessions.iterdir())
@@ -248,10 +248,12 @@ class AccountMismatchTests(AccountTestCase):
         self.assertEqual(self.stored(), self.alice)
 
     def table(self, name: str, columns: str = "*") -> list[tuple]:
-        return [tuple(r) for r in self.srv.db._conn.execute(f"SELECT {columns} FROM {name} ORDER BY 1, 2")]
+        with self.srv.db._lock:
+            return [tuple(r) for r in self.srv.db._conn.execute(f"SELECT {columns} FROM {name} ORDER BY 1, 2")]
 
     def owner(self) -> str:
-        return self.srv.db._conn.execute("SELECT account_id FROM sources WHERE source_id = 'icloud'").fetchone()[0]
+        with self.srv.db._lock:
+            return self.srv.db._conn.execute("SELECT account_id FROM sources WHERE source_id = 'icloud'").fetchone()[0]
 
     def sign_in_as_bob(self) -> None:
         self.send("sign_out")
@@ -284,8 +286,8 @@ class AccountMismatchTests(AccountTestCase):
         self.assertEqual(self.owner(), owner)
 
     def test_a_library_without_an_owner_adopts_the_next_account(self) -> None:
-        self.srv.db._conn.execute("UPDATE sources SET account_id = ''")
-        self.srv.db._conn.commit()
+        with self.srv.db._write() as cur:
+            cur.execute("UPDATE sources SET account_id = ''")
         self.sign_in_as_bob()
         self.assertEqual(self.auth_states()[-1], "authenticated")
         self.assertNotEqual(self.owner(), "")

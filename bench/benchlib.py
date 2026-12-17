@@ -651,6 +651,20 @@ def drift_rows(result: dict[str, Any]) -> list[dict[str, Any]]:
     return [r for r in result.get("rows", []) if r.get("status") == "drift"]
 
 
+PERF_DEBT_START = "<!-- perf-debt:start (CI-owned: rewritten on every master push; edit outside this block) -->"
+PERF_DEBT_END = "<!-- perf-debt:end -->"
+
+
+def merge_perf_debt_body(existing: str, section: str) -> str:
+    """Put the CI-owned metrics section into an issue body without touching human text.
+    A body with the markers has only that block replaced; one without (a hand-triaged
+    or older issue) keeps its whole text and gets the block appended."""
+    start, end = existing.find(PERF_DEBT_START), existing.find(PERF_DEBT_END)
+    if start != -1 and end > start:
+        return existing[:start] + section + existing[end + len(PERF_DEBT_END):]
+    return f"{existing.rstrip()}\n\n{section}" if existing.strip() else section
+
+
 def perf_debt_issue(anchor: str, head: str, rows: list[dict[str, Any]],
                     commits: list[dict[str, str]]) -> dict[str, str]:
     """Title and body of the perf-debt issue: what drifted past +10% since the anchor,
@@ -672,4 +686,5 @@ def perf_debt_issue(anchor: str, head: str, rows: list[dict[str, Any]],
         lines.append("None recorded: the drift came in without a Perf-Accepted line (or from the toolchain).")
     lines += ["", "Clean up, then record a new anchor by pushing a `perf-anchor/<date>` tag on master. "
               "This issue is updated by CI on every push to master while the drift lasts."]
-    return {"title": f"Performance drift since {anchor[:12]}", "body": "\n".join(lines)}
+    return {"title": f"Performance drift since {anchor[:12]}",
+            "body": f"{PERF_DEBT_START}\n" + "\n".join(lines) + f"\n{PERF_DEBT_END}"}

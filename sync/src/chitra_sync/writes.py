@@ -21,18 +21,26 @@ def _new_album_id() -> str:
 # asks for a retry. Right after an upload a relation write can meet "Sync zone CAS Op-Lock
 # failed" (409 TRY_AGAIN_LATER, #267).
 RETRYABLE_RECORD_ERRORS = frozenset({"THROTTLED", "TRY_AGAIN_LATER", "ZONE_BUSY"})
+# An atomic batch turned down with no record at fault: every record says only ATOMIC_ERROR, so
+# nothing was written and nothing names a cause. Straight after an upload, a lone relation got
+# this where an earlier run got the busy 409 above (#274), so it is sent again the same way.
+ATOMIC_ERROR = "ATOMIC_ERROR"
 BUSY_BACKOFF_S = (0.5, 1.0, 2.0)  # the waits between tries; the last try's failure stands
 
 _T = TypeVar("_T")
 
 
 def busy_code(exc: BaseException) -> str | None:
-    """The code CloudKit gave for turning a request, or a record in it, down as busy."""
+    """The code CloudKit gave for turning a request, or a record in it, down as busy, or
+    ATOMIC_ERROR for an atomic batch it turned down with no record at fault."""
     payload = getattr(exc, "payload", None)
     if not isinstance(payload, dict):
         return None
-    entries = [payload, *(r for r in payload.get("records") or [] if isinstance(r, dict))]
-    return next((e["serverErrorCode"] for e in entries if e.get("serverErrorCode") in RETRYABLE_RECORD_ERRORS), None)
+    records = [r for r in payload.get("records") or [] if isinstance(r, dict)]
+    code = next((e["serverErrorCode"] for e in (payload, *records)
+                 if e.get("serverErrorCode") in RETRYABLE_RECORD_ERRORS), None)
+    failed = {r["serverErrorCode"] for r in records if r.get("serverErrorCode")}
+    return code or (ATOMIC_ERROR if failed == {ATOMIC_ERROR} else None)
 
 
 def _ignore(code: str) -> None:
@@ -201,20 +209,13 @@ def create_album(library: Any, title: str, *, authorize: Callable[[], bool] = la
     return album_id
 
 
-def add_to_album(library: Any, asset_id: str, album_id: str, *, authorize: Callable[[], bool] = lambda: True,
-                 on_busy: Callable[[str], None] = lambda code: None) -> None:
-    """Make an asset a member of a user album: one CPLContainerRelation, as Photos writes it.
-
-    A relation that already exists (the photo was in the album) counts as done. ``on_busy``
-    hears each time CloudKit was too busy to take it, before it is sent again.
-    """
-    zone = CKZoneIDReq(**library.zone_id)
-    client = library.all._client
-    name = f"{asset_id}-IN-{album_id}"
-    operation = CKModifyOperation(
+def album_relation(library: Any, asset_id: str, album_id: str) -> CKModifyOperation:
+    """The create that makes an asset a member of a user album: one CPLContainerRelation, as
+    Photos writes it."""
+    return CKModifyOperation(
         operationType="create",
         record=CKWriteRecord(
-            recordName=name,
+            recordName=f"{asset_id}-IN-{album_id}",
             recordType="CPLContainerRelation",
             zoneID=CKZoneID(**library.zone_id),
             fields={"itemId": {"type": "STRING", "value": asset_id},
@@ -223,18 +224,32 @@ def add_to_album(library: Any, asset_id: str, album_id: str, *, authorize: Calla
         ),
     )
 
-    def write() -> None:
+
+def add_to_album(library: Any, asset_id: str, album_id: str, *, authorize: Callable[[], bool] = lambda: True,
+                 on_busy: Callable[[str], None] = lambda code: None) -> bool:
+    """Make an asset a member of a user album (``album_relation``).
+
+    A relation that already exists (the photo was in the album) counts as done, and returns
+    True. ``on_busy`` hears each time CloudKit was too busy to take it, before it is sent again.
+    """
+    zone = CKZoneIDReq(**library.zone_id)
+    client = library.all._client
+    operation = album_relation(library, asset_id, album_id)
+    name = operation.record.recordName
+
+    def write() -> bool:
         if not authorize():
             raise ValueError("iCloud writes unavailable")
         try:
             response = client.modify(operations=[operation], zone_id=zone, atomic=True)
         except PhotosApiError as exc:
             if _conflict(exc.payload):
-                return
+                return True
             raise
         if not any(getattr(r, "recordName", None) == name for r in response.records):
             raise ValueError("iCloud did not acknowledge the album change")
-    _while_busy(write, on_busy)
+        return False
+    return _while_busy(write, on_busy)
 
 
 def set_favorite(library: Any, asset_id: str, favorite: bool,
