@@ -138,9 +138,17 @@ public:
     Q_INVOKABLE int rowForAssetIndex(int flatIndex) const;
     Q_INVOKABLE int firstRowForYearMonth(int year, int month) const;
     Q_INVOKABLE int firstRowForYear(int year) const;
+    // The first photo of that month (or year), or of the nearest one the view has; -1 when empty.
+    int firstIndexForYearMonth(int year, int month) const;
+    int firstIndexForYear(int year) const;
+    // [ and ]: the month (yyyymm, 0 for undated photos) next to the photo's in grid order,
+    // the one above for a negative step and below for a positive one; -1 at either end.
+    Q_INVOKABLE int adjacentYearMonth(int flatIndex, int step) const;
     Q_INVOKABLE int assetIndexAt(int row, int col) const;
     Q_INVOKABLE QString monthLabelForRow(int rowIndex) const;
     Q_INVOKABLE QString fullMonthLabel(int year, int month) const;
+    // A day's heading ("Today", "15 March 2019"), cached; tiles name themselves with it.
+    Q_INVOKABLE QString dayLabel(int localDay) const { return formatDayLabel(localDay); }
     Q_INVOKABLE int yearForRow(int rowIndex) const;
     Q_INVOKABLE int monthForRow(int rowIndex) const;
     Q_INVOKABLE int moveRowPreservingColumn(int currentFlatIndex, int deltaRows) const;
@@ -183,6 +191,10 @@ private:
     Located locate(int row) const;
     static Located locateIn(const Layout &layout, int row);
     int structuralRowCount() const;
+    // The day the month's (or year's) first row starts with, else the nearest one's; -1 when empty.
+    int dayForYearMonth(int year, int month) const;
+    int dayForYear(int year) const;
+    int firstRowOfDay(int day) const;
     void rebuildBuckets();
     bool rebuildBucketsIfChanged();
     QString formatDayLabel(int localDay) const;

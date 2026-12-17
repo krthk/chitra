@@ -124,6 +124,8 @@ void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, q
             snap.reset();
             firstSent = true;
             chunkFrom = idx;
+            if (m_afterFirstPart)
+                m_afterFirstPart();
         };
         auto sendChunk = [&] {
             Message m;

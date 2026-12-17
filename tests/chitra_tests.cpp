@@ -31,6 +31,7 @@
 #include <QSet>
 #include <QRegularExpression>
 #include <QScopeGuard>
+#include <QSemaphore>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -852,6 +853,45 @@ bool seedICloudCatalog(const QString &dbPath, const QVector<SyncRow> &rows) {
     db.close();
     return execSql(dbPath, syncUpsertSql(rows));
 }
+
+// A mock chitra-sync that answers auth_resume as signed in; each sync_start runs the next
+// batch-N.sql in dir (if the test wrote one) against dbPath between a 'changes' and an 'idle'
+// progress event. Returns its launcher, or empty if it couldn't be written.
+QString writeBatchSidecar(const QTemporaryDir &dir, const QString &dbPath) {
+    const QString mock = dir.filePath("mock_sidecar.py");
+    const QString launcher = dir.filePath("chitra-sync");
+    const auto executable = QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner;
+    const bool ok = write(mock, QByteArray(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sqlite3, sys\n"
+        "db_path, batch_dir = sys.argv[sys.argv.index('--db') + 1], sys.argv[sys.argv.index('--batches') + 1]\n"
+        "n = 1\n"
+        "def emit(o):\n"
+        "    sys.stdout.write(json.dumps(o) + '\\n'); sys.stdout.flush()\n"
+        "for line in sys.stdin:\n"
+        "    msg = json.loads(line or '{}')\n"
+        "    cmd = msg.get('cmd')\n"
+        "    if cmd == 'auth_resume':\n"
+        "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'qa@example.com'})\n"
+        "    elif cmd == 'sync_start':\n"
+        "        emit({'event': 'sync_progress', 'phase': 'changes', 'synced': 0, 'total': 0})\n"
+        "        path = os.path.join(batch_dir, 'batch-%d.sql' % n)\n"
+        "        if os.path.exists(path):\n"
+        "            n += 1\n"
+        "            con = sqlite3.connect(db_path, isolation_level=None)\n"
+        "            con.executescript(open(path).read())\n"
+        "            con.close()\n"
+        "            emit({'event': 'catalog_batch', 'inserted': 1, 'updated': 0, 'deleted': 0})\n"
+        "        emit({'event': 'sync_progress', 'phase': 'idle', 'synced': 0, 'total': 0})\n"
+        "    elif cmd == 'shutdown':\n"
+        "        break\n"))
+        && QFile::setPermissions(mock, executable)
+        && write(launcher, ("#!/bin/bash\nexec python3 '" + mock + "' --db '" + dbPath + "' --batches '"
+                            + dir.path() + "' \"$@\"\n").toUtf8())
+        && QFile::setPermissions(launcher, executable);
+    return ok ? launcher : QString();
+}
+
 
 // Every row as text (header: day/count; tile row: day/start and each photo's key and flags),
 // to compare an incrementally updated model with one built from scratch.
@@ -1826,38 +1866,8 @@ private slots:
         const QVector<SyncRow> seed = syncRows("a", QDate(2026, 11, 30), 100, 25); // 2,500 photos
         QVERIFY(seedICloudCatalog(dbPath, seed));
 
-        // Answers auth_resume as signed in; each sync_start runs the next batch-N.sql (if the
-        // test wrote one) between a 'changes' and an 'idle' progress event.
-        const QString mock = dir.filePath("mock_sidecar.py");
-        QVERIFY(write(mock, QByteArray(
-            "#!/usr/bin/env python3\n"
-            "import json, os, sqlite3, sys\n"
-            "db_path, batch_dir = sys.argv[sys.argv.index('--db') + 1], sys.argv[sys.argv.index('--batches') + 1]\n"
-            "n = 1\n"
-            "def emit(o):\n"
-            "    sys.stdout.write(json.dumps(o) + '\\n'); sys.stdout.flush()\n"
-            "for line in sys.stdin:\n"
-            "    msg = json.loads(line or '{}')\n"
-            "    cmd = msg.get('cmd')\n"
-            "    if cmd == 'auth_resume':\n"
-            "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'qa@example.com'})\n"
-            "    elif cmd == 'sync_start':\n"
-            "        emit({'event': 'sync_progress', 'phase': 'changes', 'synced': 0, 'total': 0})\n"
-            "        path = os.path.join(batch_dir, 'batch-%d.sql' % n)\n"
-            "        if os.path.exists(path):\n"
-            "            n += 1\n"
-            "            con = sqlite3.connect(db_path, isolation_level=None)\n"
-            "            con.executescript(open(path).read())\n"
-            "            con.close()\n"
-            "            emit({'event': 'catalog_batch', 'inserted': 1, 'updated': 0, 'deleted': 0})\n"
-            "        emit({'event': 'sync_progress', 'phase': 'idle', 'synced': 0, 'total': 0})\n"
-            "    elif cmd == 'shutdown':\n"
-            "        break\n")));
-        QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        const QString launcher = dir.filePath("chitra-sync");
-        QVERIFY(write(launcher, ("#!/bin/bash\nexec python3 '" + mock + "' --db '" + dbPath + "' --batches '"
-                                 + dir.path() + "' \"$@\"\n").toUtf8()));
-        QVERIFY(QFile::setPermissions(launcher, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const QString launcher = writeBatchSidecar(dir, dbPath);
+        QVERIFY(!launcher.isEmpty());
 
         chitra::Backend::Options opts = backendOptions(dir);
         opts.syncExecutable = launcher;
@@ -2180,9 +2190,213 @@ private slots:
         QTRY_VERIFY(!info->details().value("multi").toBool());
         QCOMPARE(info->details().value("key").toString(), "icloud|" + rows[3].id);
 
+        // Select All (Ctrl+A) is summarised like any selection, and so is one photo taken out of it.
+        backend.selectAll();
+        QTRY_COMPARE(info->details().value("count").toInt(), 6);
+        QTRY_VERIFY(info->details().value("ready").toBool());
+        QCOMPARE(info->details().value("videos").toInt(), 1);
+        QCOMPARE(info->details().value("places").toString(), QString("Lisbon"));
+        backend.toggleSelected(1);
+        QTRY_COMPARE(info->details().value("count").toInt(), 5);
+        QCOMPARE(info->details().value("videos").toInt(), 0);
+        backend.clearSelection();
+        QTRY_VERIFY(!info->details().value("multi").toBool());
+
         // Places has no drawer.
         backend.openMap();
         QVERIFY(info->details().isEmpty());
+    }
+
+    // Ctrl+A selects the whole view without a key per photo: deselecting, re-selecting a
+    // range and clearing work against it, and nothing is selected outside the view.
+    void selectAllCoversTheViewAndTakesPhotosOut() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("all", QDate(2025, 3, 16), 4, 5);
+        QVERIFY(seedICloudCatalog(QDir(opts.dataDir).filePath("catalog.db"), rows));
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QTRY_COMPARE(backend.rowModel()->loadedCount(), 20);
+        QSignalSpy changed(&backend, &chitra::Backend::selectionChanged);
+
+        backend.selectAll();
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(backend.selectedCount(), 20);
+        for (int i = 0; i < 20; ++i)
+            QVERIFY(backend.isSelected(i));
+        QVERIFY(!backend.isSelected(20));
+        backend.selectAll(); // already everything: no change to announce
+        QCOMPARE(changed.count(), 1);
+
+        backend.setFocusedIndex(7);
+        backend.toggleSelected(7);
+        QCOMPARE(backend.selectedCount(), 19);
+        QVERIFY(!backend.isSelected(7));
+        QVERIFY(backend.isSelected(6) && backend.isSelected(8));
+        backend.toggleSelected(9);
+        QCOMPARE(backend.selectedCount(), 18);
+        backend.selectRangeTo(6); // from 9, the last one clicked: 7 and 9 come back
+        QCOMPARE(backend.selectedCount(), 20);
+        QVERIFY(backend.isSelected(7) && backend.isSelected(9));
+
+        // Export of the selection asks for a folder, as for any batch.
+        backend.toggleSelected(0);
+        backend.exportCurrentOrSelected();
+        QCOMPARE(picker.directoryRequests, 1);
+
+        backend.clearSelection();
+        QCOMPARE(backend.selectedCount(), 0);
+        for (int i = 0; i < 20; ++i)
+            QVERIFY(!backend.isSelected(i));
+        backend.selectAll();
+        backend.setView("favorites"); // another view starts with nothing selected
+        QCOMPARE(backend.selectedCount(), 0);
+    }
+
+    // Select All during a startup load counts, exports and drags the photos loaded so far, and
+    // the rest join as they stream in. Taking every photo out again leaves no selection behind
+    // to catch the photos that load later. The rest of each load is held back until the test
+    // lets it go, so what has loaded doesn't depend on thread timing.
+    void selectAllFollowsAStreamedLoad() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(seedICloudCatalog(QDir(opts.dataDir).filePath("catalog.db"),
+                                  syncRows("s", QDate(2026, 11, 30), 100, 25))); // 2,500 photos
+        const int first = chitra::CatalogLoader::kFirstPartRows;
+        {
+            QSemaphore rest;
+            opts.afterLoaderFirstPart = [&rest] { rest.acquire(); };
+            FakeFilePicker picker;
+            chitra::Backend backend(opts, &picker);
+            const auto release = qScopeGuard([&rest] { rest.release(100); });
+            QCOMPARE(backend.totalCount(), 2500);
+            QCOMPARE(backend.rowModel()->loadedCount(), first);
+            backend.selectAll();
+            QCOMPARE(backend.selectedCount(), first);
+            QSignalSpy changed(&backend, &chitra::Backend::selectionChanged);
+            rest.release();
+            QTRY_COMPARE(backend.rowModel()->loadedCount(), 2500);
+            QVERIFY(changed.count() > 0); // tiles and the Info summary hear about the new photos
+            QCOMPARE(backend.selectedCount(), 2500);
+            QVERIFY(backend.isSelected(2499));
+        }
+        {
+            QSemaphore rest;
+            opts.afterLoaderFirstPart = [&rest] { rest.acquire(); };
+            FakeFilePicker picker;
+            chitra::Backend backend(opts, &picker);
+            const auto release = qScopeGuard([&rest] { rest.release(100); });
+            QCOMPARE(backend.rowModel()->loadedCount(), first);
+            backend.selectAll();
+            for (int i = 0; i < first; ++i)
+                backend.toggleSelected(i);
+            QCOMPARE(backend.selectedCount(), 0);
+            rest.release();
+            QTRY_COMPARE(backend.rowModel()->loadedCount(), 2500);
+            QCOMPARE(backend.selectedCount(), 0);
+            QVERIFY(!backend.isSelected(2499));
+        }
+    }
+
+    // A Select All whose photos are all gone (one taken out, the other deleted on the phone)
+    // is no selection: a photo that syncs in afterwards stays unselected.
+    void emptiedSelectAllLeavesLaterPhotosUnselected() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("data"));
+        const QString dbPath = dir.filePath("data/catalog.db");
+        const QVector<SyncRow> seed = syncRows("r", QDate(2026, 11, 30), 1, 2);
+        QVERIFY(seedICloudCatalog(dbPath, seed));
+        chitra::Backend::Options opts = backendOptions(dir);
+        opts.syncExecutable = writeBatchSidecar(dir, dbPath);
+        QVERIFY(!opts.syncExecutable.isEmpty());
+        opts.autoStartICloud = true;
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        QTRY_COMPARE(backend.syncPhase(), QString("idle"));
+        chitra::PhotoRowModel *model = backend.rowModel();
+
+        backend.selectAll();
+        backend.toggleSelected(model->indexForKey("icloud|" + seed.at(0).id));
+        QCOMPARE(backend.selectedCount(), 1);
+        SyncRow gone = seed.at(1);
+        gone.deleted = true;
+        QVERIFY(write(dir.filePath("batch-1.sql"), syncUpsertSql({gone})));
+        QSignalSpy changed(&backend, &chitra::Backend::selectionChanged);
+        backend.refreshNow();
+        QTRY_COMPARE(backend.totalCount(), 1);
+        QCOMPARE(backend.selectedCount(), 0);
+        QVERIFY(changed.count() > 0); // the "1 selected" label hears that it is gone
+
+        const QVector<SyncRow> arrived = syncRows("new", QDate(2026, 12, 8), 1, 1);
+        QVERIFY(write(dir.filePath("batch-2.sql"), syncUpsertSql(arrived)));
+        backend.refreshNow();
+        QTRY_COMPARE(backend.totalCount(), 2);
+        QTRY_COMPARE(backend.syncPhase(), QString("idle"));
+        QCOMPARE(backend.selectedCount(), 0);
+        QVERIFY(!backend.isSelected(model->indexForKey("icloud|" + arrived.at(0).id)));
+    }
+
+    // #2: a drag of a large selection that would need too many downloads is refused at once.
+    void dragRefusesASelectionThatNeedsTooManyDownloads() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(seedICloudCatalog(QDir(opts.dataDir).filePath("catalog.db"),
+                                  syncRows("d", QDate(2025, 3, 16), 4, 15))); // 60, none cached
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QTRY_COMPARE(backend.rowModel()->loadedCount(), 60);
+        backend.selectAll();
+        backend.beginDragOut(10);
+        QCOMPARE(backend.dragOutCount(), 0);
+        QVERIFY(backend.noticeMessage().contains("Too many of these photos still need downloading"));
+        // Fifty is still allowed.
+        backend.clearNotice();
+        for (int i = 50; i < 60; ++i)
+            backend.toggleSelected(i);
+        QCOMPARE(backend.selectedCount(), 50);
+        backend.beginDragOut(10);
+        QVERIFY(!backend.noticeMessage().contains("Too many"));
+    }
+
+    // [ and ] and the timeline rail focus a month's first photo, also in All, where a row can
+    // start in the month before; the step from a photo finds the month above or below it.
+    void monthJumpsFocusTheMonthsFirstPhoto() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        // Jan 2 and 1 2025 (0-5), Dec 31 and 30 2024 (6-11), 3 photos a day.
+        const QVector<SyncRow> rows = syncRows("m", QDate(2025, 1, 2), 4, 3);
+        QVERIFY(seedICloudCatalog(QDir(opts.dataDir).filePath("catalog.db"), rows));
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QTRY_COMPARE(backend.rowModel()->loadedCount(), 12);
+        chitra::PhotoRowModel *model = backend.rowModel();
+
+        QCOMPARE(model->adjacentYearMonth(0, 1), 202412);
+        QCOMPARE(model->adjacentYearMonth(5, 1), 202412);
+        QCOMPARE(model->adjacentYearMonth(6, -1), 202501);
+        QCOMPARE(model->adjacentYearMonth(11, -1), 202501);
+        QCOMPARE(model->adjacentYearMonth(0, -1), -1);
+        QCOMPARE(model->adjacentYearMonth(11, 1), -1);
+        QCOMPARE(model->adjacentYearMonth(12, 1), -1);
+
+        model->setColumns(5);
+        for (const char *granularity : {"days", "all"}) {
+            backend.setGridGranularity(QString::fromLatin1(granularity));
+            backend.setFocusedIndex(0);
+            QVERIFY(backend.jumpToYearMonth(2024, 12) >= 0);
+            QCOMPARE(backend.focusedIndex(), 6); // All's second row starts at 5, still January
+            QCOMPARE(model->compositeKeyAt(backend.focusedIndex()), "icloud|" + rows[6].id);
+            backend.setFocusedIndex(11);
+            QVERIFY(backend.jumpToYearMonth(2025, 1) >= 0);
+            QCOMPARE(backend.focusedIndex(), 0);
+            QVERIFY(backend.jumpToYear(2024) >= 0);
+            QCOMPARE(backend.focusedIndex(), 6);
+        }
     }
 
     void infoPanelTapTogglesHoldPeeksAndRemembersTheDrawer() {
@@ -3668,6 +3882,21 @@ private slots:
         QVERIFY(!backend.dragOutPreparing());
         QTest::qWait(100);
         QCOMPARE(launched.size(), 3);
+
+        // Select All drags the whole view less the photos taken out; one taken out drags only itself.
+        backend.clearNotice();
+        backend.selectAll();
+        backend.toggleSelected(4); // "bad" never downloads
+        backend.beginDragOut(1);
+        QCOMPARE(backend.dragOutCount(), 4);
+        QTRY_COMPARE(launched.size(), 4);
+        QCOMPARE(stagedFiles(3), QStringList({"IMG_0001.jpg=display-a", "IMG_0002.jpg=display-b",
+                                              "IMG_0001_1.jpg=display-c", "IMG_0004.jpg=display-slow"}));
+        backend.endDragGesture();
+        backend.toggleSelected(3);
+        backend.beginDragOut(3);
+        QTRY_COMPARE(launched.size(), 5);
+        QCOMPARE(stagedFiles(4), QStringList({"IMG_0004.jpg=display-slow"}));
     }
 
     // #152: one export ends in one message that counts every photo, whatever order the cached
@@ -6224,7 +6453,7 @@ private slots:
         chitra::LightAsset b = a;
         b.assetId = QStringLiteral("p2");
         b.captureEpochMs = QDateTime(QDate(2026, 12, 10), QTime(10, 0), QTimeZone::UTC).toMSecsSinceEpoch();
-        info->setSelection({a, b});
+        info->setSelection({chitra::GridAsset::fromLightAsset(a), chitra::GridAsset::fromLightAsset(b)});
         const QString jaRange = info->details().value(QStringLiteral("dateRange")).toString();
         QLocale::setDefault(QLocale(QStringLiteral("de_DE")));
         info->reformatDates();

@@ -731,6 +731,52 @@ ApplicationWindow {
         enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0
         onActivated: backend.moveFocusEnd()
     }
+    // g g and G go to the top and bottom, as in vim. The second g counts within a second of
+    // the first, measured when it arrives, so no timer runs. Moving the photo focus (g, Right, g)
+    // or the keyboard focus (g, Tab, g) in between cancels it; keys that move neither don't.
+    property double firstGPressMs: 0
+    onActiveFocusItemChanged: firstGPressMs = 0
+    Connections {
+        target: backend
+        function onFocusChanged() { win.firstGPressMs = 0 }
+    }
+    Shortcut {
+        sequence: "G"
+        autoRepeat: false
+        enabled: !win.typing && !backend.viewerOpen && !win.inMap && !gridArea.isCompressedView && backend.totalCount > 0
+        onActivated: {
+            const now = Date.now()
+            if (now - win.firstGPressMs <= 1000) {
+                win.firstGPressMs = 0
+                backend.moveFocusHome()
+            } else {
+                win.firstGPressMs = now
+            }
+        }
+    }
+    Shortcut {
+        sequence: "Shift+G"
+        enabled: !win.typing && !backend.viewerOpen && !win.inMap && !gridArea.isCompressedView && backend.totalCount > 0
+        onActivated: backend.moveFocusEnd()
+    }
+    // [ and ] go to the month above or below the focused photo, as a timeline rail click does.
+    // On layouts where brackets need AltGr (Danish: AltGr+8 and AltGr+9) Qt reports no modifier.
+    // Like Ctrl+G and Ctrl+A, they wait while a newly opened view loads its first photos.
+    function jumpToAdjacentMonth(step) {
+        const yearMonth = backend.rowModel.adjacentYearMonth(Math.max(0, backend.focusedIndex), step)
+        if (yearMonth >= 0)
+            gridArea.jumpGridToYearMonth(Math.floor(yearMonth / 100), yearMonth % 100, "")
+    }
+    Shortcut {
+        sequence: "["
+        enabled: !win.typing && !backend.viewerOpen && !win.inMap && !gridArea.isCompressedView && !backend.viewLoading && backend.totalCount > 0
+        onActivated: win.jumpToAdjacentMonth(-1)
+    }
+    Shortcut {
+        sequence: "]"
+        enabled: !win.typing && !backend.viewerOpen && !win.inMap && !gridArea.isCompressedView && !backend.viewLoading && backend.totalCount > 0
+        onActivated: win.jumpToAdjacentMonth(1)
+    }
     Shortcut {
         sequence: "H"
         enabled: !win.typing && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
@@ -772,6 +818,13 @@ ApplicationWindow {
             backend.toggleSelected(backend.focusedIndex)
             gridArea.updateActiveMonthFromFocus()
         }
+    }
+    // Selecting everything stores nothing per photo (Backend::selectAll). Delete stays a
+    // one-photo action with its own confirmation, so this never starts a mass delete.
+    Shortcut {
+        sequences: [StandardKey.SelectAll]
+        enabled: !win.typing && !backend.viewerOpen && !win.inMap && !gridArea.isCompressedView && !backend.viewLoading && backend.totalCount > 0
+        onActivated: backend.selectAll()
     }
     Shortcut {
         sequences: [StandardKey.Copy]
@@ -865,6 +918,19 @@ ApplicationWindow {
             const pt = gridTileAnchorScenePos(backend.focusedIndex)
             openGridContextMenu(backend.focusedIndex, pt.x, pt.y, true)
         }
+    }
+
+    // A grid tile's screen-reader name: what it is, its day, and whether it is a favorite or selected.
+    function tileAccessibleName(data, selected) {
+        const _lang = translator.language
+        const kind = data.isVideo ? (data.durationText ? qsTr("Video, %1").arg(data.durationText) : qsTr("Video"))
+                                  : (data.isLivePhoto ? qsTr("Live Photo") : qsTr("Photo"))
+        let name = qsTr("%1, %2").arg(kind).arg(backend.rowModel.dayLabel(data.localDay))
+        if (data.isFavorite)
+            name = qsTr("%1, favorite").arg(name)
+        if (selected)
+            name = qsTr("%1, selected").arg(name)
+        return name
     }
 
     function promptDeleteCurrent() {
@@ -1338,6 +1404,10 @@ ApplicationWindow {
                                 radius: Math.min(4, theme.radius)
                                 color: isActive ? theme.colors.selection : "transparent"
 
+                                Accessible.role: Accessible.Button
+                                Accessible.name: qsTr("All Photos")
+                                Accessible.onPressAction: backend.showSource("")
+
                                 RowLayout {
                                     anchors.fill: parent
                                     anchors.leftMargin: 10
@@ -1371,6 +1441,10 @@ ApplicationWindow {
                                 Layout.preferredHeight: 34
                                 radius: Math.min(4, theme.radius)
                                 color: isActive ? theme.colors.selection : "transparent"
+
+                                Accessible.role: Accessible.Button
+                                Accessible.name: qsTr("Favorites")
+                                Accessible.onPressAction: backend.setView("favorites")
 
                                 RowLayout {
                                     anchors.fill: parent
@@ -1416,6 +1490,7 @@ ApplicationWindow {
 
                                 Accessible.role: Accessible.Button
                                 Accessible.name: qsTr("Places")
+                                Accessible.onPressAction: backend.openMap()
 
                                 RowLayout {
                                     anchors.fill: parent
@@ -1921,6 +1996,10 @@ ApplicationWindow {
                                     height: 34
                                     radius: Math.min(4, theme.radius)
                                     color: isActiveSource ? theme.colors.selection : "transparent"
+
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: String(sourceDelegate.modelData.label || "")
+                                    Accessible.onPressAction: backend.showSource(sourceDelegate.modelData.sourceId)
 
                                     MouseArea {
                                         anchors.fill: parent
@@ -2556,6 +2635,28 @@ ApplicationWindow {
                                                 clip: true
                                                 color: theme.colors.lighter_background || theme.colors.selection
 
+                                                // Named only while a screen reader listens: recycled tiles
+                                                // format nothing during scrolling otherwise.
+                                                Accessible.role: Accessible.ListItem
+                                                Accessible.name: backend.accessibilityActive && tile.tileData
+                                                    ? win.tileAccessibleName(tile.tileData, tile.isTileSelected) : ""
+                                                Accessible.selectable: true
+                                                Accessible.selected: tile.isTileSelected
+                                                Accessible.focusable: true
+                                                Accessible.focused: tile.isFocused
+                                                Accessible.onPressAction: {
+                                                    if (tile.flatIdx >= 0)
+                                                        backend.openViewer(tile.flatIdx)
+                                                }
+                                                // A screen reader's focus action focuses the tile item:
+                                                // make it the grid's focused photo, which keys act on.
+                                                onActiveFocusChanged: {
+                                                    if (activeFocus && tile.flatIdx >= 0) {
+                                                        backend.setFocusedIndex(tile.flatIdx)
+                                                        gridArea.forceActiveFocus()
+                                                    }
+                                                }
+
                                                 Connections {
                                                     target: backend
                                                     enabled: tile.visible && tile.tileData !== null
@@ -2694,11 +2795,6 @@ ApplicationWindow {
                                                     color: "#B3000000"
                                                     width: mediaGlyph.width + 10 + (kindLbl.visible ? kindLbl.implicitWidth + 4 : 0)
                                                     height: 18
-                                                    Accessible.role: Accessible.StaticText
-                                                    Accessible.name: !tile.tileData ? ""
-                                                        : tile.tileData.isVideo
-                                                            ? (tile.tileData.durationText ? qsTr("Video, %1").arg(tile.tileData.durationText) : qsTr("Video"))
-                                                            : (tile.tileData.isLivePhoto ? qsTr("Live Photo") : qsTr("Photo"))
                                                     Text {
                                                         id: mediaGlyph
                                                         objectName: "tileMediaGlyph"
@@ -3118,6 +3214,9 @@ ApplicationWindow {
                             focus: true
                             Layout.fillWidth: true
                             Layout.fillHeight: true
+                            Accessible.role: Accessible.Graphic
+                            Accessible.name: backend.viewerOpen && backend.viewerAsset.compositeKey
+                                ? win.tileAccessibleName(backend.viewerAsset, false) : ""
 
                             Item {
                                 id: viewerZoom
@@ -5194,11 +5293,14 @@ ApplicationWindow {
                         model: [
                             { keys: "← → ↑ ↓ / H J K L", action: qsTr("Navigate photos, or pan a zoomed photo") },
                             { keys: "PgUp / PgDn / Home / End", action: qsTr("Jump by page or to start/end") },
+                            { keys: "g g / G", action: qsTr("Go to the top or the bottom") },
+                            { keys: "[ / ]", action: qsTr("Go to the month above or below") },
                             { keys: "Enter / Space", action: qsTr("Open, close, or play/pause video") },
                             { keys: "Shift+Space / Hold", action: qsTr("Play Live Photo") },
                             { keys: "← → / , .", action: qsTr("Seek video or step frames") },
                             { keys: "M", action: qsTr("Mute or unmute video") },
                             { keys: "X / Shift+Click / Ctrl+Click", action: qsTr("Select photos for batch export") },
+                            { keys: "Ctrl+A", action: qsTr("Select every photo in the view") },
                             { keys: "Ctrl+C", action: qsTr("Copy photo or video to clipboard") },
                             { keys: "Ctrl+S", action: qsTr("Export original photo(s)") },
                             { keys: "R", action: qsTr("Refresh library") },

@@ -109,10 +109,12 @@ Backend::Backend(const Options &opts, FilePicker *filePicker, QObject *parent)
       m_cache(&m_db, opts.cacheDir),
       m_filePicker(filePicker ? filePicker : new PortalFilePicker(this)) {
     m_recentSinceMs = recentlyAddedSinceMs(m_opts.today ? m_opts.today() : QDate::currentDate());
+    QAccessible::installActivationObserver(this);
     initialize(opts.autoStartICloud);
 }
 
 Backend::~Backend() {
+    QAccessible::removeActivationObserver(this);
     m_stopping.store(true);
     m_reloadCoalesceTimer.stop();
     m_loader.reset(); // stops and joins the catalog reader before anything it reports to goes
@@ -227,6 +229,7 @@ void Backend::initialize(bool autoStartICloud) {
     // Grid index reads run on their own connection and thread (F0.8).
     m_loader = std::make_unique<CatalogLoader>(m_db.dbPath());
     m_loader->setHandler([this](CatalogLoader::Message &&msg) { onLoaderMessage(std::move(msg)); });
+    m_loader->setAfterFirstPart(m_opts.afterLoaderFirstPart);
 
     m_mapController = std::make_unique<MapController>(m_db.dbPath(), &m_ioPool);
     connect(m_mapController.get(), &MapController::openViewerRequested,
@@ -1012,6 +1015,10 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
     }
     case CatalogLoader::Message::Kind::Chunk: {
         m_rowModel.fillLoaded(msg.from, std::move(msg.chunk));
+        if (m_selectAll) { // the new photos are selected too
+            ++m_selectionRevision;
+            emit selectionChanged();
+        }
         // Focus moved onto a photo that hadn't loaded yet (End, a scrubber jump): it has a key now.
         // Tell the Info panel and the favorite/delete targets, which saw no photo then.
         if (!m_focused.isValid() && m_rowModel.isLoaded(m_focusedIndex)) {
@@ -1124,8 +1131,9 @@ Backend::RemapResult Backend::remapKeysAfterReload(bool assetsChanged) {
     if (n == 0) {
         m_focusedIndex = -1;
         m_focused = {};
-        if (!m_selectedKeys.isEmpty()) {
+        if (!m_selectedKeys.isEmpty() || m_selectAll) {
             m_selectedKeys.clear();
+            m_selectAll = false;
             m_lastSelectedAnchor = {};
             ++m_selectionRevision;
             res.selectionChanged = true;
@@ -1166,7 +1174,8 @@ Backend::RemapResult Backend::remapKeysAfterReload(bool assetsChanged) {
                          || m_viewer.key != oldViewerKey
                          || (m_viewerOpen && m_mapViewerAssets.isEmpty() && assetsChanged));
 
-    // Prune selected photos that left the view; refresh where the others now sit.
+    // Prune selected (or, after Select All, deselected) photos that left the view; refresh
+    // where the others now sit.
     bool pruned = false;
     if (assetsChanged) {
         for (auto it = m_selectedKeys.begin(); it != m_selectedKeys.end();) {
@@ -1180,7 +1189,10 @@ Backend::RemapResult Backend::remapKeysAfterReload(bool assetsChanged) {
             }
         }
     }
-    if (pruned || (assetsChanged && !m_selectedKeys.isEmpty())) {
+    const bool hadSelection = !m_selectedKeys.isEmpty() || m_selectAll;
+    if (assetsChanged)
+        dropEmptySelectAll(); // the photos left over may all be ones taken out of a Select All
+    if (pruned || (assetsChanged && hadSelection)) {
         ++m_selectionRevision;
         res.selectionChanged = true;
     }
@@ -1464,6 +1476,7 @@ void Backend::scheduleInfoUpdate() {
 void Backend::updateInfoSubject() {
     if (!m_info || m_reformattingDates)
         return;
+    const int summarised = std::exchange(m_infoSelectionRevision, -1);
     auto loadedAt = [this](int idx) -> std::optional<LightAsset> {
         if (idx < 0)
             return std::nullopt;
@@ -1495,18 +1508,16 @@ void Backend::updateInfoSubject() {
         m_info->clearSubject();
         return;
     }
-    if (m_selectedKeys.size() > 1) {
-        QList<int> indices;
-        for (const AssetLocator &locator : std::as_const(m_selectedKeys)) {
-            const int idx = m_rowModel.findAsset(locator);
-            if (idx >= 0 && m_rowModel.isLoaded(idx))
-                indices.push_back(idx);
-        }
-        std::sort(indices.begin(), indices.end());
-        QVector<LightAsset> assets;
+    if (selectedCount() > 1) {
+        // Moving the focus doesn't change the selection: don't rebuild a summary of 300k photos.
+        m_infoSelectionRevision = m_selectionRevision;
+        if (summarised == m_selectionRevision)
+            return;
+        const QList<int> indices = selectedIndices();
+        QVector<GridAsset> assets;
         assets.reserve(indices.size());
-        for (int idx : std::as_const(indices))
-            assets.push_back(m_rowModel.assetDetail(idx));
+        for (int idx : indices)
+            assets.push_back(m_rowModel.assetRef(idx));
         m_info->setSelection(assets);
         return;
     }
@@ -2675,13 +2686,10 @@ int Backend::jumpToYearMonth(int year, int month) {
     if (rowCount == 0)
         return -1;
     const int row = qBound(0, m_rowModel.firstRowForYearMonth(year, month), rowCount - 1);
-    for (int r = row; r < rowCount; ++r) {
-        const PhotoRowModel::GridRow gridRow = m_rowModel.rowAt(r);
-        if (!gridRow.isHeader && gridRow.count > 0) {
-            setFocusedIndex(gridRow.startIndex);
-            break;
-        }
-    }
+    // The month's first photo, not its first row's: in All, a row can start in the month before.
+    const int first = m_rowModel.firstIndexForYearMonth(year, month);
+    if (first >= 0)
+        setFocusedIndex(first);
     return row;
 }
 
@@ -2690,13 +2698,10 @@ int Backend::jumpToYear(int year) {
     if (rowCount == 0)
         return -1;
     const int row = qBound(0, m_rowModel.firstRowForYear(year), rowCount - 1);
-    for (int r = row; r < rowCount; ++r) {
-        const PhotoRowModel::GridRow gridRow = m_rowModel.rowAt(r);
-        if (!gridRow.isHeader && gridRow.count > 0) {
-            setFocusedIndex(gridRow.startIndex);
-            break;
-        }
-    }
+    // The year's first photo, as for a month.
+    const int first = m_rowModel.firstIndexForYear(year);
+    if (first >= 0)
+        setFocusedIndex(first);
     return row;
 }
 
@@ -2829,6 +2834,7 @@ void Backend::toggleSelected(int flatIndex) {
     else
         m_selectedKeys.insert(locator.key, locator);
     m_lastSelectedAnchor = locator;
+    dropEmptySelectAll();
     ++m_selectionRevision;
     emit selectionChanged();
 }
@@ -2844,17 +2850,31 @@ void Backend::selectRangeTo(int flatIndex) {
     for (int i = lo; i <= hi; ++i) {
         if (m_rowModel.isLoaded(i)) {
             const AssetLocator locator = m_rowModel.locatorAt(i);
-            m_selectedKeys.insert(locator.key, locator);
+            if (m_selectAll)
+                m_selectedKeys.remove(locator.key);
+            else
+                m_selectedKeys.insert(locator.key, locator);
         }
     }
     m_lastSelectedAnchor = m_rowModel.locatorAt(flatIndex);
+    dropEmptySelectAll();
+    ++m_selectionRevision;
+    emit selectionChanged();
+}
+
+void Backend::selectAll() {
+    if (m_rowModel.loadedCount() == 0 || (m_selectAll && m_selectedKeys.isEmpty()))
+        return;
+    m_selectAll = true;
+    m_selectedKeys.clear();
     ++m_selectionRevision;
     emit selectionChanged();
 }
 
 void Backend::clearSelection() {
-    if (m_selectedKeys.isEmpty())
+    if (m_selectedKeys.isEmpty() && !m_selectAll)
         return;
+    m_selectAll = false;
     m_selectedKeys.clear();
     m_lastSelectedAnchor = {};
     ++m_selectionRevision;
@@ -2862,9 +2882,42 @@ void Backend::clearSelection() {
 }
 
 bool Backend::isSelected(int flatIndex) const {
-    if (m_selectedKeys.isEmpty() || !m_rowModel.isLoaded(flatIndex))
+    if (!m_rowModel.isLoaded(flatIndex))
         return false;
-    return m_selectedKeys.contains(m_rowModel.compositeKeyAt(flatIndex));
+    if (m_selectedKeys.isEmpty())
+        return m_selectAll;
+    return m_selectAll != m_selectedKeys.contains(m_rowModel.compositeKeyAt(flatIndex));
+}
+
+void Backend::dropEmptySelectAll() {
+    if (m_selectAll && selectedCount() == 0) {
+        m_selectAll = false;
+        m_selectedKeys.clear();
+    }
+}
+
+QList<int> Backend::selectedIndices() const {
+    // The keyed photos in grid order: the selection, or after Select All the ones taken out.
+    QList<int> keyed;
+    for (const AssetLocator &locator : std::as_const(m_selectedKeys)) {
+        const int idx = m_rowModel.findAsset(locator);
+        if (idx >= 0 && m_rowModel.isLoaded(idx))
+            keyed.push_back(idx);
+    }
+    std::sort(keyed.begin(), keyed.end());
+    if (!m_selectAll)
+        return keyed;
+    QList<int> indices;
+    const int n = m_rowModel.loadedCount();
+    indices.reserve(n);
+    auto out = keyed.cbegin();
+    for (int i = 0; i < n; ++i) {
+        if (out != keyed.cend() && *out == i)
+            ++out;
+        else
+            indices.push_back(i);
+    }
+    return indices;
 }
 
 void Backend::prioritizeViewport(int firstRow, int lastRow) {
@@ -3206,14 +3259,9 @@ void Backend::exportCurrentOrSelected() {
     if (m_viewerOpen && !m_mapViewerAssets.isEmpty()) {
         if (auto a = currentViewerLightAsset())
             targets.push_back(*a);
-    } else if (!m_selectedKeys.isEmpty()) {
-        QList<int> indices;
-        for (const AssetLocator &locator : std::as_const(m_selectedKeys)) {
-            const int idx = m_rowModel.findAsset(locator);
-            if (idx >= 0)
-                indices.push_back(idx);
-        }
-        std::sort(indices.begin(), indices.end());
+    } else if (selectedCount() > 0) {
+        const QList<int> indices = selectedIndices();
+        targets.reserve(indices.size());
         for (int idx : indices)
             targets.push_back(m_rowModel.assetDetail(idx));
     } else {
@@ -3334,15 +3382,10 @@ void Backend::beginDragOut(int flatIndex, const QColor &accent, const QColor &ac
             assets.push_back(*pressed);
     } else if (m_rowModel.isLoaded(flatIndex)) {
         pressed = m_rowModel.assetDetail(flatIndex);
-        if (m_selectedKeys.contains(pressed->compositeKey())) {
-            QList<int> indices;
-            for (const AssetLocator &locator : std::as_const(m_selectedKeys)) {
-                const int idx = m_rowModel.findAsset(locator);
-                if (idx >= 0 && m_rowModel.isLoaded(idx))
-                    indices.push_back(idx);
-            }
-            std::sort(indices.begin(), indices.end());
-            for (int idx : std::as_const(indices))
+        if (isSelected(flatIndex)) {
+            const QList<int> indices = selectedIndices();
+            assets.reserve(indices.size());
+            for (int idx : indices)
                 assets.push_back(m_rowModel.assetDetail(idx));
         } else {
             assets.push_back(*pressed);
@@ -3359,6 +3402,8 @@ void Backend::beginDragOut(int flatIndex, const QColor &accent, const QColor &ac
         sources.push_back(dragout::resolveSource(a, m_cache, format));
         if (sources.last().path.isEmpty())
             pending.insert(a.compositeKey(), int(sources.size()) - 1);
+        if (pending.size() > kMaxDragDownloads)
+            break; // refused below: looking up the rest of a large selection would stall the drag
     }
     if (pending.size() > kMaxDragDownloads) {
         setNotice(tr("Too many of these photos still need downloading to drag them. Drag fewer, or use Export."));

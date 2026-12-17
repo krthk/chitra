@@ -284,6 +284,8 @@ and double-click to switch between fit and full detail.
 |---|---|
 | `←` `→` `↑` `↓` / `H` `J` `K` `L` | Navigate photos; pan when a photo is zoomed |
 | `PgUp` / `PgDn` / `Home` / `End` | Jump by page or to start/end of the grid |
+| `g` `g` / `G` | Go to the top or the bottom of the grid (press `g` twice within a second, without moving in between) |
+| `[` / `]` | Go to the month above or below the focused photo (`AltGr+8` / `AltGr+9` on a Danish keyboard) |
 | Mouse wheel | Zoom a photo at the cursor (drag pans while zoomed; double-click toggles fit and 100%) |
 | `+` / `-` / `0` / `1` | Zoom a photo or the map: in, out, fit, or 100% |
 | `1` / `2` / `3` / `4` | Switch Years / Months / Days / All Photos views (in grid) |
@@ -294,6 +296,7 @@ and double-click to switch between fit and full detail.
 | `←` `→` (while playing) / `,` `.` | Seek video (±5 s) or step frames |
 | `M` | Mute or unmute video |
 | `X` / `Shift+Click` / `Ctrl+Click` | Multi-select photos for batch export |
+| `Ctrl+A` | Select every photo in the view; `X` or `Ctrl+Click` takes one out again |
 | `Ctrl+C` | Copy photo to clipboard (a video is copied as a file) |
 | `Ctrl+S` | Export original photo(s) |
 | `F` | Favorite/unfavorite the current photo or video (iCloud writes enabled) |
