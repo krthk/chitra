@@ -21,6 +21,7 @@
 #include <QMutex>
 #include <QPointer>
 #include <QQmlApplicationEngine>
+#include <QQmlComponent>
 #include <QQmlContext>
 #include <QQmlProperty>
 #include <QQueue>
@@ -2958,6 +2959,85 @@ private slots:
             QCOMPARE(ui.backend->totalCount(), count);
             QCOMPARE(ui.backend->rowModel()->compositeKeyAt(0), key);
         }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void applicationMenuDownOverridesWindowNavigation() {
+        UiHarness ui;
+        QVERIFY(ui.init("app-menu-down", "en", false, seedMultiYearCatalog));
+        auto *button = named(ui.root, "applicationMenuButton");
+        auto *menu = ui.window->findChild<QObject *>("applicationMenu");
+        QVERIFY(button && menu);
+        for (const bool places : {false, true}) {
+            if (places) {
+                pressKey(ui.window, Qt::Key_P);
+                QTRY_COMPARE(ui.backend->activeView(), QString("map"));
+            }
+            const QString key = ui.backend->rowModel()->compositeKeyAt(ui.backend->focusedIndex());
+            button->forceActiveFocus(Qt::TabFocusReason);
+            pressKey(ui.window, Qt::Key_Down);
+            QTRY_VERIFY(menu->property("opened").toBool());
+            QTRY_VERIFY(named(ui.root, "contextMenuItem_appPreferences")->hasActiveFocus());
+            QCOMPARE(ui.backend->rowModel()->compositeKeyAt(ui.backend->focusedIndex()), key);
+            pressKey(ui.window, Qt::Key_Escape);
+            QTRY_VERIFY(!menu->property("opened").toBool());
+            QTRY_VERIFY(button->hasActiveFocus());
+        }
+        QVERIFY(!ui.backend->viewerOpen());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void aboutContentSurvivesTransitions() {
+        UiHarness ui;
+        QVERIFY(ui.init("about-transitions", "en", false, seedMultiYearCatalog));
+        auto *about = ui.window->findChild<QObject *>("aboutDialog");
+        QVERIFY(about);
+        auto *loader = about->property("contentItem").value<QQuickItem *>();
+        QVERIFY(loader);
+        QVERIFY(!loader->property("active").toBool());
+        // Hold both phases so content/geometry assertions depend on lifecycle, not on
+        // how fast the host happens to execute the Material animations.
+        QQmlComponent held(&ui.engine);
+        held.setData("import QtQuick\nTransition { PauseAnimation { duration: 60000 } }", QUrl());
+        for (const char *phase : {"enter", "exit"}) {
+            QObject *transition = held.create();
+            QVERIFY2(transition, qPrintable(held.errorString()));
+            transition->setParent(about);
+            QVERIFY(about->setProperty(phase, QVariant::fromValue(transition)));
+        }
+        click(ui.window, named(ui.root, "applicationMenuButton"));
+        auto *menu = ui.window->findChild<QObject *>("applicationMenu");
+        QTRY_VERIFY(menu && menu->property("opened").toBool());
+        click(ui.window, named(ui.root, "contextMenuItem_appAbout"));
+        QTRY_VERIFY(about->property("visible").toBool());
+        QVERIFY(!about->property("opened").toBool());
+        QVERIFY(loader->property("active").toBool());
+        auto *version = named(ui.root, "aboutVersionLabel");
+        QVERIFY(version);
+        settle(ui.window);
+        const qreal height = about->property("height").toReal();
+        QVERIFY(height > 100);
+        const QRect area = version->mapRectToScene(version->boundingRect()).toAlignedRect();
+        const QImage opening = cropScene(grabScene(ui.window), area);
+        QVERIFY(!opening.isNull());
+        const QColor background = opening.pixelColor(opening.width() - 1, opening.height() - 1);
+        int ink = 0;
+        for (int y = 0; y < opening.height(); ++y)
+            for (int x = 0; x < opening.width(); ++x) {
+                const QColor pixel = opening.pixelColor(x, y);
+                ink += std::abs(pixel.red() - background.red()) + std::abs(pixel.green() - background.green())
+                           + std::abs(pixel.blue() - background.blue()) > 45;
+            }
+        QVERIFY2(ink > 10, "About text must render while its enter transition is held");
+        QSignalSpy hiding(about, SIGNAL(aboutToHide()));
+        click(ui.window, named(ui.root, "aboutCloseButton"));
+        QTRY_COMPARE(hiding.count(), 1);
+        QVERIFY(about->property("visible").toBool());
+        QVERIFY(!about->property("opened").toBool());
+        QVERIFY(loader->property("active").toBool());
+        QCOMPARE(about->property("height").toReal(), height);
+        settle(ui.window);
+        QCOMPARE(cropScene(grabScene(ui.window), area), opening);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

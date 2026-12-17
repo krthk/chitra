@@ -40,7 +40,7 @@ ApplicationWindow {
     readonly property var activeCompressedView: compressedViewsLoader.item
     readonly property var preferencesSheet: preferencesLoader.item
     readonly property bool dialogTyping: signInDialog.opened || twoFactorDialog.opened || debugDialog.opened
-                                         || preferencesDialog.opened || aboutDialog.opened
+                                         || preferencesDialog.opened || aboutDialog.visible
                                          || accountDialog.opened || deleteDialog.opened || uploadConfirmDialog.opened
     // Return and Space press the focused header control or sidebar row instead of opening a photo.
     readonly property bool headerControlFocused: syncHeaderControl.controlFocused || bannerActionBtn.activeFocus || newPhotosBadge.activeFocus
@@ -4973,7 +4973,7 @@ ApplicationWindow {
             radius: theme.radius
         }
         contentItem: Loader {
-            active: aboutDialog.opened
+            active: aboutDialog.visible
             sourceComponent: ColumnLayout {
                 Component.onCompleted: aboutCloseButton.forceActiveFocus(Qt.TabFocusReason)
                 spacing: 16

@@ -133,6 +133,10 @@ Item {
                 Accessible.description: qsTr("Open application menu")
                 Keys.onReturnPressed: clicked()
                 Keys.onEnterPressed: clicked()
+                Keys.onShortcutOverride: event => {
+                    if (event.key === Qt.Key_Down)
+                        event.accepted = true
+                }
                 Keys.onDownPressed: status.applicationMenuRequested(true)
                 onClicked: status.applicationMenuRequested(activeFocus)
                 background: Rectangle {
