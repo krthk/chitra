@@ -2847,6 +2847,26 @@ class SyncProtocolV2Tests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertTrue(self._last_caps()["canAlbums"])
 
+    def test_libraries_open_during_a_downloads_discovery_leaves_it_to_that_one(self) -> None:
+        self._paused_after_a_failed_discovery()
+        started, release, calls = self._discovery_that_waits(requests.ConnectionError("offline"))
+        failed: list[Exception] = []
+
+        def download() -> None:  # a thumbnail fetch looks for its zone's library
+            try:
+                self.srv._ensure_libraries()
+            except Exception as exc:
+                failed.append(exc)
+        fetching = threading.Thread(target=download)
+        fetching.start()
+        self.assertTrue(started.wait(10))
+        self.srv.handle_command({"id": 3, "cmd": "libraries_open"})
+        self._discovered()
+        release.set()
+        fetching.join(timeout=10)
+        self.assertEqual(len(failed), 1)
+        self.assertEqual(len(calls), 1)  # the next focus tries again, not this one at once
+
     def test_a_session_refused_while_opening_the_libraries_ends_as_a_syncs_would(self) -> None:
         self._paused_after_a_failed_discovery()
         with patch("chitra_sync.server._discover_libraries", side_effect=PhotosAuthError("401 Unauthorized")), \

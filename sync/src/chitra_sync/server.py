@@ -838,7 +838,7 @@ class SyncServer:
         self._session_guard: SessionGuard | None = None
         self._api_guard: SessionGuard | None = None  # the claim the open session (_api) signed in under
         self._state_lock = threading.Lock()
-        self._lib_lock = threading.Lock()
+        self._lib_lock = threading.RLock()  # libraries_open holds it around _ensure_libraries
         # The resolver waits on _resolve_cond; download workers and uploads on _dl_cond.
         self._resolve_cond = threading.Condition()
         self._dl_cond = threading.Condition(self._state_lock)
@@ -1035,10 +1035,14 @@ class SyncServer:
 
     def _albums_creatable(self) -> bool:
         """pyicloud's own check on the Personal library, once opened: makes no request."""
+        return getattr(self._personal_library(), "correlated_album_creation_available", False) is True
+
+    def _personal_library(self) -> Any | None:
+        """The opened Personal library, if any. A failed private listing still opens the shared ones."""
         with self._state_lock:
             libs = list(self._libraries.values())
-        return any((getattr(lib, "zone_id", None) or {}).get("zoneName") == PERSONAL_ZONE
-                   and getattr(lib, "correlated_album_creation_available", False) is True for lib in libs)
+        return next((lib for lib in libs if (getattr(lib, "zone_id", None) or {}).get("zoneName") == PERSONAL_ZONE),
+                    None)
 
     def _emit_capabilities(self) -> None:
         self._emit({"event": "capabilities", **self.capabilities()})
@@ -1391,28 +1395,36 @@ class SyncServer:
         with self._state_lock:
             if self._api is None or not self._auth_ready.is_set():
                 return
-            # Not "any library": a failed private listing still opens the shared ones.
-            if any((getattr(lib, "zone_id", None) or {}).get("zoneName") == PERSONAL_ZONE
-                   for lib in self._libraries.values()):
-                return
-        self._start_discovery(force_refresh=True)
+        if self._personal_library() is None:
+            self._start_discovery(reopen=True)
 
-    def _start_discovery(self, *, force_refresh: bool = False) -> None:
+    def _start_discovery(self, *, reopen: bool = False) -> None:
         """Open the libraries on a thread, unless one is already opening this session's."""
         with self._state_lock:
             running = self._discovery_thread
             if running is not None and running.is_alive() and self._discovery_api is self._api:
                 return  # its result is this one's: focus twice, or focus just as sign-in opens
-            discovery = threading.Thread(target=self._discover_after_sign_in, kwargs={"force_refresh": force_refresh},
+            discovery = threading.Thread(target=self._discover_after_sign_in, kwargs={"reopen": reopen},
                                          daemon=True, name="chitra-discovery")
             self._discovery_thread, self._discovery_api = discovery, self._api
             discovery.start()
 
-    def _discover_after_sign_in(self, *, force_refresh: bool = False) -> None:
-        """Open the libraries; a failure that ends the session ends it as a sync's would."""
+    def _discover_after_sign_in(self, *, reopen: bool = False) -> None:
+        """Open the libraries; a failure that ends the session ends it as a sync's would.
+
+        ``reopen`` (libraries_open) lists them again, past the cached map, unless the Personal
+        library is open or a sync, download or write is opening them: its result is this one's.
+        """
         session = self._current_session()
         try:
-            self._ensure_libraries(force_refresh=force_refresh)
+            if not reopen:
+                self._ensure_libraries()
+            elif self._lib_lock.acquire(blocking=False):
+                try:
+                    if self._personal_library() is None:
+                        self._ensure_libraries(force_refresh=True)
+                finally:
+                    self._lib_lock.release()
         except Exception as exc:
             if _is_refusal(exc):
                 self._report_refused(session, exc)
