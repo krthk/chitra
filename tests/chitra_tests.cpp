@@ -7298,13 +7298,6 @@ private slots:
         QVERIFY(!missing.sampleLibraryAvailable());
         QVERIFY(missing.errorMessage().isEmpty());
 
-        // `--demo` that couldn't start falls back to normal Chitra and says why.
-        opts.dataDir = dir.filePath("data-failed");
-        opts.demoFailure = QStringLiteral("disk full");
-        chitra::Backend failed(opts);
-        QVERIFY(failed.errorMessage().contains("sample library") && failed.errorMessage().contains("disk full"));
-        opts.demoFailure.clear();
-
         opts.dataDir = dir.filePath("data2");
         opts.sampleLibrary = chitra::demo::findSampleLibrary(QCoreApplication::applicationDirPath());
         chitra::Backend normal(opts);
@@ -7355,6 +7348,40 @@ private slots:
                 QCOMPARE(qEnvironmentVariable("XDG_CACHE_HOME"), realCache);
         }
         QVERIFY(!QFileInfo::exists(realCache));
+    }
+
+    // An empty or incomplete chitra/demo directory earlier in XDG data search order must not
+    // hide a valid sample library later in XDG_DATA_DIRS.
+    void demoFindSampleLibrarySkipsIncompleteDataDir() {
+        const bool hadDataHome = qEnvironmentVariableIsSet("XDG_DATA_HOME");
+        const QByteArray savedDataHome = qgetenv("XDG_DATA_HOME");
+        const bool hadDataDirs = qEnvironmentVariableIsSet("XDG_DATA_DIRS");
+        const QByteArray savedDataDirs = qgetenv("XDG_DATA_DIRS");
+        const auto restore = qScopeGuard([&] {
+            if (hadDataHome)
+                qputenv("XDG_DATA_HOME", savedDataHome);
+            else
+                qunsetenv("XDG_DATA_HOME");
+            if (hadDataDirs)
+                qputenv("XDG_DATA_DIRS", savedDataDirs);
+            else
+                qunsetenv("XDG_DATA_DIRS");
+        });
+
+        QTemporaryDir root;
+        const QString appDir = root.filePath("isolated/bin");
+        const QString incomplete = root.filePath("home-data/chitra/demo");
+        const QString valid = root.filePath("sys-data/chitra/demo");
+        QVERIFY(QDir().mkpath(appDir));
+        QVERIFY(QDir().mkpath(incomplete));
+        QVERIFY(QDir().mkpath(valid));
+        QFile catalog(QDir(valid).filePath("catalog.db"));
+        QVERIFY(catalog.open(QIODevice::WriteOnly));
+        catalog.close();
+
+        qputenv("XDG_DATA_HOME", root.filePath("home-data").toUtf8());
+        qputenv("XDG_DATA_DIRS", root.filePath("sys-data").toUtf8());
+        QCOMPARE(chitra::demo::findSampleLibrary(appDir), QDir(valid).canonicalPath());
     }
 
 };

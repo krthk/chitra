@@ -369,7 +369,6 @@
   "Closes the sample library and opens Chitra to sign in": "Lukker eksempelbiblioteket og åbner Chitra, så du kan logge ind",
   "Explore Sample Library": "Udforsk eksempelbibliotek",
   "Opens a sample library without signing in. Nothing in it is kept.": "Åbner et eksempelbibliotek uden at logge ind. Intet i det gemmes.",
-  "Could not open the sample library: %1": "Kunne ikke åbne eksempelbiblioteket: %1",
   "%1 in %2": "%1 i %2",
   "Allow changes to iCloud": "Tillad ændringer i iCloud",
   "Auto keeps it to a tenth of the disk, less when the disk is nearly full.": "Auto holder den på en tiendedel af disken, mindre når disken er næsten fuld.",

@@ -14,11 +14,9 @@ QString findSampleLibrary(const QString &appDir) {
         QDir(appDir).filePath(QStringLiteral("demo")),                   // build/
         QDir(appDir).filePath(QStringLiteral("../share/chitra/demo")),   // an install prefix
     };
-    const QString located = QStandardPaths::locate(QStandardPaths::GenericDataLocation,
-                                                   QStringLiteral("chitra/demo"),
-                                                   QStandardPaths::LocateDirectory);
-    if (!located.isEmpty())
-        candidates << located;
+    candidates += QStandardPaths::locateAll(QStandardPaths::GenericDataLocation,
+                                            QStringLiteral("chitra/demo"),
+                                            QStandardPaths::LocateDirectory);
     for (const QString &dir : std::as_const(candidates)) {
         if (QFileInfo::exists(QDir(dir).filePath(QStringLiteral("catalog.db"))))
             return QDir(dir).canonicalPath();
