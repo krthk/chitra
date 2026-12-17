@@ -8,6 +8,10 @@
     "one": "%Ln सक्रिय महीना",
     "other": "%Ln सक्रिय महीने"
   },
+  "%Ln columns": {
+    "one": "%Ln कॉलम",
+    "other": "%Ln कॉलम"
+  },
   "%Ln geotagged photos": {
     "one": "स्थान वाला %Ln फ़ोटो",
     "other": "स्थान वाले %Ln फ़ोटो"
@@ -235,7 +239,13 @@
   "View months →": "महीने देखें →",
   "Years": "वर्ष",
   "Yesterday": "कल",
-  "Zoom a photo or the map": "फ़ोटो या मानचित्र ज़ूम करें",
+  "Zoom gallery tiles, a photo, or the map": "गैलरी टाइल, फ़ोटो या मानचित्र ज़ूम करें",
+  "Zoom gallery tiles in, out, or back to Auto": "गैलरी टाइल ज़ूम इन, ज़ूम आउट करें या ऑटो पर लौटाएँ",
+  "Resize gallery tiles; zoom out past the densest into Months and Years": "गैलरी टाइल का आकार बदलें; सबसे घने दृश्य से आगे ज़ूम आउट करने पर महीने और वर्ष दिखते हैं",
+  "→ Days": "→ दिन",
+  "\u2192 All Photos": "→ सभी फ़ोटो",
+  "→ Months": "→ महीने",
+  "→ Years": "→ वर्ष",
   "Zoom in": "ज़ूम इन",
   "Zoom out": "ज़ूम आउट",
   "iCloud connected": "iCloud कनेक्टेड है",

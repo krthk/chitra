@@ -150,6 +150,8 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(QDate thumbnailsKeptSince READ thumbnailsKeptSince NOTIFY cacheChanged)
     Q_PROPERTY(QString activeMonthLabel READ activeMonthLabel NOTIFY activeMonthChanged)
     Q_PROPERTY(QString gridGranularity READ gridGranularity WRITE setGridGranularity NOTIFY gridGranularityChanged)
+    Q_PROPERTY(double daysTileZoom READ daysTileZoom WRITE setDaysTileZoom NOTIFY tileZoomChanged)
+    Q_PROPERTY(double allTileZoom READ allTileZoom WRITE setAllTileZoom NOTIFY tileZoomChanged)
     Q_PROPERTY(QString timelineStyle READ timelineStyle WRITE setTimelineStyle NOTIFY timelineStyleChanged)
     Q_PROPERTY(bool heatmapPinned READ heatmapPinned WRITE setHeatmapPinned NOTIFY heatmapPinnedChanged)
     Q_PROPERTY(QVariantList yearSummaries READ yearSummaries NOTIFY summariesChanged)
@@ -306,6 +308,17 @@ public:
     QString activeMonthLabel() const { return m_activeMonthLabel; }
     QString gridGranularity() const { return m_gridGranularity; }
     void setGridGranularity(const QString &granularity);
+    double daysTileZoom() const { return m_daysTileZoom; }
+    void setDaysTileZoom(double zoom);
+    double allTileZoom() const { return m_allTileZoom; }
+    void setAllTileZoom(double zoom);
+    Q_INVOKABLE void resetTileZoom(const QString &mode);
+    Q_INVOKABLE QVariantMap computeGridLayout(bool dense, double usableWidth, double screenWidth, double dpr, double zoom) const;
+    Q_INVOKABLE int steppedGridColumns(int currentColumns, int dir, int minColumns, int maxColumns,
+                                       int autoColumns) const;
+    Q_INVOKABLE double zoomForGridColumns(bool dense, int columns, double usableWidth, double screenWidth, double dpr) const;
+    Q_INVOKABLE QVariantMap computeMonthCardLayout(double usableWidth, double screenWidth, double dpr) const;
+    Q_INVOKABLE QVariantMap computeYearCardLayout(double usableWidth) const;
     QString timelineStyle() const { return m_timelineStyle; }
     void setTimelineStyle(const QString &style);
     bool heatmapPinned() const { return m_heatmapPinned; }
@@ -464,6 +477,7 @@ signals:
     void configFileOpenFailed(const QString &message);
     void activeMonthChanged();
     void gridGranularityChanged();
+    void tileZoomChanged();
     void timelineStyleChanged();
     void heatmapPinnedChanged();
     void summariesChanged();
@@ -776,6 +790,12 @@ private:
     QString m_dateNotice; // go to date's last notice, replaced by its next jump
     QString m_activeMonthLabel;
     QString m_gridGranularity = QStringLiteral("days");
+    double m_daysTileZoom = 1.0;
+    double m_allTileZoom = 1.0;
+    QTimer m_tileZoomSaveTimer;
+    bool m_tileZoomDirty = false;
+    bool m_tileZoomSaveInFlight = false;
+    void flushTileZoomAsync();
     QString m_timelineStyle = QStringLiteral("fisheye");
     bool m_heatmapPinned = true;
     QVariantList m_yearSummaries;

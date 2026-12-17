@@ -7,6 +7,9 @@
   "%Ln active months": {
     "other": "%Ln 個活躍月份"
   },
+  "%Ln columns": {
+    "other": "%Ln 欄"
+  },
   "%Ln geotagged photos": {
     "other": "%Ln 張包含位置資訊的照片"
   },
@@ -222,7 +225,13 @@
   "View months →": "檢視月份 →",
   "Years": "年",
   "Yesterday": "昨天",
-  "Zoom a photo or the map": "縮放照片或地圖",
+  "Zoom gallery tiles, a photo, or the map": "縮放圖庫縮圖、照片或地圖",
+  "Zoom gallery tiles in, out, or back to Auto": "放大、縮小圖庫縮圖或恢復為自動",
+  "Resize gallery tiles; zoom out past the densest into Months and Years": "調整圖庫縮圖大小；縮小到最密之後會切換到月和年",
+  "→ Days": "→ 日",
+  "\u2192 All Photos": "→ 所有照片",
+  "→ Months": "→ 月",
+  "→ Years": "→ 年",
   "Zoom in": "放大",
   "Zoom out": "縮小",
   "iCloud connected": "已連線到 iCloud",

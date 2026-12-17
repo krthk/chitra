@@ -1,6 +1,8 @@
 // Click-through regression tests: real QML, window input, synthetic local files & mock sidecar.
 #include <QAbstractItemModelTester>
 #include <QAccessible>
+#include <QLibraryInfo>
+#include <QVersionNumber>
 #include <QBuffer>
 #include <QDropEvent>
 #include <QMimeData>
@@ -4715,6 +4717,21 @@ private slots:
             QTRY_VERIFY(ui.visibleTile("icloud|vid-1") && glyphWhitePixels(ui.visibleTile("icloud|vid-1")) > 10);
             ui.verifyTileRenderedColor("icloud|live-1", [](const QColor &c) { return c.green() > c.red() * 2; }, "Live Photo after resize");
             QTRY_VERIFY(ui.visibleTile("icloud|live-1") && glyphWhitePixels(ui.visibleTile("icloud|live-1")) > 10);
+
+            // Compact tiles drop runtime labels but keep LIVE: it is all that tells a Live
+            // Photo from a still, whose glyph is the same.
+            auto *gridArea = named(ui.root, "gridArea");
+            QVERIFY(gridArea);
+            for (int i = 0; i < 12 && gridArea->property("chromeTier").toInt() != 1; ++i)
+                pressChar(ui.window, '-');
+            QCOMPARE(gridArea->property("chromeTier").toInt(), 1);
+            QTRY_VERIFY(ui.visibleTile("icloud|live-1") && ui.visibleTile("icloud|photo-1"));
+            QTRY_VERIFY(findItem(ui.visibleTile("icloud|live-1"), [&](QQuickItem *i) {
+                return i->isVisible() && i->property("text").toString() == liveLabel;
+            }));
+            QVERIFY(!named(ui.visibleTile("icloud|photo-1"), "tileKindBadge")->isVisible());
+            pressChar(ui.window, '0');
+            QTRY_COMPARE(gridArea->property("currentTileZoom").toReal(), 1.0);
         }
         QVERIFY(ui.snapshot("media-badges"));
 
@@ -11501,6 +11518,597 @@ private slots:
                          return i->isVisible() && i->property("text").toString() == QLatin1String(keys);
                      }), keys);
         }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void gridKeyboardAndCtrlWheelTileZoomWithIndependentModes() {
+        UiHarness ui;
+        QVERIFY(ui.init("grid-zoom-keys-wheel", "en", false, seedMultiYearCatalog));
+        auto *gridArea = named(ui.root, "gridArea");
+        auto *gridList = named(ui.root, "gridList");
+        auto *hud = named(ui.root, "gridZoomHud");
+        QVERIFY(gridArea && gridList && hud);
+
+        chitra::PhotoRowModel *model = ui.backend->rowModel();
+        QSignalSpy resets(model, &QAbstractItemModel::modelReset);
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0") != nullptr);
+        const int autoDaysCols = gridArea->property("computedColumns").toInt();
+        QVERIFY(autoDaysCols >= 3);
+        resets.clear();
+
+        // Keyboard '+' enlarges tiles (fewer columns), marks zoomBusy during settle, and shows
+        // the transient Ghost HUD with a keyboard-accessible Reset chip.
+        pressChar(ui.window, '+');
+        QTRY_VERIFY(gridArea->property("computedColumns").toInt() < autoDaysCols);
+        const int largerCols = gridArea->property("computedColumns").toInt();
+        QCOMPARE(model->columns(), largerCols);
+        QCOMPARE(resets.count(), 0);
+        QVERIFY(ui.backend->daysTileZoom() > 1.0);
+        QTRY_VERIFY(hud->isVisible());
+        auto *resetBtn = named(ui.root, "gridZoomHudReset");
+        QVERIFY(resetBtn && resetBtn->isVisible());
+        QVERIFY(resetBtn->property("activeFocusOnTab").toBool());
+        ui.verifyTileRenderedColor("icloud|2026-12-0", isGreenPixel,
+                                   "top tile renders green fixture pixels after zoom in");
+
+        // Keyboard activation (Return) on the Reset chip restores dynamic Auto (1.0).
+        resetBtn->forceActiveFocus();
+        QTRY_VERIFY(resetBtn->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE(gridArea->property("computedColumns").toInt(), autoDaysCols);
+        QCOMPARE(ui.backend->daysTileZoom(), 1.0);
+        QCOMPARE(resets.count(), 0);
+
+        // Ctrl++ / Ctrl+- / Ctrl+0 also resize and reset tiles without resetting the model.
+        pressKey(ui.window, Qt::Key_Equal, Qt::ControlModifier);
+        QTRY_COMPARE(gridArea->property("computedColumns").toInt(), largerCols);
+        pressKey(ui.window, Qt::Key_Minus, Qt::ControlModifier);
+        QTRY_COMPARE(gridArea->property("computedColumns").toInt(), autoDaysCols);
+        QCOMPARE(resets.count(), 0);
+
+        // Independent zoom memory: zoom Days larger, switch to All Photos ('4'), zoom All denser,
+        // then switch back ('3') and confirm both modes kept their own zoom factor.
+        pressChar(ui.window, '=');
+        QTRY_COMPARE(gridArea->property("computedColumns").toInt(), largerCols);
+        const double savedDaysZoom = ui.backend->daysTileZoom();
+        QVERIFY(savedDaysZoom > 1.0);
+
+        pressChar(ui.window, '4');
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("all"));
+        QCOMPARE(ui.backend->allTileZoom(), 1.0);
+        const int autoAllCols = gridArea->property("computedColumns").toInt();
+        resets.clear();
+        // Zoom All Photos out to compact/dense tiles (< 110px) and verify adaptive chrome.
+        for (int i = 0; i < 4; ++i)
+            pressChar(ui.window, '-');
+        QTRY_VERIFY(gridArea->property("computedColumns").toInt() > autoAllCols);
+        const int denseAllCols = gridArea->property("computedColumns").toInt();
+        const double savedAllZoom = ui.backend->allTileZoom();
+        QVERIFY(savedAllZoom < 1.0);
+        QVERIFY(gridArea->property("chromeTier").toInt() < 2);
+        QCOMPARE(resets.count(), 0);
+
+        pressChar(ui.window, '3');
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("days"));
+        QTRY_COMPARE(gridArea->property("computedColumns").toInt(), largerCols);
+        QCOMPARE(ui.backend->daysTileZoom(), savedDaysZoom);
+        QCOMPARE(ui.backend->allTileZoom(), savedAllZoom);
+
+        // '0' resets only the active mode (Days), leaving All Photos untouched.
+        pressChar(ui.window, '0');
+        QTRY_COMPARE(gridArea->property("computedColumns").toInt(), autoDaysCols);
+        QCOMPARE(ui.backend->daysTileZoom(), 1.0);
+        QCOMPARE(ui.backend->allTileZoom(), savedAllZoom);
+        pressChar(ui.window, '4');
+        QTRY_COMPARE(gridArea->property("computedColumns").toInt(), denseAllCols);
+        pressChar(ui.window, '0');
+        QTRY_COMPARE(gridArea->property("computedColumns").toInt(), autoAllCols);
+        pressChar(ui.window, '3');
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("days"));
+
+        // Jump away from the top to March 2019 (red fixture tiles) before testing Ctrl+Wheel
+        // anchoring, fractional wheel accumulation, and plain-wheel scrolling.
+        auto *march = ui.scrollScrubberToMonth(2019, 3);
+        QVERIFY(march);
+        click(ui.window, march);
+        QTRY_VERIFY(ui.visibleTile("icloud|2019-03-0") != nullptr);
+        QTRY_VERIFY(!gridList->property("moving").toBool());
+        QVERIFY(gridList->property("contentY").toReal() > 200.0);
+        ui.verifyTileRenderedColor("icloud|2019-03-0", isRedPixel, "March 2019 red before Ctrl+Wheel");
+        resets.clear();
+
+        auto sendCtrlWheelDelta = [&](const QPointF &pos, int angleY) {
+            QWheelEvent event(pos, ui.window->mapToGlobal(pos.toPoint()), QPoint(0, 0),
+                              QPoint(0, angleY), Qt::NoButton, Qt::ControlModifier, Qt::NoScrollPhase,
+                              false, Qt::MouseEventNotSynthesized, waylandSeatDevice());
+            event.setTimestamp(QTest::lastMouseTimestamp += 10);
+            QCoreApplication::sendEvent(ui.window, &event);
+        };
+
+        QQuickItem *marchTile = ui.visibleTile("icloud|2019-03-0");
+        QVERIFY(marchTile);
+        const QPointF marchPos = marchTile->mapToScene(QPointF(marchTile->width() / 2, marchTile->height() / 2));
+        const int colsBeforeWheel = gridArea->property("computedColumns").toInt();
+        // March 2019 is the only red month: red under the cursor means the photo that was
+        // under it is still there, not merely somewhere on screen.
+        const auto redUnderCursor = [&] {
+            const QImage frame = grabScene(ui.window);
+            int red = 0;
+            for (int dy = -4; dy <= 4; ++dy)
+                for (int dx = -4; dx <= 4; ++dx)
+                    red += isRedPixel(frame.pixelColor((marchPos * frame.devicePixelRatio()).toPoint() + QPoint(dx, dy))) ? 1 : 0;
+            return red > 40;
+        };
+
+        // High-resolution wheel deltas (< 120) accumulate before triggering a step:
+        // 7 x 15 = 105 must not step yet; the 8th +15 reaches 120 and steps once.
+        for (int i = 0; i < 7; ++i)
+            sendCtrlWheelDelta(marchPos, 15);
+        QCOMPARE(gridArea->property("computedColumns").toInt(), colsBeforeWheel);
+        sendCtrlWheelDelta(marchPos, 15);
+        QTRY_VERIFY(gridArea->property("computedColumns").toInt() < colsBeforeWheel);
+        QCOMPARE(resets.count(), 0);
+        ui.verifyTileRenderedColor("icloud|2019-03-0", isRedPixel,
+                                   "March 2019 tile stays anchored under cursor after Ctrl+Wheel zoom in");
+        QTRY_VERIFY2(!gridArea->property("zoomBusy").toBool() && redUnderCursor(),
+                     "March 2019 must stay under the cursor after Ctrl+Wheel zoom in");
+
+        // Ctrl+Wheel down zooms back out without scrolling away from March 2019.
+        sendCtrlWheelDelta(marchPos, -120);
+        QTRY_COMPARE(gridArea->property("computedColumns").toInt(), colsBeforeWheel);
+        QCOMPARE(resets.count(), 0);
+        ui.verifyTileRenderedColor("icloud|2019-03-0", isRedPixel,
+                                   "March 2019 tile stays anchored under cursor after Ctrl+Wheel zoom out");
+        QTRY_VERIFY2(!gridArea->property("zoomBusy").toBool() && redUnderCursor(),
+                     "March 2019 must stay under the cursor after Ctrl+Wheel zoom out");
+
+        // A Ctrl+wheel notch that arrives while a zoom settle still scales the grid down
+        // around its focal row must still zoom, even where the shrunken grid no longer
+        // covers the cursor (here: its top edge).
+        QTRY_VERIFY(!gridArea->property("zoomBusy").toBool());
+        pressChar(ui.window, '+');
+        QVERIFY(gridArea->property("computedColumns").toInt() < colsBeforeWheel);
+        QVERIFY(gridArea->property("visualScale").toReal() < 0.95);
+        const QPointF topEdge = gridArea->mapToScene(QPointF(gridArea->width() * 0.25, 3));
+        QVERIFY(!gridList->contains(gridList->mapFromScene(topEdge)));
+        sendCtrlWheelDelta(topEdge, -120);
+        QCOMPARE(gridArea->property("computedColumns").toInt(), colsBeforeWheel);
+        QCOMPARE(resets.count(), 0);
+
+        // Plain mouse wheel scrolls down normally from the same position.
+        const qreal beforePlainWheel = gridList->property("contentY").toReal();
+        waylandWheel(ui.window, gridList, -2);
+        QTRY_VERIFY(gridList->property("contentY").toReal() > beforePlainWheel + 50.0);
+        QCOMPARE(resets.count(), 0);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void gridZoomGestureHandoffAndModeMemory() {
+        if (!isOffscreenPlatform())
+            QSKIP("Window sizes are owned by the compositor on a live session");
+        UiHarness ui;
+        QVERIFY(ui.init("grid-zoom-handoff", "en", false, seedMultiYearCatalog));
+        auto *gridArea = named(ui.root, "gridArea");
+        QVERIFY(gridArea);
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0") != nullptr);
+        const QPointF center = gridArea->mapToScene(QPointF(gridArea->width() * 0.45, gridArea->height() * 0.45));
+        const QPointF globalCenter = ui.window->mapToGlobal(center);
+        auto sendGesture = [&](Qt::NativeGestureType type, qreal value) {
+            QNativeGestureEvent event(type, waylandSeatDevice(), 2, center, center, globalCenter, value, QPointF());
+            event.setTimestamp(QTest::lastMouseTimestamp += 8);
+            QCoreApplication::sendEvent(ui.window, &event);
+        };
+        auto sendCtrl = [&](Qt::ScrollPhase phase, int angleY) {
+            QWheelEvent event(center, globalCenter, QPoint(0, qRound(angleY / 12.0)), QPoint(0, angleY),
+                              Qt::NoButton, Qt::ControlModifier, phase, false,
+                              Qt::MouseEventNotSynthesized, waylandSeatDevice());
+            event.setTimestamp(QTest::lastMouseTimestamp += 8);
+            QCoreApplication::sendEvent(ui.window, &event);
+        };
+        const auto scale = [&] { return gridArea->property("visualScale").toReal(); };
+        const auto cols = [&] { return gridArea->property("computedColumns").toInt(); };
+        // Poll with plain waits: the settle advances on rendered frames.
+        const auto waitIdle = [&] {
+            for (int i = 0; i < 60 && gridArea->property("zoomBusy").toBool(); ++i)
+                QTest::qWait(100);
+            return !gridArea->property("zoomBusy").toBool();
+        };
+
+        // Ctrl+wheel over a date header keeps that header under the pointer instead of
+        // centering the day's first photo there (which scrolled the header away).
+        {
+            auto *gridList = named(ui.root, "gridList");
+            QVERIFY(gridList);
+            const auto rowItem = [&](int row) {
+                QQuickItem *item = nullptr;
+                QMetaObject::invokeMethod(gridList, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, row));
+                return item;
+            };
+            int headerRow = 1; // the second day's header, below the top of the library
+            while (headerRow < 8 && !(rowItem(headerRow) && rowItem(headerRow)->property("isHeader").toBool()))
+                ++headerRow;
+            QQuickItem *header = rowItem(headerRow);
+            QVERIFY(header && header->property("isHeader").toBool());
+            const int dayFirst = ui.backend->rowModel()->assetIndexAt(headerRow + 1, 0);
+            QVERIFY(dayFirst > 0);
+            const QPointF at = header->mapToScene(QPointF(header->width() * 0.3, header->height() * 0.5));
+            QWheelEvent event(at, ui.window->mapToGlobal(at), QPoint(), QPoint(0, 120), Qt::NoButton,
+                              Qt::ControlModifier, Qt::NoScrollPhase, false, Qt::MouseEventNotSynthesized,
+                              waylandSeatDevice());
+            event.setTimestamp(QTest::lastMouseTimestamp += 10);
+            QCoreApplication::sendEvent(ui.window, &event);
+            QVERIFY(waitIdle());
+            QTRY_VERIFY(cols() < gridArea->property("autoColumns").toInt());
+            // Zooming reflows rows: find the header again through its day's first photo.
+            QQuickItem *after = rowItem(ui.backend->rowModel()->rowForAssetIndex(dayFirst) - 1);
+            QVERIFY(after && after->property("isHeader").toBool());
+            const qreal y = after->mapToScene(QPointF(0, after->height() * 0.5)).y();
+            QVERIFY2(qAbs(y - at.y()) < 6, qPrintable(QString("header moved from y=%1 to %2").arg(at.y()).arg(y)));
+            pressChar(ui.window, '0');
+            QTRY_COMPARE(ui.backend->daysTileZoom(), 1.0);
+            QVERIFY(waitIdle());
+            QTest::qWait(350); // past the wheel accumulator's reset
+        }
+
+        // A pinch that interrupts a running settle carries on from the drawn scale instead of
+        // snapping to the unscaled layout on its first update.
+        pressChar(ui.window, '+');
+        const qreal drawn = scale();
+        QVERIFY2(qAbs(drawn - 1.0) > 0.05, "the step must start a visible settle");
+        sendGesture(Qt::BeginNativeGesture, 0);
+        sendGesture(Qt::ZoomNativeGesture, 0.01);
+        QVERIFY2(qAbs(scale() - drawn * 1.01) < 0.02,
+                 qPrintable(QString("pinch over a settle jumped from %1 to %2").arg(drawn).arg(scale())));
+        sendGesture(Qt::EndNativeGesture, 0);
+        QVERIFY(waitIdle());
+        QTRY_VERIFY(qAbs(scale() - 1.0) < 0.01);
+        pressChar(ui.window, '0');
+        QTRY_COMPARE(ui.backend->daysTileZoom(), 1.0);
+        QVERIFY(waitIdle());
+
+        // Phased Ctrl+touchpad scrolling (ScrollUpdate without ScrollBegin, then ScrollEnd)
+        // zooms continuously and monotonically, and the zoom settles afterwards.
+        const int autoCols = cols();
+        int prev = autoCols;
+        for (int i = 0; i < 14; ++i) {
+            sendCtrl(Qt::ScrollUpdate, 120);
+            QVERIFY2(cols() <= prev, qPrintable(QString("Ctrl+touchpad step %1: %2 -> %3").arg(i).arg(prev).arg(cols())));
+            prev = cols();
+        }
+        sendCtrl(Qt::ScrollEnd, 0);
+        QVERIFY(cols() < autoCols);
+        QVERIFY(waitIdle());
+        QTRY_VERIFY(qAbs(scale() - 1.0) < 0.01);
+        // The photo under the zoom point is still drawn there, with its fixture pixels.
+        const QImage frame = grabScene(ui.window);
+        int green = 0; // a 9x9 patch, so a tile gap under the point can't fail it
+        for (int dy = -4; dy <= 4; ++dy)
+            for (int dx = -4; dx <= 4; ++dx)
+                green += isGreenPixel(frame.pixelColor((center * frame.devicePixelRatio()).toPoint() + QPoint(dx, dy))) ? 1 : 0;
+        QVERIFY2(green > 40, qPrintable(QString("%1 green pixels under the zoom point").arg(green)));
+
+        // Zooming in from Months returns to the grid mode it came from (All Photos here), by
+        // Ctrl+wheel over the month cards and by Reset, which resets that mode only.
+        const double daysZoom = ui.backend->daysTileZoom();
+        QVERIFY(daysZoom > 1.0);
+        pressChar(ui.window, '4');
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("all"));
+        auto zoomOutToMonths = [&] {
+            for (int i = 0; i < 24 && ui.backend->gridGranularity() == QString("all"); ++i) {
+                QVERIFY(waitIdle());
+                pressChar(ui.window, '-');
+            }
+            QTRY_COMPARE(ui.backend->gridGranularity(), QString("months"));
+            QVERIFY(waitIdle());
+        };
+        zoomOutToMonths();
+        QVERIFY(ui.backend->allTileZoom() < 1.0);
+        // The pinch-in detent names where it goes: All Photos, where zoom came from.
+        sendGesture(Qt::BeginNativeGesture, 0);
+        sendGesture(Qt::ZoomNativeGesture, 0.1);
+        QTRY_COMPARE(named(ui.root, "gridZoomHudLabel")->property("text").toString(),
+                     QCoreApplication::translate("Main", "→ All Photos"));
+        sendGesture(Qt::EndNativeGesture, 0);
+        QCOMPARE(ui.backend->gridGranularity(), QString("months"));
+        QVERIFY(waitIdle());
+        QTest::qWait(350); // past the wheel accumulator's reset
+        QTRY_VERIFY(named(ui.root, "monthsList") && named(ui.root, "monthsList")->isVisible());
+        sendCtrl(Qt::NoScrollPhase, 120);
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("all"));
+        QVERIFY(waitIdle());
+        zoomOutToMonths();
+        pressChar(ui.window, '0');
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("all"));
+        QCOMPARE(ui.backend->allTileZoom(), 1.0);
+        QCOMPARE(ui.backend->daysTileZoom(), daysZoom);
+
+        // Keyboard zoom in from Years opens the active year, not whichever card is mid-screen.
+        zoomOutToMonths();
+        pressChar(ui.window, '-');
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("years"));
+        QVERIFY(waitIdle());
+        const int activeYear = gridArea->property("activeYear").toInt();
+        QVERIFY(activeYear >= 2018);
+        pressChar(ui.window, '+');
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("months"));
+        QTRY_COMPARE(gridArea->property("activeYear").toInt(), activeYear);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // RTL: Row lays out only a row's own tiles, right to left, so a tail row narrower than
+    // the grid must hit-test by its own tile count, not the grid's column count.
+    void gridZoomAnchorsRtlPartialRow() {
+        if (!isOffscreenPlatform())
+            QSKIP("Window sizes are owned by the compositor on a live session");
+        UiHarness ui;
+        QVERIFY(ui.init("grid-zoom-rtl-anchor", "ar", false, seedMultiYearCatalog));
+        auto *gridArea = named(ui.root, "gridArea");
+        QVERIFY(gridArea);
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-11-1") != nullptr);
+        QTRY_VERIFY(!gridArea->property("zoomBusy").toBool());
+        // Each fixture month is one day of six photos: at more than six columns, every row
+        // is a partial one.
+        for (int i = 0; i < 12 && gridArea->property("computedColumns").toInt() <= 6; ++i) {
+            pressChar(ui.window, '-');
+            QTRY_VERIFY(!gridArea->property("zoomBusy").toBool());
+        }
+        QVERIFY(gridArea->property("computedColumns").toInt() > 6);
+        for (const char *key : {"icloud|2026-11-1", "icloud|2026-11-4"}) {
+            QTRY_VERIFY(ui.visibleTile(key) != nullptr);
+            auto *tile = ui.visibleTile(key);
+            const QPointF at = gridArea->mapFromItem(tile, QPointF(tile->width() / 2, tile->height() / 2));
+            QVariant anchor;
+            QVERIFY(QMetaObject::invokeMethod(gridArea, "focalAnchor", Q_RETURN_ARG(QVariant, anchor),
+                                              Q_ARG(QVariant, at.x()), Q_ARG(QVariant, at.y())));
+            QCOMPARE(anchor.toMap().value("asset").toInt(), tile->property("flatIdx").toInt());
+        }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void gridZoomRetainsTextureWhileReplacementDecodePending() {
+        if (!isOffscreenPlatform())
+            QSKIP("Window sizes are owned by the compositor on a live session");
+        // Image.retainWhileLoading is Qt 6.8+; older Qt (still supported) simply doesn't retain.
+        if (QLibraryInfo::version() < QVersionNumber(6, 8))
+            QSKIP("Image.retainWhileLoading needs Qt 6.8");
+        UiHarness ui;
+        const QString green = ui.dir.filePath("green.png");
+        const QString blue = ui.dir.filePath("blue.png");
+        const QString release = ui.dir.filePath("release");
+        const QString mock = ui.dir.filePath("zoom-delayed-sync");
+        QVERIFY(saveSolidPng(green, QColor("#208050")));
+        QVERIFY(saveSolidPng(blue, QColor("#2050d0")));
+        const QByteArray script = QByteArray(
+            "#!/usr/bin/env python3\nimport json, os, shutil, sys, time\nfrom pathlib import Path\n"
+            "args=sys.argv[1:]\ncache=Path(args[args.index('--cache-dir')+1])\n"
+            "blue, release = ") + QStringLiteral("'%1', '%2'\n").arg(blue, release).toUtf8() + QByteArray(
+            "for line in sys.stdin:\n"
+            "    msg=json.loads(line)\n"
+            "    if msg.get('cmd')=='auth_resume':\n"
+            "        print(json.dumps({'event':'auth_state','state':'authenticated'}),flush=True)\n"
+            "    elif msg.get('cmd')=='fetch_assets' and msg.get('tier')=='thumb':\n"
+            "        while not os.path.exists(release): time.sleep(0.01)\n"
+            "        for aid in msg.get('asset_ids',[]):\n"
+            "            rel='thumbs/test/'+aid+'.png'\n"
+            "            target=cache/rel\n"
+            "            target.parent.mkdir(parents=True,exist_ok=True)\n"
+            "            shutil.copy(blue,str(target)+'.tmp')\n"
+            "            os.replace(str(target)+'.tmp',target)\n"
+            "            print(json.dumps({'event':'asset_ready','asset_id':aid,'tier':'thumb','rel_path':rel,'cache_key':'t-'+aid}),flush=True)\n"
+            "    elif msg.get('cmd')=='shutdown': break\n");
+        QVERIFY(writeFile(mock, script));
+        QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+
+        QString cachedThumbPath;
+        const auto seed = [&green, &cachedThumbPath](const QString &data, const QString &root) {
+            chitra::CatalogDb db(QDir(data).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            chitra::SourceInfo src;
+            src.sourceId = "icloud";
+            src.kind = "icloud";
+            src.label = "iCloud Photos";
+            src.configJson = "{}";
+            if (!db.upsertSource(src))
+                return false;
+            chitra::LightAsset a;
+            a.sourceId = src.sourceId;
+            a.assetId = "hold-0";
+            a.filename = "hold-0.png";
+            a.localDay = 20261215;
+            a.captureEpochMs = 1797336000000LL;
+            a.width = 96;
+            a.height = 72;
+            a.thumbChecksum = "t-hold-0";
+            if (!fixtures::seedAssets(db, src.sourceId, {a}))
+                return false;
+            QFile gf(green);
+            if (!gf.open(QIODevice::ReadOnly))
+                return false;
+            chitra::CacheManager cache(&db, QDir(root).filePath("cache"));
+            cachedThumbPath = cache.storeBytes(a.thumbChecksum, chitra::CacheTier::Thumb, "png", gf.readAll());
+            return !cachedThumbPath.isEmpty();
+        };
+
+        QVERIFY(ui.init("grid-zoom-retain-texture", "en", false, seed, mock, true));
+        auto *gridArea = named(ui.root, "gridArea");
+        QVERIFY(gridArea);
+        ui.verifyTileRenderedColor("icloud|hold-0", isGreenPixel, "initial tile renders green");
+        auto *tile = ui.visibleTile("icloud|hold-0");
+        QVERIFY(tile);
+        auto *sharp = named(tile, "tileThumbnail");
+        QVERIFY(sharp);
+        QVERIFY(sharp->property("hasRetainWhileLoading").toBool());
+
+        // Remove the cached disk file so the next settled decode bucket must fetch from the
+        // mocked sidecar and stays held in Image.Loading until `release` is written.
+        const int initialBucket = gridArea->property("settledDecodePixels").toInt();
+        QVERIFY(QFile::remove(cachedThumbPath));
+
+        // Zoom in until targetDecodePixels crosses into a larger bucket.
+        for (int i = 0; i < 4 && gridArea->property("targetDecodePixels").toInt() == initialBucket; ++i)
+            pressChar(ui.window, '+');
+        QVERIFY(gridArea->property("targetDecodePixels").toInt() > initialBucket);
+        // Decode bucket stays frozen while zoom settle animation is busy, then upgrades.
+        QTRY_VERIFY(gridArea->property("settledDecodePixels").toInt() > initialBucket);
+        auto currentSharp = [&]() -> QQuickItem * {
+            QQuickItem *t = ui.visibleTile("icloud|hold-0");
+            return t ? named(t, "tileThumbnail") : nullptr;
+        };
+        QTRY_VERIFY(currentSharp() != nullptr && currentSharp()->property("status").toInt() == 2); // Image.Loading (held by sidecar)
+        QVERIFY(qFuzzyCompare(currentSharp()->opacity(), 1.0));
+
+        // Directly grab intermediate rendered frames while replacement decode is still pending:
+        // retained green pixels must remain on screen with zero blank flash.
+        for (int f = 0; f < 3; ++f) {
+            ui.window->update();
+            const QImage frame = grabScene(ui.window);
+            QVERIFY(!frame.isNull());
+            QPointer<QQuickItem> curTile = ui.visibleTile("icloud|hold-0");
+            QPointer<QQuickItem> curSharp = curTile ? named(curTile, "tileThumbnail") : nullptr;
+            QVERIFY(curTile && curSharp);
+            const QPointF center = curTile->mapToScene(QPointF(curTile->width() / 2, curTile->height() / 2));
+            const QPoint px = (center * frame.devicePixelRatio()).toPoint();
+            QVERIFY(frame.rect().contains(px));
+            const QColor c = frame.pixelColor(px);
+            QVERIFY2(isGreenPixel(c), qPrintable(QString("Blank flash on frame %1: %2 (status=%3)")
+                .arg(f).arg(c.name()).arg(curSharp->property("status").toInt())));
+            QCOMPARE(curSharp->property("status").toInt(), 2);
+        }
+
+        // Release the held replacement decode and verify clean transition to the new blue pixels.
+        QVERIFY(writeFile(release, "go"));
+        ui.verifyTileRenderedColor("icloud|hold-0", isBluePixel, "replacement decode finishes cleanly");
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void gridTouchpadPinchAndContinuousGranularityZoom() {
+        if (!isOffscreenPlatform())
+            QSKIP("Window sizes are owned by the compositor on a live session");
+        UiHarness ui;
+        QVERIFY(ui.init("grid-pinch-granularity", "en", false, seedMultiYearCatalog));
+        auto *gridArea = named(ui.root, "gridArea");
+        auto *gridList = named(ui.root, "gridList");
+        auto *hud = named(ui.root, "gridZoomHud");
+        QVERIFY(gridArea && gridList && hud);
+
+        // Jump to March 2019 (red fixture tiles) so we verify focal anchoring and rendered pixels.
+        auto *march = ui.scrollScrubberToMonth(2019, 3);
+        QVERIFY(march);
+        click(ui.window, march);
+        QTRY_VERIFY(ui.visibleTile("icloud|2019-03-0") != nullptr);
+        QTRY_VERIFY(!gridList->property("moving").toBool());
+        ui.verifyTileRenderedColor("icloud|2019-03-0", isRedPixel, "March 2019 before pinch");
+
+        const QPointF center = gridArea->mapToScene(QPointF(gridArea->width() * 0.45, gridArea->height() * 0.45));
+        const QPointF globalCenter = ui.window->mapToGlobal(center);
+        const int initialCols = gridArea->property("computedColumns").toInt();
+        auto sendGesture = [&](Qt::NativeGestureType type, qreal value) {
+            QNativeGestureEvent event(type, waylandSeatDevice(), 2, center, center, globalCenter, value, QPointF());
+            event.setTimestamp(QTest::lastMouseTimestamp += 8);
+            QCoreApplication::sendEvent(ui.window, &event);
+        };
+
+        // A jump made right after a touchpad scroll (the timeline, a key) is not stray
+        // input: a pinch that follows must not roll the view back from it.
+        {
+            touchpadScroll(ui.window, center, -240, 2, 0);
+            const qreal jumped = gridList->property("contentY").toReal() + 400.0;
+            gridList->setProperty("contentY", jumped);
+            sendGesture(Qt::BeginNativeGesture, 0);
+            sendGesture(Qt::EndNativeGesture, 0);
+            QVERIFY2(qAbs(gridList->property("contentY").toReal() - jumped) < 2.0,
+                     "a pinch must not undo a jump made after the stray scroll");
+            QTRY_VERIFY(!gridArea->property("zoomBusy").toBool());
+            click(ui.window, march);
+            QTRY_VERIFY(ui.visibleTile("icloud|2019-03-0") != nullptr);
+            QTRY_VERIFY(!gridList->property("moving").toBool());
+            QTest::qWait(300); // past the stray-scroll window
+        }
+        const qreal preScrollY = gridList->property("contentY").toReal();
+
+        // Simulate Wayland/libinput emitting two stray two-finger ScrollUpdate events right before
+        // BeginNativeGesture: verify the stray scroll moves the list, and BeginNativeGesture alone
+        // restores preScrollY before any scale-driven reflow happens.
+        touchpadScroll(ui.window, center, -240, 2, 0);
+        QVERIFY2(gridList->property("contentY").toReal() > preScrollY + 10.0,
+                 "Stray pre-pinch scroll should move the list before pinch begins");
+
+        sendGesture(Qt::BeginNativeGesture, 0);
+        QTRY_VERIFY2(qAbs(gridList->property("contentY").toReal() - preScrollY) < 2.0,
+                     "BeginNativeGesture must roll back stray pre-pinch touchpad scroll");
+
+        // Monotonic positive-only pinch must never bounce backward (columns never increase).
+        int prevCols = initialCols;
+        for (int i = 0; i < 16; ++i) {
+            sendGesture(Qt::ZoomNativeGesture, 0.03);
+            const int curCols = gridArea->property("computedColumns").toInt();
+            QVERIFY2(curCols <= prevCols,
+                     qPrintable(QString("Non-monotonic pinch step %1: %2 -> %3").arg(i).arg(prevCols).arg(curCols)));
+            prevCols = curCols;
+        }
+        sendGesture(Qt::EndNativeGesture, 0);
+        QTRY_VERIFY(gridArea->property("computedColumns").toInt() < initialCols);
+        QTRY_VERIFY(qAbs(gridArea->property("visualScale").toReal() - 1.0) < 0.01);
+        ui.verifyTileRenderedColor("icloud|2019-03-0", isRedPixel, "March 2019 anchored after pinch in");
+        // Transient HUD dismisses itself after pinch ends.
+        QTRY_VERIFY_WITH_TIMEOUT(!gridArea->property("zoomHudVisible").toBool(), 3000);
+
+        // Continuous pinch out past the densest tile limit crosses into Months, then Years!
+        for (int burst = 0; burst < 6 && ui.backend->gridGranularity() == QString("days"); ++burst)
+            touchpadPinch(ui.window, center, QList<qreal>(12, -0.05));
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("months"));
+        QTRY_VERIFY(named(ui.root, "monthsList") != nullptr && named(ui.root, "monthsList")->isVisible());
+
+        // Pinch out again in Months crosses into Years.
+        touchpadPinch(ui.window, center, QList<qreal>(10, -0.04));
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("years"));
+        QTRY_VERIFY(named(ui.root, "yearsList") != nullptr && named(ui.root, "yearsList")->isVisible());
+
+        // Responsive Years & Months sizing on wide window: Years switches to 2 columns,
+        // preserves the requested second-column year (2019) as active, and keeps it across repacks.
+        ui.window->resize(QSize(1500, 900));
+        auto *compressed = named(ui.root, "compressedViewsLoader");
+        QVERIFY(compressed);
+        QTRY_VERIFY(compressed->property("item").value<QObject *>() != nullptr);
+        QObject *compItem = compressed->property("item").value<QObject *>();
+        QTRY_COMPARE(compItem->property("yearColumns").toInt(), 2);
+        QVERIFY(compItem->property("yearCardHeight").toInt() >= 210);
+
+        // 2019 sits in the second column of a 2-up year row (2026..2018 -> [2026,2025], [2024,2023], [2022,2021], [2020,2019]).
+        QMetaObject::invokeMethod(compItem, "scrollToYear", Q_ARG(QVariant, 2019));
+        QTRY_COMPARE(gridArea->property("activeYear").toInt(), 2019);
+
+        // Resizing down to 1-column Years and back to 2-column preserves 2019 instead of jumping to the top.
+        ui.window->resize(QSize(920, 740));
+        QTRY_COMPARE(compItem->property("yearColumns").toInt(), 1);
+        QTRY_COMPARE(gridArea->property("activeYear").toInt(), 2019);
+        ui.window->resize(QSize(1500, 900));
+        QTRY_COMPARE(compItem->property("yearColumns").toInt(), 2);
+        QTRY_COMPARE(gridArea->property("activeYear").toInt(), 2019);
+
+        // Scrolling by hand releases the pin: the active year follows the view again even
+        // while 2019's row is still partly on screen.
+        auto *yearsList = named(ui.root, "yearsList");
+        QVERIFY(yearsList);
+        // Let the repack's restore finish first: it scrolls to 2019 and pins it again.
+        QTRY_COMPARE(compItem->property("syncedYearColumns").toInt(), 2);
+        QTRY_VERIFY(!yearsList->property("moving").toBool());
+        waylandWheel(ui.window, yearsList, 1);
+        QTRY_VERIFY(!yearsList->property("moving").toBool() && compItem->property("pinnedActiveYear").toInt() == 0);
+        // 2019 is a second-column year: only the pin makes it active.
+        QTRY_VERIFY(gridArea->property("activeYear").toInt() != 2019);
+
+        // Pinch back in from Years -> Months -> Days.
+        const QPointF wideCenter = gridArea->mapToScene(QPointF(gridArea->width() * 0.45, gridArea->height() * 0.45));
+        touchpadPinch(ui.window, wideCenter, QList<qreal>(10, 0.04));
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("months"));
+        QTRY_VERIFY(compItem->property("monthCardHeight").toInt() > 152);
+
+        touchpadPinch(ui.window, wideCenter, QList<qreal>(10, 0.04));
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("days"));
+        QTRY_VERIFY(gridList->isVisible());
+        QTRY_VERIFY(qAbs(gridArea->property("visualScale").toReal() - 1.0) < 0.01);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 };

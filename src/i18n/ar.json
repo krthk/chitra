@@ -12,6 +12,14 @@
     "many": "%Ln شهرًا نشطًا",
     "other": "%Ln شهر نشط"
   },
+  "%Ln columns": {
+    "zero": "%Ln عمود",
+    "one": "عمود واحد",
+    "two": "عمودان",
+    "few": "%Ln أعمدة",
+    "many": "%Ln عمودًا",
+    "other": "%Ln عمود"
+  },
   "%Ln geotagged photos": {
     "zero": "%Ln صورة بموقع جغرافي",
     "one": "صورة واحدة بموقع جغرافي",
@@ -287,7 +295,13 @@
   "View months →": "عرض الأشهر ←",
   "Years": "السنوات",
   "Yesterday": "أمس",
-  "Zoom a photo or the map": "تكبير أو تصغير صورة أو الخريطة",
+  "Zoom gallery tiles, a photo, or the map": "تكبير أو تصغير مربعات المعرض أو صورة أو الخريطة",
+  "Zoom gallery tiles in, out, or back to Auto": "تكبير مربعات المعرض أو تصغيرها أو إعادتها إلى الوضع التلقائي",
+  "Resize gallery tiles; zoom out past the densest into Months and Years": "تغيير حجم مربعات المعرض؛ التصغير بعد أكثفها ينتقل إلى الأشهر والسنوات",
+  "→ Days": "← الأيام",
+  "\u2192 All Photos": "← كل الصور",
+  "→ Months": "← الأشهر",
+  "→ Years": "← السنوات",
   "Zoom in": "تكبير",
   "Zoom out": "تصغير",
   "iCloud connected": "متصل بـ iCloud",

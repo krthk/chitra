@@ -27,8 +27,64 @@ Item {
     signal openYearRequested(int year)
     signal openMonthRequested(int year, int month)
     signal activeDateChanged(int year, int month, string label)
+    signal controlWheelRequested(real sceneX, real sceneY, real angleY, real pixelY, int phase)
 
-    readonly property int monthColumns: Math.max(2, Math.floor(Math.max(280, width - 24) / 250))
+    readonly property var monthCardMetrics: backendRef
+        ? backendRef.computeMonthCardLayout(Math.max(280, width - 28), Screen.width, Screen.devicePixelRatio)
+        : ({ columns: 2, cardWidth: 240, cardHeight: 152, gap: 10 })
+    readonly property int monthColumns: Number(monthCardMetrics.columns || 2)
+    readonly property int monthCardHeight: Number(monthCardMetrics.cardHeight || 152)
+    readonly property int monthGap: Number(monthCardMetrics.gap || 10)
+
+    readonly property var yearCardMetrics: backendRef
+        ? backendRef.computeYearCardLayout(Math.max(280, width - 32))
+        : ({ columns: 1, cardWidth: 600, cardHeight: 236, gap: 14 })
+    readonly property int yearColumns: Number(yearCardMetrics.columns || 1)
+    readonly property int yearCardHeight: Number(yearCardMetrics.cardHeight || 236)
+    readonly property int yearGap: Number(yearCardMetrics.gap || 14)
+
+    // Preserve visible date when repacking 1<->2 year columns or N month columns,
+    // and preserve a requested year when it sits in the second column of a 2-up row.
+    property int lastVisibleYear: 0
+    property int lastVisibleMonth: 0
+    property int pinnedActiveYear: 0
+
+    // Columns the views were last synced at. A repack resets the list to its top, so a
+    // sync during it would report the newest date; skip it and restore the date after.
+    property int syncedYearColumns: 0
+    property int syncedMonthColumns: 0
+    Component.onCompleted: {
+        syncedYearColumns = yearColumns
+        syncedMonthColumns = monthColumns
+    }
+    onYearColumnsChanged: Qt.callLater(root.restoreAfterRepack)
+    onMonthColumnsChanged: Qt.callLater(root.restoreAfterRepack)
+
+    function restoreAfterRepack() {
+        // Only the shown view's own columns matter: the hidden one repacking moves nothing.
+        const repacked = granularity === "years" ? syncedYearColumns !== yearColumns
+                                                 : syncedMonthColumns !== monthColumns
+        syncedYearColumns = yearColumns
+        syncedMonthColumns = monthColumns
+        if (!repacked || lastVisibleYear <= 0)
+            syncActiveFromView()
+        else if (granularity === "years")
+            scrollToYear(lastVisibleYear)
+        else if (granularity === "months" && lastVisibleMonth > 0)
+            scrollToYearMonth(lastVisibleYear, lastVisibleMonth)
+        else if (granularity === "months")
+            scrollToYear(lastVisibleYear)
+    }
+
+    // Pack yearSummaries into 1- or 2-column rows on wide displays.
+    readonly property var packedYearRows: {
+        const list = root.yearSummaries || []
+        const cols = Math.max(1, root.yearColumns)
+        let rows = []
+        for (let i = 0; i < list.length; i += cols)
+            rows.push({ years: list.slice(i, i + cols) })
+        return rows
+    }
 
     // Pack monthSummaries into year header rows + multi-column card rows (~300 months max -> <1 ms).
     readonly property var packedMonthRows: {
@@ -82,15 +138,23 @@ Item {
 
     function scrollToYear(year) {
         if (granularity === "years") {
-            const list = root.yearSummaries || []
-            for (let i = 0; i < list.length; ++i) {
-                if (Number(list[i].year) === year) {
-                    yearsList.positionViewAtIndex(i, ListView.Beginning)
-                    syncActiveFromView()
-                    return
+            pinnedActiveYear = year
+            lastVisibleYear = year
+            const rows = root.packedYearRows
+            for (let i = 0; i < rows.length; ++i) {
+                const ys = rows[i].years || []
+                for (let j = 0; j < ys.length; ++j) {
+                    if (Number(ys[j].year) === year) {
+                        yearsList.positionViewAtIndex(i, ListView.Beginning)
+                        syncActiveFromView()
+                        return
+                    }
                 }
             }
         } else if (granularity === "months") {
+            pinnedActiveYear = 0
+            lastVisibleYear = year
+            lastVisibleMonth = 0
             const rows = root.packedMonthRows
             for (let i = 0; i < rows.length; ++i) {
                 if (Number(rows[i].year) === year) {
@@ -149,22 +213,110 @@ Item {
         syncActiveFromView(true)
     }
 
+    function visibleYearItem(year) {
+        const rows = root.packedYearRows
+        for (let i = 0; i < rows.length; ++i) {
+            const ys = rows[i].years || []
+            for (let j = 0; j < ys.length; ++j) {
+                if (Number(ys[j].year) !== year)
+                    continue
+                const del = yearsList.itemAtIndex(i)
+                const top = yearsList.contentY
+                const visible = del && del.y < top + yearsList.height && del.y + del.height > top
+                return visible ? ys[j] : null
+            }
+        }
+        return null
+    }
+
     function syncActiveFromView(isRetry) {
+        if (granularity === "years" ? syncedYearColumns !== yearColumns : syncedMonthColumns !== monthColumns) {
+            Qt.callLater(root.restoreAfterRepack)
+            return
+        }
         if (granularity === "years" && yearsList.count > 0) {
             const idx = root.probeIndex(yearsList, isRetry === true)
             if (idx < 0)
                 return
-            const item = root.yearSummaries[idx]
-            if (item)
+            const row = root.packedYearRows[idx]
+            if (row && row.years && row.years.length > 0) {
+                // A requested year stays active while its row is on screen: it may sit
+                // in a row's second column, or in a last row the list cannot scroll to the top.
+                const pinned = pinnedActiveYear > 0 ? root.visibleYearItem(pinnedActiveYear) : null
+                if (!pinned)
+                    pinnedActiveYear = 0
+                const item = pinned || row.years[0]
+                lastVisibleYear = Number(item.year)
+                lastVisibleMonth = 12
                 root.activeDateChanged(Number(item.year), 12, String(item.yearLabel))
+            }
         } else if (granularity === "months" && monthsList.count > 0) {
             const idx = root.probeIndex(monthsList, isRetry === true)
             if (idx < 0)
                 return
             const row = root.packedMonthRows[idx]
-            if (row)
+            if (row) {
+                lastVisibleYear = Number(row.year)
+                lastVisibleMonth = Number(row.month)
                 root.activeDateChanged(Number(row.year), Number(row.month), String(row.label))
+            }
         }
+    }
+
+    function stopScroll() {
+        yearsWheelScroller.stop()
+        monthsWheelScroller.stop()
+        yearsList.cancelFlick()
+        monthsList.cancelFlick()
+    }
+
+    function undoRecentTouchpadScroll(windowMs) {
+        if (granularity === "years") {
+            yearsWheelScroller.undoRecentTouchpadScroll(windowMs)
+            yearsList.cancelFlick()
+        } else if (granularity === "months") {
+            monthsWheelScroller.undoRecentTouchpadScroll(windowMs)
+            monthsList.cancelFlick()
+        }
+    }
+
+    function focalDateAt(localX, localY) {
+        const rtl = Application.layoutDirection === Qt.RightToLeft
+        if (granularity === "years" && yearsList.count > 0) {
+            const lx = Math.max(0, Math.min(yearsList.width - 1, localX - yearsList.x))
+            const ly = yearsList.contentY + Math.max(0, Math.min(yearsList.height - 1, localY - yearsList.y))
+            let idx = yearsList.indexAt(16, ly)
+            if (idx < 0)
+                idx = yearsList.indexAt(16, ly + yearsList.spacing + 1)
+            if (idx < 0)
+                idx = root.probeIndex(yearsList, true)
+            const row = idx >= 0 && idx < root.packedYearRows.length ? root.packedYearRows[idx] : null
+            if (row && row.years && row.years.length > 0) {
+                const cols = Math.max(1, root.yearColumns)
+                const rawCol = Math.floor(lx / Math.max(1, yearsList.width / cols))
+                const col = Math.max(0, Math.min(row.years.length - 1, rtl ? (cols - 1 - rawCol) : rawCol))
+                return { year: Number(row.years[col].year || 0), month: 0 }
+            }
+        } else if (granularity === "months" && monthsList.count > 0) {
+            const lx = Math.max(0, Math.min(monthsList.width - 1, localX - monthsList.x))
+            const ly = monthsList.contentY + Math.max(0, Math.min(monthsList.height - 1, localY - monthsList.y))
+            let idx = monthsList.indexAt(16, ly)
+            if (idx < 0)
+                idx = monthsList.indexAt(16, ly + monthsList.spacing + 1)
+            if (idx < 0)
+                idx = root.probeIndex(monthsList, true)
+            const row = idx >= 0 && idx < root.packedMonthRows.length ? root.packedMonthRows[idx] : null
+            if (row) {
+                if (!row.isHeader && row.months && row.months.length > 0) {
+                    const cols = Math.max(1, root.monthColumns)
+                    const rawCol = Math.floor(lx / Math.max(1, monthsList.width / cols))
+                    const col = Math.max(0, Math.min(row.months.length - 1, rtl ? (cols - 1 - rawCol) : rawCol))
+                    return { year: Number(row.months[col].year || 0), month: Number(row.months[col].month || 0) }
+                }
+                return { year: Number(row.year || 0), month: Number(row.month || 0) }
+            }
+        }
+        return { year: 0, month: 0 }
     }
 
     Component {
@@ -238,9 +390,11 @@ Item {
             source: heroBox.url !== ""
                     ? (heroBox.url + (heroBox.retryRev > 0 ? "&v=" + heroBox.retryRev : ""))
                     : ""
+            // Rounded to 64 px so a resize doesn't re-decode on every pixel; no cap, so
+            // a wide hero on a HiDPI screen stays sharp.
             sourceSize: Qt.size(
-                Math.max(120, Math.ceil(heroBox.width * Screen.devicePixelRatio)),
-                Math.max(120, Math.ceil(heroBox.height * Screen.devicePixelRatio))
+                Math.max(128, Math.ceil((heroBox.width * Screen.devicePixelRatio) / 64) * 64),
+                Math.max(128, Math.ceil((heroBox.height * Screen.devicePixelRatio) / 64) * 64)
             )
         }
     }
@@ -258,31 +412,53 @@ Item {
         anchors.topMargin: 10
         anchors.bottomMargin: 10
         clip: true
-        spacing: 14
+        spacing: root.yearGap
         maximumFlickVelocity: 11000
         flickDeceleration: 2400
-        model: root.granularity === "years" ? root.yearSummaries : []
+        model: root.granularity === "years" ? root.packedYearRows : []
         onContentYChanged: root.syncActiveFromView()
         onCountChanged: root.syncActiveFromView()
+        onMovementStarted: root.pinnedActiveYear = 0
 
         WheelScroller {
+            id: yearsWheelScroller
             flickable: yearsList
+            emitControlWheel: true
+            // The user scrolling hands the active year back to the view; jumps and repacks
+            // position the list directly and keep the pin.
+            onUserScroll: root.pinnedActiveYear = 0
+            onControlWheel: function(sceneX, sceneY, angleY, pixelY, phase) {
+                root.controlWheelRequested(sceneX, sceneY, angleY, pixelY, phase)
+            }
         }
 
-        delegate: Rectangle {
-            id: yearCard
+        delegate: Item {
+            id: yearRowDel
             required property var modelData
-            readonly property var heroes: modelData.heroes || []
-            readonly property int yearValue: Number(modelData.year || 0)
-
-            objectName: "yearCard_" + yearValue
             width: ListView.view ? ListView.view.width : 0
-            height: 236
-            radius: Math.min(12, root.cornerRadius + 4)
-            clip: true
-            color: root.surfaceColor
-            border.width: yearMouse.containsMouse ? 2 : 1
-            border.color: yearMouse.containsMouse ? root.accentColor : root.selectionColor
+            height: root.yearCardHeight
+
+            Row {
+                anchors.fill: parent
+                spacing: root.yearGap
+
+                Repeater {
+                    model: yearRowDel.modelData.years || []
+
+                    delegate: Rectangle {
+                        id: yearCard
+                        required property var modelData
+                        readonly property var heroes: modelData.heroes || []
+                        readonly property int yearValue: Number(modelData.year || 0)
+
+                        objectName: "yearCard_" + yearValue
+                        width: Math.floor((yearRowDel.width - root.yearGap * (root.yearColumns - 1)) / root.yearColumns)
+                        height: root.yearCardHeight
+                        radius: Math.min(12, root.cornerRadius + 4)
+                        clip: true
+                        color: root.surfaceColor
+                        border.width: yearMouse.containsMouse ? 2 : 1
+                        border.color: yearMouse.containsMouse ? root.accentColor : root.selectionColor
 
             Accessible.role: Accessible.Button
             Accessible.name: String(modelData.yearLabel || "")
@@ -441,6 +617,9 @@ Item {
                 onClicked: root.openYearRequested(yearCard.yearValue)
             }
         }
+                }
+            }
+        }
     }
 
     // =========================================================================
@@ -456,7 +635,7 @@ Item {
         anchors.topMargin: 8
         anchors.bottomMargin: 10
         clip: true
-        spacing: 10
+        spacing: root.monthGap
         maximumFlickVelocity: 11000
         flickDeceleration: 2400
         model: root.granularity === "months" ? root.packedMonthRows : []
@@ -464,7 +643,12 @@ Item {
         onCountChanged: root.syncActiveFromView()
 
         WheelScroller {
+            id: monthsWheelScroller
             flickable: monthsList
+            emitControlWheel: true
+            onControlWheel: function(sceneX, sceneY, angleY, pixelY, phase) {
+                root.controlWheelRequested(sceneX, sceneY, angleY, pixelY, phase)
+            }
         }
 
         delegate: Item {
@@ -473,7 +657,7 @@ Item {
             readonly property bool isHeader: Boolean(modelData.isHeader)
 
             width: ListView.view ? ListView.view.width : 0
-            height: isHeader ? 38 : 154
+            height: isHeader ? 38 : (root.monthCardHeight + 2)
 
             // Year section heading
             RowLayout {
@@ -505,7 +689,7 @@ Item {
             Row {
                 visible: !monthRowDel.isHeader
                 anchors.fill: parent
-                spacing: 10
+                spacing: root.monthGap
 
                 Repeater {
                     model: monthRowDel.isHeader ? [] : monthRowDel.modelData.months
@@ -517,8 +701,8 @@ Item {
                         readonly property int cardCols: root.monthColumns
 
                         objectName: "monthCard_" + modelData.year + "_" + modelData.month
-                        width: Math.floor((monthRowDel.width - 10 * (cardCols - 1)) / cardCols)
-                        height: 152
+                        width: Math.floor((monthRowDel.width - root.monthGap * (cardCols - 1)) / cardCols)
+                        height: root.monthCardHeight
                         radius: Math.min(8, root.cornerRadius + 2)
                         clip: true
                         color: root.surfaceColor

@@ -20,6 +20,13 @@ WheelHandler {
     id: scroller
 
     property Flickable flickable: null
+    // When true, Ctrl+Wheel events are intercepted and emitted via controlWheel()
+    // instead of scrolling the Flickable (used by gallery tile zoom). The position is in
+    // scene coordinates: a zoom settle scales the flickable, which skews its local ones.
+    property bool emitControlWheel: false
+    signal controlWheel(real sceneX, real sceneY, real angleY, real pixelY, int phase)
+    // A wheel or touchpad scroll by the user (not Ctrl+wheel, not a programmatic jump).
+    signal userScroll()
     // Input normally arrives from the vertical wheel handler; horizontal views
     // forward horizontal events to scroll() as well, sharing one ease/coast state.
     property int scrollOrientation: Qt.Vertical
@@ -54,6 +61,15 @@ WheelHandler {
     readonly property bool coasting: coastAnim.running
     property bool touching: false
     property double lastTouchMs: 0
+    property double touchGestureStartMs: 0
+    // Short rolling window of recent touchpad scroll deltas so a PinchHandler that
+    // activates right after libinput misclassifies the first ~100 ms can undo only
+    // that stray movement without rolling back a deliberate multi-second scroll.
+    property var recentTouchSamples: []
+    // How far the coast after the last touchpad gesture moved the view, so a pinch rolls it
+    // back with the samples. Only the coast adds to it (it stops if anything else moves the
+    // view), so a timeline jump after the scroll is never undone.
+    property real coastDistance: 0
     // Smoothed finger speed in compositor px/s (sign = content direction) and the
     // matching content speed, for the gain and the release fling.
     property real fingerSpeed: 0
@@ -118,6 +134,29 @@ WheelHandler {
         easeAnim.stop()
         coastAnim.stop()
     }
+    function undoRecentTouchpadScroll(windowMs) {
+        stop()
+        const limit = windowMs > 0 ? windowMs : 120
+        const now = Date.now()
+        // Only if the view is still where the scroll (or its coast) left it: a jump made
+        // since (the timeline, a key) is the user's choice, not stray input.
+        if (flickable && recentTouchSamples.length > 0
+                && now - lastTouchMs <= limit
+                && now - touchGestureStartMs <= limit * 2
+                && Math.abs(position() - lastWrittenPosition) <= 0.5) {
+            let rollback = 0
+            for (let i = 0; i < recentTouchSamples.length; ++i) {
+                if (now - recentTouchSamples[i].t <= limit)
+                    rollback += recentTouchSamples[i].dy
+            }
+            rollback += coastDistance
+            if (rollback !== 0)
+                setPosition(position() - rollback)
+        }
+        recentTouchSamples = []
+        coastDistance = 0
+        touching = false
+    }
 
     // Qt Wayland reports continuous scrolling as angleDelta = 12 x the compositor's axis
     // value, unrounded, while pixelDelta is rounded to whole pixels: 0-3 px per event for
@@ -132,7 +171,10 @@ WheelHandler {
         const now = Date.now()
         if (event.phase === Qt.ScrollEnd) {
             // Fingers lifted: coast if they were still moving in the last ~50 ms.
+            // Keep recentTouchSamples: libinput ends the stray scroll right before the
+            // pinch begins, and the samples' own time window bounds the rollback.
             touching = false
+            coastDistance = 0
             let v = now - lastTouchMs < 50 ? touchVelocity : 0
             const carry = carryVelocity
             carryVelocity = 0
@@ -156,8 +198,11 @@ WheelHandler {
         // Qt Wayland sends no ScrollBegin: a gesture starts with its first update.
         if (!touching || now - lastTouchMs > 150) {
             touching = true
+            touchGestureStartMs = now
+            coastDistance = 0
             carryVelocity = coastAnim.running ? coastVelocity : 0
             fingerSpeed = 0
+            recentTouchSamples = []
         } else {
             // Smooth the per-event speed over a few events (they arrive every ~8 ms).
             const inst = finger * 1000 / Math.max(4, Math.min(50, now - lastTouchMs))
@@ -171,7 +216,19 @@ WheelHandler {
         easeAnim.stop()
         coastAnim.stop()
         f.cancelFlick()
-        setPosition(bounded(position() + finger * gain))
+        const before = position()
+        setPosition(bounded(before + finger * gain))
+        lastWrittenPosition = position()
+        const actualDelta = position() - before
+        if (actualDelta !== 0) {
+            let kept = []
+            for (let i = 0; i < recentTouchSamples.length; ++i) {
+                if (now - recentTouchSamples[i].t <= 250)
+                    kept.push(recentTouchSamples[i])
+            }
+            kept.push({ t: now, dy: actualDelta })
+            recentTouchSamples = kept
+        }
     }
 
     onWheel: function(event) { scroll(event) }
@@ -181,6 +238,15 @@ WheelHandler {
         const f = flickable
         if (!f)
             return
+
+        if (emitControlWheel && (event.modifiers & Qt.ControlModifier)) {
+            stop()
+            f.cancelFlick()
+            const pt = scroller.point.scenePosition
+            controlWheel(pt.x, pt.y, event.angleDelta.y, event.pixelDelta.y, event.phase)
+            return
+        }
+        userScroll()
 
         if (event.phase !== Qt.NoScrollPhase) {
             touchpadScroll(event)
@@ -262,8 +328,10 @@ WheelHandler {
             const next = scroller.bounded(scroller.position()
                                       + scroller.coastVelocity * scroller.coastTauMs / 1000 * (1 - decay))
             scroller.coastVelocity *= decay
+            const before = scroller.position()
             scroller.setPosition(next)
             const pos = scroller.position()
+            scroller.coastDistance += pos - before
             scroller.lastWrittenPosition = pos
             if ((scroller.coastVelocity < 0 && pos <= scroller.minimum())
                     || (scroller.coastVelocity > 0 && pos >= scroller.maximum())
