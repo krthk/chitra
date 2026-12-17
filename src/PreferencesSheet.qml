@@ -53,6 +53,16 @@ Item {
                 section: "icloud",
                 title: qsTr("Allow changes to iCloud"),
                 help: qsTr("Favorite photos, move them to Recently Deleted and add new ones. Off by default.")
+            },
+            "drag.format": {
+                section: "sharing",
+                title: qsTr("File handed over when dragging a photo out"),
+                help: qsTr("Automatic gives other apps the original when browsers and chat apps accept it (JPEG, PNG, GIF, WebP), else a JPEG. JPEG always hands over a JPEG with your edits. Original always hands over the original file, without edits. Videos are always handed over as they are."),
+                choiceLabels: {
+                    "auto": qsTr("Automatic"),
+                    "jpeg": qsTr("JPEG"),
+                    "original": qsTr("Original")
+                }
             }
         }
     }
@@ -60,7 +70,8 @@ Item {
         const _lang = root.languageKey
         return [
             { id: "storage", title: qsTr("Storage") },
-            { id: "icloud", title: qsTr("iCloud") }
+            { id: "icloud", title: qsTr("iCloud") },
+            { id: "sharing", title: qsTr("Sharing") }
         ]
     }
     property int sectionIndex: 0
@@ -153,6 +164,37 @@ Item {
                 color: toggle.on ? (root.themeObj ? root.themeObj.accentForeground : "black") : root.muted
                 Behavior on x { NumberAnimation { duration: 90 } }
             }
+        }
+    }
+
+    // One option of a Choice setting, drawn like SheetButton but marked when it is the value.
+    component ChoiceOption: AbstractButton {
+        id: option
+        property bool chosen: false
+        focusPolicy: Qt.StrongFocus
+        implicitHeight: 30
+        implicitWidth: optionLabel.implicitWidth + 24
+        Accessible.role: Accessible.RadioButton
+        Accessible.name: text
+        Accessible.checkable: true
+        Accessible.checked: chosen
+        Keys.onReturnPressed: clicked()
+        Keys.onEnterPressed: clicked()
+        background: Rectangle {
+            radius: Math.min(6, root.cornerRadius)
+            color: option.chosen ? root.accent : (option.down ? root.line : "transparent")
+            opacity: option.enabled ? 1 : 0.5
+            border.width: option.activeFocus ? 2 : 1
+            border.color: option.activeFocus ? root.fg : (option.chosen ? root.accent : root.line)
+        }
+        contentItem: Label {
+            id: optionLabel
+            text: option.text
+            color: option.chosen && root.themeObj ? root.themeObj.accentForeground : root.fg
+            font: option.font
+            textFormat: Text.PlainText
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
         }
     }
 
@@ -327,6 +369,8 @@ Item {
                             function focusControl() {
                                 if (row.setting.type === "bool")
                                     boolToggle.forceActiveFocus()
+                                else if (row.setting.type === "choice")
+                                    choiceRow.focusCurrent()
                                 else if (autoToggle.visible)
                                     autoToggle.forceActiveFocus()
                                 else
@@ -355,7 +399,12 @@ Item {
                                     text: qsTr("Reset")
                                     Accessible.name: qsTr("Reset %1 to its default").arg(row.shown.title)
                                     onClicked: {
-                                        row.focusControl() // this button goes with the reset
+                                        // This button goes with the reset: the focus moves to the control, which
+                                        // for a choice is the option the reset will choose.
+                                        if (row.setting.type === "choice")
+                                            choiceRow.focusValue(row.setting.defaultValue)
+                                        else
+                                            row.focusControl()
                                         root.backendRef.setSetting(row.modelData, null)
                                     }
                                 }
@@ -425,6 +474,55 @@ Item {
                                     text: row.shown.unit || ""
                                     color: root.muted
                                     font.pixelSize: 13
+                                }
+                            }
+
+                            // A choice's options in their own line, so long labels wrap, not clip.
+                            // Left and Right move through them in reading order (mirrored in RTL),
+                            // choosing as they go, like a radio group.
+                            Flow {
+                                id: choiceRow
+                                objectName: "settingChoice_" + row.modelData
+                                visible: row.setting.type === "choice"
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Accessible.role: Accessible.Grouping
+                                Accessible.name: row.shown.title
+
+                                // The option holding value, or the first.
+                                function focusValue(value: var) {
+                                    for (let i = 0; i < choiceOptions.count; ++i) {
+                                        if ((row.setting.choices || [])[i] === value) {
+                                            choiceOptions.itemAt(i).forceActiveFocus()
+                                            return
+                                        }
+                                    }
+                                    choiceOptions.itemAt(0).forceActiveFocus()
+                                }
+                                function focusCurrent() { focusValue(row.setting.value) }
+                                function step(from: int, delta: int) {
+                                    const next = from + delta
+                                    if (next < 0 || next >= choiceOptions.count)
+                                        return
+                                    const item = choiceOptions.itemAt(next)
+                                    item.forceActiveFocus()
+                                    item.clicked()
+                                }
+
+                                Repeater {
+                                    id: choiceOptions
+                                    model: row.setting.choices || []
+                                    delegate: ChoiceOption {
+                                        required property string modelData
+                                        required property int index
+                                        objectName: "settingChoice_" + row.modelData + "_" + modelData
+                                        text: (row.shown.choiceLabels || {})[modelData] || modelData
+                                        chosen: row.setting.value === modelData
+                                        enabled: !row.locked
+                                        onClicked: root.backendRef.setSetting(row.modelData, modelData)
+                                        Keys.onLeftPressed: choiceRow.step(index, root.rightToLeft ? 1 : -1)
+                                        Keys.onRightPressed: choiceRow.step(index, root.rightToLeft ? -1 : 1)
+                                    }
                                 }
                             }
 

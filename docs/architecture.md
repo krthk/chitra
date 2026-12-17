@@ -634,7 +634,9 @@ sidecar stops, photos still downloading count as failed, so an export never wait
 Drag-out hands other apps a file they can use, not necessarily the original: HEIC, RAW,
 edited photos and Live Photo stills go out as iCloud's display JPEG (the viewer's image,
 with edits) named `<name>.jpg`; unedited JPEG/PNG/GIF/WebP photos as their original; videos
-as the cached original, else the playback copy. Linux has no file promises (XDS is X11-only
+as the cached original, else the playback copy. The `drag.format` setting (#283) changes the
+photo part: `jpeg` sends the display JPEG for every photo, `original` the original file under
+its own name (a missing one downloads like any other); videos are unaffected. Linux has no file promises (XDS is X11-only
 and ignored by browsers), so the system drag starts only once every file is on disk; until
 then an in-window placeholder follows the pointer and the busy cursor follows it outside.
 Releasing early keeps the downloads going and says to drag again. Staged batches live under

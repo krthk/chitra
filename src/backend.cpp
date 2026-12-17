@@ -3207,8 +3207,9 @@ void Backend::beginDragOut(int flatIndex, const QColor &accent, const QColor &ac
     QVector<dragout::Source> sources;
     QHash<QString, int> pending;
     sources.reserve(assets.size());
+    const dragout::Format format = dragout::formatFromSetting(m_config.value(QStringLiteral("drag.format")).toString());
     for (const LightAsset &a : std::as_const(assets)) {
-        sources.push_back(dragout::resolveSource(a, m_cache));
+        sources.push_back(dragout::resolveSource(a, m_cache, format));
         if (sources.last().path.isEmpty())
             pending.insert(a.compositeKey(), int(sources.size()) - 1);
     }
@@ -3625,7 +3626,10 @@ QVariantList Backend::settings() const {
         const bool locked = setting.env && !qEnvironmentVariable(setting.env).trimmed().isEmpty();
         out << QVariantMap{
             {QStringLiteral("id"), setting.id},
-            {QStringLiteral("type"), setting.type == config::Type::Bool ? QStringLiteral("bool") : QStringLiteral("number")},
+            {QStringLiteral("type"), setting.type == config::Type::Bool     ? QStringLiteral("bool")
+                                     : setting.type == config::Type::Choice ? QStringLiteral("choice")
+                                                                            : QStringLiteral("number")},
+            {QStringLiteral("choices"), setting.choices},
             {QStringLiteral("value"), m_config.value(setting.id)},
             {QStringLiteral("defaultValue"), setting.defaultValue},
             {QStringLiteral("min"), setting.min},
@@ -3651,8 +3655,11 @@ void Backend::setSetting(const QString &id, const QVariant &value) {
         return;
     }
     const QVariant requested = reset ? setting->defaultValue : value;
-    const QVariant wanted = setting->type == config::Type::Bool ? QVariant(requested.toBool())
-                                                                 : QVariant(requested.toDouble());
+    if (setting->type == config::Type::Choice && !setting->choices.contains(requested.toString()))
+        return;
+    const QVariant wanted = setting->type == config::Type::Bool     ? QVariant(requested.toBool())
+                            : setting->type == config::Type::Choice ? QVariant(requested.toString())
+                                                                    : QVariant(requested.toDouble());
     if (!reset && wanted == m_config.value(id))
         return;
     saveSetting(id, wanted == setting->defaultValue ? QVariant() : wanted);

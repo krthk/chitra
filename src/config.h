@@ -22,7 +22,8 @@
 
 namespace chitra::config {
 
-enum class Type { Bool, Number };
+// Choice: one of a fixed list of words, written as a string in config.toml.
+enum class Type { Bool, Number, Choice };
 
 struct Setting {
     QString id; // "table.key", as written in config.toml
@@ -32,6 +33,7 @@ struct Setting {
     const char *env = nullptr; // overrides the file when set
     bool live = false; // applies as soon as it changes; otherwise at the next start
     const char *help = nullptr; // one sentence, printed above the setting by defaultsText()
+    QStringList choices; // Choice only: the valid values; defaultValue is one of them
 };
 
 const QVector<Setting> &schema();
