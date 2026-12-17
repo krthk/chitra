@@ -13,7 +13,9 @@ IDs such as `F1.1` stay in issue titles so older commits and docs still resolve.
 1. Take the most urgent open issue (`gh issue list --label P0`, then `P1`, …; P0 is
    most urgent, see the [priority model](issues.md#priority-p0p4-and-future))
    that isn't assigned or claimed by an open branch/worktree. Until the backlog is
-   re-triaged, an older label may still show its roadmap stage (Q32).
+   re-triaged, an older label may still show its roadmap stage (Q32), so read each
+   candidate's body for impact and release-blocking status before treating a P0 or P1
+   as urgent, and say so on the issue if you re-triage it.
 2. Skip issues labelled `needs-decision` until the owner decides. Never build
    anything listed under [Parked & dropped](#parked--dropped) or [Non-goals](#non-goals-to-prevent-bloat).
 3. Read the library model and performance constitution below before writing code.
