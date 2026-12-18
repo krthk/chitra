@@ -6119,8 +6119,10 @@ private slots:
             }
             return names;
         };
+        // named() sees only visual items, so the MediaPlayer is tracked by pointer instead.
+        QPointer<QObject> player;
         auto released = [&] {
-            return !named(ui.root, "mediaPlayer") && !named(ui.root, "videoPlayerView")
+            return player.isNull() && !named(ui.root, "videoPlayerView")
                 && !named(ui.root, "videoPlayerLoader")->property("item").value<QObject *>()
                 && !named(ui.root, "videoPlayerLoader")->property("active").toBool();
         };
@@ -6138,6 +6140,8 @@ private slots:
             QTRY_VERIFY(loader->property("active").toBool());
             QQuickItem *view = nullptr;
             QTRY_VERIFY((view = named(ui.root, "videoPlayerView")) != nullptr);
+            player = view->findChild<QObject *>("mediaPlayer");
+            QVERIFY(player);
             QTRY_VERIFY_WITH_TIMEOUT(view->property("playing").toBool(), 5000);
             QTRY_VERIFY_WITH_TIMEOUT(view->property("positionMs").toInt() > 0, 5000);
         };
