@@ -27,6 +27,7 @@ Item {
     signal openYearRequested(int year)
     signal openMonthRequested(int year, int month)
     signal activeDateChanged(int year, int month, string label)
+    signal userScroll()
     signal controlWheelRequested(real sceneX, real sceneY, real angleY, real pixelY, int phase)
 
     readonly property var monthCardMetrics: backendRef
@@ -440,6 +441,7 @@ Item {
         maximumFlickVelocity: 11000
         flickDeceleration: 2400
         model: root.granularity === "years" ? root.packedYearRows : []
+        onDraggingChanged: if (dragging) root.userScroll()
         onContentYChanged: root.syncActiveFromView()
         onCountChanged: root.syncActiveFromView()
         onMovementStarted: root.pinnedActiveYear = 0
@@ -450,7 +452,10 @@ Item {
             emitControlWheel: true
             // The user scrolling hands the active year back to the view; jumps and repacks
             // position the list directly and keep the pin.
-            onUserScroll: root.pinnedActiveYear = 0
+            onUserScroll: {
+                root.pinnedActiveYear = 0
+                root.userScroll()
+            }
             onControlWheel: function(sceneX, sceneY, angleY, pixelY, phase) {
                 root.controlWheelRequested(sceneX, sceneY, angleY, pixelY, phase)
             }
@@ -663,6 +668,7 @@ Item {
         maximumFlickVelocity: 11000
         flickDeceleration: 2400
         model: root.granularity === "months" ? root.packedMonthRows : []
+        onDraggingChanged: if (dragging) root.userScroll()
         onContentYChanged: root.syncActiveFromView()
         onCountChanged: root.syncActiveFromView()
         onMovementStarted: root.pinnedActiveMonth = 0
@@ -671,7 +677,10 @@ Item {
             id: monthsWheelScroller
             flickable: monthsList
             emitControlWheel: true
-            onUserScroll: root.pinnedActiveMonth = 0
+            onUserScroll: {
+                root.pinnedActiveMonth = 0
+                root.userScroll()
+            }
             onControlWheel: function(sceneX, sceneY, angleY, pixelY, phase) {
                 root.controlWheelRequested(sceneX, sceneY, angleY, pixelY, phase)
             }

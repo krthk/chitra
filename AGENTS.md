@@ -333,7 +333,7 @@ handed to you by another agent):
    without waiting to be asked, then see its CI through to green.
    Inspect PR review comments while CI runs and before handing off (e.g.
    `gh pr view <pr> --json reviews,comments` and
-   `gh api repos/{owner}/{repo}/pulls/<pr>/comments`). Apply
+   `gh api --paginate repos/{owner}/{repo}/pulls/<pr>/comments`, every page). Apply
    [Finish and converge](#finish-and-converge): evaluate findings on their
    substance, batch necessary fixes with regression coverage, and verify the
    resulting head. Explain substantive deferrals or disagreements in the thread

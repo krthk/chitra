@@ -245,6 +245,12 @@ else:
         self.assertEqual(qa.step_timeout("desktop-ui-tests", 180), 360)
         self.assertEqual(qa.step_timeout("install", 180), 180)
 
+    def test_whole_run_budget_covers_serial_suites(self):
+        # Include the remaining suites while retaining the per-suite hang guard.
+        completed_and_remaining = [47, 149, 117, 21, 1, 4, 25, 1, 3, 12, 4, 1]
+        self.assertGreater(qa.step_timeout("tests", qa.suite_timeout("pr")), sum(completed_and_remaining))
+        self.assertEqual(qa.suite_timeout("pr"), 180)  # individual hang detection stays intact
+
     def test_no_test_overrides_the_profile_time_limit(self):
         # A TIMEOUT property beats ctest --timeout: it capped the release matrix at 180 s, not 600 (#95).
         self.assertNotRegex((ROOT / "CMakeLists.txt").read_text(), r"TIMEOUT \d")
