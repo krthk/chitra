@@ -96,6 +96,16 @@ QQuickItem *findItem(QQuickItem *root, const std::function<bool(QQuickItem *)> &
     return nullptr;
 }
 
+void collectNamed(QQuickItem *root, const QString &name, QList<QPointer<QQuickItem>> &out) {
+    if (!root)
+        return;
+    if (root->objectName() == name)
+        out.append(root);
+    const auto children = root->childItems();
+    for (QQuickItem *child : children)
+        collectNamed(child, name, out);
+}
+
 QQuickItem *named(QQuickItem *root, const QString &name) {
     return findItem(root, [&](QQuickItem *i) { return i->objectName() == name; });
 }
@@ -13618,6 +13628,60 @@ private slots:
         QTRY_VERIFY(gridList->property("contentY").toReal() > beforePlainWheel + 50.0);
         QCOMPARE(resets.count(), 0);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #367: a column change used to rebuild every tile of every live row (an integer
+    // Repeater model), stalling the window and blanking the thumbnails. Tiles now survive.
+    void gridZoomKeepsTileItemsAcrossColumnChanges() {
+        UiHarness ui;
+        QVERIFY(ui.init("grid-zoom-tile-reuse", "en", false, seedMultiYearCatalog));
+        auto *gridArea = named(ui.root, "gridArea");
+        auto *gridList = named(ui.root, "gridList");
+        QVERIFY(gridArea && gridList);
+        chitra::PhotoRowModel *model = ui.backend->rowModel();
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0") != nullptr);
+        QTRY_VERIFY(!gridArea->property("zoomBusy").toBool());
+        const int cols = gridArea->property("computedColumns").toInt();
+        QCOMPARE(model->tileSlots()->rowCount(), cols);
+
+        QList<QPointer<QQuickItem>> before;
+        collectNamed(gridList, "tileThumbnail", before);
+        QVERIFY(before.size() >= cols);
+
+        // Zoom out one step: more columns. Every existing tile is kept.
+        pressChar(ui.window, '-');
+        QTRY_VERIFY(gridArea->property("computedColumns").toInt() > cols);
+        const int moreCols = gridArea->property("computedColumns").toInt();
+        QCOMPARE(model->tileSlots()->rowCount(), moreCols);
+        QTRY_VERIFY(!gridArea->property("zoomBusy").toBool());
+        // The ListView may still let go of a row as the view re-anchors; the old code
+        // lost every tile.
+        int gone = 0;
+        for (const auto &tile : before)
+            gone += tile ? 0 : 1;
+        QVERIFY2(gone * 4 <= before.size(),
+                 qPrintable(QString("a zoom-out step recreated %1 of %2 tiles").arg(gone).arg(before.size())));
+        QList<QPointer<QQuickItem>> afterOut;
+        collectNamed(gridList, "tileThumbnail", afterOut);
+        QSet<QQuickItem *> known;
+        for (const auto &tile : afterOut)
+            known.insert(tile.data());
+
+        // Zoom back in: tiles are reused, and the spare slots stay for the way back out.
+        pressChar(ui.window, '+');
+        QTRY_COMPARE(gridArea->property("computedColumns").toInt(), cols);
+        QCOMPARE(model->tileSlots()->rowCount(), moreCols);
+        QList<QPointer<QQuickItem>> afterIn;
+        collectNamed(gridList, "tileThumbnail", afterIn);
+        int created = 0;
+        for (const auto &tile : afterIn)
+            created += known.contains(tile.data()) ? 0 : 1;
+        QVERIFY2(created * 4 <= afterIn.size(),
+                 qPrintable(QString("a zoom-in step created %1 of %2 tiles").arg(created).arg(afterIn.size())));
+        ui.verifyTileRenderedColor("icloud|2026-12-0", isGreenPixel, "first tile after zooming out and back");
+
+        // Once the zoom has rested, the spare slots go.
+        QTRY_COMPARE_WITH_TIMEOUT(model->tileSlots()->rowCount(), cols, 6000);
     }
 
     void gridZoomGestureHandoffAndModeMemory() {

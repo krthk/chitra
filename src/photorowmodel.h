@@ -32,9 +32,25 @@ struct AssetLocator {
     bool isValid() const { return !key.isEmpty(); }
 };
 
+// The tile slots every grid row shares: one empty row per slot. A row's Repeater creates
+// one tile per slot, so a column change inserts or removes only the slots that differ and
+// keeps every other tile item (an integer Repeater model rebuilds them all).
+class TileSlotModel : public QAbstractListModel {
+    Q_OBJECT
+public:
+    using QAbstractListModel::QAbstractListModel;
+    int rowCount(const QModelIndex &parent = QModelIndex()) const override { return parent.isValid() ? 0 : m_count; }
+    QVariant data(const QModelIndex &, int) const override { return {}; }
+    void setCount(int count);
+
+private:
+    int m_count = 0;
+};
+
 class PhotoRowModel : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(int columns READ columns WRITE setColumns NOTIFY columnsChanged)
+    Q_PROPERTY(QAbstractItemModel *tileSlots READ tileSlots CONSTANT)
     Q_PROPERTY(bool denseMode READ denseMode WRITE setDenseMode NOTIFY denseModeChanged)
     Q_PROPERTY(int totalAssets READ totalAssets NOTIFY assetsChanged)
     Q_PROPERTY(QVariantList dateBuckets READ dateBuckets NOTIFY assetsChanged)
@@ -76,6 +92,10 @@ public:
 
     int columns() const { return m_columns; }
     void setColumns(int cols);
+    // At least `columns` slots: zooming in keeps the spare ones (hidden) so zooming back
+    // out reuses their tiles, until trimTileSlots() drops them once the zoom has settled.
+    QAbstractItemModel *tileSlots() { return &m_tileSlots; }
+    Q_INVOKABLE void trimTileSlots() { m_tileSlots.setCount(m_columns); }
 
     bool denseMode() const { return m_denseMode; }
     void setDenseMode(bool dense);
@@ -212,6 +232,7 @@ private:
     mutable QHash<int, QString> m_monthLabelCache;
     mutable QHash<int, QString> m_fullMonthLabelCache;
     int m_columns = 5;
+    TileSlotModel m_tileSlots;
     bool m_denseMode = false;
     qint64 m_newCutoffEpochMs = 0;
     // Only one write can be in flight. Keep its override outside the immutable snapshot.

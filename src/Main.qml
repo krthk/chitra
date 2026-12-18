@@ -3173,6 +3173,18 @@ ApplicationWindow {
                                         gridArea.settledDecodePixels = gridArea.targetDecodePixels
                                 }
                             }
+                            // Zooming in leaves spare (hidden) tile slots so zooming back out
+                            // reuses them; drop them once the zoom has rested.
+                            Timer {
+                                id: slotTrimTimer
+                                interval: 2000
+                                onTriggered: {
+                                    if (gridArea.zoomBusy)
+                                        restart()
+                                    else
+                                        backend.rowModel.trimTileSlots()
+                                }
+                            }
                             Timer {
                                 id: zoomHudTimer
                                 interval: 1350
@@ -3397,6 +3409,7 @@ ApplicationWindow {
                                 const zoomAnchor = pendingZoomAnchor
                                 const anchor = zoomAnchor ? zoomAnchor : viewAnchor()
                                 backend.rowModel.columns = computedColumns
+                                slotTrimTimer.restart()
                                 if (zoomAnchor) {
                                     restoreFocalAnchor(zoomAnchor)
                                     // Row heights follow tileSize, whose binding can update after this
@@ -3425,6 +3438,7 @@ ApplicationWindow {
                                     lastGridMode = "all"
                                 settledDecodePixels = targetDecodePixels
                                 backend.rowModel.columns = computedColumns
+                                backend.rowModel.trimTileSlots()
                                 Qt.callLater(gridArea.updateActiveMonth)
                                 Qt.callLater(gridArea.reportThumbnailViewport)
                             }
@@ -3534,8 +3548,10 @@ ApplicationWindow {
                                         spacing: gridArea.tileGap
                                         height: gridArea.tileSize
 
+                                        // Shared slots, not a column count: a column change then
+                                        // creates or destroys only the tiles that differ (#367).
                                         Repeater {
-                                            model: gridArea.computedColumns
+                                            model: backend.rowModel.tileSlots
 
                                             delegate: Rectangle {
                                                 id: tile
