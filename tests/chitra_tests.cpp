@@ -10406,6 +10406,11 @@ private slots:
         QCOMPARE(chitra::sanitizeExportFilename(".bashrc", "asset-1"), QString("bashrc"));
         QCOMPARE(chitra::sanitizeExportFilename("...secret.jpg", "asset-1"), QString("secret.jpg"));
         QCOMPARE(chitra::sanitizeExportFilename("...", "asset-1"), QString("asset-1.jpg"));
+        // Longer than a file system takes: cut between characters, extension kept.
+        const QString cut = chitra::sanitizeExportFilename(QString::fromUtf8("🏔").repeated(100) + ".HEIC", "asset-1");
+        QVERIFY(cut.toUtf8().size() <= 240 && cut.toUtf8().size() > 230);
+        QCOMPARE(cut, QString::fromUtf8("🏔").repeated((cut.size() - 5) / 2) + ".HEIC");
+        QVERIFY(chitra::sanitizeExportFilename("a." + QString(400, 'x'), "asset-1").size() <= 240);
     }
 
     void nonOmarchyFallbackCliFlagsAndSidecarMissing() {
