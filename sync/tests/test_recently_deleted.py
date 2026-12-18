@@ -172,6 +172,41 @@ class RecentlyDeletedTests(unittest.TestCase):
         self.sync_once(zone)
         self.assertEqual(sum(1 for v in self.rows().values() if v[0] == 0), 31)
 
+    def test_an_album_change_alone_also_has_the_zone_listed_again(self) -> None:
+        zone = FakeZone(count=10)
+        zone.soft_delete([3, 4])
+        self.sync_once(zone)
+        with zone.lock:
+            zone.trashed.remove(3)  # expired, and no delta says so
+            zone.changes.append(("ALBUM-1", "CPLAlbum", False))
+        self.sync_once(zone)
+        self.assertEqual(self.shown(), {zone.asset_name(4)})
+
+    def test_an_index_behind_a_restore_cannot_take_the_restored_photo_down(self) -> None:
+        zone = FakeZone(count=10)
+        zone.soft_delete([3, 4])
+        self.sync_once(zone)
+        zone.restore([3])
+        with zone.lock:
+            zone.trashed.insert(0, 3)  # the index has not caught up with the restore
+            zone.deleted_index_behind.add(3)
+        logs: list[str] = []
+        self.sync_once(zone, logs=logs)
+        self.assertEqual(self.rows()[zone.asset_name(3)][0], 0)
+        self.assertTrue(any("it lists a photo this sync reported live" in line for line in logs), logs)
+        conn = sqlite3.connect(str(self.db))
+        try:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM pending_deletions").fetchone()[0], 0)
+        finally:
+            conn.close()
+
+        with zone.lock:
+            zone.trashed.remove(3)
+            zone.deleted_index_behind.clear()
+        self.sync_once(zone)  # the listing is still owed, and now agrees
+        self.assertEqual(self.rows()[zone.asset_name(3)][:2], (0, 0))
+        self.assertEqual(self.shown(), {zone.asset_name(4)})
+
     def test_a_confirmed_delete_is_shown_at_once(self) -> None:
         zone = FakeZone(count=5)
         self.sync_once(zone)

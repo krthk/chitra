@@ -72,10 +72,10 @@ QString libraryCountSql(const QString &key, const QString &indexHint, const QStr
 }
 
 // Which rows a view is made of: live photos that aren't hidden, or (Recently Deleted) the
-// deleted ones iCloud still holds. prefix is the assets table alias ("a." or empty).
+// deleted ones iCloud still holds. Hidden photos stay out of both: no view shows them yet. prefix is the assets table alias ("a." or empty).
 QString visibleSql(const CatalogFilter &filter, QLatin1String prefix) {
     if (filter.deletedOnly)
-        return QStringLiteral("%1in_recently_deleted != 0 AND %1is_deleted = 1").arg(prefix);
+        return QStringLiteral("%1in_recently_deleted != 0 AND %1is_deleted = 1 AND %1is_hidden = 0").arg(prefix);
     return QStringLiteral("%1is_deleted = 0 AND %1is_hidden = 0").arg(prefix);
 }
 
@@ -693,7 +693,7 @@ QHash<QString, qint64> CatalogDb::loadDeletedExpiry() const {
     sqlite3_stmt *stmt = nullptr;
     if (!m_db || sqlite3_prepare_v2(m_db,
             "SELECT source_id, asset_id, expunge_epoch_ms FROM assets INDEXED BY idx_assets_recently_deleted "
-            "WHERE in_recently_deleted != 0 AND is_deleted = 1 AND expunge_epoch_ms > 0;",
+            "WHERE in_recently_deleted != 0 AND is_deleted = 1 AND is_hidden = 0 AND expunge_epoch_ms > 0;",
             -1, &stmt, nullptr) != SQLITE_OK)
         return out;
     while (sqlite3_step(stmt) == SQLITE_ROW)

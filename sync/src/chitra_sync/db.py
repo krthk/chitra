@@ -760,11 +760,9 @@ class SyncDatabase:
         """
         batch = [r for r in rows if r.asset_id and r.zone_name == zone_name and r.is_deleted]
         listed = [r.asset_id for r in batch]
-        changed = 0
-        for start in range(0, len(batch), TOMBSTONE_TXN_ROWS):
-            changed += sum(self.upsert_asset_batch(batch[start : start + TOMBSTONE_TXN_ROWS], source_id=source_id))
-            if len(batch) > TOMBSTONE_TXN_ROWS:
-                self.pace_bulk_write()
+        # One transaction, whatever its size: a write that fails partway must not leave part
+        # of a wave recorded, for settle_deletions() to find within the limit.
+        changed = sum(self.upsert_asset_batch(batch, source_id=source_id))
         with self._write() as cur:
             cur.execute(
                 "UPDATE assets SET in_recently_deleted = 0 "

@@ -6,6 +6,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from chitra_sync import deleted_probe as probe
 from chitra_sync.probe import _discover_libraries
@@ -66,6 +67,22 @@ class DeletedProbeTests(unittest.TestCase):
         for secret in ("SECRET", "1800000000000", "2027", "PrimarySync", "SharedSync", "_owner", "tok-"):
             self.assertNotIn(secret, text)
         self.assertEqual(json.loads(text)["writes"], "none")
+
+    def test_a_probe_that_cannot_start_names_the_error_and_nothing_else(self) -> None:
+        def no_session(_dir: Path) -> dict:
+            raise FileNotFoundError(2, "No such file", "SECRET/place/session")
+
+        out = Path(self._tmp.name) / "stopped.json"
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(probe.main(["--report", str(out)], env={}, open_libraries_fn=no_session), 1)
+        report = json.loads(out.read_text())
+        self.assertEqual((report["ok"], report["stopped"]), (False, "FileNotFoundError"))
+        self.assertNotIn("SECRET", out.read_text())
+
+    def test_a_check_that_fails_after_the_first_page_fails_the_probe(self) -> None:
+        zones = {"personal": {"index_answers": "yes", "has_records": "yes", "lookup_error": "503"}}
+        with patch.object(probe, "probe_zone", lambda lib, now: zones["personal"]):
+            self.assertFalse(probe.run({"root": object()}, NOW_MS)["ok"])
 
     def test_it_refuses_in_ci_and_offline(self) -> None:
         for var in ("CI", "CHITRA_OFFLINE"):

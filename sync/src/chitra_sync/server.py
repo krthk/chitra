@@ -931,6 +931,9 @@ class SyncServer:
         # Cleared before the next sync, whose fresh server reads are authoritative.
         self._favorite_overrides: dict[tuple[str, str], bool] = {}
         self._deleted_overrides: set[tuple[str, str]] = set()
+        # Photos this sync's deltas reported live, per zone: a Recently Deleted index that
+        # still lists one is behind, and its listing waits for the next sync (#24).
+        self._live_in_delta: dict[str, set[str]] = {}
         self._favorite_sync_active = False
         self._sync_thread: threading.Thread | None = None
         # `sync_stop` (the UI's Pause Sync) ends the running sync at its next checkpoint
@@ -2238,6 +2241,7 @@ class SyncServer:
             self._favorite_sync_active = True
             self._favorite_overrides.clear()
             self._deleted_overrides.clear()
+        self._live_in_delta.clear()
         try:
             # Before the first request: a sign-in during this sync opens a newer session.
             self._sync_session = self._current_session()
@@ -2519,6 +2523,7 @@ class SyncServer:
                     stats["upserted"] += u
                     stats["deleted"] += d
                     self._note_catalog_change(u, 0, d)
+                self._live_in_delta.setdefault(zone_name, set()).update(r.asset_id for r in rows if not r.is_deleted)
                 for row in rows:
                     if not row.is_deleted and not row.is_hidden:
                         eager.append((row.capture_epoch_ms, row.asset_id))
@@ -2572,6 +2577,7 @@ class SyncServer:
                             USER_ALBUMS_SYNC_SENTINEL, sync_token=None, total_remote_count=0,
                             initial_crawl_done=False,
                         )
+                        self._recently_deleted_stale(zone_name)  # any change in the zone
                     albums_dirty = True
                     continue
                 if deleted:
@@ -2702,6 +2708,11 @@ class SyncServer:
             except Exception:
                 pass
         if self._sync_stopping():  # paused during the last request: an interrupted listing
+            return
+        if not self._live_in_delta.get(zone_name, set()).isdisjoint(rows):
+            # The index is behind a restore: recording it would take a live photo down.
+            self._log(f"Recently Deleted listing failed for {zone_name}; nothing changed: "
+                      "it lists a photo this sync reported live")
             return
         with self._favorite_lock:
             keep = [aid for zone, aid in self._deleted_overrides if zone == zone_name]

@@ -30,7 +30,7 @@ from pyicloud.common.cloudkit.models import CKZoneIDReq
 from pyicloud.services.photos.constants import DirectionEnum, ListTypeEnum
 from pyicloud.services.photos.queries import list_query
 
-from .redact import RedactingTextIO, redact_text
+from .redact import RedactingTextIO
 
 SAMPLE = 20  # records looked at per zone
 # iCloud keeps a deleted photo 30 days, "up to 40" by Apple's own wording.
@@ -112,7 +112,15 @@ def probe_zone(lib: Any, now_ms: float) -> dict[str, Any]:
     out["dateExpunged_29_to_41_days_after_last_change"] = _all([KEPT_DAYS[0] <= g <= KEPT_DAYS[1] for g in gaps])
     out["dateExpunged_within_a_day_of_last_change"] = _all([abs(g) <= 1 for g in gaps])
     out["sorted_by_dateExpunged_ascending"] = _all([known == sorted(known)] if len(known) > 1 else [])
-    out["thumbnail_fields_present"] = _all([all(_field_type(r, f) for f in THUMB_FIELDS) for r in assets])
+    # An unedited photo's thumbnail is on its CPLMaster; an edited one's on the asset.
+    by_name = {r.recordName: r for r in masters}
+
+    def has_thumbnail(asset: Any) -> bool:
+        ref = _value(asset, "masterRef")
+        master = by_name.get(getattr(ref, "recordName", None))
+        return any(all(_field_type(r, f) for f in THUMB_FIELDS) for r in (asset, master) if r is not None)
+
+    out["thumbnail_fields_present"] = _all([has_thumbnail(r) for r in assets])
 
     try:  # paging by rank: a page starting past the first one's records differs from it
         later = [r for r in page(len(assets)) if getattr(r, "recordType", None) == "CPLAsset"]
@@ -145,7 +153,9 @@ def run(libraries: dict[str, Any], now_ms: float) -> dict[str, Any]:
             label = f"shared-library-{shared}"
         zones[label] = probe_zone(lib, now_ms)
     return {"probe": "recently-deleted", "issue": 24, "writes": "none",
-            "ok": bool(zones) and all(z["index_answers"] == "yes" for z in zones.values()), "zones": zones}
+            "ok": bool(zones) and all(z["index_answers"] == "yes" and not any(k.endswith("_error") for k in z)
+                                      for z in zones.values()),
+            "zones": zones}
 
 
 def open_libraries(session_dir: Path, *, service_factory: Callable[..., Any] | None = None) -> dict[str, Any]:
@@ -186,7 +196,7 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             report = run(libraries, dt.datetime.now(dt.timezone.utc).timestamp() * 1000)
         except Exception as exc:
             report = {"probe": "recently-deleted", "issue": 24, "writes": "none", "ok": False, "zones": {},
-                      "stopped": redact_text(f"{type(exc).__name__}: {exc}")[:300]}
+                      "stopped": type(exc).__name__}  # never its text: that can hold a path
         text = json.dumps(report, indent=2)
         with os.fdopen(os.open(args.report, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
             out.write(text + "\n")

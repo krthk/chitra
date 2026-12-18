@@ -240,7 +240,10 @@ class FakeDeletedAlbum:
             start = 0 if zone.deleted_index_ignores_rank else offset
             keys = zone.trashed[start : start + page_size]
         for key in keys:
-            yield FakeAsset(zone, key)
+            asset = FakeAsset(zone, key)
+            if key in zone.deleted_index_behind:
+                asset.asset_record["fields"]["isDeleted"] = {"value": 1}
+            yield asset
 
 
 class FakeLibrary:
@@ -311,6 +314,7 @@ class FakeZone:
         self.lookup_names = 0
         self.downloads: list[tuple[str, str]] = []
         self.fault_hook: Callable[[str, int], None] | None = None
+        self.deleted_index_behind: set[int] = set()  # still listed, as deleted, after a restore
         self.deleted_index_ignores_rank = False  # a Recently Deleted index that answers every page alike
         # recordName -> serverErrorCode: lookups return an error entry for these instead.
         self.record_errors: dict[str, str] = {}

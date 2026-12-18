@@ -8596,8 +8596,10 @@ private slots:
         QVERIFY(library.days.size() > 1000);
         QVERIFY(library.favorites > 0 && library.videos > 0 && library.recent > 0 && library.edited > 0);
         QVERIFY(library.geo > 0 && library.kinds.value(0) > 0 && library.kinds.value(1) > 0);
-        QCOMPARE(library.deleted, 113); // every 178th of 20,000; the other deleted photos are gone for good
-        QCOMPARE(library.deletedDays.size(), 113);
+        // Every 178th of 20,000, less the two of them that are hidden; the other deleted photos
+        // are gone for good.
+        QCOMPARE(library.deleted, 111);
+        QCOMPARE(library.deletedDays.size(), 111);
         compare(withShared, library);
         compare(sharedEmpty, library);
 
@@ -10177,6 +10179,7 @@ private slots:
         QVERIFY(execSql(dbPath,
             "UPDATE assets SET is_deleted = 1 WHERE asset_id LIKE 'deleted-%' OR asset_id = 'gone-for-good';"
             "UPDATE assets SET in_recently_deleted = 1 WHERE asset_id LIKE 'deleted-%';"
+            // Hidden photos are in no view yet, deleted or not.
             "UPDATE assets SET is_hidden = 1 WHERE asset_id = 'deleted-hidden';"
             // A date on a photo iCloud no longer lists must not bring it back.
             "UPDATE assets SET expunge_epoch_ms = " + at(12) + " WHERE asset_id IN ('deleted-12-days', 'gone-for-good');"
@@ -10185,13 +10188,13 @@ private slots:
             "UPDATE assets SET expunge_epoch_ms = " + at(1) + " WHERE asset_id = 'deleted-tomorrow';"
             "UPDATE assets SET expunge_epoch_ms = " + at(40) + " WHERE asset_id = 'deleted-40-days';"));
 
-        const QStringList before = {"deleted-40-days", "deleted-tomorrow", "deleted-hidden", "deleted-date-far",
+        const QStringList before = {"deleted-40-days", "deleted-tomorrow", "deleted-date-far",
                                     "deleted-date-past", "deleted-no-date", "deleted-12-days"};
         {
             chitra::Backend backend(opts, new FakeFilePicker);
             QAbstractItemModelTester tester(backend.rowModel(), QAbstractItemModelTester::FailureReportingMode::QtTest);
             QTRY_COMPARE(backend.allCount(), 1);
-            QCOMPARE(backend.deletedCount(), 7);
+            QCOMPARE(backend.deletedCount(), 6);
             // The date is read with the view only: nothing is held for it elsewhere.
             QCOMPARE(backend.deletedDaysLeft("icloud|deleted-12-days"), -1);
 
@@ -10263,9 +10266,9 @@ private slots:
         loader.startUpdate(1, deleted, 0, 0, base, false);
         QVERIFY(loader.waitAndDeliver(10000));
         QVERIFY(messages.first().changed);
-        QCOMPARE(ids(messages.first().snapshot), QStringList({"deleted-40-days", "deleted-tomorrow", "deleted-hidden",
+        QCOMPARE(ids(messages.first().snapshot), QStringList({"deleted-40-days", "deleted-tomorrow",
                                                              "deleted-date-far", "deleted-date-past", "gone-for-good", "live"}));
-        QCOMPARE(messages.first().counts.deleted, 7);
+        QCOMPARE(messages.first().counts.deleted, 6);
         QCOMPARE(messages.first().counts.all, 1);
         QCOMPARE(messages.first().counts.deletedExpiry.value("icloud|live"), at(30).toLongLong());
         QVERIFY(!messages.first().counts.deletedExpiry.contains("icloud|deleted-12-days"));
@@ -10273,7 +10276,7 @@ private slots:
         messages.clear();
         loader.startFullLoad(2, chitra::CatalogFilter(), 0, 0);
         QVERIFY(loader.waitAndDeliver(10000));
-        QCOMPARE(messages.first().counts.deleted, 7);
+        QCOMPARE(messages.first().counts.deleted, 6);
         QVERIFY(messages.first().counts.deletedExpiry.isEmpty());
     }
 
