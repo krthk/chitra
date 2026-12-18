@@ -915,6 +915,14 @@ ApplicationWindow {
         enabled: !win.typing && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
         onActivated: backend.exportCurrentOrSelected()
     }
+    // One photo at a time: each would need a chooser of its own.
+    Shortcut {
+        sequence: "Ctrl+O"
+        autoRepeat: false
+        enabled: !win.typing && (backend.viewerOpen
+                                 || (!win.inMap && !gridArea.isCompressedView && backend.totalCount > 0 && backend.selectedCount <= 1))
+        onActivated: backend.openWith(-1)
+    }
     Shortcut {
         sequences: ["Menu", "Shift+F10"]
         enabled: !win.typing && (backend.viewerOpen || (!win.inMap && !gridArea.isCompressedView && backend.focusedIndex >= 0))
@@ -1070,6 +1078,7 @@ ApplicationWindow {
                     shortcut: "F"
                 },
                 { separator: true },
+                { id: "openWith", text: qsTr("Open with…"), shortcut: "Ctrl+O" },
                 { id: "copy", text: qsTr("Copy"), shortcut: "Ctrl+C" },
                 { id: "export", text: qsTr("Export Original…"), shortcut: "Ctrl+S" },
                 { separator: true },
@@ -1129,6 +1138,7 @@ ApplicationWindow {
                     shortcut: viewerZoom.userZoomed ? "0" : "1"
                 },
                 { separator: true },
+                { id: "openWith", text: qsTr("Open with…"), shortcut: "Ctrl+O" },
                 { id: "copy", text: qsTr("Copy"), shortcut: "Ctrl+C" },
                 { id: "export", text: qsTr("Export Original…"), shortcut: "Ctrl+S" },
                 { separator: true },
@@ -1180,6 +1190,11 @@ ApplicationWindow {
                 viewerZoom.zoomToFit()
             else
                 viewerZoom.zoomActual()
+        } else if (actionId === "openWith") {
+            if (photoContextMenu.contextKind === "viewer")
+                backend.openWith(-1)
+            else if (resolvedIdx >= 0)
+                backend.openWith(resolvedIdx)
         } else if (actionId === "copy") {
             if (photoContextMenu.contextKind === "grid") {
                 if (resolvedIdx >= 0)
@@ -6318,6 +6333,7 @@ ApplicationWindow {
                             { keys: "Ctrl+A", action: qsTr("Select every photo in the view") },
                             { keys: "Ctrl+C", action: qsTr("Copy photo or video to clipboard") },
                             { keys: "Ctrl+S", action: qsTr("Export original photo(s)") },
+                            { keys: "Ctrl+O", action: qsTr("Open photo or video with another app") },
                             { keys: "R", action: qsTr("Refresh library") },
                             { keys: "Shift+R", action: qsTr("Pause or resume library updates") },
                             { keys: "P", action: qsTr("Open or close Places map") },

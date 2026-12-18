@@ -8,6 +8,7 @@
 #include <QDBusMessage>
 #include <QDBusMetaType>
 #include <QDBusObjectPath>
+#include <QDBusUnixFileDescriptor>
 #include <QDBusVirtualObject>
 #include <QDir>
 #include <QDirIterator>
@@ -45,6 +46,7 @@
 
 #include <malloc.h>
 #include <sqlite3.h>
+#include <fcntl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <atomic>
@@ -67,6 +69,7 @@
 #include "catalogdb.h"
 #include "dragout.h"
 #include "gridlayout.h"
+#include "handout.h"
 #include "cli.h"
 #include "datequery.h"
 #include "demo.h"
@@ -253,7 +256,7 @@ public:
     }
 };
 
-// xdg-desktop-portal's FileChooser and Inhibit as a test answers them, on the session bus under
+// xdg-desktop-portal's FileChooser, OpenURI and Inhibit as a test answers them, on the session bus under
 // a name of its own, so no real portal (and no real dialog or inhibition) is ever involved.
 // Until start() there is no portal at all; without a file chooser it answers as
 // xdg-desktop-portal does when no backend for the desktop provides one.
@@ -290,6 +293,20 @@ public:
     uint response = 0; // 0 picked, 1 cancelled
     QStringList uris;
     QList<QDBusMessage> calls;
+
+    // OpenURI.OpenFile (Open with…): what the app chooser was opened for, seen through the file
+    // descriptor as xdg-desktop-portal does. Set the answers before the call.
+    struct Opened {
+        QString path;
+        QByteArray bytes;
+        bool writable = false;
+        QVariantMap options;
+    };
+    bool appChooser = true;
+    QString openError;     // the call itself fails with this message
+    uint openResponse = 0; // 0 an app was chosen, 1 cancelled, 2 something else
+    bool holdOpen = false; // the chooser stays open
+    QList<Opened> opened() const { QMutexLocker lock(&m_mutex); return m_opened; }
 
     // Inhibit calls, answered at once unless holdInhibit (then by answerHeldInhibits), and the
     // request objects closed since. Messages arrive on the bus's thread.
@@ -329,6 +346,33 @@ public:
                 connection.send(message.createReply(QVariant::fromValue(QDBusObjectPath(requestPath(message)))));
             return true;
         }
+        if (message.interface() == QLatin1String("org.freedesktop.portal.OpenURI")) {
+            if (!appChooser || !openError.isEmpty()) {
+                connection.send(appChooser
+                    ? message.createErrorReply(QStringLiteral("org.freedesktop.portal.Error.Failed"), openError)
+                    : message.createErrorReply(QDBusError::UnknownMethod, QStringLiteral("No such interface “OpenURI”")));
+                return true;
+            }
+            const auto fd = message.arguments().value(1).value<QDBusUnixFileDescriptor>();
+            Opened o;
+            o.path = QFile::symLinkTarget(QStringLiteral("/proc/self/fd/%1").arg(fd.fileDescriptor()));
+            o.writable = (::fcntl(fd.fileDescriptor(), F_GETFL) & O_ACCMODE) != O_RDONLY;
+            o.options = qdbus_cast<QVariantMap>(message.arguments().value(2));
+            if (QFile file; file.open(fd.fileDescriptor(), QIODevice::ReadOnly))
+                o.bytes = file.readAll();
+            {
+                QMutexLocker lock(&m_mutex);
+                m_opened << o;
+            }
+            const QString request = requestPath(message);
+            connection.send(message.createReply(QVariant::fromValue(QDBusObjectPath(request))));
+            if (!holdOpen) {
+                connection.send(QDBusMessage::createSignal(request, QStringLiteral("org.freedesktop.portal.Request"),
+                                                           QStringLiteral("Response"))
+                                << openResponse << QVariantMap());
+            }
+            return true;
+        }
         if (message.interface() != QLatin1String("org.freedesktop.portal.FileChooser"))
             return false;
         if (!fileChooser) {
@@ -352,6 +396,7 @@ private:
     QString m_service;
     QDBusConnection m_bus;
     mutable QMutex m_mutex;
+    QList<Opened> m_opened;
     QList<QDBusMessage> m_inhibits;
     QList<QDBusMessage> m_held;
     QStringList m_closed;
@@ -363,6 +408,7 @@ chitra::Backend::Options backendOptions(const QTemporaryDir &dir) {
     opts.cacheDir = dir.filePath("cache");
     opts.sessionDir = dir.filePath("sess");
     opts.configPath = dir.filePath("config/chitra/config.toml");
+    opts.handoutDir = dir.filePath("handout");
     opts.autoStartICloud = false;
     return opts;
 }
@@ -379,6 +425,8 @@ bool writeConfig(const chitra::Backend::Options &opts, const QByteArray &toml) {
 // original on disk already.
 struct ExportHarness {
     QTemporaryDir dir;
+    QString portalService;                      // for Open with…
+    std::function<bool(const QUrl &)> openUrl = [](const QUrl &) { return false; };
     FakeFilePicker picker;
     std::unique_ptr<chitra::Backend> backend;
 
@@ -453,6 +501,10 @@ struct ExportHarness {
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
         opts.syncExecutable = fakeSync;
+        opts.portalService = portalService;
+        opts.openUrl = openUrl;
+        if (!QDir().mkpath(opts.handoutDir))
+            return false;
         backend = std::make_unique<chitra::Backend>(opts, &picker);
         return backend->totalCount() == 7 && waitForAuth("authenticated");
     }
@@ -3216,7 +3268,7 @@ private slots:
             QVERIFY(fixtures::seedAssets(db, "icloud", assets, files));
         }
         chitra::Backend::Options opts = backendOptions(dir);
-        opts.idlePortalService = service;
+        opts.portalService = service;
         FakePortal portal(service);
         QVERIFY(portal.start());
         {
@@ -4411,6 +4463,244 @@ private slots:
         h.exportTo("shared", {4, 6});
         QVERIFY(h.sidecar("ready d"));
         QTRY_COMPARE(filesIn(shared), QStringList({"d.HEIC=original-d", "d_1.HEIC=original-d"}));
+    }
+
+    // #17: copies for other apps are private files of their own under the real name, and are
+    // swept once nobody has touched them for a while. Nothing else in the shared root goes.
+    void handoutCopiesArePrivateAndSweptByAge() {
+        namespace handout = chitra::handout;
+        QTemporaryDir dir(QStringLiteral("/dev/shm/chitra-test-XXXXXX")); // tmpfs: no reflinks to hide a shared inode
+        if (!dir.isValid())
+            QSKIP("needs a writable /dev/shm");
+        const QString root = dir.filePath("root");
+        QVERIFY(QDir().mkpath(root));
+        const QString cached = dir.filePath("ab12.heic");
+        QVERIFY(write(cached, "cached-bytes"));
+        QVERIFY(QFile::setPermissions(cached, QFile::ReadOwner | QFile::WriteOwner | QFile::ReadGroup | QFile::ReadOther));
+
+        QString err;
+        const QString first = handout::create(root, cached, "IMG 1; rm -rf $HOME.HEIC", &err);
+        QVERIFY2(!first.isEmpty(), qPrintable(err));
+        QCOMPARE(QFileInfo(first).fileName(), QString("IMG 1; rm -rf $HOME.HEIC"));
+        QCOMPARE(readFile(first), QByteArray("cached-bytes"));
+        struct stat st{};
+        QCOMPARE(::stat(QFile::encodeName(first).constData(), &st), 0);
+        QCOMPARE(st.st_nlink, nlink_t(1));
+        QCOMPARE(st.st_mode & 0777, mode_t(0600));
+        QCOMPARE(::stat(QFile::encodeName(QFileInfo(first).path()).constData(), &st), 0);
+        QCOMPARE(st.st_mode & 0777, mode_t(0700));
+
+        // The same photo again is another file; changing or deleting one leaves the rest alone.
+        const QString second = handout::create(root, cached, "IMG 1; rm -rf $HOME.HEIC", &err);
+        QVERIFY(second != first);
+        QVERIFY(write(first, "edited"));
+        QVERIFY(QFile::remove(second));
+        QCOMPARE(readFile(cached), QByteArray("cached-bytes"));
+
+        // A JPEG that iCloud named .HEIC opens as what it is.
+        const QString jpeg = dir.filePath("cd34.heic");
+        QVERIFY(write(jpeg, "\xFF\xD8\xFF\xE0jpeg"));
+        const QString renamed = handout::create(root, jpeg, "IMG_2.HEIC", &err);
+        QCOMPARE(QFileInfo(renamed).fileName(), QString("IMG_2.jpg"));
+
+        // A failed copy says why and leaves nothing.
+        const auto count = [&] { return QDir(root).entryList(QDir::Dirs | QDir::NoDotAndDotDot).size(); };
+        QCOMPARE(count(), 3);
+        QVERIFY(handout::create(root, dir.filePath("gone.heic"), "gone.heic", &err).isEmpty());
+        QVERIFY(!err.isEmpty());
+        QCOMPARE(count(), 3);
+        handout::remove(second);
+        QCOMPARE(count(), 2);
+
+        // Age counts from the last change to the file, also one made in place: "first" was
+        // edited a moment ago in an old directory.
+        const auto age = [](const QString &path, qint64 hours) {
+            const time_t then = QDateTime::currentSecsSinceEpoch() - hours * 3600;
+            const timespec times[2] = {{then, 0}, {then, 0}};
+            return ::utimensat(AT_FDCWD, QFile::encodeName(path).constData(), times, 0) == 0;
+        };
+        const QString other = root + "/someone-elses";
+        const QString outside = dir.filePath("outside");
+        QVERIFY(QDir().mkpath(other) && QDir().mkpath(outside) && write(outside + "/keep", "keep"));
+        QVERIFY(QFile::link(outside, root + "/chitra-open-link"));
+        QVERIFY(age(other, 100) && age(outside, 100));
+        QVERIFY(age(QFileInfo(first).path(), 100));
+        QVERIFY(age(renamed, 23) && age(QFileInfo(renamed).path(), 23));
+        QCOMPARE(handout::prune(root), 0);
+        QVERIFY(age(renamed, 25) && age(QFileInfo(renamed).path(), 25));
+        QCOMPARE(handout::prune(root), 1);
+        QVERIFY(!QFileInfo::exists(renamed));
+        QCOMPARE(readFile(first), QByteArray("edited"));
+        QVERIFY(QFileInfo::exists(other));
+        QCOMPARE(readFile(outside + "/keep"), QByteArray("keep"));
+    }
+
+    // #17: Open with… gives the desktop's app chooser a copy of exactly the photo asked for.
+    // Cancelling is silent; errors say why and the next try works.
+    void openWithHandsTheOriginalToTheAppChooser() {
+        const QString service = FakePortal::serviceName();
+        if (service.isEmpty())
+            QSKIP("no session bus");
+        FakePortal portal(service);
+        QVERIFY(portal.start());
+        ExportHarness h;
+        h.portalService = service;
+        QVERIFY(h.init());
+        chitra::Backend &backend = *h.backend;
+        const auto copies = [&] {
+            return QDir(h.dir.filePath("handout")).entryList(QDir::Dirs | QDir::NoDotAndDotDot).size();
+        };
+        const auto cachedBytes = [&] {
+            chitra::CatalogDb db(h.dir.filePath("data/catalog.db"));
+            if (!db.open())
+                return QByteArray();
+            chitra::CacheManager cache(&db, h.dir.filePath("cache"));
+            return readFile(cache.lookupPath("icloud|cached", chitra::CacheTier::Original, false));
+        };
+
+        backend.openWith(0);
+        QTRY_COMPARE(portal.opened().size(), 1);
+        const FakePortal::Opened opened = portal.opened().at(0);
+        QCOMPARE(QFileInfo(opened.path).fileName(), QString("cached.HEIC"));
+        QCOMPARE(opened.bytes, QByteArray("original-cached"));
+        QCOMPARE(opened.options.value("ask").toBool(), true);
+        QVERIFY(!opened.writable);
+        QVERIFY(opened.path.startsWith(h.dir.filePath("handout/")));
+        // The other app edits, then deletes, its file.
+        QVERIFY(write(opened.path, "edited by another app"));
+        QCOMPARE(cachedBytes(), QByteArray("original-cached"));
+        QVERIFY(QFile::remove(opened.path));
+        QCOMPARE(cachedBytes(), QByteArray("original-cached"));
+        QCOMPARE(copies(), 1); // only age removes what an app was given
+
+        // Cancelled: no message, no copy left.
+        portal.openResponse = 1;
+        backend.openWith(0);
+        QTRY_COMPARE(portal.opened().size(), 2);
+        QTRY_COMPARE(copies(), 1);
+        QCOMPARE(backend.errorMessage(), QString());
+        QCOMPARE(backend.noticeMessage(), QString());
+
+        // The chooser fails, then the call itself; then it works again.
+        portal.openResponse = 2;
+        backend.openWith(0);
+        QTRY_COMPARE(backend.errorMessage(), QString("Could not open cached.HEIC. The desktop's app chooser failed."));
+        portal.openError = "Out of patience";
+        backend.openWith(0);
+        QTRY_COMPARE(backend.errorMessage(), QString("Could not open cached.HEIC. Out of patience"));
+        QTRY_COMPARE(copies(), 1);
+        portal.openError.clear();
+        portal.openResponse = 0;
+        backend.openWith(0);
+        QTRY_COMPARE(portal.opened().size(), 4);
+        QCOMPARE(backend.errorMessage(), QString()); // the old failure is answered
+        QCOMPARE(portal.opened().last().bytes, QByteArray("original-cached"));
+
+        // Not downloaded yet: fetched first. A failed download says so; trying again works.
+        backend.openWith(1);
+        QCOMPARE(backend.noticeMessage(), QString("Downloading original to open it…"));
+        QVERIFY(h.sidecar("fail a"));
+        QTRY_COMPARE(backend.errorMessage(), QString("Could not open a.HEIC. CDN said no"));
+        backend.openWith(1);
+        QVERIFY(h.sidecar("ready a"));
+        QTRY_COMPARE(portal.opened().size(), 5);
+        QCOMPARE(portal.opened().last().bytes, QByteArray("original-a"));
+        QCOMPARE(QFileInfo(portal.opened().last().path).fileName(), QString("a.HEIC"));
+
+        // The newest request wins over one still downloading, and over an open chooser.
+        portal.holdOpen = true;
+        backend.openWith(2);
+        backend.openWith(3);
+        QVERIFY(h.sidecar("ready b"));
+        QVERIFY(h.sidecar("ready c"));
+        QTRY_COMPARE(portal.opened().size(), 6);
+        QCOMPARE(portal.opened().last().bytes, QByteArray("original-c"));
+        const QString abandoned = portal.opened().last().path;
+        QVERIFY(portal.closed().isEmpty());
+        backend.openWith(0);
+        QTRY_COMPARE(portal.opened().size(), 7);
+        QCOMPARE(portal.opened().last().bytes, QByteArray("original-cached"));
+        QTRY_COMPARE(portal.closed().size(), 1);
+        QTRY_VERIFY(!QFileInfo::exists(abandoned));
+
+        // The portal dies with the chooser open.
+        backend.clearNotice();
+        portal.stop();
+        QTRY_COMPARE(backend.errorMessage(), QString("Could not open cached.HEIC. The desktop's app chooser failed."));
+    }
+
+    // #17: a download that can't arrive ends with a message instead of a wait, and works after
+    // signing in again.
+    void openWithOfflineSaysWhyAndRecovers() {
+        const QString gone = "Could not open a.HEIC. iCloud is offline or signed out.";
+        QList<QUrl> opened;
+        ExportHarness h;
+        h.openUrl = [&](const QUrl &url) { opened << url; return true; };
+        QVERIFY(h.init());
+        chitra::Backend &backend = *h.backend;
+
+        backend.openWith(1);
+        QVERIFY(h.sidecar("auth session_expired"));
+        QTRY_COMPARE(backend.errorMessage(), gone);
+        backend.clearNotice();
+        backend.openWith(1);
+        QCOMPARE(backend.errorMessage(), gone);
+        QVERIFY(h.sidecar("auth authenticated"));
+        QVERIFY(h.waitForAuth("authenticated"));
+        backend.openWith(1);
+        QVERIFY(h.sidecar("ready a"));
+        QTRY_COMPARE(opened.size(), 1);
+        QCOMPARE(readFile(opened.at(0).toLocalFile()), QByteArray("original-a"));
+
+        // The sidecar crashes while it downloads: nothing opens when it is back.
+        backend.openWith(2);
+        QVERIFY(h.sidecar("crash now"));
+        QVERIFY(h.waitForAuth("offline"));
+        QVERIFY(!backend.errorMessage().isEmpty());
+        QCOMPARE(opened.size(), 1);
+    }
+
+    // #17: without an app chooser the copy goes to the default app, and says so; with neither,
+    // the message says what to install.
+    void openWithoutAnAppChooserUsesTheDefaultApp() {
+        const QString service = FakePortal::serviceName();
+        if (service.isEmpty())
+            QSKIP("no session bus");
+        QList<QUrl> opened;
+        bool openerWorks = true;
+        ExportHarness h;
+        h.portalService = service;
+        h.openUrl = [&](const QUrl &url) { opened << url; return openerWorks; };
+        QVERIFY(h.init());
+        chitra::Backend &backend = *h.backend;
+        const QString sent = "No app chooser is available, so cached.HEIC was sent to its default app.";
+
+        // No portal at all.
+        backend.openWith(0);
+        QTRY_COMPARE(backend.noticeMessage(), sent);
+        QCOMPARE(opened.size(), 1);
+        QCOMPARE(opened.at(0).fileName(), QString("cached.HEIC"));
+        QCOMPARE(readFile(opened.at(0).toLocalFile()), QByteArray("original-cached"));
+
+        // A portal without an app chooser for this desktop.
+        FakePortal portal(service);
+        portal.appChooser = false;
+        QVERIFY(portal.start());
+        backend.clearNotice();
+        backend.openWith(0);
+        QTRY_COMPARE(backend.noticeMessage(), sent);
+        QCOMPARE(opened.size(), 2);
+
+        openerWorks = false;
+        backend.openWith(0);
+        QTRY_VERIFY2(backend.errorMessage().contains("xdg-desktop-portal-gtk"), qPrintable(backend.errorMessage()));
+        QTRY_VERIFY(!QFileInfo::exists(opened.last().toLocalFile()));
+
+        // A backend is installed: the chooser opens without restarting the app.
+        portal.appChooser = true;
+        backend.openWith(0);
+        QTRY_COMPARE(portal.opened().size(), 1);
+        QCOMPARE(opened.size(), 3);
     }
 
     // Downloads that can no longer arrive end the export instead of leaving it waiting.

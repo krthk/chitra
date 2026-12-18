@@ -62,6 +62,13 @@
              "chitra_tests::backendDragOutOfflineSaysWhy", "chitra_tests::placedFileNeverSharesBytesWithCache"]
     },
     {
+      "id": "open-with",
+      "name": "Open a photo in another app",
+      "qt": ["chitra_ui_tests::openWithFromMenuAndKeyboard", "chitra_tests::openWithHandsTheOriginalToTheAppChooser",
+             "chitra_tests::openWithOfflineSaysWhyAndRecovers", "chitra_tests::openWithoutAnAppChooserUsesTheDefaultApp",
+             "chitra_tests::handoutCopiesArePrivateAndSweptByAge"]
+    },
+    {
       "id": "export",
       "name": "Export originals and see the result",
       "qt": ["chitra_ui_tests::selectionViewerClipboardAndExport", "chitra_ui_tests::exportFailureStaysInToast",

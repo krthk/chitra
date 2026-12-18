@@ -17,7 +17,7 @@ Chitra is a lightweight, native Apple Photos viewer for Linux. Its primary daily
 3. **Never block the GUI thread:** All network I/O, disk hashing, thumbnail decoding, and SQLite writes happen off the GUI thread (in `chitra-sync` or a bounded `QThreadPool`).
 4. **Offline first:** The UI renders directly from local SQLite + disk cache, so Chitra stays useful read-only with no network or if Apple temporarily breaks web auth.
 5. **Guarded iCloud writes:** Favorite/unfavorite updates `CPLAsset.isFavorite` and single-item delete moves a photo or video to iCloud Recently Deleted via `CPLAsset.isDeleted = 1` (never permanently expunged); files dropped, pasted or imported upload through a persistent sidecar queue and show at once as placeholders that the image provider draws from the files themselves (`UploadController`, [sync-protocol.md](sync-protocol.md#uploads-v8)), into the Library or a user album; hide and other album edits remain unavailable. Every write sits behind the `icloud.writes` switch and the sidecar's capability flags ([sync-protocol.md](sync-protocol.md#capabilities-v2)).
-6. **Event-driven, Omarchy-native:** Refresh on window focus and manual `R` (no background timer polling), live Omarchy theme/rounding/language following, `xdg-desktop-portal` file pickers, keyboard-first navigation.
+6. **Event-driven, Omarchy-native:** Refresh on window focus and manual `R` (no background timer polling), live Omarchy theme/rounding/language following, `xdg-desktop-portal` file pickers and app chooser, keyboard-first navigation.
 
 ### Verified Live Probe Findings (M0)
 Running `chitra probe` and `chitra probe --recheck` against a real iCloud account confirmed end-to-end CloudKit access and surfaced four concrete protocol details baked into M1–M3:
@@ -61,7 +61,7 @@ flowchart LR
         CacheMgr["CacheManager (Thumb Lookup + Originals LRU)"]
         SyncBridge["SyncBridge (QProcess JSONL Client)"]
         Theme["Theme & Translator (Omarchy Live)"]
-        Portal["PortalFilePicker (xdg-desktop-portal)"]
+        Portal["PortalFilePicker, PortalRequest (xdg-desktop-portal)"]
 
         QML --> Backend
         QML --> RowModel
@@ -651,7 +651,7 @@ Every download the UI asks for goes through `Backend::requestAssetFromSource`, w
 whether it can arrive (#161). Without a sidecar nothing can. Without a usable session
 (`needs_login`, `session_expired`, `offline`, `account_mismatch`…) the sidecar holds queued
 fetches until the next sign-in: thumbnails may wait for that and arrive with it, but a drag,
-a copy, the viewer's still, original or video, and an export end at once with the reason,
+a copy, Open with…, the viewer's still, original or video, and an export end at once with the reason,
 under the asset's own source (`icloud` or `icloud_shared`). Requests sent while the session
 is `resuming` wait for it; if it turns out to be gone, those same callers end then. So does a
 download the sidecar queued again, without an event, because a newer sign-in replaced its
@@ -672,6 +672,18 @@ costs no disk space; file systems without reflinks (ext4) get a full copy, never
 link, so an app that edits a dropped file cannot change the cached original. Releasing
 while files are being staged stops before the next file and removes the batch. A drag
 needing more than 50 downloads is refused in favour of Export.
+
+Open with… (#17) takes one photo or video and hands out its original, as Export does. The
+I/O pool copies it (`handout::create`, reflink or full copy) to
+`/var/tmp/chitra-open-XXXXXX/<real name>`, or under `$TMPDIR`: a new 0700 directory with a
+0600 file, on disk because a long video in `/tmp` or the runtime directory would sit in
+memory. `PortalRequest` then calls the portal's `OpenURI.OpenFile` with a read-only file
+descriptor and `ask`, so the desktop's chooser picks the app and remembers the last one.
+Without a portal or an app chooser the copy opens in the default app
+(`QDesktopServices`), with a notice. Cancelling or failing removes the copy at once. One that
+an app was given stays, also after Chitra quits, as nothing says when that app is done with
+it; the next Open with… or start removes copies untouched for a day. A newer Open with…
+replaces one still downloading or choosing.
 
 ### 7.3 Sync & Auth State Machine
 
@@ -721,6 +733,7 @@ Following `omarchy-make-app` conventions:
   - `Shift+Click` / `X`: multi-select photos for batch export
   - `Ctrl+C`: copy current photo (edited JPEG) to clipboard; a video is copied as a file URL, staged under `<cache>/clipboard/` (latest copy only)
   - `Ctrl+S`: export original(s) via `xdg-desktop-portal`
+  - `Ctrl+O`: open the current photo or video with an app picked in the desktop's chooser
   - `F`: toggle the current photo/video’s iCloud favorite (write switch and capability required)
   - `R`: manual refresh (`changes/zone` sync)
   - `S`: toggle sidebar

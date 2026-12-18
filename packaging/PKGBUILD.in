@@ -26,7 +26,7 @@ depends=(
   'python'
 )
 optdepends=(
-  'xdg-desktop-portal: native open and save file dialogs (with a desktop portal backend)'
+  'xdg-desktop-portal: file dialogs and the Open with app chooser (with a desktop portal backend)'
   'org.freedesktop.secrets: store Apple Account in the system keyring'
 )
 makedepends=('cmake' 'uv' 'tomlplusplus')

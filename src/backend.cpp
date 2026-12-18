@@ -39,6 +39,7 @@
 #include "gridlayout.h"
 #include "memorytuning.h"
 #include "thumbnailcap.h"
+#include "handout.h"
 #include "portalfilepicker.h"
 #include "regiondecoder.h"
 
@@ -93,7 +94,8 @@ Backend::Options Backend::defaultOptions() {
     opts.configPath = QDir(QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation))
                           .filePath(QStringLiteral("chitra/config.toml"));
     opts.sampleLibrary = demo::findSampleLibrary(QCoreApplication::applicationDirPath());
-    opts.idlePortalService = QStringLiteral("org.freedesktop.portal.Desktop");
+    opts.portalService = QStringLiteral("org.freedesktop.portal.Desktop");
+    opts.handoutDir = handout::defaultRoot();
     // The bench harness must never start the sidecar, so never touches the network.
     if (qEnvironmentVariableIsSet("CHITRA_BENCH")) {
         opts.syncExecutable.clear();
@@ -147,8 +149,13 @@ Backend::~Backend() {
 void Backend::initialize(bool autoStartICloud) {
     m_ioPool.setMaxThreadCount(2);
 
-    // Files staged for earlier drags (#2) are no longer being read by anyone.
-    m_ioPool.start([root = dragStagingRoot()] { dragout::pruneStaging(root, 0); });
+    // Files staged for earlier drags (#2) are no longer being read by anyone; copies for
+    // Open with (#17) may be.
+    m_ioPool.start([root = dragStagingRoot(), handouts = m_opts.handoutDir] {
+        dragout::pruneStaging(root, 0);
+        if (!handouts.isEmpty())
+            handout::prune(handouts);
+    });
 
     // The user's settings come from config.toml, after moving any an older Chitra kept in
     // settings.ini; settings.ini keeps the app's own state.
@@ -679,6 +686,11 @@ void Backend::attachSource(ICloudSource *source) {
                     }
                 }
 
+                if (tier == CacheTier::Original && m_openWith.waitingKey == key) {
+                    m_openWith.waitingKey.clear();
+                    stageOpenWith(localPath);
+                }
+
                 if (tier == CacheTier::Original) {
                     for (const WaitingExport &item : takeWaitingExports(key))
                         copyExportFiles(item.run, {{localPath, item.destPath}});
@@ -829,6 +841,8 @@ void Backend::onAssetFailed(const QString &sourceId, const QString &assetId, Cac
         for (const WaitingExport &item : takeWaitingExports(key))
             finishExportFiles(item.run, {item.destPath}, 1, reason.isEmpty() ? tr("Download failed.") : reason);
     }
+    if (tier == CacheTier::Original && m_openWith.waitingKey == key)
+        failOpenWith(reason.isEmpty() ? tr("Download failed.") : reason);
     onDragAssetFailed(key, tier, reason);
     if (tier == CacheTier::Display && m_viewerOpen && key == m_viewer.key)
         setViewerImageError(reason.isEmpty() ? tr("Could not load photo.") : reason);
@@ -940,7 +954,7 @@ bool Backend::downloadCanArrive(CacheTier tier) const {
 }
 
 bool Backend::transferWaitsFor(const QString &key, CacheTier tier) const {
-    if (tier == CacheTier::Original && m_waitingExportFiles.contains(key))
+    if (tier == CacheTier::Original && (m_waitingExportFiles.contains(key) || m_openWith.waitingKey == key))
         return true;
     if (key == m_waitingClipboardKey && tier == m_waitingClipboardSource.fetchTier)
         return true;
@@ -2433,8 +2447,8 @@ void Backend::startSlideshow() {
         emit viewerOriginalChanged();
         clearViewerMedia(true);
     }
-    if (!m_opts.idlePortalService.isEmpty()) {
-        m_idleInhibitor = std::make_unique<IdleInhibitor>(QDBusConnection::sessionBus(), m_opts.idlePortalService,
+    if (!m_opts.portalService.isEmpty()) {
+        m_idleInhibitor = std::make_unique<IdleInhibitor>(QDBusConnection::sessionBus(), m_opts.portalService,
                                                           tr("Slideshow"));
     }
     emit slideshowChanged();
@@ -2595,6 +2609,8 @@ void Backend::failUnavailableDownloads() {
         m_waitingClipboardKey.clear();
         setError(unavailableDownloadReason(m_waitingClipboardSource.fetchTier));
     }
+    if (!m_openWith.waitingKey.isEmpty())
+        failOpenWith(tr("iCloud is offline or signed out."));
     if (m_dragOut.active && !m_dragOut.pending.isEmpty()) {
         resetDragOut();
         setError(unavailableDownloadReason(CacheTier::Original));
@@ -3186,15 +3202,17 @@ bool Backend::dropUploadPlaceholders(QVector<LightAsset> &assets) {
     return assets.isEmpty();
 }
 
+std::optional<LightAsset> Backend::actionTarget(int flatIndex) const {
+    if (flatIndex < 0 && m_viewerOpen && !m_mapViewerAssets.isEmpty())
+        return currentViewerLightAsset();
+    const int idx = (flatIndex >= 0) ? flatIndex : (m_viewerOpen ? m_viewerIndex : m_focusedIndex);
+    if (!m_rowModel.isLoaded(idx))
+        return std::nullopt;
+    return m_rowModel.assetDetail(idx);
+}
+
 void Backend::copyAssetToClipboard(int flatIndex) {
-    std::optional<LightAsset> maybeAsset;
-    if (flatIndex < 0 && m_viewerOpen && !m_mapViewerAssets.isEmpty()) {
-        maybeAsset = currentViewerLightAsset();
-    } else {
-        const int idx = (flatIndex >= 0) ? flatIndex : (m_viewerOpen ? m_viewerIndex : m_focusedIndex);
-        if (m_rowModel.isLoaded(idx))
-            maybeAsset = m_rowModel.assetDetail(idx);
-    }
+    const std::optional<LightAsset> maybeAsset = actionTarget(flatIndex);
     if (!maybeAsset)
         return;
     if (QVector<LightAsset> one{*maybeAsset}; dropUploadPlaceholders(one))
@@ -3298,6 +3316,124 @@ void Backend::startAsyncClipboardFileCopy(const dragout::Source &src) {
             },
             Qt::QueuedConnection);
     });
+}
+
+void Backend::openWith(int flatIndex) {
+    const std::optional<LightAsset> target = actionTarget(flatIndex);
+    if (!target)
+        return;
+    if (QVector<LightAsset> one{*target}; dropUploadPlaceholders(one))
+        return;
+
+    clearNotice(); // an earlier failure, when this is the retry
+    if (m_openWith.request && m_openWith.request->pending()) {
+        m_openWith.request.reset(); // closes the chooser still open for an earlier photo
+        discardOpenWithCopy();
+    }
+    ++m_openWith.id;
+    m_openWith.waitingKey.clear();
+    m_openWith.name = sanitizeExportFilename(target->filename, target->assetId);
+    if (const QString path = resolveExportableFile(*target); !path.isEmpty()) {
+        stageOpenWith(path);
+        return;
+    }
+    // Signed out, the sidecar would hold it until the next sign-in.
+    if (!canDownload()) {
+        failOpenWith(tr("iCloud is offline or signed out."));
+        return;
+    }
+    m_openWith.waitingKey = target->compositeKey();
+    setNotice(tr("Downloading original to open it…"));
+    requestAssetFromSource(target->sourceId, target->assetId, CacheTier::Original, true);
+}
+
+void Backend::stageOpenWith(const QString &srcPath) {
+    auto locker = std::make_shared<QEventLoopLocker>();
+    QPointer<Backend> self(this);
+    m_ioPool.start([self, srcPath, locker, id = m_openWith.id, name = m_openWith.name, root = m_opts.handoutDir] {
+        handout::prune(root);
+        QString err;
+        const QString copy = handout::create(root, srcPath, name, &err);
+        QDBusUnixFileDescriptor fd;
+        if (QFile file(copy); !copy.isEmpty() && file.open(QIODevice::ReadOnly))
+            fd.setFileDescriptor(file.handle());
+        if (!self)
+            return;
+        QMetaObject::invokeMethod(
+            self.data(),
+            [self, id, copy, err, fd, locker] {
+                if (!self)
+                    return;
+                if (id != self->m_openWith.id) { // a newer request took over
+                    if (!copy.isEmpty())
+                        self->m_ioPool.start([copy] { handout::remove(copy); });
+                    return;
+                }
+                if (copy.isEmpty()) {
+                    self->failOpenWith(err);
+                    return;
+                }
+                self->m_openWith.copy = copy;
+                self->chooseAppForCopy(fd);
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+void Backend::chooseAppForCopy(const QDBusUnixFileDescriptor &fd) {
+    // Without a chooser the copy opens in the user's default app, as config.toml does.
+    const auto withoutChooser = [this] {
+        if (openInDefaultApp(QUrl::fromLocalFile(m_openWith.copy))) {
+            setNotice(tr("No app chooser is available, so %1 was sent to its default app.").arg(m_openWith.name));
+            return;
+        }
+        discardOpenWithCopy();
+        setError(tr("No app chooser is available. Install xdg-desktop-portal and a backend for "
+                    "your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, "
+                    "then try again."));
+    };
+    if (m_opts.portalService.isEmpty()) {
+        withoutChooser();
+        return;
+    }
+    if (!m_openWith.request) {
+        m_openWith.request = std::make_unique<PortalRequest>(QDBusConnection::sessionBus(), m_opts.portalService);
+        connect(m_openWith.request.get(), &PortalRequest::answered, this, [this](uint response) {
+            if (response == 0)
+                return; // the other app has the copy now; handout::prune removes it later
+            discardOpenWithCopy();
+            if (response != 1) // 1: the user closed the chooser
+                failOpenWith(tr("The desktop's app chooser failed."));
+        });
+        connect(m_openWith.request.get(), &PortalRequest::lost, this, [this] {
+            discardOpenWithCopy();
+            failOpenWith(tr("The desktop's app chooser failed."));
+        });
+        connect(m_openWith.request.get(), &PortalRequest::failed, this, [this, withoutChooser](const QDBusError &error) {
+            if (error.type() == QDBusError::Disconnected || PortalRequest::isMissing(error)) {
+                withoutChooser();
+                return;
+            }
+            discardOpenWithCopy();
+            failOpenWith(error.message());
+        });
+    }
+    // ask: always show the chooser. The portal remembers the last app and offers it first.
+    m_openWith.request->start(QStringLiteral("org.freedesktop.portal.OpenURI"), QStringLiteral("OpenFile"),
+                              QVariant::fromValue(fd), {{QStringLiteral("ask"), true}});
+}
+
+void Backend::failOpenWith(const QString &reason) {
+    m_openWith.waitingKey.clear();
+    setError(tr("Could not open %1. %2").arg(m_openWith.name, reason));
+}
+
+void Backend::discardOpenWithCopy() {
+    m_ioPool.start([copy = std::exchange(m_openWith.copy, {})] { handout::remove(copy); });
+}
+
+bool Backend::openInDefaultApp(const QUrl &url) {
+    return m_opts.openUrl ? m_opts.openUrl(url) : QDesktopServices::openUrl(url);
 }
 
 void Backend::startExport(const QVector<QPair<LightAsset, QString>> &items) {
@@ -4085,7 +4221,7 @@ void Backend::openConfigFile() {
             self->m_configDebounce.start();
             // On the GUI thread, as QDesktopServices expects: it only hands the URL on.
             const QUrl url = QUrl::fromLocalFile(path);
-            if (!(self->m_opts.openUrl ? self->m_opts.openUrl(url) : QDesktopServices::openUrl(url))) {
+            if (!self->openInDefaultApp(url)) {
                 self->appendDebugLog(QStringLiteral("Couldn't open %1: no app took it").arg(path));
                 emit self->configFileOpenFailed(tr("Couldn't open %1. Is there an app for text files?").arg(path));
             }

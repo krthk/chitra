@@ -4,6 +4,7 @@
 
 #include <QAccessible>
 #include <QColor>
+#include <QDBusUnixFileDescriptor>
 #include <QDate>
 #include <QFileSystemWatcher>
 #include <QElapsedTimer>
@@ -39,6 +40,7 @@
 #include "maptileprovider.h"
 #include "navhistory.h"
 #include "photorowmodel.h"
+#include "portalrequest.h"
 #include "previewpreparation.h"
 #include "syncbridge.h"
 #include "thumbimageprovider.h"
@@ -184,9 +186,12 @@ public:
         // This process is the demo: dataDir and cacheDir are its temporary folder.
         bool demo = false;
         bool openSignIn = false;
-        // The desktop portal's bus name, asked to hold off idle during a slideshow. Empty:
-        // never asked (tests, unless they give a fake portal's name).
-        QString idlePortalService;
+        // The desktop portal's bus name, asked to hold off idle during a slideshow and to
+        // choose an app for Open with. Empty: never asked (tests, unless they give a fake
+        // portal's name).
+        QString portalService;
+        // Where the copies for Open with go (handout::defaultRoot).
+        QString handoutDir;
         // Opens a file in the user's app for it; tests record the URL. Empty:
         // QDesktopServices::openUrl.
         std::function<bool(const QUrl &)> openUrl;
@@ -421,6 +426,10 @@ public:
 
     // Actions: clipboard, export, drag-and-drop
     Q_INVOKABLE void copyAssetToClipboard(int flatIndex = -1);
+    // Hands a copy of the original to an app the user picks in the desktop's chooser (#17),
+    // downloading it first if needed. One photo or video; a newer request replaces
+    // one still downloading or choosing.
+    Q_INVOKABLE void openWith(int flatIndex = -1);
     Q_INVOKABLE void exportCurrentOrSelected();
     Q_INVOKABLE void exportViewerAsset();
 
@@ -594,7 +603,7 @@ private:
     bool downloadCanArrive(CacheTier tier) const;
     void onAssetFailed(const QString &sourceId, const QString &assetId, CacheTier tier, const QString &reason);
     void cancelAssetFromSource(const QString &sourceId, const QString &assetId, CacheTier tier);
-    // Whether a copy to the clipboard, a drag-out or an export waits for this download.
+    // Whether a copy to the clipboard, a drag-out, an export or Open with waits for this download.
     bool transferWaitsFor(const QString &key, CacheTier tier) const;
     // One export command: cached files, downloads and copy errors end in a single message.
     struct ExportRun {
@@ -620,8 +629,16 @@ private:
     void endSlideshow();
     void showExportMessage(const QString &msg);
     bool canDownload() const;
+    // The photo a copy or Open with acts on: the one at flatIndex, or for -1 the viewer's or
+    // the focused one.
+    std::optional<LightAsset> actionTarget(int flatIndex) const;
     void startAsyncClipboardCopy(const QString &localPath);
     void startAsyncClipboardFileCopy(const dragout::Source &src);
+    void stageOpenWith(const QString &srcPath);
+    void chooseAppForCopy(const QDBusUnixFileDescriptor &fd);
+    void failOpenWith(const QString &reason);
+    void discardOpenWithCopy();
+    bool openInDefaultApp(const QUrl &url);
     static void copyBytesAtomically(const QString &srcPath, const QString &destPath, QString *errorOut);
     void scheduleCacheLimitEnforce();
     void runCacheLimitEnforce();
@@ -765,6 +782,15 @@ private:
     QStringList m_exportFailures;                            // results still shown as an error
     QString m_waitingClipboardKey;
     dragout::Source m_waitingClipboardSource; // its fetchTier: Display for a photo, Video for a video
+
+    struct OpenWith {
+        int id = 0;         // a copy made for an older request is dropped
+        QString name;       // the file name the other app sees
+        QString waitingKey; // the original being downloaded
+        QString copy;       // what the chooser was opened for
+        std::unique_ptr<PortalRequest> request; // made on first use
+    };
+    OpenWith m_openWith;
 
     struct DragOut {
         bool active = false;         // button held, files not handed to the system drag yet
