@@ -446,4 +446,10 @@ anchors older than v0.1.1 (#113, #200, #220) were closed: v0.1.1 is the baseline
 #260, the drift against v0.1.1 itself, was closed because it no longer reproduces:
 every master run after 3307b9a reports no metric past +10%.
 
+**Q39. Thumbnail decode sizes for tile zoom (#358)?** ✅ **Decided (2026-12-17):** Once a
+zoom settles, decode grid thumbnails at the exact size the tiles need on screen. Use the
+stepped sizes only while a zoom gesture or its animation runs. This keeps tiles sharp without
+the extra memory of rounding up (about 38% more pixels in the case measured in #358). Keep the
+512 px cap for the next release, accepting that tiles drawn larger than that look soft.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.
