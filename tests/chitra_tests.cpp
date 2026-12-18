@@ -15,6 +15,7 @@
 #include <QDirIterator>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QIcon>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -1351,6 +1352,35 @@ class ChitraTests : public QObject {
 
 private slots:
     void initTestCase() { QQuickStyle::setStyle("Material"); }
+
+    void appIconDrawsTheLotusWithQtSvg() {
+        // main.cpp's fallback window icon, drawn by qt6-svg's icon engine: the renderer
+        // Omarchy's shell draws app icons with too. Points from share/chitra.svg's geometry.
+        const QIcon icon(":/chitra.svg");
+        QVERIFY(!icon.isNull());
+        const QImage image = icon.pixmap(QSize(512, 512)).toImage().convertToFormat(QImage::Format_ARGB32);
+        QCOMPARE(image.size(), QSize(512, 512));
+        const auto near = [&](QPoint at, QColor want) {
+            const QColor got = image.pixelColor(at);
+            return got.alpha() == 255 && std::abs(got.red() - want.red()) <= 12
+                && std::abs(got.green() - want.green()) <= 12 && std::abs(got.blue() - want.blue()) <= 12;
+        };
+        QVERIFY(near({256, 100}, QColor(241, 150, 125)));  // a front petal
+        QVERIFY(near({153, 153}, QColor(236, 183, 172)));  // a paler petal behind
+        QVERIFY(near({256, 170}, QColor(44, 37, 37)));     // the iris's dark rim
+        QVERIFY(near({296, 226}, QColor(249, 204, 108)));  // its blades
+        QVERIFY(near({216, 286}, QColor(249, 204, 108)));
+        QVERIFY(near({256, 256}, QColor(44, 37, 37)));     // and its opening
+        for (const QPoint outside : {QPoint(10, 10), QPoint(420, 92), QPoint(256, 500)})
+            QCOMPARE(image.pixelColor(outside).alpha(), 0);
+        // Still a flower with a center at taskbar size, not an empty or blurred square.
+        const QImage small = icon.pixmap(QSize(16, 16)).toImage().convertToFormat(QImage::Format_ARGB32);
+        QCOMPARE(small.size(), QSize(16, 16));
+        QCOMPARE(small.pixelColor(0, 0).alpha(), 0);
+        QVERIFY(small.pixelColor(8, 8).lightness() < 100);  // dark heart
+        for (const QPoint petal : {QPoint(8, 3), QPoint(3, 8)})
+            QVERIFY(small.pixelColor(petal).alpha() == 255 && small.pixelColor(petal).red() > 200);
+    }
 
     void cliRecognizesHeadlessCommands() {
         char prog[] = "chitra";

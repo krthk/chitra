@@ -178,6 +178,8 @@ jobs:
           chitra --version | grep -qF "chitra ${VERSION}"
           chitra-sync --version | grep -qF "chitra-sync ${VERSION}"
           chitra probe --help >/dev/null
+          test -f /usr/share/omarchy/icons/papercraft/chitra.svg.tpl
+          test -f /usr/share/omarchy/icons/arcade/chitra.svg.tpl
           # AUR helpers resolve dependencies from .SRCINFO, so it may only list what the package needs.
           srcinfo=$(su builder -c "cd '$dir' && makepkg --printsrcinfo" | sed -n 's/^\tdepends = //p' | sort -u)
           built=$(bsdtar -xOf "$dir/chitra-${VERSION}-"*.pkg.tar.zst .PKGINFO | sed -n 's/^depend = //p' | sort -u)
