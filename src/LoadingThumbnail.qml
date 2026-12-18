@@ -36,7 +36,9 @@ Image {
     // Preserve its delayed state; reset only when the delegate changes identity.
     onContentKeyChanged: {
         // Set before renderedKey clears, so retainTexture never drops in between.
-        holdingPrevious = holdOnKeyChange && contentKey !== "" && renderedKey !== ""
+        // A second reflow before the replacement arrives keeps the hold it found: the
+        // texture on screen is still the last photo that finished loading.
+        holdingPrevious = holdOnKeyChange && contentKey !== "" && (renderedKey !== "" || holdingPrevious)
         delayedLoad = false
         renderedKey = ""
     }

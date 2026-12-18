@@ -13947,6 +13947,127 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // #361/#367: a column change hands live tiles other photos. A tile whose new photo is
+    // still loading keeps the pixels it had, also across a second step taken before the
+    // first replacement arrived, and then shows the replacement.
+    void gridZoomHoldsPixelsWhileReassignedTileLoads() {
+        if (!isOffscreenPlatform())
+            QSKIP("Window sizes are owned by the compositor on a live session");
+        if (QLibraryInfo::version() < QVersionNumber(6, 8))
+            QSKIP("Image.retainWhileLoading needs Qt 6.8");
+        UiHarness ui;
+        const QString green = ui.dir.filePath("green.png");
+        const QString blue = ui.dir.filePath("blue.png");
+        const QString release = ui.dir.filePath("release");
+        const QString mock = ui.dir.filePath("zoom-reassign-sync");
+        QVERIFY(saveSolidPng(green, QColor("#208050")));
+        QVERIFY(saveSolidPng(blue, QColor("#2050d0")));
+        const QByteArray script = QByteArray(
+            "#!/usr/bin/env python3\nimport json, os, shutil, sys, time\nfrom pathlib import Path\n"
+            "args=sys.argv[1:]\ncache=Path(args[args.index('--cache-dir')+1])\n"
+            "blue, release = ") + QStringLiteral("'%1', '%2'\n").arg(blue, release).toUtf8() + QByteArray(
+            "for line in sys.stdin:\n"
+            "    msg=json.loads(line)\n"
+            "    if msg.get('cmd')=='auth_resume':\n"
+            "        print(json.dumps({'event':'auth_state','state':'authenticated'}),flush=True)\n"
+            "    elif msg.get('cmd')=='fetch_assets' and msg.get('tier')=='thumb':\n"
+            "        while not os.path.exists(release): time.sleep(0.01)\n"
+            "        for aid in msg.get('asset_ids',[]):\n"
+            "            rel='thumbs/test/'+aid+'.png'\n"
+            "            target=cache/rel\n"
+            "            target.parent.mkdir(parents=True,exist_ok=True)\n"
+            "            shutil.copy(blue,str(target)+'.tmp')\n"
+            "            os.replace(str(target)+'.tmp',target)\n"
+            "            print(json.dumps({'event':'asset_ready','asset_id':aid,'tier':'thumb','rel_path':rel,'cache_key':'t-'+aid}),flush=True)\n"
+            "    elif msg.get('cmd')=='shutdown': break\n");
+        QVERIFY(writeFile(mock, script));
+        QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+
+        // One day of photos, newest first. Every third has a cached green thumbnail; the
+        // rest must be fetched, and the mock sidecar holds those fetches. Whatever the
+        // column count, a zoom-in step moves a cached photo's tile on to an uncached one.
+        const int count = 60;
+        const auto seed = [&green, count](const QString &data, const QString &root) {
+            chitra::CatalogDb db(QDir(data).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            chitra::SourceInfo src;
+            src.sourceId = "icloud";
+            src.kind = "icloud";
+            src.label = "iCloud Photos";
+            src.configJson = "{}";
+            if (!db.upsertSource(src))
+                return false;
+            QList<chitra::LightAsset> assets;
+            for (int i = 0; i < count; ++i) {
+                chitra::LightAsset a;
+                a.sourceId = src.sourceId;
+                a.assetId = QStringLiteral("re-%1").arg(i);
+                a.filename = a.assetId + ".png";
+                a.localDay = 20261215;
+                a.captureEpochMs = 1797336000000LL - i * 60000LL;
+                a.width = 96;
+                a.height = 72;
+                a.thumbChecksum = "t-" + a.assetId;
+                assets.append(a);
+            }
+            if (!fixtures::seedAssets(db, src.sourceId, assets))
+                return false;
+            QFile gf(green);
+            if (!gf.open(QIODevice::ReadOnly))
+                return false;
+            const QByteArray bytes = gf.readAll();
+            chitra::CacheManager cache(&db, QDir(root).filePath("cache"));
+            for (int i = 0; i < count; i += 3) {
+                if (cache.storeBytes(assets.at(i).thumbChecksum, chitra::CacheTier::Thumb, "png", bytes).isEmpty())
+                    return false;
+            }
+            return true;
+        };
+        QVERIFY(ui.init("grid-zoom-reassign-hold", "en", false, seed, mock, true));
+        auto *gridArea = named(ui.root, "gridArea");
+        QVERIFY(gridArea);
+        const auto key = [](int i) { return QStringLiteral("icloud|re-%1").arg(i); };
+        const int cols = gridArea->property("computedColumns").toInt();
+        QVERIFY(cols >= 5 && 2 * cols < count);
+        // A cached photo in the second row, far enough left to stay in that row.
+        int first = cols;
+        while (first % 3 != 0)
+            ++first;
+        ui.verifyTileRenderedColor(key(first), isGreenPixel, "the tile starts green");
+        QTRY_VERIFY(!gridArea->property("zoomBusy").toBool());
+
+        // Its tile, sampled from a frame grabbed straight after each key press.
+        QPointer<QQuickItem> tile = ui.visibleTile(key(first));
+        QVERIFY(tile);
+        const auto heldGreen = [&](int photo, const char *what) {
+            if (ui.visibleTile(key(photo)) != tile.data())
+                return QStringLiteral("%1: the tile was not handed photo %2").arg(what).arg(photo);
+            auto *thumb = named(tile, "tileThumbnail");
+            if (!thumb || thumb->property("status").toInt() != 2)
+                return QStringLiteral("%1: the replacement is not loading (status %2, key %3, rendered %4, source %5)").arg(what)
+                    .arg(thumb ? thumb->property("status").toInt() : -1).arg(thumb ? thumb->property("contentKey").toString() : QString(),
+                         thumb ? thumb->property("renderedKey").toString() : QString(), thumb ? thumb->property("source").toString() : QString());
+            const QImage frame = grabScene(ui.window);
+            const QPointF center = tile->mapToScene(QPointF(tile->width() / 2, tile->height() / 2));
+            const QColor c = frame.pixelColor((center * frame.devicePixelRatio()).toPoint());
+            return isGreenPixel(c) ? QString() : QStringLiteral("%1: tile drew %2").arg(what, c.name());
+        };
+        pressChar(ui.window, '+');
+        QCOMPARE(gridArea->property("computedColumns").toInt(), cols - 1);
+        QString problem = heldGreen(first - 1, "first step");
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+        // A second step before the first replacement arrived (rapid Ctrl+wheel, a pinch).
+        pressChar(ui.window, '+');
+        QCOMPARE(gridArea->property("computedColumns").toInt(), cols - 2);
+        problem = heldGreen(first - 2, "second step");
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+
+        // Released, the tile shows its new photo.
+        QVERIFY(writeFile(release, "go"));
+        ui.verifyTileRenderedColor(key(first - 2), isBluePixel, "replacement renders blue");
+    }
+
     void gridZoomRetainsTextureWhileReplacementDecodePending() {
         if (!isOffscreenPlatform())
             QSKIP("Window sizes are owned by the compositor on a live session");
