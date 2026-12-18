@@ -475,9 +475,7 @@ ApplicationWindow {
                     backend.setFocusedIndex(resolved)
                 }
             }
-            scrubberRail.passiveRefresh = true
-            gridArea.updateActiveMonth()
-            scrubberRail.passiveRefresh = false
+            gridArea.refreshActiveMonth()
             // Each column change during a zoom also lands here: throttle, or a steady
             // pinch keeps postponing the visible tiles' priority until it stops.
             if (!gridArea.zoomBusy)
@@ -845,7 +843,6 @@ ApplicationWindow {
         const yearMonth = backend.rowModel.adjacentYearMonth(Math.max(0, backend.focusedIndex), step)
         // Like other keyboard navigation, the shortcut supersedes a decade chosen on the rail.
         gridArea.cancelTimelineJump()
-        scrubberRail.cancelFocusHandoffs()
         if (yearMonth >= 0)
             gridArea.jumpGridToYearMonth(Math.floor(yearMonth / 100), yearMonth % 100, "")
     }
@@ -2492,6 +2489,8 @@ ApplicationWindow {
                             function cancelTimelineJump() {
                                 ++jumpGeneration
                                 jumpRow = -1
+                                // A handoff queued by the superseded jump must not take focus later.
+                                scrubberRail.cancelFocusHandoffs()
                                 scrubberRail.cancelJump()
                                 scrubberRail.queueActiveGroupReveal()
                             }
@@ -3208,6 +3207,14 @@ ApplicationWindow {
                                 activeMonthLabel = backend.rowModel.fullMonthLabel(activeYear, activeMonth)
                             }
 
+                            // Catalog and layout refreshes re-read the viewport date without
+                            // releasing a decade chosen on the rail: only navigation does that.
+                            function refreshActiveMonth() {
+                                scrubberRail.passiveRefresh = true
+                                updateActiveMonth()
+                                scrubberRail.passiveRefresh = false
+                            }
+
                             function retryActiveMonth() {
                                 updateActiveMonth(true)
                             }
@@ -3404,7 +3411,7 @@ ApplicationWindow {
                                         viewportPrioTimer.start()
                                 }
                                 onCountChanged: {
-                                    gridArea.updateActiveMonth()
+                                    gridArea.refreshActiveMonth()
                                     // Mid-gesture, column changes keep coming: throttle so it still fires.
                                     if (!gridArea.zoomBusy)
                                         viewportPrioTimer.restart()

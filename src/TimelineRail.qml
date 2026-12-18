@@ -35,7 +35,7 @@ FocusScope {
     property int selectedDecade: -1
     property bool jumpInFlight: false
     property int pendingFocusDecade: -1
-    // Set while a catalog refresh re-reads the viewport date: only navigation releases a selection.
+    // Set while a catalog or layout refresh re-reads the viewport date: only navigation releases a selection.
     property bool passiveRefresh: false
     property int focusGeneration: 0
     property bool fisheyeDragging: false

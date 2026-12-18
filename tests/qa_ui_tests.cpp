@@ -8704,6 +8704,7 @@ private slots:
         for (bool heatmap : {false, true}) {
             for (const char *transition : {"key-year", "key-month", "history-year", "history-month",
                                           "count", "wheel", "boundary-month", "boundary-direct", "bracket-clamp", "bracket-pending",
+                                          "key-pending", "insert-year", "insert-month",
                                           "wheel-years", "wheel-months",
                                           "drag-years", "drag-months", "mouse-focus", "scroll-focus", "view"}) {
                 const QByteArray name = QByteArray(heatmap ? "heatmap-" : "ribbon-") + transition;
@@ -8716,7 +8717,14 @@ private slots:
         QFETCH(bool, heatmap);
         QFETCH(QString, transition);
         UiHarness ui;
-        QVERIFY(ui.init("timeline-selection-lifecycle", "en", false, seedManyYearsCatalog));
+        if (transition.startsWith("insert-")) {
+            // A connected sidecar lets a refresh pick up the row inserted below.
+            QVERIFY(ui.init("timeline-selection-lifecycle", "en", false, seedManyYearsCatalog,
+                            catalogBatchSidecar(ui.dir.path()), true));
+            QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        } else {
+            QVERIFY(ui.init("timeline-selection-lifecycle", "en", false, seedManyYearsCatalog));
+        }
         const QString view = transition.endsWith("-years") ? "years"
                            : transition.endsWith("-months") ? "months" : "days";
         if (view != "days") {
@@ -8730,7 +8738,42 @@ private slots:
         auto *grid = named(ui.root, "gridList");
         QVERIFY(rail && gridArea && grid);
         const QString prefix = heatmap ? "heatmap" : "timeline";
-        if (transition.startsWith("bracket-")) {
+        if (transition.startsWith("insert-")) {
+            // A real insertion changes the row count before catalogUpdated arrives.
+            if (transition == "insert-month") {
+                QVERIFY(QMetaObject::invokeMethod(rail, "selectDecadeForJump", Q_ARG(QVariant, 1950)));
+                QVERIFY(QMetaObject::invokeMethod(gridArea, "jumpGridToYearMonth", Q_ARG(QVariant, 1954),
+                                                  Q_ARG(QVariant, 5), Q_ARG(QVariant, QString())));
+            } else {
+                click(ui.window, named(rail, prefix + "Decade_1950"));
+            }
+            QTRY_VERIFY(!rail->property("jumpInFlight").toBool());
+            QCOMPARE(rail->property("selectedDecade").toInt(), 1950);
+            const int loaded = ui.backend->rowModel()->loadedCount();
+            QVERIFY(addNewestPhoto(ui.dir.filePath("data"), "inserted", 16, 3000));
+            ui.backend->refreshNow();
+            QTRY_COMPARE(ui.backend->rowModel()->loadedCount(), loaded + 1);
+            settle(ui.window);
+            QCoreApplication::processEvents();
+            QCOMPARE(rail->property("selectedDecade").toInt(), 1950);
+            QCOMPARE(rail->property("activeDecade").toInt(), 1950);
+            ui.verifyTileRenderedColor("icloud|1954-05-0", isGreenPixel, "Insertion retains sparse target");
+        } else if (transition == "key-pending") {
+            ui.window->resize(QSize(900, 480));
+            QTRY_COMPARE(ui.root->height(), qreal(480));
+            auto *band = named(rail, prefix + "Decade_1950");
+            QVERIFY(band);
+            auto *iface = QAccessible::queryAccessibleInterface(band);
+            QVERIFY(iface && iface->actionInterface());
+            iface->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
+            QCOMPARE(rail->property("pendingFocusDecade").toInt(), 1950);
+            pressKey(ui.window, Qt::Key_Right);
+            QCOMPARE(rail->property("pendingFocusDecade").toInt(), -1);
+            // The superseded handoff must not move focus to the header afterwards.
+            settle(ui.window);
+            QCoreApplication::processEvents();
+            QVERIFY(!rail->hasActiveFocus());
+        } else if (transition.startsWith("bracket-")) {
             ui.window->resize(QSize(900, 480));
             QTRY_COMPARE(ui.root->height(), qreal(480));
             auto *band = named(rail, prefix + "Decade_1950");
