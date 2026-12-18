@@ -48,7 +48,7 @@ An Omarchy, Hyprland, or Linux desktop user whose photos come from an iPhone and
 |---|---|---|---|
 | J1 | **See it:** fast browsing and viewing | Grid, Years/Months/Days views, viewer zoom/pan, video & Live Photos, info panel | Justified grid, compare edited vs original |
 | J2 | **Find it:** get to any photo in seconds | Scroll, timeline rail, albums, folders, Shared Albums, Shared Library, Places map | Search, media-type filters, go-to-date; later an intelligent-search release |
-| J3 | **Grab it:** get photos into other apps | Copy, drag, export | Export presets, right-click Open with…, wallpaper, CLI |
+| J3 | **Grab it:** get photos into other apps | Copy, drag, export, Open with… | Export presets, wallpaper, CLI |
 | J4 | **Tidy it:** changes that sync with iCloud | Favorite/unfavorite and single-item delete (to Recently Deleted) behind the write switch | Favorite, hide, delete (with Recently Deleted view & restore), albums |
 | J5 | **Keep it:** your library survives on disk | Optimize Storage cache | Download Originals mode, sync-safety guards, export the whole library |
 | J6 | **Add to it:** get files into iCloud | None | Upload from Chitra or the file manager (low priority) |

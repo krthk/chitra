@@ -1,38 +1,10 @@
 #include "portalfilepicker.h"
 
-#include <QCoreApplication>
-#include <QDBusConnection>
-#include <QDBusInterface>
-#include <QDBusMessage>
-#include <QDBusPendingCallWatcher>
-#include <QDBusPendingReply>
 #include <QGuiApplication>
-#include <QWindow>
 #include <QUrl>
+#include <QWindow>
 
 namespace chitra {
-
-namespace {
-
-constexpr auto kPortalService = "org.freedesktop.portal.Desktop";
-constexpr auto kPortalPath = "/org/freedesktop/portal/desktop";
-constexpr auto kFileChooserIface = "org.freedesktop.portal.FileChooser";
-constexpr auto kRequestIface = "org.freedesktop.portal.Request";
-
-// No portal on the bus, or one without a file chooser backend for this desktop.
-bool noFileChooser(const QDBusError &error) {
-    switch (error.type()) {
-    case QDBusError::ServiceUnknown:
-    case QDBusError::UnknownObject:
-    case QDBusError::UnknownInterface:
-    case QDBusError::UnknownMethod:
-        return true;
-    default:
-        return false;
-    }
-}
-
-} // namespace
 
 QString portalParentWindow(const QString &platformName, WId window) {
     if (platformName != QLatin1String("xcb") || window == 0)
@@ -50,130 +22,51 @@ QString focusedPortalParentWindow() {
 }
 
 PortalFilePicker::PortalFilePicker(QObject *parent)
-    : PortalFilePicker(QDBusConnection::sessionBus(), QString::fromLatin1(kPortalService), parent) {}
+    : PortalFilePicker(QDBusConnection::sessionBus(), QStringLiteral("org.freedesktop.portal.Desktop"), parent) {}
 
 PortalFilePicker::PortalFilePicker(const QDBusConnection &bus, const QString &service, QObject *parent)
     : FilePicker(parent),
-      m_bus(bus),
-      m_service(service),
-      m_watcher(service, bus, QDBusServiceWatcher::WatchForUnregistration, this) {
-    // Survive a portal that exits or restarts mid-dialog without leaving the app hung.
-    connect(&m_watcher, &QDBusServiceWatcher::serviceUnregistered, this, [this](const QString &) {
-        if (!m_pendingPath.isEmpty()) {
-            cleanupPending(false);
-            emit failed(tr("The desktop file picker closed unexpectedly."));
-        }
-    });
-}
-
-PortalFilePicker::~PortalFilePicker() {
-    cleanupPending(true);
+      m_request(bus, service) {
+    connect(&m_request, &PortalRequest::answered, this, &PortalFilePicker::onAnswered);
+    connect(&m_request, &PortalRequest::failed, this, &PortalFilePicker::onFailed);
+    connect(&m_request, &PortalRequest::lost, this,
+            [this] { emit failed(tr("The desktop file picker closed unexpectedly.")); });
 }
 
 void PortalFilePicker::pickDirectory(const QString &title) {
-    QVariantMap options;
-    options.insert(QStringLiteral("directory"), true);
-    options.insert(QStringLiteral("modal"), true);
-    startRequest(QStringLiteral("OpenFile"), title, options, Mode::Directory);
+    start(QStringLiteral("OpenFile"), title, {{QStringLiteral("directory"), true}}, Mode::Directory);
 }
 
 void PortalFilePicker::openFiles(const QString &title) {
-    QVariantMap options;
-    options.insert(QStringLiteral("multiple"), true);
-    options.insert(QStringLiteral("modal"), true);
-    startRequest(QStringLiteral("OpenFile"), title, options, Mode::Files);
+    start(QStringLiteral("OpenFile"), title, {{QStringLiteral("multiple"), true}}, Mode::Files);
 }
 
 void PortalFilePicker::saveFile(const QString &title, const QString &suggestedName) {
-    QVariantMap options;
-    options.insert(QStringLiteral("current_name"), suggestedName);
+    start(QStringLiteral("SaveFile"), title, {{QStringLiteral("current_name"), suggestedName}}, Mode::Save);
+}
+
+void PortalFilePicker::start(const QString &method, const QString &title, QVariantMap options, Mode mode) {
+    if (m_request.pending()) // a dialog is already open
+        return;
+    m_mode = mode;
     options.insert(QStringLiteral("modal"), true);
-    startRequest(QStringLiteral("SaveFile"), title, options, Mode::Save);
+    m_request.start(QStringLiteral("org.freedesktop.portal.FileChooser"), method, title, options);
 }
 
-void PortalFilePicker::startRequest(const QString &method, const QString &title,
-                                    const QVariantMap &options, Mode mode) {
-    // Ignore overlapping picker requests while a portal dialog is already active.
-    if (!m_pendingPath.isEmpty())
-        return;
-
-    QDBusConnection &bus = m_bus;
-    if (!bus.isConnected()) {
+void PortalFilePicker::onFailed(const QDBusError &error) {
+    if (error.type() == QDBusError::Disconnected)
         emit failed(tr("Desktop portal D-Bus session is unavailable."));
-        return;
-    }
-
-    const QString token = QStringLiteral("chitra_%1_%2")
-        .arg(QCoreApplication::applicationPid())
-        .arg(++m_tokenCounter);
-    QString sender = bus.baseService();
-    sender.remove(0, 1);
-    sender.replace(QLatin1Char('.'), QLatin1Char('_'));
-
-    m_pendingPath = QStringLiteral("/org/freedesktop/portal/desktop/request/%1/%2").arg(sender, token);
-    m_pendingMode = mode;
-
-    QVariantMap opts = options;
-    opts.insert(QStringLiteral("handle_token"), token);
-
-    bus.connect(m_service,
-                m_pendingPath,
-                QString::fromLatin1(kRequestIface),
-                QStringLiteral("Response"),
-                this,
-                SLOT(onPortalResponse(uint, QVariantMap)));
-
-    QDBusMessage msg = QDBusMessage::createMethodCall(
-        m_service,
-        QString::fromLatin1(kPortalPath),
-        QString::fromLatin1(kFileChooserIface),
-        method);
-    msg << focusedPortalParentWindow() << title << opts;
-
-    const QString expectedPath = m_pendingPath;
-    auto *watcher = new QDBusPendingCallWatcher(bus.asyncCall(msg), this);
-    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, expectedPath](QDBusPendingCallWatcher *w) {
-        w->deleteLater();
-        // Guard against an early Response signal having already completed & cleared m_pendingPath.
-        if (m_pendingPath != expectedPath)
-            return;
-
-        QDBusPendingReply<QDBusObjectPath> reply = *w;
-        if (reply.isError()) {
-            const QDBusError error = reply.error();
-            cleanupPending(false);
-            emit failed(noFileChooser(error)
-                            ? tr("No file chooser is available. Install xdg-desktop-portal and a backend for "
-                                 "your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, "
-                                 "then try again.")
-                            : tr("Could not open file chooser: %1").arg(error.message()));
-            return;
-        }
-        const QString returnedPath = reply.value().path();
-        if (!returnedPath.isEmpty() && returnedPath != m_pendingPath) {
-            QDBusConnection &bus = m_bus;
-            bus.disconnect(m_service, m_pendingPath,
-                           QString::fromLatin1(kRequestIface), QStringLiteral("Response"),
-                           this, SLOT(onPortalResponse(uint, QVariantMap)));
-            m_pendingPath = returnedPath;
-            bus.connect(m_service, m_pendingPath,
-                        QString::fromLatin1(kRequestIface), QStringLiteral("Response"),
-                        this, SLOT(onPortalResponse(uint, QVariantMap)));
-        }
-    });
+    else if (PortalRequest::isMissing(error))
+        emit failed(tr("No file chooser is available. Install xdg-desktop-portal and a backend for "
+                       "your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, "
+                       "then try again."));
+    else
+        emit failed(tr("Could not open file chooser: %1").arg(error.message()));
 }
 
-void PortalFilePicker::onPortalResponse(uint response, const QVariantMap &results) {
-    const Mode mode = m_pendingMode;
-    cleanupPending(false);
-
-    if (response != 0) {
-        emit cancelled();
-        return;
-    }
-
+void PortalFilePicker::onAnswered(uint response, const QVariantMap &results) {
     const QStringList uris = results.value(QStringLiteral("uris")).toStringList();
-    if (uris.isEmpty()) {
+    if (response != 0 || uris.isEmpty()) {
         emit cancelled();
         return;
     }
@@ -188,34 +81,12 @@ void PortalFilePicker::onPortalResponse(uint response, const QVariantMap &result
         localPaths << path;
     }
 
-    if (mode == Mode::Files)
+    if (m_mode == Mode::Files)
         emit filesPicked(localPaths);
-    else if (mode == Mode::Save)
+    else if (m_mode == Mode::Save)
         emit savePathPicked(localPaths.constFirst());
     else
         emit directoryPicked(localPaths.constFirst());
-}
-
-void PortalFilePicker::cleanupPending(bool closeRemote) {
-    if (!m_pendingPath.isEmpty()) {
-        QDBusConnection &bus = m_bus;
-        bus.disconnect(
-            m_service,
-            m_pendingPath,
-            QString::fromLatin1(kRequestIface),
-            QStringLiteral("Response"),
-            this,
-            SLOT(onPortalResponse(uint, QVariantMap)));
-        if (closeRemote && bus.isConnected()) {
-            QDBusMessage closeMsg = QDBusMessage::createMethodCall(
-                m_service,
-                m_pendingPath,
-                QString::fromLatin1(kRequestIface),
-                QStringLiteral("Close"));
-            bus.asyncCall(closeMsg);
-        }
-        m_pendingPath.clear();
-    }
 }
 
 } // namespace chitra

@@ -62,8 +62,10 @@ int main(int argc, char *argv[]) {
             options.cacheDir = demo->cacheDir();
             // No sidecar, so no Apple and no iCloud writes; the map stays on its offline basemap.
             options.autoStartICloud = false;
-            // A demo slideshow keeps the screen awake like any other.
-            options.idlePortalService = chitra::Backend::defaultOptions().idlePortalService;
+            // A demo slideshow keeps the screen awake, and Open with works, like any other.
+            const chitra::Backend::Options normal = chitra::Backend::defaultOptions();
+            options.portalService = normal.portalService;
+            options.handoutDir = normal.handoutDir;
         } else {
             // Never fall back to the real library: `--demo` promises to touch nothing of it.
             std::fprintf(stderr, "chitra: %s\n", qPrintable(demoFailure));

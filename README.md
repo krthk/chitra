@@ -41,6 +41,10 @@ Cached photos remain available offline.
 - Explore photo locations and search places using a bundled offline map.
 - Inspect camera, exposure, location and file information.
 - Copy photos, drag media into other apps, or export originals.
+- Open a photo or video in another app with **Open with…** (`Ctrl+O`), downloading it first
+  if needed. The app gets its own temporary copy of the original (as Export saves it,
+  without edits made in Photos), so nothing it does changes your library. Chitra removes the copy a day after it was last
+  changed: save edits you want to keep somewhere else.
 - Show album and folder titles first on initial sync, then fill in photos and memberships.
 - Cache thumbnails and download full-size media on demand. Automatic cache limits
   adapt to disk space; adjust them in Diagnostics (`D`).
@@ -210,9 +214,8 @@ cd chitra
 ./bin/build
 ```
 
-Optional runtime packages: `xdg-desktop-portal` with a file chooser backend for
-your desktop, such as `xdg-desktop-portal-gtk` or `-kde` (for the Export and Import…
-dialogs), and a Secret Service keyring such as `gnome-keyring` or `kwallet`.
+Optional runtime packages: `xdg-desktop-portal` with a backend for your desktop, such as
+`xdg-desktop-portal-gtk` or `-kde` (for the Export, Import… and Open with… dialogs), and a Secret Service keyring such as `gnome-keyring` or `kwallet`.
 To build only the application without the test suite, pass
 `cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF && cmake --build build`.
 
@@ -306,6 +309,7 @@ Press `?` in the app for shortcut help. Pinch on a trackpad or use `Ctrl`+wheel 
 | `Ctrl+A` | Select every photo in the view; `X` or `Ctrl+Click` takes one out again |
 | `Ctrl+C` | Copy photo to clipboard (a video is copied as a file) |
 | `Ctrl+S` | Export original photo(s) |
+| `Ctrl+O` | Open the current photo or video with another app |
 | `F` | Favorite/unfavorite the current photo or video (iCloud writes enabled) |
 | `Del` / `Backspace` | Move the current photo or video to iCloud Recently Deleted after confirmation (iCloud writes enabled) |
 | `Ctrl+Shift+I` / drop files on the window | Add photos and videos to iCloud (iCloud writes enabled) |

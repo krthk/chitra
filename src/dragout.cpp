@@ -39,6 +39,15 @@ QString sanitizeExportFilename(const QString &raw, const QString &fallbackAssetI
     while (cleaned.startsWith(QLatin1Char('.')))
         cleaned.remove(0, 1);
     cleaned = cleaned.trimmed();
+    // File systems take 255 bytes: keep the extension, and leave room for what a save appends.
+    if (constexpr int kMaxBytes = 240; cleaned.toUtf8().size() > kMaxBytes) {
+        const QString suffix = QFileInfo(cleaned).suffix();
+        const QString ending = suffix.isEmpty() || suffix.size() > 10 ? QString() : QLatin1Char('.') + suffix;
+        cleaned.chop(ending.size());
+        while ((cleaned + ending).toUtf8().size() > kMaxBytes)
+            cleaned.chop(cleaned.size() > 1 && cleaned.back().isLowSurrogate() ? 2 : 1);
+        cleaned += ending;
+    }
 
     if (!cleaned.isEmpty() && cleaned != QLatin1String(".") && cleaned != QLatin1String(".."))
         return cleaned;

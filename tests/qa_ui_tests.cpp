@@ -531,7 +531,8 @@ struct UiHarness {
     // without Hyprland. Omarchy sets 0.4, and the touchpad recordings were made there.
     // Use a factor other than 1: init waits until the theme has read it.
     qreal hyprlandTouchpadScrollFactor = 0;
-    // What the app asked to open in another app (config.toml); nothing is really opened.
+    // What the app asked to open in another app (config.toml, and Open with…, as tests have no
+    // app chooser); nothing is really opened.
     QList<QUrl> openedUrls;
     bool openerWorks = true;
     std::function<void()> whileOpening; // runs inside the opener, before it answers
@@ -600,6 +601,9 @@ struct UiHarness {
                 return false;
         }
         options.sampleLibrary = chitra::demo::findSampleLibrary(QCoreApplication::applicationDirPath());
+        options.handoutDir = dir.filePath("handout");
+        if (!QDir().mkpath(options.handoutDir))
+            return false;
         options.demo = demo;
         options.openSignIn = openSignIn;
         options.openUrl = [this](const QUrl &url) {
@@ -12944,6 +12948,108 @@ private slots:
         QTRY_VERIFY(!menuOpen());
         QTRY_VERIFY(ui.backend->viewerOpen());
         QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("info-1"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #17: Open with… from the menu and Ctrl+O, in the grid and the viewer, hands over the
+    // photo or video it was asked for, and leaves the keys where they were. It takes one item
+    // at a time: with several selected neither is on offer.
+    void openWithFromMenuAndKeyboard() {
+        UiHarness ui;
+        const auto seed = [](const QString &data, const QString &root) {
+            if (!seedInfoCatalog(data, root))
+                return false;
+            chitra::CatalogDb db(QDir(data).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            QVector<chitra::LightAsset> assets = db.loadLightAssets({});
+            assets[2].flags |= chitra::FlagVideo;
+            assets[2].filename = "IMG_4823.MOV";
+            if (!fixtures::seedAssets(db, "icloud", assets))
+                return false;
+            chitra::CacheManager cache(&db, QDir(root).filePath("cache"));
+            QImage img(160, 120, QImage::Format_RGB32);
+            img.fill(QColor("#d04040"));
+            QByteArray jpeg;
+            QBuffer buf(&jpeg);
+            buf.open(QIODevice::WriteOnly);
+            return img.save(&buf, "JPEG")
+                && !cache.storeBytes("icloud|info-0", chitra::CacheTier::Display, "jpg", jpeg).isEmpty()
+                && !cache.storeBytes("icloud|info-1", chitra::CacheTier::Display, "jpg", jpeg).isEmpty()
+                && !cache.storeBytes("icloud|info-0", chitra::CacheTier::Original, "heic", "original-0").isEmpty()
+                && !cache.storeBytes("icloud|info-1", chitra::CacheTier::Original, "heic", "original-1").isEmpty()
+                && !cache.storeBytes("icloud|info-2", chitra::CacheTier::Original, "mov", "original-2").isEmpty();
+        };
+        QVERIFY(ui.init("open-with", "en", false, seed));
+        const auto failureShot = qScopeGuard([&] { if (QTest::currentTestFailed()) ui.snapshot("failure"); });
+        QTRY_COMPARE(ui.backend->totalCount(), 3);
+        const auto opened = [&] {
+            QStringList out;
+            for (const QUrl &url : std::as_const(ui.openedUrls)) {
+                QFile file(url.toLocalFile());
+                out << url.fileName() + "=" + (file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()) : "unreadable");
+            }
+            return out;
+        };
+        auto *menu = ui.window->findChild<QObject *>("contextMenu");
+        QVERIFY(menu);
+        const auto menuOpen = [&] { return menu->property("opened").toBool(); };
+
+        // Grid, by mouse: the photo under the pointer, not the focused one.
+        QTRY_VERIFY(ui.visibleTile("icloud|info-1"));
+        settle(ui.window);
+        rightClick(ui.window, ui.visibleTile("icloud|info-1"));
+        QTRY_VERIFY(menuOpen());
+        auto *item = named(ui.root, "contextMenuItem_openWith");
+        QVERIFY(item && item->isVisible());
+        click(ui.window, item);
+        QTRY_COMPARE(opened(), QStringList({"IMG_4822.HEIC=original-1"}));
+        QTRY_VERIFY(!menuOpen());
+
+        // The grid has the keys again: on to the video, and Ctrl+O.
+        QTRY_VERIFY(ui.hasVisibleLibraryFocus());
+        pressKey(ui.window, Qt::Key_Right);
+        QTRY_COMPARE(ui.backend->focusedIndex(), 2);
+        pressKey(ui.window, Qt::Key_O, Qt::ControlModifier);
+        QTRY_COMPARE(opened().size(), 2);
+        QCOMPARE(opened().last(), QString("IMG_4823.MOV=original-2"));
+        QVERIFY(ui.hasVisibleLibraryFocus());
+
+        // Several selected: not in the menu, and the shortcut does nothing.
+        ui.backend->toggleSelected(0);
+        ui.backend->toggleSelected(1);
+        pressKey(ui.window, Qt::Key_O, Qt::ControlModifier);
+        rightClick(ui.window, ui.visibleTile("icloud|info-1"));
+        QTRY_VERIFY(menuOpen());
+        QVERIFY(named(ui.root, "contextMenuItem_export"));
+        QVERIFY(!named(ui.root, "contextMenuItem_openWith"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!menuOpen());
+        ui.backend->clearSelection();
+
+        // Viewer: Ctrl+O, then the menu by keyboard alone.
+        ui.backend->openViewer(0);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        pressKey(ui.window, Qt::Key_O, Qt::ControlModifier);
+        QTRY_COMPARE(opened().size(), 3); // so the one with a selection opened nothing
+        QCOMPARE(opened().last(), QString("IMG_4821.HEIC=original-0"));
+        pressKey(ui.window, Qt::Key_Menu);
+        QTRY_VERIFY(menuOpen());
+        for (int i = 0; i < 12 && menu->property("focusedActionId").toString() != "openWith"; ++i)
+            pressKey(ui.window, Qt::Key_Down);
+        QCOMPARE(menu->property("focusedActionId").toString(), QString("openWith"));
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE(opened().size(), 4);
+        QCOMPARE(opened().last(), QString("IMG_4821.HEIC=original-0"));
+        QTRY_VERIFY(!menuOpen());
+        // The viewer still has the keys: step on, open that one, close.
+        pressKey(ui.window, Qt::Key_Right);
+        QTRY_COMPARE(ui.backend->viewerIndex(), 1);
+        pressKey(ui.window, Qt::Key_O, Qt::ControlModifier);
+        QTRY_COMPARE(opened().size(), 5);
+        QCOMPARE(opened().last(), QString("IMG_4822.HEIC=original-1"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

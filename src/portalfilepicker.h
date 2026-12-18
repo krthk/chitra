@@ -3,12 +3,11 @@
 #pragma once
 
 #include <QDBusConnection>
-#include <QDBusObjectPath>
-#include <QDBusServiceWatcher>
 #include <QVariantMap>
 #include <qwindowdefs.h>
 
 #include "filepicker.h"
+#include "portalrequest.h"
 
 namespace chitra {
 
@@ -26,27 +25,19 @@ public:
     explicit PortalFilePicker(QObject *parent = nullptr);
     // Tests talk to a fake portal of their own instead of the desktop's.
     PortalFilePicker(const QDBusConnection &bus, const QString &service, QObject *parent = nullptr);
-    ~PortalFilePicker() override;
 
     void pickDirectory(const QString &title) override;
     void saveFile(const QString &title, const QString &suggestedName) override;
     void openFiles(const QString &title) override;
 
-private slots:
-    void onPortalResponse(uint response, const QVariantMap &results);
-
 private:
     enum class Mode { Directory, Save, Files };
-    void startRequest(const QString &method, const QString &title,
-                      const QVariantMap &options, Mode mode);
-    void cleanupPending(bool closeRemote = false);
+    void start(const QString &method, const QString &title, QVariantMap options, Mode mode);
+    void onAnswered(uint response, const QVariantMap &results);
+    void onFailed(const QDBusError &error);
 
-    QDBusConnection m_bus;
-    QString m_service;
-    QDBusServiceWatcher m_watcher;
-    QString m_pendingPath;
-    Mode m_pendingMode = Mode::Directory;
-    int m_tokenCounter = 0;
+    PortalRequest m_request;
+    Mode m_mode = Mode::Directory;
 };
 
 } // namespace chitra
