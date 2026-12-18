@@ -285,11 +285,11 @@ def _discover_libraries(photos: Any, previous: dict[str, Any] | None = None) -> 
     A scope whose listing fails other than by a refusal keeps its ``previous`` libraries
     (those opened through this same ``photos`` and the scope's client, so never another
     session's). A scope that lists, or a shared database that refuses because the account
-    has none, replaces them, so a removed zone still goes.
+    has none, replaces them, so a removed zone still goes. While any library is discovered
+    or kept that is the result; only with none does pyicloud's own ``photos.libraries`` answer.
     """
     discovered: dict[str, Any] = {}
     kept: dict[str, Any] = {}
-    listed = False
     private_client = getattr(photos, "_private_client", None)
     shared_client = getattr(photos, "_shared_client", None)
 
@@ -303,14 +303,13 @@ def _discover_libraries(photos: Any, previous: dict[str, Any] | None = None) -> 
         except PhotosAuthError:
             if scope_label == "private":  # the session is refused; the shared database may just be empty
                 raise
-            listed = True  # no shared database to list: nothing is open there any more
+            # no shared database to list: nothing is open there any more
             continue
         except Exception:
             for key, lib in (previous or {}).items():
                 if getattr(lib, "service", None) is photos and getattr(lib, "_client", None) is client:
                     kept[key] = lib
             continue
-        listed = True
         for zone in getattr(zones_resp, "zones", []) or []:
             if getattr(zone, "deleted", False):
                 continue
@@ -337,10 +336,11 @@ def _discover_libraries(photos: Any, previous: dict[str, Any] | None = None) -> 
                 lib.current_sync_token = zone.syncToken
             discovered[key] = lib
 
-    if discovered or (listed and kept):
+    if discovered or kept:
+        # Never pyicloud's own map beside kept libraries: with the listings failing it
+        # holds the root library at most, and would drop the Shared Library.
         return {**kept, **discovered}
-    # No scope listed any zone: pyicloud's own libraries, else what was open.
-    return dict(getattr(photos, "libraries", {}) or {}) or kept
+    return dict(getattr(photos, "libraries", {}) or {})
 
 
 def _ensure_private_dir(path: Path) -> None:

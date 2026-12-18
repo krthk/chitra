@@ -224,6 +224,9 @@ class LibraryDiscoveryTests(unittest.TestCase):
         self.hosts.zones_list_failing = {"private", "shared"}
         # Both failing: no listing at all, so what was open stays.
         self.assertEqual(_discover_libraries(self.hosts.photos, previous), previous)
+        # pyicloud's own map, with only the root library opening, must not stand in for them.
+        self.hosts.photos.libraries = {"root": previous["root"]}
+        self.assertEqual(_discover_libraries(self.hosts.photos, previous), previous)
         # Another session's libraries are not this one's to keep.
         with tempfile.TemporaryDirectory() as other_dir:
             other = CloudKitHosts(other_dir)
