@@ -57,7 +57,9 @@ re-saved, and each compiler group saved one day key. The rest were per-commit co
 and package entries from before #288, which expire after 7 days unused, plus one
 `bench-bin-` entry (~32 MB) and one CodeQL entry (~6 MB) per master push. The total was
 still above GitHub's 10 GB limit at the audit, and should fall below it once the pre-#288
-entries expire; that was not re-measured. #104 is closed.
+entries expire; that was not re-measured. The owner closed #104 on this audit
+(backlog cleanup, Q38), accepting GitHub's 7-day expiry instead of a later re-measurement.
+If usage stays over the limit, that is a new issue.
 
 Valgrind is a CI development dependency for instruction counts, not an app runtime
 dependency. The hot-path executable is not installed; no package dependency or
