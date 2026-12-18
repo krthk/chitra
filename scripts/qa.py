@@ -363,9 +363,13 @@ def main():
                         help="ci: run on this host instead of the pinned CI image (results may differ from CI)")
     parser.add_argument("--uploads", action="store_true",
                         help="live-probe: also upload synthetic files to iCloud, check them, and delete them (#235)")
+    parser.add_argument("--recently-deleted", action="store_true",
+                        help="live-probe: also ask iCloud, read-only, how it lists Recently Deleted (#24)")
     args = parser.parse_args()
     if args.uploads and (args.profile != "live-probe" or args.container):
         parser.error("--uploads only goes with the live-probe profile, on this host")
+    if args.recently_deleted and (args.profile != "live-probe" or args.container):
+        parser.error("--recently-deleted only goes with the live-probe profile, on this host")
     if args.jobs < 1:
         parser.error("--jobs must be positive")
     if args.profile == "desktop" and not os.environ.get("WAYLAND_DISPLAY"):
@@ -473,6 +477,10 @@ def main():
                                   "sys.exit(0 if p.is_file() else 'Missing sync/.venv — run: cd sync && uv sync --frozen')"]),
                 ("live-probe", [sys.executable, root / "scripts/qa_live_probe.py", build / "chitra"]),
             ]
+            if args.recently_deleted:
+                # Read-only: what iCloud's Recently Deleted index answers (#24). Names and yes/no only.
+                steps.append(("recently-deleted-probe", [venv_python, "-m", "chitra_sync.deleted_probe",
+                                                         "--report", artifacts / "recently-deleted-probe.json"]))
             if args.uploads:
                 # Writes to the signed-in library, then cleans up; refuses to run in CI.
                 steps.append(("upload-probe", [venv_python, "-m", "chitra_sync.upload_probe", "--yes-write-to-icloud",

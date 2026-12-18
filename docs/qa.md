@@ -27,6 +27,7 @@ development machine; a local bench verdict is advisory unless the machine is qui
 ./bin/qa sanitizer     # separate Debug ASan/UBSan build (build/qa-sanitizer)
 ./bin/qa desktop       # native Wayland/GPU UI + staged smoke (isolated synthetic catalog)
 ./bin/qa live-probe    # opt-in read-only cached iCloud recheck (never prompts for password)
+./bin/qa live-probe --recently-deleted  # owner only, read-only: how iCloud lists Recently Deleted (#24)
 ./bin/qa live-probe --uploads  # owner only: also upload synthetic files to iCloud, check them, delete them (#235)
 ./bin/qa bench         # 300k-asset bench: this commit vs its base on this machine (both parts; CI runs them as bench-runtime / bench-static)
 ```
@@ -99,6 +100,7 @@ verified CC0 1.0 with stripped upstream EXIF and checked by
 ./bin/qa shot --view grid --auth paused --theme dark    # simulate paused / attention / offline sync states
 ./bin/qa shot --view grid --lang ar --theme light       # RTL / Danish visual review
 ./bin/qa shot --view deletions --theme both             # the mass-delete guard's banner
+./bin/qa shot --view deleted --theme both               # Recently Deleted, with a dozen photos moved there
 ./bin/qa shot --docs                                    # regenerate docs/screenshot*.png and social-preview.png
 ```
 
@@ -228,6 +230,10 @@ first (`cd sync && uv sync --frozen`). Offline profiles use private temporary
 HOME/XDG directories and software rendering; `desktop` preserves the live
 Wayland/GPU display while still isolating HOME/XDG data/cache/config; `live-probe`
 is strictly opt-in and only runs `chitra probe --recheck --json` with redacted output.
+`live-probe --recently-deleted` then runs `sync/src/chitra_sync/deleted_probe.py`, which reads
+how iCloud lists Recently Deleted in each zone (#24) and writes nothing: its report holds field
+names, CloudKit types and yes/no answers only (`recently-deleted-probe.json`). Put a few photos
+in Recently Deleted first.
 `live-probe --uploads` then runs the upload probe (`sync/src/chitra_sync/upload_probe.py`),
 the only check that writes to iCloud, so only the owner starts it. It reuses the cached
 session, uploads the synthetic files in `fixtures/upload-probe/` (made unique per run) to
