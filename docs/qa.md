@@ -324,6 +324,12 @@ git push origin v0.1.0
 
 0.x tags are published as GitHub pre-releases, so they never show up as "Latest".
 
+Between releases, every push to master whose `pr` job passes keeps that tested Release
+build for 14 days as the `chitra-build-<commit>` artifact: `chitra-build.tar.gz`, the
+`cmake --install` tree under `chitra/`. PRs never upload one. Fetch it with
+`gh run download -R krthk/chitra -n chitra-build-<commit>`; it needs the `chitra-sync`
+sidecar from the same commit (`cd sync && uv sync --frozen --no-editable`) beside it.
+
 Rehearse it first. A manual run does the same build, checks and packaging on any branch,
 and never creates a tag or release; the files it would publish are in the run's
 `release-<commit>` artifact:
