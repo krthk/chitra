@@ -803,6 +803,21 @@ class SyncDatabase:
                 ).fetchone()
         return dict(row) if row is not None else None
 
+    def live_assets_without_recorded_deletion(
+        self, asset_ids: Iterable[str], source_id: str = "icloud"
+    ) -> dict[str, str | None]:
+        """asset_id -> master_id of those that are live here and have no deletion recorded:
+        the photos a new report of their deletion would be news about."""
+        ids = json.dumps([a for a in asset_ids if a])
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT asset_id, master_id FROM assets WHERE source_id = ?1 AND is_deleted = 0 "
+                "AND asset_id IN (SELECT value FROM json_each(?2)) "
+                "AND asset_id NOT IN (SELECT asset_id FROM pending_deletions WHERE source_id = ?1)",
+                (source_id, ids),
+            ).fetchall()
+        return {str(r[0]): (str(r[1]) if r[1] else None) for r in rows}
+
     def lookup_assets_zone_batch(
         self, asset_ids: Iterable[str], source_id: str | None = None
     ) -> dict[str, dict[str, Any]]:

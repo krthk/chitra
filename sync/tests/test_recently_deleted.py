@@ -182,7 +182,7 @@ class RecentlyDeletedTests(unittest.TestCase):
         self.sync_once(zone)
         self.assertEqual(self.shown(), {zone.asset_name(4)})
 
-    def test_an_index_behind_a_restore_cannot_take_the_restored_photo_down(self) -> None:
+    def lag_behind_a_restore(self, syncs: int) -> None:
         zone = FakeZone(count=10)
         zone.soft_delete([3, 4])
         self.sync_once(zone)
@@ -190,22 +190,63 @@ class RecentlyDeletedTests(unittest.TestCase):
         with zone.lock:
             zone.trashed.insert(0, 3)  # the index has not caught up with the restore
             zone.deleted_index_behind.add(3)
-        logs: list[str] = []
-        self.sync_once(zone, logs=logs)
-        self.assertEqual(self.rows()[zone.asset_name(3)][0], 0)
-        self.assertTrue(any("it lists a photo this sync reported live" in line for line in logs), logs)
-        conn = sqlite3.connect(str(self.db))
-        try:
-            self.assertEqual(conn.execute("SELECT COUNT(*) FROM pending_deletions").fetchone()[0], 0)
-        finally:
-            conn.close()
-
+        for n in range(syncs):  # the first reads the restore; the later ones read no change at all
+            if n:
+                self.forget_the_listing(zone)  # a failed one, a restart, another photo's change
+            self.sync_once(zone)
+            self.assertEqual(self.rows()[zone.asset_name(3)][:2], (0, 0), f"sync {n + 1}")
+            self.assertEqual(self.pending_count(), 0)
+            self.assertEqual(self.shown(), {zone.asset_name(4)})
         with zone.lock:
             zone.trashed.remove(3)
             zone.deleted_index_behind.clear()
-        self.sync_once(zone)  # the listing is still owed, and now agrees
+        self.forget_the_listing(zone)
+        self.sync_once(zone)
         self.assertEqual(self.rows()[zone.asset_name(3)][:2], (0, 0))
         self.assertEqual(self.shown(), {zone.asset_name(4)})
+
+    def forget_the_listing(self, zone: FakeZone) -> None:
+        conn = sqlite3.connect(str(self.db))
+        try:
+            with conn:
+                conn.execute("UPDATE sync_zones SET initial_crawl_done = 0 WHERE zone_name = ?",
+                             (zone.name + server_mod.RECENTLY_DELETED_SENTINEL_SUFFIX,))
+        finally:
+            conn.close()
+
+    def pending_count(self) -> int:
+        conn = sqlite3.connect(str(self.db))
+        try:
+            return int(conn.execute("SELECT COUNT(*) FROM pending_deletions").fetchone()[0])
+        finally:
+            conn.close()
+
+    def test_an_index_behind_a_restore_for_two_syncs_cannot_take_the_photo_down(self) -> None:
+        self.lag_behind_a_restore(2)
+
+    def test_an_index_behind_a_restore_for_three_syncs_cannot_take_the_photo_down(self) -> None:
+        self.lag_behind_a_restore(3)
+
+    def test_a_listed_photo_whose_record_cannot_be_read_fails_the_listing(self) -> None:
+        zone = FakeZone(count=10)
+        self.sync_once(zone)
+        zone.soft_delete([3], log=False)
+        zone.add_new(1)
+
+        def fail_lookup_of_the_listed_photo(kind: str, offset: int) -> None:
+            if kind == "lookup" and zone.rpc_counts.get("deleted_query", 0) > before:
+                raise Fault("down")
+
+        before = zone.rpc_counts.get("deleted_query", 0)
+        zone.fault_hook = fail_lookup_of_the_listed_photo
+        logs: list[str] = []
+        self.sync_once(zone, logs=logs)
+        self.assertTrue(any("Recently Deleted listing failed" in line for line in logs), logs)
+        self.assertEqual((self.rows()[zone.asset_name(3)][:2], self.pending_count()), ((0, 0), 0))
+
+        zone.fault_hook = None
+        self.sync_once(zone)  # read again, and this time the record confirms the delete
+        self.assertEqual(self.shown(), {zone.asset_name(3)})
 
     def test_a_confirmed_delete_is_shown_at_once(self) -> None:
         zone = FakeZone(count=5)
