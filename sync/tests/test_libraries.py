@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 from fake_cloudkit import FakeTransport, real_session
 from pyicloud.services.photos.client import PhotosCloudKitClient
 from pyicloud.services.photos.constants import DirectionEnum
+from pyicloud.services.photos.exceptions import PhotosApiError
 from pyicloud.services.photos.service import PhotoLibrary
 
 from chitra_sync import server as server_mod
@@ -585,6 +586,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.assertEqual(self.events("auth_state"), [])
         self.assertTrue(self.srv._auth_ready.is_set())
         self.assertEqual([e["code"] for e in self.events("error")], ["network"])
+        self.assertNotIn("Authentication", self.events("error")[-1]["message"])  # the user sees our wording (#337)
         self.assertEqual(db.get_zone_state("PrimarySync").sync_token, "tok-stored")
         with db._lock:
             rows = [tuple(r) for r in db._conn.execute("SELECT asset_id, is_deleted FROM assets")]
@@ -597,6 +599,57 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.assertEqual(db.get_zone_state("PrimarySync").sync_token, "tok-next")
         self.assertEqual(self.events("auth_state"), [])
 
+    def test_a_server_error_is_reported_as_icloud_s_problem_on_each_sync_path(self) -> None:
+        # pyicloud words a 409 and a 500 as "Authentication required"; the user sees our wording.
+        self.hosts.private_zones = self.hosts.private_zones[:1]
+        self.hosts.shared_zones = []
+        db = self.srv.db
+        db.upsert_zone_state("PrimarySync", sync_token="tok-stored", total_remote_count=1, initial_crawl_done=True,
+                             media_kinds_backfilled=True)
+        db.upsert_zone_state(server_mod.USER_ALBUMS_SYNC_SENTINEL, sync_token=None, total_remote_count=0,
+                             initial_crawl_done=True)
+        self.srv._upsert_asset_batch([server_mod._asset_to_row(
+            _FakeAsset("A1", "a.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)), "PrimarySync")])
+        self.srv._ensure_libraries()
+
+        def server_says(status: int) -> str:
+            return f"iCloud had a server problem ({status}). Chitra will try again at the next sync."
+
+        for status in (409, 500):
+            with self.subTest("sync", status=status):
+                self.out.seek(0)
+                self.out.truncate()
+                self.hosts.failures["changes/zone"] = [(status, {"serverErrorCode": "INTERNAL_ERROR"})]
+                self.srv._run_sync("incremental")
+                self.assertEqual([e["message"] for e in self.events("error")], [f"Sync error: {server_says(status)}"])
+                self.assertEqual(self.events("auth_state"), [])
+
+        for status in (409, 500):
+            with self.subTest("discovery", status=status):
+                self.out.seek(0)
+                self.out.truncate()
+                # Discovery passes on a zones list that fails generically, so the error is the one it raises.
+                refused_text = f"Authentication required for Account. ({status})"
+                with patch.object(server_mod, "_discover_libraries",
+                                  side_effect=PhotosApiError(refused_text, status=status)):
+                    self.srv._run_sync("incremental")
+                self.assertEqual([e["message"] for e in self.events("error")],
+                                 [f"Sync discovery failed: {server_says(status)}"])
+                self.assertEqual(self.events("auth_state"), [])
+
+        for status in (409, 500):
+            with self.subTest("crawl", status=status):
+                self.out.seek(0)
+                self.out.truncate()
+                db.upsert_zone_state("PrimarySync", sync_token=None, total_remote_count=1, initial_crawl_done=False,
+                                     media_kinds_backfilled=True)
+                # The album listing answers first, then the crawl's first page meets the server error.
+                self.hosts.failures["records/query"] = [(200, {"records": []}),
+                                                        (status, {"serverErrorCode": "INTERNAL_ERROR"})]
+                self.srv._run_sync("full")
+                self.assertEqual([e["message"] for e in self.events("error")], [f"Crawl error: {server_says(status)}"])
+                self.assertEqual(self.events("auth_state"), [])
+
     def test_a_server_error_to_the_album_listing_keeps_the_session_and_the_albums(self) -> None:
         # The path #315 found: a sync's listing of the personal library's albums.
         self.hosts.private_zones = self.hosts.private_zones[:1]
@@ -607,6 +660,8 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.hosts.failures["records/query"] = [(500, {"serverErrorCode": "INTERNAL_ERROR"})]
         self.srv._run_sync("full")
         self.assertEqual(self.hosts.failures["records/query"], [])  # the listing met it
+        self.assertEqual([e["message"] for e in self.events("error")], [
+            "Album sync error: iCloud had a server problem (500). Chitra will try again at the next sync."])
         self.assertEqual(self.events("auth_state"), [])
         self.assertTrue(self.srv._auth_ready.is_set())
         self.assertEqual(self.live_albums(), {"OLD": []})
