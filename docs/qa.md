@@ -155,9 +155,13 @@ the PR's head. `bin/land <pr>` waits for the jobs, says what is missing, and mer
 The head may be behind `master`. Requiring an update would mean another full CI run for
 every open PR after each merge. The cost is that two PRs that pass alone can break
 together; the four jobs run again on every `master` push to catch that. If `master` goes
-red, fix or revert it before landing anything else. Update the branch first when a PR is
-old, or touches the same area as something that just landed, especially sync writes or
-migrations.
+red, fix or revert it before landing anything else. Update the branch when an actual
+merge conflict or a concrete integration risk requires it, such as intervening changes
+to the same sync-write contract or migration sequence. Branch age, being behind
+`master`, or overlapping filenames alone do not justify another integration cycle.
+Follow [Finish and converge](../AGENTS.md#finish-and-converge): batch necessary
+changes, reuse verification evidence that remains valid, and stop when the PR is
+ready. Required checks must still pass on the final head; merge only when authorized.
 
 Renaming a QA job means updating the ruleset and `QA_JOBS` in `scripts/qa_guard.py` too,
 or every PR waits for a check that never reports.

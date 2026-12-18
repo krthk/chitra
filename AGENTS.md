@@ -61,8 +61,10 @@ Every change should leave Chitra a little better than it was, not only bigger.
 Small improvements made all the time keep the code, tests and docs trustworthy,
 and cost far less than an occasional big cleanup.
 
-**Fix what you trip over.** If you find something wrong while working and you are
-highly confident about it, fix it, even when it is outside the scope of your task:
+**Fix what you trip over during implementation.** If you find something wrong
+and you are highly confident about it, fix it, even when it is outside the scope
+of your task. Once the PR is published, follow [Finish and converge](#finish-and-converge):
+unrelated cleanup should no longer expand a nearly finished PR. Examples:
 
 - stale or inaccurate docs, comments, README entries and instructions (this file
   and the skills included);
@@ -188,7 +190,7 @@ owner's machine with a warm build; a profile's first run builds from scratch.
 | **1. Compile & lint** | After every meaningful edit | Build only what you touched: `cmake --build build --target chitra_core` (or `chitra_tests`, `chitra_ui_tests`). For QML: `python scripts/qa_lint.py /usr/lib/qt6/bin/qmllint src/<File>.qml` (the gate's check; bare `qmllint` exits 0 on warnings the gate fails). For Python: `python -m py_compile` on the file | seconds |
 | **2. Focused tests** | After each logical step, and before every WIP commit on your branch | Only the tests for the area you changed, including the new regression test. Qt: `QT_QPA_PLATFORM=offscreen build/chitra_tests <testFunction>` (list them with `-functions`; same for `build/chitra_ui_tests`). Sidecar: `cd sync && PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_server.py' -k <name>`. Migrations: `build/chitra_migration_tests` | < 15 s |
 | **3. Full suite** | When a feature or fix is functionally complete, after a rebase/merge from `master`, and before asking for review | `./bin/test > build/test.log 2>&1; tail -15 build/test.log` | ~35–50 s |
-| **4. Gate** | Every push to a PR | CI runs `pr`, `sanitizer`, `bench-runtime` and `bench-static`; all four must pass before a merge. Push once tier 3 and the extras below pass, then watch them (`gh pr checks --watch`) and act on failures. Don't repeat them locally first: CI is free, and several agents share the owner's machine | ~7 min, on CI |
+| **4. Gate** | Every push to a PR | CI runs `pr`, `sanitizer`, `bench-runtime` and `bench-static`; all four must pass before a merge. Push once tier 3 and the extras below pass, then watch them (`gh pr checks --watch`) and act on failures. Avoid redundant runs: CI resources are finite, and local gates compete with other agents on the owner's machine | ~7 min, on CI |
 | **Nightly** | Automatic, when `master` changed | CI runs `release` and `bin/sync-scale` (`.github/workflows/nightly.yml`). A failure is a bug on `master`: open an issue or fix it | on CI |
 | **5. Release / on request** | Before tagging a release, or when the owner asks | `./bin/qa release` + the [release checklist](.agents/skills/chitra-qa/checklists/release.md); `./bin/qa desktop` (opens real windows on the owner's Wayland session); `./bin/qa live-probe` (real cached iCloud session) | minutes, plus manual checks |
 
@@ -279,6 +281,28 @@ Rules that keep this cheap and honest:
   `architecture.md` when a contract changes; close the issue (`Closes #N`) when you
   finish it.
 
+## Finish and converge
+
+Once the intended work is complete, prioritize getting the PR merged. Evaluate
+feedback from people and automated tools on its substance: address findings that
+materially affect correctness, security, user behavior, or confidence in the
+change. Respect the repository's current approval and merge requirements.
+
+Additional edits, branch updates, investigations, and verification should have a
+concrete expected benefit. Do not keep polishing, refreshing a mergeable branch,
+or pursuing optional suggestions simply because more feedback is available.
+Batch necessary changes and reuse verification evidence that remains valid;
+changes still require the checks appropriate to their scope, and required CI
+must pass on the final head.
+
+Exercise judgment rather than following a fixed number of review rounds.
+Investigate credible material concerns; defer improvements that do not justify
+delaying this PR. Give a brief, concrete reason when deferring a plausible
+concern. Record substantial actionable follow-ups as issues; minor suggestions
+can stay in the handoff. Once requirements are satisfied and no material concern
+remains unresolved, merge promptly when authorized, or hand off as ready to
+merge. Do not keep searching for more work.
+
 ## Plan → implement → verify → ship → hand off
 
 For application features, bug fixes, refactors and release prep (including work
@@ -307,12 +331,13 @@ handed to you by another agent):
 4. **Ship.** When the work is complete and the full suite passes, check the diff for
    private details, commit, push your branch and open a PR (following the template)
    without waiting to be asked, then see its CI through to green.
-   While CI runs and before handing off, watch for PR review comments (human or
-   automated, e.g. `gh pr view <pr> --json reviews,comments` and
-   `gh api repos/{owner}/{repo}/pulls/<pr>/comments`) and address any that are
-   relevant: fix valid bugs or gaps with regression coverage, reply on the thread,
-   push, and re-verify CI; skip comments that don't apply and note why in the
-   reply or handoff.
+   Inspect PR review comments while CI runs and before handing off (e.g.
+   `gh pr view <pr> --json reviews,comments` and
+   `gh api repos/{owner}/{repo}/pulls/<pr>/comments`). Apply
+   [Finish and converge](#finish-and-converge): evaluate findings on their
+   substance, batch necessary fixes with regression coverage, and verify the
+   resulting head. Explain substantive deferrals or disagreements in the thread
+   or handoff; do not wait for more optional feedback once the PR is ready.
    For any visible UI change, generate PR screenshots with `./bin/qa shot --view ... --theme both`
    (using the curated CC0 pack in `fixtures/cc0/`, or use the `showcase-*.png` captured
    automatically by `./bin/qa pr` / `release`) rather than solid-color `qa_ui_tests` squares;
@@ -435,8 +460,8 @@ the same time, and hands unfinished work from one to another.
   (`bin/land <pr>`) only when the owner asks, which they often do. Never force-push `master`, rewrite published history, or tag a
   release without being asked. Releases are cut by pushing a `v*` tag after
   `./bin/qa release` and the [release checklist](.agents/skills/chitra-qa/checklists/release.md).
-- Deferred phases, follow-ups and feature requests become GitHub issues
-  using the [issue rubric](docs/issues.md) and [work-item template](.github/ISSUE_TEMPLATE/work-item.md).
+- Deferred phases, substantial actionable follow-ups and feature requests become
+  GitHub issues using the [issue rubric](docs/issues.md) and [work-item template](.github/ISSUE_TEMPLATE/work-item.md).
   Set exactly one native Type (`Bug`, `Feature`, `Task`) and apply actual intent,
   priority (`P0`–`P4` for urgency and user impact, `future`) and `size:` labels. Include evidence and verifiable acceptance criteria, and link the source task. Keep
   required correctness/tests/docs in scope; small verified cleanups follow the
