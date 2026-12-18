@@ -140,7 +140,8 @@ class CrawlResumeTests(_Tmp):
         # Real crashes: child processes SIGKILLed at random points, remote churn between runs.
         db = self.tmp / "catalog.db"
         rng = random.Random(3)
-        n, churn_pct = 3000, 5.0
+        # One sync may find all the churn's deletions: 485, too few for the mass-delete guard to hold.
+        n, churn_pct = 3000, 4.0
         env = dict(os.environ)
         for epoch in range(3):
             proc = subprocess.Popen(

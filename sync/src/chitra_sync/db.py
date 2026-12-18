@@ -609,17 +609,18 @@ class SyncDatabase:
         at most TOMBSTONE_TXN_ROWS names, so a mass-delete delta never holds the write lock
         for long.
         """
-        for column, names in (("asset_id", asset_ids), ("master_id", master_ids)):
+        insert = ("INSERT OR IGNORE INTO pending_deletions (source_id, asset_id) SELECT source_id, asset_id "
+                  "FROM assets WHERE source_id = ? AND is_deleted = 0 AND ")
+        for by_asset, names in ((True, asset_ids), (False, master_ids)):
             ids = list(dict.fromkeys(n for n in names if n))
             for start in range(0, len(ids), TOMBSTONE_TXN_ROWS):
+                chunk = ids[start : start + TOMBSTONE_TXN_ROWS]
                 with self._write() as cur:
-                    # No index on assets.master_id: one scan per chunk, not one per master.
-                    cur.execute(
-                        "INSERT OR IGNORE INTO pending_deletions (source_id, asset_id) "
-                        "SELECT source_id, asset_id FROM assets WHERE source_id = ? AND is_deleted = 0 "
-                        f"AND {column} IN (SELECT value FROM json_each(?))",
-                        (source_id, json.dumps(ids[start : start + TOMBSTONE_TXN_ROWS])),
-                    )
+                    if by_asset:  # one at a time: for a list SQLite reads the whole is_deleted index
+                        cur.executemany(insert + "asset_id = ?", [(source_id, i) for i in chunk])
+                    else:  # no index on assets.master_id: one scan per chunk, not one per master
+                        cur.execute(insert + "master_id IN (SELECT value FROM json_each(?))",
+                                    (source_id, json.dumps(chunk)))
                 if len(ids) > TOMBSTONE_TXN_ROWS:
                     self.pace_bulk_write()
 
@@ -680,10 +681,11 @@ class SyncDatabase:
     def _mark_deleted(cur: sqlite3.Cursor, source_id: str, asset_ids: list[str]) -> int:
         """Turn live photos into deleted ones; the only place that does. Rows and files stay.
         Returns how many were live."""
-        ids = json.dumps(asset_ids)
-        cur.execute("UPDATE assets SET is_deleted = 1 WHERE source_id = ? AND is_deleted = 0 "
-                    "AND asset_id IN (SELECT value FROM json_each(?))", (source_id, ids))
+        # One at a time: for a list SQLite reads the whole is_deleted index.
+        cur.executemany("UPDATE assets SET is_deleted = 1 WHERE source_id = ? AND asset_id = ? AND is_deleted = 0",
+                        [(source_id, asset_id) for asset_id in asset_ids])
         changed = cur.rowcount
+        ids = json.dumps(asset_ids)
         cur.execute("UPDATE masters SET is_deleted = 1 WHERE source_id = ? AND is_deleted = 0 AND master_id IN "
                     "(SELECT master_id FROM assets WHERE source_id = ? AND asset_id IN (SELECT value FROM json_each(?)))",
                     (source_id, source_id, ids))

@@ -556,7 +556,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="massdelete reports deleted CPLMaster records instead of tombstones")
     p.add_argument("--kills", type=int, default=4, help="SIGKILLs in the resume scenario")
     p.add_argument("--kill-window", type=float, default=8.0, help="max seconds before each SIGKILL")
-    p.add_argument("--churn", type=float, default=1.0, help="%% of the zone added/expunged per restart (resume)")
+    p.add_argument("--churn", type=float, default=0.8, help="%% of the zone added/expunged per restart (resume); "
+                   "the mass-delete guard holds more than 5%% deleted over all kills")
     p.add_argument("--child-rpc-ms", type=float, default=0.0, help="simulated query latency in resume children")
     p.add_argument("--backlog", type=int, default=3000)
     p.add_argument("--download-ms", type=float, default=4.0)

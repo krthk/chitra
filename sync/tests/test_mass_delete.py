@@ -151,6 +151,27 @@ class ThresholdTests(GuardCase):
         self.assertEqual(self.sink.held(), [(600, True)])
 
 
+class CostTests(GuardCase):
+    def test_following_a_few_deletions_does_not_read_the_whole_library(self) -> None:
+        """SQLite's own steps, not time: a query by a list of names walked every live photo."""
+        zone = self.library(5000)
+        steps = 0
+
+        def count() -> int:
+            nonlocal steps
+            steps += 100
+            return 0
+
+        with self.srv.db._lock:
+            self.srv.db._conn.set_progress_handler(count, 100)
+        victims = [zone.asset_name(k) for k in (10, 2000, 4990)]
+        self.srv.db.record_deletions(victims)
+        self.assertEqual(self.srv.db.settle_deletions(), (3, 0))
+        self.assertGreater(steps, 0)
+        self.assertLess(steps, 5000)
+        self.assertEqual(len(self.live()), 4997)
+
+
 class InterruptedTests(GuardCase):
     """The sync position may pass a deletion only once it is recorded."""
 
