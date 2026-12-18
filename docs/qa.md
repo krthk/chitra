@@ -213,7 +213,12 @@ the album straight after the upload; if iCloud refuses, it adds it after the rea
 upload queue does (resends included), then changes one thing per try (the record without
 `zoneID`, a non-atomic batch that names the record's own error), and tries once more at the
 end of the run. It stops at the first that iCloud takes, and records each try's code and timing
-under `album_add`. It writes a
+under `album_add`. A second photo (the PNG) is only added as the queue does, after its
+read-back. The probe then waits up to 5 minutes for the album's listing to show each photo
+(`album_member_listed:jpeg` and `:png`), counts what each album index holds of its own album
+(`album_indexes`), and compares its relation, album and photo records with those of up to 20
+members of up to 5 of the owner's albums (`photos_fields`: read-only, field names and types
+only, never a value) (#303). It writes a
 redacted `upload-probe.json` (no Apple ID, record names or real dates) and lists anything
 it could not clean up. After an album create or upload whose outcome is unclear, it looks
 for the album or file by its run-unique name, for as long as it waits for a new album to

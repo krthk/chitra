@@ -60,8 +60,12 @@ class FakeAlbum:
 
     def _get_photos_at(self, offset, direction, count):
         del offset, direction
-        members = [a for (a, alb) in self.icloud.relations if alb == self.id and not self.icloud.assets[a]["deleted"]]
+        members = [a for (a, alb) in self.icloud.relations if alb == self.id and not self.icloud.assets[a]["deleted"]
+                   and a not in self.icloud.unlisted]
         return [SimpleNamespace(id=a) for a in members[:count]]
+
+    def _get_len(self):
+        return sum(alb == self.id for _, alb in self.icloud.relations)
 
     def delete(self):
         self.icloud.log.append(("album_delete", self.id))
@@ -87,7 +91,7 @@ class FakeICloud:
                                    "suffix": ".heic", "live": False, "mtime": 0}}
         self.by_checksum = {}
         self.albums = {"OWNER_ALBUM": {"title": "Holiday", "deleted": False}}
-        self.relations = set()
+        self.relations = {("OWNER_A", "OWNER_ALBUM")}
         self.log = []  # every write and read-back, in order
         self.reject = {}  # suffix -> Apple's error message
         self.fail_on = {}  # (call, suffix or record) -> exception, or a list of them raised one per call
@@ -104,6 +108,7 @@ class FakeICloud:
         self.lookups_fail = None  # raised by the album listing and Recently Added, once something was written
         self.written = False
         self.malformed_read_back = set()  # suffixes whose read-back the probe can't parse
+        self.unlisted = set()  # assets album listings leave out, though their relation is stored (#303)
         self.relation_rule = None  # (record, atomic) -> an exception to refuse the album add with, or None
         self.relation_requests = []  # (zoneID in the record, atomic) of each album add that reached the rule
 
@@ -199,6 +204,15 @@ class FakeICloud:
             else:
                 records.append(SimpleNamespace(recordName=name, serverErrorCode="NOT_FOUND"))
         return SimpleNamespace(records=records)
+
+    def query(self, *, query, zone_id, results_limit):
+        del zone_id, results_limit
+        if query.recordType == "CheckIndexingState":
+            return SimpleNamespace(records=[])
+        assert query.recordType in ("CPLContainerRelationLiveByAssetDate", "CPLContainerRelationLiveByPosition")
+        album_id = next(f.fieldValue.value for f in query.filterBy if f.fieldName == "parentId")
+        return SimpleNamespace(records=[_record(f"{a}-IN-{alb}", "CPLContainerRelation", 1)
+                                        for a, alb in self.relations if alb == album_id])
 
     def modify(self, *, operations, zone_id, atomic):
         assert zone_id.zoneName == "PrimarySync"
@@ -316,6 +330,7 @@ class UploadProbeTests(unittest.TestCase):
         files = probe.prepare_files(MEDIA, Path(self.tmp.name), nonce)
         runner = probe.UploadProbe(self.icloud, files, nonce, clock=self.clock, sleep=self.clock.sleep,
                                    wall_ms=lambda: 1_900_000_000_000, poll_timeout=10, poll_interval=2,
+                                   member_poll_timeout=10,
                                    log=self.lines.append)
         return runner.run()
 
@@ -346,8 +361,8 @@ class UploadProbeTests(unittest.TestCase):
         duplicate = self.step(report, "duplicate:jpeg")
         self.assertTrue(duplicate["duplicate"] and duplicate["same_asset"] and duplicate["same_master"])
         self.assertEqual(self.step(report, "live_pair")["pairing"], "two_items")
-        for name in ("album_create", "album_listed", "album_add:jpeg:before_read_back", "album_relation_record",
-                     "album_member_listed", "cleanup:album"):
+        for name in ("album_create", "album_listed", "album_add:jpeg:before_read_back", "album_relation_record:jpeg",
+                     "album_member_listed:jpeg", "cleanup:album"):
             self.assertTrue(self.step(report, name)["ok"], name)
 
         # Everything it made went to Recently Deleted; the album is gone; nothing else changed.
@@ -364,7 +379,7 @@ class UploadProbeTests(unittest.TestCase):
         report = self.run_probe()
         self.assertTrue(report["ok"], report)
         self.assertEqual(self.step(report, "album_create")["ack_gaps"], ["isDeleted"])
-        self.assertTrue(self.step(report, "album_member_listed")["ok"])
+        self.assertTrue(self.step(report, "album_member_listed:jpeg")["ok"])
         self.assertEqual([e for e in self.icloud.log if e[0] == "album_create"], [("album_create", "NEWALBUM1")])
         self.assertTrue(report["cleanup"]["album_created"] and report["cleanup"]["album_deleted"])
 
@@ -473,8 +488,8 @@ class UploadProbeTests(unittest.TestCase):
         self.icloud.fail_after_storing[".jpg"] = PhotosApiError("putAsset reply unreadable")
         report = self.run_probe()
         self.assertTrue(self.step(report, "upload:jpeg")["found_after_error"])
-        self.assertEqual(self.steps(report, "album_relation_record") + self.steps(report, "album_member_listed"), [])
-        self.assertFalse(any(e[0] == "album_add" for e in self.icloud.log))
+        self.assertEqual(self.steps(report, "album_relation_record:jpeg") + self.steps(report, "album_member_listed:jpeg"), [])
+        self.assertEqual([e[1] for e in self.icloud.log if e[0] == "album_add"], ["NEWASSET0002"])  # only the PNG
         self.assertTrue(report["ok"], report["cleanup"])
 
     def test_the_log_leaves_exception_messages_out_of_tracebacks(self):
@@ -537,7 +552,7 @@ class UploadProbeTests(unittest.TestCase):
         self.assertNotIn(("recently_added",), self.icloud.log)
 
     def album_adds(self, report):
-        return [e for e in report["steps"] if e["step"].startswith("album_add:")]
+        return [e for e in report["steps"] if e["step"].startswith("album_add:jpeg")]
 
     def test_the_photo_is_added_straight_after_putasset_and_nothing_more_is_sent_once_it_joins(self):
         report = self.run_probe()
@@ -545,7 +560,33 @@ class UploadProbeTests(unittest.TestCase):
         self.assertEqual(first, ["album_create", "upload", "album_add", "read_back"])
         self.assertEqual([e["step"] for e in self.album_adds(report)], ["album_add:jpeg:before_read_back"])
         self.assertEqual(report["album_add"]["joined_by"], "album_add:jpeg:before_read_back")
-        self.assertEqual(len(self.icloud.relation_requests), 1)
+        self.assertEqual(len(self.icloud.relation_requests), 1 + 1)  # and the PNG's, below
+
+    def test_the_second_photo_is_only_added_after_its_read_back_as_the_upload_queue_does(self):
+        # Where the order decides whether the listing shows a photo (#303), the report tells them apart.
+        self.icloud.unlisted = {"NEWASSET0001"}
+        report = self.run_probe()
+        log = [entry[:2] for entry in self.icloud.log]
+        self.assertLess(log.index(("read_back", "chitra-probe-0a1b2c3d-no-exif.png")),
+                        log.index(("album_add", "NEWASSET0002")))
+        self.assertTrue(self.step(report, "album_add:png")["ok"])
+        self.assertFalse(self.step(report, "album_member_listed:jpeg")["ok"])
+        self.assertTrue(self.step(report, "album_member_listed:png")["ok"])
+        self.assertEqual(report["album_add"]["joined_by"], "album_add:jpeg:before_read_back")
+        self.assertEqual(report["cleanup"]["manual"], [])
+
+    def test_a_listing_that_shows_the_photo_late_is_waited_for_within_the_budget(self):
+        self.icloud.unlisted = {"NEWASSET0001", "NEWASSET0002"}
+        sleep = self.clock.sleep
+
+        def catch_up(seconds):
+            sleep(seconds)
+            if self.clock.now >= 6:
+                self.icloud.unlisted.clear()
+        self.clock.sleep = catch_up
+        report = self.run_probe()
+        self.assertEqual([self.step(report, f"album_member_listed:{label}")["ms"] for label in ("jpeg", "png")],
+                         [6000, 6000])
 
     def test_refused_straight_after_putasset_it_is_added_after_the_read_back_as_the_upload_queue_does(self):
         for refusal in (busy(), atomic_error("NEWASSET0001-IN-NEWALBUM1")):  # #267, #274
@@ -566,7 +607,7 @@ class UploadProbeTests(unittest.TestCase):
                 self.assertEqual(report["album_add"]["joined_by"], "album_add:jpeg")
                 self.assertEqual(report["album_add"]["attempts"][1]["busy"][0]["code"], code)  # with its timing
                 self.assertIn("since_upload_ms", report["album_add"]["attempts"][1]["busy"][0])
-                self.assertTrue(self.step(report, "album_member_listed")["ok"])
+                self.assertTrue(self.step(report, "album_member_listed:jpeg")["ok"])
                 self.assertFalse(report["expectations_met"])  # the early refusal is a finding
                 self.assertTrue(report["ok"], report["cleanup"])
                 self.assertNotIn("NEWASSET", json.dumps(report))
@@ -602,7 +643,7 @@ class UploadProbeTests(unittest.TestCase):
                          [("album_add:jpeg:before_read_back", False), ("album_add:jpeg", False),
                           ("album_add:jpeg:after_read_back:without_zone_id", True)])
         self.assertEqual(report["album_add"]["joined_by"], "album_add:jpeg:after_read_back:without_zone_id")
-        self.assertTrue(self.step(report, "album_member_listed")["ok"])
+        self.assertTrue(self.step(report, "album_member_listed:jpeg")["ok"])
 
     def test_an_album_add_that_never_works_says_why_without_atomic_and_stays_bounded(self):
         def refuse(record, atomic):
@@ -624,9 +665,9 @@ class UploadProbeTests(unittest.TestCase):
         self.assertEqual((non_atomic["code"], non_atomic["reason"]),
                          ("BAD_REQUEST", "invalid containerId for <jpeg-asset>-IN-<album>"))
         self.assertIsNone(report["album_add"]["joined_by"])
-        self.assertEqual(len(self.icloud.relation_requests), 1 + 4 + 2 + 1)  # the queue's four tries, one each else
-        self.assertEqual(self.icloud.relations, set())
-        self.assertFalse(self.step(report, "album_member_listed")["ok"])
+        self.assertEqual(len(self.icloud.relation_requests), 1 + 4 + 2 + 1 + 4)  # the queue's four tries, one each else; the PNG's four
+        self.assertEqual(self.icloud.relations, {("OWNER_A", "OWNER_ALBUM")})
+        self.assertFalse(self.step(report, "album_member_listed:jpeg")["ok"])
         self.assertIsNone(report["stopped"])
         self.assertEqual(report["cleanup"]["manual"], [])
         self.assertTrue(report["ok"], report["cleanup"])
@@ -641,7 +682,7 @@ class UploadProbeTests(unittest.TestCase):
         self.assertFalse(early["ok"])
         self.assertEqual((queue["ok"], queue["already_there"]), (True, True))
         self.assertEqual((report["album_add"]["joined_by"], report["album_add"]["found_already_there"]), (None, True))
-        self.assertTrue(self.step(report, "album_member_listed")["ok"])
+        self.assertTrue(self.step(report, "album_member_listed:jpeg")["ok"])
 
     def test_report_holds_no_record_names_tokens_or_account(self):
         self.icloud.fail_on[("modify", "NEWASSET0001")] = PhotosApiError(
@@ -683,7 +724,7 @@ class UploadProbeTests(unittest.TestCase):
         self.assertEqual(self.step(report, "upload:jpeg")["duplicate"], True)
         self.assertEqual(report["formats"]["jpg"], "duplicate")
         self.assertFalse(self.icloud.assets["OWNER_A"]["deleted"])
-        self.assertNotIn("OWNER_A", {a for a, _ in self.icloud.relations})
+        self.assertNotIn(("OWNER_A", "NEWALBUM1"), self.icloud.relations)
         self.assertFalse(any(entry[0] == "read_back" and entry[1] == "IMG_0001.HEIC" for entry in self.icloud.log))
         self.assertFalse(self.icloud.albums["OWNER_ALBUM"]["deleted"])
 
@@ -714,7 +755,7 @@ class UploadProbeTests(unittest.TestCase):
         for errors, deleted in ((["THROTTLED"], False), (["", "ZONE_BUSY"], True)):
             with self.subTest(errors=errors):
                 self.setUp()
-                self.icloud.album_lookup_errors = list(errors)
+                self.icloud.album_lookup_errors = ["", "", *errors]  # photos_fields reads both albums first
                 report = self.run_probe()
                 self.assertIs(self.icloud.albums["NEWALBUM1"]["deleted"], deleted)
                 self.assertFalse(report["cleanup"]["album_deleted"])
@@ -864,9 +905,11 @@ class OptInTests(unittest.TestCase):
             self.assertTrue(report["ok"])
             summary = json.loads(out.getvalue())
             self.assertEqual(set(summary), {"ok", "stopped", "formats", "expectations_met", "failed_steps", "cleanup",
-                                            "album_add"})
+                                            "album_add", "album_listing"})
+            self.assertEqual([e["step"] for e in summary["album_listing"]],
+                             ["album_member_listed:jpeg", "album_member_listed:png", "album_indexes", "photos_fields"])
             self.assertEqual(summary["album_add"]["joined_by"], "album_add:jpeg:before_read_back")
-            self.assertEqual([a["step"] for a in summary["album_add"]["attempts"]], ["album_add:jpeg:before_read_back"])
+            self.assertEqual([a["step"] for a in summary["album_add"]["attempts"]], ["album_add:jpeg:before_read_back", "album_add:png"])
             self.assertEqual(icloud.deleted(), icloud.new_assets())
             # Refuses to overwrite evidence from an earlier run.
             with patch("sys.stdout", io.StringIO()), patch("sys.stderr", io.StringIO()):
@@ -995,6 +1038,100 @@ class AlbumAddThroughPyiCloudTests(unittest.TestCase):
                 self.assertEqual(rest, {k: v for k, v in queue_op["record"].items() if k != "zoneID"})
             self.assertEqual(runner.joined, {"jpeg": "album_add:jpeg:end_of_run"})
             self.assertEqual([e.get("code") for e in runner.steps], ["ATOMIC_ERROR"] * 3 + [None])
+
+
+class OwnerAlbumHosts(CloudKitHosts):
+    """CloudKit with one album Photos filled and one the probe did, answering album indexes too."""
+
+    def __init__(self, cookie_dir):
+        super().__init__(cookie_dir)
+        self.album("OWNER_ALBUM", "Secret holiday")
+        self.album("PROBE_ALBUM", "Chitra upload probe 0a1b2c3d")
+        self.album("OWNER_FOLDER", "Secret folder")
+        self.albums["OWNER_FOLDER"]["fields"]["albumType"]["value"] = 3
+        for i in range(3):
+            self.member(f"OWNER_{i}", "OWNER_ALBUM")
+            self.members[f"OWNER_{i}-IN-OWNER_ALBUM"]["fields"] |= {
+                "position": {"type": "INT64", "value": 1024 * (i + 1)},
+                **({"secretField": {"type": "STRING", "value": "Secret value"}} if i else {})}
+            self.members[f"OWNER_{i}-IN-OWNER_ALBUM"]["parent"] = {"recordName": "Secret parent"}
+            self.asset(f"OWNER_{i}")
+        self.member("A_NEW", "PROBE_ALBUM")
+        self.asset("A_NEW")
+
+    def answer(self, request):
+        endpoint = str(request.url).split("?")[0].split(".invalid/")[1].split("/", 1)[1]
+        body = json.loads(request.body or b"{}")
+        if endpoint == "internal/records/query/batch":
+            self.requests.append(("private", "/" + endpoint, body))
+            return 200, json.dumps({"batch": [{"records": [{"recordName": "count", "recordType": "IndexCountResult",
+                                                            "fields": {"itemCount": {"type": "INT64", "value": 1}}}]}]}).encode()
+        if body.get("query", {}).get("recordType") == "CheckIndexingState":
+            return 200, json.dumps({"records": [{"recordName": "state", "recordType": "CheckIndexingState", "fields": {
+                "state": {"type": "STRING", "value": "FAILED"}}}]}).encode()
+        if body.get("query", {}).get("recordType") == "CPLAlbumByPositionLive" and body["query"].get("filterBy"):
+            return 200, b'{"records": []}'  # the folder holds no album
+        if body.get("query", {}).get("recordType") == "CPLContainerRelationLiveByPosition":
+            self.requests.append(("private", "/" + endpoint, body))
+            return 200, json.dumps({"records": [self.members["A_NEW-IN-PROBE_ALBUM"]]}).encode()
+        return super().answer(request)
+
+
+class PhotosFieldsThroughPyiCloudTests(unittest.TestCase):
+    """The read-only comparison with records Photos wrote (#303), through pyicloud's real library and client."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.lines = []
+        self.hosts = OwnerAlbumHosts(str(Path(self.tmp.name) / "cookies"))
+        lib = _discover_libraries(self.hosts.photos)["root"]
+        self.runner = probe.UploadProbe(lib, {}, "0a1b2c3d", log=self.lines.append)
+        self.runner.album_id = "PROBE_ALBUM"
+        self.runner.created["png"], self.runner.joined["png"] = "A_NEW", "album_add:png"
+        self.hosts.requests.clear()
+
+    def assert_nothing_of_the_owner_is_told(self):
+        told = json.dumps(self.runner.steps) + "\n".join(self.lines)
+        for secret in ("Secret", "OWNER", "A_NEW", "PROBE_ALBUM", "1024", "2048"):
+            self.assertNotIn(secret, told)
+
+    def test_it_names_the_fields_only_photos_wrote_and_never_a_value(self):
+        self.runner.photos_fields()
+        (step,) = self.runner.steps
+        self.assertTrue(step["ok"])
+        relation = step["relation"]
+        self.assertEqual((relation["ours"], relation["photos"]), (1, 3))
+        self.assertEqual(relation["only_photos"],
+                         {"(parent)": "3/3", "position:INT64": "3/3", "secretField:STRING": "2/3"})
+        self.assertEqual(relation["only_ours"], {})
+        self.assertIn("itemId:STRING", relation["both"])
+        self.assertEqual((step["album"]["photos"], step["asset"]["photos"]), (1, 3))  # never the folder
+        self.assert_nothing_of_the_owner_is_told()
+        # Reads only, and a bounded few of them.
+        self.assertEqual({endpoint for _, endpoint, _ in self.hosts.requests}, {"/records/query", "/records/lookup"})
+        self.assertLessEqual(len(self.hosts.requests), 2 + probe.SAMPLE_ALBUMS + 6)
+
+    def test_a_failure_tells_only_its_kind(self):
+        self.hosts.lookup_answers = [(400, {"serverErrorCode": "BAD_REQUEST", "reason": "Secret OWNER_0-IN-OWNER_ALBUM"})]
+        self.runner.photos_fields()
+        (step,) = self.runner.steps
+        self.assertEqual((step["ok"], step["error"]), (False, "PhotosApiError"))
+        self.assert_nothing_of_the_owner_is_told()
+
+        self.hosts.lookup_answers = [(401, {"serverErrorCode": "AUTHENTICATION_FAILED", "reason": "Secret OWNER_0"})]
+        with self.assertRaises(probe.ProbeStop) as stop:
+            self.runner.photos_fields()
+        self.assertNotIn("OWNER", str(stop.exception))
+        self.assert_nothing_of_the_owner_is_told()
+
+    def test_the_album_indexes_are_counted_by_record_type(self):
+        self.hosts.unlisted_members.add("A_NEW-IN-PROBE_ALBUM")  # in the count and by position, not by date
+        self.runner.album_indexes()
+        (step,) = self.runner.steps
+        self.assertEqual((step["indexing_state"], step["count"], step["by_date"], step["by_position"]),
+                         ("FAILED", 1, {}, {"CPLContainerRelation": 1}))
+        self.assert_nothing_of_the_owner_is_told()
 
 
 class PyiCloudProbeContractTests(unittest.TestCase):
