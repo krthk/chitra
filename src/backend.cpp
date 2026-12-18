@@ -2357,6 +2357,10 @@ void Backend::dropViewerReadAhead() {
         m_imageProvider->prefetchDisplay({}, {});
 }
 
+bool Backend::viewerReadAheadPending() const {
+    return m_viewerPrefetchTimer.isActive() || (m_imageProvider && m_imageProvider->readAheadPending());
+}
+
 void Backend::scheduleViewerContentProbe() {
     const auto asset = currentViewerLightAsset();
     if (!asset || !m_viewerOpen)

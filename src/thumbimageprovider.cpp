@@ -441,6 +441,11 @@ bool ThumbImageProvider::wantsReadAhead(const QString &sourceId, const QString &
     });
 }
 
+bool ThumbImageProvider::readAheadPending() {
+    QMutexLocker lock(&m_prefetchMutex);
+    return m_prefetchRunning || m_prefetchNext < m_prefetchPair.size();
+}
+
 void ThumbImageProvider::startPrefetchLocked() {
     if (m_prefetchRunning || m_prefetchNext >= m_prefetchPair.size())
         return;
