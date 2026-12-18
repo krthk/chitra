@@ -263,7 +263,8 @@ void touchpadScroll(QQuickWindow *window, const QPointF &scenePos, int angleDelt
 }
 
 // A touchpad pinch as Qt Wayland delivers it (zwp_pointer_gestures): native zoom gestures
-// whose value is the scale change since the previous event.
+// whose value is the difference between successive finger-spread scales, so the steps
+// add up to the final spread (ten steps of 0.05 end at x1.5).
 void touchpadPinch(QQuickWindow *window, const QPointF &scenePos, const QList<qreal> &steps) {
     const QPointF global = window->mapToGlobal(scenePos);
     const auto send = [&](Qt::NativeGestureType type, qreal value) {
@@ -6616,7 +6617,7 @@ private slots:
         };
         const QPointF before = lonLatAt();
 
-        // Spread the fingers: 10 steps of +5% ~ x1.63, about 0.7 zoom levels in.
+        // Spread the fingers to x1.5 in 10 steps: about 0.6 zoom levels in.
         touchpadPinch(ui.window, surface->mapToScene(local), QList<qreal>(10, 0.05));
         const double zoomedIn = map->zoom();
         QVERIFY2(zoomedIn > 4.5 && zoomedIn < 4.9, qPrintable(QString::number(zoomedIn)));
@@ -6634,7 +6635,7 @@ private slots:
         touchpadScroll(ui.window, surface->mapToScene(local), -40, 10);
         QVERIFY2(map->zoom() < 3.5, qPrintable(QString::number(map->zoom())));
         touchpadPinch(ui.window, surface->mapToScene(local), QList<qreal>(10, 0.05));
-        const double expected = 4 + std::log2(std::pow(1.05, 10));
+        const double expected = 4 + std::log2(1.5);
         QVERIFY2(std::abs(map->zoom() - expected) < 0.02,
                  qPrintable(QStringLiteral("zoom %1, expected %2").arg(map->zoom()).arg(expected)));
 
@@ -13713,6 +13714,64 @@ private slots:
 
         // Once the zoom has rested, the spare slots go.
         QTRY_COMPARE_WITH_TIMEOUT(model->tileSlots()->rowCount(), cols, 6000);
+    }
+
+    // #368: Qt Wayland delivers a touchpad pinch as the difference between successive
+    // platform scales, and PinchHandler compounds those as ratios (closing to 0.4x reads as
+    // 0.55x, opening to 2.5x as 4.3x). The handlers must report the real finger spread.
+    void pinchHandlersFollowFingerSpread() {
+        UiHarness ui;
+        QVERIFY(ui.init("grid-pinch-finger-scale", "en", false, seedMultiYearCatalog));
+        auto *gridArea = named(ui.root, "gridArea");
+        QVERIFY(gridArea);
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0") != nullptr);
+        QTRY_VERIFY(!gridArea->property("zoomBusy").toBool());
+        QObject *pinch = gridArea->findChild<QObject *>("gridPinchHandler");
+        if (!pinch)
+            pinch = ui.window->findChild<QObject *>("gridPinchHandler");
+        QVERIFY(pinch);
+        const QPointF center = gridArea->mapToScene(QPointF(gridArea->width() * 0.45, gridArea->height() * 0.45));
+        const QPointF globalCenter = ui.window->mapToGlobal(center);
+        const auto send = [&](Qt::NativeGestureType type, qreal value) {
+            QNativeGestureEvent event(type, waylandSeatDevice(), 2, center, center, globalCenter, value, QPointF());
+            event.setTimestamp(QTest::lastMouseTimestamp += 8);
+            QCoreApplication::sendEvent(ui.window, &event);
+        };
+
+        // Fingers close to 0.4x of their starting spread in 30 even steps.
+        send(Qt::BeginNativeGesture, 0);
+        for (int i = 0; i < 30; ++i)
+            send(Qt::ZoomNativeGesture, -0.02);
+        QVERIFY2(qAbs(pinch->property("fingerScale").toReal() - 0.4) < 0.005,
+                 qPrintable(QString("closing to 0.4x read as %1").arg(pinch->property("fingerScale").toReal())));
+        send(Qt::EndNativeGesture, 0);
+        QCOMPARE(pinch->property("fingerScale").toReal(), 1.0);
+        QTRY_VERIFY(!gridArea->property("zoomBusy").toBool());
+
+        // Fingers open to 2.5x in 30 even steps.
+        send(Qt::BeginNativeGesture, 0);
+        for (int i = 0; i < 30; ++i)
+            send(Qt::ZoomNativeGesture, 0.05);
+        QVERIFY2(qAbs(pinch->property("fingerScale").toReal() - 2.5) < 0.005,
+                 qPrintable(QString("opening to 2.5x read as %1").arg(pinch->property("fingerScale").toReal())));
+        send(Qt::EndNativeGesture, 0);
+        QTRY_VERIFY(!gridArea->property("zoomBusy").toBool());
+
+        // Out and back to exactly the starting spread ends on the starting columns.
+        pressChar(ui.window, '3');
+        pressChar(ui.window, '0');
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("days"));
+        QTRY_VERIFY(!gridArea->property("zoomBusy").toBool());
+        const int cols = gridArea->property("computedColumns").toInt();
+        send(Qt::BeginNativeGesture, 0);
+        for (int i = 0; i < 20; ++i)
+            send(Qt::ZoomNativeGesture, 0.025);
+        QVERIFY(gridArea->property("computedColumns").toInt() < cols);
+        for (int i = 0; i < 20; ++i)
+            send(Qt::ZoomNativeGesture, -0.025);
+        send(Qt::EndNativeGesture, 0);
+        QTRY_VERIFY(!gridArea->property("zoomBusy").toBool());
+        QCOMPARE(gridArea->property("computedColumns").toInt(), cols);
     }
 
     void gridZoomGestureHandoffAndModeMemory() {

@@ -3247,10 +3247,9 @@ ApplicationWindow {
 
                             // Native Wayland touchpad pinch (zwp_pointer_gestures) zooms tile size
                             // continuously around the fingers and crosses Years/Months/Days at extremes.
-                            PinchHandler {
+                            FingerPinchHandler {
                                 id: gridPinch
                                 objectName: "gridPinchHandler"
-                                target: null
                                 enabled: win.inGrid
                                 property real lastScale: 1.0
                                 onActiveChanged: {
@@ -3267,11 +3266,11 @@ ApplicationWindow {
                                         gridArea.endPinch()
                                     }
                                 }
-                                onActiveScaleChanged: {
-                                    if (!active || activeScale <= 0)
+                                onFingerScaleChanged: {
+                                    if (!active || fingerScale <= 0)
                                         return
-                                    const ratio = activeScale / Math.max(1e-4, lastScale)
-                                    lastScale = activeScale
+                                    const ratio = fingerScale / Math.max(1e-4, lastScale)
+                                    lastScale = fingerScale
                                     gridArea.applyPinchDelta(ratio, centroid.position.x, centroid.position.y)
                                 }
                             }
@@ -4838,9 +4837,8 @@ ApplicationWindow {
                                     }
                                 }
 
-                                PinchHandler {
+                                FingerPinchHandler {
                                     id: viewerPinch
-                                    target: null
                                     enabled: backend.viewerOpen && !win.viewerIsVideo
                                     property real startScale: 1
                                     onActiveChanged: {
@@ -4851,9 +4849,11 @@ ApplicationWindow {
                                         else
                                             viewerZoom.scheduleDetail()
                                     }
-                                    onActiveScaleChanged: viewerZoom.zoomAt(
-                                        centroid.position.x, centroid.position.y,
-                                        startScale * activeScale, false)
+                                    onFingerScaleChanged: {
+                                        if (active)
+                                            viewerZoom.zoomAt(centroid.position.x, centroid.position.y,
+                                                              startScale * fingerScale, false)
+                                    }
                                 }
                             }
 

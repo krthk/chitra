@@ -7,6 +7,7 @@
         <file alias="SyncIcon.qml">SyncIcon.qml</file>
         <file alias="MapView.qml">MapView.qml</file>
         <file alias="VideoPlayerView.qml">VideoPlayerView.qml</file>
+        <file alias="FingerPinchHandler.qml">FingerPinchHandler.qml</file>
         <file alias="LoadingThumbnail.qml">LoadingThumbnail.qml</file>
         <file alias="TimelineRail.qml">TimelineRail.qml</file>
         <file alias="CompressedViews.qml">CompressedViews.qml</file>
