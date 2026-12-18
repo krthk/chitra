@@ -39,8 +39,7 @@ PRs now restore only; master saves one compiler cache per profile group, capped 
 400 MiB, and one bench-binary cache. Runtime/static share a compiler cache with
 one writer. New compiler keys use `ccache-master-` so PR-local legacy entries
 cannot shadow master's cache. Package-cache saves also happen only on master.
-Old entries are not deleted by this PR. Recheck total usage after a week (#104);
-master's successive immutable cache keys still depend on eviction, so this does
+That change deleted no old entries; the usage audits are below. Master's successive immutable cache keys still depend on eviction, so this does
 not claim a hard repository-wide storage cap.
 
 #104 follow-up: the first audit found 48 entries, 10.7 GB. Two causes. The package
