@@ -1,5 +1,6 @@
 #include "cli.h"
 
+#include "buildinfo.h"
 #include "config.h"
 
 #include <QCoreApplication>
@@ -102,7 +103,7 @@ int run(int argc, char *argv[]) {
         return 0;
     }
     if (cmd == "--version" || cmd == "-v") {
-        const QString commit = QStringLiteral(CHITRA_GIT_COMMIT);
+        const QString commit = chitra::buildCommit();
         if (!commit.isEmpty())
             std::printf("chitra %s (%s)\n", qPrintable(app.applicationVersion()), qPrintable(commit));
         else

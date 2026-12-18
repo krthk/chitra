@@ -105,19 +105,20 @@ jobs:
       - name: Trust the checkout for git
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
-      # Master saves one compiler cache per group and day. Cache keys are immutable, so
-      # a key per commit added up to 400 MB per push and took the repository past the
-      # 10 GB limit. PRs restore the newest entry through restore-keys.
-      - name: Date for the compiler cache key
-        id: day
-        run: echo "date=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      # Master saves one compiler cache per group and 3-hour slot. Cache keys are immutable:
+      # a key per commit took the repository past the 10 GB limit, and with a key per day
+      # PRs rebuilt whatever master had changed since the day's first push. PRs restore the
+      # newest entry through restore-keys.
+      - name: Time slot for the compiler cache key
+        id: slot
+        run: echo "slot=$(date -u +%F)-$(( 10#$(date -u +%H) / 3 ))" >> "$GITHUB_OUTPUT"
 
       - name: Restore compiler cache
         id: compiler
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/ccache
-          key: ccache-master-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ steps.day.outputs.date }}
+          key: ccache-master-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ steps.slot.outputs.slot }}
           restore-keys: ccache-master-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
 
       # A PR is compared with master's tip (CI checks out the PR merged into master);
@@ -176,6 +177,11 @@ jobs:
         with:
           path: build/bench-base/bin/${{ github.sha }}
           key: bench-bin-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ github.sha }}
+
+      # Only what this build used: without it, every save carries all older versions along.
+      - name: Trim the compiler cache before saving
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && matrix.profile != 'bench-static' && steps.compiler.outputs.cache-hit != 'true' && success()
+        run: su tester -c 'CCACHE_DIR="$PWD/build/ccache" ccache --evict-older-than 3600s --show-stats'
 
       # Runtime/static share the Release cache; only one writer publishes it.
       - name: Save compiler cache from master

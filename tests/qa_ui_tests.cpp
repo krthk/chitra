@@ -640,7 +640,10 @@ struct UiHarness {
         const QString output = qEnvironmentVariable("CHITRA_QA_ARTIFACTS");
         if (output.isEmpty() || !window)
             return true;
-        return window->grabWindow().save(QDir(output).filePath(artifactPrefix + "-" + name + ".png"));
+        // The 2x run of the same tests goes on at the same time: it must not write these files too.
+        const qreal scale = window->devicePixelRatio();
+        const QString suffix = qFuzzyCompare(scale, 1.0) ? QString() : QStringLiteral("@%1x").arg(scale);
+        return window->grabWindow().save(QDir(output).filePath(artifactPrefix + "-" + name + suffix + ".png"));
     }
 
     void verifyGpuIfRequired() const {

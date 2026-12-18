@@ -31,6 +31,7 @@
 #include <cmath>
 #include <limits>
 
+#include "buildinfo.h"
 #include "cli.h"
 #include "datequery.h"
 #include "demo.h"
@@ -3954,7 +3955,7 @@ void Backend::reformatDates() {
 }
 
 QString Backend::appVersion() const {
-    const QString commit = QStringLiteral(CHITRA_GIT_COMMIT);
+    const QString commit = chitra::buildCommit();
     return commit.isEmpty()
         ? QStringLiteral(CHITRA_VERSION)
         : QStringLiteral("%1 (%2)").arg(QStringLiteral(CHITRA_VERSION), commit);

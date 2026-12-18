@@ -73,8 +73,8 @@ def suite_timeout(profile: str) -> int:
 
 def step_timeout(name: str, suite_limit: int) -> int:
     """Seconds a whole step may run. Every suite has its own hang guard (suite_timeout), but
-    on a CI runner they run one after another: the `pr` suites together reached the two
-    guards this step used to get (360 s) without any of them hanging."""
+    on a machine with few cores they queue: run one after another, the `pr` suites together
+    reached the two guards this step used to get (360 s) without any of them hanging."""
     if name in ("bench", "base-build", "upload-probe"):
         return 1500  # the upload probe stops itself after 15 minutes to clean up; a kill would skip that
     if name == "tests":
@@ -83,9 +83,10 @@ def step_timeout(name: str, suite_limit: int) -> int:
 
 
 def ctest_parallelism(cpus: int) -> int:
-    """Suites to run at once. Several suites keep generous wall-clock guards, and a
-    4-vCPU CI runner has none to spare, so parallelism only uses cores to spare."""
-    return max(1, min(8, cpus // 4))
+    """Suites to run at once: one per CPU. The Qt suites mostly wait for timers, animations
+    and worker threads: each used about a quarter of one core in Release and under half of
+    one with ASan/UBSan, so one after another they left a 4-vCPU CI runner idle."""
+    return max(1, min(8, cpus))
 
 
 def execute_step(name, argv, cwd, env, artifacts, timeout=300):

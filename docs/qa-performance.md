@@ -60,6 +60,13 @@ entries expire; that was not re-measured. The owner closed #104 on this audit
 (backlog cleanup, Q38), accepting GitHub's 7-day expiry instead of a later re-measurement.
 If usage stays over the limit, that is a new issue.
 
+A daily entry went stale on busy days: PRs recompiled everything `master` had changed
+since the day's first push (110-220 s builds). The key is now a 3-hour UTC slot, and
+`master` drops entries its own build didn't use before saving, so an entry holds one
+build's objects instead of accumulating older versions. The commit hash is compiled into
+`src/buildinfo.cpp` only: as a define on every file, it defeated ccache's direct lookup
+on every commit.
+
 Valgrind is a CI development dependency for instruction counts, not an app runtime
 dependency. The hot-path executable is not installed; no package dependency or
 startup module is added to the installed application.
