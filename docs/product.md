@@ -137,6 +137,13 @@ These budgets are **product requirements**, not aspirations. They are measured b
 | F1.9 | Chitra as the system image viewer | **Dropped** | Owner decision (Q8): `imv` or another viewer stays the default |
 | F2.5 | Import from cameras, SD cards and phones | **Dropped** | No non-iPhone photos; the iPhone syncs through iCloud. Getting files in is handled by upload (F3.7) |
 | F3.1 | Unified multi-source timeline | **Dropped** | Replaced by the library switcher (F1.19) |
+| — | Agent-assisted search and lenses (#120, #123) | Parked | Q38: not before plain search (F1.7, #14) ships. Content search belongs to the intelligence release (#34) |
+| F1.6 | Sort by date added to iCloud (#13) | **Dropped** | Q38: the Recently Added row covers recent additions; the grid keeps capture-date order |
+| F2.7 | Keep downloaded: pinned offline albums (#28) | **Dropped** | Q38: no selective pinning. Download Originals (F2.6) is the way to keep originals on disk, for the whole library |
+| — | Flatpak on Flathub (#180) | **Dropped** | Q30, Q38: Arch package and release tarballs only |
+| — | Online vector map, e.g. MapLibre + OpenFreeMap (#1) | **Dropped** | Q7, Q38: the offline basemap is the only map; no new dependency or network use |
+| — | Date-range filter on the Places map (#42) | **Dropped** | Q38 |
+| — | Configurable keyboard shortcuts (from #20) | **Dropped** | Q38 |
 
 ---
 
@@ -186,10 +193,10 @@ semantics are Q32.
 *Recommendation:* In `config.toml`. They're settings rather than photo metadata, so they don't conflict with the "everything in iCloud" rule, and the dotfile carries them between machines.
 ✅ **Decided (2026-12-09):** Recommendation accepted.
 
-**Q7. Is it OK for the map view to fetch map tiles from the network?** ✅ (Part of the Intelligence release design.)
+**Q7. Is it OK for the map view to fetch map tiles from the network?** **Current state:** the bundled offline basemap is the only map. The network tile client was removed on 2026-12-16 and the online vector renderer was dropped in Q38, so Chitra fetches no map tiles. The history follows.
 *Recommendation:* Yes, but off by default with a configurable tile server. The offline Places browser covers most needs without any network calls.
 ✅ **Decided (2026-12-09):** Recommendation accepted.
-✅ **Updated (2026-12-16):** Dropped the legacy custom raster tile URL (`map/tile_url` / `CHITRA_MAP_TILE_URL`) and in-process HTTP tile client. The bundled offline Natural Earth + GeoNames basemap covers Places and the Info panel with zero network traffic; optional online vector rendering remains a separate P4 evaluation in #1.
+✅ **Updated (2026-12-16):** Dropped the legacy custom raster tile URL (`map/tile_url` / `CHITRA_MAP_TILE_URL`) and in-process HTTP tile client. The bundled offline Natural Earth + GeoNames basemap covers Places and the Info panel with zero network traffic. An optional online vector renderer (#1) was dropped in Q38.
 
 **Q8. Should Chitra be the system image viewer?** ✅ **Decided:** No. F1.9 is dropped. Upload from the file manager uses a hidden "Add to iCloud Photos" entry that never becomes the default (F3.7).
 
@@ -313,7 +320,7 @@ the server never returns members. RAW, Long Exposure, Screen Recordings, Cinemat
 and Spatial have no smart album and join only if a record field identifies them
 exactly, never by heuristics. Library gains Recently Added (last 30 days); Utilities
 gain Edited. Rows that wait on other work arrive with it: Pinned saved searches
-(after search, #14), On This Computer (#26, #28), On This Day (#32), Hidden and
+(after search, #14), On This Computer (#26), On This Day (#32), Hidden and
 Recently Deleted (#23, #24), Duplicates (#30) and Library Health (#31). Recently
 Viewed is not offered.
 Follow-ups decided the same day: Portrait comes from bit `0x2` of
@@ -359,8 +366,10 @@ in the first release.
   `icloud.writes` is on, the session is usable and the sidecar reports `canUpload`
   (and `canAlbums` for album targets). Otherwise each way in is refused with the
   reason and nothing is sent. Uploads already queued wait rather than fail.
-- **Still open.** Live Photo pairing, the date iCloud gives files without EXIF, and
-  the accepted formats wait on a read-write live probe (#235) before implementation.
+- **Probed (#235).** iCloud takes the embedded capture time when a file has one;
+  files without it get their modified time with the uploader's local offset. GIF and
+  TIFF are refused (415), so they aren't offered; DNG is untested. A HEIC and a MOV
+  uploaded separately become two items, not one Live Photo.
 
 **Q30. Demo mode: trying Chitra without an Apple Account (#178)?** ✅ **Decided (2026-12-16):**
 A sample library shipped with the app, opened in a process of its own.
@@ -423,5 +432,18 @@ three interactive prototypes (#322), the owner chose option two: a visibly marke
 menu in the sidebar header, containing Preferences, Keyboard Shortcuts, Diagnostics and About
 Chitra. Remove the dedicated footer gear row. Keep the existing shortcuts, iCloud status controls,
 and access in demo/offline states. Native implementation: #326.
+
+**Q38. Backlog cleanup (2026-12-17).** ✅ **Decided (2026-12-17):** Kept every
+feature idea not listed here, including quick review (#37), the command palette (#38),
+iCloud links (#40), Shared Library contributors (#43), compare with original (#39),
+HDR (#45), panoramas (#46), the justified grid (#12), visual goldens (#59), the
+library switcher (#22), burst stacks (#29) and On this day (#32). Dropped: sort by
+date added (#13), pinned offline albums (#28), Flatpak (#180), the online vector map
+(#1), the Places date filter (#42), configurable shortcuts and the live-account
+thumbnail timing (#49). Agent-assisted search (#120, #123) is parked until plain
+search (#14) ships; the intelligence-release design (#34) stays. Perf-drift issues for
+anchors older than v0.1.1 (#113, #200, #220) were closed: v0.1.1 is the baseline.
+#260, the drift against v0.1.1 itself, was closed because it no longer reproduces:
+every master run after 3307b9a reports no metric past +10%.
 
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

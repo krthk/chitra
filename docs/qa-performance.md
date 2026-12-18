@@ -39,8 +39,7 @@ PRs now restore only; master saves one compiler cache per profile group, capped 
 400 MiB, and one bench-binary cache. Runtime/static share a compiler cache with
 one writer. New compiler keys use `ccache-master-` so PR-local legacy entries
 cannot shadow master's cache. Package-cache saves also happen only on master.
-Old entries are not deleted by this PR. Recheck total usage after a week (#104);
-master's successive immutable cache keys still depend on eviction, so this does
+That change deleted no old entries; the usage audits are below. Master's successive immutable cache keys still depend on eviction, so this does
 not claim a hard repository-wide storage cap.
 
 #104 follow-up: the first audit found 48 entries, 10.7 GB. Two causes. The package
@@ -51,6 +50,15 @@ UTC day and saved only when that day's entry is missing, so each group holds one
 entry per day and GitHub evicts entries unused for 7 days. Cold entries (after a
 snapshot bump) are ~370 MB, steady-state ones were 14-80 MB. This needs no
 `actions: write` permission.
+
+Audit after #288 (2026-12-17): 143 entries, 10.4 GB. The package cache was no longer
+re-saved, and each compiler group saved one day key. The rest were per-commit compiler
+and package entries from before #288, which expire after 7 days unused, plus one
+`bench-bin-` entry (~32 MB) and one CodeQL entry (~6 MB) per master push. The total was
+still above GitHub's 10 GB limit at the audit, and should fall below it once the pre-#288
+entries expire; that was not re-measured. The owner closed #104 on this audit
+(backlog cleanup, Q38), accepting GitHub's 7-day expiry instead of a later re-measurement.
+If usage stays over the limit, that is a new issue.
 
 Valgrind is a CI development dependency for instruction counts, not an app runtime
 dependency. The hot-path executable is not installed; no package dependency or
@@ -120,8 +128,8 @@ eight-minute target; the gate portions were below eight minutes. At that point P
 master compiler/binary cache to restore; subsequent warm-cache observations are
 recorded below. No new caches were saved by the calibration branch
 or #106/#107/#108; their cache-save steps were skipped and the cache API listed no
-entries for those refs. Master cache restoration is verified below; total usage after a week remains
-open in #104.
+entries for those refs. Master cache restoration is verified below; total usage is
+audited under #104 above.
 
 Fresh-sample +25% timing injection replay:
 
@@ -208,7 +216,7 @@ These include the intentional fault results; they measure CI cost, not a claim o
 unchanged application performance. Five of these six warm bench jobs were below
 the eight-minute target, with one static job at 501 s. All gate portions were below
 eight minutes. Hosted-runner time still varies; these observations establish no
-hard upper bound. The week-later cache-usage acceptance remains NOT_RUN in #104.
+hard upper bound. The cache-usage audit is recorded under #104 above.
 
 ## Recalibration on 4-vCPU public runners
 
