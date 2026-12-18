@@ -113,14 +113,6 @@ jobs:
         id: slot
         run: echo "slot=$(date -u +%F)-$(( 10#$(date -u +%H) / 3 ))" >> "$GITHUB_OUTPUT"
 
-      - name: Restore compiler cache
-        id: compiler
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: build/ccache
-          key: ccache-master-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ steps.slot.outputs.slot }}
-          restore-keys: ccache-master-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
-
       # A PR is compared with master's tip (CI checks out the PR merged into master);
       # a push to master with its perf anchor, to track drift (scripts/qa_bench_base.py).
       - name: Choose the bench base
@@ -131,14 +123,6 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
           echo "Bench base: $sha, mode $mode ($reason)"
-
-      # Saved by the push to master that built that commit; built here when missing.
-      - name: Restore base binaries
-        if: env.IS_BENCH == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: build/bench-base/bin/${{ steps.base.outputs.sha }}
-          key: bench-bin-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ steps.base.outputs.sha }}
 
       # Read from the API when the job runs, so re-running it after editing the PR body
       # (adding a Perf-Accepted line) or its labels picks up the change.
@@ -151,6 +135,60 @@ jobs:
           python3 scripts/qa_bench_base.py context --base "${{ steps.base.outputs.sha }}" --out build/bench-context.json
           python3 -c 'import json; c = json.load(open("build/bench-context.json")); print("PR", c["pr"], "labels", c["labels"], "commits", len(c["commit_messages"]))'
 
+      # A PR skips a job when nothing it reads differs from master, or from an earlier run of
+      # the same PR that passed (scripts/qa_scope.py lists what can't matter; anything else
+      # runs). The job itself still starts and succeeds: a required check that is filtered out
+      # at workflow or matrix level never reports, and blocks the merge.
+      - name: Find what this PR changes for the job
+        id: scope
+        if: github.event_name == 'pull_request'
+        run: python3 scripts/qa_scope.py ${{ matrix.profile }} ${{ env.IS_BENCH == 'true' && '--context build/bench-context.json' || '' }}
+
+      # GitHub scopes a cache saved by a PR to that PR, so one PR's result never counts for another.
+      - name: Look for a green run with the same inputs
+        id: green
+        if: github.event_name == 'pull_request' && steps.scope.outputs.unchanged != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/qa-green
+          key: ${{ steps.scope.outputs.key }}
+
+      - name: Decide whether the gate has to run
+        id: plan
+        env:
+          UNCHANGED: ${{ steps.scope.outputs.unchanged }}
+          GREEN: ${{ steps.green.outputs.cache-hit }}
+        run: |
+          run=false
+          if [ "$UNCHANGED" = true ]; then
+            why="Skipped: nothing this job reads differs from master."
+          elif [ "$GREEN" = true ]; then
+            why="Skipped: the same inputs already passed in $(cat build/qa-green/run.txt)"
+          else
+            run=true
+            why="Running the full gate."
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "$why"
+          echo "**${{ matrix.profile }}**: $why" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Restore compiler cache
+        id: compiler
+        if: steps.plan.outputs.run == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/ccache
+          key: ccache-master-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ steps.slot.outputs.slot }}
+          restore-keys: ccache-master-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
+
+      # Saved by the push to master that built that commit; built here when missing.
+      - name: Restore base binaries
+        if: env.IS_BENCH == 'true' && steps.plan.outputs.run == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/bench-base/bin/${{ steps.base.outputs.sha }}
+          key: bench-bin-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ steps.base.outputs.sha }}
+
       - name: Create non-root test user
         run: |
           useradd -m tester
@@ -158,14 +196,29 @@ jobs:
           chown -R tester .
 
       - name: Sync chitra-sync Python sidecar environment
+        if: steps.plan.outputs.run == 'true'
         run: su tester -c 'cd sync && uv sync --frozen --no-editable'
 
       - name: Run application QA gate
+        if: steps.plan.outputs.run == 'true'
         env:
           CHITRA_BENCH_BASE: ${{ steps.base.outputs.sha }}
           CHITRA_BENCH_MODE: ${{ steps.base.outputs.mode }}
           CHITRA_BENCH_CONTEXT: ${{ env.IS_BENCH == 'true' && format('{0}/build/bench-context.json', github.workspace) || '' }}
         run: su tester -c './bin/qa ${{ matrix.profile }}'
+
+      - name: Record the green result for this PR
+        if: github.event_name == 'pull_request' && steps.plan.outputs.run == 'true' && success()
+        run: |
+          mkdir -p build/qa-green
+          echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > build/qa-green/run.txt
+
+      - name: Save the green result for this PR
+        if: github.event_name == 'pull_request' && steps.plan.outputs.run == 'true' && success()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/qa-green
+          key: ${{ steps.scope.outputs.key }}
 
       - name: Keep this commit's bench binaries for later PRs
         if: github.event_name == 'push' && github.ref == 'refs/heads/master' && matrix.profile == 'bench-runtime' && success()
@@ -192,7 +245,7 @@ jobs:
           key: ${{ steps.compiler.outputs.cache-primary-key }}
 
       - name: Preserve QA evidence
-        if: always()
+        if: always() && steps.plan.outputs.run != 'false'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: qa-${{ matrix.profile }}-${{ github.sha }}
@@ -224,3 +277,34 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 scripts/qa_perf_debt.py --repo "${{ github.repository }}" --head "${{ github.sha }}" evidence
+
+  # The repository shares 10 GB of caches, and master adds entries faster than GitHub's 7-day
+  # expiry removes them. Sorted by last use, so a base that runs still compare with (the perf
+  # anchor's binaries) stays. Anything deleted too early is downloaded or built again.
+  trim-caches:
+    name: Trim old caches
+    needs: validate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    steps:
+      - name: Delete all but the most recently used caches of each kind
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          keep_newest() {
+            gh cache list --ref refs/heads/master --key "$2" --sort last_accessed_at --order desc \
+              --limit 1000 --json id,key --jq ".[$1:][] | \"\(.id) \(.key)\"" |
+            while read -r id key; do
+              # Another master run may have deleted it already.
+              gh cache delete "$id" && echo "deleted $key" || echo "could not delete $key"
+            done
+          }
+          keep_newest 2 arch-
+          keep_newest 3 ccache-master-pr-
+          keep_newest 3 ccache-master-sanitizer-
+          keep_newest 3 ccache-master-bench-
+          keep_newest 15 bench-bin-

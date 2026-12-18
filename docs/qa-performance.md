@@ -13,7 +13,7 @@ both bench parts. No dedicated hardware or desktop resource coordinator is added
 | Small regression needs its recorded reason | Controlled ~1.1% loaded binary growth in warn band | Same test SHA without and with Perf-Accepted; both results retained | N/A |
 | Missing measurements/crashes cannot become green | Missing head RSS or Callgrind; failed probe | Regression tests; bench and journey failures; preserve logs, no retries | N/A |
 | Several small changes cannot hide cumulative drift | Landed-harness anchor; synthetic +14% memory and +15% timing | Drift tests and perf-debt dry run; master reporter | N/A |
-| PRs do not publish new compiler/binary caches | Restore-only PR steps; capped master caches | Workflow and cache-step logs | N/A |
+| PRs do not publish new compiler/binary caches | Restore-only PR steps; capped master caches. A PR saves only a one-line record of each gate that passed | Workflow and cache-step logs | N/A |
 | Interrupted rebuild recovers for either build | Existing QA build roots; Ninja in CI image | Both base/head use Ninja; #98 interrupted-build evidence | N/A |
 
 ## Cost measured before changing the workflow
@@ -63,7 +63,10 @@ If usage stays over the limit, that is a new issue.
 A daily entry went stale on busy days: PRs recompiled everything `master` had changed
 since the day's first push (110-220 s builds). The key is now a 3-hour UTC slot, and
 `master` drops entries its own build didn't use before saving, so an entry holds one
-build's objects instead of accumulating older versions. The commit hash is compiled into
+build's objects instead of accumulating older versions. Up to eight slots a day, kept for
+seven days, would not fit in 10 GB (usage was 10.5 GB on 2026-12-17), so `master` also
+deletes all but the most recently used entries of each kind after every run. Only that job
+has `actions: write`; it checks out no code and never runs for a PR. The commit hash is compiled into
 `src/buildinfo.cpp` only: as a define on every file, it defeated ccache's direct lookup
 on every commit.
 
