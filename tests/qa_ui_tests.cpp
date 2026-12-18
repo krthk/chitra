@@ -2130,6 +2130,10 @@ private slots:
         QCOMPARE(badge->property("text").toString(), QString("1 new"));
         QTRY_VERIFY(isNew(first));
         QVERIFY(!isNew("icloud|2026-12-1"));
+        // The dot is drawn on the new photo's tile, and on no other.
+        auto *dot = ui.visibleTile(first)->findChild<QQuickItem *>("tileNewDot");
+        QVERIFY(dot && dot->isVisible() && dot->width() > 0 && inViewport(dot, ui.visibleTile(first)));
+        QVERIFY(!ui.visibleTile("icloud|2026-12-1")->findChild<QQuickItem *>("tileNewDot"));
         QCOMPARE(storedNewCutoff(dataDir), 1000); // launching alone doesn't count as looking
         QVERIFY(ui.snapshot("badge"));
 

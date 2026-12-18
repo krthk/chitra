@@ -228,6 +228,46 @@ ApplicationWindow {
         source: "qrc:/glyphs/media.ttf"
     }
 
+    // The grid tiles' top-left badges, shared so a tile holds one Loader for both (F0.8).
+    Component {
+        id: gridNewDot
+        Rectangle {
+            objectName: "tileNewDot"
+            width: gridArea.chromeTier === 2 ? 8 : 6
+            height: width
+            radius: width / 2
+            color: theme.accent
+        }
+    }
+    Component {
+        id: gridDaysLeftBadge
+        Rectangle {
+            id: daysLeftBadge
+            objectName: "tileDaysLeftBadge"
+            readonly property var host: parent
+            readonly property int daysLeft: host ? host.daysLeft : -1
+            radius: Math.min(gridArea.tileRadius, theme.radius)
+            color: "#B3000000"
+            width: daysLeftLabel.implicitWidth + (gridArea.chromeTier === 2 ? 10 : 6)
+            height: gridArea.chromeTier === 2 ? 18 : 16
+            Text {
+                id: daysLeftLabel
+                objectName: "tileDaysLeftText"
+                anchors.centerIn: parent
+                text: {
+                    const _lang = translator.language
+                    return qsTr("%Ln days", "", daysLeftBadge.daysLeft)
+                }
+                font.pixelSize: 10
+                font.bold: true
+                font.features: { "tnum": 1 }
+                color: "#FFFFFF"
+                Accessible.role: Accessible.StaticText
+                Accessible.name: text
+            }
+        }
+    }
+
     Component {
         id: gridPhotoCue
         Text {
@@ -3794,53 +3834,23 @@ ApplicationWindow {
                                                     border.color: theme.accent
                                                 }
 
-                                                // Accent dot on photos counted by the "new" badge
-                                                Rectangle {
-                                                    visible: Boolean(tile.tileData && tile.tileData.isNew) && backend.activeView !== "deleted"
-                                                    anchors.top: parent.top
-                                                    anchors.left: parent.left
-                                                    anchors.margins: gridArea.chromeTier === 2 ? 6 : 4
-                                                    width: gridArea.chromeTier === 2 ? 8 : 6
-                                                    height: width
-                                                    radius: width / 2
-                                                    color: theme.accent
-                                                }
-
-                                                // Recently Deleted: days until iCloud removes the photo for good. No
+                                                // Top-left corner: the accent dot on photos counted by the "new" badge, or in
+                                                // Recently Deleted the days until iCloud removes the photo for good. No days
                                                 // badge without a date iCloud gave that makes sense (deletedDaysLeft).
                                                 Loader {
-                                                    id: daysLeftBadge
+                                                    id: cornerBadge
+                                                    readonly property bool inDeletedView: backend.activeView === "deleted"
                                                     readonly property int daysLeft: {
                                                         const _count = backend.deletedCount // re-read with the catalog
-                                                        return backend.activeView === "deleted" && tile.compositeKey !== ""
+                                                        return inDeletedView && tile.compositeKey !== ""
                                                             ? backend.deletedDaysLeft(tile.compositeKey) : -1
                                                     }
-                                                    active: daysLeft > 0 && gridArea.chromeTier >= 1
+                                                    active: inDeletedView ? daysLeft > 0 && gridArea.chromeTier >= 1
+                                                                          : Boolean(tile.tileData && tile.tileData.isNew)
                                                     anchors.top: parent.top
                                                     anchors.left: parent.left
-                                                    anchors.margins: gridArea.chromeTier === 2 ? 5 : 4
-                                                    sourceComponent: Rectangle {
-                                                        objectName: "tileDaysLeftBadge"
-                                                        radius: Math.min(gridArea.tileRadius, theme.radius)
-                                                        color: "#B3000000"
-                                                        width: daysLeftLabel.implicitWidth + (gridArea.chromeTier === 2 ? 10 : 6)
-                                                        height: gridArea.chromeTier === 2 ? 18 : 16
-                                                        Text {
-                                                            id: daysLeftLabel
-                                                            objectName: "tileDaysLeftText"
-                                                            anchors.centerIn: parent
-                                                            text: {
-                                                                const _lang = translator.language
-                                                                return qsTr("%Ln days", "", daysLeftBadge.daysLeft)
-                                                            }
-                                                            font.pixelSize: 10
-                                                            font.bold: true
-                                                            font.features: { "tnum": 1 }
-                                                            color: "#FFFFFF"
-                                                            Accessible.role: Accessible.StaticText
-                                                            Accessible.name: text
-                                                        }
-                                                    }
+                                                    anchors.margins: gridArea.chromeTier === 2 ? (inDeletedView ? 5 : 6) : 4
+                                                    sourceComponent: inDeletedView ? gridDaysLeftBadge : gridNewDot
                                                 }
 
                                                 // Multi-select checkmark badge
