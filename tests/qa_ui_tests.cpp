@@ -2025,6 +2025,52 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // Review shows the held photos of both libraries while the user looks at one, and says so:
+    // no library name in its header, and Shift+L is announced when the sidebar can't show it.
+    void heldDeletionsReviewIsNotHeldToOneLibrary() {
+        const auto seed = [](const QString &dataDir, const QString &rootDir) {
+            return seedMultiYearCatalog(dataDir, rootDir)
+                && execCatalog(dataDir, "UPDATE assets SET zone_name = 'SharedSync-1' WHERE asset_id = '2026-12-0';"
+                                        "INSERT INTO pending_deletions (source_id, asset_id, held) SELECT source_id, asset_id, 1 "
+                                        "FROM assets WHERE asset_id IN ('2026-12-0', '2026-12-1');");
+        };
+        QTemporaryDir scripts;
+        const QString script = QDir(scripts.path()).filePath("deletions.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/deletions_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        UiHarness ui;
+        QVERIFY(ui.init("deletions-libraries", "en", false, seed, script, true));
+        auto *banner = named(ui.root, "deletionsBanner");
+        auto *label = named(ui.root, "viewLibraryLabel");
+        QVERIFY(banner && label);
+        QTRY_VERIFY(banner->isVisible());
+        QTRY_VERIFY(ui.backend->hasSharedLibrary());
+        ui.backend->setLibrary("personal");
+        QTRY_COMPARE(ui.backend->totalCount(), 647);
+        QTRY_VERIFY(label->isVisible());
+
+        click(ui.window, named(ui.root, "reviewDeletionsButton"));
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0") && ui.visibleTile("icloud|2026-12-1"));
+        QTRY_COMPARE(ui.backend->totalCount(), 2);
+        QVERIFY(!label->isVisible());
+        QVERIFY(ui.snapshot("review"));
+
+        auto *combo = named(ui.root, "librarySwitcher"); // still says which library the counts are
+        QVERIFY(combo && combo->isVisible());
+        QCOMPARE(combo->property("displayText").toString(), QString("Personal Library"));
+        pressKey(ui.window, Qt::Key_L, Qt::ShiftModifier);
+        QCOMPARE(ui.backend->library(), QString("shared"));
+        QVERIFY(ui.backend->noticeMessage().isEmpty());
+        QTRY_COMPARE(ui.backend->allCount(), 1);
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0") && ui.visibleTile("icloud|2026-12-1"));
+        pressKey(ui.window, Qt::Key_S);
+        QTRY_VERIFY(!named(ui.root, "sidebar")->isVisible());
+        pressKey(ui.window, Qt::Key_L, Qt::ShiftModifier);
+        QCOMPARE(ui.backend->library(), QString("both"));
+        QCOMPARE(ui.backend->noticeMessage(), QString("Both Libraries"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void syncRecoveryKeyboardWithSidebarHidden_data() { scrubberViewportAndReflow_data(); }
 
     void syncRecoveryKeyboardWithSidebarHidden() {

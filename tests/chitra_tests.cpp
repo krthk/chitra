@@ -5928,6 +5928,63 @@ private slots:
         QCOMPARE(commands("deletions_apply").size(), 2);
     }
 
+    // Apply takes every held deletion, so Review shows them all, whichever library the user
+    // looks at. The choice itself and the sidebar's counts stay as they are.
+    void heldDeletionsReviewCoversBothLibraries() {
+        QTemporaryDir dir;
+        chitra::Backend::Options opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(seedICloudCatalog(dbPath, syncRows("p", QDate(2026, 11, 30), 5, 2) + syncRows("s", QDate(2026, 11, 29), 4, 1)));
+        QVERIFY(execSql(dbPath,
+            "UPDATE assets SET zone_name = 'SharedSync-1' WHERE asset_id LIKE 's-%';"
+            "INSERT INTO pending_deletions (source_id, asset_id, held) SELECT source_id, asset_id, 1 FROM assets "
+            "WHERE asset_id IN ('p-0000-000', 'p-0001-001', 's-0001-000');"));
+        const QString sidecar = dir.filePath("deletions.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/deletions_sidecar.py"), sidecar));
+        QVERIFY(QFile::setPermissions(sidecar, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        opts.autoStartICloud = true;
+        opts.syncExecutable = sidecar;
+        chitra::Backend backend(opts);
+        const auto ids = [&] {
+            QStringList out;
+            for (int i = 0; i < backend.totalCount(); ++i)
+                out << backend.rowModel()->assetAt(i).value("assetId").toString();
+            out.sort();
+            return out;
+        };
+        const QStringList held{"p-0000-000", "p-0001-001", "s-0001-000"};
+        QTRY_COMPARE(backend.heldDeletions(), 3);
+        QTRY_VERIFY(backend.hasSharedLibrary());
+
+        const QHash<QString, int> size{{"both", 14}, {"personal", 10}, {"shared", 4}};
+        for (const QString library : {"personal", "shared", "both"}) {
+            backend.setLibrary(library);
+            QTRY_COMPARE(backend.totalCount(), size[library]);
+            backend.setView("deletions");
+            QTRY_COMPARE(ids(), held);
+            QTRY_COMPARE(backend.allCount(), size[library]);
+            QCOMPARE(backend.wholeLibraryCount(), 14);
+            QCOMPARE(backend.library(), library);
+            backend.setView("all");
+            QTRY_COMPARE(backend.totalCount(), size[library]);
+            QCOMPARE(backend.library(), library);
+        }
+
+        // Switching while Review is open changes the counts beside it, not what it shows.
+        backend.setView("deletions");
+        QTRY_COMPARE(ids(), held);
+        backend.cycleLibrary(false);
+        QCOMPARE(backend.library(), QString("personal"));
+        QTRY_COMPARE(backend.allCount(), 10);
+        QCOMPARE(ids(), held);
+        backend.applyHeldDeletions();
+        QCOMPARE(backend.activeView(), QString("all"));
+        QCOMPARE(backend.library(), QString("personal"));
+        QTRY_COMPARE(backend.totalCount(), 8);
+        QTRY_COMPARE(backend.wholeLibraryCount(), 11);
+    }
+
     void pauseSyncStopsCatalogSyncAndSurvivesRestart() {
         QTemporaryDir dir;
         QVERIFY(QDir().mkpath(dir.filePath("data")));

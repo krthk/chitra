@@ -130,8 +130,11 @@ struct CatalogFilter {
 
     bool isAlbum() const { return !albumId.isEmpty(); }
     // The library this view's photos are held to. Shared Albums belong to neither one, so
-    // the choice doesn't reach into them.
+    // the choice doesn't reach into them. Nor into the review of held deletions: Apply takes
+    // them all, so the user must see them all.
     Library viewLibrary() const {
+        if (heldDeletionsOnly)
+            return Library::Both;
         const QString &source = isAlbum() ? albumSourceId : sourceId;
         return source == QLatin1String("icloud_shared") ? Library::Both : library;
     }

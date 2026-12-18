@@ -153,8 +153,10 @@ ApplicationWindow {
         gridList.positionViewAtBeginning()
     }
 
-    // The library the photos on screen are held to: Shared Albums belong to neither one.
-    readonly property string viewLibrary: backend.activeView === "album" && backend.activeAlbumSourceId === "icloud_shared"
+    // The library the photos on screen are held to: Shared Albums belong to neither one, and
+    // the review of held deletions shows all that Apply would take.
+    readonly property string viewLibrary: backend.activeView === "deletions"
+                                          || (backend.activeView === "album" && backend.activeAlbumSourceId === "icloud_shared")
                                           ? "both" : backend.library
     function libraryName(key) {
         const _lang = translator.language
@@ -721,8 +723,8 @@ ApplicationWindow {
     }
     // The demo (#178) has no iCloud library to refresh or pause.
     Shortcut { sequence: "R"; enabled: !win.typing && !backend.demoMode; onActivated: backend.refreshNow() }
-    // Places with the sidebar closed is the one view that doesn't name the library.
-    Shortcut { sequence: "Shift+L"; enabled: !win.typing && backend.hasSharedLibrary && !backend.slideshowRunning; onActivated: backend.cycleLibrary(win.inMap && !win.sidebarOpen) }
+    // With the sidebar closed, nothing in Places or the review of deletions names the library.
+    Shortcut { sequence: "Shift+L"; enabled: !win.typing && backend.hasSharedLibrary && !backend.slideshowRunning; onActivated: backend.cycleLibrary((win.inMap || backend.activeView === "deletions") && !win.sidebarOpen) }
     Shortcut { sequence: "Shift+R"; enabled: !win.typing && !backend.demoMode; onActivated: backend.toggleSyncPaused() }
     // Adding photos to iCloud (F3.7, Q29). Each way in refuses with the reason when uploads are off.
     // Uploads go to the open album, otherwise the Library (Q29).

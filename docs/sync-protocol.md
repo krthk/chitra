@@ -217,7 +217,7 @@ down. When one sync reports more than max(500, 5% of the library) deletions, sof
 permanent, the sidecar applies none of them and everything else as usual.
 
 - **Recorded first.** A deletion iCloud reports for a live photo goes to
-  `pending_deletions` (migration 014), in a transaction that precedes saving the sync position
+  `pending_deletions` (migration 015), in a transaction that precedes saving the sync position
   past it. The photo stays live. So the position advances normally, and a deletion is neither
   lost nor read twice, wherever a crash or restart falls.
 - **Decided once.** When a sync has read every zone to its end, `settle_deletions()` in `db.py`
@@ -228,6 +228,8 @@ permanent, the sidecar applies none of them and everything else as usual.
   reports live again leaves the set.
 - **The user's own.** A `delete_asset` that iCloud confirmed marks its photo at once and is
   never counted.
+- **Review** shows the held photos of both libraries, whichever one the user looks at: Apply
+  takes them all.
 - **Apply** (`deletions_apply`) follows exactly the held set its `revision` names.
   Cut short, also by a sign-out, the rest stays held and is asked about again.
 - **Ignore for now** is the UI's alone: it hides the banner until `notify`, so until the set
