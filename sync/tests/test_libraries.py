@@ -79,6 +79,9 @@ class CloudKitHosts:
         self.lookup_answers: list[tuple[int, dict[str, Any]]] = []  # for the next lookups, instead of the records
         self.members: dict[str, dict[str, Any]] = {}  # stored CPLContainerRelation records, by name
         self.unlisted_members: set[str] = set()  # those the album's photo listing leaves out (#303)
+        # By record name: answers for the next lookups that ask for it. Unlike lookup_answers, a
+        # thumbnail's lookup on a worker thread can't take one meant for the sync.
+        self.lookup_answers_for: dict[str, list[tuple[int, dict[str, Any]]]] = {}
         self.relations: list[dict[str, Any]] = []  # CPLContainerRelation changes, for the album relation feed
         self.zone_changes: list[dict[str, Any]] = []  # for the next photo-zone changes/zone, then none
         self.on_lookup = lambda: None  # e.g. an album create lands while a lookup is in flight
@@ -115,6 +118,10 @@ class CloudKitHosts:
             return status, json.dumps(reply).encode(), {"Content-Type": "application/json"}
         elif endpoint == "records/lookup" and self.on_lookup() is None and self.lookup_answers:
             status, reply = self.lookup_answers.pop(0)
+            return status, json.dumps(reply).encode(), {"Content-Type": "application/json"}
+        elif endpoint == "records/lookup" and (answers := next(
+                (a for r in body["records"] if (a := self.lookup_answers_for.get(r["recordName"]))), None)):
+            status, reply = answers.pop(0)
             return status, json.dumps(reply).encode(), {"Content-Type": "application/json"}
         elif endpoint == "records/lookup":
             # By name, as stored: never behind, unlike the album listing's index.
@@ -909,7 +916,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
                 self.setUp()
                 relation = self.upload_an_unlisted_member()
                 del self.hosts.members[relation]  # removed on another device; the feed says so once
-                self.hosts.lookup_answers = [answer]
+                self.hosts.lookup_answers_for[relation] = [answer]
                 self.sync_album_change({"recordName": relation, "deleted": True})
                 self.assertEqual(self.live_albums(), {"TRIP": ["N1", "P1"]})  # couldn't ask: kept
                 self.srv._run_sync("incremental")  # nothing new in the feed
@@ -918,8 +925,8 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
                 self.assertEqual(self.events("auth_state"), [])
 
     def test_a_refused_lookup_of_an_added_photo_ends_the_session_and_keeps_the_photo(self) -> None:
-        self.upload_an_unlisted_member()
-        self.hosts.lookup_answers = [(401, {"serverErrorCode": "AUTHENTICATION_FAILED"})]
+        relation = self.upload_an_unlisted_member()
+        self.hosts.lookup_answers_for[relation] = [(401, {"serverErrorCode": "AUTHENTICATION_FAILED"})]
         self.sync_album_change()
         self.assertEqual(self.events("auth_state")[-1]["state"], "session_expired")
         self.assertEqual(self.live_albums(), {"TRIP": ["N1", "P1"]})
@@ -927,9 +934,15 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
 
     def test_a_photo_added_while_its_album_is_being_listed_stays(self) -> None:
         self.upload_an_unlisted_member()
-        # The upload thread stores another member after this sync asked about the first.
-        self.hosts.on_lookup = lambda: self.srv.db.add_album_member("TRIP", "N2")
-        self.sync_album_change()
+        records_gone = server_mod._records_gone
+
+        def then_another_is_added(lib: Any, zone_name: str, names: list[str]) -> dict[str, bool]:
+            # The upload thread stores another member after this sync asked about the first.
+            answers = records_gone(lib, zone_name, names)
+            self.srv.db.add_album_member("TRIP", "N2")
+            return answers
+        with patch.object(server_mod, "_records_gone", side_effect=then_another_is_added):
+            self.sync_album_change()
         self.assertEqual(self.live_albums(), {"TRIP": ["N1", "N2", "P1"]})
 
     def test_the_relation_feed_keeps_and_removes_a_photo_the_listing_leaves_out(self) -> None:
