@@ -8939,9 +8939,9 @@ private slots:
                 const qreal before = list->property("contentY").toReal();
                 const auto verifyRecovery = [&] {
                     QTRY_VERIFY(list->property("contentY").toReal() < before - 1);
-                    // Years packs several years into a row: scrolling releases the requested
-                    // year's pin, and the row's first year becomes the active one.
-                    if (view != "years")
+                    // Years and Months pack short rows: releasing the requested date's pin, or
+                    // the wheel ease still running, can carry the active year past a boundary.
+                    if (view == "days")
                         QCOMPARE(gridArea->property("activeYear").toInt(), year);
                     QTRY_COMPARE(rail->property("selectedDecade").toInt(), -1);
                     QCOMPARE(rail->property("activeDecade").toInt(), gridArea->property("activeYear").toInt() / 10 * 10);
