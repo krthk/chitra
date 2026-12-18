@@ -175,7 +175,7 @@ class ReplacedSessionTests(unittest.TestCase):
                 self._sign_in_again()
             return session
 
-        def offline_for_the_new_session(photos: Any) -> Any:
+        def offline_for_the_new_session(photos: Any, previous: Any = None) -> Any:
             if photos is self.new.photos and signed_in:
                 opened.append(threading.current_thread() is self.srv._sync_thread)
                 raise ConnectionError("network unreachable")
@@ -257,7 +257,7 @@ class ReplacedSessionTests(unittest.TestCase):
                 self.srv.handle_command({"id": 3, "cmd": "sync_start", "mode": "incremental"})
             return stopping
 
-        def discover_counted(photos: Any) -> Any:
+        def discover_counted(photos: Any, previous: Any = None) -> Any:
             if refreshed:
                 opened_after.append(photos)
             return discover(photos)
@@ -287,13 +287,13 @@ class ReplacedSessionTests(unittest.TestCase):
                                                              sync_tag="t1")])
         looked_up: list[Any] = []
 
-        def albums_gone(lib: Any, zone_name: str, album_ids: list[str]) -> set[str]:
+        def records_gone(lib: Any, zone_name: str, names: list[str]) -> dict[str, bool]:
             looked_up.append(lib)
             if lib is self.old_lib:
                 self._sign_in_again()
                 raise PhotosAuthError("401 Unauthorized")
-            return set()
-        with patch.object(server_mod, "_albums_gone", side_effect=albums_gone):
+            return dict.fromkeys(names, False)
+        with patch.object(server_mod, "_records_gone", side_effect=records_gone):
             self._sync()
         self._assert_new_session_signed_in()
         self.assertEqual(looked_up, [self.old_lib, self.new_lib])

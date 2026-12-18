@@ -268,7 +268,9 @@ pending work survives restarts, crashes and lost sessions.
   iCloud (a `CPLContainerRelation`, then an `albums_updated`). The album must be a live user
   album of the Personal library: shared albums, folders and deleted albums refuse the whole
   command with `album_unavailable`. A photo that iCloud stored but that couldn't join the
-  album is still `done` (or `duplicate`), with `code` `album_failed`. Right after an upload,
+  album is still `done` (or `duplicate`), with `code` `album_failed`. iCloud's album listing
+  can leave the photo out even though its relation is stored (#303), so it stays in the album
+  until a listing has shown it once or iCloud says the relation is gone. Right after an upload,
   iCloud can be too busy for the album change; it is sent again as above. A duplicate joins the
   album too. To upload into a new album, the UI first sends `album_create` and then
   `upload` with the returned `album_id`.

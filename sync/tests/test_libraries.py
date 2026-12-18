@@ -78,6 +78,11 @@ class CloudKitHosts:
         self.album_create_error = ""  # a serverErrorCode for the create
         self.unlisted: set[str] = set()  # stored albums the listing's index doesn't show yet (#272)
         self.lookup_answers: list[tuple[int, dict[str, Any]]] = []  # for the next lookups, instead of the records
+        self.members: dict[str, dict[str, Any]] = {}  # stored CPLContainerRelation records, by name
+        self.unlisted_members: set[str] = set()  # those the album's photo listing leaves out (#303)
+        # By record name: answers for the next lookups that ask for it. Unlike lookup_answers, a
+        # thumbnail's lookup on a worker thread can't take one meant for the sync.
+        self.lookup_answers_for: dict[str, list[tuple[int, dict[str, Any]]]] = {}
         self.relations: list[dict[str, Any]] = []  # CPLContainerRelation changes, for the album relation feed
         self.zone_changes: list[dict[str, Any]] = []  # for the next photo-zone changes/zone, then none
         self.on_lookup = lambda: None  # e.g. an album create lands while a lookup is in flight
@@ -87,6 +92,7 @@ class CloudKitHosts:
         self.asset_reply_omits_fields = False  # an accepted asset change comes back without its fields
         self.after_asset_change = lambda: None
         self.zones_list_refused: set[str] = set()  # databases that answer zones/list 401
+        self.zones_list_failing: set[str] = set()  # databases that answer zones/list 500
         self.album_listing_error: tuple[int, dict[str, Any]] | None = None  # answers every album listing
         self.photos_in: dict[str, list[str]] = {}  # each zone's photos (asset record names), newest first
         self.failures: dict[str, list[tuple[int, dict[str, Any]]]] = {}  # by endpoint: answers for the next requests
@@ -107,6 +113,8 @@ class CloudKitHosts:
             return status, json.dumps(reply).encode(), {"Content-Type": "application/json"}
         if endpoint == "zones/list" and database in self.zones_list_refused:
             return 401, json.dumps({"serverErrorCode": "AUTHENTICATION_FAILED"}).encode()
+        if endpoint == "zones/list" and database in self.zones_list_failing:
+            return 500, json.dumps({"serverErrorCode": "INTERNAL_ERROR"}).encode()
         if endpoint == "zones/list":
             reply: dict[str, Any] = {"zones": self.private_zones if database == "private" else self.shared_zones}
         elif endpoint == "records/modify" and self.modify_answers:
@@ -115,9 +123,13 @@ class CloudKitHosts:
         elif endpoint == "records/lookup" and self.on_lookup() is None and self.lookup_answers:
             status, reply = self.lookup_answers.pop(0)
             return status, json.dumps(reply).encode(), {"Content-Type": "application/json"}
+        elif endpoint == "records/lookup" and (answers := next(
+                (a for r in body["records"] if (a := self.lookup_answers_for.get(r["recordName"]))), None)):
+            status, reply = answers.pop(0)
+            return status, json.dumps(reply).encode(), {"Content-Type": "application/json"}
         elif endpoint == "records/lookup":
             # By name, as stored: never behind, unlike the album listing's index.
-            stored = {**self.assets, **self.albums}
+            stored = {**self.assets, **self.albums, **self.members}
             error = self.lookup_errors.pop(0) if self.lookup_errors else None
             reply = {"records": [{"recordName": r["recordName"], "serverErrorCode": error} if error else
                                  stored.get(r["recordName"]) or {"recordName": r["recordName"],
@@ -136,6 +148,8 @@ class CloudKitHosts:
                         record = {**record, "fields": {}}
                     else:
                         record = self.add_album(record)
+                elif record["recordType"] == "CPLContainerRelation":
+                    self.members[record["recordName"]] = record
                 elif record["recordType"] == "CPLAsset":
                     stored = self.assets[record["recordName"]]
                     record = stored | {"recordChangeTag": "tag-1", "fields": stored["fields"] | record["fields"]}
@@ -160,6 +174,12 @@ class CloudKitHosts:
                 start = next(f["fieldValue"]["value"] for f in body["query"]["filterBy"] if f["fieldName"] == "startRank")
                 names = self.photos_in.get(body["zoneID"]["zoneName"], [])[start:start + body["resultsLimit"] // 2]
                 return 200, json.dumps({"records": [r for name in names for r in _photo(name)]}).encode()
+            if body["query"]["recordType"] == "CPLContainerRelationLiveByAssetDate":  # an album's photos
+                wanted = {f["fieldName"]: f["fieldValue"]["value"] for f in body["query"]["filterBy"]}
+                names = [name.split("-IN-")[0] for name in self.members
+                         if name.endswith(f"-IN-{wanted['parentId']}") and name not in self.unlisted_members]
+                names = names[wanted["startRank"]:][:body["resultsLimit"] // 2]
+                return 200, json.dumps({"records": [r for name in names for r in _photo(name)]}).encode()
             reply = {"records": [r for name, r in self.albums.items() if name not in self.unlisted] if listing else []}
         else:
             return 404, b"{}"
@@ -176,6 +196,13 @@ class CloudKitHosts:
         self.add_album({"recordName": name, "recordType": "CPLAlbum", "recordChangeTag": "tag-0", "fields": {
             "albumNameEnc": {"type": "ENCRYPTED_BYTES", "value": base64.b64encode(title.encode()).decode()},
             "albumType": {"type": "INT64", "value": 0}, "isDeleted": {"type": "INT64", "value": 0}}})
+
+    def member(self, asset_id: str, album_id: str) -> None:
+        """A photo in an album, as another device put it there."""
+        name = f"{asset_id}-IN-{album_id}"
+        self.members[name] = {"recordName": name, "recordType": "CPLContainerRelation", "recordChangeTag": "tag-0",
+                              "fields": {"itemId": {"type": "STRING", "value": asset_id},
+                                         "containerId": {"type": "STRING", "value": album_id}}}
 
     def asset(self, name: str) -> None:
         self.assets[name] = {"recordName": name, "recordType": "CPLAsset", "recordChangeTag": "tag-0", "fields": {
@@ -217,6 +244,20 @@ class LibraryDiscoveryTests(unittest.TestCase):
         self.assertEqual(lib.zone_id["ownerRecordName"], OTHER_OWNER)
         self.assertFalse(lib.correlated_album_creation_available)
 
+    def test_a_scope_that_fails_to_list_keeps_its_previous_libraries_of_this_session_only(self) -> None:
+        previous = _discover_libraries(self.hosts.photos)
+        self.hosts.zones_list_failing = {"private", "shared"}
+        # Both failing: no listing at all, so what was open stays.
+        self.assertEqual(_discover_libraries(self.hosts.photos, previous), previous)
+        # pyicloud's own map, with only the root library opening, must not stand in for them.
+        self.hosts.photos.libraries = {"root": previous["root"]}
+        self.assertEqual(_discover_libraries(self.hosts.photos, previous), previous)
+        # Another session's libraries are not this one's to keep.
+        with tempfile.TemporaryDirectory() as other_dir:
+            other = CloudKitHosts(other_dir)
+            other.zones_list_failing = {"private", "shared"}
+            self.assertEqual(_discover_libraries(other.photos, previous), {})
+
 
 class NewAlbumThroughPyiCloudTests(unittest.TestCase):
     """The sidecar, signed in, with pyicloud's own library and client under it."""
@@ -254,6 +295,50 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         # own library still opens.
         self.hosts.zones_list_refused = {"shared"}
         self.assertEqual(sorted(_discover_libraries(self.hosts.photos)), ["root", "shared:SharedSync-A"])
+
+    def test_a_failed_shared_listing_keeps_the_shared_libraries_and_the_next_one_applies(self) -> None:
+        before = self.srv._ensure_libraries()
+        self.assertEqual(set(before), {"root", "shared:SharedSync-A", "shared:SharedSync-B"})
+        self.hosts.zones_list_failing = {"shared"}
+        self.hosts.shared_zones = []  # gone, but this listing cannot say so
+        after = self.srv._session_libraries(force_refresh=True)[0]
+        self.assertEqual(set(after), set(before))
+        self.assertIs(after["shared:SharedSync-B"], before["shared:SharedSync-B"])
+        self.assertTrue(self.events("capabilities")[-1]["canAlbums"])
+        self.hosts.zones_list_failing = set()  # recovery: the listing answers, and applies
+        self.assertEqual(set(self.srv._session_libraries(force_refresh=True)[0]), {"root", "shared:SharedSync-A"})
+
+    def test_a_failed_private_listing_keeps_the_personal_library_and_albums(self) -> None:
+        before = self.srv._ensure_libraries()
+        self.hosts.zones_list_failing = {"private"}
+        after = self.srv._session_libraries(force_refresh=True)[0]
+        self.assertEqual(set(after), set(before))
+        self.assertIs(after["root"], before["root"])
+        self.assertIs(after["shared:SharedSync-A"], before["shared:SharedSync-A"])
+        self.assertTrue(self.srv.capabilities()["canAlbums"])
+        self.hosts.zones_list_failing = set()
+        self.assertEqual(set(self.srv._session_libraries(force_refresh=True)[0]), set(before))
+
+    def test_a_failed_private_listing_is_not_overwritten_by_a_primary_zone_the_shared_database_lists(self) -> None:
+        before = self.srv._ensure_libraries()
+        self.hosts.zones_list_failing = {"private"}
+        self.hosts.shared_zones = [_zone("PrimarySync", OTHER_OWNER, "tok-other")]
+        after = self.srv._session_libraries(force_refresh=True)[0]
+        self.assertIs(after["root"], before["root"])
+        self.assertTrue(self.srv.capabilities()["canAlbums"])
+
+    def test_a_zone_removed_in_a_scope_that_lists_is_dropped_while_the_other_scope_fails(self) -> None:
+        self.srv._ensure_libraries()
+        self.hosts.zones_list_failing = {"shared"}
+        self.hosts.private_zones = [z for z in self.hosts.private_zones if z["zoneID"]["zoneName"] != "SharedSync-A"]
+        self.assertEqual(set(self.srv._session_libraries(force_refresh=True)[0]), {"root", "shared:SharedSync-B"})
+
+    def test_the_personal_library_really_gone_turns_albums_off(self) -> None:
+        self.srv._ensure_libraries()
+        self.hosts.private_zones = [z for z in self.hosts.private_zones if z["zoneID"]["zoneName"] != "PrimarySync"]
+        libs = self.srv._session_libraries(force_refresh=True)[0]
+        self.assertNotIn("root", libs)
+        self.assertFalse(self.events("capabilities")[-1]["canAlbums"])
 
     def create_album(self, title: str) -> dict[str, Any]:
         self.srv.handle_command({"cmd": "album_create", "id": 2, "title": title})
@@ -861,6 +946,161 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         crawled = crawls()
         self.srv._run_sync("incremental")  # all listed: album sync is done
         self.assertEqual(crawls(), crawled)
+
+    def upload_an_unlisted_member(self) -> str:
+        """An account without a Shared Library uploads N1 into TRIP, which holds P1. iCloud stores
+        the relation, but the album's photo listing leaves N1 out (#303). Returns its record name."""
+        self.hosts.private_zones = self.hosts.private_zones[:1]
+        self.hosts.shared_zones = []
+        self.hosts.album("TRIP", "Trip")
+        self.hosts.member("P1", "TRIP")
+        self.srv._run_sync("incremental")
+        self.assertTrue(self.upload_into("TRIP", "N1")["ok"])
+        self.assertEqual(self.events("upload_state")[-1]["state"], "done")
+        self.hosts.unlisted_members.add("N1-IN-TRIP")
+        return "N1-IN-TRIP"
+
+    def sync_album_change(self, *changes: dict[str, Any]) -> None:
+        """A sync the change feed tells of an album change (by default, one to TRIP itself)."""
+        self.hosts.zone_changes = list(changes) or [
+            {"recordName": "TRIP", "recordType": "CPLAlbum", "recordChangeTag": "2", "fields": {}}]
+        self.srv._run_sync("incremental")
+
+    def shown_count(self, album_id: str) -> int:
+        return self.srv.db.get_album_counts("icloud")[album_id]
+
+    def test_a_photo_added_to_an_album_whose_listing_leaves_it_out_stays_in_it(self) -> None:
+        relation = self.upload_an_unlisted_member()
+        self.sync_album_change(self.hosts.members[relation])  # the feed tells of Chitra's own add
+        self.assertEqual(self.live_albums(), {"TRIP": ["N1", "P1"]})
+        self.assertEqual(self.shown_count("TRIP"), 2)
+
+        # Nothing held in memory decides it: the same after a restart, and at every later sync.
+        self.srv.shutdown()
+        self.start_sidecar()
+        self.sync_album_change()
+        self.srv._run_sync("full")
+        self.assertEqual(self.live_albums(), {"TRIP": ["N1", "P1"]})
+        # A listing that never shows it doesn't keep album sync running at every sync.
+        asked = len(self.album_lookups(relation))
+        self.srv._run_sync("incremental")
+        self.assertEqual(len(self.album_lookups(relation)), asked)
+
+    def test_a_photo_added_here_then_removed_elsewhere_leaves_the_album(self) -> None:
+        for how in ("gone from the zone", "marked deleted"):
+            with self.subTest(how):
+                self.setUp()
+                relation = self.upload_an_unlisted_member()
+                self.sync_album_change()
+                self.assertEqual(self.live_albums(), {"TRIP": ["N1", "P1"]})
+                if how == "marked deleted":
+                    self.hosts.members[relation]["fields"]["isDeleted"] = {"type": "INT64", "value": 1}
+                    change = self.hosts.members[relation]
+                else:
+                    del self.hosts.members[relation]
+                    change = {"recordName": relation, "deleted": True}
+                self.sync_album_change(change)
+                self.assertEqual(self.live_albums(), {"TRIP": ["P1"]})
+                self.assertEqual(self.shown_count("TRIP"), 1)
+
+    def test_a_photo_added_here_and_then_deleted_no_longer_shows_in_the_album(self) -> None:
+        relation = self.upload_an_unlisted_member()
+        self.hosts.zone_changes = [{"recordName": "N1", "deleted": True}]
+        self.srv._run_sync("incremental")
+        self.assertEqual(self.shown_count("TRIP"), 1)
+        self.sync_album_change()
+        self.assertEqual(self.shown_count("TRIP"), 1)
+        self.assertEqual(self.album_lookups(relation), [])  # a deleted photo isn't asked about
+
+    def test_once_listed_a_photo_added_here_is_a_member_like_any_other(self) -> None:
+        relation = self.upload_an_unlisted_member()
+        self.hosts.unlisted_members.clear()
+        self.sync_album_change()
+        self.assertEqual(self.live_albums(), {"TRIP": ["N1", "P1"]})
+        asked = len(self.album_lookups(relation))
+        del self.hosts.members[relation]
+        self.sync_album_change()
+        self.assertEqual(self.live_albums(), {"TRIP": ["P1"]})
+        self.assertEqual(len(self.album_lookups(relation)), asked)  # the listing alone decides again
+
+    def test_an_added_photo_icloud_could_not_be_asked_about_stays_and_is_asked_about_again(self) -> None:
+        unclear = {"busy record": (200, {"records": [{"recordName": "N1-IN-TRIP", "serverErrorCode": "ZONE_BUSY"}]}),
+                   "no answer for it": (200, {"records": []}),
+                   "throttled": (503, {"serverErrorCode": "THROTTLED"})}
+        for name, answer in unclear.items():
+            with self.subTest(name):
+                self.setUp()
+                relation = self.upload_an_unlisted_member()
+                del self.hosts.members[relation]  # removed on another device; the feed says so once
+                self.hosts.lookup_answers_for[relation] = [answer]
+                self.sync_album_change({"recordName": relation, "deleted": True})
+                self.assertEqual(self.live_albums(), {"TRIP": ["N1", "P1"]})  # couldn't ask: kept
+                self.srv._run_sync("incremental")  # nothing new in the feed
+                self.assertEqual(self.live_albums(), {"TRIP": ["P1"]})
+                self.assertEqual(len(self.album_lookups(relation)), 2)
+                self.assertEqual(self.events("auth_state"), [])
+
+    def test_a_refused_lookup_of_an_added_photo_ends_the_session_and_keeps_the_photo(self) -> None:
+        relation = self.upload_an_unlisted_member()
+        self.hosts.lookup_answers_for[relation] = [(401, {"serverErrorCode": "AUTHENTICATION_FAILED"})]
+        self.sync_album_change()
+        self.assertEqual(self.events("auth_state")[-1]["state"], "session_expired")
+        self.assertEqual(self.live_albums(), {"TRIP": ["N1", "P1"]})
+        self.assertFalse(self.albums_synced())  # so the next sync asks again
+
+    def test_a_photo_added_while_its_album_is_being_listed_stays(self) -> None:
+        self.upload_an_unlisted_member()
+        records_gone = server_mod._records_gone
+
+        def then_another_is_added(lib: Any, zone_name: str, names: list[str]) -> dict[str, bool]:
+            # The upload thread stores another member after this sync asked about the first.
+            answers = records_gone(lib, zone_name, names)
+            self.srv.db.add_album_member("TRIP", "N2")
+            return answers
+        with patch.object(server_mod, "_records_gone", side_effect=then_another_is_added):
+            self.sync_album_change()
+        self.assertEqual(self.live_albums(), {"TRIP": ["N1", "N2", "P1"]})
+
+    def test_the_relation_feed_keeps_and_removes_a_photo_the_listing_leaves_out(self) -> None:
+        # An account with a Shared Library also reads the album relations' own change feed.
+        self.srv._ensure_libraries()
+        self.hosts.album("TRIP", "Trip")
+        self.assertEqual(self.live_albums(), {})
+        self.album_sync()
+        self.upload_into("TRIP", "N1")
+        self.hosts.unlisted_members.add("N1-IN-TRIP")
+        self.hosts.relations = [self.hosts.members["N1-IN-TRIP"]]
+        self.album_sync()
+        self.hosts.relations = []  # told once
+        self.album_sync()
+        self.assertEqual(self.live_albums(), {"TRIP": ["N1"]})
+        del self.hosts.members["N1-IN-TRIP"]
+        self.album_sync()
+        self.assertEqual(self.live_albums(), {"TRIP": []})
+
+    def test_asking_about_added_photos_costs_one_request_per_fifty_and_none_without_any(self) -> None:
+        self.upload_an_unlisted_member()
+        added = [f"B{i}" for i in range(119)]
+        for asset_id in added:
+            self.hosts.member(asset_id, "TRIP")
+            self.hosts.unlisted_members.add(f"{asset_id}-IN-TRIP")
+        self.srv.db.upsert_asset_batch([server_mod._asset_to_row(
+            _FakeAsset(a, f"{a}.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)), "PrimarySync") for a in added])
+        for asset_id in added:
+            self.srv.db.add_album_member("TRIP", asset_id)
+
+        def asked() -> int:
+            return sum(any("-IN-" in r["recordName"] for r in b["records"])
+                       for _, b in self.hosts.sent("/records/lookup"))
+        before = asked()
+        self.sync_album_change()
+        self.assertEqual(asked() - before, 3)  # 120 photos
+        self.assertEqual(self.shown_count("TRIP"), 121)
+        self.hosts.unlisted_members.clear()
+        self.sync_album_change()  # this one lists them all
+        before = asked()
+        self.sync_album_change()
+        self.assertEqual(asked(), before)
 
     def test_a_catalog_synced_before_continues_from_its_token(self) -> None:
         # As an earlier sidecar left it: every per-zone key is the zone's name alone.

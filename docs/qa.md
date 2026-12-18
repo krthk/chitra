@@ -124,6 +124,8 @@ CI caches the downloaded packages (`/var/cache/pacman/pkg`) so a job rarely need
 archive.archlinux.org. The floating `archlinux:base` image moves, so which packages must
 be downgraded to the snapshot moves too; the setup step logs how many packages the
 cache lacked, and a push to `master` saves a new cache whenever it was missing any.
+After each `master` run, `trim-caches` deletes all but the most recently used caches of
+each kind, to stay under GitHub's 10 GB limit.
 If setup fails, the next step probes the archive and logs the HTTP status and timings.
 
 Locally the image is built with podman (docker works too) from `ci/Containerfile` and
@@ -163,6 +165,27 @@ to the same sync-write contract or migration sequence. Branch age, being behind
 Follow [Finish and converge](../AGENTS.md#finish-and-converge): batch necessary
 changes, reuse verification evidence that remains valid, and stop when the PR is
 ready. Required checks must still pass on the final head; merge only when authorized.
+
+**Skipped gates.** On a PR, a QA job starts, finds that nothing it reads has changed, and
+succeeds in about a minute without running its gate. `scripts/qa_scope.py` decides, from
+the tracked files:
+
+| The PR changes only | Skipped |
+|---|---|
+| Docs: `docs/`, `.agents/`, issue and PR templates, `*.md` in the root except `THIRD_PARTY_NOTICES.md` | All four gates |
+| Docs, `sync/`, `packaging/`, or `tests/*.cpp` and `tests/*.py` | Both bench gates: the bench runs the app without the sidecar or any test |
+| Anything else, or a PR into a branch other than `master` | Nothing |
+
+A job also skips when the same inputs already passed in an earlier run of the same PR, so
+pushing a docs fix to a green PR doesn't test its code again. For the bench, the base and
+the PR's `Perf-Accepted` lines and `perf-approved` label count as inputs too. The job
+summary says what was skipped and links the run it relies on. Re-running a job that
+already passed therefore does nothing; run the profile locally to repeat it.
+
+Every push to `master` runs all four gates in full, and the Security workflow runs on every
+PR. Files are listed as harmless, never as relevant, so a new kind of file runs everything.
+Before adding one to `is_doc`, delete it from a clone and run `./bin/test` there. If a test
+starts reading a listed file, remove it from the list in the same change.
 
 Renaming a QA job means updating the ruleset and `QA_JOBS` in `scripts/qa_guard.py` too,
 or every PR waits for a check that never reports.
@@ -213,7 +236,12 @@ the album straight after the upload; if iCloud refuses, it adds it after the rea
 upload queue does (resends included), then changes one thing per try (the record without
 `zoneID`, a non-atomic batch that names the record's own error), and tries once more at the
 end of the run. It stops at the first that iCloud takes, and records each try's code and timing
-under `album_add`. It writes a
+under `album_add`. A second photo (the PNG) is only added as the queue does, after its
+read-back. The probe then waits up to 5 minutes for the album's listing to show each photo
+(`album_member_listed:jpeg` and `:png`), counts what each album index holds of its own album
+(`album_indexes`), and compares its relation, album and photo records with those of up to 20
+members of up to 10 of the owner's albums (`photos_fields`: read-only, field names and types
+only, never a value) (#303). It writes a
 redacted `upload-probe.json` (no Apple ID, record names or real dates) and lists anything
 it could not clean up. After an album create or upload whose outcome is unclear, it looks
 for the album or file by its run-unique name, for as long as it waits for a new album to
