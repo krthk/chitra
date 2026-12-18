@@ -279,7 +279,7 @@
   "Verify": "確認",
   "Verifying code…": "コードを確認中…",
   "Video playback unavailable. Check that Qt Multimedia and FFmpeg codecs are installed.": "ビデオを再生できません。Qt Multimedia と FFmpeg コーデックがインストールされているか確認してください。",
-  "Your credentials go directly to Apple and your password is never stored on disk. Chitra is read-only by default and collects no telemetry.": "認証情報はAppleへ直接送信され、パスワードがディスクに保存されることはありません。Chitraはデフォルトで読み取り専用であり、テレメトリを収集しません。",
+  "Your credentials go directly to Apple and your password is never stored on disk. Chitra collects no telemetry.": "認証情報はAppleへ直接送信され、パスワードがディスクに保存されることはありません。Chitraはテレメトリを収集しません。",
   "iCloud sync process error. Open Diagnostics (D) for details.": "iCloud同期プロセスでエラーが発生しました。詳細は診断 (D) を開いてください。",
   "iCloud sync stopped unexpectedly (code %1). Open Diagnostics (D) for details.": "iCloud同期が予期せず停止しました（コード %1）。詳細は診断 (D) を開いてください。",
   "iCloud sync unavailable": "iCloud同期を利用できません",

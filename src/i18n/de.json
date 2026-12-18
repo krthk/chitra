@@ -324,7 +324,7 @@
   "Verify": "Bestätigen",
   "Verifying code…": "Code wird überprüft…",
   "Video playback unavailable. Check that Qt Multimedia and FFmpeg codecs are installed.": "Videowiedergabe nicht verfügbar. Prüfe, ob Qt Multimedia und FFmpeg-Codecs installiert sind.",
-  "Your credentials go directly to Apple and your password is never stored on disk. Chitra is read-only by default and collects no telemetry.": "Deine Zugangsdaten gehen direkt an Apple; dein Passwort wird nie lokal gespeichert. Chitra ist standardmäßig schreibgeschützt und erfasst keine Telemetrie.",
+  "Your credentials go directly to Apple and your password is never stored on disk. Chitra collects no telemetry.": "Deine Zugangsdaten gehen direkt an Apple; dein Passwort wird nie lokal gespeichert. Chitra erfasst keine Telemetrie.",
   "iCloud sync process error. Open Diagnostics (D) for details.": "Fehler im iCloud-Sync-Prozess. Öffne Diagnose (D) für Details.",
   "iCloud sync stopped unexpectedly (code %1). Open Diagnostics (D) for details.": "iCloud-Sync unerwartet beendet (Code %1). Öffne Diagnose (D) für Details.",
   "iCloud sync unavailable": "iCloud-Sync nicht verfügbar",

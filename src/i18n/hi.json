@@ -324,7 +324,7 @@
   "Verify": "सत्यापित करें",
   "Verifying code…": "कोड सत्यापित हो रहा है…",
   "Video playback unavailable. Check that Qt Multimedia and FFmpeg codecs are installed.": "वीडियो प्लेबैक उपलब्ध नहीं है। जाँचें कि Qt Multimedia और FFmpeg कोडेक इंस्टॉल हैं।",
-  "Your credentials go directly to Apple and your password is never stored on disk. Chitra is read-only by default and collects no telemetry.": "आपके क्रेडेंशियल सीधे Apple को जाते हैं और आपका पासवर्ड डिस्क पर कभी सहेजा नहीं जाता। Chitra डिफ़ॉल्ट रूप से केवल-पढ़ने योग्य है और कोई टेलीमेट्री एकत्र नहीं करता।",
+  "Your credentials go directly to Apple and your password is never stored on disk. Chitra collects no telemetry.": "आपके क्रेडेंशियल सीधे Apple को जाते हैं और आपका पासवर्ड डिस्क पर कभी सहेजा नहीं जाता। Chitra कोई टेलीमेट्री एकत्र नहीं करता।",
   "iCloud sync process error. Open Diagnostics (D) for details.": "iCloud सिंक प्रक्रिया त्रुटि। विवरण के लिए डायग्नोस्टिक्स (D) खोलें।",
   "iCloud sync stopped unexpectedly (code %1). Open Diagnostics (D) for details.": "iCloud सिंक अचानक रुक गया (कोड %1)। विवरण के लिए डायग्नोस्टिक्स (D) खोलें।",
   "iCloud sync unavailable": "iCloud सिंक उपलब्ध नहीं है",

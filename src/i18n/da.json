@@ -282,7 +282,7 @@
   "Verify": "Bekræft",
   "Verifying code…": "Bekræfter kode…",
   "Video playback unavailable. Check that Qt Multimedia and FFmpeg codecs are installed.": "Videoafspilning er ikke tilgængelig. Kontrollér at Qt Multimedia og FFmpeg-codecs er installeret.",
-  "Your credentials go directly to Apple and your password is never stored on disk. Chitra is read-only by default and collects no telemetry.": "Dine oplysninger sendes direkte til Apple, og din adgangskode gemmes aldrig på disken. Chitra er skrivebeskyttet som standard og indsamler ingen telemetri.",
+  "Your credentials go directly to Apple and your password is never stored on disk. Chitra collects no telemetry.": "Dine oplysninger sendes direkte til Apple, og din adgangskode gemmes aldrig på disken. Chitra indsamler ingen telemetri.",
   "iCloud sync process error. Open Diagnostics (D) for details.": "Fejl i iCloud-synkroniseringsprocessen. Åbn Diagnostik (D) for detaljer.",
   "iCloud sync stopped unexpectedly (code %1). Open Diagnostics (D) for details.": "iCloud-synkronisering stoppede uventet (kode %1). Åbn Diagnostik (D) for detaljer.",
   "iCloud sync unavailable": "iCloud-synkronisering ikke tilgængelig",

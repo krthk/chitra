@@ -307,7 +307,7 @@
   "Verify": "验证",
   "Verifying code…": "正在验证验证码…",
   "Video playback unavailable. Check that Qt Multimedia and FFmpeg codecs are installed.": "无法播放视频。请检查是否已安装 Qt Multimedia 和 FFmpeg 编解码器。",
-  "Your credentials go directly to Apple and your password is never stored on disk. Chitra is read-only by default and collects no telemetry.": "你的凭据会直接发送到 Apple，密码绝不会存储在磁盘上。Chitra 默认以只读模式运行，且不收集任何遥测数据。",
+  "Your credentials go directly to Apple and your password is never stored on disk. Chitra collects no telemetry.": "你的凭据会直接发送到 Apple，密码绝不会存储在磁盘上。Chitra 不收集任何遥测数据。",
   "iCloud sync process error. Open Diagnostics (D) for details.": "iCloud 同步进程出错。打开“诊断”（D）查看详情。",
   "iCloud sync stopped unexpectedly (code %1). Open Diagnostics (D) for details.": "iCloud 同步意外停止（代码 %1）。打开“诊断”（D）查看详情。",
   "iCloud sync unavailable": "iCloud 同步不可用",

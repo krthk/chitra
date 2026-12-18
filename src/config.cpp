@@ -81,6 +81,7 @@ bool setByEnvironment(const Setting &setting) {
 namespace {
 
 const QString kName = QStringLiteral("config.toml");
+const QString kWrites = QStringLiteral("icloud.writes");
 
 QString fromStd(std::string_view s) {
     return QString::fromUtf8(s.data(), qsizetype(s.size()));
@@ -185,6 +186,8 @@ FileValues parseFile(const QString &text) {
             QString error;
             if (const auto v = validate(*setting, toVariant(node), &error))
                 out.valid.insert(id, *v);
+            else if (id == kWrites)
+                warn(key, error + QStringLiteral("; iCloud writes stay off until this is fixed"));
             else
                 warn(key, error + QStringLiteral("; using the default"));
         }
@@ -274,7 +277,10 @@ Values resolve(const QString &text) {
     out.warnings = file.warnings;
     out.readFailed = !file.readable;
     for (const Setting &setting : schema()) {
-        QVariant value = file.valid.value(setting.id, setting.defaultValue);
+        // iCloud writes fail closed: a file Chitra can't read, or a writes line it can't use,
+        // may have meant false. Only a missing line means the default.
+        const bool unsure = setting.id == kWrites && (!file.readable || file.present.contains(setting.id));
+        QVariant value = file.valid.value(setting.id, unsure ? QVariant(false) : setting.defaultValue);
         if (setting.env && qEnvironmentVariableIsSet(setting.env)) {
             const QString env = qEnvironmentVariable(setting.env);
             if (setting.type == Type::Bool && !env.trimmed().isEmpty())
@@ -535,6 +541,8 @@ Values load(const QString &path, const QString &iniPath) {
                 out.values.insert(it.key(), isDefault(*setting, it.value()) ? setting->defaultValue : it.value());
         }
     }
+    if (!readError.isEmpty() && !setByEnvironment(*find(kWrites)))
+        out.values.insert(kWrites, false); // writes fail closed, as in resolve()
     out.readFailed = !canSave;
     out.log = log;
     out.warnings = warnings + out.warnings;

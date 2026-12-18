@@ -279,7 +279,7 @@
   "Verify": "확인",
   "Verifying code…": "코드 확인 중…",
   "Video playback unavailable. Check that Qt Multimedia and FFmpeg codecs are installed.": "비디오를 재생할 수 없습니다. Qt Multimedia 및 FFmpeg 코덱이 설치되어 있는지 확인하세요.",
-  "Your credentials go directly to Apple and your password is never stored on disk. Chitra is read-only by default and collects no telemetry.": "자격 증명은 Apple로 직접 전송되며 암호는 디스크에 저장되지 않습니다. Chitra는 기본적으로 읽기 전용이며 텔레메트리를 수집하지 않습니다.",
+  "Your credentials go directly to Apple and your password is never stored on disk. Chitra collects no telemetry.": "자격 증명은 Apple로 직접 전송되며 암호는 디스크에 저장되지 않습니다. Chitra는 텔레메트리를 수집하지 않습니다.",
   "iCloud sync process error. Open Diagnostics (D) for details.": "iCloud 동기화 프로세스 오류입니다. 자세한 내용은 진단 (D)을 여세요.",
   "iCloud sync stopped unexpectedly (code %1). Open Diagnostics (D) for details.": "iCloud 동기화가 예기치 않게 중지되었습니다(코드 %1). 자세한 내용은 진단 (D)을 여세요.",
   "iCloud sync unavailable": "iCloud 동기화 사용 불가",

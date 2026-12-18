@@ -5231,8 +5231,8 @@ private slots:
         }
 
         // Preferences can still change a setting in the file as printed.
-        const QString saved1 = config::withValue(text, "icloud.writes", true);
-        QCOMPARE(config::resolve(saved1).value("icloud.writes"), QVariant(true));
+        const QString saved1 = config::withValue(text, "icloud.writes", false);
+        QCOMPARE(config::resolve(saved1).value("icloud.writes"), QVariant(false));
         QVERIFY(config::resolve(saved1).warnings.isEmpty());
 
         if (saved.isNull())
@@ -5252,13 +5252,13 @@ private slots:
             "# Chitra settings\n"
             "cache.prepare_previews = false # dotted keys\n"
             "cache.limit_gb = 1_000\n"
-            "icloud = { \"writes\" = true } # an inline table, a quoted key\n";
+            "icloud = { \"writes\" = false } # an inline table, a quoted key\n";
         for (const QString &text : {good, QString(good).replace("\n", "\r\n")}) {
             const config::Values v = config::resolve(text);
             QVERIFY2(v.warnings.isEmpty() && !v.readFailed, qPrintable(v.warnings.join('\n')));
             QCOMPARE(v.value("cache.prepare_previews"), QVariant(false));
             QCOMPARE(v.value("cache.limit_gb").toDouble(), 1000.0);
-            QCOMPARE(v.value("icloud.writes"), QVariant(true));
+            QCOMPARE(v.value("icloud.writes"), QVariant(false));
         }
         QCOMPARE(chitra::cachelimit::fixedBytes(2.5), std::optional<qint64>(qint64(2.5 * chitra::cachelimit::kGiB)));
 
@@ -5277,13 +5277,13 @@ private slots:
         QVERIFY(!v.readFailed);
         QCOMPARE(v.value("cache.prepare_previews"), QVariant(false));
         QVERIFY(v.value("cache.limit_gb").isNull());
-        QCOMPARE(v.value("icloud.writes"), QVariant(true)); // the default
+        QCOMPARE(v.value("icloud.writes"), QVariant(false)); // fails closed, not the default
         QStringList lines;
         for (const QString &w : v.warnings)
             lines << w.section(':', 0, 0);
         QCOMPARE(lines, QStringList({"config.toml line 2", "config.toml line 3", "config.toml line 6",
                                      "config.toml line 7", "config.toml line 10"}));
-        QVERIFY2(v.warnings.at(0).contains("icloud.writes must be true or false"), qPrintable(v.warnings.at(0)));
+        QVERIFY2(v.warnings.at(0).contains("icloud.writes must be true or false; iCloud writes stay off"), qPrintable(v.warnings.at(0)));
         QVERIFY2(v.warnings.at(1).contains("unknown setting icloud.write"), qPrintable(v.warnings.at(1)));
         QVERIFY2(v.warnings.at(2).contains("must be at least 0"), qPrintable(v.warnings.at(2)));
         QVERIFY2(v.warnings.at(4).contains("unknown setting map.tiles_enabled"), qPrintable(v.warnings.at(4)));
@@ -5296,9 +5296,11 @@ private slots:
         QCOMPARE(config::resolve("[slideshow]\ninterval_s = 600\n").value("slideshow.interval_s"), QVariant(600.0));
 
         // A syntax error: nothing in the file is used, and the read failed.
-        v = config::resolve("[icloud]\nwrites = false\n[cache]\nlimit_gb = 2 GB\n");
+        // iCloud writes fail closed: the file may have turned them off.
+        v = config::resolve("[icloud]\nwrites = true\n[cache]\nlimit_gb = 2 GB\n");
         QVERIFY(v.readFailed);
-        QCOMPARE(v.value("icloud.writes"), QVariant(true));
+        QCOMPARE(v.value("icloud.writes"), QVariant(false));
+        QCOMPARE(v.value("cache.prepare_previews"), QVariant(true)); // the rest: defaults
         QCOMPARE(v.warnings.size(), 1);
         QVERIFY2(v.warnings.first().startsWith("config.toml line 4:"), qPrintable(v.warnings.first()));
     }
@@ -5498,7 +5500,7 @@ private slots:
         { QFile f(path); QVERIFY(f.open(QIODevice::WriteOnly)); f.write(mine.toUtf8()); }
         config::Values v = config::load(path, ini);
         QCOMPARE(v.value("cache.limit_gb").toDouble(), 50.0); // the file wins
-        QCOMPARE(v.value("icloud.writes"), QVariant(true)); // the user's line decides: default, with a warning
+        QCOMPARE(v.value("icloud.writes"), QVariant(false)); // the user's line decides: off, with a warning
         QCOMPARE(v.warnings.size(), 1);
         QCOMPARE(v.value("cache.prepare_previews"), QVariant(false)); // moved
         QCOMPARE(config::readText(path), QString(mine).replace("limit_gb = 50\n", "limit_gb = 50\nprepare_previews = false\n"));
@@ -5603,9 +5605,10 @@ private slots:
         QCOMPARE(QSettings(ini2, QSettings::IniFormat).value("cache/limit_gb").toInt(), 7);
 
         // config.toml exists but can't be read: it's left alone and settings.ini keeps its
-        // keys, but they don't apply meanwhile: the file may have changed them since. (The
+        // keys, but they don't apply meanwhile: the file may have changed them since, and an
+        // old writes = true must not switch iCloud writes back on. Writes fail closed. (The
         // backend then evicts only for low disk: cacheLimitWaitsForAnUnreadableConfig.)
-        { QSettings s(ini2, QSettings::IniFormat); s.setValue("icloud/writes", false); }
+        { QSettings s(ini2, QSettings::IniFormat); s.setValue("icloud/writes", true); }
         const QString unreadable = second.filePath("unreadable.toml");
         { QFile f(unreadable); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("[cache]\nlimit_gb = 9\n"); }
         QVERIFY(QFile::setPermissions(unreadable, QFileDevice::WriteOwner));
@@ -5613,8 +5616,8 @@ private slots:
         QVERIFY(QFile::setPermissions(unreadable, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
         QVERIFY(v.readFailed);
         QVERIFY(v.value("cache.limit_gb").isNull());
-        QCOMPARE(v.value("icloud.writes"), QVariant(true));
-        QVERIFY(!QSettings(ini2, QSettings::IniFormat).value("icloud/writes", true).toBool());
+        QCOMPARE(v.value("icloud.writes"), QVariant(false));
+        QVERIFY(QSettings(ini2, QSettings::IniFormat).value("icloud/writes").toBool());
         QVERIFY2(v.warnings.first().contains("Couldn't read"), qPrintable(v.warnings.join('\n')));
         QCOMPARE(config::readText(unreadable), QString("[cache]\nlimit_gb = 9\n"));
         QCOMPARE(QSettings(ini2, QSettings::IniFormat).value("cache/limit_gb").toInt(), 7);

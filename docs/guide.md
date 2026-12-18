@@ -188,7 +188,8 @@ limit_gb = 20
   you save; the other settings take effect at the next start.
 - **Mistakes:** a setting Chitra can't use is listed in Diagnostics (`D`) and keeps its
   default. A file with a TOML syntax error isn't used until it's fixed, and the settings
-  in force stay.
+  in force stay. iCloud writes fail safe: while Chitra can't read the file, or can't use
+  its `writes` line, they stay off.
 - **Editing in Preferences** saves to the same file, changing only the line of the
   setting you changed and keeping your comments. **Reset** next to a setting, or
   **Reset all** for a section, removes its line from the file so the default applies

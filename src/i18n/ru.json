@@ -288,7 +288,7 @@
   "Verify": "Подтвердить",
   "Verifying code…": "Проверка кода…",
   "Video playback unavailable. Check that Qt Multimedia and FFmpeg codecs are installed.": "Воспроизведение видео недоступно. Проверьте, установлены ли Qt Multimedia и кодеки FFmpeg.",
-  "Your credentials go directly to Apple and your password is never stored on disk. Chitra is read-only by default and collects no telemetry.": "Ваши учётные данные передаются напрямую в Apple, а пароль никогда не сохраняется на диске. По умолчанию Chitra работает в режиме только для чтения и не собирает телеметрию.",
+  "Your credentials go directly to Apple and your password is never stored on disk. Chitra collects no telemetry.": "Ваши учётные данные передаются напрямую в Apple, а пароль никогда не сохраняется на диске. Chitra не собирает телеметрию.",
   "iCloud sync process error. Open Diagnostics (D) for details.": "Ошибка процесса синхронизации iCloud. Откройте «Диагностику» (D) для подробностей.",
   "iCloud sync stopped unexpectedly (code %1). Open Diagnostics (D) for details.": "Синхронизация iCloud неожиданно остановилась (код %1). Откройте «Диагностику» (D) для подробностей.",
   "iCloud sync unavailable": "Синхронизация iCloud недоступна",

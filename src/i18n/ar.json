@@ -392,7 +392,7 @@
   "Verify": "تحقق",
   "Verifying code…": "جارٍ التحقق من الرمز…",
   "Video playback unavailable. Check that Qt Multimedia and FFmpeg codecs are installed.": "تشغيل الفيديو غير متاح. تأكد من تثبيت Qt Multimedia وبرامج ترميز FFmpeg.",
-  "Your credentials go directly to Apple and your password is never stored on disk. Chitra is read-only by default and collects no telemetry.": "تُرسل بيانات دخولك مباشرةً إلى Apple ولا تُحفظ كلمة سرك على القرص أبدًا. يعمل Chitra للقراءة فقط افتراضيًا ولا يجمع أي بيانات قياس.",
+  "Your credentials go directly to Apple and your password is never stored on disk. Chitra collects no telemetry.": "تُرسل بيانات دخولك مباشرةً إلى Apple ولا تُحفظ كلمة سرك على القرص أبدًا. لا يجمع Chitra أي بيانات قياس.",
   "iCloud sync process error. Open Diagnostics (D) for details.": "خطأ في عملية مزامنة iCloud. افتح التشخيص (D) للتفاصيل.",
   "iCloud sync stopped unexpectedly (code %1). Open Diagnostics (D) for details.": "توقفت مزامنة iCloud بشكل غير متوقع (الرمز %1). افتح التشخيص (D) للتفاصيل.",
   "iCloud sync unavailable": "مزامنة iCloud غير متاحة",

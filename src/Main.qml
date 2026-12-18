@@ -5821,7 +5821,7 @@ ApplicationWindow {
                 wrapMode: Text.Wrap
                 font.pixelSize: 12
                 color: theme.colors.muted || theme.foreground
-                text: qsTr("Your credentials go directly to Apple and your password is never stored on disk. Chitra is read-only by default and collects no telemetry.")
+                text: qsTr("Your credentials go directly to Apple and your password is never stored on disk. Chitra collects no telemetry.")
             }
 
             TextField {

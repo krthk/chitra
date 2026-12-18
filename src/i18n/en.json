@@ -276,7 +276,7 @@
   "Verify": "Verify",
   "Verifying code…": "Verifying code…",
   "Video playback unavailable. Check that Qt Multimedia and FFmpeg codecs are installed.": "Video playback unavailable. Check that Qt Multimedia and FFmpeg codecs are installed.",
-  "Your credentials go directly to Apple and your password is never stored on disk. Chitra is read-only by default and collects no telemetry.": "Your credentials go directly to Apple and your password is never stored on disk. Chitra is read-only by default and collects no telemetry.",
+  "Your credentials go directly to Apple and your password is never stored on disk. Chitra collects no telemetry.": "Your credentials go directly to Apple and your password is never stored on disk. Chitra collects no telemetry.",
   "iCloud sync process error. Open Diagnostics (D) for details.": "iCloud sync process error. Open Diagnostics (D) for details.",
   "iCloud sync stopped unexpectedly (code %1). Open Diagnostics (D) for details.": "iCloud sync stopped unexpectedly (code %1). Open Diagnostics (D) for details.",
   "iCloud sync unavailable": "iCloud sync unavailable",
