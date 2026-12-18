@@ -348,7 +348,7 @@ class DeltaTests(_Tmp):
                 self.sync_once(zone)
                 self.assert_matches_remote(zone)
 
-    def test_mass_delete_is_applied_normally_in_short_transactions(self) -> None:
+    def test_mass_delete_is_held_then_applied_in_short_transactions(self) -> None:
         zone = self._crawled(3000)
         victims = zone.random_live_keys(random.Random(4), 1800)  # 60% of the library
         zone.remove_permanently(victims)
@@ -356,6 +356,8 @@ class DeltaTests(_Tmp):
         try:
             srv.db.reset_txn_stats()
             srv._run_sync("incremental")
+            self.assertEqual(sum(d for _, d in _all_rows(self.db)), 0, "held by the mass-delete guard")
+            srv._write_apply_deletions(1800)
             stats = srv.db.txn_stats()
         finally:
             srv.shutdown()
@@ -371,11 +373,11 @@ class DeltaTests(_Tmp):
 
     def test_deleted_master_records_mark_their_assets_deleted(self) -> None:
         zone = self._crawled(1200)
-        victims = zone.random_live_keys(random.Random(6), 700)
+        victims = zone.random_live_keys(random.Random(6), 400)  # below the mass-delete guard
         zone.remove_permanently(victims, typed_masters=True)
         self.sync_once(zone)
         self.assert_matches_remote(zone)
-        self.assertEqual(sum(d for _, d in _all_rows(self.db)), 700)
+        self.assertEqual(sum(d for _, d in _all_rows(self.db)), 400)
 
     def test_held_back_changes_go_out_while_later_pages_change_nothing(self) -> None:
         # A re-crawl where only the two newest pages hold changes: the second page's

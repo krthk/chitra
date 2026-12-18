@@ -12,7 +12,7 @@ Scenarios:
   resume      crawl SIGKILLed at random points in separate processes, with remote
               churn between runs, then completed: no lost or extra assets
   delta       one changes/zone delta of --delta changes after a long absence
-  massdelete  --mass-delete permanent removals applied in one sync
+  massdelete  --mass-delete permanent removals held by one sync, then applied by the user
   backfill    background thumbnail queue vs. on-screen (priority=high) requests:
               viewport latency, backfill order, cancellation under load
 
@@ -407,7 +407,11 @@ def scenario_massdelete(args: argparse.Namespace, tmp: Path) -> dict[str, Any]:
         zone.remove_permanently(victims, typed_masters=args.typed_masters)
         sink.batches.clear()
         sink.counts.clear()
-        res = _phase("massdelete", srv, tmp / "catalog.db", lambda: srv._run_sync("incremental"))
+        def hold_then_apply() -> None:
+            srv._run_sync("incremental")  # the mass-delete guard holds them all
+            srv._write_apply_deletions(srv.db.held_deletions())
+
+        res = _phase("massdelete", srv, tmp / "catalog.db", hold_then_apply)
         conn = sqlite3.connect(str(tmp / "catalog.db"))
         total_rows, deleted_rows = conn.execute("SELECT COUNT(*), SUM(is_deleted) FROM assets").fetchone()
         conn.close()
