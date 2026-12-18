@@ -900,7 +900,8 @@ class SyncServer:
         self._favorite_busy = False
         self._delete_thread: threading.Thread | None = None
         self._apply_thread: threading.Thread | None = None
-        self._held_announced = 0  # held deletions the UI knows of
+        self._applying = False  # between the user's Apply and its answer
+        self._held_announced = previous._held_announced if previous else (0, 0)  # what the UI knows of
         self._delta_read_to_end = False
         self._album_create_busy = False  # under _favorite_lock, like the other writes
         self._delete_busy = False
@@ -1189,7 +1190,7 @@ class SyncServer:
             self._emit_capabilities()
             self._uploader.announce()
             self._uploader.kick()
-            if self.db.held_deletions():
+            if self.db.held_deletions()[0]:
                 self._announce_held_deletions(notify=True)
             return
         if cmd == "shutdown":
@@ -1235,7 +1236,7 @@ class SyncServer:
             self._start_delete(msg)
             return
         if cmd == "deletions_apply":
-            self._apply_deletions(msg.get("count"))
+            self._apply_deletions(msg.get("revision"))
             return
         if cmd == "album_create":
             self._start_album_create(msg)
@@ -1403,6 +1404,9 @@ class SyncServer:
         )
         # The retired sync can't report its own end any more.
         successor._emit_sync_progress("", 0, 0, "idle", force=True)
+        # Nor what is left of an Apply that retiring cut short.
+        if self._held_announced[0]:
+            successor._announce_held_deletions(notify=self._applying)
         return successor
 
     def _open_session(self, api: Any, guard: SessionGuard | None, *, replace_library: bool = False) -> None:
@@ -2197,6 +2201,8 @@ class SyncServer:
             result = {**reply, "ok": True}
             self._note_catalog_change(0, 0, 1)
             self._flush_catalog_batch()
+            if self.db.held_deletions() != self._held_announced:  # it was one of them
+                self._announce_held_deletions(notify=False)
         except Exception as exc:
             self._report_refused(session, exc)  # a replaced session's: the write just failed
             self._log(f"Delete write failed: {exc}")
@@ -2362,29 +2368,30 @@ class SyncServer:
             self._announce_held_deletions(notify=newly_held > 0)
 
     def _announce_held_deletions(self, *, notify: bool) -> None:
-        self._held_announced = self.db.held_deletions()
-        self._emit({"event": "deletions_held", "count": self._held_announced, "notify": notify})
+        self._held_announced = count, revision = self.db.held_deletions()
+        self._emit({"event": "deletions_held", "count": count, "revision": revision, "notify": notify and count > 0})
 
-    def _apply_deletions(self, count: Any) -> None:
+    def _apply_deletions(self, revision: Any) -> None:
         """The user chose Apply. Changes only this catalog, so it needs no session."""
-        if type(count) is not int:
+        if type(revision) is not int:
             return
-        self._apply_thread = threading.Thread(target=self._write_apply_deletions, args=(count,), daemon=True,
+        self._applying = True
+        self._apply_thread = threading.Thread(target=self._write_apply_deletions, args=(revision,), daemon=True,
                                               name="chitra-apply-deletions")
         self._apply_thread.start()
 
-    def _write_apply_deletions(self, count: int) -> None:
+    def _write_apply_deletions(self, revision: int) -> None:
         try:
-            applied = self.db.apply_held_deletions(count)
-            if applied:
-                self._note_catalog_change(0, 0, applied)
-                self._flush_catalog_batch()
-            # The set changed since the UI showed it: ask again with the new one.
-            self._announce_held_deletions(notify=applied is None)
-        except Exception as exc:  # the rest stays held
+            self.db.apply_held_deletions(revision, lambda n: self._note_catalog_change(0, 0, n))
+        except Exception as exc:  # the steps before it are committed, the rest stays held
             self._log(f"Could not apply the held deletions: {exc}")
-            if not self._stop_event.is_set():  # signed out or quitting: the catalog is closed
-                self._announce_held_deletions(notify=True)
+        self._flush_catalog_batch()
+        self._emit({"event": "albums_updated"})  # their counts
+        if self._retired or self._stop_event.is_set():  # the successor announces what is left
+            return
+        # Something is left if it failed, or if the set changed since the UI showed it: ask again.
+        self._announce_held_deletions(notify=True)
+        self._applying = False
 
     # ------------------------------------------------------------------
     # catalog_batch coalescing

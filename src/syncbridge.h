@@ -71,9 +71,9 @@ public:
     void signOut();
     // Answers `account_mismatch`: replace the other account's library with the new one's.
     void clearLibrary();
-    // Follow the `count` deletions the mass-delete guard holds (v10); the sidecar refuses and
-    // asks again if it holds another number by now.
-    void applyDeletions(int count);
+    // Follow the deletions the mass-delete guard holds (v10); the sidecar refuses and asks again
+    // if it holds another set than `revision` by now.
+    void applyDeletions(int revision);
 
     void refresh();
     // Pause Sync: while paused, refresh() never starts a catalog sync, and pausing stops a
@@ -113,8 +113,9 @@ signals:
     // Nothing requested so far will arrive: the sidecar stopped or the user signed out.
     void workStopped();
     void libraryCleared();
-    // The mass-delete guard holds this many deletions; notify: ask the user (again).
-    void deletionsHeld(int count, bool notify);
+    // The mass-delete guard holds this many deletions; revision names exactly that set;
+    // notify: ask the user (again).
+    void deletionsHeld(int count, int revision, bool notify);
     void albumsChanged();
     void capabilitiesChanged();
     void favoriteFinished(bool ok);

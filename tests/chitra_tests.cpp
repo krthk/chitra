@@ -5885,6 +5885,17 @@ private slots:
             QCOMPARE(commands("hello").constFirst().value("protocol").toInt(), 10);
             backend.setView("deletions");
             QTRY_COMPARE(backend.totalCount(), 5); // not the ones a sync is still counting
+            QTRY_COMPARE(backend.allCount(), 30); // the sidebar still counts the library
+            // Review follows the set while it is open.
+            QTRY_COMPARE(backend.authState(), QString("authenticated"));
+            QVERIFY(execSql(dbPath, "UPDATE pending_deletions SET held = 1 WHERE asset_id = 'p05'"));
+            QVERIFY(syncReports(R"([{"count": 6, "notify": true}])"));
+            backend.refreshNow();
+            QTRY_COMPARE(backend.totalCount(), 6);
+            QVERIFY(execSql(dbPath, "UPDATE pending_deletions SET held = 0 WHERE asset_id = 'p05'"));
+            QVERIFY(syncReports(R"([{"count": 5, "notify": false}])"));
+            backend.refreshNow();
+            QTRY_COMPARE(backend.totalCount(), 5);
             backend.ignoreHeldDeletions();
             QCOMPARE(backend.heldDeletions(), 0);
             QCOMPARE(backend.activeView(), QString("all"));
@@ -5892,7 +5903,6 @@ private slots:
             // A photo iCloud brought back leaves the set quietly; a new deletion asks again.
             QVERIFY(syncReports(R"([{"count": 4, "notify": false}])"));
             QSignalSpy changed(&backend, &chitra::Backend::heldDeletionsChanged);
-            QTRY_COMPARE(backend.authState(), QString("authenticated"));
             backend.refreshNow();
             QTRY_VERIFY(!QFile::exists(dir.filePath("deletions.events"))); // reported
             QVERIFY(syncReports(R"([{"count": 6, "notify": true}])"));
@@ -5902,7 +5912,7 @@ private slots:
             // The sidecar holds five by now: it changes nothing and says so.
             backend.applyHeldDeletions();
             QTRY_COMPARE(backend.heldDeletions(), 5);
-            QCOMPARE(commands("deletions_apply").constLast().value("count").toInt(), 6);
+            QCOMPARE(commands("deletions_apply").constLast().value("revision").toInt(), 106);
             QCOMPARE(backend.totalCount(), 30);
             backend.ignoreHeldDeletions();
         }

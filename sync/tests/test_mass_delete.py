@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import sqlite3
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from typing import Any
@@ -87,8 +88,11 @@ class GuardCase(unittest.TestCase):
     def pending(self, held: int) -> set[str]:
         return {r[0] for r in self.rows(f"SELECT asset_id FROM pending_deletions WHERE held = {held}")}
 
-    def apply(self, count: int) -> None:
-        self.srv.handle_command({"id": 9, "cmd": "deletions_apply", "count": count})
+    def apply(self, revision: int | None = None) -> None:
+        """Apply the set the UI last heard of, or another."""
+        if revision is None:
+            revision = self.srv._held_announced[1]
+        self.srv.handle_command({"id": 9, "cmd": "deletions_apply", "revision": revision})
         self.srv._apply_thread.join(10)
 
     def names(self, zone: FakeZone, keys: Any) -> set[str]:
@@ -230,7 +234,7 @@ class InterruptedTests(GuardCase):
             self.sync("full")
             self.assertEqual(self.sink.held(), [(600, True)])
             self.assertEqual(len(self.live()), 1200)
-        self.apply(600)
+        self.apply()
         self.assertEqual(len(self.live()), 600)
 
     def test_an_apply_cut_short_leaves_the_rest_held(self) -> None:
@@ -246,9 +250,10 @@ class InterruptedTests(GuardCase):
             return real(*args)
 
         with patch.object(self.srv.db, "_mark_deleted", fail_second):
-            self.apply(700)
+            self.apply()
         self.assertEqual((len(self.live()), len(self.pending(1))), (700, 200))
         self.assertEqual(self.sink.held()[-1], (200, True), "asked about the rest")
+        self.assertEqual(sum(b["deleted"] for b in self.sink.batches), 500, "the grid hears of those gone")
         self.assertEqual(self.start(zone).held(), [(200, True)])
         self.sync()
         self.assertEqual(len(self.live()), 700)
@@ -268,26 +273,68 @@ class DecisionTests(GuardCase):
         zone = self.held_library()
         # Another sync has read more deletions and has not decided on them yet.
         self.srv.db.record_deletions([zone.asset_name(700)])
-        self.apply(600)
+        self.apply()
         self.assertEqual(self.live(), self.names(zone, range(600, 1200)))
         self.assertEqual(self.pending(0), self.names(zone, [700]))
         self.assertEqual(self.sink.held(), [(0, False)])
         self.assertEqual(sum(b["deleted"] for b in self.sink.batches), 600)
+        self.assertIn("albums_updated", [e["event"] for e in self.sink.events])
         self.assertEqual(self.rows("SELECT COUNT(*) FROM assets"), [(1200,)])
         self.assertEqual(self.rows("SELECT COUNT(*) FROM masters WHERE is_deleted"), [(600,)])
 
-    def test_apply_for_another_number_than_is_held_changes_nothing_and_asks_again(self) -> None:
-        self.held_library()
-        for count in (599, 0, -1, "600", None, True):
-            self.srv.handle_command({"id": 9, "cmd": "deletions_apply", "count": count})
-        self.apply(601)
+    def test_apply_for_another_set_of_the_same_size_changes_nothing_and_asks_again(self) -> None:
+        zone = self.library(1200)
+        zone.soft_delete(list(range(600)))
+        self.sync()
+        seen = self.sink.events[-1 - [e["event"] for e in reversed(self.sink.events)].index("deletions_held")]
+        with zone.lock:  # one comes back, another goes
+            zone.overrides[0]["deleted"] = False
+            zone._log_asset(0, with_master=False)
+        zone.soft_delete([700])
+        self.sync()
+        self.assertEqual(self.sink.held(), [(600, True), (600, True)])
+        self.apply(seen["revision"])
         self.assertEqual(len(self.live()), 1200)
-        self.assertEqual(self.sink.held()[-1], (600, True))
+        self.assertEqual(self.sink.held()[2:], [(600, True)])
+        for junk in (0, -1, "600", None, True):
+            self.srv.handle_command({"id": 9, "cmd": "deletions_apply", "revision": junk})
+            self.srv._apply_thread.join(10)
+        self.assertEqual(len(self.live()), 1200)
+        self.apply()
+        self.assertEqual(self.live(), self.names(zone, [0, *range(600, 700), *range(701, 1200)]))
+
+    def test_signing_out_during_apply_asks_about_the_rest(self) -> None:
+        self.held_library()
+        real = self.srv.db._mark_deleted
+        took_one, go_on = threading.Event(), threading.Event()
+
+        def pause_second(*args: Any) -> int:
+            if took_one.is_set():
+                go_on.wait(10)
+                raise sqlite3.OperationalError("the catalog closed")
+            took_one.set()
+            return real(*args)
+
+        old = self.srv
+        with patch.object(old.db, "_mark_deleted", pause_second):
+            old.handle_command({"id": 9, "cmd": "deletions_apply", "revision": old.db.held_deletions()[1]})
+            self.assertTrue(took_one.wait(10))
+            threading.Timer(0.2, go_on.set).start()
+            self.srv = old.handle_command({"id": 5, "cmd": "sign_out"})
+            old._apply_thread.join(10)
+        self.assertEqual(self.sink.held(), [(100, True)])
+        self.apply()
+        self.assertEqual(len(self.live()), 600)
+
+    def test_signing_out_does_not_ask_again_by_itself(self) -> None:
+        self.held_library()
+        self.srv = self.srv.handle_command({"id": 5, "cmd": "sign_out"})
+        self.assertEqual(self.sink.held(), [(600, False)])
 
     def test_apply_works_signed_out(self) -> None:
         self.held_library()
         self.srv = self.srv.handle_command({"id": 5, "cmd": "sign_out"})
-        self.apply(600)
+        self.apply()
         self.assertEqual(len(self.live()), 600)
 
     def test_an_unchanged_set_is_not_announced_again_and_a_larger_one_is(self) -> None:
@@ -315,7 +362,7 @@ class DecisionTests(GuardCase):
         self.sync()
         self.assertEqual(self.sink.held(), [(1, False)])
         self.assertEqual(self.pending(1), self.names(zone, [599]), "still the user's decision")
-        self.apply(1)
+        self.apply()
         self.assertEqual(len(self.live()), 1199)
 
     def test_the_users_own_deletions_do_not_count(self) -> None:

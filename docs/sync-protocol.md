@@ -93,7 +93,7 @@ returns; pending lookups are coalesced rather than spawning unbounded workers.
 | `cancel_fetches` | `tier`, `asset_ids` | Drop queued downloads the UI no longer needs |
 | `set_favorite` | `source_id`: `icloud`, `asset_id`, `favorite` (bool) | v5. Favorite/unfavorite one photo or video; see write rules below |
 | `delete_asset` | `source_id`: `icloud`, `asset_id` | v7. Soft-delete one photo or video to iCloud Recently Deleted (`CPLAsset.isDeleted = 1`, never expunged) |
-| `deletions_apply` | `count` (int) | v10. Follow the deletions the mass-delete guard holds. If another number than `count` is held by now, nothing is applied and `deletions_held` asks again. Changes only the catalog, so it works signed out; see [Held deletions](#held-deletions-v10) |
+| `deletions_apply` | `revision` (int) | v10. Follow the deletions the mass-delete guard holds. If it holds another set than `revision` by now, nothing is applied and `deletions_held` asks again. Changes only the catalog, so it works signed out; see [Held deletions](#held-deletions-v10) |
 | `album_create` | `title` (non-blank, no control characters, at most 4096 bytes) | v8. Create a user album at the top of the Personal library (needs `canAlbums`). Replies `album_created` |
 | `upload` | `files` (each: `path`, and optional ints `capture_ms`, `tz_offset_sec`, `width`, `height`), `hold` (bool), optional `album_id` | v8. Queue files for upload to the Personal library, and into a user album with `album_id` (needs `canAlbums`); see [Uploads](#uploads-v8). Replies `upload_queued` |
 | `upload_release` | `upload_ids` | v8. The Undo window closed: held files may upload |
@@ -146,7 +146,7 @@ requests, and stops requesting further batches while hidden, paused or offline.
 | `auth_state` | `state`: `authenticated` \| `needs_login` \| `needs_2fa` \| `adp_blocked` \| `session_expired` \| `offline` \| `account_mismatch` \| `clearing_library` (both v6), `apple_id`, `hint`, `hint_code` (optional) | Session state for the sign-in, 2FA and status UI. `authenticated` makes the UI start an incremental sync. `session_expired` and `adp_blocked` come only from the session that is current: a request refused under a session that a newer sign-in has since replaced reports nothing. Its sync reports no other failure either (an `error` event), and a sync running when a sign-in lands runs again under the new session, its download is queued again, its upload stays queued, and its write fails with its usual code. When `hint_code` is one of `adp_blocked`, `adp_web_access`, `credentials_required`, `enter_2fa_code` or `sign_in_first`, the UI translates it locally and falls back to `hint` otherwise |
 | `sync_progress` | `zone`, `synced`, `total`, `phase`: `crawl` \| `changes` \| `albums` \| `idle` | Status-bar progress, throttled. `idle` ends a sync, including one that failed |
 | `catalog_batch` | `inserted`, `updated`, `deleted` | Committed catalog changes: a reload signal, coalesced to at most one per second (architecture.md §6). With `deleted` > 0 the UI rereads the whole view, since a new row may reuse a deleted row's rowid |
-| `deletions_held` | `count`, `notify` (bool) | v10. The mass-delete guard holds `count` deletions; 0 when none are left. With `notify` the UI asks the user, even after Ignore: sent so after `hello`, when deletions joined the set, and when `deletions_apply` was refused. Without it the set shrank |
+| `deletions_held` | `count`, `revision` (int), `notify` (bool) | v10. The mass-delete guard holds `count` deletions; 0 when none are left. `revision` names exactly this set and is another one after any change. With `notify` the UI asks the user, even after Ignore: sent so after `hello`, when deletions joined the set, and when `deletions_apply` was refused or cut short. Without it the set shrank |
 | `library_cleared` | — | v6. Every iCloud row and cached file of the old account is gone; drop what is in memory and reload. Sent before `authenticated` |
 | `albums_updated` | — | Album metadata or membership changed. Initial/full sync publishes user album/folder and Shared Album titles before photo crawling; counts, members and covers may still be incomplete |
 | `asset_ready` | `source_id`, `asset_id`, `tier`, `cache_key`, `rel_path` | A download is in the cache at `rel_path` (relative to the cache root; the UI rejects paths that escape it) |
@@ -228,7 +228,8 @@ permanent, the sidecar applies none of them and everything else as usual.
   reports live again leaves the set.
 - **The user's own.** A `delete_asset` that iCloud confirmed marks its photo at once and is
   never counted.
-- **Apply** (`deletions_apply`) follows exactly the held set. Cut short, the rest stays held.
+- **Apply** (`deletions_apply`) follows exactly the held set its `revision` names.
+  Cut short, also by a sign-out, the rest stays held and is asked about again.
 - **Ignore for now** is the UI's alone: it hides the banner until `notify`, so until the set
   grows or Chitra starts again.
 

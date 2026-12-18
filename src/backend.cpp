@@ -547,8 +547,11 @@ void Backend::initialize(bool autoStartICloud) {
         failPendingTransfersForSource(QStringLiteral("icloud_shared"));
     });
     connect(m_icloudSource.get(), &ICloudSource::libraryCleared, this, &Backend::onLibraryCleared);
-    connect(m_icloudSource.get(), &ICloudSource::deletionsHeld, this, [this](int count, bool notify) {
+    connect(m_icloudSource.get(), &ICloudSource::deletionsHeld, this, [this](int count, int revision, bool notify) {
+        const bool changed = std::exchange(m_heldRevision, revision) != revision;
         setHeldDeletions(count, m_heldDeletionsIgnored && !notify);
+        if (changed && m_activeView == QLatin1String("deletions"))
+            reloadCatalog(ReloadKind::Verify); // Review shows what Apply would take
     });
     connect(m_icloudSource.get(), &ICloudSource::albumsChanged, this, [this] {
         if (m_loader)
@@ -4188,7 +4191,7 @@ void Backend::applyHeldDeletions() {
     if (!m_icloudSource || heldDeletions() == 0)
         return;
     // Answered: catalog_batch refreshes the grid, and the sidecar asks again if it can't.
-    m_icloudSource->applyDeletions(m_heldDeletions);
+    m_icloudSource->applyDeletions(m_heldRevision);
     setHeldDeletions(m_heldDeletions, true);
 }
 

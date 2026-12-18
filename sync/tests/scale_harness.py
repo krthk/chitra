@@ -409,7 +409,7 @@ def scenario_massdelete(args: argparse.Namespace, tmp: Path) -> dict[str, Any]:
         sink.counts.clear()
         def hold_then_apply() -> None:
             srv._run_sync("incremental")  # the mass-delete guard holds them all
-            srv._write_apply_deletions(srv.db.held_deletions())
+            srv._write_apply_deletions(srv.db.held_deletions()[1])
 
         res = _phase("massdelete", srv, tmp / "catalog.db", hold_then_apply)
         conn = sqlite3.connect(str(tmp / "catalog.db"))

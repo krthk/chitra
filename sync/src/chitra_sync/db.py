@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import hashlib
+import itertools
 import json
 import os
 import sqlite3
@@ -12,7 +13,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Iterator
+from typing import Any, Callable, Iterable, Iterator
 
 from . import schema
 
@@ -118,6 +119,8 @@ TOMBSTONE_TXN_ROWS = 500
 # held for the user instead of applied (F2.14).
 MASS_DELETE_MIN = 500
 MASS_DELETE_PERCENT = 5
+# Numbers every held set there has been, also across the instances of one process (sign-out).
+_HELD_REVISIONS = itertools.count(1)
 # Rows per transaction when clearing the library; whole-row deletes by rowid are cheap.
 CLEAR_TXN_ROWS = 2000
 # Bulk writers pause about as long as they held the write lock (at most this long)
@@ -148,6 +151,7 @@ class SyncDatabase:
         # Deciding on the pending deletions and applying the held ones never interleave, so
         # Apply can't take deletions that join the held set while it runs.
         self._deletions_lock = threading.Lock()
+        self._held_revision = next(_HELD_REVISIONS)  # changes with the held set; under _lock
         self._txn_count = 0
         self._txn_total_ms = 0.0
         self._txn_max_ms = 0.0
@@ -574,8 +578,7 @@ class SyncDatabase:
     # in upsert_asset_batch). settle_deletions() decides about all of it at once, and
     # _mark_deleted() is the only code that turns a live photo into a deleted one.
 
-    @staticmethod
-    def _record_batch_deletions(cur: sqlite3.Cursor, batch: list[AssetRow]) -> int:
+    def _record_batch_deletions(self, cur: sqlite3.Cursor, batch: list[AssetRow]) -> int:
         """Record the batch's deletions of live photos and withdraw those of live rows.
         Returns how many of its rows have a recorded deletion."""
         dead = [(r.source_id, r.asset_id) for r in batch if r.is_deleted]
@@ -587,10 +590,11 @@ class SyncDatabase:
             )
         if cur.execute("SELECT 1 FROM pending_deletions LIMIT 1").fetchone() is None:
             return 0
-        cur.executemany(
-            "DELETE FROM pending_deletions WHERE source_id = ? AND asset_id = ?",
-            [(r.source_id, r.asset_id) for r in batch if not r.is_deleted],
-        )
+        alive = [(r.source_id, r.asset_id) for r in batch if not r.is_deleted]
+        withdraw = "DELETE FROM pending_deletions WHERE source_id = ? AND asset_id = ?"
+        if alive and cur.executemany(withdraw + " AND held = 1", alive).rowcount > 0:
+            self._held_revision = next(_HELD_REVISIONS)
+        cur.executemany(withdraw, alive)
         return sum(
             cur.execute("SELECT COUNT(*) FROM pending_deletions WHERE source_id = ? AND asset_id = ?", key).fetchone()[0]
             for key in dead
@@ -645,40 +649,47 @@ class SyncDatabase:
                     "SELECT COUNT(*) FROM assets WHERE source_id = 'icloud' AND is_deleted = 0").fetchone()[0]
             if held or too_many:
                 with self._write() as cur:
+                    # One transaction, so no crash leaves half a wave held: 34 ms for 300k photos.
                     cur.execute("UPDATE pending_deletions SET held = 1 WHERE held = 0")
+                    self._held_revision = next(_HELD_REVISIONS)
                 return (0, new)
             return (self._apply_pending(held=0), 0)
 
-    def held_deletions(self) -> int:
-        """How many deletions wait for the user."""
+    def held_deletions(self) -> tuple[int, int]:
+        """How many deletions wait for the user, and the revision that names exactly this set
+        (0 for none)."""
         with self._lock:
-            return self._conn.execute("SELECT COUNT(*) FROM pending_deletions WHERE held = 1").fetchone()[0]
+            count = self._conn.execute("SELECT COUNT(*) FROM pending_deletions WHERE held = 1").fetchone()[0]
+            return count, self._held_revision if count else 0
 
-    def apply_held_deletions(self, expected: int) -> int | None:
-        """The user chose Apply for ``expected`` held deletions: follow exactly those.
+    def apply_held_deletions(self, revision: int, on_applied: Callable[[int], None]) -> bool:
+        """The user chose Apply for the held set ``revision``: follow exactly those deletions.
 
-        None, changing nothing, if the held set is no longer the one the user saw.
-        Interrupted, the rest stays held.
+        False, changing nothing, if the set is another by now. ``on_applied`` gets the number of
+        photos each committed step took; interrupted, the rest stays held.
         """
         with self._deletions_lock:
-            if expected <= 0 or self.held_deletions() != expected:
-                return None
-            return self._apply_pending(held=1)
+            held, current = self.held_deletions()
+            if not held or revision != current:
+                return False
+            self._apply_pending(held=1, on_applied=on_applied)
+            return True
 
-    def _apply_pending(self, *, held: int) -> int:
+    def _apply_pending(self, *, held: int, on_applied: Callable[[int], None] = lambda _: None) -> int:
         changed = 0
         while True:
             with self._write() as cur:
                 rows = cur.execute("SELECT source_id, asset_id FROM pending_deletions WHERE held = ? LIMIT ?",
                                    (held, TOMBSTONE_TXN_ROWS)).fetchall()
-                for source_id in {r["source_id"] for r in rows}:
-                    changed += self._mark_deleted(cur, source_id, [r["asset_id"] for r in rows if r["source_id"] == source_id])
+                step = sum(self._mark_deleted(cur, source_id, [r["asset_id"] for r in rows if r["source_id"] == source_id])
+                           for source_id in {r["source_id"] for r in rows})
+            changed += step
+            on_applied(step)
             if len(rows) < TOMBSTONE_TXN_ROWS:
                 return changed
             self.pace_bulk_write()
 
-    @staticmethod
-    def _mark_deleted(cur: sqlite3.Cursor, source_id: str, asset_ids: list[str]) -> int:
+    def _mark_deleted(self, cur: sqlite3.Cursor, source_id: str, asset_ids: list[str]) -> int:
         """Turn live photos into deleted ones; the only place that does. Rows and files stay.
         Returns how many were live."""
         # One at a time: for a list SQLite reads the whole is_deleted index.
@@ -691,6 +702,8 @@ class SyncDatabase:
                     (source_id, source_id, ids))
         cur.execute("DELETE FROM pending_deletions WHERE source_id = ? AND asset_id IN (SELECT value FROM json_each(?))",
                     (source_id, ids))
+        if cur.rowcount > 0:
+            self._held_revision = next(_HELD_REVISIONS)
         return changed
 
     def set_asset_favorite(self, asset_id: str, favorite: bool) -> None:

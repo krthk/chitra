@@ -358,7 +358,7 @@ class DeltaTests(_Tmp):
             srv.db.reset_txn_stats()
             srv._run_sync("incremental")
             self.assertEqual(sum(d for _, d in _all_rows(self.db)), 0, "held by the mass-delete guard")
-            srv._write_apply_deletions(1800)
+            srv._write_apply_deletions(srv.db.held_deletions()[1])
             stats = srv.db.txn_stats()
         finally:
             srv.shutdown()

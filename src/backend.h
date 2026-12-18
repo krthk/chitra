@@ -814,6 +814,7 @@ private:
     int m_syncTotal = 0;
     bool m_syncPaused = false;
     int m_heldDeletions = 0;
+    int m_heldRevision = 0; // names the held set the user is asked about
     bool m_heldDeletionsIgnored = false;
 
     QString m_errorMessage;

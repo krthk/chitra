@@ -1939,7 +1939,7 @@ private slots:
                 for (const QByteArray &line : log.readAll().split('\n')) {
                     const QJsonObject message = QJsonDocument::fromJson(line).object();
                     if (message.value("cmd") == "deletions_apply")
-                        counts << message.value("count").toInt();
+                        counts << message.value("revision").toInt() - 100; // the fake numbers sets by size
                 }
             }
             return counts;

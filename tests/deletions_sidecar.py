@@ -3,6 +3,7 @@
 
 Reports the rows of pending_deletions as held, applies them on request, and on sync_start
 sends the events of the script's .events file once, as a sync that changed the held set would.
+A held set's revision is simply its size plus 100.
 """
 
 import json
@@ -23,6 +24,10 @@ def held():
         return catalog.execute("SELECT COUNT(*) FROM pending_deletions WHERE held = 1").fetchone()[0]
 
 
+def announce(notify):
+    emit("deletions_held", count=held(), revision=held() + 100, notify=notify)
+
+
 for line in sys.stdin:
     message = json.loads(line)
     command = message.get("cmd")
@@ -31,25 +36,26 @@ for line in sys.stdin:
     if command == "hello":
         emit("hello", id=message["id"], protocol=10, ok=True)
         if held():
-            emit("deletions_held", count=held(), notify=True)
+            announce(notify=True)
     elif command == "auth_resume":
         emit("auth_state", state="authenticated", apple_id="test@example.com")
     elif command == "sync_start":
         events = script.with_suffix(".events")
         if events.exists():
             for event in json.loads(events.read_text()):
-                emit("deletions_held", **event)
+                emit("deletions_held", revision=event["count"] + 100, **event)
             events.unlink()
         emit("sync_progress", zone="", synced=0, total=0, phase="idle")
     elif command == "deletions_apply":
-        if message["count"] != held():
-            emit("deletions_held", count=held(), notify=True)
+        count = held()
+        if message["revision"] != count + 100:
+            announce(notify=True)
             continue
         with sqlite3.connect(db) as catalog:
             catalog.execute("UPDATE assets SET is_deleted = 1 WHERE (source_id, asset_id) IN "
                             "(SELECT source_id, asset_id FROM pending_deletions WHERE held = 1)")
             catalog.execute("DELETE FROM pending_deletions WHERE held = 1")
-        emit("catalog_batch", inserted=0, updated=0, deleted=message["count"])
-        emit("deletions_held", count=0, notify=False)
+        emit("catalog_batch", inserted=0, updated=0, deleted=count)
+        announce(notify=False)
     elif command == "shutdown":
         break

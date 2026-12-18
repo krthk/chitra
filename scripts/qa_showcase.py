@@ -297,7 +297,7 @@ def announce_held():
     if db is not None:
         with sqlite3.connect(db) as conn:
             count = conn.execute("SELECT COUNT(*) FROM pending_deletions").fetchone()[0]
-        emit({{"event": "deletions_held", "count": count, "notify": count > 0}})
+        emit({{"event": "deletions_held", "count": count, "revision": 1, "notify": count > 0}})
 
 
 for line in sys.stdin:
@@ -357,9 +357,10 @@ for line in sys.stdin:
         }})
     elif cmd == "deletions_apply" and db is not None:
         with sqlite3.connect(db) as conn:
-            conn.execute("UPDATE assets SET is_deleted=1 WHERE asset_id IN (SELECT asset_id FROM pending_deletions)")
+            count = conn.execute("UPDATE assets SET is_deleted=1 WHERE asset_id IN "
+                                 "(SELECT asset_id FROM pending_deletions)").rowcount
             conn.execute("DELETE FROM pending_deletions")
-        emit({{"event": "catalog_batch", "inserted": 0, "updated": 0, "deleted": message["count"]}})
+        emit({{"event": "catalog_batch", "inserted": 0, "updated": 0, "deleted": count}})
         announce_held()
     elif cmd == "delete_asset":
         ok = can_write and auth_state == "authenticated" and db is not None and message.get("source_id") == "icloud"
