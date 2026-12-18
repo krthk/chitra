@@ -65,7 +65,8 @@ for line in sys.stdin:
         ok = enabled and mode not in ("fail", "hold-fail")
         if ok:
             with sqlite3.connect(db) as connection:
-                connection.execute("UPDATE assets SET is_deleted=1 WHERE source_id=? AND asset_id=?",
+                connection.execute("UPDATE assets SET is_deleted=1, in_recently_deleted=1 "
+                                   "WHERE source_id=? AND asset_id=?",
                                    (message["source_id"], message["asset_id"]))
         emit({**reply, "ok": ok})
     elif command == "sign_out":

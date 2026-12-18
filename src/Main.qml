@@ -203,6 +203,8 @@ ApplicationWindow {
             return qsTr("Edited")
         if (view === "deletions")
             return qsTr("Reported as deleted")
+        if (view === "deleted")
+            return qsTr("Recently Deleted")
         const t = mediaTypes.find(m => m.view === view)
         return t ? t.label : ""
     }
@@ -1790,10 +1792,10 @@ ApplicationWindow {
                                 }
                             }
 
-                            // Utilities (Q28): Edited now; Hidden, Recently Deleted and others join later.
+                            // Utilities (Q28): Edited and Recently Deleted (#24); Hidden and others join later.
                             Label {
                                 objectName: "utilitiesHeading"
-                                visible: navEdited.visible
+                                visible: navEdited.visible || navRecentlyDeleted.visible
                                 Layout.topMargin: 10
                                 text: qsTr("Utilities")
                                 font.pixelSize: 11
@@ -1807,6 +1809,15 @@ ApplicationWindow {
                                 label: qsTr("Edited")
                                 count: backend.editedCount
                                 visible: count > 0
+                            }
+                            // Stays while it is open, so the last photo leaving doesn't take the row away.
+                            SidebarViewRow {
+                                id: navRecentlyDeleted
+                                objectName: "navRecentlyDeleted"
+                                view: "deleted"
+                                label: qsTr("Recently Deleted")
+                                count: backend.deletedCount
+                                visible: count > 0 || isActive
                             }
 
                             // Album sort dropdown (applies to My Albums & Shared Albums)
@@ -3785,7 +3796,7 @@ ApplicationWindow {
 
                                                 // Accent dot on photos counted by the "new" badge
                                                 Rectangle {
-                                                    visible: Boolean(tile.tileData && tile.tileData.isNew)
+                                                    visible: Boolean(tile.tileData && tile.tileData.isNew) && backend.activeView !== "deleted"
                                                     anchors.top: parent.top
                                                     anchors.left: parent.left
                                                     anchors.margins: gridArea.chromeTier === 2 ? 6 : 4
@@ -3793,6 +3804,43 @@ ApplicationWindow {
                                                     height: width
                                                     radius: width / 2
                                                     color: theme.accent
+                                                }
+
+                                                // Recently Deleted: days until iCloud removes the photo for good. No
+                                                // badge without a date iCloud gave that makes sense (deletedDaysLeft).
+                                                Loader {
+                                                    id: daysLeftBadge
+                                                    readonly property int daysLeft: {
+                                                        const _count = backend.deletedCount // re-read with the catalog
+                                                        return backend.activeView === "deleted" && tile.compositeKey !== ""
+                                                            ? backend.deletedDaysLeft(tile.compositeKey) : -1
+                                                    }
+                                                    active: daysLeft > 0 && gridArea.chromeTier >= 1
+                                                    anchors.top: parent.top
+                                                    anchors.left: parent.left
+                                                    anchors.margins: gridArea.chromeTier === 2 ? 5 : 4
+                                                    sourceComponent: Rectangle {
+                                                        objectName: "tileDaysLeftBadge"
+                                                        radius: Math.min(gridArea.tileRadius, theme.radius)
+                                                        color: "#B3000000"
+                                                        width: daysLeftLabel.implicitWidth + (gridArea.chromeTier === 2 ? 10 : 6)
+                                                        height: gridArea.chromeTier === 2 ? 18 : 16
+                                                        Text {
+                                                            id: daysLeftLabel
+                                                            objectName: "tileDaysLeftText"
+                                                            anchors.centerIn: parent
+                                                            text: {
+                                                                const _lang = translator.language
+                                                                return qsTr("%Ln days", "", daysLeftBadge.daysLeft)
+                                                            }
+                                                            font.pixelSize: 10
+                                                            font.bold: true
+                                                            font.features: { "tnum": 1 }
+                                                            color: "#FFFFFF"
+                                                            Accessible.role: Accessible.StaticText
+                                                            Accessible.name: text
+                                                        }
+                                                    }
                                                 }
 
                                                 // Multi-select checkmark badge
@@ -4216,6 +4264,7 @@ ApplicationWindow {
                                           : backend.activeView === "favorites" ? qsTr("No favorite photos yet")
                                           : backend.activeView === "recent" ? qsTr("No photos added in the last 30 days")
                                           : backend.activeView === "deletions" ? qsTr("No deletions to review")
+                                          : backend.activeView === "deleted" ? qsTr("No recently deleted photos")
                                           : qsTr("No photos yet")
                                     font.pixelSize: 20
                                     font.bold: true

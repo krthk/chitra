@@ -2339,6 +2339,115 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // Recently Deleted (#24): its sidebar row, the deleted photos iCloud still holds, days
+    // remaining only where iCloud gave a believable date, and nothing in it can be changed.
+    void recentlyDeletedRowShowsDeletedPhotosReadOnly() {
+        UiHarness ui;
+        ui.icloudWrites = true;
+        const QString script = ui.dir.filePath("favorite.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        // Noon twelve days from now is twelve calendar days away at any time of day.
+        const qint64 expiry = QDateTime(QDate::currentDate().addDays(12), QTime(12, 0)).toMSecsSinceEpoch();
+        QVERIFY(ui.init("recently-deleted", "en", false, [expiry](const QString &dataDir, const QString &rootDir) {
+            return seedMultiYearCatalog(dataDir, rootDir)
+                && execCatalog(dataDir,
+                    "UPDATE assets SET is_deleted = 1 WHERE asset_id IN ('2019-03-0', '2019-03-1', '2019-03-2', '2020-01-0');"
+                    // iCloud still holds three of them; 2019-03-2 is gone for good.
+                    "UPDATE assets SET in_recently_deleted = 1 WHERE asset_id IN ('2019-03-0', '2019-03-1', '2020-01-0');"
+                    "UPDATE assets SET expunge_epoch_ms = " + QByteArray::number(expiry) + " WHERE asset_id = '2019-03-0';"
+                    // A date in the past is not a removal time: no number for it.
+                    "UPDATE assets SET expunge_epoch_ms = 1500000000000 WHERE asset_id = '2020-01-0';");
+        }, script, true));
+        QTRY_VERIFY(ui.backend->canDelete() && ui.backend->canFavorite());
+        auto *row = named(ui.root, "navRecentlyDeleted");
+        QVERIFY(row);
+        QTRY_COMPARE(row->property("count").toInt(), 3);
+        QVERIFY(row->isVisible() && named(ui.root, "utilitiesHeading")->isVisible());
+        const int allPhotos = ui.backend->totalCount();
+        QVERIFY(allPhotos > 600);
+
+        click(ui.window, row);
+        QCOMPARE(ui.backend->activeView(), QString("deleted"));
+        QTRY_COMPARE(ui.backend->totalCount(), 3);
+        QCOMPARE(named(ui.root, "viewHeading")->property("text").toString(), QString("Recently Deleted"));
+        QStringList ids;
+        for (int i = 0; i < 3; ++i)
+            ids << ui.backend->rowModel()->assetAt(i).value("assetId").toString();
+        QCOMPARE(ids, QStringList({"2020-01-0", "2019-03-0", "2019-03-1"}));
+        ui.verifyTileRenderedColor("icloud|2019-03-0", isRedPixel, "deleted March 2019 tile red");
+        // An ordinary grid: the timeline rail stays beside it.
+        auto *rail = named(ui.root, "scrubberRail");
+        QVERIFY(rail && rail->isVisible() && rail->width() > 0);
+
+        const auto badgeText = [&](const QString &key) -> QString {
+            QQuickItem *tile = ui.visibleTile(key);
+            if (!tile)
+                return QStringLiteral("<no tile>");
+            auto *text = tile->findChild<QQuickItem *>("tileDaysLeftText");
+            return text && text->isVisible() ? text->property("text").toString() : QString();
+        };
+        QTRY_COMPARE(badgeText("icloud|2019-03-0"), QString("12 days"));
+        QCOMPARE(badgeText("icloud|2019-03-1"), QString()); // iCloud gave no date
+        QCOMPARE(badgeText("icloud|2020-01-0"), QString()); // nor one that makes sense
+        auto *badge = ui.visibleTile("icloud|2019-03-0")->findChild<QQuickItem *>("tileDaysLeftBadge");
+        QVERIFY(badge && inViewport(badge, ui.visibleTile("icloud|2019-03-0")));
+        QVERIFY(ui.snapshot("grid"));
+
+        // Read-only: Del, Backspace and F do nothing, and the menu offers neither.
+        auto dialogOpen = [&] {
+            auto *d = ui.window->findChild<QObject *>("deleteDialog");
+            return d && d->property("opened").toBool();
+        };
+        auto menuOpen = [&] {
+            auto *p = ui.window->findChild<QObject *>("contextMenu");
+            return p && p->property("opened").toBool();
+        };
+        ui.backend->setFocusedIndex(1);
+        pressKey(ui.window, Qt::Key_Delete);
+        pressKey(ui.window, Qt::Key_Backspace);
+        pressKey(ui.window, Qt::Key_F);
+        QTest::qWait(100);
+        QVERIFY(!dialogOpen());
+        QVERIFY(!QFile::exists(ui.dir.filePath("favorite.commands")));
+        pressKey(ui.window, Qt::Key_Menu);
+        QTRY_VERIFY(menuOpen());
+        for (const char *item : {"contextMenuItem_delete", "contextMenuItem_favorite"})
+            QVERIFY2(!named(ui.root, item) || !named(ui.root, item)->isVisible(), item);
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!menuOpen());
+        // The viewer opens it, and offers no delete there either.
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("2019-03-0"));
+        pressKey(ui.window, Qt::Key_Delete);
+        QTest::qWait(100);
+        QVERIFY(!dialogOpen());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+
+        // The same keys do work outside it: the checks above weren't passing for want of a sidecar.
+        click(ui.window, named(ui.root, "navAll"));
+        QTRY_COMPARE(ui.backend->totalCount(), allPhotos);
+        ui.backend->setFocusedIndex(0);
+        const QString deleted = ui.backend->rowModel()->assetAt(0).value("assetId").toString();
+        pressKey(ui.window, Qt::Key_Delete);
+        QTRY_VERIFY(dialogOpen());
+        // A photo deleted here joins the view at once, without a date until a sync brings one.
+        click(ui.window, named(ui.root, "deleteConfirmButton"));
+        QTRY_VERIFY(!dialogOpen());
+        QTRY_COMPARE(row->property("count").toInt(), 4);
+        click(ui.window, row);
+        QTRY_COMPARE(ui.backend->totalCount(), 4);
+        QCOMPARE(ui.backend->rowModel()->assetAt(0).value("assetId").toString(), deleted);
+        QTRY_COMPARE(badgeText("icloud|" + deleted), QString());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void newPhotosBadgeJumpsFromAnyView() {
         UiHarness ui;
         QVERIFY(ui.init("new-photos-jump", "en", false, seedOneNewPhoto));

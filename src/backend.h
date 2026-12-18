@@ -99,6 +99,7 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(QVariantList mediaKindCounts READ mediaKindCounts NOTIFY catalogUpdated)
     Q_PROPERTY(int recentCount READ recentCount NOTIFY catalogUpdated)
     Q_PROPERTY(int editedCount READ editedCount NOTIFY catalogUpdated)
+    Q_PROPERTY(int deletedCount READ deletedCount NOTIFY catalogUpdated)
     // Photos added to iCloud since the newest ones were last looked at in All Photos.
     Q_PROPERTY(int newPhotoCount READ newPhotoCount NOTIFY newPhotosChanged)
     // Some of them have not been on screen yet (see markNewestSeen).
@@ -273,6 +274,11 @@ public:
     QVariantList mediaKindCounts() const;
     int recentCount() const { return m_recentCount; }
     int editedCount() const { return m_editedCount; }
+    int deletedCount() const { return m_deletedCount; }
+    // Recently Deleted: whole days until iCloud removes the photo for good, or -1 when
+    // iCloud gave no date or one outside 1..kMaxDeletedDaysLeft. Depends on catalogUpdated.
+    static constexpr int kMaxDeletedDaysLeft = 40;
+    Q_INVOKABLE int deletedDaysLeft(const QString &compositeKey) const;
     int newPhotoCount() const { return m_newPhotoCount; }
     bool hasUnseenNewPhotos() const { return m_newPhotoCount > 0 && m_newestAddedMs > m_seenAddedMs; }
     bool viewerOpen() const { return m_viewerOpen; }
@@ -742,6 +748,8 @@ private:
     int m_recentCount = 0;
     qint64 m_recentSinceMs = 0; // Recently Added's cutoff, moved on by updateRecentCutoff()
     int m_editedCount = 0;
+    int m_deletedCount = 0;
+    QHash<QString, qint64> m_deletedExpiry; // Recently Deleted view only (CatalogCounts)
     int m_newPhotoCount = 0;
     qint64 m_newestAddedMs = 0; // latest added time among the new photos
     qint64 m_seenAddedMs = 0;   // new photos up to here were seen; their marks go on leaving the view

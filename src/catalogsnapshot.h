@@ -10,6 +10,7 @@
 #include <QByteArray>
 #include <QDate>
 #include <QDateTime>
+#include <QHash>
 #include <QSet>
 #include <QString>
 #include <QVector>
@@ -115,8 +116,8 @@ inline qint64 recentlyAddedSinceMs(const QDate &today) {
     return today.addDays(-30).startOfDay().toMSecsSinceEpoch();
 }
 
-// The UI read filter (All/Favorites/media type/Recently Added/Edited/held deletions/Album, and
-// source), within the library the user chose.
+// The UI read filter (All/Favorites/media type/Recently Added/Edited/Recently Deleted/held
+// deletions/Album, and source), within the library the user chose.
 struct CatalogFilter {
     Library library = Library::Both;
     QString sourceId;
@@ -125,6 +126,8 @@ struct CatalogFilter {
     qint64 addedSinceMs = 0; // non-zero: only assets added at or after this time
     bool editedOnly = false;
     bool heldDeletionsOnly = false; // only what the mass-delete guard holds (F2.14)
+    // Recently Deleted: the deleted photos iCloud still holds, instead of the live ones.
+    bool deletedOnly = false;
     QString albumSourceId;
     QString albumId;
 
@@ -143,6 +146,7 @@ struct CatalogFilter {
         return library == o.library && sourceId == o.sourceId && favoritesOnly == o.favoritesOnly
             && mediaKinds == o.mediaKinds && addedSinceMs == o.addedSinceMs
             && editedOnly == o.editedOnly && heldDeletionsOnly == o.heldDeletionsOnly
+            && deletedOnly == o.deletedOnly
             && albumSourceId == o.albumSourceId && albumId == o.albumId;
     }
 };
@@ -161,6 +165,10 @@ struct CatalogCounts {
     QVector<int> mediaKinds; // count in every view per MediaKind bit, in bit order
     int recent = 0;          // Recently Added
     int edited = 0;
+    int deleted = 0;         // Recently Deleted
+    // Read only for the Recently Deleted view: compositeKey -> iCloud's dateExpunged (ms),
+    // for the photos that have one. The grid's LightAsset doesn't carry it.
+    QHash<QString, qint64> deletedExpiry;
     QVector<SourceInfo> sources; // sidebar sources with live item counts
 };
 

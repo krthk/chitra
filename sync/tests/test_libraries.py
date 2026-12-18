@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 
 from fake_cloudkit import FakeTransport, real_session
 from pyicloud.services.photos.client import PhotosCloudKitClient
-from pyicloud.services.photos.constants import DirectionEnum
+from pyicloud.services.photos.constants import DirectionEnum, SmartAlbumEnum
 from pyicloud.services.photos.exceptions import PhotosApiError
 from pyicloud.services.photos.service import PhotoLibrary
 
@@ -51,15 +51,20 @@ def _zone(name: str, owner: str, token: str) -> dict[str, Any]:
             "syncToken": token}
 
 
-def _photo(name: str) -> list[dict[str, Any]]:
-    """An All Photos page's records for one photo: its master, then its asset."""
+def _photo(name: str, **asset_fields: Any) -> list[dict[str, Any]]:
+    """A listing page's records for one photo: its master, then its asset."""
     master = f"M_{name}"
     return [{"recordName": master, "recordType": "CPLMaster", "recordChangeTag": "1", "fields": {
                 "filenameEnc": {"type": "ENCRYPTED_BYTES", "value": base64.b64encode(f"{name}.JPG".encode()).decode()},
                 "itemType": {"type": "STRING", "value": "public.jpeg"}}},
             {"recordName": name, "recordType": "CPLAsset", "recordChangeTag": "1", "fields": {
                 "assetDate": {"type": "TIMESTAMP", "value": 1_700_000_000_000},
-                "masterRef": {"type": "REFERENCE", "value": {"recordName": master, "action": "DELETE_SELF"}}}}]
+                "masterRef": {"type": "REFERENCE", "value": {"recordName": master, "action": "DELETE_SELF"}},
+                **asset_fields}}]
+
+
+ALL_PHOTOS_INDEX = "CPLAssetAndMasterByAssetDateWithoutHiddenOrDeleted"
+DELETED_INDEX = "CPLAssetAndMasterDeletedByExpungedDate"
 
 
 class CloudKitHosts:
@@ -95,6 +100,8 @@ class CloudKitHosts:
         self.zones_list_failing: set[str] = set()  # databases that answer zones/list 500
         self.album_listing_error: tuple[int, dict[str, Any]] | None = None  # answers every album listing
         self.photos_in: dict[str, list[str]] = {}  # each zone's photos (asset record names), newest first
+        self.deleted_in: dict[str, list[str]] = {}  # each zone's Recently Deleted (asset record names)
+        self.deleted_listing_answers: list[tuple[int, dict[str, Any]]] = []  # for the next listings of it
         self.failures: dict[str, list[tuple[int, dict[str, Any]]]] = {}  # by endpoint: answers for the next requests
         session = real_session(cookie_dir, FakeTransport(self.answer))
         self.photos = SimpleNamespace(
@@ -180,6 +187,15 @@ class CloudKitHosts:
                          if name.endswith(f"-IN-{wanted['parentId']}") and name not in self.unlisted_members]
                 names = names[wanted["startRank"]:][:body["resultsLimit"] // 2]
                 return 200, json.dumps({"records": [r for name in names for r in _photo(name)]}).encode()
+            if body["query"]["recordType"] == DELETED_INDEX:
+                if self.deleted_listing_answers:
+                    status, reply = self.deleted_listing_answers.pop(0)
+                    return status, json.dumps(reply).encode(), {"Content-Type": "application/json"}
+                start = next(f["fieldValue"]["value"] for f in body["query"]["filterBy"] if f["fieldName"] == "startRank")
+                names = self.deleted_in.get(body["zoneID"]["zoneName"], [])[start:start + body["resultsLimit"] // 2]
+                return 200, json.dumps({"records": [r for name in names for r in _photo(
+                    name, isDeleted={"type": "INT64", "value": 1},
+                    dateExpunged={"type": "TIMESTAMP", "value": 1_800_000_000_000})]}).encode()
             reply = {"records": [r for name, r in self.albums.items() if name not in self.unlisted] if listing else []}
         else:
             return 404, b"{}"
@@ -593,7 +609,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.assertEqual(rows, [("A1", 0)])
         # No crawl in place of the delta: a server error says nothing about the token.
         self.assertEqual([b for _, b in self.hosts.sent("/records/query")
-                          if b["query"]["recordType"].startswith("CPLAssetAndMaster")], [])
+                          if b["query"]["recordType"] == ALL_PHOTOS_INDEX], [])
 
         self.srv._run_sync("incremental")  # iCloud is back
         self.assertEqual(db.get_zone_state("PrimarySync").sync_token, "tok-next")
@@ -1117,9 +1133,10 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         (zone,) = body["zones"]
         self.assertEqual((zone["zoneID"]["zoneName"], zone["syncToken"]), ("PrimarySync", "tok-stored"))
         # Changes only: no photo is listed (or downloaded) again.
-        crawls = [b for _, b in self.hosts.sent("/records/query")
+        # (Its Recently Deleted is, once: an earlier sidecar never read it, #24.)
+        listed = [b["query"]["recordType"] for _, b in self.hosts.sent("/records/query")
                   if b.get("query", {}).get("recordType", "").startswith("CPLAssetAndMaster")]
-        self.assertEqual(crawls, [])
+        self.assertEqual(listed, [DELETED_INDEX])
         state = db.get_zone_state("PrimarySync")
         self.assertEqual((state.sync_token, state.initial_crawl_done), ("tok-next", True))
 
@@ -1137,6 +1154,81 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
     def albums_synced(self) -> bool:
         state = self.srv.db.get_zone_state(server_mod.USER_ALBUMS_SYNC_SENTINEL)
         return bool(state and state.initial_crawl_done)
+
+    def recently_deleted(self) -> dict[str, tuple[str, int]]:
+        """The catalog's Recently Deleted: asset id -> (zone, expunge_epoch_ms)."""
+        with self.srv.db._lock:
+            return {r[0]: (r[1], r[2]) for r in self.srv.db._conn.execute(
+                "SELECT asset_id, zone_name, expunge_epoch_ms FROM assets WHERE is_deleted AND in_recently_deleted")}
+
+    def deleted_listings(self) -> list[tuple[str, str]]:
+        return [(database, b["zoneID"]["zoneName"]) for database, b in self.hosts.sent("/records/query")
+                if b["query"]["recordType"] == DELETED_INDEX]
+
+    def test_recently_deleted_is_the_album_pyicloud_lists(self) -> None:
+        lib = _discover_libraries(self.hosts.photos)["root"]
+        sent = []
+        for album in (server_mod._recently_deleted(lib), lib.albums[SmartAlbumEnum.RECENTLY_DELETED]):
+            list(album._get_photos_at(0, DirectionEnum.ASCENDING, 5))
+            sent.append(self.hosts.sent("/records/query")[-1])
+        self.assertEqual(sent[0], sent[1])
+        self.assertEqual(sent[0][1]["query"]["recordType"], DELETED_INDEX)
+
+    def test_a_sync_lists_recently_deleted_in_every_zone_through_pyicloud(self) -> None:
+        self.hosts.photos_in = {"PrimarySync": ["P1"], "SharedSync-A": ["SA1"], "SharedSync-B": ["SB1"]}
+        self.hosts.deleted_in = {"PrimarySync": ["D1", "D2"], "SharedSync-B": ["DB1"]}
+        self.srv._run_sync("incremental")
+        expunge = 1_800_000_000_000
+        self.assertEqual(self.recently_deleted(), {"D1": ("PrimarySync", expunge), "D2": ("PrimarySync", expunge),
+                                                   "DB1": ("SharedSync-B", expunge)})
+        self.assertEqual(self.photo_zones(), {"P1": "PrimarySync", "SA1": "SharedSync-A", "SB1": "SharedSync-B"})
+        # Each zone in its own database; a page of records, then the empty page that ends it.
+        self.assertEqual(sorted(set(self.deleted_listings())),
+                         [("private", "PrimarySync"), ("private", "SharedSync-A"), ("shared", "SharedSync-B")])
+        self.assertEqual(self.deleted_listings().count(("private", "PrimarySync")), 2)
+        # The listing's own token never becomes the zone's position.
+        self.assertEqual(self.srv.db.get_zone_state("PrimarySync").sync_token, "tok-primary")
+        self.hosts.requests.clear()
+        self.srv._run_sync("incremental")  # nothing changed: not listed again
+        self.assertEqual(self.deleted_listings(), [])
+
+    def test_a_recently_deleted_listing_icloud_fails_changes_nothing_and_is_read_by_the_next_sync(self) -> None:
+        self.hosts.private_zones = self.hosts.private_zones[:1]
+        self.hosts.shared_zones = []
+        self.hosts.photos_in = {"PrimarySync": ["P1"]}
+        self.hosts.deleted_in = {"PrimarySync": ["D1", "D2"]}
+        self.srv._run_sync("incremental")
+        self.assertEqual(set(self.recently_deleted()), {"D1", "D2"})
+        self.hosts.deleted_in = {"PrimarySync": ["D2", "D3"]}  # D1 is gone for good, D3 was deleted
+        self.srv._recently_deleted_stale("PrimarySync")
+        for status, code in ((500, "INTERNAL_ERROR"), (503, "SERVICE_UNAVAILABLE"), (400, "BAD_REQUEST")):
+            with self.subTest(code):
+                self.hosts.deleted_listing_answers = [(status, {"serverErrorCode": code})]
+                self.srv._run_sync("incremental")
+                self.assertEqual(self.hosts.deleted_listing_answers, [])  # the listing met it
+                self.assertEqual(set(self.recently_deleted()), {"D1", "D2"})
+                self.assertEqual(self.events("auth_state"), [])  # not a sign-out
+                self.assertTrue(self.srv._auth_ready.is_set())
+                self.assertEqual(self.events("error"), [])  # the photos synced: only this view waits
+                self.assertIn("Recently Deleted listing failed for PrimarySync", self.err.getvalue())
+        self.srv._run_sync("incremental")
+        self.assertEqual(set(self.recently_deleted()), {"D2", "D3"})
+        with self.srv.db._lock:
+            kept = self.srv.db._conn.execute(
+                "SELECT is_deleted, in_recently_deleted FROM assets WHERE asset_id = 'D1'").fetchone()
+        self.assertEqual(tuple(kept), (1, 0))  # hidden from the view, still in the catalog
+
+    def test_a_refused_recently_deleted_listing_ends_the_session_and_changes_nothing(self) -> None:
+        self.hosts.private_zones = self.hosts.private_zones[:1]
+        self.hosts.shared_zones = []
+        self.hosts.deleted_in = {"PrimarySync": ["D1"]}
+        self.srv._run_sync("incremental")
+        self.hosts.deleted_in = {}
+        self.srv._recently_deleted_stale("PrimarySync")
+        self.hosts.deleted_listing_answers = [(401, {"serverErrorCode": "AUTHENTICATION_FAILED"})]
+        self.srv._run_sync("incremental")
+        self.assertEqual(set(self.recently_deleted()), {"D1"})
+        self.assertEqual(self.events("auth_state")[-1]["state"], "session_expired")
 
     def test_opening_the_libraries_lists_no_albums(self) -> None:
         # pyicloud's lib.all lists every album of the zone, folders included, to find All Photos (#266).

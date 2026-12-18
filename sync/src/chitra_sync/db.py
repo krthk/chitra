@@ -72,6 +72,8 @@ class AssetRow:
     longitude: float | None = None
     duration_ms: int = 0  # videos only; 0 = unknown
     media_kinds: int = 0  # bitmask of MEDIA_* in server.py
+    in_recently_deleted: bool = False  # deleted, and iCloud still holds it in Recently Deleted
+    expunge_epoch_ms: int = 0  # the record's dateExpunged as sent; 0 = not sent
 
 
 @dataclass
@@ -469,6 +471,8 @@ class SyncDatabase:
                 r.longitude,
                 max(0, int(r.duration_ms or 0)),
                 max(0, int(r.media_kinds or 0)),
+                1 if r.is_deleted and r.in_recently_deleted else 0,
+                max(0, int(r.expunge_epoch_ms or 0)) if r.is_deleted else 0,
             )
             for r in batch
         ]
@@ -514,8 +518,8 @@ class SyncDatabase:
                     capture_epoch_ms, tz_offset_sec, local_day, added_epoch_ms,
                     is_favorite, is_hidden, is_deleted, is_live_photo,
                     has_adjustments, edited_checksum, latitude, longitude, duration_ms,
-                    media_kinds
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    media_kinds, in_recently_deleted, expunge_epoch_ms
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(source_id, asset_id) DO UPDATE SET
                     zone_name = excluded.zone_name,
                     master_id = excluded.master_id,
@@ -531,7 +535,9 @@ class SyncDatabase:
                     latitude = COALESCE(excluded.latitude, assets.latitude),
                     longitude = COALESCE(excluded.longitude, assets.longitude),
                     duration_ms = CASE WHEN excluded.duration_ms > 0 THEN excluded.duration_ms ELSE assets.duration_ms END,
-                    media_kinds = excluded.media_kinds
+                    media_kinds = excluded.media_kinds,
+                    in_recently_deleted = excluded.in_recently_deleted,
+                    expunge_epoch_ms = excluded.expunge_epoch_ms
                 WHERE
                     excluded.zone_name IS NOT assets.zone_name
                     OR excluded.master_id IS NOT assets.master_id
@@ -548,6 +554,8 @@ class SyncDatabase:
                     OR (excluded.longitude IS NOT NULL AND excluded.longitude IS NOT assets.longitude)
                     OR (excluded.duration_ms > 0 AND excluded.duration_ms IS NOT assets.duration_ms)
                     OR excluded.media_kinds IS NOT assets.media_kinds
+                    OR excluded.in_recently_deleted IS NOT assets.in_recently_deleted
+                    OR excluded.expunge_epoch_ms IS NOT assets.expunge_epoch_ms
                 """,
                 asset_params,
             )
@@ -713,9 +721,59 @@ class SyncDatabase:
                         (int(favorite), asset_id))
 
     def mark_asset_deleted(self, asset_id: str, source_id: str = "icloud") -> int:
-        """The user deleted this photo in Chitra and iCloud confirmed it; never counts as reported."""
+        """The user deleted this photo in Chitra and iCloud confirmed it; never counts as reported.
+        It is in Recently Deleted from now on (#24). Returns 1 if the photo was live."""
         with self._write() as cur:
-            return self._mark_deleted(cur, source_id, [asset_id])
+            changed = self._mark_deleted(cur, source_id, [asset_id])
+            if changed:
+                cur.execute("UPDATE assets SET in_recently_deleted = 1 WHERE source_id = ? AND asset_id = ?",
+                            (source_id, asset_id))
+            return changed
+
+    def apply_recently_deleted_listing(
+        self,
+        zone_name: str,
+        rows: Iterable[AssetRow],
+        *,
+        keep: Iterable[str] = (),
+        source_id: str = "icloud",
+    ) -> int:
+        """Make the catalog agree with one complete listing of a zone's Recently Deleted.
+
+        The only place the listing writes. Call it with every row of a listing that was read
+        to its end, never with part of one, and before ``settle_deletions()``.
+
+        It never takes a live photo down. A listed photo that is live in the catalog (deleted
+        elsewhere with no changes/zone delta saying so, as after a stale sync token) gets its
+        deletion recorded like any other iCloud reports (``upsert_asset_batch``), for
+        ``settle_deletions()`` to decide with the rest of the sync. Until that deletion is
+        applied the photo stays live and out of the view; ``in_recently_deleted`` and the
+        date are stored meanwhile, so it enters the view when it is.
+
+        Rows the catalog had in Recently Deleted that the listing lacks leave the view: iCloud
+        no longer lists them, so they were restored (a delta says so) or removed for good.
+        They only lose ``in_recently_deleted``; no row and no cached file is removed.
+        ``keep`` names assets to leave in the view regardless: deletes confirmed while the
+        listing was read.
+
+        Returns the number of rows written.
+        """
+        batch = [r for r in rows if r.asset_id and r.zone_name == zone_name and r.is_deleted]
+        listed = [r.asset_id for r in batch]
+        changed = 0
+        for start in range(0, len(batch), TOMBSTONE_TXN_ROWS):
+            changed += sum(self.upsert_asset_batch(batch[start : start + TOMBSTONE_TXN_ROWS], source_id=source_id))
+            if len(batch) > TOMBSTONE_TXN_ROWS:
+                self.pace_bulk_write()
+        with self._write() as cur:
+            cur.execute(
+                "UPDATE assets SET in_recently_deleted = 0 "
+                "WHERE source_id = ? AND zone_name = ? AND in_recently_deleted != 0 "
+                "AND asset_id NOT IN (SELECT value FROM json_each(?))",
+                (source_id, zone_name, json.dumps(listed + [k for k in keep if k])),
+            )
+            changed += cur.rowcount
+        return changed
 
     def lookup_asset_zone(self, asset_id: str, source_id: str | None = None) -> dict[str, Any] | None:
         with self._lock:

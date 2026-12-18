@@ -134,6 +134,8 @@ class FakeAsset:
                 "isDeleted": {"value": int(over.get("deleted", False))},
             }
         }
+        if "expunge_ms" in over:
+            self.asset_record["fields"]["dateExpunged"] = {"value": over["expunge_ms"]}
         if video:
             self.asset_record["fields"]["duration"] = {"value": round(zone.video_duration_sec(key) * 1000)}
         for field, value in zone.subtype_fields(key).items():
@@ -224,12 +226,29 @@ class FakeAlbum:
                     yield FakeAsset(zone, key)
 
 
+class FakeDeletedAlbum:
+    """The Recently Deleted smart album: soft-deleted assets, in the order they were deleted."""
+
+    def __init__(self, zone: "FakeZone") -> None:
+        self._zone = zone
+
+    def _get_photos_at(self, offset: int, direction: Any, page_size: int) -> Iterator[FakeAsset]:
+        del direction
+        zone = self._zone
+        zone.rpc("deleted_query", page_size, offset=offset)
+        with zone.lock:
+            keys = zone.trashed[offset : offset + page_size]
+        for key in keys:
+            yield FakeAsset(zone, key)
+
+
 class FakeLibrary:
     def __init__(self, zone: "FakeZone") -> None:
         self.zone = zone
         self.zone_id = {"zoneName": zone.name}
         self.current_sync_token = zone.token()
         self.all = FakeAlbum(zone)
+        self.recently_deleted = FakeDeletedAlbum(zone)
 
     def iter_changes(self, *, since: str | None = None) -> Iterator[PhotoChangeEvent]:
         zone = self.zone
@@ -284,6 +303,7 @@ class FakeZone:
         self.next_key = count
         self.live = array("q", range(count - 1, -1, -1))  # newest first
         self.gone: set[int] = set()  # permanently removed (tombstoned)
+        self.trashed: list[int] = []  # in Recently Deleted, oldest deletion first
         self.overrides: dict[int, dict[str, Any]] = {}
         self.changes: list[tuple[str, str | None, bool]] = []
         self.rpc_counts: dict[str, int] = {"query": 0, "lookup": 0, "changes": 0}
@@ -427,6 +447,7 @@ class FakeZone:
         with self.lock:
             ks = set(keys)
             self._drop_live(ks)
+            self.trashed = [k for k in self.trashed if k not in ks]
             self.gone |= ks
             for key in keys:
                 if typed_masters:
@@ -435,12 +456,30 @@ class FakeZone:
                 self.changes.append((self.asset_name(key), None, True))
                 self.changes.append((self.master_name(key), None, True))
 
-    def soft_delete(self, keys: list[int]) -> None:
-        """Moved to Recently Deleted: the CPLAsset changes with isDeleted=1."""
+    def soft_delete(self, keys: list[int], *, expunge_ms: int | None = None, log: bool = True) -> None:
+        """Moved to Recently Deleted: the CPLAsset changes with isDeleted=1. ``log=False``
+        leaves it out of changes/zone, as for a delete no delta will report."""
         with self.lock:
             self._drop_live(set(keys))
             for key in keys:
-                self.overrides.setdefault(key, {})["deleted"] = True
+                over = self.overrides.setdefault(key, {})
+                over["deleted"] = True
+                if expunge_ms is not None:
+                    over["expunge_ms"] = expunge_ms
+                if key not in self.trashed:
+                    self.trashed.append(key)
+                if log:
+                    self._log_asset(key, with_master=False)
+
+    def restore(self, keys: list[int]) -> None:
+        """Recovered from Recently Deleted: the CPLAsset changes with isDeleted=0."""
+        with self.lock:
+            ks = set(keys)
+            self.trashed = [k for k in self.trashed if k not in ks]
+            self.live = array("q", sorted(set(self.live) | ks, reverse=True))
+            for key in keys:
+                self.overrides.setdefault(key, {})["deleted"] = False
+                self.overrides[key].pop("expunge_ms", None)
                 self._log_asset(key, with_master=False)
 
     def set_favorite(self, keys: list[int], value: bool = True) -> None:

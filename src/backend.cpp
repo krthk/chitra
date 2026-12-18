@@ -50,7 +50,7 @@ namespace {
 // Views whose sidebar counts cover the whole library rather than the active source.
 bool isLibraryWideView(const QString &view) {
     return mediaKindForView(view) != 0 || view == QLatin1String("recent") || view == QLatin1String("edited")
-        || view == QLatin1String("deletions");
+        || view == QLatin1String("deletions") || view == QLatin1String("deleted");
 }
 
 QString redactLogLine(QString line) {
@@ -1018,6 +1018,7 @@ CatalogFilter Backend::currentFilter() const {
         f.addedSinceMs = m_recentSinceMs;
     f.editedOnly = (m_activeView == QLatin1String("edited"));
     f.heldDeletionsOnly = (m_activeView == QLatin1String("deletions"));
+    f.deletedOnly = (m_activeView == QLatin1String("deleted"));
     if (m_activeView == QLatin1String("album")) {
         f.albumSourceId = m_activeAlbumSourceId;
         f.albumId = m_activeAlbumId;
@@ -1155,7 +1156,8 @@ void Backend::applyCounts(const CatalogCounts &counts, bool assetsChanged) {
         || (counts.favorites != m_favoritesCount)
         || (counts.geo != m_geoCount)
         || (counts.mediaKinds != m_mediaKindCounts)
-        || (counts.recent != m_recentCount) || (counts.edited != m_editedCount);
+        || (counts.recent != m_recentCount) || (counts.edited != m_editedCount)
+        || (counts.deleted != m_deletedCount) || (counts.deletedExpiry != m_deletedExpiry);
     m_allCount = counts.all;
     m_wholeLibraryCount = counts.wholeLibrary;
     if (std::exchange(m_hasSharedLibrary, counts.hasSharedLibrary) != counts.hasSharedLibrary)
@@ -1165,6 +1167,8 @@ void Backend::applyCounts(const CatalogCounts &counts, bool assetsChanged) {
     m_mediaKindCounts = counts.mediaKinds;
     m_recentCount = counts.recent;
     m_editedCount = counts.edited;
+    m_deletedCount = counts.deleted;
+    m_deletedExpiry = counts.deletedExpiry;
     // A read started before the cutoff moved still counts photos that were seen since.
     const int newPhotos = counts.newestAddedMs > m_rowModel.newCutoffEpochMs() ? counts.newSince : 0;
     if (newPhotos != m_newPhotoCount || counts.newestAddedMs != m_newestAddedMs) {
@@ -1670,7 +1674,8 @@ QVariantMap Backend::viewerAsset() const {
 QVariantMap Backend::favoriteTarget() const {
     QVariantMap asset = m_viewerOpen ? viewerAsset() : m_rowModel.assetAt(m_focusedIndex);
     const bool available = m_icloudWrites && canFavorite() && asset.value(QStringLiteral("sourceId")).toString() == QLatin1String("icloud")
-        && (m_viewerOpen || m_activeView != QLatin1String("map"));
+        && (m_viewerOpen || m_activeView != QLatin1String("map"))
+        && m_activeView != QLatin1String("deleted"); // read-only: iCloud refuses changes to a deleted record
     asset.insert(QStringLiteral("available"), available);
     asset.insert(QStringLiteral("enabled"), available && !m_favoriteAsset.isValid() && m_deleteKey.isEmpty());
     asset.insert(QStringLiteral("pending"), m_favoriteAsset.isValid()
@@ -1720,7 +1725,8 @@ QVariantMap Backend::deleteTarget() const {
     const bool available = m_icloudWrites && canDelete()
         && asset.value(QStringLiteral("sourceId")).toString() == QLatin1String("icloud")
         && !asset.value(QStringLiteral("assetId")).toString().isEmpty()
-        && (m_viewerOpen || m_activeView != QLatin1String("map"));
+        && (m_viewerOpen || m_activeView != QLatin1String("map"))
+        && m_activeView != QLatin1String("deleted"); // read-only: iCloud refuses changes to a deleted record
     asset.insert(QStringLiteral("available"), available);
     asset.insert(QStringLiteral("enabled"), available && m_deleteKey.isEmpty() && !m_favoriteAsset.isValid());
     asset.insert(QStringLiteral("pending"), !m_deleteKey.isEmpty()
@@ -1965,15 +1971,27 @@ QDate Backend::thumbnailsKeptSince() const {
     return QDate(m_thumbKeptSinceDay / 10000, (m_thumbKeptSinceDay / 100) % 100, m_thumbKeptSinceDay % 100);
 }
 
+int Backend::deletedDaysLeft(const QString &compositeKey) const {
+    const qint64 expiryMs = m_deletedExpiry.value(compositeKey, 0);
+    if (expiryMs <= 0)
+        return -1;
+    const QDate today = m_opts.today ? m_opts.today() : QDate::currentDate();
+    const qint64 days = today.daysTo(QDateTime::fromMSecsSinceEpoch(expiryMs).date());
+    // What iCloud's dateExpunged holds is not verified against a live account (#24): only a
+    // date within the time iCloud keeps deleted photos (30 days, "up to 40") is shown.
+    return days >= 1 && days <= kMaxDeletedDaysLeft ? int(days) : -1;
+}
+
 void Backend::setView(const QString &view) {
     if (view == QLatin1String("map")) {
         openMap();
         return;
     }
     const bool known = view == QLatin1String("favorites") || view == QLatin1String("recent")
-        || view == QLatin1String("edited") || view == QLatin1String("deletions") || mediaKindForView(view) != 0;
+        || view == QLatin1String("edited") || view == QLatin1String("deletions") || view == QLatin1String("deleted")
+        || mediaKindForView(view) != 0;
     const QString normalized = known ? view : QStringLiteral("all");
-    // Media types, Recently Added and Edited span the whole library, like their sidebar
+    // Media types, Recently Added, Edited and Recently Deleted span the whole library, like their sidebar
     // counts, so they drop a source.
     const QString sourceId = isLibraryWideView(normalized) ? QString() : m_activeSourceId;
     if (normalized == QLatin1String("recent"))

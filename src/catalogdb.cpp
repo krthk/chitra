@@ -71,6 +71,14 @@ QString libraryCountSql(const QString &key, const QString &indexHint, const QStr
         .arg(key, parts.join(QLatin1String(" UNION ALL ")));
 }
 
+// Which rows a view is made of: live photos that aren't hidden, or (Recently Deleted) the
+// deleted ones iCloud still holds. prefix is the assets table alias ("a." or empty).
+QString visibleSql(const CatalogFilter &filter, QLatin1String prefix) {
+    if (filter.deletedOnly)
+        return QStringLiteral("%1in_recently_deleted != 0 AND %1is_deleted = 1").arg(prefix);
+    return QStringLiteral("%1is_deleted = 0 AND %1is_hidden = 0").arg(prefix);
+}
+
 // The view's own conditions on assets (Favorites, a media type, Recently Added, Edited);
 // prefix is the assets table alias ("a." or empty). Values are integers, so inlined.
 QString viewFilterSql(const CatalogFilter &filter, QLatin1String prefix) {
@@ -398,8 +406,16 @@ QVector<QPair<int, int>> CatalogDb::loadDayCounts(const CatalogFilter &filter) c
             "WHERE aa.source_id IN (?3, 'upload') AND aa.album_id = ?4 AND a.is_deleted = 0 AND a.is_hidden = 0%1 "
             "GROUP BY a.local_day ORDER BY a.local_day DESC;").arg(librarySql(library, QLatin1String("a.")));
     } else {
-        const QString where = QStringLiteral("is_deleted = 0 AND is_hidden = 0") + viewFilterSql(filter, QLatin1String(""));
-        if (!filter.sourceId.isEmpty())
+        const QString where = visibleSql(filter, QLatin1String("")) + viewFilterSql(filter, QLatin1String(""));
+        if (filter.deletedOnly) // its partial index holds source_id, zone_name and only these rows
+            sql = QStringLiteral("SELECT local_day, COUNT(*) FROM assets INDEXED BY idx_assets_recently_deleted "
+                                 "WHERE %1%2%3 GROUP BY local_day")
+                      .arg(where,
+                           filter.sourceId.isEmpty()
+                               ? excludeNonLibrarySql(QLatin1String("source_id"), hasSharedAlbumsSourceLocked())
+                               : QStringLiteral(" AND source_id = ?1"),
+                           librarySql(library, QLatin1String("")));
+        else if (!filter.sourceId.isEmpty())
             sql = QStringLiteral("SELECT local_day, COUNT(*) FROM assets WHERE %1 AND source_id = ?1%2 GROUP BY local_day")
                       .arg(where, librarySql(library, QLatin1String("")));
         else
@@ -476,7 +492,13 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
         const bool hasShared = hasSharedAlbumsSourceLocked();
         // A delta read walks the rowid range; the unary + keeps SQLite from scanning the
         // whole (is_deleted, is_hidden, ...) index instead.
-        if (afterRowid >= 0)
+        if (filter.deletedOnly) {
+            // Its partial index holds only these rows; the planner would otherwise walk every
+            // deleted row (all the photos ever removed) through idx_assets_active_sort.
+            sql.replace(QLatin1String("FROM assets a "), QLatin1String("FROM assets a INDEXED BY idx_assets_recently_deleted "));
+            sql += QStringLiteral("WHERE ") + visibleSql(filter, QLatin1String("a."))
+                + (afterRowid >= 0 ? QStringLiteral(" AND a.rowid > ?2") : QString());
+        } else if (afterRowid >= 0)
             sql += QStringLiteral("WHERE a.rowid > ?2 AND +a.is_deleted = 0 AND +a.is_hidden = 0");
         else
             sql += QStringLiteral("WHERE a.is_deleted = 0 AND a.is_hidden = 0");
@@ -624,10 +646,16 @@ int CatalogDb::countAssetsForFilter(const CatalogFilter &filter) const {
         hint = QStringLiteral(" INDEXED BY idx_assets_added");
     else if (filter.editedOnly)
         hint = QStringLiteral(" INDEXED BY idx_assets_edited");
-    const QString where = QStringLiteral("is_deleted = 0 AND is_hidden = 0") + viewFilterSql(filter, QLatin1String(""));
+    const QString where = visibleSql(filter, QLatin1String("")) + viewFilterSql(filter, QLatin1String(""));
     const Library library = filter.viewLibrary();
     QString sql;
-    if (!sourceFilter.isEmpty()) {
+    if (filter.deletedOnly) { // its partial index holds source_id, zone_name and only these rows
+        sql = QStringLiteral("SELECT COUNT(*) FROM assets INDEXED BY idx_assets_recently_deleted WHERE %1").arg(where)
+            + (sourceFilter.isEmpty()
+                   ? excludeNonLibrarySql(QLatin1String("assets.source_id"), hasSharedAlbumsSourceLocked())
+                   : QStringLiteral(" AND source_id = ?1"))
+            + librarySql(library, QLatin1String(""));
+    } else if (!sourceFilter.isEmpty()) {
         sql = QStringLiteral("SELECT COUNT(*) FROM assets%1 WHERE %2 AND source_id = ?1").arg(hint, where);
         // The Shared Library's photos all belong to the iCloud source.
         const QString shared = libraryCountSql(QString(), QString(), where, false, Library::Shared);
@@ -657,6 +685,21 @@ int CatalogDb::countAssetsForFilter(const CatalogFilter &filter) const {
         count = sqlite3_column_int(stmt, 0);
     sqlite3_finalize(stmt);
     return count;
+}
+
+QHash<QString, qint64> CatalogDb::loadDeletedExpiry() const {
+    QMutexLocker locker(&m_mutex);
+    QHash<QString, qint64> out;
+    sqlite3_stmt *stmt = nullptr;
+    if (!m_db || sqlite3_prepare_v2(m_db,
+            "SELECT source_id, asset_id, expunge_epoch_ms FROM assets INDEXED BY idx_assets_recently_deleted "
+            "WHERE in_recently_deleted != 0 AND is_deleted = 1 AND expunge_epoch_ms > 0;",
+            -1, &stmt, nullptr) != SQLITE_OK)
+        return out;
+    while (sqlite3_step(stmt) == SQLITE_ROW)
+        out.insert(columnText(stmt, 0) + QLatin1Char('|') + columnText(stmt, 1), sqlite3_column_int64(stmt, 2));
+    sqlite3_finalize(stmt);
+    return out;
 }
 
 int CatalogDb::countAlbumAssets(const CatalogFilter &filter) const {

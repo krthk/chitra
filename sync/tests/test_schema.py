@@ -285,6 +285,28 @@ class MigrateTests(unittest.TestCase):
              ("A_mov", 1, 4000, "edit"), ("A_psd", 0, 0, "med"), ("A_webp", 0, 0, "")],
         )
 
+    def test_recently_deleted_step_keeps_every_row_and_shows_none_until_a_listing(self) -> None:
+        schema.migrate(self.db, migrations=migration_set(self.tmp, 15))
+        conn = sqlite3.connect(str(self.db))
+        conn.executescript(
+            """
+            INSERT INTO assets (source_id, asset_id, is_deleted) VALUES
+                ('icloud', 'A_live', 0), ('icloud', 'A_deleted', 1), ('icloud', 'A_also_deleted', 1);
+            INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES ('icloud|A_deleted', 'display', 'display/d.jpg');
+            """
+        )
+        conn.commit()
+        conn.close()
+        self.assertIn(16, schema.migrate(self.db).applied)
+        # A deleted row may be in Recently Deleted or gone for good: only iCloud's listing says.
+        self.assertEqual(
+            query(self.db, "SELECT asset_id, is_deleted, in_recently_deleted, expunge_epoch_ms FROM assets ORDER BY 1"),
+            [("A_also_deleted", 1, 0, 0), ("A_deleted", 1, 0, 0), ("A_live", 0, 0, 0)],
+        )
+        self.assertEqual(query(self.db, "SELECT COUNT(*) FROM cache_entries"), [(1,)])
+        plan = query(self.db, "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM assets WHERE in_recently_deleted != 0")
+        self.assertIn("idx_assets_recently_deleted", plan[0][3])
+
     def test_next_step_runs_only_the_new_step_after_a_backup(self) -> None:
         make_populated_db(self.db)
         data_before = data_dump(self.db)

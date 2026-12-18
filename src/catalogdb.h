@@ -3,6 +3,7 @@
 #pragma once
 
 #include <QCoreApplication>
+#include <QHash>
 #include <QMutex>
 #include <QString>
 #include <QStringList>
@@ -63,6 +64,8 @@ public:
     // Library-wide count of each MediaKind bit, in bit order (kMediaKindCount entries).
     QVector<int> countMediaKinds(Library library = Library::Both) const;
     int countAssetsForFilter(const CatalogFilter &filter) const;
+    // Recently Deleted: compositeKey -> expunge_epoch_ms, for the rows that have one.
+    QHash<QString, qint64> loadDeletedExpiry() const;
     // newestAddedMs: the latest added time among the counted photos, 0 when there are none.
     int countNewSince(const QString &sourceFilter, qint64 sinceEpochMs, qint64 *newestAddedMs = nullptr,
                       Library library = Library::Both) const;

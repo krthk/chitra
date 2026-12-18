@@ -8529,14 +8529,17 @@ private slots:
             "SELECT 'icloud_shared', printf('s%02d', j), 'SharedStream:s', '', 1600000000000 + j, "
             "  CASE WHEN j < 30 THEN 20200000 + j * 5 ELSE 20209999 END, 1720000000000 + j, j % 4 = 0, 0, j = 39, "
             "  j % 5 = 0, CASE WHEN j % 2 = 0 THEN 10.0 END, CASE WHEN j % 2 = 0 THEN 20.0 END, j % 3 FROM n;"
+            // Half of the library's deleted photos are still in iCloud's Recently Deleted.
+            "UPDATE assets SET in_recently_deleted = 1 WHERE source_id = 'icloud' AND is_deleted = 1 "
+            "  AND CAST(substr(asset_id, 2) AS INTEGER) % 178 = 0;"
             "COMMIT;"));
 
         PageReadCounter pages;
         chitra::CatalogDb db(dbPath);
         QVERIFY(db.open());
         struct Counts {
-            QVector<QPair<int, int>> days, favoriteDays, videoDays;
-            int all = 0, favorites = 0, videos = 0, recent = 0, edited = 0, geo = 0;
+            QVector<QPair<int, int>> days, favoriteDays, videoDays, deletedDays;
+            int all = 0, favorites = 0, videos = 0, recent = 0, edited = 0, deleted = 0, geo = 0;
             QVector<int> kinds;
             qint64 pagesRead = 0;
         };
@@ -8549,6 +8552,8 @@ private slots:
             recent.addedSinceMs = 1700000000000LL + 15000 * 1000;
             chitra::CatalogFilter edited;
             edited.editedOnly = true;
+            chitra::CatalogFilter deleted;
+            deleted.deletedOnly = true;
             Counts c;
             pages.take();
             c.days = db.loadDayCounts({});
@@ -8559,6 +8564,8 @@ private slots:
             c.videos = db.countAssetsForFilter(videos);
             c.recent = db.countAssetsForFilter(recent);
             c.edited = db.countAssetsForFilter(edited);
+            c.deletedDays = db.loadDayCounts(deleted);
+            c.deleted = db.countAssetsForFilter(deleted);
             c.geo = db.countGeoAssets();
             c.kinds = db.countMediaKinds();
             c.pagesRead = pages.take();
@@ -8573,6 +8580,8 @@ private slots:
             QCOMPARE(got.videos, want.videos);
             QCOMPARE(got.recent, want.recent);
             QCOMPARE(got.edited, want.edited);
+            QCOMPARE(got.deletedDays, want.deletedDays);
+            QCOMPARE(got.deleted, want.deleted);
             QCOMPARE(got.geo, want.geo);
             QCOMPARE(got.kinds, want.kinds);
         };
@@ -8587,6 +8596,8 @@ private slots:
         QVERIFY(library.days.size() > 1000);
         QVERIFY(library.favorites > 0 && library.videos > 0 && library.recent > 0 && library.edited > 0);
         QVERIFY(library.geo > 0 && library.kinds.value(0) > 0 && library.kinds.value(1) > 0);
+        QCOMPARE(library.deleted, 113); // every 178th of 20,000; the other deleted photos are gone for good
+        QCOMPARE(library.deletedDays.size(), 113);
         compare(withShared, library);
         compare(sharedEmpty, library);
 
@@ -10073,6 +10084,140 @@ private slots:
             kinds << source.toMap().value("kind").toString();
         QVERIFY(!kinds.isEmpty());
         QVERIFY2(!kinds.contains("upload"), qPrintable(kinds.join(',')));
+    }
+
+    // Recently Deleted (#24): the deleted photos iCloud still holds, and no others; days
+    // remaining only from a date that makes sense; nothing in it can be changed.
+    void recentlyDeletedView() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QDir().mkpath(opts.dataDir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            QVERIFY(db.upsertSource({"icloud_shared", "icloud_shared", "Shared Albums", "{}", 0, 0}));
+            auto makeAsset = [](const QString &sid, const QString &aid, int n) {
+                chitra::LightAsset a;
+                a.sourceId = sid;
+                a.assetId = aid;
+                a.filename = aid + ".jpg";
+                a.localDay = 20200100 + n;
+                a.captureEpochMs = 1577836800000LL + n * 86400000LL; // January 2020
+                a.width = 400;
+                a.height = 300;
+                return a;
+            };
+            QVERIFY(fixtures::seedAssets(db, "icloud", {
+                makeAsset("icloud", "live", 1), makeAsset("icloud", "gone-for-good", 2),
+                makeAsset("icloud", "deleted-12-days", 3), makeAsset("icloud", "deleted-no-date", 4),
+                makeAsset("icloud", "deleted-date-past", 5), makeAsset("icloud", "deleted-date-far", 6),
+                makeAsset("icloud", "deleted-hidden", 7), makeAsset("icloud", "deleted-tomorrow", 8),
+                makeAsset("icloud", "deleted-40-days", 9),
+            }));
+            QVERIFY(fixtures::seedAssets(db, "icloud_shared", {makeAsset("icloud_shared", "shared", 10)}));
+        }
+        QDate today(2026, 6, 15);
+        opts.today = [&today] { return today; };
+        const auto at = [&](int days) {
+            return QByteArray::number(QDateTime(today.addDays(days), QTime(9, 30)).toMSecsSinceEpoch());
+        };
+        QVERIFY(execSql(dbPath,
+            "UPDATE assets SET is_deleted = 1 WHERE asset_id LIKE 'deleted-%' OR asset_id = 'gone-for-good';"
+            "UPDATE assets SET in_recently_deleted = 1 WHERE asset_id LIKE 'deleted-%';"
+            "UPDATE assets SET is_hidden = 1 WHERE asset_id = 'deleted-hidden';"
+            // A date on a photo iCloud no longer lists must not bring it back.
+            "UPDATE assets SET expunge_epoch_ms = " + at(12) + " WHERE asset_id IN ('deleted-12-days', 'gone-for-good');"
+            "UPDATE assets SET expunge_epoch_ms = " + at(-18) + " WHERE asset_id = 'deleted-date-past';"
+            "UPDATE assets SET expunge_epoch_ms = " + at(41) + " WHERE asset_id = 'deleted-date-far';"
+            "UPDATE assets SET expunge_epoch_ms = " + at(1) + " WHERE asset_id = 'deleted-tomorrow';"
+            "UPDATE assets SET expunge_epoch_ms = " + at(40) + " WHERE asset_id = 'deleted-40-days';"));
+
+        const QStringList before = {"deleted-40-days", "deleted-tomorrow", "deleted-hidden", "deleted-date-far",
+                                    "deleted-date-past", "deleted-no-date", "deleted-12-days"};
+        {
+            chitra::Backend backend(opts, new FakeFilePicker);
+            QAbstractItemModelTester tester(backend.rowModel(), QAbstractItemModelTester::FailureReportingMode::QtTest);
+            QTRY_COMPARE(backend.allCount(), 1);
+            QCOMPARE(backend.deletedCount(), 7);
+            // The date is read with the view only: nothing is held for it elsewhere.
+            QCOMPARE(backend.deletedDaysLeft("icloud|deleted-12-days"), -1);
+
+            const auto shownIds = [&] {
+                QStringList ids;
+                for (int i = 0; i < backend.totalCount(); ++i)
+                    ids << backend.rowModel()->assetAt(i).value("assetId").toString();
+                return ids;
+            };
+            backend.showSource("icloud_shared");
+            backend.setView("deleted");
+            QCOMPARE(backend.activeView(), QString("deleted"));
+            QCOMPARE(backend.activeSourceId(), QString()); // spans the library, like its count
+            // Capture order, newest first; a hidden photo that was deleted is listed too.
+            QTRY_COMPARE(shownIds(), before);
+            QCOMPARE(backend.deletedDaysLeft("icloud|deleted-12-days"), 12);
+            QCOMPARE(backend.deletedDaysLeft("icloud|deleted-tomorrow"), 1);
+            QCOMPARE(backend.deletedDaysLeft("icloud|deleted-40-days"), 40);
+            QCOMPARE(backend.deletedDaysLeft("icloud|deleted-no-date"), -1);
+            QCOMPARE(backend.deletedDaysLeft("icloud|deleted-date-past"), -1); // not a removal time, whatever it is
+            QCOMPARE(backend.deletedDaysLeft("icloud|deleted-date-far"), -1);  // longer than iCloud keeps anything
+            QCOMPARE(backend.deletedDaysLeft("icloud|gone-for-good"), -1);
+            QCOMPARE(backend.deletedDaysLeft("icloud|live"), -1);
+            // The number follows the calendar.
+            today = today.addDays(11);
+            QCOMPARE(backend.deletedDaysLeft("icloud|deleted-12-days"), 1);
+            today = today.addDays(1);
+            QCOMPARE(backend.deletedDaysLeft("icloud|deleted-12-days"), -1);
+            today = QDate(2026, 6, 15);
+            backend.setView("all");
+            QTRY_COMPARE(shownIds(), QStringList({"live"}));
+            QCOMPARE(backend.deletedDaysLeft("icloud|deleted-12-days"), -1);
+        }
+
+        // A sync moves photos in and out of the view without a new rowid, and here without
+        // changing the count: one restored, one removed for good, one deleted, one listed
+        // again. The cheap update after a sync batch (no verify asked) must still show it.
+        chitra::CatalogLoader loader(dbPath);
+        QVector<chitra::CatalogLoader::Message> messages;
+        loader.setHandler([&](chitra::CatalogLoader::Message &&m) { messages.push_back(std::move(m)); });
+        chitra::CatalogFilter deleted;
+        deleted.deletedOnly = true;
+        const auto ids = [](const chitra::SnapshotPtr &snap) {
+            QStringList out;
+            for (const chitra::GridAsset &g : snap->items)
+                out << g.assetId();
+            return out;
+        };
+        loader.startFullLoad(1, deleted, 0, 0);
+        QVERIFY(loader.waitAndDeliver(10000));
+        const chitra::SnapshotPtr base = messages.first().snapshot;
+        QTRY_VERIFY(std::any_of(messages.cbegin(), messages.cend(), [](const auto &m) {
+            return m.kind == chitra::CatalogLoader::Message::Kind::LoadDone;
+        }));
+        QCOMPARE(ids(base), before);
+        QCOMPARE(messages.first().counts.deletedExpiry.size(), 5);
+        QVERIFY(execSql(dbPath,
+            "UPDATE assets SET is_deleted = 0, in_recently_deleted = 0, expunge_epoch_ms = 0 WHERE asset_id = 'deleted-12-days';"
+            "UPDATE assets SET in_recently_deleted = 0 WHERE asset_id = 'deleted-no-date';"
+            "UPDATE assets SET is_deleted = 1, in_recently_deleted = 1, expunge_epoch_ms = " + at(30) + " WHERE asset_id = 'live';"
+            "UPDATE assets SET in_recently_deleted = 1 WHERE asset_id = 'gone-for-good';"));
+        messages.clear();
+        loader.startUpdate(1, deleted, 0, 0, base, false);
+        QVERIFY(loader.waitAndDeliver(10000));
+        QVERIFY(messages.first().changed);
+        QCOMPARE(ids(messages.first().snapshot), QStringList({"deleted-40-days", "deleted-tomorrow", "deleted-hidden",
+                                                             "deleted-date-far", "deleted-date-past", "gone-for-good", "live"}));
+        QCOMPARE(messages.first().counts.deleted, 7);
+        QCOMPARE(messages.first().counts.all, 1);
+        QCOMPARE(messages.first().counts.deletedExpiry.value("icloud|live"), at(30).toLongLong());
+        QVERIFY(!messages.first().counts.deletedExpiry.contains("icloud|deleted-12-days"));
+        // Other views read no dates at all.
+        messages.clear();
+        loader.startFullLoad(2, chitra::CatalogFilter(), 0, 0);
+        QVERIFY(loader.waitAndDeliver(10000));
+        QCOMPARE(messages.first().counts.deleted, 7);
+        QVERIFY(messages.first().counts.deletedExpiry.isEmpty());
     }
 
     void recentlyAddedAndEditedViews() {

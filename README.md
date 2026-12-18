@@ -32,6 +32,8 @@ Cached photos remain available offline.
 - Find Videos, Live Photos, Portraits, Panoramas, Time-lapse, Slo-mo, Bursts,
   Screenshots and Animated GIFs under Media Types in the sidebar, as iCloud
   classifies them, plus Recently Added (the last 30 days) and Edited.
+- See what is in iCloud's Recently Deleted, deleted here or on another device, with
+  the days left where iCloud says. Restore them from an Apple device or iCloud.com.
 - Jump to newly added photos with the new-photos badge. Seen markers clear when
   you leave the view or return to the window.
 - View HEIC images, zoom to image detail, and play videos and Live Photos.
