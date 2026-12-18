@@ -942,6 +942,7 @@ class SyncDatabase:
 
         When ``only_replace_zone`` is set (e.g. ``'PrimarySync'`` on a Shared Library account),
         existing memberships pointing to assets in other zones (``SharedSync-*``) are preserved.
+        So are those awaiting the listing (``add_album_member``) that ``members`` leaves out.
         Returns ``(db_changes, resolved_cover_asset_id)``.
         """
         rows = [m for m in members if m.asset_id]
@@ -951,7 +952,7 @@ class SyncDatabase:
                 cur.execute(
                     """
                     DELETE FROM album_assets
-                    WHERE source_id = ? AND album_id = ?
+                    WHERE source_id = ? AND album_id = ? AND awaiting_listing = 0
                       AND asset_id NOT IN (
                           SELECT a.asset_id FROM assets a
                           WHERE a.source_id = ? AND a.zone_name != ?
@@ -961,7 +962,7 @@ class SyncDatabase:
                 )
             else:
                 cur.execute(
-                    "DELETE FROM album_assets WHERE source_id = ? AND album_id = ?",
+                    "DELETE FROM album_assets WHERE source_id = ? AND album_id = ? AND awaiting_listing = 0",
                     (source_id, album_id),
                 )
             if rows:
@@ -1212,10 +1213,25 @@ class SyncDatabase:
                         (album_id, title, now_ms, now_ms))
 
     def add_album_member(self, album_id: str, asset_id: str) -> None:
+        """A photo Chitra just put in an album in iCloud. It awaits the album's listing, which can
+        leave it out (#303): until one shows it, only ``merge_album_relations`` removes it."""
         now_ms = int(time.time() * 1000)
         with self._write() as cur:
-            cur.execute("INSERT OR IGNORE INTO album_assets (source_id, album_id, asset_id, position, added_epoch_ms)"
-                        " VALUES ('icloud', ?, ?, 1024, ?)", (album_id, asset_id, now_ms))
+            cur.execute("INSERT INTO album_assets (source_id, album_id, asset_id, position, added_epoch_ms,"
+                        " awaiting_listing) VALUES ('icloud', ?, ?, 1024, ?, 1)"
+                        " ON CONFLICT(source_id, album_id, asset_id) DO UPDATE SET awaiting_listing = 1",
+                        (album_id, asset_id, now_ms))
+
+    def members_awaiting_listing(self) -> list[tuple[str, str]]:
+        """(album, asset) of each photo Chitra added that no listing has shown yet. Deleted photos
+        are left out: they show in no album, and iCloud can still restore them to theirs."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT aa.album_id, aa.asset_id FROM album_assets aa"
+                " CROSS JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id"
+                " WHERE aa.source_id = 'icloud' AND aa.awaiting_listing = 1 AND a.is_deleted = 0"
+                " ORDER BY aa.album_id, aa.asset_id").fetchall()
+        return [(str(r[0]), str(r[1])) for r in rows]
 
     def pending_uploads(self) -> list[dict[str, Any]]:
         with self._lock:

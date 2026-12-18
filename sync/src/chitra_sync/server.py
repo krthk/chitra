@@ -257,21 +257,23 @@ def _make_zone_id_req(zone_id: Any, fallback_zone_name: str = "") -> CKZoneIDReq
     return CKZoneIDReq(zoneName=str(zone_id or fallback_zone_name))
 
 
-def _albums_gone(lib: Any, zone_name: str, album_ids: list[str]) -> set[str]:
-    """Those of the albums iCloud says, looking them up by record name, are deleted or don't
-    exist. Raises if the library can't look records up; a name without a clear answer (busy,
-    say) is not among them."""
+def _records_gone(lib: Any, zone_name: str, names: list[str]) -> dict[str, bool]:
+    """Whether iCloud says each record, looked up by name, is deleted or doesn't exist. Raises
+    if the library can't look records up; a name without a clear answer (busy, say) is left out."""
     client = _all_photos(lib)._client
     zone_id = _make_zone_id_req(getattr(lib, "zone_id", None), fallback_zone_name=zone_name)
-    gone: set[str] = set()
+    gone: dict[str, bool] = {}
     per_request = 2 * LOOKUP_BATCH_ASSETS  # as many names as an asset lookup sends
-    for start in range(0, len(album_ids), per_request):
-        response = client.lookup(record_names=album_ids[start:start + per_request], zone_id=zone_id)
+    for start in range(0, len(names), per_request):
+        response = client.lookup(record_names=names[start:start + per_request], zone_id=zone_id)
         for rec in getattr(response, "records", None) or ():
+            name, error = str(getattr(rec, "recordName", "")), getattr(rec, "serverErrorCode", None)
             if (getattr(rec, "deleted", False) is True  # a tombstone
-                    or getattr(rec, "serverErrorCode", None) == "NOT_FOUND"
+                    or error == "NOT_FOUND"
                     or _field_val(rec, "isDeleted", 0) or _field_val(rec, "isExpunged", 0)):
-                gone.add(str(getattr(rec, "recordName", "")))
+                gone[name] = True
+            elif not error:
+                gone[name] = False
     return gone
 
 
@@ -2911,7 +2913,8 @@ class SyncServer:
         gone: set[str] = set()
         if unlisted:
             try:
-                gone = _albums_gone(lib, zone_name, unlisted) & set(unlisted)
+                answers = _records_gone(lib, zone_name, unlisted)
+                gone = {aid for aid in unlisted if answers.get(aid)}
             except Exception as exc:
                 if self._sync_lost_session(exc):
                     return None
@@ -2925,6 +2928,31 @@ class SyncServer:
         # known gets no rewind. Ids of folders among them match no relation.
         active_album_ids = set(self.db.get_album_sync_tags("icloud"))
         return active_album_ids, albums_to_populate, set(unlisted) <= gone
+
+    def _drop_added_members_gone(self, zone_name: str, lib: Any) -> bool | None:
+        """Take the photos Chitra added out of the albums iCloud says they have left.
+
+        An album's listing can leave out a photo whose relation iCloud stored (#303), so for a
+        photo no listing has shown yet, the relation itself is looked up, as for an album (#272).
+        Asked before the crawl, for every album at once: a photo added meanwhile is kept, and one
+        removed meanwhile comes with another album change. Returns whether iCloud answered for
+        all of them, or None if the session was lost.
+        """
+        awaiting = {f"{asset_id}-IN-{album_id}": (album_id, asset_id)
+                    for album_id, asset_id in self.db.members_awaiting_listing()}
+        if not awaiting:
+            return True
+        try:
+            answers = _records_gone(lib, zone_name, list(awaiting))
+        except Exception as exc:
+            if self._sync_lost_session(exc):
+                return None
+            self._log(f"Album member lookup failed in {zone_name}: {exc}")
+            return False
+        gone = [member for name, member in awaiting.items() if answers.get(name)]
+        if self.db.merge_album_relations("icloud", [], gone)[0] > 0:
+            self._emit({"event": "albums_updated"})
+        return awaiting.keys() <= answers.keys()
 
     def _sync_user_albums(
         self,
@@ -2951,8 +2979,12 @@ class SyncServer:
 
         # Until the listing shows every album kept, the next sync runs album sync again: the
         # change that brought this one (a deletion, photos added to an album the listing lags)
-        # won't come again, and an album only a lookup kept had no members crawled.
-        all_members_ok = settled
+        # won't come again, and an album only a lookup kept had no members crawled. The same goes
+        # for a photo Chitra added that iCloud gave no clear answer about.
+        added_settled = self._drop_added_members_gone(zone_name, lib)
+        if added_settled is None:
+            return
+        all_members_ok = settled and added_settled
         for idx, (album_id, album_obj) in enumerate(albums_to_populate):
             if self._sync_stopping():
                 all_members_ok = False
