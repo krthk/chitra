@@ -26,7 +26,7 @@ closed, however good they are. Issues labelled `help wanted` are ready to pick u
 leave a comment first so two people don't do the same work. Small fixes to docs or
 typos need no issue.
 
-1. Build Chitra as described in the [README](README.md#build-from-source).
+1. Build Chitra as described in the [install guide](docs/install.md#build-from-source).
 2. Make one focused change, with a test that fails without it. Use only made-up
    photos and data, never a real library.
 3. Run `./bin/test`. Any new user-facing string must use `qsTr(...)`/`tr(...)` and have

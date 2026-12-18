@@ -225,7 +225,7 @@ directory (leaving developer `build/` untouched), lints QML, runs CTest suites,
 stages an install, checks the staged executable's CLI and rendered fixture PNG
 (rejecting QML stderr errors and blank renders; the fixture is a one-photo catalog
 seeded in a private data directory), and verifies the locked
-`sync/.venv` sidecar entrypoint. Install dependencies as documented in README
+`sync/.venv` sidecar entrypoint. Install dependencies as documented in [install.md](install.md#build-from-source)
 first (`cd sync && uv sync --frozen`). Offline profiles use private temporary
 HOME/XDG directories and software rendering; `desktop` preserves the live
 Wayland/GPU display while still isolating HOME/XDG data/cache/config; `live-probe`
