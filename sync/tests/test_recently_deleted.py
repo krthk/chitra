@@ -7,7 +7,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from fake_cloudkit import Fault, FakeZone
+from unittest.mock import patch
+
+from chitra_sync import server as server_mod
+from fake_cloudkit import FakeAsset, Fault, FakeZone
 from scale_harness import EventSink, make_server
 
 EXPUNGE_MS = 1_800_000_000_000
@@ -191,6 +194,87 @@ class RecentlyDeletedTests(unittest.TestCase):
             srv.shutdown()
         self.assertEqual((newly, other), (0, 1))
         self.assertEqual(self.shown(), {zone.asset_name(2)})
+
+    def test_a_stale_record_cannot_take_a_confirmed_delete_out_of_the_view(self) -> None:
+        zone = FakeZone(count=5)
+        self.sync_once(zone)
+        name = zone.asset_name(2)
+        srv, _, _ = make_server(self.tmp, [zone])
+        try:
+            srv.db.mark_asset_deleted(name)
+            srv._deleted_overrides.add((zone.name, name))
+            stale = server_mod._asset_to_row(FakeAsset(zone, 2), zone.name)  # read before the delete
+            self.assertFalse(stale.is_deleted)
+            stale.is_favorite = True  # and different from the stored row, so it is written
+            srv._upsert_asset_batch([stale])
+        finally:
+            srv.shutdown()
+        self.assertEqual(self.rows()[name][:2], (1, 1))
+
+    def test_the_listing_waits_for_the_first_crawl_to_finish(self) -> None:
+        zone = FakeZone(count=30)
+        zone.soft_delete([3])
+
+        def fail_crawl_after_its_first_page(kind: str, offset: int) -> None:
+            if kind == "query" and offset > 0:
+                raise Fault("down")
+
+        zone.fault_hook = fail_crawl_after_its_first_page
+        with patch.object(server_mod, "CRAWL_PAGE_SIZE", 4):
+            self.sync_once(zone)
+        # Every stored row is the crawl's, so it resumes from the oldest of them.
+        self.assertNotIn("deleted_query", zone.rpc_counts)
+        self.assertEqual(self.shown(), set())
+        self.assertTrue(self.rows())
+
+        zone.fault_hook = None
+        self.sync_once(zone)
+        self.assertEqual(self.shown(), {zone.asset_name(3)})
+        self.assertEqual(len(self.rows()), 30)
+
+    def test_an_index_that_repeats_a_page_fails_the_listing_instead_of_reading_forever(self) -> None:
+        zone = FakeZone(count=30)
+        zone.soft_delete([3])
+        self.sync_once(zone)
+        zone.soft_delete([4, 5])
+        zone.deleted_index_ignores_rank = True
+        calls = zone.rpc_counts["deleted_query"]
+
+        def give_up(kind: str, offset: int) -> None:  # so a regression fails instead of hanging
+            if kind == "deleted_query" and zone.rpc_counts.get("deleted_query", 0) > calls + 10:
+                raise AssertionError("the listing keeps reading the same page")
+
+        zone.fault_hook = give_up
+        logs: list[str] = []
+        self.sync_once(zone, logs=logs)
+        self.assertTrue(any("a page repeated records already listed" in line for line in logs), logs)
+
+    def test_a_date_that_is_no_time_shows_the_photo_without_one(self) -> None:
+        zone = FakeZone(count=5)
+        zone.soft_delete([1], expunge_ms=float("inf"))  # type: ignore[arg-type]
+        zone.soft_delete([2], expunge_ms=float("nan"))  # type: ignore[arg-type]
+        self.sync_once(zone)
+        rows = self.rows()
+        self.assertEqual((rows[zone.asset_name(1)], rows[zone.asset_name(2)]), ((1, 1, 0), (1, 1, 0)))
+
+    def test_a_pause_during_the_last_request_leaves_the_listing_for_the_next_sync(self) -> None:
+        zone = FakeZone(count=5)
+        zone.soft_delete([1], log=False)
+        srv, _, _ = make_server(self.tmp, [zone])
+
+        def pause_on_the_empty_page(kind: str, offset: int) -> None:
+            if kind == "deleted_query" and offset > 0:
+                srv._sync_cancel.set()
+
+        zone.fault_hook = pause_on_the_empty_page
+        try:
+            srv._run_sync("incremental")
+        finally:
+            srv.shutdown()
+        self.assertEqual(self.shown(), set())
+        zone.fault_hook = None
+        self.sync_once(zone)
+        self.assertEqual(self.shown(), {zone.asset_name(1)})
 
 
 if __name__ == "__main__":

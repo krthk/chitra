@@ -10164,8 +10164,14 @@ private slots:
             QCOMPARE(backend.deletedDaysLeft("icloud|deleted-date-far"), -1);  // longer than iCloud keeps anything
             QCOMPARE(backend.deletedDaysLeft("icloud|gone-for-good"), -1);
             QCOMPARE(backend.deletedDaysLeft("icloud|live"), -1);
-            // The number follows the calendar.
+            // The number follows the calendar, and the badges hear of a new day when the
+            // owner comes back, though nothing in the catalog changed.
+            QSignalSpy updated(&backend, &chitra::Backend::catalogUpdated);
+            backend.onWindowActivated();
+            QCOMPARE(updated.count(), 0);
             today = today.addDays(11);
+            backend.onWindowActivated();
+            QCOMPARE(updated.count(), 1);
             QCOMPARE(backend.deletedDaysLeft("icloud|deleted-12-days"), 1);
             today = today.addDays(1);
             QCOMPARE(backend.deletedDaysLeft("icloud|deleted-12-days"), -1);

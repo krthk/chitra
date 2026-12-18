@@ -1063,6 +1063,9 @@ void Backend::updateRecentCutoff() {
     if (since == m_recentSinceMs)
         return;
     m_recentSinceMs = since;
+    // Recently Deleted counts days from today: its badges read deletedDaysLeft() again.
+    if (m_activeView == QLatin1String("deleted"))
+        emit catalogUpdated();
     // The Recently Added grid itself needs a new filter; elsewhere only its count changes.
     reloadCatalog(m_activeView == QLatin1String("recent") ? ReloadKind::Full : ReloadKind::Verify);
 }

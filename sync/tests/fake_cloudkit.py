@@ -237,7 +237,8 @@ class FakeDeletedAlbum:
         zone = self._zone
         zone.rpc("deleted_query", page_size, offset=offset)
         with zone.lock:
-            keys = zone.trashed[offset : offset + page_size]
+            start = 0 if zone.deleted_index_ignores_rank else offset
+            keys = zone.trashed[start : start + page_size]
         for key in keys:
             yield FakeAsset(zone, key)
 
@@ -310,6 +311,7 @@ class FakeZone:
         self.lookup_names = 0
         self.downloads: list[tuple[str, str]] = []
         self.fault_hook: Callable[[str, int], None] | None = None
+        self.deleted_index_ignores_rank = False  # a Recently Deleted index that answers every page alike
         # recordName -> serverErrorCode: lookups return an error entry for these instead.
         self.record_errors: dict[str, str] = {}
         self.download_hook: Callable[[FakeAsset, str], None] | None = None

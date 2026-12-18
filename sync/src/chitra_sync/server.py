@@ -622,11 +622,9 @@ def _asset_to_row(asset: Any, zone_name: str, source_id: str = "icloud") -> Asse
     is_deleted = bool(_field_val(asset_rec, "isDeleted", False))
     # Recently Deleted holds records that are deleted and not yet expunged (#24).
     in_recently_deleted = is_deleted and not _field_val(asset_rec, "isExpunged", False)
-    expunge_ms = _field_val(asset_rec, "dateExpunged", 0)
-    if isinstance(expunge_ms, dt.datetime):  # a TIMESTAMP, as pyicloud's typed records decode it
-        expunge_ms = expunge_ms.timestamp() * 1000
-    if type(expunge_ms) not in (int, float) or expunge_ms <= 0:
-        expunge_ms = 0
+    # A TIMESTAMP, which pyicloud's typed records decode to a datetime. Only a badge reads
+    # it, so anything that isn't a usable time is 0, never a reason to drop the record.
+    expunge_ms = _coerce_epoch_ms(_field_val(asset_rec, "dateExpunged", 0))
     has_adj = bool(_field_val(asset_rec, "adjustmentType", None) or _field_val(asset_rec, "resJPEGFullRes", None))
 
     versions = getattr(asset, "versions", {}) or {}
@@ -2080,6 +2078,7 @@ class SyncServer:
                         row.is_favorite = value
                     if key in self._deleted_overrides:
                         row.is_deleted = True
+                        row.in_recently_deleted = True  # a delete iCloud just confirmed (#24)
             return self.db.upsert_asset_batch(rows, **kwargs)
 
     def _start_favorite(self, msg: dict[str, Any]) -> None:
@@ -2658,6 +2657,11 @@ class SyncServer:
         state = self.db.get_zone_state(key)
         if state is not None and state.initial_crawl_done:
             return
+        # An unfinished crawl resumes from the oldest row it stored (zone_crawl_frontier_ms):
+        # until it is done, every row of the zone must be the crawl's.
+        crawl = self.db.get_zone_state(zone_name)
+        if crawl is None or not crawl.initial_crawl_done:
+            return
         album = _recently_deleted(lib)
         get_at = getattr(album, "_get_photos_at", None)
         if not callable(get_at):
@@ -2670,6 +2674,7 @@ class SyncServer:
                 if self._sync_stopping():
                     return
                 page = 0
+                known = len(rows)
                 for asset in get_at(offset, DirectionEnum.ASCENDING, CRAWL_PAGE_SIZE):
                     page += 1
                     row = _asset_to_row(asset, zone_name)
@@ -2678,6 +2683,8 @@ class SyncServer:
                     rows[row.asset_id] = row
                 if not page:
                     break
+                if len(rows) == known:  # the index ignored the rank: this would never end
+                    raise ValueError("a page repeated records already listed")
                 offset += page
         except Exception as exc:
             if not self._sync_lost_session(exc):
@@ -2689,6 +2696,8 @@ class SyncServer:
                 lib.current_sync_token = token
             except Exception:
                 pass
+        if self._sync_stopping():  # paused during the last request: an interrupted listing
+            return
         with self._favorite_lock:
             keep = [aid for zone, aid in self._deleted_overrides if zone == zone_name]
             changed = self.db.apply_recently_deleted_listing(zone_name, rows.values(), keep=keep)
