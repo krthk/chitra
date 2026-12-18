@@ -113,7 +113,8 @@ class Uploader:
             self._thread.start()
 
     def join(self, timeout: float) -> None:
-        thread = self._thread
+        with self._lock:  # kick() holds it until the thread it made has started
+            thread = self._thread
         if thread is not None:
             thread.join(timeout=timeout)
 
