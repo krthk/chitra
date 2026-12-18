@@ -4617,6 +4617,8 @@ void Backend::goForward() {
 }
 
 bool Backend::navEntryReachable(const NavEntry &e) const {
+    if (e.view == QLatin1String("deletions"))
+        return heldDeletions() > 0; // a decided review has nothing to show
     if (e.view != QLatin1String("album") || !m_albumsRead)
         return true;
     for (const AlbumInfo &a : m_albums) {
@@ -4631,7 +4633,7 @@ void Backend::stepHistory(int delta) {
         return;
     const NavEntry leaving = captureNav();
     std::optional<NavEntry> target = delta < 0 ? m_nav.back(leaving) : m_nav.forward(leaving);
-    // An album deleted since: skip it. Running out leaves the user where they are, and that
+    // An album deleted since, or a decided review: skip it. Running out leaves the user where they are, and that
     // place replaces the unreachable step the next time they move.
     while (target && !navEntryReachable(*target))
         target = delta < 0 ? m_nav.back(*target) : m_nav.forward(*target);

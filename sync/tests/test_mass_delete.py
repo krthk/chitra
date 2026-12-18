@@ -40,14 +40,16 @@ class Sink(EventSink):
 
 
 class GuardCase(unittest.TestCase):
+    srv: Any = None
+
     def setUp(self) -> None:
+        self.quit()  # the subtest before this one
         self._td = tempfile.TemporaryDirectory()
         self.tmp = Path(self._td.name)
         self.addCleanup(self._td.cleanup)
         patcher = patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0)  # no downloads in the way
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.srv: Any = None
         self.addCleanup(self.quit)
 
     def start(self, *zones: FakeZone) -> Sink:

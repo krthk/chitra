@@ -5899,6 +5899,9 @@ private slots:
             backend.ignoreHeldDeletions();
             QCOMPARE(backend.heldDeletions(), 0);
             QCOMPARE(backend.activeView(), QString("all"));
+            QVERIFY(backend.canGoBack());
+            backend.goBack(); // not into a review without its question
+            QCOMPARE(backend.activeView(), QString("all"));
             backend.applyHeldDeletions(); // nothing is being asked
             // A photo iCloud brought back leaves the set quietly; a new deletion asks again.
             QVERIFY(syncReports(R"([{"count": 4, "notify": false}])"));
