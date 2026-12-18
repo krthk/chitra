@@ -360,16 +360,19 @@ public:
             o.options = qdbus_cast<QVariantMap>(message.arguments().value(2));
             if (QFile file; file.open(fd.fileDescriptor(), QIODevice::ReadOnly))
                 o.bytes = file.readAll();
+            // Taken before the test can see the call and set the next answer.
+            const uint answer = openResponse;
+            const bool hold = holdOpen;
             {
                 QMutexLocker lock(&m_mutex);
                 m_opened << o;
             }
             const QString request = requestPath(message);
             connection.send(message.createReply(QVariant::fromValue(QDBusObjectPath(request))));
-            if (!holdOpen) {
+            if (!hold) {
                 connection.send(QDBusMessage::createSignal(request, QStringLiteral("org.freedesktop.portal.Request"),
                                                            QStringLiteral("Response"))
-                                << openResponse << QVariantMap());
+                                << answer << QVariantMap());
             }
             return true;
         }
@@ -4615,18 +4618,28 @@ private slots:
         QVERIFY(h.sidecar("ready c"));
         QTRY_COMPARE(portal.opened().size(), 6);
         QCOMPARE(portal.opened().last().bytes, QByteArray("original-c"));
-        const QString abandoned = portal.opened().last().path;
-        QVERIFY(portal.closed().isEmpty());
+        const QString earlier = portal.opened().last().path;
+        const int closed = int(portal.closed().size());
         backend.openWith(0);
         QTRY_COMPARE(portal.opened().size(), 7);
         QCOMPARE(portal.opened().last().bytes, QByteArray("original-cached"));
-        QTRY_COMPARE(portal.closed().size(), 1);
-        QTRY_VERIFY(!QFileInfo::exists(abandoned));
+        QTRY_COMPARE(portal.closed().size(), closed + 1);
+        // An app may have been chosen just before, with the portal's answer still on its way:
+        // its copy must not vanish.
+        QCOMPARE(readFile(earlier), QByteArray("original-c"));
+
+        // Pressed again and again: one chooser, for the last one, and no pile of copies.
+        const auto before = copies();
+        for (int i = 0; i < 20; ++i)
+            backend.openWith(i % 2);
+        QTRY_COMPARE(portal.opened().size(), 8);
+        QCOMPARE(portal.opened().last().bytes, QByteArray("original-a"));
+        QTRY_COMPARE(copies(), before + 1);
 
         // The portal dies with the chooser open.
         backend.clearNotice();
         portal.stop();
-        QTRY_COMPARE(backend.errorMessage(), QString("Could not open cached.HEIC. The desktop's app chooser failed."));
+        QTRY_COMPARE(backend.errorMessage(), QString("Could not open a.HEIC. The desktop's app chooser failed."));
     }
 
     // #17: a download that can't arrive ends with a message instead of a wait, and works after

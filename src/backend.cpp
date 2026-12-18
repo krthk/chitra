@@ -3326,10 +3326,10 @@ void Backend::openWith(int flatIndex) {
         return;
 
     clearNotice(); // an earlier failure, when this is the retry
-    if (m_openWith.request && m_openWith.request->pending()) {
-        m_openWith.request.reset(); // closes the chooser still open for an earlier photo
-        discardOpenWithCopy();
-    }
+    // Closes a chooser still open for an earlier photo. Its copy goes by age: an app may have
+    // been chosen already, with the portal's answer on its way.
+    if (m_openWith.request && m_openWith.request->pending())
+        m_openWith.request.reset();
     ++m_openWith.id;
     m_openWith.waitingKey.clear();
     m_openWith.name = sanitizeExportFilename(target->filename, target->assetId);
@@ -3350,7 +3350,11 @@ void Backend::openWith(int flatIndex) {
 void Backend::stageOpenWith(const QString &srcPath) {
     auto locker = std::make_shared<QEventLoopLocker>();
     QPointer<Backend> self(this);
-    m_ioPool.start([self, srcPath, locker, id = m_openWith.id, name = m_openWith.name, root = m_opts.handoutDir] {
+    const std::atomic<int> *newest = &m_openWith.id; // ~Backend waits for m_ioPool
+    m_ioPool.start([self, srcPath, locker, newest, id = m_openWith.id.load(), name = m_openWith.name,
+                    root = m_opts.handoutDir] {
+        if (id != newest->load())
+            return; // a newer request took over: a long video is slow to copy
         handout::prune(root);
         QString err;
         const QString copy = handout::create(root, srcPath, name, &err);
@@ -3405,8 +3409,7 @@ void Backend::chooseAppForCopy(const QDBusUnixFileDescriptor &fd) {
             if (response != 1) // 1: the user closed the chooser
                 failOpenWith(tr("The desktop's app chooser failed."));
         });
-        connect(m_openWith.request.get(), &PortalRequest::lost, this, [this] {
-            discardOpenWithCopy();
+        connect(m_openWith.request.get(), &PortalRequest::lost, this, [this] { // its copy goes by age, too
             failOpenWith(tr("The desktop's app chooser failed."));
         });
         connect(m_openWith.request.get(), &PortalRequest::failed, this, [this, withoutChooser](const QDBusError &error) {

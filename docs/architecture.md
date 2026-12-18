@@ -683,7 +683,8 @@ Without a portal or an app chooser the copy opens in the default app
 (`QDesktopServices`), with a notice. Cancelling or failing removes the copy at once. One that
 an app was given stays, also after Chitra quits, as nothing says when that app is done with
 it; the next Open with… or start removes copies untouched for a day. A newer Open with…
-replaces one still downloading or choosing.
+replaces one still downloading or choosing; a copy whose chooser it closed goes by age too, as
+an app may have been chosen just before.
 
 ### 7.3 Sync & Auth State Machine
 

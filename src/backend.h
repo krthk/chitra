@@ -784,7 +784,7 @@ private:
     dragout::Source m_waitingClipboardSource; // its fetchTier: Display for a photo, Video for a video
 
     struct OpenWith {
-        int id = 0;         // a copy made for an older request is dropped
+        std::atomic<int> id = 0; // the newest request; the copying worker drops older ones
         QString name;       // the file name the other app sees
         QString waitingKey; // the original being downloaded
         QString copy;       // what the chooser was opened for
