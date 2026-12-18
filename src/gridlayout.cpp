@@ -9,6 +9,10 @@ namespace chitra::grid {
 
 namespace {
 
+// The column counts zoom steps move between. Strictly increasing, so opposite steps are exact
+// inverses and live pinch handoffs never oscillate across asymmetric step sizes.
+constexpr int kColumnLadder[] = {2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 19, 22, 24};
+
 double safeScreenWidth(double screenWidth) {
     return (std::isfinite(screenWidth) && screenWidth > 0.0) ? screenWidth : 1920.0;
 }
@@ -49,8 +53,15 @@ int dynamicBaseTileWidth(bool dense, double usableWidth, double screenWidth, dou
 int maxColumnsForWidth(bool dense, double usableWidth) {
     const double u = safeUsableWidth(usableWidth);
     const double minTilePx = dense ? 46.0 : 56.0;
-    const int fit = int(std::floor((u + 2.0) / (minTilePx + 2.0)));
-    return qBound(kMinColumns, fit, kMaxColumns);
+    const int fit = qBound(kMinColumns, int(std::floor((u + 2.0) / (minTilePx + 2.0))), kMaxColumns);
+    // End on a zoom-step rung: a densest count between two rungs (17, between 16 and 19)
+    // adds a last step that changes the tiles by a few pixels and reads as a dead key press.
+    int rung = kMinColumns;
+    for (const int candidate : kColumnLadder) {
+        if (candidate <= fit)
+            rung = candidate;
+    }
+    return rung;
 }
 
 int decodeBucketForPixels(int physicalPixels) {
@@ -101,8 +112,6 @@ int steppedColumns(int currentColumns, int dir, int minColumns, int maxColumns, 
     // One strictly-increasing ladder so opposite steps (+ / -) are exact inverses and live
     // pinch handoffs never oscillate across asymmetric step sizes. Auto's count is a rung
     // too, so stepping away from Auto and back lands on it exactly.
-    static constexpr int kLadder[] = {2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 19, 22, 24};
-
     const int lo = qMax(1, minColumns);
     const int hi = qMax(lo, maxColumns);
     const int cur = qBound(lo, currentColumns, hi);
@@ -118,7 +127,7 @@ int steppedColumns(int currentColumns, int dir, int minColumns, int maxColumns, 
         if (dir < 0 && rung > cur && rung < best)
             best = rung;
     };
-    for (const int rung : kLadder)
+    for (const int rung : kColumnLadder)
         consider(rung);
     consider(autoColumns);
     return best;

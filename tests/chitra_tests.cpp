@@ -12150,6 +12150,27 @@ private slots:
             QVERIFY2(offLadder > 0, "the sweep must cover an Auto count that is not a ladder rung");
         }
 
+        // The densest count is a ladder rung on every width (#369): between two rungs (17,
+        // between 16 and 19) it added a last step that changed the tiles by a few pixels.
+        {
+            const QSet<int> rungs{2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 19, 22, 24};
+            for (double usable = 200; usable <= 7600; usable += 7) {
+                for (const bool dense : {false, true}) {
+                    const Metrics m = computeMetrics(dense, usable, 7680, 1.0, 1.0);
+                    QVERIFY2(rungs.contains(m.maxColumns),
+                             qPrintable(QString("max columns %1 at %2 px").arg(m.maxColumns).arg(usable)));
+                    QVERIFY(m.columns <= m.maxColumns && m.minColumns <= m.maxColumns);
+                    // Stepping out from Auto ends exactly on that rung.
+                    int cur = m.columns;
+                    while (const int next = steppedColumns(cur, -1, m.minColumns, m.maxColumns, m.columns)) {
+                        QVERIFY(next > cur);
+                        cur = next;
+                    }
+                    QCOMPARE(cur, m.maxColumns);
+                }
+            }
+        }
+
         // Adaptive chrome tiers & gap tighten cleanly as tiles shrink.
         {
             const Metrics large = computeMetrics(false, 1000, 1920, 1.0, zoomForColumns(false, 3, 1000, 1920, 1.0));

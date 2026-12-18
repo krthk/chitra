@@ -592,8 +592,7 @@ Item {
                     }
 
                     // Touchpad pinch (a native zoom gesture on Wayland) zooms around the fingers.
-                    PinchHandler {
-                        target: null
+                    FingerPinchHandler {
                         property real lastScale: 1
                         onActiveChanged: {
                             lastScale = 1
@@ -607,12 +606,12 @@ Item {
                             }
                             mapPanArea.scrollZoom = 0
                         }
-                        onActiveScaleChanged: {
-                            if (!root.controller || activeScale <= 0)
+                        onFingerScaleChanged: {
+                            if (!active || !root.controller || fingerScale <= 0)
                                 return
-                            root.controller.zoomAt(Math.log2(activeScale / lastScale),
+                            root.controller.zoomAt(Math.log2(fingerScale / lastScale),
                                                    centroid.position.x, centroid.position.y)
-                            lastScale = activeScale
+                            lastScale = fingerScale
                         }
                     }
                 }
