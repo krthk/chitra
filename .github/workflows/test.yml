@@ -207,6 +207,23 @@ jobs:
           CHITRA_BENCH_CONTEXT: ${{ env.IS_BENCH == 'true' && format('{0}/build/bench-context.json', github.workspace) || '' }}
         run: su tester -c './bin/qa ${{ matrix.profile }}'
 
+      # The owner's dogfood installer (chitra-update) installs master from this instead of
+      # compiling it: the Release build this gate just tested, as `cmake --install` lays it
+      # out. Master only, never a PR. A tar keeps the executable bit an artifact's zip drops.
+      - name: Package this commit's tested build
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && matrix.profile == 'pr' && success()
+        run: su tester -c 'cmake --install build/qa-pr --prefix build/master-build/chitra >/dev/null && tar -C build/master-build -czf build/master-build/chitra-build.tar.gz chitra'
+
+      - name: Keep this commit's tested build
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && matrix.profile == 'pr' && success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chitra-build-${{ github.sha }}
+          path: build/master-build/chitra-build.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
       - name: Record the green result for this PR
         if: github.event_name == 'pull_request' && steps.plan.outputs.run == 'true' && success()
         run: |
