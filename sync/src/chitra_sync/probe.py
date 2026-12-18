@@ -269,7 +269,7 @@ def _inspect_library(name: str, library: Any, sample_limit: int = 5) -> LibraryR
     return report
 
 
-def _discover_libraries(photos: Any) -> dict[str, Any]:
+def _discover_libraries(photos: Any, previous: dict[str, Any] | None = None) -> dict[str, Any]:
     """Discover CloudKit photo zones directly (bypassing CheckIndexingState failures).
 
     Apple can report CheckIndexingState=FAILED on PrimarySync for an unrelated
@@ -281,6 +281,12 @@ def _discover_libraries(photos: Any) -> dict[str, Any]:
     zones_list() reports: pyicloud reads an owner as someone else's zone, and refuses
     to create albums in it. The private database holds only the account's own zones,
     so both name the same zone. Shared-library zones keep their owner.
+
+    A scope whose listing fails other than by a refusal keeps its ``previous`` libraries
+    (those opened through this same ``photos`` and the scope's client, so never another
+    session's). A scope that lists, or a shared database that refuses because the account
+    has none, replaces them, so a removed zone still goes. While any library is discovered
+    or kept that is the result; only with none does pyicloud's own ``photos.libraries`` answer.
     """
     discovered: dict[str, Any] = {}
     private_client = getattr(photos, "_private_client", None)
@@ -296,8 +302,12 @@ def _discover_libraries(photos: Any) -> dict[str, Any]:
         except PhotosAuthError:
             if scope_label == "private":  # the session is refused; the shared database may just be empty
                 raise
+            # no shared database to list: nothing is open there any more
             continue
         except Exception:
+            for key, lib in (previous or {}).items():
+                if getattr(lib, "service", None) is photos and getattr(lib, "_client", None) is client:
+                    discovered.setdefault(key, lib)  # private first, as for listed zones
             continue
         for zone in getattr(zones_resp, "zones", []) or []:
             if getattr(zone, "deleted", False):
@@ -326,6 +336,8 @@ def _discover_libraries(photos: Any) -> dict[str, Any]:
             discovered[key] = lib
 
     if discovered:
+        # Never pyicloud's own map beside kept libraries: with the listings failing it
+        # holds the root library at most, and would drop the Shared Library.
         return discovered
     return dict(getattr(photos, "libraries", {}) or {})
 

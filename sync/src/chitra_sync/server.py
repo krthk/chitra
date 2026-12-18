@@ -1847,12 +1847,13 @@ class SyncServer:
         them); None if a sign-in replaced it meanwhile, so the caller discovers again for it."""
         with self._state_lock:
             api, guard = self._api, self._api_guard
+            previous = dict(self._libraries)
         if api is None:
             return {}, None, (None, None)
         before = self.capabilities()
         try:  # every request discovery makes
             photos = api.photos
-            libs = _discover_libraries(photos)
+            libs = _discover_libraries(photos, previous)
             shared_stream = getattr(photos, "_shared_library", None)
             if shared_stream is None:
                 for candidate in libs.values():
