@@ -119,7 +119,10 @@ ApplicationWindow {
         }
         const button = syncHeaderControl.applicationMenuButton
         applicationMenuFromKeyboard = !!fromKeyboard
-        applicationMenu.openAt(win.rightToLeft ? button.width : 0, button.height + 6, fromKeyboard, button)
+        // Only a keyboard user gets the focus ring back on close; after a mouse click it would
+        // linger, and the keys belong to whatever had them before.
+        applicationMenu.openAt(win.rightToLeft ? button.width : 0, button.height + 6, fromKeyboard,
+                               fromKeyboard ? button : null)
     }
 
     function restoreApplicationMenuFocus() {

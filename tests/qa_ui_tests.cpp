@@ -3739,6 +3739,57 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // Every mouse way of dismissing the menu: none may leave the button focused (its ring would
+    // linger and the next click would count as a keyboard open) or take the keys from the grid.
+    void applicationMenuMouseDismissalLeavesNoFocus() {
+        UiHarness ui;
+        // A Media Types row sits below the open menu, which covers the rows above it.
+        QVERIFY(ui.init("app-menu-mouse-dismiss", "en", false, [](const QString &dataDir, const QString &rootDir) {
+            return seedMultiYearCatalog(dataDir, rootDir)
+                && execCatalog(dataDir, "UPDATE assets SET media_kinds = "
+                                            + QByteArray::number(chitra::MediaPanorama)
+                                            + " WHERE asset_id IN ('2019-03-0', '2019-03-1');");
+        }));
+        auto *button = named(ui.root, "applicationMenuButton");
+        auto *menu = ui.window->findChild<QObject *>("applicationMenu");
+        QVERIFY(button && menu);
+        const int last = ui.backend->totalCount() - 1;
+        QVERIFY(last > 0);
+        for (const char *route : {"button", "outside", "sidebar", "escape"}) {
+            pressKey(ui.window, Qt::Key_Home);
+            QTRY_COMPARE(ui.backend->focusedIndex(), 0);
+            click(ui.window, button);
+            QTRY_VERIFY(menu->property("opened").toBool());
+            // A mouse open highlights no entry.
+            QVERIFY2(!named(ui.root, "contextMenuItem_appPreferences")->hasActiveFocus(), route);
+            if (qstrcmp(route, "button") == 0) {
+                click(ui.window, button);
+            } else if (qstrcmp(route, "outside") == 0) {
+                QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier,
+                                  QPoint(ui.window->width() - 8, ui.window->height() - 8));
+            } else if (qstrcmp(route, "sidebar") == 0) {
+                auto *row = named(ui.root, "mediaType_panoramas");
+                QVERIFY(row && row->isVisible());
+                QVERIFY(row->mapToScene(QPointF(0, 0)).y()
+                        > button->mapToScene(QPointF(0, menu->property("y").toReal() + menu->property("height").toReal())).y());
+                click(ui.window, row);
+                QTRY_COMPARE(ui.backend->activeView(), row->property("view").toString());
+                click(ui.window, named(ui.root, "navAll"));
+                QTRY_COMPARE(ui.backend->activeView(), QString("all"));
+                QTRY_COMPARE(ui.backend->totalCount(), last + 1); // the library is back before End
+            } else {
+                pressKey(ui.window, Qt::Key_Escape);
+            }
+            QTRY_VERIFY2(!menu->property("opened").toBool(), route);
+            settle(ui.window);
+            QVERIFY2(!button->hasActiveFocus(), route);
+            QVERIFY2(!button->property("down").toBool(), route);
+            pressKey(ui.window, Qt::Key_End);
+            QTRY_VERIFY2(ui.backend->focusedIndex() == last, route);
+        }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void applicationMenuSurvivesSyncFailure() {
         QTemporaryDir script;
         QVERIFY(syncStatusState(script.path(), "offline", "idle"));
