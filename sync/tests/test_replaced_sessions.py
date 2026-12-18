@@ -287,13 +287,13 @@ class ReplacedSessionTests(unittest.TestCase):
                                                              sync_tag="t1")])
         looked_up: list[Any] = []
 
-        def albums_gone(lib: Any, zone_name: str, album_ids: list[str]) -> set[str]:
+        def records_gone(lib: Any, zone_name: str, names: list[str]) -> dict[str, bool]:
             looked_up.append(lib)
             if lib is self.old_lib:
                 self._sign_in_again()
                 raise PhotosAuthError("401 Unauthorized")
-            return set()
-        with patch.object(server_mod, "_albums_gone", side_effect=albums_gone):
+            return dict.fromkeys(names, False)
+        with patch.object(server_mod, "_records_gone", side_effect=records_gone):
             self._sync()
         self._assert_new_session_signed_in()
         self.assertEqual(looked_up, [self.old_lib, self.new_lib])

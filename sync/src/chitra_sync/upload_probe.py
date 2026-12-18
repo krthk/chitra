@@ -6,13 +6,16 @@ that uploads are accepted, that a re-upload comes back as a duplicate of the sam
 what the read-back records say (date, time zone, size, type, Live Photo pairing), that a
 new album shows up in the album listing, that a photo can join it (straight after the upload,
 then as the upload queue adds it, and if neither works, which change lets it:
-``ALBUM_ADD_VARIANTS``), and how long each step takes.
+``ALBUM_ADD_VARIANTS``), whether the album's listing then shows it (#303), and how long each
+step takes.
 
 It writes to the owner's iCloud library, so it is strictly opt-in: ``./bin/qa live-probe
 --uploads`` runs it, after the read-only recheck, and it refuses to run without
 ``--yes-write-to-icloud``, in CI, or offline. It reuses the cached session and never signs
 in or prompts. It uploads only the synthetic files in ``fixtures/upload-probe/``, each made
 unique per run, and then moves what it uploaded to Recently Deleted and deletes its album.
+To compare its records with ones Photos wrote, it reads a few album members of the owner's and
+reports their field names and types, never a value (``photos_fields``).
 The report names no Apple ID, record name, token or real date.
 """
 
@@ -30,16 +33,18 @@ import tempfile
 import time
 import traceback
 import zlib
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 import requests
 from pyicloud.common.cloudkit.models import CKZoneIDReq
 from pyicloud.exceptions import PyiCloudAuthRequiredException
-from pyicloud.services.photos.constants import DirectionEnum
+from pyicloud.services.photos.constants import AlbumTypeEnum, DirectionEnum, ListTypeEnum
 from pyicloud.services.photos.exceptions import PhotosAuthError
 from pyicloud.services.photos.mappers import decode_encrypted_text, record_field_value
+from pyicloud.services.photos.queries import check_indexing_state_query, list_query, parent_filter
 
 from .redact import RedactingTextIO, redact_text
 
@@ -73,6 +78,15 @@ ALBUM_ADD_VARIANTS = (
     (":without_zone_id", False, True),  # the record as pyicloud's add_photo writes it
     (":non_atomic", True, False),  # an atomic batch says only ATOMIC_ERROR; alone, the record says why
 )
+# The second photo, only ever added as the upload queue adds it: after its read-back. The JPEG's
+# relation is usually stored before iCloud has indexed the JPEG, which the queue never does, and
+# whether the album's listing shows it may depend on that (#303).
+QUEUE_ORDER_LABEL = "png"
+# How long to wait for the album's listing to show the photos: five times what wasn't enough (#303).
+MEMBER_POLL_SEC = 300.0
+# How many of the owner's album members photos_fields reads, and how many albums (empty ones
+# included) it lists to find them.
+SAMPLE_MEMBERS, SAMPLE_ALBUMS = 20, 10
 ALREADY_THERE = ("CONFLICT", "SERVER_RECORD_CHANGED")  # an earlier send was stored after all
 
 
@@ -262,6 +276,7 @@ class UploadProbe:
                  wall_ms: Callable[[], int] = lambda: int(time.time() * 1000),
                  sleep: Callable[[float], None] = time.sleep,
                  poll_timeout: float = 60.0, poll_interval: float = 2.0,
+                 member_poll_timeout: float = MEMBER_POLL_SEC,
                  budget_sec: float = RUN_BUDGET_SEC,
                  log: Callable[[str], None] = lambda line: print(line, file=sys.stderr, flush=True)) -> None:
         self.lib = library
@@ -269,12 +284,14 @@ class UploadProbe:
         self.nonce = nonce
         self.clock, self.wall_ms, self.sleep, self.log = clock, wall_ms, sleep, log
         self.poll_timeout, self.poll_interval = poll_timeout, poll_interval
+        self.member_poll_timeout = member_poll_timeout
         self.deadline = clock() + budget_sec
         self.album_title = f"Chitra upload probe {nonce}"
         self.album_id: str | None = None
         self.results: dict[str, Any] = {}  # label -> putAsset result
         self.created: dict[str, str] = {}  # label -> asset this run created (to clean up)
         self.uploaded_at: dict[str, float] = {}  # label -> clock() when putAsset answered
+        self.sent: set[str] = set()  # labels whose album add was sent, whatever came of it
         self.joined: dict[str, str] = {}  # label -> the album add step that made or found the relation
         self.found_there: set[str] = set()  # labels whose relation a later send found already stored
         self.steps: list[dict[str, Any]] = []
@@ -337,9 +354,9 @@ class UploadProbe:
             self.failed(name, started, exc, unexpected=True)
             return None
 
-    def poll(self, check: Callable[[], bool]) -> bool:
-        """Call ``check`` until it holds or the poll timeout passes."""
-        end = self.clock() + self.poll_timeout
+    def poll(self, check: Callable[[], bool], timeout: float | None = None) -> bool:
+        """Call ``check`` until it holds or the timeout (the poll timeout) passes."""
+        end = self.clock() + (self.poll_timeout if timeout is None else timeout)
         while True:
             if check():
                 return True
@@ -523,6 +540,7 @@ class UploadProbe:
 
         def on_busy(code: str) -> None:
             busy.append({"code": code, "since_upload_ms": self.since_upload_ms(label)})
+        self.sent.add(label)
         try:
             already_there = add_to_album(self.lib, asset_id, self.album_id, on_busy=on_busy)
         except Exception as exc:
@@ -552,6 +570,7 @@ class UploadProbe:
             detail: dict[str, Any] = {"since_upload_ms": self.since_upload_ms(label),
                                       "zone_id_in_record": zone_in_record, "atomic": atomic}
             started = self.clock()
+            self.sent.add(label)
             try:
                 response = self.lib.all._client.modify(operations=[operation], zone_id=CKZoneIDReq(**self.lib.zone_id),
                                                        atomic=atomic)
@@ -668,40 +687,120 @@ class UploadProbe:
         self.step("live_pair", started, True, pairing="one_live_photo" if (one_record or live) else "two_items",
                   same_asset=one_record, heic_is_live_photo=live)
 
-    def album_members(self, label: str) -> None:
-        """Does the photo show up in the album, by record and in the album's listing?"""
-        asset_id = self.created.get(label)
-        if not self.album_id or not asset_id or label not in self.results:  # not added by the probe
+    def album_members(self, *labels: str) -> None:
+        """Do the photos show up in the album, by record and in the album's listing?"""
+        # A refused add may be stored anyway; one never sent (no read-back) isn't worth the wait.
+        wanted = {label: self.created[label] for label in labels if label in self.created and label in self.sent}
+        if not self.album_id or not wanted:
             return
-        started = self.clock()
-        relation = f"{asset_id}-IN-{self.album_id}"
-        self._name(relation, f"{label}-relation")
-        try:
-            lookup = self.client.lookup(record_names=[relation], zone_id=CKZoneIDReq(**self.lib.zone_id))
-            found = any(getattr(r, "recordName", None) == relation
-                        and getattr(r, "recordType", None) == "CPLContainerRelation" for r in lookup.records)
-        except Exception as exc:
-            self.failed("album_relation_record", started, exc)
-            found = False
-        else:
-            self.step("album_relation_record", started, found)
+        for label, asset_id in wanted.items():
+            started = self.clock()
+            relation = f"{asset_id}-IN-{self.album_id}"
+            self._name(relation, f"{label}-relation")
+            try:
+                lookup = self.client.lookup(record_names=[relation], zone_id=CKZoneIDReq(**self.lib.zone_id))
+                found = any(getattr(r, "recordName", None) == relation
+                            and getattr(r, "recordType", None) == "CPLContainerRelation" for r in lookup.records)
+            except Exception as exc:
+                self.failed(f"album_relation_record:{label}", started, exc)
+            else:
+                self.step(f"album_relation_record:{label}", started, found)
 
         started = self.clock()
+        missing = dict(wanted)
+        album: Any = None
 
         def listed() -> bool:
-            record = self.album_records().get(self.album_id)
-            album = self.lib._convert_record_to_album(record) if record is not None else None
-            if album is None:
-                return False
-            members = album._get_photos_at(0, DirectionEnum.ASCENDING, 50)
-            return any(getattr(a, "id", None) == asset_id for a in members)
+            nonlocal album
+            if album is None:  # once: this lists every album of the owner's
+                record = self.album_records().get(self.album_id)
+                album = self.lib._convert_record_to_album(record) if record is not None else None
+            if album is not None:
+                shown = {getattr(a, "id", None) for a in album._get_photos_at(0, DirectionEnum.ASCENDING, 50)}
+                for label in [label for label, asset_id in missing.items() if asset_id in shown]:
+                    del missing[label]
+                    self.step(f"album_member_listed:{label}", started, True, since_upload_ms=self.since_upload_ms(label))
+            return not missing
 
+        error: Exception | None = None
         try:
-            shown = self.poll(listed)
+            # Within the run's budget: cleanup comes after this.
+            self.poll(listed, max(0.0, min(self.member_poll_timeout, self.deadline - self.clock())))
         except Exception as exc:
-            self.failed("album_member_listed", started, exc)
+            error = exc
+        for label in missing:
+            if error is None:
+                self.step(f"album_member_listed:{label}", started, False, since_upload_ms=self.since_upload_ms(label))
+            else:
+                self.failed(f"album_member_listed:{label}", started, error)
+
+    def album_indexes(self) -> None:
+        """What each of iCloud's album indexes holds of the probe's own album, as counts by record
+        type: whether a photo the listing lacks is in none of them, or only in some (#303). Also
+        iCloud's word on whether it has finished indexing the library (FINISHED, FAILED, ...)."""
+        if not self.album_id or not self.joined:
             return
-        self.step("album_member_listed", started, shown)
+        started = self.clock()
+        record = self.album_records().get(self.album_id)
+        album = self.lib._convert_record_to_album(record) if record is not None else None
+        zone = CKZoneIDReq(**self.lib.zone_id)
+        states = self.client.query(query=check_indexing_state_query(), zone_id=zone, results_limit=1).records
+        found: dict[str, Any] = {"indexing_state": record_field_value(states[0], "state") if states else None,
+                                 "count": album._get_len() if album is not None else None}
+        for name, index in (("by_date", ListTypeEnum.CONTAINER_ASSET_DATE), ("by_position", ListTypeEnum.CONTAINER_POSITION)):
+            query = list_query(list_type=index, direction=DirectionEnum.ASCENDING, offset=0,
+                               extra_filters=[parent_filter(self.album_id)])
+            response = self.client.query(query=query, zone_id=zone, results_limit=100)
+            found[name] = dict(Counter(str(getattr(r, "recordType", None)) for r in response.records))
+        self.step("album_indexes", started, True, joined=len(self.joined), **found)
+
+    def photos_fields(self) -> None:
+        """The fields of the probe's relation, album and photo beside those of album members Photos
+        wrote (#303). Read-only, and only field names and types: the records are the owner's."""
+        if not self.album_id or not self.joined:
+            return
+        started = self.clock()
+        try:
+            ours = [(self.created[label], self.album_id) for label in self.joined]
+            theirs = self.owner_members()
+            kinds = {}
+            for kind, name in (("relation", lambda asset_id, album_id: f"{asset_id}-IN-{album_id}"),
+                               ("album", lambda asset_id, album_id: album_id),
+                               ("asset", lambda asset_id, album_id: asset_id)):
+                kinds[kind] = _compare_fields(self.fields_of({name(*m) for m in ours}),
+                                              self.fields_of({name(*m) for m in theirs}))
+        except Exception as exc:
+            # Not through failed(): the message may hold a record name of the owner's.
+            self.trace("photos_fields", exc)
+            self.step("photos_fields", started, False, error=type(exc).__name__)
+            if _is_fatal(exc):
+                raise ProbeStop(f"photos_fields: {type(exc).__name__}") from None
+            return
+        self.step("photos_fields", started, bool(theirs), **kinds)
+
+    def owner_members(self) -> list[tuple[str, str]]:
+        """A few (asset, album) pairs from the owner's own albums, as their listings show them."""
+        members: list[tuple[str, str]] = []
+        listed = 0
+        for album_id, record in self.album_records().items():
+            if album_id == self.album_id or record_field_value(record, "albumType") not in (None, AlbumTypeEnum.ALBUM.value):
+                continue
+            album = self.lib._convert_record_to_album(record)
+            photos = list(album._get_photos_at(0, DirectionEnum.ASCENDING, 5)) if album is not None else []
+            members += [(photo.id, album_id) for photo in photos]
+            listed += 1
+            if len(members) >= SAMPLE_MEMBERS or listed >= SAMPLE_ALBUMS:
+                break
+        return members[:SAMPLE_MEMBERS]
+
+    def fields_of(self, names: set[str]) -> list[set[str]]:
+        """Each stored record's fields, as ``name:TYPE``, and which CloudKit properties it has."""
+        if not names:
+            return []
+        lookup = self.client.lookup(record_names=sorted(names), zone_id=CKZoneIDReq(**self.lib.zone_id))
+        return [{f"{name}:{getattr(record.fields.get_field(name), 'type', None)}" for name in record.fields}
+                | {f"({name})" for name in record.model_fields_set}
+                for record in lookup.records if getattr(record, "fields", None) is not None]
 
     # --- cleanup -------------------------------------------------------------------------
 
@@ -815,11 +914,15 @@ class UploadProbe:
                     self.guarded("album_add:jpeg:after_read_back", self.send_relation, "jpeg",
                                  ":after_read_back", ALBUM_ADD_VARIANTS)
                     self.guarded("duplicate:jpeg", self.duplicate, "jpeg")
+                elif sample.label == QUEUE_ORDER_LABEL:
+                    self.guarded(f"album_add:{sample.label}", self.add_to_album, sample.label, asset)
             self.guarded("live_pair", self.live_pair, uploaded_at.get("heic", 0))
             # After every other upload: the queue's request, once more.
             self.guarded("album_add:jpeg:end_of_run", self.send_relation, "jpeg", ":end_of_run",
                          (ALBUM_ADD_AS_QUEUE,))
-            self.guarded("album_members:jpeg", self.album_members, "jpeg")
+            self.guarded("album_members", self.album_members, "jpeg", QUEUE_ORDER_LABEL)
+            self.guarded("album_indexes", self.album_indexes)
+            self.guarded("photos_fields", self.photos_fields)
         except ProbeStop as exc:
             stopped = str(exc)
             self.log(f"Stopped: {stopped}")
@@ -866,6 +969,7 @@ class UploadProbe:
             # Each album add the probe sent, in order, and the one that stored the relation (#274).
             # If a send found it already stored, an earlier send that reported a failure stored it,
             # and which one can't be told: joined_by is then None.
+            # joined_by is about the JPEG; the other photo is only added as the queue adds it.
             "album_add": {"joined_by": None if "jpeg" in self.found_there else self.joined.get("jpeg"),
                           "found_already_there": "jpeg" in self.found_there,
                           "attempts": [{k: e[k] for k in ("step", "ok", "ms", "since_upload_ms", "code", "reason",
@@ -879,6 +983,15 @@ class UploadProbe:
             "expectations_met": all(e["ok"] for e in self.steps),
             "ok": stopped is None and clean,
         }
+
+
+def _compare_fields(ours: list[set[str]], photos: list[set[str]]) -> dict[str, Any]:
+    """Fields both sides have, and those only one has, with how many of its records have them."""
+    def counted(records: list[set[str]], other: Iterable[set[str]]) -> dict[str, str]:
+        counts = Counter(name for record in records for name in record)
+        return {name: f"{n}/{len(records)}" for name, n in sorted(counts.items()) if name not in set().union(*other)}
+    return {"ours": len(ours), "photos": len(photos), "both": sorted(set().union(*ours) & set().union(*photos)),
+            "only_ours": counted(ours, photos), "only_photos": counted(photos, ours)}
 
 
 # --- Session and entry point ---------------------------------------------------------------
@@ -908,6 +1021,8 @@ def summary(report: dict[str, Any]) -> dict[str, Any]:
     return {"ok": report["ok"], "stopped": report["stopped"], "formats": report["formats"],
             "expectations_met": report.get("expectations_met", False),
             "album_add": report.get("album_add"),
+            "album_listing": [e for e in report["steps"]
+                              if e["step"].startswith(("album_member_listed", "album_indexes", "photos_fields"))],
             "failed_steps": [e["step"] for e in report["steps"] if not e["ok"]],
             "cleanup": report["cleanup"]}
 

@@ -378,6 +378,14 @@ processes photo-zone deltas before listing Shared Albums. Shared Albums retain
 their change-tag skip, but a reactivated album clears its stored tag atomically so
 its deleted memberships are fetched again even if the remote tag is unchanged.
 
+An album's listing decides its members, with one exception: a photo Chitra added, until a
+listing has shown it once (`album_assets.awaiting_listing`, migration 013). iCloud can store
+such a photo's relation and leave it out of the listing (#303). Each album sync therefore first
+looks those relations up by record name, 50 per request and none when no photo is waiting, and
+removes the ones iCloud says are gone (deleted, marked deleted or not found). A lookup that
+fails or gives no clear answer keeps the photo and leaves the membership checkpoint pending, so
+the next sync asks again.
+
 ### Schema Migrations (F0.3)
 
 The schema is defined only by the numbered SQL files in `share/migrations/NNN_name.sql`. `PRAGMA user_version` records the last one applied. Both processes run the same files with the same rules: C++ `SchemaMigrations` (`src/schemamigrations.*`, called from `CatalogDb::open`) and Python `chitra_sync.schema` (called from `SyncDatabase.__init__`).
