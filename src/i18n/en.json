@@ -237,6 +237,15 @@
   "iCloud status: %1": "iCloud status: %1",
   "Your iCloud session expired. Sign in again to reconnect.": "Your iCloud session expired. Sign in again to reconnect.",
   "Library updates will stay paused.": "Library updates will stay paused.",
+  "Review": "Review",
+  "Apply": "Apply",
+  "Ignore for now": "Ignore for now",
+  "Reported as deleted": "Reported as deleted",
+  "No deletions to review": "No deletions to review",
+  "iCloud reports %Ln deletions. The photos stay in Chitra until you apply them.": {
+    "one": "iCloud reports %Ln deletion. The photo stays in Chitra until you apply it.",
+    "other": "iCloud reports %Ln deletions. The photos stay in Chitra until you apply them."
+  },
   "iCloud is offline or signed out.": "iCloud is offline or signed out.",
   "iCloud needs attention": "iCloud needs attention",
   "iCloud activity": "iCloud activity",

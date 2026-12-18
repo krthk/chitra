@@ -293,6 +293,12 @@ erDiagram
         int media_kinds "Bitmask of media types (008)"
     }
 
+    PENDING_DELETIONS {
+        text source_id PK
+        text asset_id PK "A live photo iCloud reports deleted (015)"
+        int held "0 = a sync is still counting, 1 = waits for the user"
+    }
+
     CACHE_ENTRIES {
         text cache_key PK "checksum or asset_id:tier"
         text tier "preview | preview_source | thumb | display | original | video"
@@ -509,12 +515,13 @@ parsing, validation and saving all read it. Precedence is **environment variable
 
 When launched in daemon mode (`chitra-sync serve --db <path> --cache-dir <path>`), `chitra-sync` reads one JSON object per line from `stdin` and writes one JSON event/response object per line to `stdout`. All stderr logs pass through `redact_text()`.
 
-The full contract, **Sync Protocol v7**, with every command, event, field and the compatibility rules, is in [sync-protocol.md](sync-protocol.md). In short:
+The full contract, **Sync Protocol v10**, with every command, event, field and the compatibility rules, is in [sync-protocol.md](sync-protocol.md). In short:
 
-- Commands: `hello`, `auth_resume`, `auth_login`, `auth_2fa`, `sign_out`, `clear_library`, `sync_start`, `sync_stop`, `libraries_open`, `fetch_assets`, `cancel_fetches`, `set_favorite`, `delete_asset`, `shutdown`. Writes use a fresh CloudKit change tag, retry one record conflict, and persist only acknowledged changes.
+- Commands: `hello`, `auth_resume`, `auth_login`, `auth_2fa`, `sign_out`, `clear_library`, `sync_start`, `sync_stop`, `libraries_open`, `fetch_assets`, `cancel_fetches`, `set_favorite`, `delete_asset`, `deletions_apply`, `shutdown`. Writes use a fresh CloudKit change tag, retry one record conflict, and persist only acknowledged changes.
 - **Favorite (v5) & Delete (v7).** Favorite overlays one pending heart without mutating the shared snapshot or writing SQLite; failure, auth loss, sidecar exit or timeout rolls it back. Delete asks for confirmation first, updates `CPLAsset.isDeleted = 1` (moving to iCloud Recently Deleted, never expunging), and triggers a verify reload after CloudKit confirms. The sidecar preserves confirmed writes against stale reads within an active sync; the next sync reads server state anew. Shared Libraries support both writes; Shared Albums remain read-only.
 - **Pause Sync (v3).** The UI keeps the pause (`icloud/sync_paused` in `settings.ini`): while paused it sends no `sync_start` (sign-in, focus, `R`), and pausing sends `sync_stop`, which ends the running sync at its next checkpoint. While paused with writes on and `canAlbums` off, focus and `R` send `libraries_open` (v9) instead, which only opens the libraries a failed discovery after sign-in left closed. On-demand downloads keep working, so the grid still fills in.
-- Events: `hello`, `capabilities`, `auth_state`, `sync_progress`, `catalog_batch`, `albums_updated`, `favorite_result`, `delete_result`, `asset_ready`, `asset_progress`, `asset_failed`, `shutdown`, `error`.
+- **Mass-delete guard (v10).** Deletions iCloud reports are recorded in `pending_deletions` before the sync token passes them, and decided once per sync, after every zone is read: up to max(500, 5% of the library) are applied, more are held until the user chooses Apply. `settle_deletions()` in `db.py` decides. See [Held deletions](sync-protocol.md#held-deletions-v10).
+- Events: `hello`, `capabilities`, `auth_state`, `sync_progress`, `catalog_batch`, `albums_updated`, `favorite_result`, `delete_result`, `deletions_held`, `asset_ready`, `asset_progress`, `asset_failed`, `shutdown`, `error`.
 - Prototype video playback adds `open_video`/`close_video` and
   `video_stream_ready`/`video_stream_failed`, gated by `hello.video_streaming`.
   An ephemeral loopback range endpoint stays inside the sidecar's network/auth
@@ -538,8 +545,8 @@ keeps existing membership; shared albums likewise retain their previous ctag unt
 their complete membership has been fetched.
 
 - *Initial crawl* stores newest-first pages of 100 assets, 200 rows per write transaction, with `crawl_offset` committed in the same transaction, so a crash at any point loses at most one uncommitted batch. Offsets are only estimates of where to continue. Every page after the first starts one rank before the last stored asset and must reach back to the crawl frontier (the capture time of the oldest stored asset). If it doesn't, remote deletions moved assets up, and the crawl rewinds (doubling) instead of skipping them. The crawl ends on an empty or short final page, not on the album count read when it started, so photos added during a crawl don't push the oldest assets past the end. De-duplication remembers only the last 1,000 ids, and only assets about to be downloaded are kept in memory.
-- *`changes/zone`* is applied while it streams: 500 changed assets are looked up, converted and upserted at a time, and tombstones are applied in transactions of 500 rows. Memory and lock hold stay flat for any delta size. After each applied step, the token of the last `changes/zone` page read in full is saved, so a delta that fails part way keeps its progress and the next sync continues there. Changes whose lookup fails stay pending: the token never moves past a page that was not fully applied, and the UI gets an `error` event. A delta that iCloud rejects before its first record (a stale token) still falls back to the newest-first crawl, as in v0.1; an unreachable, overloaded or throttling iCloud does not. Tombstones only mark rows `is_deleted = 1`; the sidecar never removes rows. They carry no record type, so a photo removed from an album is recognised by its relation name (`<item>-IN-<album>`) and a deleted album by its stored id; both refresh the albums and leave the photo alone. A deleted `CPLMaster` record marks its assets deleted, with one table scan per 500 masters (there is no `assets.master_id` index).
-- *Write lock:* every sidecar write is one `BEGIN IMMEDIATE` transaction. Bulk writers (tombstones and delta upserts) pause about as long as they held the lock, up to 50 ms, before the next transaction. Back-to-back transactions would otherwise starve the UI's writers, whose SQLite busy handler sleeps up to 100 ms between retries. A PASSIVE WAL checkpoint runs at the end of each sync.
+- *`changes/zone`* is applied while it streams: 500 changed assets are looked up, converted and upserted at a time, and deletions are recorded, then applied when the sync has read every zone, in transactions of 500 rows. Memory and lock hold stay flat for any delta size. After each applied step, the token of the last `changes/zone` page read in full is saved, so a delta that fails part way keeps its progress and the next sync continues there. Changes whose lookup fails stay pending: the token never moves past a page that was not fully applied, and the UI gets an `error` event. A delta that iCloud rejects before its first record (a stale token) still falls back to the newest-first crawl, as in v0.1; an unreachable, overloaded or throttling iCloud does not. Tombstones only mark rows `is_deleted = 1`; the sidecar never removes rows. They carry no record type, so a photo removed from an album is recognised by its relation name (`<item>-IN-<album>`) and a deleted album by its stored id; both refresh the albums and leave the photo alone. A deleted `CPLMaster` record marks its assets deleted, with one table scan per 500 masters (there is no `assets.master_id` index).
+- *Write lock:* every sidecar write is one `BEGIN IMMEDIATE` transaction. Bulk writers (deletions and delta upserts) pause about as long as they held the lock, up to 50 ms, before the next transaction. Back-to-back transactions would otherwise starve the UI's writers, whose SQLite busy handler sleeps up to 100 ms between retries. A PASSIVE WAL checkpoint runs at the end of each sync.
 - *Download queue:* a heap ordered by priority. Viewer/export requests come first, then on-screen thumbnails in request order, then eager and background thumbnails newest capture first. The viewer's read-ahead (`display` at `normal` priority) waits with background thumbnails behind every `high` request and starts only while another viewer worker stays free, so the photo the user steps to never queues behind it. At most two are waiting or running (`READ_AHEAD_DOWNLOADS`); more are dropped, so stepping quickly past photos that aren't on disk can't pile up guesses the read-ahead never cancels. One already running is marked as waited for when the user steps onto it; a cancelled one the read-ahead asks for again is still abandoned, freeing its worker. Each `(asset, tier)` has at most one live entry. Re-requesting an item at a higher priority moves it up at once; before F0.8b it waited at its old priority. `cancel_fetches` drops queued items and their state immediately, and cancelled heap entries are compacted, so memory follows what the UI is currently asking for rather than everything it ever asked for. The upload queue starts its next file only when no viewer/export or on-screen request is queued or running; the download queue's condition variable wakes it, so it needs no timer. The resolver batch-resolves (`records/lookup`, 25 assets per RPC) only what workers are downloading plus the next 100 queued items. That always fits the 200-entry live-asset cache, so each asset is looked up once instead of being evicted and looked up again.
 
 ---
@@ -593,8 +600,9 @@ sequenceDiagram
             Sync->>Apple: changes/zone (since syncToken)
             Apple-->>Sync: New/edited records + deleted tombstones + page syncToken
             Sync->>Apple: records/lookup for changed assets (500 per step)
-            Sync->>DB: Upsert + tombstones in short WAL transactions, then save page token
+            Sync->>DB: Upsert + record deletions in short WAL transactions, then save page token
         end
+        Sync->>DB: Every zone read: apply the recorded deletions, or hold too many of them
         Sync-->>UI: catalog_batch (coalesced, flushed before idle)
     end
 ```

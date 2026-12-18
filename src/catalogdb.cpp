@@ -83,6 +83,9 @@ QString viewFilterSql(const CatalogFilter &filter, QLatin1String prefix) {
         sql += QStringLiteral(" AND %1added_epoch_ms >= %2").arg(prefix).arg(filter.addedSinceMs);
     if (filter.editedOnly)
         sql += QStringLiteral(" AND %1has_adjustments != 0").arg(prefix);
+    if (filter.heldDeletionsOnly)
+        sql += QStringLiteral(" AND (%1source_id, %1asset_id) IN "
+                              "(SELECT source_id, asset_id FROM pending_deletions WHERE held = 1)").arg(prefix);
     return sql;
 }
 

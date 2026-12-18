@@ -241,6 +241,14 @@
   "iCloud status: %1": "iCloud 상태: %1",
   "Your iCloud session expired. Sign in again to reconnect.": "iCloud 세션이 만료되었습니다. 다시 연결하려면 로그인하세요.",
   "Library updates will stay paused.": "보관함 업데이트가 일시 정지 상태로 유지됩니다.",
+  "Review": "검토",
+  "Apply": "적용",
+  "Ignore for now": "지금은 무시",
+  "Reported as deleted": "삭제된 것으로 보고됨",
+  "No deletions to review": "검토할 삭제 항목 없음",
+  "iCloud reports %Ln deletions. The photos stay in Chitra until you apply them.": {
+    "other": "iCloud에서 %Ln개의 삭제를 보고했습니다. 적용할 때까지 사진은 Chitra에 남아 있습니다."
+  },
   "iCloud is offline or signed out.": "iCloud가 오프라인이거나 로그아웃된 상태입니다.",
   "iCloud needs attention": "iCloud 확인 필요",
   "iCloud activity": "iCloud 활동",

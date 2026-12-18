@@ -70,7 +70,8 @@ CatalogCounts CatalogLoader::readCounts(const CatalogFilter &filter, int total, 
     if (!filter.isAlbum())
         side.sourceId = filter.sourceId;
     // The view's own total stands in for the count it is; the others are read.
-    const bool narrowed = filter.isAlbum() || filter.mediaKinds != 0 || filter.addedSinceMs > 0 || filter.editedOnly;
+    const bool narrowed = filter.isAlbum() || filter.mediaKinds != 0 || filter.addedSinceMs > 0 || filter.editedOnly
+        || filter.heldDeletionsOnly;
     c.all = !filter.favoritesOnly && !narrowed ? total : m_db->countAssetsForFilter(side);
     CatalogFilter favorites = side;
     favorites.favoritesOnly = true;

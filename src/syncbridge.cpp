@@ -265,6 +265,10 @@ void ICloudSource::clearLibrary() {
     emit workStopped();
 }
 
+void ICloudSource::applyDeletions(int revision) {
+    sendCommand(QStringLiteral("deletions_apply"), {{QStringLiteral("revision"), revision}});
+}
+
 void ICloudSource::setSyncPaused(bool paused) {
     if (m_syncPaused == paused)
         return;
@@ -383,6 +387,7 @@ void ICloudSource::onProcessFinished(int exitCode, QProcess::ExitStatus exitStat
     finishDelete(false);
     // A sidecar that isn't there can't perform any write.
     setCapabilities({});
+    emit deletionsHeld(0, 0, false); // nor apply deletions; the next one says what it holds
 
     if (m_stopping)
         return;
@@ -520,6 +525,13 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
 
     if (event == QLatin1String("library_cleared")) {
         emit libraryCleared();
+        return;
+    }
+
+    if (event == QLatin1String("deletions_held")) {
+        emit deletionsHeld(qMax(0, obj.value(QStringLiteral("count")).toInt()),
+                           obj.value(QStringLiteral("revision")).toInt(),
+                           obj.value(QStringLiteral("notify")).toBool(false));
         return;
     }
 

@@ -243,6 +243,15 @@
   "iCloud status: %1": "iCloud-status: %1",
   "Your iCloud session expired. Sign in again to reconnect.": "Din iCloud-session er udløbet. Log ind igen for at oprette forbindelse.",
   "Library updates will stay paused.": "Biblioteksopdateringer forbliver sat på pause.",
+  "Review": "Gennemse",
+  "Apply": "Anvend",
+  "Ignore for now": "Ignorer indtil videre",
+  "Reported as deleted": "Meldt slettet",
+  "No deletions to review": "Ingen sletninger at gennemse",
+  "iCloud reports %Ln deletions. The photos stay in Chitra until you apply them.": {
+    "one": "iCloud melder om %Ln sletning. Billedet bliver i Chitra, indtil du anvender den.",
+    "other": "iCloud melder om %Ln sletninger. Billederne bliver i Chitra, indtil du anvender dem."
+  },
   "iCloud is offline or signed out.": "iCloud er offline eller logget ud.",
   "iCloud needs attention": "iCloud kræver din opmærksomhed",
   "iCloud activity": "iCloud-aktivitet",

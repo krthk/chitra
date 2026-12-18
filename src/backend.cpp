@@ -49,7 +49,8 @@ namespace {
 
 // Views whose sidebar counts cover the whole library rather than the active source.
 bool isLibraryWideView(const QString &view) {
-    return mediaKindForView(view) != 0 || view == QLatin1String("recent") || view == QLatin1String("edited");
+    return mediaKindForView(view) != 0 || view == QLatin1String("recent") || view == QLatin1String("edited")
+        || view == QLatin1String("deletions");
 }
 
 QString redactLogLine(QString line) {
@@ -546,6 +547,12 @@ void Backend::initialize(bool autoStartICloud) {
         failPendingTransfersForSource(QStringLiteral("icloud_shared"));
     });
     connect(m_icloudSource.get(), &ICloudSource::libraryCleared, this, &Backend::onLibraryCleared);
+    connect(m_icloudSource.get(), &ICloudSource::deletionsHeld, this, [this](int count, int revision, bool notify) {
+        const bool changed = std::exchange(m_heldRevision, revision) != revision;
+        setHeldDeletions(count, m_heldDeletionsIgnored && !notify);
+        if (changed && m_activeView == QLatin1String("deletions"))
+            reloadCatalog(ReloadKind::Verify); // Review shows what Apply would take
+    });
     connect(m_icloudSource.get(), &ICloudSource::albumsChanged, this, [this] {
         if (m_loader)
             m_loader->startAlbumsRead(m_library);
@@ -1010,6 +1017,7 @@ CatalogFilter Backend::currentFilter() const {
     if (m_activeView == QLatin1String("recent"))
         f.addedSinceMs = m_recentSinceMs;
     f.editedOnly = (m_activeView == QLatin1String("edited"));
+    f.heldDeletionsOnly = (m_activeView == QLatin1String("deletions"));
     if (m_activeView == QLatin1String("album")) {
         f.albumSourceId = m_activeAlbumSourceId;
         f.albumId = m_activeAlbumId;
@@ -1963,7 +1971,7 @@ void Backend::setView(const QString &view) {
         return;
     }
     const bool known = view == QLatin1String("favorites") || view == QLatin1String("recent")
-        || view == QLatin1String("edited") || mediaKindForView(view) != 0;
+        || view == QLatin1String("edited") || view == QLatin1String("deletions") || mediaKindForView(view) != 0;
     const QString normalized = known ? view : QStringLiteral("all");
     // Media types, Recently Added and Edited span the whole library, like their sidebar
     // counts, so they drop a source.
@@ -4167,7 +4175,32 @@ void Backend::clearLibrary() {
         m_icloudSource->clearLibrary();
 }
 
+void Backend::setHeldDeletions(int count, bool ignored) {
+    const int before = heldDeletions();
+    m_heldDeletions = count;
+    m_heldDeletionsIgnored = ignored && count > 0;
+    if (heldDeletions() == before)
+        return;
+    // Decided: the review has nothing left to show, or nothing left to decide.
+    if (heldDeletions() == 0 && m_activeView == QLatin1String("deletions"))
+        setView(QStringLiteral("all"));
+    emit heldDeletionsChanged();
+}
+
+void Backend::applyHeldDeletions() {
+    if (!m_icloudSource || heldDeletions() == 0)
+        return;
+    // Answered: catalog_batch refreshes the grid, and the sidecar asks again if it can't.
+    m_icloudSource->applyDeletions(m_heldRevision);
+    setHeldDeletions(m_heldDeletions, true);
+}
+
+void Backend::ignoreHeldDeletions() {
+    setHeldDeletions(m_heldDeletions, true);
+}
+
 void Backend::onLibraryCleared() {
+    setHeldDeletions(0, false);
     // Nothing of the old library may stay reachable: views, history, details or pixels.
     if (m_favoriteAsset.isValid())
         clearFavoriteWrite();
@@ -4584,6 +4617,8 @@ void Backend::goForward() {
 }
 
 bool Backend::navEntryReachable(const NavEntry &e) const {
+    if (e.view == QLatin1String("deletions"))
+        return heldDeletions() > 0; // a decided review has nothing to show
     if (e.view != QLatin1String("album") || !m_albumsRead)
         return true;
     for (const AlbumInfo &a : m_albums) {
@@ -4598,7 +4633,7 @@ void Backend::stepHistory(int delta) {
         return;
     const NavEntry leaving = captureNav();
     std::optional<NavEntry> target = delta < 0 ? m_nav.back(leaving) : m_nav.forward(leaving);
-    // An album deleted since: skip it. Running out leaves the user where they are, and that
+    // An album deleted since, or a decided review: skip it. Running out leaves the user where they are, and that
     // place replaces the unreachable step the next time they move.
     while (target && !navEntryReachable(*target))
         target = delta < 0 ? m_nav.back(*target) : m_nav.forward(*target);

@@ -72,7 +72,7 @@ ApplicationWindow {
                                          || accountDialog.opened || deleteDialog.opened || uploadConfirmDialog.opened
     // Return and Space press the focused header control, sidebar row, or timeline rail control instead of opening a photo.
     readonly property bool headerControlFocused: syncHeaderControl.controlFocused || bannerActionBtn.activeFocus || newPhotosBadge.activeFocus
-                                                 || demoSignInBtn.activeFocus
+                                                 || demoSignInBtn.activeFocus || deletionsBanner.controlFocused
                                                  || activeFocusItem instanceof SidebarViewRow
                                                  || activeFocusItem instanceof SidebarCombo
                                                  || scrubberRail.activeFocus
@@ -153,8 +153,10 @@ ApplicationWindow {
         gridList.positionViewAtBeginning()
     }
 
-    // The library the photos on screen are held to: Shared Albums belong to neither one.
-    readonly property string viewLibrary: backend.activeView === "album" && backend.activeAlbumSourceId === "icloud_shared"
+    // The library the photos on screen are held to: Shared Albums belong to neither one, and
+    // the review of held deletions shows all that Apply would take.
+    readonly property string viewLibrary: backend.activeView === "deletions"
+                                          || (backend.activeView === "album" && backend.activeAlbumSourceId === "icloud_shared")
                                           ? "both" : backend.library
     function libraryName(key) {
         const _lang = translator.language
@@ -199,6 +201,8 @@ ApplicationWindow {
             return qsTr("Recently Added")
         if (view === "edited")
             return qsTr("Edited")
+        if (view === "deletions")
+            return qsTr("Reported as deleted")
         const t = mediaTypes.find(m => m.view === view)
         return t ? t.label : ""
     }
@@ -719,8 +723,8 @@ ApplicationWindow {
     }
     // The demo (#178) has no iCloud library to refresh or pause.
     Shortcut { sequence: "R"; enabled: !win.typing && !backend.demoMode; onActivated: backend.refreshNow() }
-    // Places with the sidebar closed is the one view that doesn't name the library.
-    Shortcut { sequence: "Shift+L"; enabled: !win.typing && backend.hasSharedLibrary && !backend.slideshowRunning; onActivated: backend.cycleLibrary(win.inMap && !win.sidebarOpen) }
+    // With the sidebar closed, nothing in Places or the review of deletions names the library.
+    Shortcut { sequence: "Shift+L"; enabled: !win.typing && backend.hasSharedLibrary && !backend.slideshowRunning; onActivated: backend.cycleLibrary((win.inMap || backend.activeView === "deletions") && !win.sidebarOpen) }
     Shortcut { sequence: "Shift+R"; enabled: !win.typing && !backend.demoMode; onActivated: backend.toggleSyncPaused() }
     // Adding photos to iCloud (F3.7, Q29). Each way in refuses with the reason when uploads are off.
     // Uploads go to the open album, otherwise the Library (Q29).
@@ -2519,6 +2523,87 @@ ApplicationWindow {
                             }
                         }
 
+                        // The mass-delete guard (F2.14): nothing is removed until the user decides.
+                        Rectangle {
+                            id: deletionsBanner
+                            objectName: "deletionsBanner"
+                            readonly property bool controlFocused: reviewDeletionsBtn.activeFocus
+                                || applyDeletionsBtn.activeFocus || ignoreDeletionsBtn.activeFocus
+                            visible: backend.heldDeletions > 0
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: deletionsRow.implicitHeight + 16
+                            color: theme.colors.lighter_background || theme.colors.selection
+                            Accessible.role: Accessible.AlertMessage
+                            Accessible.name: deletionsText.text
+                            // A button that goes with the banner must not keep the keyboard.
+                            onVisibleChanged: if (!visible && controlFocused) win.focusVisibleContent()
+
+                            GridLayout {
+                                id: deletionsRow
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.leftMargin: 16
+                                anchors.rightMargin: 16
+                                columns: deletionsBanner.width < 760 ? 1 : 2
+                                columnSpacing: 12
+                                rowSpacing: 8
+
+                                Label {
+                                    id: deletionsText
+                                    objectName: "deletionsText"
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.Wrap
+                                    font.pixelSize: 13
+                                    color: theme.foreground
+                                    text: {
+                                        const _lang = translator.language
+                                        return qsTr("iCloud reports %Ln deletions. The photos stay in Chitra until you apply them.",
+                                                    "", backend.heldDeletions)
+                                    }
+                                }
+
+                                RowLayout {
+                                    Layout.alignment: Qt.AlignRight
+                                    spacing: 8
+
+                                    PrimaryButton {
+                                        id: reviewDeletionsBtn
+                                        objectName: "reviewDeletionsButton"
+                                        visible: backend.activeView !== "deletions"
+                                        text: qsTr("Review")
+                                        focusPolicy: Qt.StrongFocus
+                                        Keys.onReturnPressed: clicked()
+                                        Keys.onEnterPressed: clicked()
+                                        onClicked: {
+                                            backend.setView("deletions")
+                                            win.focusVisibleContent()
+                                        }
+                                    }
+
+                                    SecondaryButton {
+                                        id: applyDeletionsBtn
+                                        objectName: "applyDeletionsButton"
+                                        text: qsTr("Apply")
+                                        focusPolicy: Qt.StrongFocus
+                                        Keys.onReturnPressed: clicked()
+                                        Keys.onEnterPressed: clicked()
+                                        onClicked: backend.applyHeldDeletions()
+                                    }
+
+                                    SecondaryButton {
+                                        id: ignoreDeletionsBtn
+                                        objectName: "ignoreDeletionsButton"
+                                        text: qsTr("Ignore for now")
+                                        focusPolicy: Qt.StrongFocus
+                                        Keys.onReturnPressed: clicked()
+                                        Keys.onEnterPressed: clicked()
+                                        onClicked: backend.ignoreHeldDeletions()
+                                    }
+                                }
+                            }
+                        }
+
                         // Main Grid + Compressed Views + All-In-One-Page Timeline Rail
                         Item {
                             id: gridArea
@@ -4130,6 +4215,7 @@ ApplicationWindow {
                                           : backend.activeView === "album" ? qsTr("No photos in this album")
                                           : backend.activeView === "favorites" ? qsTr("No favorite photos yet")
                                           : backend.activeView === "recent" ? qsTr("No photos added in the last 30 days")
+                                          : backend.activeView === "deletions" ? qsTr("No deletions to review")
                                           : qsTr("No photos yet")
                                     font.pixelSize: 20
                                     font.bold: true

@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import hashlib
+import itertools
 import json
 import os
 import sqlite3
@@ -12,7 +13,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Iterator
+from typing import Any, Callable, Iterable, Iterator
 
 from . import schema
 
@@ -114,6 +115,12 @@ class ZoneState:
 # is_deleted indexes: about 8 us a row at 300k assets, so 500 rows hold the WAL write
 # lock for ~4 ms (sync/tests/scale_harness.py).
 TOMBSTONE_TXN_ROWS = 500
+# A sync that reports more deletions than this and more than this share of the library is
+# held for the user instead of applied (F2.14).
+MASS_DELETE_MIN = 500
+MASS_DELETE_PERCENT = 5
+# Numbers every held set there has been, also across the instances of one process (sign-out).
+_HELD_REVISIONS = itertools.count(1)
 # Rows per transaction when clearing the library; whole-row deletes by rowid are cheap.
 CLEAR_TXN_ROWS = 2000
 # Bulk writers pause about as long as they held the write lock (at most this long)
@@ -141,6 +148,10 @@ class SyncDatabase:
         except OSError:
             pass
         self._lock = threading.Lock()
+        # Deciding on the pending deletions and applying the held ones never interleave, so
+        # Apply can't take deletions that join the held set while it runs.
+        self._deletions_lock = threading.Lock()
+        self._held_revision = next(_HELD_REVISIONS)  # changes with the held set; under _lock
         self._txn_count = 0
         self._txn_total_ms = 0.0
         self._txn_max_ms = 0.0
@@ -244,6 +255,7 @@ class SyncDatabase:
         with self._write() as cur:
             cur.execute(f"DELETE FROM sync_zones WHERE {mine}")
             cur.execute(f"DELETE FROM albums WHERE {mine}")
+            cur.execute("DELETE FROM pending_deletions")
             cur.execute("DELETE FROM sources WHERE source_id = 'icloud_shared'")
             # Files queued for the old account never go to the new one. The files stay put.
             cur.execute("DELETE FROM upload_queue")
@@ -401,6 +413,10 @@ class SyncDatabase:
 
         Returns ``(changed_active, changed_deleted)`` reflecting only rows that were actually
         inserted or modified.
+
+        A row marked deleted never takes down a photo that is live in the catalog: that
+        deletion is recorded for ``settle_deletions()``. A live row brings a photo back and
+        withdraws its recorded deletion.
         """
         batch = list(rows)
         if not batch:
@@ -458,6 +474,7 @@ class SyncDatabase:
         ]
 
         with self._write() as cur:
+            staged = self._record_batch_deletions(cur, batch)
             before_masters = self._conn.total_changes
             cur.executemany(
                 """
@@ -474,7 +491,7 @@ class SyncDatabase:
                     thumb_checksum = CASE WHEN excluded.thumb_checksum != '' THEN excluded.thumb_checksum ELSE masters.thumb_checksum END,
                     medium_checksum = CASE WHEN excluded.medium_checksum != '' THEN excluded.medium_checksum ELSE masters.medium_checksum END,
                     resources_json = '{}',
-                    is_deleted = excluded.is_deleted
+                    is_deleted = MIN(excluded.is_deleted, masters.is_deleted)
                 WHERE
                     (excluded.filename != '' AND excluded.filename IS NOT masters.filename)
                     OR excluded.item_type IS NOT masters.item_type
@@ -483,7 +500,7 @@ class SyncDatabase:
                     OR (excluded.original_checksum != '' AND excluded.original_checksum IS NOT masters.original_checksum)
                     OR (excluded.thumb_checksum != '' AND excluded.thumb_checksum IS NOT masters.thumb_checksum)
                     OR (excluded.medium_checksum != '' AND excluded.medium_checksum IS NOT masters.medium_checksum)
-                    OR excluded.is_deleted IS NOT masters.is_deleted
+                    OR excluded.is_deleted < masters.is_deleted
                 """,
                 master_params,
             )
@@ -507,7 +524,7 @@ class SyncDatabase:
                     local_day = excluded.local_day,
                     is_favorite = excluded.is_favorite,
                     is_hidden = excluded.is_hidden,
-                    is_deleted = excluded.is_deleted,
+                    is_deleted = MIN(excluded.is_deleted, assets.is_deleted),
                     is_live_photo = excluded.is_live_photo,
                     has_adjustments = excluded.has_adjustments,
                     edited_checksum = excluded.edited_checksum,
@@ -523,7 +540,7 @@ class SyncDatabase:
                     OR excluded.local_day IS NOT assets.local_day
                     OR excluded.is_favorite IS NOT assets.is_favorite
                     OR excluded.is_hidden IS NOT assets.is_hidden
-                    OR excluded.is_deleted IS NOT assets.is_deleted
+                    OR excluded.is_deleted < assets.is_deleted
                     OR excluded.is_live_photo IS NOT assets.is_live_photo
                     OR excluded.has_adjustments IS NOT assets.has_adjustments
                     OR excluded.edited_checksum IS NOT assets.edited_checksum
@@ -550,55 +567,143 @@ class SyncDatabase:
         total_changed = max(asset_changes, master_changes)
         if total_changed == 0:
             return (0, 0)
-        deleted_in_batch = sum(1 for r in batch if r.is_deleted)
+        deleted_in_batch = sum(1 for r in batch if r.is_deleted) - staged
         changed_deleted = min(deleted_in_batch, total_changed)
         return (total_changed - changed_deleted, changed_deleted)
 
-    def apply_tombstones(
+    # ------------------------------------------------------------------
+    # Deletions and the mass-delete guard (F2.14)
+    # ------------------------------------------------------------------
+    # What iCloud reports deleted is only recorded at first (record_deletions, and deleted rows
+    # in upsert_asset_batch). settle_deletions() decides about all of it at once, and
+    # _mark_deleted() is the only code that turns a live photo into a deleted one.
+
+    def _record_batch_deletions(self, cur: sqlite3.Cursor, batch: list[AssetRow]) -> int:
+        """Record the batch's deletions of live photos and withdraw those of live rows.
+        Returns how many of its rows have a recorded deletion."""
+        dead = [(r.source_id, r.asset_id) for r in batch if r.is_deleted]
+        if dead:
+            cur.executemany(
+                "INSERT OR IGNORE INTO pending_deletions (source_id, asset_id) "
+                "SELECT source_id, asset_id FROM assets WHERE source_id = ? AND asset_id = ? AND is_deleted = 0",
+                dead,
+            )
+        if cur.execute("SELECT 1 FROM pending_deletions LIMIT 1").fetchone() is None:
+            return 0
+        alive = [(r.source_id, r.asset_id) for r in batch if not r.is_deleted]
+        withdraw = "DELETE FROM pending_deletions WHERE source_id = ? AND asset_id = ?"
+        if alive and cur.executemany(withdraw + " AND held = 1", alive).rowcount > 0:
+            self._held_revision = next(_HELD_REVISIONS)
+        cur.executemany(withdraw, alive)
+        return sum(
+            cur.execute("SELECT COUNT(*) FROM pending_deletions WHERE source_id = ? AND asset_id = ?", key).fetchone()[0]
+            for key in dead
+        )
+
+    def record_deletions(
         self,
         asset_ids: Iterable[str] = (),
         master_ids: Iterable[str] = (),
         *,
         source_id: str = "icloud",
-        txn_rows: int | None = None,
-    ) -> int:
-        """Mark tombstoned assets (and every asset of a tombstoned master) deleted.
+    ) -> None:
+        """Record that iCloud reports these assets, and every asset of these masters, deleted.
 
-        Rows are kept with ``is_deleted = 1``; nothing is removed here. Work is
-        split into transactions of at most ``txn_rows`` names so a mass-delete
-        delta never holds the write lock for long. Returns the number of asset
-        rows that changed from active to deleted.
+        The photos stay live until ``settle_deletions()``. Work is split into transactions of
+        at most TOMBSTONE_TXN_ROWS names, so a mass-delete delta never holds the write lock
+        for long.
         """
-        aids = list(dict.fromkeys(a for a in asset_ids if a))
-        mids = list(dict.fromkeys(m for m in master_ids if m))
+        insert = ("INSERT OR IGNORE INTO pending_deletions (source_id, asset_id) SELECT source_id, asset_id "
+                  "FROM assets WHERE source_id = ? AND is_deleted = 0 AND ")
+        for by_asset, names in ((True, asset_ids), (False, master_ids)):
+            ids = list(dict.fromkeys(n for n in names if n))
+            for start in range(0, len(ids), TOMBSTONE_TXN_ROWS):
+                chunk = ids[start : start + TOMBSTONE_TXN_ROWS]
+                with self._write() as cur:
+                    if by_asset:  # one at a time: for a list SQLite reads the whole is_deleted index
+                        cur.executemany(insert + "asset_id = ?", [(source_id, i) for i in chunk])
+                    else:  # no index on assets.master_id: one scan per chunk, not one per master
+                        cur.execute(insert + "master_id IN (SELECT value FROM json_each(?))",
+                                    (source_id, json.dumps(chunk)))
+                if len(ids) > TOMBSTONE_TXN_ROWS:
+                    self.pace_bulk_write()
+
+    def settle_deletions(self) -> tuple[int, int]:
+        """The mass-delete guard: apply every recorded deletion, or hold them all for the user.
+
+        Call it once a sync has read every zone to its end, so that it sees everything the sync
+        reported however it was split into pages. Returns ``(applied, newly held)``.
+
+        Deletions recorded by a sync that was cut short wait here, also across a restart, and
+        count with those of the sync that finishes the job. While some are held, new ones join
+        them: what iCloud reports is in doubt until the user decides.
+        """
+        with self._deletions_lock:
+            with self._lock:
+                new, held = self._conn.execute(
+                    "SELECT COALESCE(SUM(held = 0), 0), COALESCE(SUM(held), 0) FROM pending_deletions"
+                ).fetchone()
+                if new == 0:
+                    return (0, 0)
+                too_many = new > MASS_DELETE_MIN and new * 100 > MASS_DELETE_PERCENT * self._conn.execute(
+                    "SELECT COUNT(*) FROM assets WHERE source_id = 'icloud' AND is_deleted = 0").fetchone()[0]
+            if held or too_many:
+                with self._write() as cur:
+                    # One transaction, so no crash leaves half a wave held: 34 ms for 300k photos.
+                    cur.execute("UPDATE pending_deletions SET held = 1 WHERE held = 0")
+                    self._held_revision = next(_HELD_REVISIONS)
+                return (0, new)
+            return (self._apply_pending(held=0), 0)
+
+    def held_deletions(self) -> tuple[int, int]:
+        """How many deletions wait for the user, and the revision that names exactly this set
+        (0 for none)."""
+        with self._lock:
+            count = self._conn.execute("SELECT COUNT(*) FROM pending_deletions WHERE held = 1").fetchone()[0]
+            return count, self._held_revision if count else 0
+
+    def apply_held_deletions(self, revision: int, on_applied: Callable[[int], None]) -> bool:
+        """The user chose Apply for the held set ``revision``: follow exactly those deletions.
+
+        False, changing nothing, if the set is another by now. ``on_applied`` gets the number of
+        photos each committed step took; interrupted, the rest stays held.
+        """
+        with self._deletions_lock:
+            held, current = self.held_deletions()
+            if not held or revision != current:
+                return False
+            self._apply_pending(held=1, on_applied=on_applied)
+            return True
+
+    def _apply_pending(self, *, held: int, on_applied: Callable[[int], None] = lambda _: None) -> int:
         changed = 0
-        step = max(1, int(txn_rows or TOMBSTONE_TXN_ROWS))
-        for start in range(0, len(aids), step):
-            chunk = aids[start : start + step]
+        while True:
             with self._write() as cur:
-                before = self._conn.total_changes
-                cur.executemany(
-                    "UPDATE assets SET is_deleted = 1 WHERE source_id = ? AND asset_id = ? AND is_deleted = 0",
-                    [(source_id, a) for a in chunk],
-                )
-                changed += self._conn.total_changes - before
+                rows = cur.execute("SELECT source_id, asset_id FROM pending_deletions WHERE held = ? LIMIT ?",
+                                   (held, TOMBSTONE_TXN_ROWS)).fetchall()
+                step = sum(self._mark_deleted(cur, source_id, [r["asset_id"] for r in rows if r["source_id"] == source_id])
+                           for source_id in {r["source_id"] for r in rows})
+            changed += step
+            on_applied(step)
+            if len(rows) < TOMBSTONE_TXN_ROWS:
+                return changed
             self.pace_bulk_write()
-        for start in range(0, len(mids), step):
-            chunk_json = json.dumps(mids[start : start + step])
-            with self._write() as cur:
-                cur.execute(
-                    "UPDATE masters SET is_deleted = 1 WHERE source_id = ? AND is_deleted = 0 "
-                    "AND master_id IN (SELECT value FROM json_each(?))",
-                    (source_id, chunk_json),
-                )
-                # No index on assets.master_id: one scan per chunk, not one per master.
-                cur.execute(
-                    "UPDATE assets SET is_deleted = 1 WHERE source_id = ? AND is_deleted = 0 "
-                    "AND master_id IN (SELECT value FROM json_each(?))",
-                    (source_id, chunk_json),
-                )
-                changed += cur.rowcount
-            self.pace_bulk_write()
+
+    def _mark_deleted(self, cur: sqlite3.Cursor, source_id: str, asset_ids: list[str]) -> int:
+        """Turn live photos into deleted ones; the only place that does. Rows and files stay.
+        Returns how many were live."""
+        # One at a time: for a list SQLite reads the whole is_deleted index.
+        cur.executemany("UPDATE assets SET is_deleted = 1 WHERE source_id = ? AND asset_id = ? AND is_deleted = 0",
+                        [(source_id, asset_id) for asset_id in asset_ids])
+        changed = cur.rowcount
+        ids = json.dumps(asset_ids)
+        cur.execute("UPDATE masters SET is_deleted = 1 WHERE source_id = ? AND is_deleted = 0 AND master_id IN "
+                    "(SELECT master_id FROM assets WHERE source_id = ? AND asset_id IN (SELECT value FROM json_each(?)))",
+                    (source_id, source_id, ids))
+        cur.execute("DELETE FROM pending_deletions WHERE source_id = ? AND asset_id IN (SELECT value FROM json_each(?))",
+                    (source_id, ids))
+        if cur.rowcount > 0:
+            self._held_revision = next(_HELD_REVISIONS)
         return changed
 
     def set_asset_favorite(self, asset_id: str, favorite: bool) -> None:
@@ -608,7 +713,9 @@ class SyncDatabase:
                         (int(favorite), asset_id))
 
     def mark_asset_deleted(self, asset_id: str, source_id: str = "icloud") -> int:
-        return self.apply_tombstones([asset_id], source_id=source_id)
+        """The user deleted this photo in Chitra and iCloud confirmed it; never counts as reported."""
+        with self._write() as cur:
+            return self._mark_deleted(cur, source_id, [asset_id])
 
     def lookup_asset_zone(self, asset_id: str, source_id: str | None = None) -> dict[str, Any] | None:
         with self._lock:

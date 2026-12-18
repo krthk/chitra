@@ -115,8 +115,8 @@ inline qint64 recentlyAddedSinceMs(const QDate &today) {
     return today.addDays(-30).startOfDay().toMSecsSinceEpoch();
 }
 
-// The UI read filter (All/Favorites/media type/Recently Added/Edited/Album, and source),
-// within the library the user chose.
+// The UI read filter (All/Favorites/media type/Recently Added/Edited/held deletions/Album, and
+// source), within the library the user chose.
 struct CatalogFilter {
     Library library = Library::Both;
     QString sourceId;
@@ -124,13 +124,17 @@ struct CatalogFilter {
     int mediaKinds = 0; // non-zero: only assets with one of these MediaKind bits
     qint64 addedSinceMs = 0; // non-zero: only assets added at or after this time
     bool editedOnly = false;
+    bool heldDeletionsOnly = false; // only what the mass-delete guard holds (F2.14)
     QString albumSourceId;
     QString albumId;
 
     bool isAlbum() const { return !albumId.isEmpty(); }
     // The library this view's photos are held to. Shared Albums belong to neither one, so
-    // the choice doesn't reach into them.
+    // the choice doesn't reach into them. Nor into the review of held deletions: Apply takes
+    // them all, so the user must see them all.
     Library viewLibrary() const {
+        if (heldDeletionsOnly)
+            return Library::Both;
         const QString &source = isAlbum() ? albumSourceId : sourceId;
         return source == QLatin1String("icloud_shared") ? Library::Both : library;
     }
@@ -138,7 +142,7 @@ struct CatalogFilter {
     bool operator==(const CatalogFilter &o) const {
         return library == o.library && sourceId == o.sourceId && favoritesOnly == o.favoritesOnly
             && mediaKinds == o.mediaKinds && addedSinceMs == o.addedSinceMs
-            && editedOnly == o.editedOnly
+            && editedOnly == o.editedOnly && heldDeletionsOnly == o.heldDeletionsOnly
             && albumSourceId == o.albumSourceId && albumId == o.albumId;
     }
 };

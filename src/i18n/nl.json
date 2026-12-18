@@ -285,6 +285,15 @@
   "iCloud status: %1": "iCloud-status: %1",
   "Your iCloud session expired. Sign in again to reconnect.": "Je iCloud-sessie is verlopen. Log opnieuw in om weer verbinding te maken.",
   "Library updates will stay paused.": "Bibliotheekupdates blijven gepauzeerd.",
+  "Review": "Bekijk",
+  "Apply": "Pas toe",
+  "Ignore for now": "Negeer voorlopig",
+  "Reported as deleted": "Gemeld als verwijderd",
+  "No deletions to review": "Geen verwijderingen om te bekijken",
+  "iCloud reports %Ln deletions. The photos stay in Chitra until you apply them.": {
+    "one": "iCloud meldt %Ln verwijdering. De foto blijft in Chitra totdat je deze toepast.",
+    "other": "iCloud meldt %Ln verwijderingen. De foto's blijven in Chitra totdat je ze toepast."
+  },
   "iCloud is offline or signed out.": "iCloud is offline of uitgelogd.",
   "iCloud needs attention": "iCloud vereist aandacht",
   "iCloud activity": "iCloud-activiteit",

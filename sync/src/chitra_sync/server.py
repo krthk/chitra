@@ -93,7 +93,7 @@ SYNC_PROGRESS_MIN_INTERVAL_SEC = 0.8
 ASSET_PROGRESS_MIN_INTERVAL_SEC = 0.25
 # Sync Protocol version this sidecar speaks (docs/sync-protocol.md). Versions only add
 # events, commands and fields, so a peer on an older version keeps working.
-PROTOCOL_VERSION = 9
+PROTOCOL_VERSION = 10
 # The iCloud writes the UI can offer, in the order of the `capabilities` event.
 CAPABILITY_KEYS = ("canFavorite", "canHide", "canDelete", "canUpload", "canAlbums")
 # Which writes this sidecar has a command for. A capability is only ever reported true
@@ -899,6 +899,10 @@ class SyncServer:
         self._session_lock = threading.Lock()
         self._favorite_busy = False
         self._delete_thread: threading.Thread | None = None
+        self._apply_thread: threading.Thread | None = None
+        self._applying = False  # between the user's Apply and its answer
+        self._held_announced = previous._held_announced if previous else (0, 0)  # what the UI knows of
+        self._delta_read_to_end = False
         self._album_create_busy = False  # under _favorite_lock, like the other writes
         self._delete_busy = False
         self._uploader = Uploader(self)
@@ -1167,6 +1171,8 @@ class SyncServer:
             self._favorite_thread.join(timeout=2.0)
         if self._delete_thread:
             self._delete_thread.join(timeout=2.0)
+        if self._apply_thread:
+            self._apply_thread.join(timeout=2.0)
         self._uploader.join(timeout=2.0)
         with self._favorite_lock:
             self.db.close()
@@ -1184,6 +1190,8 @@ class SyncServer:
             self._emit_capabilities()
             self._uploader.announce()
             self._uploader.kick()
+            if self.db.held_deletions()[0]:
+                self._announce_held_deletions(notify=True)
             return
         if cmd == "shutdown":
             self._stop_event.set()
@@ -1226,6 +1234,9 @@ class SyncServer:
             return
         if cmd == "delete_asset":
             self._start_delete(msg)
+            return
+        if cmd == "deletions_apply":
+            self._apply_deletions(msg.get("revision"))
             return
         if cmd == "album_create":
             self._start_album_create(msg)
@@ -1393,6 +1404,9 @@ class SyncServer:
         )
         # The retired sync can't report its own end any more.
         successor._emit_sync_progress("", 0, 0, "idle", force=True)
+        # Nor what is left of an Apply that retiring cut short.
+        if self._held_announced[0]:
+            successor._announce_held_deletions(notify=self._applying)
         return successor
 
     def _open_session(self, api: Any, guard: SessionGuard | None, *, replace_library: bool = False) -> None:
@@ -2187,6 +2201,8 @@ class SyncServer:
             result = {**reply, "ok": True}
             self._note_catalog_change(0, 0, 1)
             self._flush_catalog_batch()
+            if self.db.held_deletions() != self._held_announced:  # it was one of them
+                self._announce_held_deletions(notify=False)
         except Exception as exc:
             self._report_refused(session, exc)  # a replaced session's: the write just failed
             self._log(f"Delete write failed: {exc}")
@@ -2253,6 +2269,7 @@ class SyncServer:
             if self._sync_stopping() or not self._auth_ready.is_set():
                 return
 
+            every_zone_read = bool(zones)
             for zone_name, lib, state in zones:
                 if self._sync_stopping():
                     return
@@ -2261,6 +2278,7 @@ class SyncServer:
                         zone_name, lib, state.sync_token, state.total_remote_count
                     )
                     if ok:
+                        every_zone_read = every_zone_read and self._delta_read_to_end
                         if inc_albums_dirty:
                             albums_need_sync = True
                             # Album records can change after early discovery. Do
@@ -2283,7 +2301,13 @@ class SyncServer:
                 refreshed = self.db.get_zone_state(zone_name)
                 if refreshed and refreshed.initial_crawl_done and not refreshed.media_kinds_backfilled:
                     zones_for_kinds_backfill.append((zone_name, lib, refreshed))
+                every_zone_read = every_zone_read and bool(refreshed and refreshed.initial_crawl_done)
                 albums_need_sync = True
+
+            # Deletions wait until here: only the whole run shows how many there are (F2.14).
+            # Before the albums, whose counts and covers leave deleted photos out.
+            if every_zone_read:
+                self._settle_deletions()
 
             # Sync user iCloud Albums & folders (PrimarySync) when initial crawl ran,
             # album/container records changed, full sync was requested, no albums exist yet,
@@ -2331,6 +2355,43 @@ class SyncServer:
             self._flush_catalog_batch()
             self.db.checkpoint()
             self._emit_sync_progress("", 0, 0, "idle", force=True)
+
+    def _settle_deletions(self) -> None:
+        """Follow the deletions this sync reported, or hold them and tell the UI (F2.14)."""
+        applied, newly_held = self.db.settle_deletions()
+        if applied:
+            self._note_catalog_change(0, 0, applied)
+        if newly_held:
+            self._log(f"Mass-delete guard: holding {newly_held} deletions")
+        # Photos iCloud reports live again leave the held set on their own.
+        if newly_held or self.db.held_deletions() != self._held_announced:
+            self._announce_held_deletions(notify=newly_held > 0)
+
+    def _announce_held_deletions(self, *, notify: bool) -> None:
+        self._held_announced = count, revision = self.db.held_deletions()
+        self._emit({"event": "deletions_held", "count": count, "revision": revision, "notify": notify and count > 0})
+
+    def _apply_deletions(self, revision: Any) -> None:
+        """The user chose Apply. Changes only this catalog, so it needs no session."""
+        if type(revision) is not int:
+            return
+        self._applying = True
+        self._apply_thread = threading.Thread(target=self._write_apply_deletions, args=(revision,), daemon=True,
+                                              name="chitra-apply-deletions")
+        self._apply_thread.start()
+
+    def _write_apply_deletions(self, revision: int) -> None:
+        try:
+            self.db.apply_held_deletions(revision, lambda n: self._note_catalog_change(0, 0, n))
+        except Exception as exc:  # the steps before it are committed, the rest stays held
+            self._log(f"Could not apply the held deletions: {exc}")
+        self._flush_catalog_batch()
+        self._emit({"event": "albums_updated"})  # their counts
+        if self._retired or self._stop_event.is_set():  # the successor announces what is left
+            return
+        # Something is left if it failed, or if the set changed since the UI showed it: ask again.
+        self._announce_held_deletions(notify=True)
+        self._applying = False
 
     # ------------------------------------------------------------------
     # catalog_batch coalescing
@@ -2380,7 +2441,11 @@ class SyncServer:
         Returns ``(ok, albums_dirty)``. ``ok`` is False only when the sync token is
         unusable and the zone must be crawled again. A delta that could not be read or
         applied is reported to the UI, keeps its token and is retried by the next sync.
+
+        Deletions are only recorded, before the token moves past them; _run_sync settles them
+        once every zone is read. ``_delta_read_to_end`` says whether this one was.
         """
+        self._delta_read_to_end = False
         self._emit_sync_progress(zone_name, 0, known_total, "changes", force=True)
         iter_changes = getattr(lib, "iter_changes", None)
         if not callable(iter_changes):
@@ -2429,12 +2494,10 @@ class SyncServer:
                 changed.clear()
             if dead_assets or dead_masters:
                 # After the upserts: a record changed and then deleted in one delta ends deleted.
-                n = self.db.apply_tombstones(dead_assets, dead_masters)
+                self.db.record_deletions(dead_assets, dead_masters)
                 stats["applied"] += len(dead_assets) + len(dead_masters)
                 dead_assets.clear()
                 dead_masters.clear()
-                stats["deleted"] += n
-                self._note_catalog_change(0, 0, n)
             self._emit_sync_progress(zone_name, stats["applied"], known_total, "changes")
 
         def _checkpoint(token: str | None) -> None:
@@ -2510,7 +2573,8 @@ class SyncServer:
             if self._sync_lost_session(refused or exc):
                 return (True, albums_dirty)
             # Failing before the first record may mean a stale token: fall back to the
-            # newest-first crawl as before (see F2.14 for reconciling deletions then).
+            # newest-first crawl. It adds to the rows already here and
+            # removes none, so what was deleted since that token stays visible.
             if not records_read and not _is_transient_error(exc):
                 return (False, albums_dirty)
             self._emit({"event": "error", "code": "network", "message": redact_text(f"Sync error: {_sync_error_text(exc)}")})
@@ -2523,6 +2587,7 @@ class SyncServer:
             total_remote_count=self.db.count_zone_assets(zone_name),
             initial_crawl_done=True,
         )
+        self._delta_read_to_end = True
         self._flush_catalog_batch()
 
         if eager:

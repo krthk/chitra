@@ -61,6 +61,10 @@ and Pause/Resume library updates. `Shift+R` also pauses library updates, includi
 across restarts; photos you open can still download. Connection and sign-in
 problems show a prominent recovery action in the same menu.
 
+Photos you delete in iCloud go from Chitra too. If one sync reports an unusually large
+number (more than 500 photos and more than 5% of the library), Chitra keeps them and
+asks you first: review them, apply the deletions, or ignore them for now.
+
 **Chitra is read-only by default.** Enable iCloud writes in [Configuration](#configuration)
 to favorite or unfavorite photos and videos with `F` or the viewer's heart,
 including in Shared Libraries, and to move them to Recently Deleted. The same switch

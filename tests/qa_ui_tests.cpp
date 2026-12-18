@@ -1913,6 +1913,164 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    void heldDeletionsBannerReviewsAppliesAndIgnores_data() { scrubberViewportAndReflow_data(); }
+
+    // The mass-delete guard (F2.14): the banner pushes the photos down, Review shows exactly
+    // the held ones, and nothing goes before Apply. Ignore hides it until the set grows.
+    void heldDeletionsBannerReviewsAppliesAndIgnores() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        // Held: all of March 2019, the fixture's only red photos, and one of the newest.
+        const auto seed = [](const QString &dataDir, const QString &rootDir) {
+            return seedMultiYearCatalog(dataDir, rootDir)
+                && execCatalog(dataDir, "INSERT INTO pending_deletions (source_id, asset_id, held) SELECT source_id, asset_id, 1 "
+                                        "FROM assets WHERE local_day = 20190315 OR asset_id = '2026-12-0';"
+                                        // Another sync is still counting this one: not part of the held set.
+                                        "INSERT INTO pending_deletions VALUES ('icloud', '2026-12-1', 0);");
+        };
+        QTemporaryDir scripts;
+        const QString script = QDir(scripts.path()).filePath("deletions.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/deletions_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const auto applied = [&] {
+            QList<int> counts;
+            QFile log(QDir(scripts.path()).filePath("deletions.commands"));
+            if (log.open(QIODevice::ReadOnly)) {
+                for (const QByteArray &line : log.readAll().split('\n')) {
+                    const QJsonObject message = QJsonDocument::fromJson(line).object();
+                    if (message.value("cmd") == "deletions_apply")
+                        counts << message.value("revision").toInt() - 100; // the fake numbers sets by size
+                }
+            }
+            return counts;
+        };
+        const auto syncReports = [&](const QByteArray &events) {
+            return writeFile(QDir(scripts.path()).filePath("deletions.events"), events);
+        };
+
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] { if (QTest::currentTestFailed()) ui.snapshot("failure"); });
+        QVERIFY(ui.init("deletions-" + QString::fromLatin1(QTest::currentDataTag()), language, light, seed, script, true));
+        auto *banner = named(ui.root, "deletionsBanner");
+        auto *text = named(ui.root, "deletionsText");
+        auto *review = named(ui.root, "reviewDeletionsButton");
+        auto *apply = named(ui.root, "applyDeletionsButton");
+        auto *ignore = named(ui.root, "ignoreDeletionsButton");
+        auto *gridArea = named(ui.root, "gridArea");
+        QVERIFY(banner && text && review && apply && ignore && gridArea);
+        QTRY_VERIFY(banner->isVisible());
+        QCOMPARE(ui.backend->totalCount(), 648);
+
+        // Above the photos, never over them, and whole at every width.
+        for (const int width : {720, 1280}) {
+            ui.window->resize(width, 800);
+            QTRY_COMPARE(int(ui.root->width()), width);
+            settle(ui.window);
+            QTRY_VERIFY(gridArea->mapToScene(QPointF()).y() >= banner->mapToScene(QPointF(0, banner->height())).y());
+            QVERIFY(text->property("text").toString().contains("7") || language == "ar");
+            for (auto *item : {text, review, apply, ignore}) {
+                QVERIFY(banner->boundingRect().contains(item->mapRectToItem(banner, item->boundingRect())));
+                QVERIFY(item == text || item->width() >= item->implicitWidth());
+            }
+            QVERIFY(!text->mapRectToScene(text->boundingRect()).intersects(review->mapRectToScene(review->boundingRect())));
+            QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0"));
+            QVERIFY(ui.snapshot(QStringLiteral("banner-%1").arg(width)));
+        }
+
+        // Review: the held photos, and only those, in the ordinary grid.
+        click(ui.window, review);
+        QTRY_COMPARE(ui.backend->activeView(), QString("deletions"));
+        QTRY_COMPARE(ui.backend->totalCount(), 7);
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0"));
+        QVERIFY(!ui.visibleTile("icloud|2026-12-1"));
+        ui.verifyTileRenderedColor("icloud|2019-03-5", [](QColor c) { return c.red() > 150 && c.green() < 100; }, "held photo");
+        QVERIFY(banner->isVisible() && !review->isVisible());
+        QVERIFY(ui.snapshot("review"));
+
+        // Ignore by keyboard: Return presses the button, not a photo, and the photos stay.
+        ignore->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(!banner->isVisible());
+        QVERIFY(!ui.backend->viewerOpen());
+        QTRY_COMPARE(ui.backend->activeView(), QString("all"));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(applied().isEmpty());
+        // The hidden button gave the keyboard back to the photos.
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0"));
+        pressKey(ui.window, Qt::Key_Home);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+
+        // Later syncs don't ask again, unless more deletions joined.
+        QVERIFY(syncReports(R"([{"count": 6, "notify": false}, {"count": 7, "notify": false}])"));
+        QSignalSpy synced(ui.backend.get(), &chitra::Backend::heldDeletionsChanged);
+        ui.backend->refreshNow();
+        QTRY_VERIFY(!QFile::exists(QDir(scripts.path()).filePath("deletions.events"))); // reported
+        QTest::qWait(100);
+        QCOMPARE(synced.count(), 0);
+        QVERIFY(!banner->isVisible());
+        QVERIFY(syncReports(R"([{"count": 7, "notify": true}])"));
+        ui.backend->refreshNow();
+        QTRY_VERIFY(banner->isVisible());
+
+        // Apply: the count it showed, and exactly those photos go.
+        click(ui.window, apply);
+        QTRY_VERIFY(!banner->isVisible());
+        QTRY_COMPARE(applied(), QList<int>{7});
+        QTRY_COMPARE(ui.backend->totalCount(), 641);
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-1"));
+        QVERIFY(!ui.visibleTile("icloud|2026-12-0"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Review shows the held photos of both libraries while the user looks at one, and says so:
+    // no library name in its header, and Shift+L is announced when the sidebar can't show it.
+    void heldDeletionsReviewIsNotHeldToOneLibrary() {
+        const auto seed = [](const QString &dataDir, const QString &rootDir) {
+            return seedMultiYearCatalog(dataDir, rootDir)
+                && execCatalog(dataDir, "UPDATE assets SET zone_name = 'SharedSync-1' WHERE asset_id = '2026-12-0';"
+                                        "INSERT INTO pending_deletions (source_id, asset_id, held) SELECT source_id, asset_id, 1 "
+                                        "FROM assets WHERE asset_id IN ('2026-12-0', '2026-12-1');");
+        };
+        QTemporaryDir scripts;
+        const QString script = QDir(scripts.path()).filePath("deletions.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/deletions_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        UiHarness ui;
+        QVERIFY(ui.init("deletions-libraries", "en", false, seed, script, true));
+        auto *banner = named(ui.root, "deletionsBanner");
+        auto *label = named(ui.root, "viewLibraryLabel");
+        QVERIFY(banner && label);
+        QTRY_VERIFY(banner->isVisible());
+        QTRY_VERIFY(ui.backend->hasSharedLibrary());
+        ui.backend->setLibrary("personal");
+        QTRY_COMPARE(ui.backend->totalCount(), 647);
+        QTRY_VERIFY(label->isVisible());
+
+        click(ui.window, named(ui.root, "reviewDeletionsButton"));
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0") && ui.visibleTile("icloud|2026-12-1"));
+        QTRY_COMPARE(ui.backend->totalCount(), 2);
+        QVERIFY(!label->isVisible());
+        QVERIFY(ui.snapshot("review"));
+
+        auto *combo = named(ui.root, "librarySwitcher"); // still says which library the counts are
+        QVERIFY(combo && combo->isVisible());
+        QCOMPARE(combo->property("displayText").toString(), QString("Personal Library"));
+        pressKey(ui.window, Qt::Key_L, Qt::ShiftModifier);
+        QCOMPARE(ui.backend->library(), QString("shared"));
+        QVERIFY(ui.backend->noticeMessage().isEmpty());
+        QTRY_COMPARE(ui.backend->allCount(), 1);
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0") && ui.visibleTile("icloud|2026-12-1"));
+        pressKey(ui.window, Qt::Key_S);
+        QTRY_VERIFY(!named(ui.root, "sidebar")->isVisible());
+        pressKey(ui.window, Qt::Key_L, Qt::ShiftModifier);
+        QCOMPARE(ui.backend->library(), QString("both"));
+        QCOMPARE(ui.backend->noticeMessage(), QString("Both Libraries"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void syncRecoveryKeyboardWithSidebarHidden_data() { scrubberViewportAndReflow_data(); }
 
     void syncRecoveryKeyboardWithSidebarHidden() {

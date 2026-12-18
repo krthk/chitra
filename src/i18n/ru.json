@@ -247,6 +247,17 @@
   "iCloud status: %1": "Статус iCloud: %1",
   "Your iCloud session expired. Sign in again to reconnect.": "Срок действия сессии iCloud истёк. Войдите снова для переподключения.",
   "Library updates will stay paused.": "Обновления медиатеки останутся на паузе.",
+  "Review": "Просмотреть",
+  "Apply": "Применить",
+  "Ignore for now": "Пока игнорировать",
+  "Reported as deleted": "Отмечены как удалённые",
+  "No deletions to review": "Нет удалений для просмотра",
+  "iCloud reports %Ln deletions. The photos stay in Chitra until you apply them.": {
+    "one": "iCloud сообщает о %Ln удалении. Фото останется в Chitra, пока вы его не примените.",
+    "few": "iCloud сообщает о %Ln удалениях. Фото останутся в Chitra, пока вы их не примените.",
+    "many": "iCloud сообщает о %Ln удалениях. Фото останутся в Chitra, пока вы их не примените.",
+    "other": "iCloud сообщает о %Ln удаления. Фото останутся в Chitra, пока вы их не примените."
+  },
   "iCloud is offline or signed out.": "iCloud не в сети или выполнен выход.",
   "iCloud needs attention": "Требуется внимание iCloud",
   "iCloud activity": "Активность iCloud",

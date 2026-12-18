@@ -285,6 +285,15 @@
   "iCloud status: %1": "iCloud स्थिति: %1",
   "Your iCloud session expired. Sign in again to reconnect.": "आपका iCloud सत्र समाप्त हो गया है। फिर से जुड़ने के लिए दोबारा साइन इन करें।",
   "Library updates will stay paused.": "लाइब्रेरी अपडेट रुके रहेंगे।",
+  "Review": "समीक्षा करें",
+  "Apply": "लागू करें",
+  "Ignore for now": "फ़िलहाल अनदेखा करें",
+  "Reported as deleted": "डिलीट की गई बताई गई",
+  "No deletions to review": "समीक्षा के लिए कोई डिलीशन नहीं",
+  "iCloud reports %Ln deletions. The photos stay in Chitra until you apply them.": {
+    "one": "iCloud %Ln डिलीशन की सूचना दे रहा है। आपके लागू करने तक फ़ोटो Chitra में रहेगी।",
+    "other": "iCloud %Ln डिलीशन की सूचना दे रहा है। आपके लागू करने तक फ़ोटो Chitra में रहेंगी।"
+  },
   "iCloud is offline or signed out.": "iCloud ऑफ़लाइन है या साइन आउट है।",
   "iCloud needs attention": "iCloud पर ध्यान देने की आवश्यकता है",
   "iCloud activity": "iCloud गतिविधि",

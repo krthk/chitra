@@ -72,6 +72,7 @@ VIEW_PRESETS: dict[str, dict] = {
     "viewer": {"keys": "Return", "delay_ms": 1500, "info_open": False},
     "info": {"keys": "Return", "delay_ms": 1700, "info_open": True},
     "map": {"keys": "P", "delay_ms": 1800, "info_open": False},
+    "deletions": {"keys": "", "delay_ms": 1400, "info_open": False, "held_deletions": 12},
     "diagnostics": {"keys": "D", "delay_ms": 1200, "info_open": False},
     "shortcuts": {"keys": "?", "delay_ms": 1200, "info_open": False},
     "preferences": {"keys": "Ctrl+,", "delay_ms": 1200, "info_open": False},
@@ -291,6 +292,14 @@ def resolve_fetch(raw_id, tier):
     return (source_id or "icloud", asset_id, None)
 
 
+def announce_held():
+    """The mass-delete guard's banner, for the photos the profile marks as held."""
+    if db is not None:
+        with sqlite3.connect(db) as conn:
+            count = conn.execute("SELECT COUNT(*) FROM pending_deletions").fetchone()[0]
+        emit({{"event": "deletions_held", "count": count, "revision": 1, "notify": count > 0}})
+
+
 for line in sys.stdin:
     line = line.strip()
     if not line:
@@ -299,7 +308,8 @@ for line in sys.stdin:
     cmd = message.get("cmd")
     if cmd == "hello":
         can_write = message.get("icloud_writes") is True
-        emit({{"event": "hello", "id": message["id"], "protocol": 8, "ok": True}})
+        emit({{"event": "hello", "id": message["id"], "protocol": 10, "ok": True}})
+        announce_held()
     elif cmd == "auth_resume":
         emit({{"event": "auth_state", "state": auth_state}})
         allowed = can_write and auth_state == "authenticated"
@@ -345,6 +355,13 @@ for line in sys.stdin:
             "favorite": message["favorite"],
             "ok": ok,
         }})
+    elif cmd == "deletions_apply" and db is not None:
+        with sqlite3.connect(db) as conn:
+            count = conn.execute("UPDATE assets SET is_deleted=1 WHERE asset_id IN "
+                                 "(SELECT asset_id FROM pending_deletions)").rowcount
+            conn.execute("DELETE FROM pending_deletions")
+        emit({{"event": "catalog_batch", "inserted": 0, "updated": 0, "deleted": count}})
+        announce_held()
     elif cmd == "delete_asset":
         ok = can_write and auth_state == "authenticated" and db is not None and message.get("source_id") == "icloud"
         if ok:
@@ -431,6 +448,7 @@ def build_showcase_profile(
     lang: str = "en",
     auth: str = "connected",
     info_open: bool = False,
+    held_deletions: int = 0,
 ) -> dict:
     """Populate a private Chitra HOME/XDG profile with the curated 100-item CC0 showcase library."""
     cc0_dir = root / "fixtures/cc0"
@@ -637,6 +655,12 @@ def build_showcase_profile(
             "initial_crawl_done, last_sync_epoch_ms) VALUES ('icloud', ?, 'showcase-shared-token', ?, 1, ?)",
             (SHARED_ZONE, shared_lib_count, max_capture),
         )
+        # Every few photos, so that the review looks like a library and not like its newest days.
+        db.execute(
+            "INSERT INTO pending_deletions (source_id, asset_id, held) SELECT 'icloud', asset_id, 1 FROM assets "
+            "WHERE source_id = 'icloud' ORDER BY substr(asset_id, -1), asset_id LIMIT ?",
+            (held_deletions,),
+        )
 
     return {
         "assets": len(assets),
@@ -754,7 +778,7 @@ def capture_shot(
         staged_png = session / "capture.png"
         build_showcase_profile(
             root, session, theme=theme, lang=lang, auth=auth,
-            info_open=bool(preset["info_open"]),
+            info_open=bool(preset["info_open"]), held_deletions=preset.get("held_deletions", 0),
         )
         env = showcase_environment(session, os.environ, auth=auth, offscreen=offscreen)
         env["OMARCHY_LOOK_SCREENSHOT"] = str(staged_png)
