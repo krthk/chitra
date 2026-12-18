@@ -283,6 +283,40 @@ class UploadQueueTests(unittest.TestCase):
         self.assertFalse(self.events("capabilities")[-1]["canUpload"])
         self.assertEqual(len(self.server.db.pending_uploads()), 1)
 
+    def test_shutdown_while_the_worker_is_being_started_waits_for_it(self):
+        uploader = self.server._uploader
+        starting, go_on = threading.Event(), threading.Event()
+        self.addCleanup(go_on.set)
+
+        class SlowToStart(threading.Thread):
+            def start(self):
+                starting.set()
+                go_on.wait(timeout=10)
+                super().start()
+
+        failed = []
+
+        def join():
+            try:
+                uploader.join(timeout=10)
+            except RuntimeError as exc:
+                failed.append(exc)
+
+        kicker, joiner = threading.Thread(target=uploader.kick), threading.Thread(target=join)
+        with patch.object(uploads_mod, "threading", SimpleNamespace(Thread=SlowToStart)):
+            kicker.start()
+            self.assertTrue(starting.wait(timeout=5))
+            joiner.start()
+            joiner.join(timeout=0.2)
+            self.assertEqual(failed, [])
+            self.assertTrue(joiner.is_alive(), "join() returned before the worker had started")
+            go_on.set()
+            kicker.join(timeout=5)
+        joiner.join(timeout=5)
+        self.assertFalse(joiner.is_alive())
+        self.assertEqual(failed, [])
+        self.assertIsNone(uploader._thread)
+
     def test_a_discard_that_lands_as_the_worker_picks_the_file_is_never_ignored(self):
         a = self.file("a.jpg")
         reply = self.upload(a, hold=True)
