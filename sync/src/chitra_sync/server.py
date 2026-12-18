@@ -790,6 +790,19 @@ def _is_refusal(exc: Exception) -> bool:
     return isinstance(exc, PyiCloudPCSTimeoutException) or _is_auth_error(exc)
 
 
+def _sync_error_text(exc: Exception, *, retried: bool = True) -> str:
+    """What a sync error tells the user. pyicloud words a 409 or 5xx as "Authentication required",
+    so a server or busy error gets our wording (#337); any other error keeps its own text.
+    `retried`: whether the next sync runs the operation again."""
+    status = getattr(exc, "status", None)
+    if status is None and isinstance(exc, PyiCloudAPIResponseException):
+        status = status_of(exc)
+    if status == 409 or (isinstance(status, int) and status >= 500):
+        again = " Chitra will try again at the next sync." if retried else ""
+        return f"iCloud had a server problem ({status}).{again}"
+    return str(exc)
+
+
 # Who a request goes out as: an open session and the sign-in claim it opened under. Work
 # captures it when it starts, so a refusal is held against that session, not a newer one.
 Session = tuple[Any, "SessionGuard | None"]
@@ -2194,7 +2207,7 @@ class SyncServer:
                 # A failed discovery names its session too: the sync failed under that one.
                 self._sync_session = getattr(exc, "chitra_session", self._sync_session)
                 if not self._sync_lost_session(exc):
-                    self._emit({"event": "error", "code": "network", "message": redact_text(f"Sync discovery failed: {exc}")})
+                    self._emit({"event": "error", "code": "network", "message": redact_text(f"Sync discovery failed: {_sync_error_text(exc)}")})
                 return
 
             albums_need_sync = mode == "full"
@@ -2497,7 +2510,7 @@ class SyncServer:
             # newest-first crawl as before (see F2.14 for reconciling deletions then).
             if not records_read and not _is_transient_error(exc):
                 return (False, albums_dirty)
-            self._emit({"event": "error", "code": "network", "message": redact_text(f"Sync error: {exc}")})
+            self._emit({"event": "error", "code": "network", "message": redact_text(f"Sync error: {_sync_error_text(exc)}")})
             return (True, albums_dirty)
 
         latest_token = getattr(lib, "current_sync_token", None) or sync_token
@@ -2623,7 +2636,7 @@ class SyncServer:
             except Exception as exc:
                 if not self._sync_lost_session(exc):
                     code = "rate_limited" if isinstance(exc, PyiCloudAPIResponseException) else "network"
-                    self._emit({"event": "error", "code": code, "message": redact_text(f"Crawl error: {exc}")})
+                    self._emit({"event": "error", "code": code, "message": redact_text(f"Crawl error: {_sync_error_text(exc)}")})
                 return None
             page: list[tuple[AssetRow, Any]] = []
             for asset in raw:
@@ -4114,7 +4127,7 @@ class SyncServer:
                 "source_id": source_id,
                 "asset_id": asset_id,
                 "tier": tier,
-                "reason": redact_text(str(exc)),
+                "reason": redact_text(_sync_error_text(exc, retried=False)),
             })
         finally:
             with self._dl_cond:
