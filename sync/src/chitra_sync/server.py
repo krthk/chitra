@@ -2269,7 +2269,7 @@ class SyncServer:
             if self._sync_stopping() or not self._auth_ready.is_set():
                 return
 
-            every_zone_read = True
+            every_zone_read = bool(zones)
             for zone_name, lib, state in zones:
                 if self._sync_stopping():
                     return

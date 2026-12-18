@@ -224,6 +224,14 @@ class InterruptedTests(GuardCase):
         self.assertEqual(len(self.live()), 398)
         self.assertEqual(self.sink.held(), [])
 
+    def test_a_sync_that_finds_no_zones_decides_nothing(self) -> None:
+        zone = self.library(200)
+        self.srv.db.record_deletions([zone.asset_name(5)])  # left by a sync that was cut short
+        with patch.object(self.srv, "_session_libraries", return_value=({}, None, (None, None))):
+            self.sync()
+        self.assertEqual(len(self.live()), 200)
+        self.assertEqual(self.pending(0), self.names(zone, [5]))
+
     def test_held_deletions_survive_a_restart_and_are_not_applied_by_later_syncs(self) -> None:
         zone = self.library(1200)
         zone.remove_permanently(list(range(600)))
