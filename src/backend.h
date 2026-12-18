@@ -200,6 +200,10 @@ public:
         std::function<bool(const QUrl &)> openUrl;
         // Tests: see CatalogLoader::setAfterFirstPart.
         std::function<void()> afterLoaderFirstPart;
+        // Tests: called on the thread that checks which viewport thumbnails are cached.
+        std::function<void()> onViewportThumbLookup;
+        // Tests: called with m_ioPool when the backend starts, to keep its workers busy.
+        std::function<void(QThreadPool *)> onIoPool;
     };
 
     // The real data, cache and session folders, config.toml, the installed sidecar and
@@ -426,6 +430,8 @@ public:
 
     // Viewport prioritization (called by QML on scroll / view settle)
     Q_INVOKABLE void prioritizeViewport(int firstRow, int lastRow);
+    // True while a viewport's missing-thumbnail lookup is still running or its result not yet applied.
+    bool viewportLookupPending() const { return m_viewportLookupBusy; }
     // The grid reports how many tiles it keeps alive (visible plus cacheBuffer) and their
     // size in device pixels when either changes; the decoded-thumbnail memory budget
     // follows from it (F0.8c), instead of a fixed 64 MiB.
@@ -748,6 +754,15 @@ private:
     QString m_waitingVideoSourceId;
     QString m_waitingVideoAssetId;
     QSet<QString> m_activeViewportThumbIds;
+    struct ViewportThumbCandidate {
+        QString id;  // asset id
+        QString key; // thumbnail cache key
+    };
+    void startViewportLookup(QList<ViewportThumbCandidate> candidates, int gen);
+    void applyViewportMissing(const QStringList &missingICloudIds);
+    int m_viewportLookupGen = 0;           // bumped by every viewport; stale lookups are dropped
+    bool m_viewportLookupBusy = false;     // one m_ioPool lookup at a time
+    std::optional<QList<ViewportThumbCandidate>> m_viewportPending; // the newest viewport, waiting
     int m_focusedIndex = -1;
     AssetLocator m_focused;                     // empty while the focused photo is still loading
     // compositeKey -> where it was: the selected photos, or after Select All (m_selectAll) the
@@ -808,6 +823,7 @@ private:
     QTimer m_viewerPrefetchTimer; // reads the neighbours ahead once the viewer settles
     int m_viewerStepDirection = 1; // +1 or -1: the way the user last stepped
     QThreadPool m_ioPool;
+    QThreadPool m_viewportPool; // one thread for viewport thumbnail lookups (#338)
     std::unique_ptr<CatalogLoader> m_loader;
     int m_loadGeneration = 0;
     bool m_loadInFlight = false;    // a full load (until LoadDone) or an update is running

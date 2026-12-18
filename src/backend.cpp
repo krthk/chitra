@@ -151,6 +151,7 @@ Backend::~Backend() {
         m_icloudSource.reset();
     }
     m_ioPool.waitForDone();
+    m_viewportPool.waitForDone();
     if (m_tileZoomDirty) {
         QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
         settings.setValue(QStringLiteral("ui/days_tile_zoom"), m_daysTileZoom);
@@ -162,6 +163,12 @@ Backend::~Backend() {
 
 void Backend::initialize(bool autoStartICloud) {
     m_ioPool.setMaxThreadCount(2);
+    if (m_opts.onIoPool)
+        m_opts.onIoPool(&m_ioPool);
+    // Viewport lookups never queue behind exports or cache eviction on m_ioPool; the thread
+    // starts on first use and exits when idle.
+    m_viewportPool.setMaxThreadCount(1);
+    m_viewportPool.setExpiryTimeout(1000);
 
     // Files staged for earlier drags (#2) are no longer being read by anyone.
     m_ioPool.start([root = dragStagingRoot()] { dragout::pruneStaging(root, 0); });
@@ -527,6 +534,7 @@ void Backend::initialize(bool autoStartICloud) {
         if (m_previews)
             m_previews->offline();
         appendDebugLog(QStringLiteral("iCloud downloads stopped."));
+        cancelActiveViewportThumbs(); // a lookup begun before sign-out must not queue work for the next session
         failPendingTransfersForSource(QStringLiteral("icloud"));
         failPendingTransfersForSource(QStringLiteral("icloud_shared"));
     });
@@ -2585,6 +2593,8 @@ void Backend::clearViewerMedia(bool cancelPending) {
 }
 
 void Backend::cancelActiveViewportThumbs() {
+    ++m_viewportLookupGen; // an in-flight lookup is for a viewport nobody wants any more
+    m_viewportPending.reset();
     if (m_activeViewportThumbIds.isEmpty())
         return;
     if (m_icloudSource && m_icloudSource->isRunning()) {
@@ -2950,6 +2960,8 @@ void Backend::setGridGranularity(const QString &granularity) {
         return;
     m_gridGranularity = norm;
     m_rowModel.setDenseMode(norm == QLatin1String("all"));
+    if (norm == QLatin1String("years") || norm == QLatin1String("months"))
+        cancelActiveViewportThumbs(); // the grid is hidden: a lookup in flight is for nobody
     rebuildSummariesIfActive();
     emit gridGranularityChanged();
 }
@@ -3189,8 +3201,9 @@ void Backend::prioritizeViewport(int firstRow, int lastRow) {
     if (!m_icloudSource || !m_icloudSource->isRunning())
         return;
 
-    QStringList missingICloudIds;
-    QSet<QString> currentMissingSet;
+    // Only in-memory reads here: the catalog and file checks for "is this thumbnail
+    // cached yet" run on m_ioPool (#338).
+    QList<ViewportThumbCandidate> candidates;
     for (int r = lo; r <= hi; ++r) {
         const PhotoRowModel::GridRow row = m_rowModel.rowAt(r);
         if (row.isHeader)
@@ -3204,14 +3217,64 @@ void Backend::prioritizeViewport(int firstRow, int lastRow) {
             if (srcId != "icloud" && srcId != "icloud_shared")
                 continue;
             const QString thumbChecksum = a.string(GridAsset::ThumbChecksum);
-            const QString thumbKey = thumbChecksum.isEmpty() ? a.compositeKey() : thumbChecksum;
-            if (m_cache.lookupPath(thumbKey, CacheTier::Thumb, false).isEmpty()) {
-                const QString id = a.assetId();
-                missingICloudIds.push_back(id);
-                currentMissingSet.insert(id);
-            }
+            candidates.push_back({a.assetId(), thumbChecksum.isEmpty() ? a.compositeKey() : thumbChecksum});
         }
     }
+
+    // A newer viewport replaces the one a lookup is still working for.
+    const int gen = ++m_viewportLookupGen;
+    m_viewportPending.reset();
+    if (candidates.isEmpty()) {
+        applyViewportMissing({});
+        return;
+    }
+    if (m_viewportLookupBusy) {
+        m_viewportPending = std::move(candidates); // at most one lookup in flight, one waiting
+        return;
+    }
+    startViewportLookup(std::move(candidates), gen);
+}
+
+void Backend::startViewportLookup(QList<ViewportThumbCandidate> candidates, int gen) {
+    m_viewportLookupBusy = true;
+    QPointer<Backend> self(this);
+    // ~Backend waits for m_viewportPool before m_cache goes away. CacheManager::lookupPath
+    // without touchLru only reads, through CatalogDb's own mutex.
+    const CacheManager *cache = &m_cache;
+    const std::function<void()> probe = m_opts.onViewportThumbLookup;
+    m_viewportPool.start([self, cache, probe, gen, candidates = std::move(candidates)] {
+        if (probe)
+            probe();
+        QStringList missing;
+        for (const ViewportThumbCandidate &c : candidates) {
+            if (cache->lookupPath(c.key, CacheTier::Thumb, false).isEmpty())
+                missing.push_back(c.id);
+        }
+        if (!self)
+            return;
+        QMetaObject::invokeMethod(
+            self.data(),
+            [self, gen, missing = std::move(missing)] {
+                if (!self)
+                    return;
+                self->m_viewportLookupBusy = false;
+                if (gen == self->m_viewportLookupGen)
+                    self->applyViewportMissing(missing);
+                if (self->m_viewportPending) {
+                    QList<ViewportThumbCandidate> next = std::move(*self->m_viewportPending);
+                    self->m_viewportPending.reset();
+                    self->startViewportLookup(std::move(next), self->m_viewportLookupGen);
+                }
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+void Backend::applyViewportMissing(const QStringList &missingICloudIds) {
+    if (!m_icloudSource || !m_icloudSource->isRunning())
+        return;
+
+    const QSet<QString> currentMissingSet(missingICloudIds.cbegin(), missingICloudIds.cend());
 
     // Cancel thumbnails from a previous viewport that scrolled offscreen so
     // chitra-sync never spends minutes draining stale batches.
@@ -3224,7 +3287,7 @@ void Backend::prioritizeViewport(int firstRow, int lastRow) {
         if (!staleIds.isEmpty())
             m_icloudSource->cancelAssetRequests(staleIds, CacheTier::Thumb);
     }
-    m_activeViewportThumbIds = std::move(currentMissingSet);
+    m_activeViewportThumbIds = currentMissingSet;
 
     if (!missingICloudIds.isEmpty())
         m_icloudSource->requestAssets(missingICloudIds, CacheTier::Thumb, true);
