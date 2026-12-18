@@ -98,6 +98,18 @@
   "Photo not cached while offline.": "オフライン中は写真がキャッシュされていません。",
   "Select a photo to see its details": "詳細を表示する写真を選択してください",
   "Shared Library": "共有ライブラリ",
+  "Both Libraries": "両方のライブラリ",
+  "Show Both Libraries": "両方のライブラリを表示",
+  "Library to show": "表示するライブラリ",
+  "No Shared Library photos here": "ここに共有ライブラリの写真はありません",
+  "No Personal Library photos here": "ここに個人用ライブラリの写真はありません",
+  "Switch between both libraries, Personal and Shared": "両方、個人用、共有ライブラリを切り替え",
+  "Adding %Ln files to your Personal Library": {
+    "other": "%Ln 件のファイルを個人用ライブラリに追加中"
+  },
+  "Adding %Ln files to “%1” in your Personal Library": {
+    "other": "%Ln 件のファイルを個人用ライブラリの「%1」に追加中"
+  },
   "Show in Places": "場所で表示",
   "Show or hide photo info; hold to peek": "写真情報を表示／非表示（長押しで一時表示）",
   "Size": "サイズ",

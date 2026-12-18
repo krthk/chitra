@@ -9886,6 +9886,15 @@ private slots:
         QTRY_COMPARE(ui.backend->albumSortOrder(), QString("count"));
         QTRY_COMPARE(mapProperty(named(ui.root, "userAlbum_0"), "modelData").value("albumId").toString(), QString("alb-zebra"));
         QTRY_COMPARE(mapProperty(named(ui.root, "sharedAlbum_0"), "modelData").value("albumId").toString(), QString("sh-crowd"));
+        // Reached with Tab, Space and Return open the dropdown, not the focused photo.
+        for (const Qt::Key open : {Qt::Key_Space, Qt::Key_Return}) {
+            sortCombo->forceActiveFocus(Qt::TabFocusReason);
+            pressKey(ui.window, open);
+            QTRY_VERIFY(popup->property("opened").toBool());
+            QVERIFY(!ui.backend->viewerOpen());
+            pressKey(ui.window, Qt::Key_Escape);
+            QTRY_VERIFY(!popup->property("visible").toBool());
+        }
         if (isOffscreenPlatform()) {
             QSignalSpy rendered(ui.window, &QQuickWindow::frameSwapped);
             ui.window->resize(QSize(760, 680));
@@ -9905,6 +9914,138 @@ private slots:
         QTest::keyClick(ui.window, Qt::Key_Escape);
 
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #22: the library switcher on the sidebar's Library heading, by mouse and keyboard. What it
+    // shows is checked on the tiles; the header names the library while it isn't both.
+    void librarySwitcherFiltersTheGrid_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("light");
+        QTest::newRow("en-dark") << "en" << false;
+        QTest::newRow("ar-light") << "ar" << true;
+    }
+    void librarySwitcherFiltersTheGrid() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        UiHarness ui;
+        const auto seed = [](bool withShared) {
+            return [withShared](const QString &dataDir, const QString &rootDir) {
+                chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+                if (!db.open())
+                    return false;
+                QVector<chitra::LightAsset> assets;
+                QHash<QString, QString> files;
+                for (int i = 0; i < 4; ++i) {
+                    chitra::LightAsset a;
+                    a.sourceId = "icloud";
+                    const bool shared = withShared && i % 2;
+                    a.assetId = QStringLiteral("%1-%2").arg(shared ? "shared" : "mine").arg(i);
+                    a.zoneName = shared ? "SharedSync-1" : "PrimarySync";
+                    a.filename = a.assetId + ".jpg";
+                    a.localDay = 20261101; // one day, so every tile is on screen
+                    a.captureEpochMs = 1793491200000LL + i * 60000LL;
+                    a.width = a.height = 80;
+                    a.thumbChecksum = a.originalChecksum = "cs-" + a.assetId;
+                    files[a.assetId] = QDir(rootDir).filePath(a.assetId + ".png");
+                    if (!saveSolidPng(files[a.assetId], QColor(shared ? "#d9480f" : "#1971c2"), 80, 80))
+                        return false;
+                    assets << a;
+                }
+                return fixtures::seedAssets(db, "icloud", assets, files)
+                    && db.upsertAlbum({"icloud", "alb", "PrimarySync", "album", "Mine", "", 0, true, "mine-0", 1})
+                    && db.replaceAlbumAssets("icloud", "alb", {"mine-0"});
+            };
+        };
+        QVERIFY(ui.init("library-switcher-" + language, language, light, seed(true)));
+        auto *grid = named(ui.root, "gridArea");
+        auto *label = named(ui.root, "viewLibraryLabel");
+        QTRY_VERIFY(named(ui.root, "librarySwitcher"));
+        auto *combo = named(ui.root, "librarySwitcher");
+        auto *popup = combo->property("popup").value<QObject *>();
+        QVERIFY(grid && label && popup);
+        QTRY_VERIFY(inViewport(combo, ui.root));
+        QVERIFY(!label->isVisible());
+        QTRY_VERIFY(ui.visibleTile("icloud|mine-0") && ui.visibleTile("icloud|shared-1"));
+        auto *accessible = QAccessible::queryAccessibleInterface(combo);
+        QVERIFY(accessible && !accessible->text(QAccessible::Name).isEmpty());
+
+        // Mouse: each entry does what it says.
+        const auto choose = [&](const char *key) {
+            click(ui.window, combo);
+            QTRY_VERIFY(popup->property("opened").toBool());
+            QTRY_VERIFY(named(ui.root, QString("library_") + key) && named(ui.root, QString("library_") + key)->isVisible());
+            click(ui.window, named(ui.root, QString("library_") + key));
+            QTRY_VERIFY(!popup->property("visible").toBool());
+            QCOMPARE(ui.backend->library(), QString(key));
+        };
+        choose("shared");
+        QTRY_VERIFY(!ui.visibleTile("icloud|mine-0") && ui.visibleTile("icloud|shared-1") && ui.visibleTile("icloud|shared-3"));
+        QTRY_VERIFY(label->isVisible() && inViewport(label, ui.root));
+        QCOMPARE(label->property("text").toString(), combo->property("displayText").toString());
+        QVERIFY(label->property("implicitWidth").toReal() <= label->width() + 0.5);
+        QVERIFY(ui.snapshot("shared"));
+        choose("personal");
+        QTRY_VERIFY(ui.visibleTile("icloud|mine-0") && ui.visibleTile("icloud|mine-2") && !ui.visibleTile("icloud|shared-1"));
+
+        // The keys belong to the photos again: Return opens the focused one, not the dropdown.
+        QTRY_VERIFY(grid->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QVERIFY(!popup->property("visible").toBool());
+        ui.backend->closeViewer();
+        QTRY_VERIFY(grid->isVisible());
+
+        // Keyboard: Tab focus opens it with Space or Return, arrows and Return choose, Esc leaves it.
+        for (const Qt::Key open : {Qt::Key_Space, Qt::Key_Return}) {
+            combo->forceActiveFocus(Qt::TabFocusReason);
+            pressKey(ui.window, open);
+            QTRY_VERIFY(popup->property("opened").toBool());
+            QVERIFY(!ui.backend->viewerOpen());
+            pressKey(ui.window, Qt::Key_Escape);
+            QTRY_VERIFY(!popup->property("visible").toBool());
+            QCOMPARE(ui.backend->library(), QString("personal"));
+        }
+        combo->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Space);
+        QTRY_VERIFY(popup->property("opened").toBool());
+        pressKey(ui.window, Qt::Key_Down);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE(ui.backend->library(), QString("shared"));
+        QTRY_VERIFY(!popup->property("visible").toBool()); // and the same Return doesn't open it again
+        QTRY_VERIFY(grid->hasActiveFocus());
+
+        // An album with nothing in this library offers the way back.
+        ui.backend->openAlbum("icloud", "alb");
+        auto *both = named(ui.root, "emptyShowBothButton");
+        QTRY_VERIFY(both && both->isVisible());
+        QVERIFY(ui.snapshot("empty"));
+        click(ui.window, both);
+        QTRY_COMPARE(ui.backend->library(), QString("both"));
+        QTRY_VERIFY(ui.visibleTile("icloud|mine-0"));
+        QVERIFY(!both->isVisible() && !label->isVisible());
+
+        // Shift+L goes round, with the sidebar closed too.
+        ui.backend->setView("all");
+        QVERIFY(QMetaObject::invokeMethod(ui.window, "focusVisibleContent"));
+        ui.window->setProperty("sidebarOpen", false);
+        for (const char *key : {"personal", "shared", "both"}) {
+            pressKey(ui.window, Qt::Key_L, Qt::ShiftModifier);
+            QTRY_COMPARE(ui.backend->library(), QString(key));
+            QTRY_COMPARE(label->isVisible(), key != std::string_view("both"));
+            QTRY_COMPARE(ui.visibleTile("icloud|mine-0") != nullptr, key != std::string_view("shared"));
+            QTRY_COMPARE(ui.visibleTile("icloud|shared-1") != nullptr, key != std::string_view("personal"));
+        }
+        QVERIFY(ui.backend->noticeMessage().isEmpty());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+
+        // Without a Shared Library there is no control and no shortcut.
+        UiHarness plain;
+        QVERIFY(plain.init("library-switcher-none-" + language, language, light, seed(false)));
+        QTRY_VERIFY(plain.visibleTile("icloud|mine-0"));
+        QVERIFY(!named(plain.root, "librarySwitcher"));
+        pressKey(plain.window, Qt::Key_L, Qt::ShiftModifier);
+        QCOMPARE(plain.backend->library(), QString("both"));
+        QVERIFY2(plain.warnings.isEmpty(), qPrintable(plain.warnings.join('\n')));
     }
 
     // #10: wheel zooms at the cursor, keys and double-click fit/100%, zoomed drag pans

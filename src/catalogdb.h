@@ -54,20 +54,28 @@ public:
     // Every row of the upload queue: (upload_id, path, state, error_code).
     QVector<std::tuple<qint64, QString, QString, QString>> pendingUploads() const;
     int countAssets(const QString &sourceFilter = QString(), bool favoritesOnly = false) const;
+    // Whether the catalog holds any visible iCloud Shared Library photo (one index probe).
+    bool hasSharedLibrary() const;
+    // The library to read for the user's choice: both, unless there is a Shared Library.
+    Library effectiveLibrary(Library chosen) const {
+        return chosen != Library::Both && hasSharedLibrary() ? chosen : Library::Both;
+    }
     // Library-wide count of each MediaKind bit, in bit order (kMediaKindCount entries).
-    QVector<int> countMediaKinds() const;
+    QVector<int> countMediaKinds(Library library = Library::Both) const;
     int countAssetsForFilter(const CatalogFilter &filter) const;
     // newestAddedMs: the latest added time among the counted photos, 0 when there are none.
-    int countNewSince(const QString &sourceFilter, qint64 sinceEpochMs, qint64 *newestAddedMs = nullptr) const;
+    int countNewSince(const QString &sourceFilter, qint64 sinceEpochMs, qint64 *newestAddedMs = nullptr,
+                      Library library = Library::Both) const;
 
     // Albums & Shared Albums (F2.1 / F4.7)
-    QVector<AlbumInfo> listAlbums(const QString &sourceFilter = QString()) const;
+    // Counts and activity cover the library's photos only; Shared Albums always count all theirs.
+    QVector<AlbumInfo> listAlbums(const QString &sourceFilter = QString(), Library library = Library::Both) const;
     bool upsertAlbum(const AlbumInfo &album);
     bool replaceAlbumAssets(const QString &sourceId, const QString &albumId, const QStringList &assetIds);
 
     // Geospatial index (Map view)
-    int countGeoAssets() const;
-    QVector<GeoAsset> loadGeoAssets() const;
+    int countGeoAssets(Library library = Library::Both) const;
+    QVector<GeoAsset> loadGeoAssets(Library library = Library::Both) const;
     bool setAssetLocation(const QString &sourceId, const QString &assetId, double latitude, double longitude);
 
     // Info panel (F1.4): what the in-RAM LightAsset leaves out. Read on demand, off the GUI thread.

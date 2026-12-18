@@ -452,4 +452,9 @@ stepped sizes only while a zoom gesture or its animation runs. This keeps tiles 
 the extra memory of rounding up (about 38% more pixels in the case measured in #358). Keep the
 512 px cap for the next release, accepting that tiles drawn larger than that look soft.
 
+**Q40. Library switcher and the shared badge (#22)?** ✅ **Decided (2026-12-17):** The
+switcher is a dropdown on the sidebar's Library heading with Both Libraries, Personal
+Library and Shared Library, as in Photos on a Mac, and `Shift+L` cycles through them. Grid
+tiles get no badge for Shared Library photos for now, and no setting for one.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

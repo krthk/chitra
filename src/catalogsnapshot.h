@@ -115,8 +115,10 @@ inline qint64 recentlyAddedSinceMs(const QDate &today) {
     return today.addDays(-30).startOfDay().toMSecsSinceEpoch();
 }
 
-// The UI read filter (All/Favorites/media type/Recently Added/Edited/Album, and source).
+// The UI read filter (All/Favorites/media type/Recently Added/Edited/Album, and source),
+// within the library the user chose.
 struct CatalogFilter {
+    Library library = Library::Both;
     QString sourceId;
     bool favoritesOnly = false;
     int mediaKinds = 0; // non-zero: only assets with one of these MediaKind bits
@@ -126,9 +128,15 @@ struct CatalogFilter {
     QString albumId;
 
     bool isAlbum() const { return !albumId.isEmpty(); }
+    // The library this view's photos are held to. Shared Albums belong to neither one, so
+    // the choice doesn't reach into them.
+    Library viewLibrary() const {
+        const QString &source = isAlbum() ? albumSourceId : sourceId;
+        return source == QLatin1String("icloud_shared") ? Library::Both : library;
+    }
 
     bool operator==(const CatalogFilter &o) const {
-        return sourceId == o.sourceId && favoritesOnly == o.favoritesOnly
+        return library == o.library && sourceId == o.sourceId && favoritesOnly == o.favoritesOnly
             && mediaKinds == o.mediaKinds && addedSinceMs == o.addedSinceMs
             && editedOnly == o.editedOnly
             && albumSourceId == o.albumSourceId && albumId == o.albumId;
@@ -138,12 +146,15 @@ struct CatalogFilter {
 // Everything besides the grid rows that a catalog read refreshes, read on the loader
 // thread so the GUI never queries SQLite for them.
 struct CatalogCounts {
+    bool hasSharedLibrary = false; // any Shared Library photo: the switcher is offered
+    int wholeLibrary = 0;          // both libraries, whatever the filter's
+    // The rest follow the filter's library.
     int all = 0;
     int favorites = 0;
     int newSince = 0;
     qint64 newestAddedMs = 0; // latest added time among the newSince photos
     int geo = 0;
-    QVector<int> mediaKinds; // library-wide count per MediaKind bit, in bit order
+    QVector<int> mediaKinds; // count in every view per MediaKind bit, in bit order
     int recent = 0;          // Recently Added
     int edited = 0;
     QVector<SourceInfo> sources; // sidebar sources with live item counts

@@ -98,6 +98,24 @@
   "Photo not cached while offline.": "Фото не кэшировано для работы офлайн.",
   "Select a photo to see its details": "Выберите фото, чтобы увидеть подробности",
   "Shared Library": "Общая медиатека",
+  "Both Libraries": "Обе медиатеки",
+  "Show Both Libraries": "Показать обе медиатеки",
+  "Library to show": "Показываемая медиатека",
+  "No Shared Library photos here": "Здесь нет фото из общей медиатеки",
+  "No Personal Library photos here": "Здесь нет фото из личной медиатеки",
+  "Switch between both libraries, Personal and Shared": "Переключить: обе медиатеки, личная или общая",
+  "Adding %Ln files to your Personal Library": {
+    "one": "Добавление %Ln файла в личную медиатеку",
+    "few": "Добавление %Ln файлов в личную медиатеку",
+    "many": "Добавление %Ln файлов в личную медиатеку",
+    "other": "Добавление %Ln файлов в личную медиатеку"
+  },
+  "Adding %Ln files to “%1” in your Personal Library": {
+    "one": "Добавление %Ln файла в «%1» в личной медиатеке",
+    "few": "Добавление %Ln файлов в «%1» в личной медиатеке",
+    "many": "Добавление %Ln файлов в «%1» в личной медиатеке",
+    "other": "Добавление %Ln файлов в «%1» в личной медиатеке"
+  },
   "Show in Places": "Показать в «Местах»",
   "Show or hide photo info; hold to peek": "Показать или скрыть свойства фото; удерживайте для просмотра",
   "Size": "Размер",

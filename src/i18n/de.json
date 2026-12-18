@@ -137,6 +137,20 @@
   "Photo not cached while offline.": "Foto ist offline nicht im Cache.",
   "Select a photo to see its details": "Wähle ein Foto, um Details zu sehen",
   "Shared Library": "Geteilte Mediathek",
+  "Both Libraries": "Beide Mediatheken",
+  "Show Both Libraries": "Beide Mediatheken anzeigen",
+  "Library to show": "Angezeigte Mediathek",
+  "No Shared Library photos here": "Hier sind keine Fotos aus der geteilten Mediathek",
+  "No Personal Library photos here": "Hier sind keine Fotos aus der persönlichen Mediathek",
+  "Switch between both libraries, Personal and Shared": "Zwischen beiden Mediatheken, persönlicher und geteilter wechseln",
+  "Adding %Ln files to your Personal Library": {
+    "one": "%Ln Datei wird zu deiner persönlichen Mediathek hinzugefügt",
+    "other": "%Ln Dateien werden zu deiner persönlichen Mediathek hinzugefügt"
+  },
+  "Adding %Ln files to “%1” in your Personal Library": {
+    "one": "%Ln Datei wird zu „%1“ in deiner persönlichen Mediathek hinzugefügt",
+    "other": "%Ln Dateien werden zu „%1“ in deiner persönlichen Mediathek hinzugefügt"
+  },
   "Show in Places": "In „Orte“ zeigen",
   "Show or hide photo info; hold to peek": "Foto-Infos ein-/ausblenden; halten für Vorschau",
   "Size": "Größe",

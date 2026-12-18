@@ -18,6 +18,9 @@ enum AssetFlag : quint8 {
     FlagShared    = 1 << 4,
 };
 
+// The library switcher's choice (#22): the user's own library, the iCloud Shared Library, or both.
+enum class Library : quint8 { Both, Personal, Shared };
+
 enum class CacheTier {
     Thumb,
     Preview,

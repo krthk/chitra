@@ -24,6 +24,9 @@ Cached photos remain available offline.
   a switchable timeline scrubber rail that groups crowded years into decades,
   albums, folders, Shared Albums, and iCloud Shared Library support. The rail
   scrolls when even the decade groups cannot fit.
+- With an iCloud Shared Library, show both libraries, only the Personal Library or
+  only the Shared Library (the Library heading in the sidebar, or `Shift+L`). Every
+  view, album and count follows the choice, and Chitra remembers it.
 - Go straight to a date with `Ctrl+G`: type a year, a month or a day and land
   on the first photo from then.
 - Find Videos, Live Photos, Portraits, Panoramas, Time-lapse, Slo-mo, Bursts,
@@ -315,6 +318,7 @@ Press `?` in the app for shortcut help. Pinch on a trackpad or use `Ctrl`+wheel 
 | `Alt+←` / `Alt+→`, mouse back/forward buttons | Go back or forward, as in a browser: to the photo you opened Places from, the grid position you jumped away from, the album you left |
 | `I` | Show or hide photo info (hold to peek) |
 | `S` | Toggle sidebar |
+| `Shift+L` | Switch between both libraries, the Personal Library and the Shared Library (with an iCloud Shared Library) |
 | `Shift+S` | Slideshow from the current photo, in the view's order (`Esc` ends, `←` `→` step, `Space` pauses) |
 | `D` | Diagnostics and cache usage |
 | `Ctrl+,` | Preferences |

@@ -74,6 +74,7 @@ ApplicationWindow {
     readonly property bool headerControlFocused: syncHeaderControl.controlFocused || bannerActionBtn.activeFocus || newPhotosBadge.activeFocus
                                                  || demoSignInBtn.activeFocus
                                                  || activeFocusItem instanceof SidebarViewRow
+                                                 || activeFocusItem instanceof SidebarCombo
                                                  || scrubberRail.activeFocus
     function focusVisibleContent() {
         const target = gridArea && gridArea.visible && !backend.viewerOpen && !win.inMap
@@ -92,6 +93,7 @@ ApplicationWindow {
     }
     readonly property bool typing: dialogTyping || help.opened || photoContextMenu.opened || applicationMenu.opened
                                    || (albumSortCombo.popup && albumSortCombo.popup.visible)
+                                   || Boolean(librarySwitcherLoader.item && (librarySwitcherLoader.item as SidebarCombo).popup.visible)
                                    || Boolean(activeMapView && activeMapView.searchInputFocused)
 
     property bool applicationDialogFromMenu: false
@@ -149,6 +151,15 @@ ApplicationWindow {
         else
             backend.showSource("") // a new view opens at its newest photos
         gridList.positionViewAtBeginning()
+    }
+
+    // The library the photos on screen are held to: Shared Albums belong to neither one.
+    readonly property string viewLibrary: backend.activeView === "album" && backend.activeAlbumSourceId === "icloud_shared"
+                                          ? "both" : backend.library
+    function libraryName(key) {
+        const _lang = translator.language
+        return key === "personal" ? qsTr("Personal Library")
+             : key === "shared" ? qsTr("Shared Library") : qsTr("Both Libraries")
     }
 
     // Sidebar media types (Q28) in MediaKind bit order (catalogsnapshot.h): each row's
@@ -310,6 +321,119 @@ ApplicationWindow {
         MouseArea {
             anchors.fill: parent
             onClicked: viewRow.open()
+        }
+    }
+
+    // A compact dropdown in the sidebar: the library switcher and the album sort order.
+    component SidebarCombo: ComboBox {
+        id: combo
+        required property var options // [{ key, label }]
+        required property string currentKey
+        required property string optionPrefix // objectName of an option, less its key
+        signal chosen(string key)
+
+        Layout.fillWidth: true
+        implicitHeight: 26
+        font.pixelSize: 11
+        textRole: "label"
+        valueRole: "key"
+        model: options
+        currentIndex: Math.max(0, options.findIndex(o => o.key === currentKey))
+        onActivated: idx => {
+            if (idx >= 0 && idx < options.length)
+                chosen(options[idx].key)
+        }
+        Accessible.role: Accessible.ComboBox
+        // ComboBox opens on Space only. Return opens it too, on release: both its press and its
+        // release would close an open popup, so a press that chose an option mustn't reopen it.
+        property bool returnOpens: false
+        Keys.onPressed: event => {
+            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                returnOpens = !popup.visible
+        }
+        Keys.onReleased: event => {
+            if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && returnOpens) {
+                returnOpens = false
+                popup.open()
+                event.accepted = true
+            }
+        }
+        onActiveFocusChanged: if (activeFocus) win.revealSidebarItem(combo)
+
+        contentItem: Label {
+            leftPadding: combo.mirrored ? 20 : 8 // the arrow's side
+            rightPadding: combo.mirrored ? 8 : 20
+            text: combo.displayText
+            font.pixelSize: 11
+            color: theme.foreground
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+        }
+
+        indicator: Label {
+            anchors.right: parent.right
+            anchors.rightMargin: 6
+            anchors.verticalCenter: parent.verticalCenter
+            text: "▾"
+            font.pixelSize: 10
+            color: theme.colors.muted || theme.foreground
+        }
+
+        background: Rectangle {
+            implicitHeight: 26
+            radius: Math.min(4, theme.radius)
+            color: combo.hovered || combo.pressed
+                   ? theme.colors.selection
+                   : (theme.colors.lighter_background || theme.background)
+            border.width: 1
+            border.color: combo.activeFocus ? theme.accent : (theme.colors.selection || theme.foreground)
+        }
+
+        delegate: ItemDelegate {
+            id: comboOption
+            required property var modelData
+            required property int index
+            readonly property bool isCurrent: combo.currentKey === modelData.key
+            objectName: combo.optionPrefix + modelData.key
+            text: modelData.label
+            Accessible.name: text
+            width: ListView.view ? ListView.view.width : combo.width
+            height: 28
+            highlighted: combo.highlightedIndex === index
+            contentItem: Label {
+                text: comboOption.text
+                font.pixelSize: 11
+                font.bold: comboOption.isCurrent
+                color: comboOption.highlighted ? theme.accentForeground : theme.foreground
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+            }
+            background: Rectangle {
+                radius: Math.min(3, theme.radius)
+                color: comboOption.highlighted ? theme.accent
+                       : (comboOption.isCurrent ? theme.colors.selection : "transparent")
+            }
+        }
+
+        popup: Popup {
+            y: combo.height + 2
+            width: Math.max(combo.width, 148)
+            padding: 4
+            // Return and Space belong to the photos again once a choice is made or dismissed.
+            onClosed: if (combo.activeFocus) win.focusVisibleContent()
+            contentItem: ListView {
+                clip: true
+                implicitHeight: contentHeight
+                model: combo.popup.visible ? combo.delegateModel : null
+                currentIndex: combo.highlightedIndex
+                spacing: 1
+            }
+            background: Rectangle {
+                radius: Math.min(6, theme.radius)
+                color: theme.colors.lighter_background || theme.background
+                border.width: 1
+                border.color: theme.colors.selection || theme.foreground
+            }
         }
     }
 
@@ -548,6 +672,7 @@ ApplicationWindow {
         interval: 2000
         running: backend.hasUnseenNewPhotos && win.active && !backend.viewerOpen
                  && backend.activeView === "all" && backend.activeSourceId === ""
+                 && backend.library === "both" // one cutoff covers both: only a look at both counts
                  && !gridArea.isCompressedView && gridList.atYBeginning
         onTriggered: backend.markNewestSeen()
     }
@@ -594,6 +719,8 @@ ApplicationWindow {
     }
     // The demo (#178) has no iCloud library to refresh or pause.
     Shortcut { sequence: "R"; enabled: !win.typing && !backend.demoMode; onActivated: backend.refreshNow() }
+    // Places with the sidebar closed is the one view that doesn't name the library.
+    Shortcut { sequence: "Shift+L"; enabled: !win.typing && backend.hasSharedLibrary && !backend.slideshowRunning; onActivated: backend.cycleLibrary(win.inMap && !win.sidebarOpen) }
     Shortcut { sequence: "Shift+R"; enabled: !win.typing && !backend.demoMode; onActivated: backend.toggleSyncPaused() }
     // Adding photos to iCloud (F3.7, Q29). Each way in refuses with the reason when uploads are off.
     // Uploads go to the open album, otherwise the Library (Q29).
@@ -1465,12 +1592,33 @@ ApplicationWindow {
                             width: sidebarScroll.width
                             spacing: 4
 
-                            Label {
+                            RowLayout {
+                                Layout.fillWidth: true
                                 Layout.topMargin: 4
-                                text: qsTr("Library")
-                                font.pixelSize: 11
-                                font.bold: true
-                                color: theme.colors.muted || theme.foreground
+                                spacing: 6
+
+                                Label {
+                                    text: qsTr("Library")
+                                    font.pixelSize: 11
+                                    font.bold: true
+                                    color: theme.colors.muted || theme.foreground
+                                }
+
+                                // Both Libraries, Personal or Shared (Q40), for a catalog that has a Shared Library.
+                                Loader {
+                                    id: librarySwitcherLoader
+                                    Layout.fillWidth: true
+                                    active: backend.hasSharedLibrary
+                                    visible: active
+                                    sourceComponent: SidebarCombo {
+                                        objectName: "librarySwitcher"
+                                        optionPrefix: "library_"
+                                        options: ["both", "personal", "shared"].map(key => ({ key, label: win.libraryName(key) }))
+                                        currentKey: backend.library
+                                        onChosen: key => backend.library = key
+                                        Accessible.name: qsTr("Library to show")
+                                    }
+                                }
                             }
 
                             // All Photos item
@@ -1658,15 +1806,11 @@ ApplicationWindow {
                                     color: theme.colors.muted || theme.foreground
                                 }
 
-                                ComboBox {
+                                SidebarCombo {
                                     id: albumSortCombo
                                     objectName: "albumSortCombo"
-                                    Layout.fillWidth: true
-                                    implicitHeight: 26
-                                    font.pixelSize: 11
-                                    textRole: "label"
-                                    valueRole: "key"
-                                    readonly property var sortOptions: {
+                                    optionPrefix: "albumSortOption_"
+                                    options: {
                                         const _lang = translator.language
                                         return [
                                             { key: "recent", label: qsTr("Last Updated") },
@@ -1676,100 +1820,9 @@ ApplicationWindow {
                                             { key: "custom", label: qsTr("Apple Order") }
                                         ]
                                     }
-                                    model: sortOptions
-                                    currentIndex: {
-                                        const cur = backend.albumSortOrder
-                                        for (let i = 0; i < sortOptions.length; ++i) {
-                                            if (sortOptions[i].key === cur)
-                                                return i
-                                        }
-                                        return 0
-                                    }
-                                    onActivated: function(idx) {
-                                        if (idx >= 0 && idx < sortOptions.length)
-                                            backend.setAlbumSortOrder(sortOptions[idx].key)
-                                    }
-
-                                    Accessible.role: Accessible.ComboBox
+                                    currentKey: backend.albumSortOrder
+                                    onChosen: key => backend.setAlbumSortOrder(key)
                                     Accessible.name: qsTr("Sort albums")
-
-                                    contentItem: Label {
-                                        leftPadding: 8
-                                        rightPadding: 20
-                                        text: albumSortCombo.displayText
-                                        font.pixelSize: 11
-                                        color: theme.foreground
-                                        verticalAlignment: Text.AlignVCenter
-                                        elide: Text.ElideRight
-                                    }
-
-                                    indicator: Label {
-                                        anchors.right: parent.right
-                                        anchors.rightMargin: 6
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        text: "▾"
-                                        font.pixelSize: 10
-                                        color: theme.colors.muted || theme.foreground
-                                    }
-
-                                    background: Rectangle {
-                                        implicitHeight: 26
-                                        radius: Math.min(4, theme.radius)
-                                        color: albumSortCombo.hovered || albumSortCombo.pressed
-                                               ? theme.colors.selection
-                                               : (theme.colors.lighter_background || theme.background)
-                                        border.width: 1
-                                        border.color: albumSortCombo.activeFocus
-                                                      ? theme.accent
-                                                      : (theme.colors.selection || theme.foreground)
-                                    }
-
-                                    delegate: ItemDelegate {
-                                        id: sortItemDelegate
-                                        required property var modelData
-                                        required property int index
-                                        objectName: "albumSortOption_" + modelData.key
-                                        text: modelData.label
-                                        Accessible.name: text
-                                        width: ListView.view ? ListView.view.width : albumSortCombo.width
-                                        height: 28
-                                        highlighted: albumSortCombo.highlightedIndex === index
-                                        contentItem: Label {
-                                            text: sortItemDelegate.text
-                                            font.pixelSize: 11
-                                            font.bold: backend.albumSortOrder === sortItemDelegate.modelData.key
-                                            color: sortItemDelegate.highlighted ? theme.accentForeground : theme.foreground
-                                            verticalAlignment: Text.AlignVCenter
-                                            elide: Text.ElideRight
-                                        }
-                                        background: Rectangle {
-                                            radius: Math.min(3, theme.radius)
-                                            color: sortItemDelegate.highlighted
-                                                   ? theme.accent
-                                                   : (backend.albumSortOrder === sortItemDelegate.modelData.key
-                                                      ? theme.colors.selection
-                                                      : "transparent")
-                                        }
-                                    }
-
-                                    popup: Popup {
-                                        y: albumSortCombo.height + 2
-                                        width: Math.max(albumSortCombo.width, 148)
-                                        padding: 4
-                                        contentItem: ListView {
-                                            clip: true
-                                            implicitHeight: contentHeight
-                                            model: albumSortCombo.popup.visible ? albumSortCombo.delegateModel : null
-                                            currentIndex: albumSortCombo.highlightedIndex
-                                            spacing: 1
-                                        }
-                                        background: Rectangle {
-                                            radius: Math.min(6, theme.radius)
-                                            color: theme.colors.lighter_background || theme.background
-                                            border.width: 1
-                                            border.color: theme.colors.selection || theme.foreground
-                                        }
-                                    }
                                 }
                             }
 
@@ -2260,6 +2313,15 @@ ApplicationWindow {
                                         const _lang = translator.language
                                         return qsTr("%Ln photos", "", backend.totalCount)
                                     }
+                                    font.pixelSize: 13
+                                    color: theme.colors.muted || theme.foreground
+                                }
+
+                                // Never let one library pass for all the photos there are.
+                                Label {
+                                    objectName: "viewLibraryLabel"
+                                    visible: win.viewLibrary !== "both"
+                                    text: win.libraryName(win.viewLibrary)
                                     font.pixelSize: 13
                                     color: theme.colors.muted || theme.foreground
                                 }
@@ -4047,7 +4109,10 @@ ApplicationWindow {
                                 Label {
                                     Layout.fillWidth: true
                                     horizontalAlignment: Text.AlignHCenter
-                                    text: backend.activeView === "album" ? qsTr("No photos in this album")
+                                    wrapMode: Text.Wrap
+                                    text: win.viewLibrary === "shared" ? qsTr("No Shared Library photos here")
+                                          : win.viewLibrary === "personal" ? qsTr("No Personal Library photos here")
+                                          : backend.activeView === "album" ? qsTr("No photos in this album")
                                           : backend.activeView === "favorites" ? qsTr("No favorite photos yet")
                                           : backend.activeView === "recent" ? qsTr("No photos added in the last 30 days")
                                           : qsTr("No photos yet")
@@ -4092,6 +4157,15 @@ ApplicationWindow {
                                                     ? qsTr("Choose…")
                                                     : qsTr("Sign in to iCloud")))
                                         onClicked: win.openAuthentication()
+                                    }
+
+                                    PrimaryButton {
+                                        objectName: "emptyShowBothButton"
+                                        visible: win.viewLibrary !== "both"
+                                        text: qsTr("Show Both Libraries")
+                                        Keys.onReturnPressed: clicked()
+                                        Keys.onEnterPressed: clicked()
+                                        onClicked: backend.library = "both"
                                     }
 
                                     // Only on the signed-out start screen (#178): see Chitra first.
@@ -6057,7 +6131,7 @@ ApplicationWindow {
                     if (backend.thumbnailFiles > 0)
                         lines.push(qsTr("%1 thumbnails on disk; all %2 photos would take about %3 GB")
                             .arg(backend.thumbnailFiles.toLocaleString(loc, 'f', 0))
-                            .arg(Math.max(backend.allCount, backend.thumbnailFiles).toLocaleString(loc, 'f', 0))
+                            .arg(Math.max(backend.wholeLibraryCount, backend.thumbnailFiles).toLocaleString(loc, 'f', 0))
                             .arg((backend.thumbnailProjectedMb / 1024).toLocaleString(loc, 'f', 1)))
                     if (!isNaN(backend.thumbnailsKeptSince.getTime()))
                         lines.push(qsTr("Thumbnails from %1 on stay on disk; older ones download again when shown")
@@ -6328,6 +6402,7 @@ ApplicationWindow {
                             { keys: "1 / 2 / 3 / 4", action: qsTr("Switch Years / Months / Days / All Photos") },
                             { keys: "Ctrl+G", action: qsTr("Go to a date") },
                             { keys: "T", action: qsTr("Switch timeline style") },
+                            { keys: "Shift+L", action: qsTr("Switch between both libraries, Personal and Shared") },
                             { keys: "F", action: qsTr("Toggle favorite photo or video (when writes are enabled)") },
                             { keys: "Del / Backspace", action: qsTr("Delete photo or video (when writes are enabled)") },
                             { keys: "Ctrl+Shift+I / Ctrl+V", action: qsTr("Add photos to iCloud, or paste them (when writes are enabled)") },
@@ -6342,6 +6417,7 @@ ApplicationWindow {
                             { keys: "?", action: qsTr("Show or hide the shortcuts") },
                             { keys: "Q", action: qsTr("Quit") }
                         ].filter(row => !backend.demoMode || (row.keys !== "R" && row.keys !== "Shift+R"))
+                         .filter(row => backend.hasSharedLibrary || row.keys !== "Shift+L")
                         delegate: RowLayout {
                             required property var modelData
                             spacing: 20

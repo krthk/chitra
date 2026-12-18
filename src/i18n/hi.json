@@ -137,6 +137,20 @@
   "Photo not cached while offline.": "ऑफ़लाइन होने पर फ़ोटो कैश में नहीं है।",
   "Select a photo to see its details": "विवरण देखने के लिए कोई फ़ोटो चुनें",
   "Shared Library": "शेयर की गई लाइब्रेरी",
+  "Both Libraries": "दोनों लाइब्रेरी",
+  "Show Both Libraries": "दोनों लाइब्रेरी दिखाएँ",
+  "Library to show": "दिखाई जाने वाली लाइब्रेरी",
+  "No Shared Library photos here": "यहाँ शेयर की गई लाइब्रेरी की कोई फ़ोटो नहीं है",
+  "No Personal Library photos here": "यहाँ व्यक्तिगत लाइब्रेरी की कोई फ़ोटो नहीं है",
+  "Switch between both libraries, Personal and Shared": "दोनों, व्यक्तिगत और शेयर की गई लाइब्रेरी के बीच बदलें",
+  "Adding %Ln files to your Personal Library": {
+    "one": "आपकी व्यक्तिगत लाइब्रेरी में %Ln फ़ाइल जोड़ी जा रही है",
+    "other": "आपकी व्यक्तिगत लाइब्रेरी में %Ln फ़ाइलें जोड़ी जा रही हैं"
+  },
+  "Adding %Ln files to “%1” in your Personal Library": {
+    "one": "आपकी व्यक्तिगत लाइब्रेरी के “%1” में %Ln फ़ाइल जोड़ी जा रही है",
+    "other": "आपकी व्यक्तिगत लाइब्रेरी के “%1” में %Ln फ़ाइलें जोड़ी जा रही हैं"
+  },
   "Show in Places": "स्थान में दिखाएँ",
   "Show or hide photo info; hold to peek": "फ़ोटो जानकारी दिखाएँ या छिपाएँ; झाँकने के लिए दबाए रखें",
   "Size": "आकार",

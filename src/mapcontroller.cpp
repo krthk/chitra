@@ -360,7 +360,7 @@ void MapController::setBottomInset(double inset) {
     emit bottomInsetChanged();
 }
 
-void MapController::loadFromCatalog(bool autoFit) {
+void MapController::loadFromCatalog(bool autoFit, Library library) {
     const int gen = m_loadGen.fetch_add(1) + 1;
     if (!m_loading) {
         m_loading = true;
@@ -370,7 +370,7 @@ void MapController::loadFromCatalog(bool autoFit) {
         CatalogDb db(m_dbPath);
         QVector<GeoAsset> loaded;
         if (db.open())
-            loaded = db.loadGeoAssets();
+            loaded = db.loadGeoAssets(db.effectiveLibrary(library));
         applyLoadedAssets(std::move(loaded), autoFit);
         return;
     }
@@ -378,13 +378,13 @@ void MapController::loadFromCatalog(bool autoFit) {
     auto locker = std::make_shared<QEventLoopLocker>();
     QPointer<MapController> self(this);
     const QString dbPath = m_dbPath;
-    m_ioPool->start([self, locker, dbPath, autoFit, gen] {
+    m_ioPool->start([self, locker, dbPath, autoFit, library, gen] {
         if (!self || self->m_loadGen.load() != gen)
             return;
         CatalogDb db(dbPath);
         QVector<GeoAsset> loaded;
         if (db.open())
-            loaded = db.loadGeoAssets();
+            loaded = db.loadGeoAssets(db.effectiveLibrary(library));
         QMetaObject::invokeMethod(
             self.data(),
             [self, locker, loaded = std::move(loaded), autoFit, gen]() mutable {

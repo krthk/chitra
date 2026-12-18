@@ -607,14 +607,25 @@ void UploadController::onQueued(int requestId, bool ok, const QString &code, con
     for (int i = 0; i < ids.size() && i < files.size(); ++i)
         m_items.insert(ids.at(i), {files.at(i).path, hold ? QStringLiteral("held") : QStringLiteral("queued"), {}});
     update();
-    if (hold) {
-        m_held = ids;
-        QString unused;
-        const QString album = albumId.isEmpty() ? QString() : m_hooks.albumTitle(albumId, &unused);
-        setUndo(album.isEmpty() ? tr("Adding %Ln files to iCloud", "", int(ids.size()))
-                                : tr("Adding %Ln files to “%1”", "", int(ids.size())).arg(album));
-        m_undoTimer.start();
+    const bool outOfView = m_hooks.showsSharedLibraryOnly();
+    if (!hold && !outOfView)
+        return;
+    QString unused;
+    const QString album = albumId.isEmpty() ? QString() : m_hooks.albumTitle(albumId, &unused);
+    const int n = int(ids.size());
+    // Uploads go to the Personal Library (Q29). Say so where they won't show up (#22).
+    const QString text = outOfView
+        ? (album.isEmpty() ? tr("Adding %Ln files to your Personal Library", "", n)
+                           : tr("Adding %Ln files to “%1” in your Personal Library", "", n).arg(album))
+        : (album.isEmpty() ? tr("Adding %Ln files to iCloud", "", n)
+                           : tr("Adding %Ln files to “%1”", "", n).arg(album));
+    if (!hold) {
+        m_hooks.notice(text);
+        return;
     }
+    m_held = ids;
+    setUndo(text);
+    m_undoTimer.start();
 }
 
 void UploadController::onState(qint64 id, const QString &state, const QString &code, const QString &path) {

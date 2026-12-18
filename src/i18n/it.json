@@ -98,6 +98,22 @@
   "Photo not cached while offline.": "Foto non presente nella cache offline.",
   "Select a photo to see its details": "Seleziona una foto per vederne i dettagli",
   "Shared Library": "Libreria condivisa",
+  "Both Libraries": "Entrambe le librerie",
+  "Show Both Libraries": "Mostra entrambe le librerie",
+  "Library to show": "Libreria da mostrare",
+  "No Shared Library photos here": "Nessuna foto della libreria condivisa qui",
+  "No Personal Library photos here": "Nessuna foto della libreria personale qui",
+  "Switch between both libraries, Personal and Shared": "Passa tra entrambe le librerie, personale e condivisa",
+  "Adding %Ln files to your Personal Library": {
+    "one": "Aggiunta di %Ln file alla tua libreria personale",
+    "many": "Aggiunta di %Ln file alla tua libreria personale",
+    "other": "Aggiunta di %Ln file alla tua libreria personale"
+  },
+  "Adding %Ln files to “%1” in your Personal Library": {
+    "one": "Aggiunta di %Ln file a “%1” nella tua libreria personale",
+    "many": "Aggiunta di %Ln file a “%1” nella tua libreria personale",
+    "other": "Aggiunta di %Ln file a “%1” nella tua libreria personale"
+  },
   "Show in Places": "Mostra in Luoghi",
   "Show or hide photo info; hold to peek": "Mostra o nascondi info foto; tieni premuto per sbirciare",
   "Size": "Dimensione",

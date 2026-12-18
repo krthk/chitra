@@ -124,6 +124,18 @@
   "Photo not cached while offline.": "離線狀態下此照片未快取。",
   "Select a photo to see its details": "選取一張照片以檢視詳細資訊",
   "Shared Library": "共享圖庫",
+  "Both Libraries": "兩個圖庫",
+  "Show Both Libraries": "顯示兩個圖庫",
+  "Library to show": "要顯示的圖庫",
+  "No Shared Library photos here": "這裡沒有共享圖庫的照片",
+  "No Personal Library photos here": "這裡沒有個人圖庫的照片",
+  "Switch between both libraries, Personal and Shared": "在兩個圖庫、個人圖庫和共享圖庫之間切換",
+  "Adding %Ln files to your Personal Library": {
+    "other": "正在將 %Ln 個檔案加入個人圖庫"
+  },
+  "Adding %Ln files to “%1” in your Personal Library": {
+    "other": "正在將 %Ln 個檔案加入個人圖庫的「%1」"
+  },
   "Show in Places": "在「地點」中顯示",
   "Show or hide photo info; hold to peek": "顯示或隱藏照片資訊；按住即可速覽",
   "Size": "大小",

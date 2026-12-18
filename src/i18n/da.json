@@ -98,6 +98,20 @@
   "Photo not cached while offline.": "Fotoet er ikke cachet i offlinetilstand.",
   "Select a photo to see its details": "Vælg et foto for at se detaljerne",
   "Shared Library": "Delt bibliotek",
+  "Both Libraries": "Begge biblioteker",
+  "Show Both Libraries": "Vis begge biblioteker",
+  "Library to show": "Bibliotek, der vises",
+  "No Shared Library photos here": "Ingen fotos fra det delte bibliotek her",
+  "No Personal Library photos here": "Ingen fotos fra det personlige bibliotek her",
+  "Switch between both libraries, Personal and Shared": "Skift mellem begge biblioteker, personligt og delt",
+  "Adding %Ln files to your Personal Library": {
+    "one": "Tilføjer %Ln fil til dit personlige bibliotek",
+    "other": "Tilføjer %Ln filer til dit personlige bibliotek"
+  },
+  "Adding %Ln files to “%1” in your Personal Library": {
+    "one": "Tilføjer %Ln fil til “%1” i dit personlige bibliotek",
+    "other": "Tilføjer %Ln filer til “%1” i dit personlige bibliotek"
+  },
   "Show in Places": "Vis i Steder",
   "Show or hide photo info; hold to peek": "Vis eller skjul fotoinfo; hold nede for et hurtigt kig",
   "Size": "Størrelse",

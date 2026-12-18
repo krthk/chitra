@@ -59,7 +59,8 @@ public:
 
     void setHandler(Handler handler) { m_handler = std::move(handler); }
 
-    // recentSinceMs: Recently Added's cutoff, for its sidebar count.
+    // recentSinceMs: Recently Added's cutoff, for its sidebar count. The filter's library
+    // counts only while the catalog has a Shared Library (CatalogDb::effectiveLibrary).
     void startFullLoad(int generation, const CatalogFilter &filter, qint64 newCutoffMs, qint64 recentSinceMs);
     // base must be fully loaded; it is only read.
     void startUpdate(int generation, const CatalogFilter &filter, qint64 newCutoffMs, qint64 recentSinceMs,
@@ -67,7 +68,7 @@ public:
     // Reads the album list on its own thread and connection, so a full load's first
     // screen never waits for it (~115 ms at 300k photos and 100k album entries) and
     // grid updates during sync don't pay for it. Posts Albums; not tied to a view.
-    void startAlbumsRead();
+    void startAlbumsRead(Library library);
     // Work for older generations stops at its next row and posts nothing more.
     void cancelBefore(int generation) { m_minGeneration.store(generation); }
 
@@ -89,6 +90,7 @@ private:
     std::unique_ptr<CatalogDb> m_albumDb; // used only on the album pool thread
     QThreadPool m_albumPool;
     std::atomic<bool> m_albumsQueued{false};
+    std::atomic<Library> m_albumLibrary{Library::Both}; // the newest request's
     std::atomic<int> m_minGeneration{0};
     Handler m_handler;
     std::function<void()> m_afterFirstPart;

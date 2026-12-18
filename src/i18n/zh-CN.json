@@ -124,6 +124,18 @@
   "Photo not cached while offline.": "离线状态下此照片未缓存。",
   "Select a photo to see its details": "选择一张照片以查看详细信息",
   "Shared Library": "共享图库",
+  "Both Libraries": "两个图库",
+  "Show Both Libraries": "显示两个图库",
+  "Library to show": "要显示的图库",
+  "No Shared Library photos here": "此处没有共享图库中的照片",
+  "No Personal Library photos here": "此处没有个人图库中的照片",
+  "Switch between both libraries, Personal and Shared": "在两个图库、个人图库和共享图库之间切换",
+  "Adding %Ln files to your Personal Library": {
+    "other": "正在将 %Ln 个文件添加到个人图库"
+  },
+  "Adding %Ln files to “%1” in your Personal Library": {
+    "other": "正在将 %Ln 个文件添加到个人图库的“%1”"
+  },
   "Show in Places": "在“地点”中显示",
   "Show or hide photo info; hold to peek": "显示或隐藏照片信息；按住可速览",
   "Size": "大小",

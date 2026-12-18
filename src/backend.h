@@ -65,6 +65,7 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(QString activeView READ activeView NOTIFY viewChanged)
     Q_PROPERTY(QString activeSourceId READ activeSourceId NOTIFY viewChanged)
     Q_PROPERTY(QString activeAlbumId READ activeAlbumId NOTIFY viewChanged)
+    Q_PROPERTY(QString activeAlbumSourceId READ activeAlbumSourceId NOTIFY viewChanged)
     Q_PROPERTY(QString activeAlbumTitle READ activeAlbumTitle NOTIFY viewChanged)
     Q_PROPERTY(QVariantList sources READ sources NOTIFY sourcesChanged)
     Q_PROPERTY(QVariantList userAlbums READ userAlbums NOTIFY albumsChanged)
@@ -82,7 +83,14 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(bool canAlbums READ canAlbums NOTIFY capabilitiesChanged)
     Q_PROPERTY(QVariantList dateBuckets READ dateBuckets NOTIFY catalogUpdated)
     Q_PROPERTY(int totalCount READ totalCount NOTIFY catalogUpdated)
+    // The library switcher (#22): "both", "personal" or "shared". Every view but Shared
+    // Albums and every count follows it. Always "both", and not offered, without any
+    // iCloud Shared Library photo in the catalog.
+    Q_PROPERTY(QString library READ library WRITE setLibrary NOTIFY libraryChanged)
+    Q_PROPERTY(bool hasSharedLibrary READ hasSharedLibrary NOTIFY libraryChanged)
     Q_PROPERTY(int allCount READ allCount NOTIFY catalogUpdated)
+    // Photos in both libraries, whichever one is shown: what the cache holds thumbnails for.
+    Q_PROPERTY(int wholeLibraryCount READ wholeLibraryCount NOTIFY catalogUpdated)
     Q_PROPERTY(int favoritesCount READ favoritesCount NOTIFY catalogUpdated)
     Q_PROPERTY(int geoCount READ geoCount NOTIFY catalogUpdated)
     // Library-wide count per media type, in MediaKind bit order (catalogsnapshot.h).
@@ -223,6 +231,7 @@ public:
     QString activeView() const { return m_activeView; }
     QString activeSourceId() const { return m_activeSourceId; }
     QString activeAlbumId() const { return m_activeAlbumId; }
+    QString activeAlbumSourceId() const { return m_activeAlbumSourceId; }
     QString activeAlbumTitle() const { return m_activeAlbumTitle; }
     QVariantList sources() const { return m_sourcesList; }
     QVariantList userAlbums() const { return m_userAlbumsList; }
@@ -240,7 +249,14 @@ public:
     bool canAlbums() const { return syncCapabilities().albums; }
     QVariantList dateBuckets() const { return m_rowModel.dateBuckets(); }
     int totalCount() const { return m_rowModel.totalAssets(); }
+    QString library() const;
+    void setLibrary(const QString &key);
+    bool hasSharedLibrary() const { return m_hasSharedLibrary; }
+    // Shift+L: both, personal, shared, both. announce names the new one in a notice, for
+    // when nothing on screen does.
+    Q_INVOKABLE void cycleLibrary(bool announce);
     int allCount() const { return m_allCount; }
+    int wholeLibraryCount() const { return m_wholeLibraryCount; }
     int favoritesCount() const { return m_favoritesCount; }
     int geoCount() const { return m_geoCount; }
     QVariantList mediaKindCounts() const;
@@ -467,6 +483,7 @@ public:
 
 signals:
     void viewChanged();
+    void libraryChanged();
     void sourcesChanged();
     void albumsChanged();
     void albumSortOrderChanged();
@@ -680,7 +697,11 @@ private:
     QVariantList m_sharedAlbumsList;
     QString m_albumSortOrder = QStringLiteral("recent");
     QSet<QString> m_collapsedFolders;
+    Library m_library = Library::Both; // the user's choice, kept while there is no Shared Library
+    bool m_hasSharedLibrary = false;
+    void saveLibrary(Library library);
     int m_allCount = 0;
+    int m_wholeLibraryCount = 0;
     int m_favoritesCount = 0;
     int m_geoCount = 0;
     QVector<int> m_mediaKindCounts;
