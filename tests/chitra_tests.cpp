@@ -7480,30 +7480,44 @@ private slots:
         ViewportThumbFixture fx;
         QSemaphore entered, release;
         std::atomic<int> lookups{0};
+        std::atomic<bool> hold{true};
+        QThread *gui = QThread::currentThread();
         fx.opts.onViewportThumbLookup = [&] {
-            if (++lookups == 1) { // hold the first lookup until later viewports have been asked for
+            ++lookups;
+            if (hold && QThread::currentThread() != gui) { // keep a lookup in flight while later viewports are asked for
                 entered.release();
-                release.acquire();
+                release.tryAcquire(1, 10000);
             }
         };
         chitra::Backend backend(fx.opts, &fx.picker);
+        // Never leave the worker parked if an assertion below fails: ~Backend waits for it.
+        const auto unpark = qScopeGuard([&] { hold = false; release.release(); });
         QTRY_COMPARE(backend.authState(), QString("authenticated"));
         const int rows = backend.rowModel()->rowCount();
         QCOMPARE(rows, 12); // six days: a header and a photo row each, newest first
         backend.prioritizeViewport(0, 1);
-        entered.acquire();
+        QVERIFY(entered.tryAcquire(1, 10000));
         backend.prioritizeViewport(2, 3); // waits behind the running lookup ...
         backend.prioritizeViewport(rows - 2, rows - 1); // ... and is replaced before it starts
+        hold = false;
         release.release();
         QTRY_VERIFY(!fx.thumbRequests().isEmpty());
         // Only the last viewport (the oldest day, p1) went out; the first was dropped, the middle never looked up.
         QCOMPARE(fx.thumbRequests(), (QList<QStringList>{{"p1"}}));
         QCOMPARE(lookups.load(), 2);
-        // Leaving for the viewer drops a lookup in flight, so it requests nothing either.
+        // Opening the viewer drops a lookup in flight: hold one, open the viewer, release it.
+        // The next request (p1 again) is then the second thumbnail fetch the sidecar sees, so
+        // the held viewport's photos were never requested.
+        hold = true;
         backend.prioritizeViewport(0, 1);
-        backend.closeViewer();
+        QVERIFY(entered.tryAcquire(1, 10000));
         backend.openViewer(0);
-        QCOMPARE(fx.thumbRequests().size(), 1);
+        hold = false;
+        release.release();
+        QTRY_VERIFY(!backend.viewportLookupPending());
+        backend.prioritizeViewport(rows - 2, rows - 1);
+        QTRY_COMPARE(fx.thumbRequests().size(), 2);
+        QCOMPARE(fx.thumbRequests().last(), (QStringList{"p1"}));
     }
 
     void backendVideoAndLivePhotoViewerLifecycle() {

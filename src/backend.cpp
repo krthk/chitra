@@ -509,6 +509,7 @@ void Backend::initialize(bool autoStartICloud) {
         if (m_previews)
             m_previews->offline();
         appendDebugLog(QStringLiteral("iCloud downloads stopped."));
+        cancelActiveViewportThumbs(); // a lookup begun before sign-out must not queue work for the next session
         failPendingTransfersForSource(QStringLiteral("icloud"));
         failPendingTransfersForSource(QStringLiteral("icloud_shared"));
     });
