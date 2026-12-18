@@ -13774,6 +13774,56 @@ private slots:
         QCOMPARE(gridArea->property("computedColumns").toInt(), cols);
     }
 
+    void gridCtrlTouchpadZoomFollowsFingerTravel_data() {
+        QTest::addColumn<qreal>("scrollFactor");
+        QTest::newRow("no compositor scroll factor") << 0.0;
+        QTest::newRow("Hyprland scroll factor 0.4") << 0.4;
+    }
+
+    // #369: the same finger travel zooms by the same amount whatever touchpad scroll
+    // factor the compositor applied to the deltas before the app saw them.
+    void gridCtrlTouchpadZoomFollowsFingerTravel() {
+        QFETCH(qreal, scrollFactor);
+        UiHarness ui;
+        ui.hyprlandTouchpadScrollFactor = scrollFactor;
+        QVERIFY(ui.init("grid-ctrl-swipe-finger-travel", "en", false, seedMultiYearCatalog));
+        auto *gridArea = named(ui.root, "gridArea");
+        QVERIFY(gridArea);
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0") != nullptr);
+        QTRY_VERIFY(!gridArea->property("zoomBusy").toBool());
+        const auto drawnWidth = [&] {
+            QQuickItem *tile = ui.visibleTile("icloud|2026-12-0");
+            return tile ? tile->mapRectToScene(QRectF(0, 0, tile->width(), tile->height())).width() : 0.0;
+        };
+        const qreal before = drawnWidth();
+        QVERIFY(before > 0);
+        const QPointF center = gridArea->mapToScene(QPointF(gridArea->width() * 0.45, gridArea->height() * 0.45));
+        const QPointF globalCenter = ui.window->mapToGlobal(center);
+        // 150 px of finger travel towards larger tiles, as 30 events. The compositor
+        // delivers that travel multiplied by its scroll factor.
+        const int fingerPx = 150;
+        const int events = 30;
+        const int delivered = qRound(fingerPx * (scrollFactor > 0 ? scrollFactor : 1.0) / events);
+        QCOMPARE(qreal(delivered * events), fingerPx * (scrollFactor > 0 ? scrollFactor : 1.0));
+        for (int i = 0; i < events; ++i) {
+            QWheelEvent event(center, globalCenter, QPoint(0, delivered), QPoint(0, delivered * 12), Qt::NoButton,
+                              Qt::ControlModifier, Qt::ScrollUpdate, false, Qt::MouseEventNotSynthesized,
+                              waylandSeatDevice());
+            event.setTimestamp(QTest::lastMouseTimestamp += 8);
+            QCoreApplication::sendEvent(ui.window, &event);
+        }
+        // Before the fingers lift: the drawn tiles have grown by e^(travel * gain).
+        const qreal ratio = drawnWidth() / before;
+        const qreal expected = std::exp(fingerPx * 0.002);
+        QVERIFY2(qAbs(ratio - expected) < 0.04 * expected,
+                 qPrintable(QString("150 px of finger travel drew tiles %1x, expected %2x").arg(ratio).arg(expected)));
+        QWheelEvent end(center, globalCenter, QPoint(), QPoint(), Qt::NoButton, Qt::ControlModifier, Qt::ScrollEnd,
+                        false, Qt::MouseEventNotSynthesized, waylandSeatDevice());
+        end.setTimestamp(QTest::lastMouseTimestamp += 8);
+        QCoreApplication::sendEvent(ui.window, &end);
+        QTRY_VERIFY(!gridArea->property("zoomBusy").toBool());
+    }
+
     // #369: one Ctrl+two-finger swipe crosses at most one view, even when the fingers rest
     // (or a slow frame lands) between its events. A 120 ms pause used to end the gesture,
     // so the rest of the swipe crossed again, from Days through Months into Years.
