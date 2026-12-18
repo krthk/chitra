@@ -16,7 +16,7 @@
 namespace chitra {
 
 // Sync Protocol version this UI speaks (docs/sync-protocol.md).
-inline constexpr int kSyncProtocolVersion = 9;
+inline constexpr int kSyncProtocolVersion = 10;
 
 // The iCloud writes the sidecar says the UI may offer right now (`capabilities` event).
 // Everything is off until a v2 sidecar says otherwise, and again whenever it stops.
@@ -71,6 +71,9 @@ public:
     void signOut();
     // Answers `account_mismatch`: replace the other account's library with the new one's.
     void clearLibrary();
+    // Follow the `count` deletions the mass-delete guard holds (v10); the sidecar refuses and
+    // asks again if it holds another number by now.
+    void applyDeletions(int count);
 
     void refresh();
     // Pause Sync: while paused, refresh() never starts a catalog sync, and pausing stops a
@@ -110,6 +113,8 @@ signals:
     // Nothing requested so far will arrive: the sidecar stopped or the user signed out.
     void workStopped();
     void libraryCleared();
+    // The mass-delete guard holds this many deletions; notify: ask the user (again).
+    void deletionsHeld(int count, bool notify);
     void albumsChanged();
     void capabilitiesChanged();
     void favoriteFinished(bool ok);

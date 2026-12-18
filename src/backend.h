@@ -140,6 +140,8 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(int syncTotal READ syncTotal NOTIFY syncChanged)
     Q_PROPERTY(bool syncBusy READ syncBusy NOTIFY syncChanged)
     Q_PROPERTY(bool syncPaused READ syncPaused NOTIFY syncChanged)
+    // Deletions the mass-delete guard holds for the user to decide on; 0 once ignored (F2.14).
+    Q_PROPERTY(int heldDeletions READ heldDeletions NOTIFY heldDeletionsChanged)
     Q_PROPERTY(QString appVersion READ appVersion CONSTANT)
     Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY noticeChanged)
     Q_PROPERTY(QString noticeMessage READ noticeMessage NOTIFY noticeChanged)
@@ -320,6 +322,7 @@ public:
             || m_syncPhase == QLatin1String("scanning");
     }
     bool syncPaused() const { return m_syncPaused; }
+    int heldDeletions() const { return m_heldDeletionsIgnored ? 0 : m_heldDeletions; }
     QString appVersion() const;
     QString errorMessage() const { return m_errorMessage; }
     QString noticeMessage() const { return m_noticeMessage; }
@@ -488,6 +491,10 @@ public:
     Q_INVOKABLE void leaveSampleLibrary();
     // authState "account_mismatch": the user gives up the old account's library.
     Q_INVOKABLE void clearLibrary();
+    // The mass-delete guard's banner. Ignoring lasts until the held set grows or Chitra restarts;
+    // setView("deletions") shows the photos.
+    Q_INVOKABLE void applyHeldDeletions();
+    Q_INVOKABLE void ignoreHeldDeletions();
     Q_INVOKABLE void clearOriginalsCache();
     // Re-reads cache disk use off the GUI thread; cacheChanged follows.
     Q_INVOKABLE void refreshCacheStats();
@@ -521,6 +528,7 @@ signals:
     void favoriteChanged();
     void deleteChanged();
     void syncChanged();
+    void heldDeletionsChanged();
     void noticeChanged();
     void debugLogChanged();
     void cacheChanged();
@@ -649,6 +657,7 @@ private:
     void failUnavailableDownloads();
     QString unavailableDownloadReason(CacheTier tier) const;
     void setViewerImageError(const QString &error);
+    void setHeldDeletions(int count, bool ignored);
     void endSlideshow();
     void showExportMessage(const QString &msg);
     bool canDownload() const;
@@ -804,6 +813,8 @@ private:
     int m_syncSynced = 0;
     int m_syncTotal = 0;
     bool m_syncPaused = false;
+    int m_heldDeletions = 0;
+    bool m_heldDeletionsIgnored = false;
 
     QString m_errorMessage;
     bool m_errorFromICloud = false;

@@ -98,6 +98,7 @@ verified CC0 1.0 with stripped upstream EXIF and checked by
 ./bin/qa shot --view viewer --view info --view map      # multiple views in one run
 ./bin/qa shot --view grid --auth paused --theme dark    # simulate paused / attention / offline sync states
 ./bin/qa shot --view grid --lang ar --theme light       # RTL / Danish visual review
+./bin/qa shot --view deletions --theme both             # the mass-delete guard's banner
 ./bin/qa shot --docs                                    # regenerate docs/screenshot*.png and social-preview.png
 ```
 

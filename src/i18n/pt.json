@@ -301,6 +301,16 @@
   "iCloud status: %1": "Estado de iCloud: %1",
   "Your iCloud session expired. Sign in again to reconnect.": "A sua sessão de iCloud expirou. Inicie sessão novamente para voltar a ligar.",
   "Library updates will stay paused.": "As atualizações da fototeca permanecerão pausadas.",
+  "Review": "Rever",
+  "Apply": "Aplicar",
+  "Ignore for now": "Ignorar por agora",
+  "Reported as deleted": "Comunicadas como apagadas",
+  "No deletions to review": "Não há eliminações para rever",
+  "iCloud reports %Ln deletions. The photos stay in Chitra until you apply them.": {
+    "one": "O iCloud comunica %Ln eliminação. A fotografia permanece no Chitra até a aplicar.",
+    "many": "O iCloud comunica %Ln de eliminações. As fotografias permanecem no Chitra até as aplicar.",
+    "other": "O iCloud comunica %Ln eliminações. As fotografias permanecem no Chitra até as aplicar."
+  },
   "iCloud is offline or signed out.": "iCloud está offline ou sem sessão iniciada.",
   "iCloud needs attention": "iCloud requer atenção",
   "iCloud activity": "Atividade de iCloud",

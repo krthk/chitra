@@ -49,7 +49,8 @@ namespace {
 
 // Views whose sidebar counts cover the whole library rather than the active source.
 bool isLibraryWideView(const QString &view) {
-    return mediaKindForView(view) != 0 || view == QLatin1String("recent") || view == QLatin1String("edited");
+    return mediaKindForView(view) != 0 || view == QLatin1String("recent") || view == QLatin1String("edited")
+        || view == QLatin1String("deletions");
 }
 
 QString redactLogLine(QString line) {
@@ -546,6 +547,9 @@ void Backend::initialize(bool autoStartICloud) {
         failPendingTransfersForSource(QStringLiteral("icloud_shared"));
     });
     connect(m_icloudSource.get(), &ICloudSource::libraryCleared, this, &Backend::onLibraryCleared);
+    connect(m_icloudSource.get(), &ICloudSource::deletionsHeld, this, [this](int count, bool notify) {
+        setHeldDeletions(count, m_heldDeletionsIgnored && !notify);
+    });
     connect(m_icloudSource.get(), &ICloudSource::albumsChanged, this, [this] {
         if (m_loader)
             m_loader->startAlbumsRead(m_library);
@@ -1010,6 +1014,7 @@ CatalogFilter Backend::currentFilter() const {
     if (m_activeView == QLatin1String("recent"))
         f.addedSinceMs = m_recentSinceMs;
     f.editedOnly = (m_activeView == QLatin1String("edited"));
+    f.heldDeletionsOnly = (m_activeView == QLatin1String("deletions"));
     if (m_activeView == QLatin1String("album")) {
         f.albumSourceId = m_activeAlbumSourceId;
         f.albumId = m_activeAlbumId;
@@ -1963,7 +1968,7 @@ void Backend::setView(const QString &view) {
         return;
     }
     const bool known = view == QLatin1String("favorites") || view == QLatin1String("recent")
-        || view == QLatin1String("edited") || mediaKindForView(view) != 0;
+        || view == QLatin1String("edited") || view == QLatin1String("deletions") || mediaKindForView(view) != 0;
     const QString normalized = known ? view : QStringLiteral("all");
     // Media types, Recently Added and Edited span the whole library, like their sidebar
     // counts, so they drop a source.
@@ -4167,7 +4172,32 @@ void Backend::clearLibrary() {
         m_icloudSource->clearLibrary();
 }
 
+void Backend::setHeldDeletions(int count, bool ignored) {
+    const int before = heldDeletions();
+    m_heldDeletions = count;
+    m_heldDeletionsIgnored = ignored && count > 0;
+    if (heldDeletions() == before)
+        return;
+    // Decided: the review has nothing left to show, or nothing left to decide.
+    if (heldDeletions() == 0 && m_activeView == QLatin1String("deletions"))
+        setView(QStringLiteral("all"));
+    emit heldDeletionsChanged();
+}
+
+void Backend::applyHeldDeletions() {
+    if (!m_icloudSource || heldDeletions() == 0)
+        return;
+    // Answered: catalog_batch refreshes the grid, and the sidecar asks again if it can't.
+    m_icloudSource->applyDeletions(m_heldDeletions);
+    setHeldDeletions(m_heldDeletions, true);
+}
+
+void Backend::ignoreHeldDeletions() {
+    setHeldDeletions(m_heldDeletions, true);
+}
+
 void Backend::onLibraryCleared() {
+    setHeldDeletions(0, false);
     // Nothing of the old library may stay reachable: views, history, details or pixels.
     if (m_favoriteAsset.isValid())
         clearFavoriteWrite();

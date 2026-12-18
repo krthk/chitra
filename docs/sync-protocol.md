@@ -1,4 +1,4 @@
-# Sync Protocol v9 (`chitra` ↔ `chitra-sync`)
+# Sync Protocol v10 (`chitra` ↔ `chitra-sync`)
 
 The contract between the UI process (`chitra`, `src/syncbridge.cpp`) and the sidecar
 (`chitra-sync serve`, `sync/src/chitra_sync/server.py`). The UI never talks to Apple;
@@ -28,6 +28,7 @@ the sidecar's scale behaviour are in [architecture.md §6](architecture.md#6-sid
 | 7 | `delete_asset`; correlated `delete_result`; `canDelete` capability |
 | 8 | `upload`, `upload_release`, `upload_retry`, `upload_discard`; `upload_queued`, `upload_state`; `canUpload` capability |
 | 9 | `libraries_open` |
+| 10 | `deletions_apply`; `deletions_held` |
 
 Versions only **add** commands, events and fields. Both ends ignore events, commands'
 extra fields and event fields they don't know, so either side can be older:
@@ -40,9 +41,9 @@ extra fields and event fields they don't know, so either side can be older:
 
 A change that would break an older peer (renaming or removing anything, changing a
 field's meaning) needs a new major design, not a version bump. Any change here must also
-update both ends' contract tests: `AccountMismatchTests` in `sync/tests/test_accounts.py`, `FavoriteWritesTests` in `sync/tests/test_writes.py`, `UploadQueueTests` in `sync/tests/test_uploads.py`, `SyncProtocolV2Tests` and `SyncPauseTests` in
+update both ends' contract tests: `AccountMismatchTests` in `sync/tests/test_accounts.py`, `FavoriteWritesTests` in `sync/tests/test_writes.py`, `UploadQueueTests` in `sync/tests/test_uploads.py`, `DecisionTests` in `sync/tests/test_mass_delete.py`, `SyncProtocolV2Tests` and `SyncPauseTests` in
 `sync/tests/test_server.py`, and `syncProtocolV2CapabilitiesComeFromTheSidecar`,
-`pauseSyncStopsCatalogSyncAndSurvivesRestart`, `pausedFocusOpensTheLibrariesButNeverSyncs` and `uploadsShowAtOnceWaitForUndoAndRetryFailures` in
+`pauseSyncStopsCatalogSyncAndSurvivesRestart`, `pausedFocusOpensTheLibrariesButNeverSyncs`, `heldDeletionsAreAskedAboutUntilDecided` and `uploadsShowAtOnceWaitForUndoAndRetryFailures` in
 `tests/chitra_tests.cpp`, and `favoritePhotoAndVideoWriteAndRollback`, `otherAccountKeepsOrClearsTheLibrary`
 and `uploadDropPasteImportAndUndoInTheWindow` in `tests/qa_ui_tests.cpp`.
 
@@ -92,6 +93,7 @@ returns; pending lookups are coalesced rather than spawning unbounded workers.
 | `cancel_fetches` | `tier`, `asset_ids` | Drop queued downloads the UI no longer needs |
 | `set_favorite` | `source_id`: `icloud`, `asset_id`, `favorite` (bool) | v5. Favorite/unfavorite one photo or video; see write rules below |
 | `delete_asset` | `source_id`: `icloud`, `asset_id` | v7. Soft-delete one photo or video to iCloud Recently Deleted (`CPLAsset.isDeleted = 1`, never expunged) |
+| `deletions_apply` | `count` (int) | v10. Follow the deletions the mass-delete guard holds. If another number than `count` is held by now, nothing is applied and `deletions_held` asks again. Changes only the catalog, so it works signed out; see [Held deletions](#held-deletions-v10) |
 | `album_create` | `title` (non-blank, no control characters, at most 4096 bytes) | v8. Create a user album at the top of the Personal library (needs `canAlbums`). Replies `album_created` |
 | `upload` | `files` (each: `path`, and optional ints `capture_ms`, `tz_offset_sec`, `width`, `height`), `hold` (bool), optional `album_id` | v8. Queue files for upload to the Personal library, and into a user album with `album_id` (needs `canAlbums`); see [Uploads](#uploads-v8). Replies `upload_queued` |
 | `upload_release` | `upload_ids` | v8. The Undo window closed: held files may upload |
@@ -144,6 +146,7 @@ requests, and stops requesting further batches while hidden, paused or offline.
 | `auth_state` | `state`: `authenticated` \| `needs_login` \| `needs_2fa` \| `adp_blocked` \| `session_expired` \| `offline` \| `account_mismatch` \| `clearing_library` (both v6), `apple_id`, `hint`, `hint_code` (optional) | Session state for the sign-in, 2FA and status UI. `authenticated` makes the UI start an incremental sync. `session_expired` and `adp_blocked` come only from the session that is current: a request refused under a session that a newer sign-in has since replaced reports nothing. Its sync reports no other failure either (an `error` event), and a sync running when a sign-in lands runs again under the new session, its download is queued again, its upload stays queued, and its write fails with its usual code. When `hint_code` is one of `adp_blocked`, `adp_web_access`, `credentials_required`, `enter_2fa_code` or `sign_in_first`, the UI translates it locally and falls back to `hint` otherwise |
 | `sync_progress` | `zone`, `synced`, `total`, `phase`: `crawl` \| `changes` \| `albums` \| `idle` | Status-bar progress, throttled. `idle` ends a sync, including one that failed |
 | `catalog_batch` | `inserted`, `updated`, `deleted` | Committed catalog changes: a reload signal, coalesced to at most one per second (architecture.md §6). With `deleted` > 0 the UI rereads the whole view, since a new row may reuse a deleted row's rowid |
+| `deletions_held` | `count`, `notify` (bool) | v10. The mass-delete guard holds `count` deletions; 0 when none are left. With `notify` the UI asks the user, even after Ignore: sent so after `hello`, when deletions joined the set, and when `deletions_apply` was refused. Without it the set shrank |
 | `library_cleared` | — | v6. Every iCloud row and cached file of the old account is gone; drop what is in memory and reload. Sent before `authenticated` |
 | `albums_updated` | — | Album metadata or membership changed. Initial/full sync publishes user album/folder and Shared Album titles before photo crawling; counts, members and covers may still be incomplete |
 | `asset_ready` | `source_id`, `asset_id`, `tier`, `cache_key`, `rel_path` | A download is in the cache at `rel_path` (relative to the cache root; the UI rejects paths that escape it) |
@@ -206,6 +209,32 @@ How the UI uses it (`ICloudSource::capabilities()`, `Backend.canFavorite` … `c
 - Write actions (buttons, shortcuts, menu items) bind their enabled state to these
   properties instead of hard-coding it. The sidecar still re-checks each write command
   itself; capabilities decide what the UI offers, not what is safe to execute.
+
+## Held deletions (v10)
+
+A sync bug or an API change that reports every photo as deleted must not take the library
+down. When one sync reports more than max(500, 5% of the library) deletions, soft or
+permanent, the sidecar applies none of them and everything else as usual.
+
+- **Recorded first.** A deletion iCloud reports for a live photo goes to
+  `pending_deletions` (migration 014), in a transaction that precedes saving the sync position
+  past it. The photo stays live. So the position advances normally, and a deletion is neither
+  lost nor read twice, wherever a crash or restart falls.
+- **Decided once.** When a sync has read every zone to its end, `settle_deletions()` in `db.py`
+  applies all recorded deletions or marks them held. Deletions of a sync that was cut short
+  (paused, offline, a failed zone, a crash) stay recorded and count with those of the sync that
+  finishes, so a wave split into pages, zones or several attempts still counts as one.
+- **While some are held**, later deletions join them, whatever their number. A photo iCloud
+  reports live again leaves the set.
+- **The user's own.** A `delete_asset` that iCloud confirmed marks its photo at once and is
+  never counted.
+- **Apply** (`deletions_apply`) follows exactly the held set. Cut short, the rest stays held.
+- **Ignore for now** is the UI's alone: it hides the banner until `notify`, so until the set
+  grows or Chitra starts again.
+
+`_mark_deleted()` is the only code that turns a live photo into a deleted one: from
+`settle_deletions()`, `deletions_apply` and a confirmed `delete_asset`. A new source of
+deletions calls `record_deletions()` during a sync instead of writing `is_deleted`.
 
 ## Favorite feedback and recovery (v5)
 

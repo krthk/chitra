@@ -241,6 +241,14 @@
   "iCloud status: %1": "iCloudステータス: %1",
   "Your iCloud session expired. Sign in again to reconnect.": "iCloudセッションの有効期限が切れました。再接続するにはもう一度サインインしてください。",
   "Library updates will stay paused.": "ライブラリの更新は一時停止のまま維持されます。",
+  "Review": "確認",
+  "Apply": "適用",
+  "Ignore for now": "今は無視",
+  "Reported as deleted": "削除の報告あり",
+  "No deletions to review": "確認する削除はありません",
+  "iCloud reports %Ln deletions. The photos stay in Chitra until you apply them.": {
+    "other": "iCloudから%Ln件の削除が報告されています。適用するまで写真はChitraに残ります。"
+  },
   "iCloud is offline or signed out.": "iCloudはオフラインまたはサインアウト状態です。",
   "iCloud needs attention": "iCloudの確認が必要です",
   "iCloud activity": "iCloudアクティビティ",

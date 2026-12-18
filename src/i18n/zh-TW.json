@@ -269,6 +269,14 @@
   "iCloud status: %1": "iCloud 狀態：%1",
   "Your iCloud session expired. Sign in again to reconnect.": "您的 iCloud 工作階段已過期。請重新登入以重新連線。",
   "Library updates will stay paused.": "圖庫更新將維持暫停。",
+  "Review": "檢視",
+  "Apply": "套用",
+  "Ignore for now": "暫時忽略",
+  "Reported as deleted": "回報為已刪除",
+  "No deletions to review": "沒有要檢視的刪除項目",
+  "iCloud reports %Ln deletions. The photos stay in Chitra until you apply them.": {
+    "other": "iCloud 回報了 %Ln 項刪除。在你套用之前，照片會保留在 Chitra 中。"
+  },
   "iCloud is offline or signed out.": "iCloud 已離線或已登出。",
   "iCloud needs attention": "iCloud 需要處理",
   "iCloud activity": "iCloud 活動",
