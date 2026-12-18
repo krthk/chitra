@@ -225,7 +225,9 @@ Rules that keep this cheap and honest:
 - **No wall-clock assertions in correctness tests**, beyond generous guards against
   algorithmic blowups in Release builds. Performance is the bench's job, where load is
   controlled. Counts that depend on thread scheduling need a bound between the healthy
-  and the broken regime, not at the typical value. Never add automatic retries to
+  and the broken regime, not at the typical value. A test that reads what a background
+  thread or another process did first waits for it to catch up (an empty queue, a marker
+  command), or turns that work off. Never add automatic retries to
   tests or QA checks: they hide real races.
 - **Report what a failed check observed, not a guess at its cause.** "Terminated by
   SIGTERM" or "timed out during setup" is an observation; calling it an infrastructure

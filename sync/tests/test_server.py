@@ -507,6 +507,9 @@ class SyncServerTests(unittest.TestCase):
                 save_apple_id_fn=lambda _: True,
             )
 
+            # Every download and lookup here is the test's own: thumbnails the syncs queue would
+            # race it for the one failing download and add their lookups to the count.
+            srv._queue_fetches = lambda **_kwargs: None
             try:
                 srv.handle_command({"id": 1, "cmd": "hello", "protocol": 1})
                 srv._do_auth_resume("alice@example.com")
