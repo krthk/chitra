@@ -1069,6 +1069,25 @@ bool isThumbCancel(const QJsonObject &cmd) {
     return cmd.value("cmd").toString() == "cancel_fetches" && cmd.value("tier").toString() == "thumb";
 }
 
+// The recorder's log once it has caught up with the app: every command sent before this call,
+// then one marker, a fetch for `markerId` alone (a photo without a thumbnail that nothing
+// else asks for by itself). The recorder is another process, so a command the app has just
+// sent may not be in its log yet; it logs in order. Empty on a timeout.
+QList<QJsonObject> caughtUpCommands(chitra::Backend *backend, const QString &sidecar, const QString &markerId) {
+    const qsizetype from = recordedCommands(sidecar).size(); // past any earlier marker, which was waited for
+    QList<QJsonObject> caughtUp;
+    backend->requestMapThumbnails({"icloud|" + markerId});
+    (void)QTest::qWaitFor([&] {
+        const QList<QJsonObject> cmds = recordedCommands(sidecar);
+        for (qsizetype i = from; i < cmds.size(); ++i) {
+            if (isThumbFetch(cmds.at(i), "high") && cmds.at(i).value("asset_ids").toArray() == QJsonArray{markerId})
+                caughtUp = cmds.first(i + 1);
+        }
+        return !caughtUp.isEmpty();
+    });
+    return caughtUp;
+}
+
 // F0.8c fixture: 4 iCloud photos from Nov 2026 (green cached thumbnails) and 4 from
 // Jun 2015 (blue cached thumbnails), with a tiny thumbnail cap in settings.ini. The cap
 // is applied here, before the window exists, so 2015's thumbnails are already gone
@@ -5425,7 +5444,7 @@ private slots:
         QVERIFY(saveSolidPng(red, QColor("#d02040")));
         QVERIFY(writeFile(broken, "broken thumbnail"));
         const QByteArray script = QByteArray(
-            "#!/usr/bin/env python3\nimport json, os, shutil, sys, time\nfrom pathlib import Path\n"
+            "#!/usr/bin/env python3\nimport json, os, shutil, sys, threading, time\nfrom pathlib import Path\n"
             "args=sys.argv[1:]\ncache=Path(args[args.index('--cache-dir')+1])\n"
             "red, broken, repair = ") + QStringLiteral("'%1', '%2', '%3'\n").arg(red, broken, repair).toUtf8() + QByteArray(
             "def send(aid, pixels):\n"
@@ -5435,16 +5454,23 @@ private slots:
             "    shutil.copy(pixels,str(target)+'.tmp')\n"
             "    os.replace(str(target)+'.tmp',target)\n"
             "    print(json.dumps({'event':'asset_ready','asset_id':aid,'tier':'thumb','rel_path':rel,'cache_key':'t-'+aid}),flush=True)\n"
+            // Keeps reading while it waits: tiles ask one by one, in any order.
+            "lock, unrepaired = threading.Lock(), []\n"
+            "def mend():\n"
+            "    while not os.path.exists(repair): time.sleep(0.01)\n"
+            "    with lock:\n"
+            "        for aid in unrepaired: send(aid, red)\n"
+            "threading.Thread(target=mend, daemon=True).start()\n"
             "for line in sys.stdin:\n"
             "    msg=json.loads(line)\n"
             "    if msg.get('cmd')=='auth_resume':\n"
             "        print(json.dumps({'event':'auth_state','state':'authenticated'}),flush=True)\n"
             "    elif msg.get('cmd')=='fetch_assets' and msg.get('tier')=='thumb':\n"
-            "        ids=msg.get('asset_ids',[])\n"
-            "        if not os.path.exists(repair):\n"
-            "            for aid in ids: send(aid, broken)\n"
-            "            while not os.path.exists(repair): time.sleep(0.01)\n"
-            "        for aid in ids: send(aid, red)\n"
+            "        with lock:\n"
+            "            for aid in msg.get('asset_ids',[]):\n"
+            "                repaired=os.path.exists(repair)\n"
+            "                send(aid, red if repaired else broken)\n"
+            "                if not repaired: unrepaired.append(aid)\n"
             "    elif msg.get('cmd')=='shutdown': break\n");
         QVERIFY(writeFile(mock, script));
         QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
@@ -8055,7 +8081,10 @@ private slots:
         QTRY_VERIFY(!timer->property("running").toBool());
         // The view at rest is prioritized.
         QTRY_VERIFY(highFetches(recordedCommands(sidecar).mid(duringEnd)) > 0);
-        const QList<QJsonObject> all = recordedCommands(sidecar);
+        QList<QJsonObject> all = caughtUpCommands(ui.backend.get(), sidecar, "2025-12-0");
+        QVERIFY(!all.isEmpty());
+        const int settled = int(all.size());
+        all.removeLast(); // the marker
         struct Counts { int high = 0, highIds = 0, maxHighIds = 0, normal = 0, cancels = 0, cancelIds = 0; };
         const auto count = [&](int from, int to) {
             Counts n;
@@ -8109,9 +8138,11 @@ private slots:
         QVERIFY(onScreen >= columns);
 
         // Idle: no timer, no more commands.
-        const int settled = int(recordedCommands(sidecar).size());
         QTest::qWait(500);
-        QCOMPARE(int(recordedCommands(sidecar).size()), settled);
+        QStringList late;
+        for (const QJsonObject &c : recordedCommands(sidecar).mid(settled))
+            late << QString::fromUtf8(QJsonDocument(c).toJson(QJsonDocument::Compact));
+        QVERIFY2(late.isEmpty(), qPrintable("commands sent while idle: " + late.join(", ")));
         QVERIFY(!timer->property("running").toBool());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
@@ -8165,7 +8196,8 @@ private slots:
             QVERIFY(row);
             const qreal gapY = row->y() + row->height() + 2;
             QVERIFY(spacing > 2);
-            const int from = int(recordedCommands(sidecar).size());
+            const int from = int(caughtUpCommands(ui.backend.get(), sidecar, "2025-12-0").size());
+            QVERIFY(from > 0);
             grid->setProperty("contentY", top ? gapY - 8 : gapY + 8 - grid->height());
             QTRY_VERIFY(!timer->property("running").toBool());
             QTRY_VERIFY(!lastHighIds(from).isEmpty());

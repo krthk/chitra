@@ -170,6 +170,8 @@ class SignOutTests(AccountTestCase):
         self.assertEqual(self.stored(), zone.live_names())
         self.send("fetch_assets", tier="original", asset_ids=["alice-A0000008"])
         self.wait(lambda: any(e["asset_id"] == "alice-A0000008" for e in self.events("asset_ready")), "a download")
+        # The sync also fetches thumbnails for the photos it found; their events are this server's.
+        self.wait(lambda: not self.srv._fetch_state, "the new server's own downloads")
 
         output = self.out.getvalue()
         files = {name: (self.sessions / name).read_text() for name in self.session_files()}
