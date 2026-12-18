@@ -354,6 +354,11 @@ public:
             m_t0Ns = 0;
         m_idleMs = qEnvironmentVariableIsSet("CHITRA_BENCH_IDLE_MS") ? qEnvironmentVariableIntValue("CHITRA_BENCH_IDLE_MS") : 30000;
 
+        // One timer, made here: a single shot per check would add QObjects to the viewer's count.
+        m_readAheadPoll.setSingleShot(true);
+        m_readAheadPoll.setInterval(5);
+        connect(&m_readAheadPoll, &QTimer::timeout, this, &Probe::nextViewerStep);
+
         m_grid = findItem(window->contentItem(), QStringLiteral("gridList"));
         m_viewerImage = findItem(window->contentItem(), QStringLiteral("viewerImage"));
 
@@ -698,6 +703,17 @@ private:
         }
         if (opens == 0)
             checkpoint("album_open");
+        startViewer();
+    }
+
+    // Once the library the albums stage went back to has read its last row, so none of that
+    // reload's statements land in the viewer's count (#379).
+    void startViewer() {
+        const PhotoRowModel *rows = m_backend->rowModel();
+        if (rows->totalAssets() > 0 && !rows->isLoaded(rows->totalAssets() - 1)) {
+            QTimer::singleShot(5, this, &Probe::startViewer);
+            return;
+        }
         checkpoint("album_sort");
         m_stage = Stage::Viewer;
         GuiWatchdog::setStage(QStringLiteral("viewer"));
@@ -708,10 +724,16 @@ private:
     // Each step is timed from the call to the first frame showing the new
     // display image. The pause between steps lets the viewer read the next one
     // ahead (F1.2), as stepping at a reading pace does; back steps find theirs
-    // still in memory.
+    // still in memory. However slow the machine, it lasts until that read is done: a step
+    // that overtakes it looks its photo up again, so the statement count would follow the
+    // machine's load (#379).
     void nextViewerStep() {
         if (m_stage != Stage::Viewer)
             return;
+        if (m_backend->viewerReadAheadPending()) {
+            m_readAheadPoll.start();
+            return;
+        }
         constexpr int kSteps = 20;
         const int step = m_viewerStep++;
         if (step > 2 * kSteps) {
@@ -1043,6 +1065,7 @@ private:
     int m_albumTimeouts = 0;
 
     int m_viewerStep = 0;
+    QTimer m_readAheadPoll;
     StepKind m_stepKind = StepKind::Open;
     qint64 m_stepStartNs = 0;
     double m_viewerOpenMs = -1;

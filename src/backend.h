@@ -365,6 +365,8 @@ public:
     Q_INVOKABLE void requestMapThumbnails(const QStringList &compositeKeys);
     Q_INVOKABLE void closeViewer();
     Q_INVOKABLE void stepViewer(int delta);
+    // Whether the photos either side are still to be read ahead. The bench steps once they are.
+    bool viewerReadAheadPending() const;
     // The photo at index in the order the viewer steps through (grid, album, filter or
     // Places list), as viewerAsset gives it; empty when out of range or not loaded yet.
     Q_INVOKABLE QVariantMap viewerAssetAt(int index) const;

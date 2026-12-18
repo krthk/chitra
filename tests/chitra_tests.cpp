@@ -6273,10 +6273,14 @@ private slots:
         };
 
         // Library order: p1's neighbours p2 and p0, and nothing farther.
+        QVERIFY(!backend.viewerReadAheadPending());
         backend.openViewer(1);
+        QVERIFY(backend.viewerReadAheadPending()); // the bench waits for this before it steps (#379)
         showCurrent();
         if (QTest::currentTestFailed())
             return;
+        QTRY_VERIFY(!backend.viewerReadAheadPending());
+        QCOMPARE(provider->displayCacheBytes(), 3 * imageBytes);
         checkPrefetched({2, 0}, {4, 5});
         if (QTest::currentTestFailed())
             return;

@@ -76,6 +76,8 @@ public:
     void prefetchDisplay(const QString &currentUrl, const QVector<DisplayPrefetch> &neighbours);
     // Whether the asset is one of the pair, so a fetch it asked for is still worth sending.
     bool wantsReadAhead(const QString &sourceId, const QString &assetId);
+    // Whether any of the pair is still to be read, or a read is running.
+    bool readAheadPending();
 
     struct ResponseState;
 
