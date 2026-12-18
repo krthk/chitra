@@ -217,7 +217,7 @@ under `album_add`. A second photo (the PNG) is only added as the queue does, aft
 read-back. The probe then waits up to 5 minutes for the album's listing to show each photo
 (`album_member_listed:jpeg` and `:png`), counts what each album index holds of its own album
 (`album_indexes`), and compares its relation, album and photo records with those of up to 20
-members of up to 5 of the owner's albums (`photos_fields`: read-only, field names and types
+members of up to 10 of the owner's albums (`photos_fields`: read-only, field names and types
 only, never a value) (#303). It writes a
 redacted `upload-probe.json` (no Apple ID, record names or real dates) and lists anything
 it could not clean up. After an album create or upload whose outcome is unclear, it looks

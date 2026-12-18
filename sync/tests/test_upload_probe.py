@@ -575,6 +575,23 @@ class UploadProbeTests(unittest.TestCase):
         self.assertEqual(report["album_add"]["joined_by"], "album_add:jpeg:before_read_back")
         self.assertEqual(report["cleanup"]["manual"], [])
 
+    def test_a_photo_never_sent_to_the_album_is_not_waited_for(self):
+        self.icloud.malformed_read_back = {".png"}
+        report = self.run_probe()
+        self.assertFalse(self.step(report, "album_add:png")["ok"])
+        self.assertEqual(self.steps(report, "album_member_listed:png"), [])
+        self.assertTrue(self.step(report, "album_member_listed:jpeg")["ok"])
+        self.assertEqual(self.clock.sleeps, [])
+
+    def test_waiting_for_the_photo_lists_the_owner_s_albums_once(self):
+        self.icloud.unlisted = {"NEWASSET0001", "NEWASSET0002"}
+        listings = []
+        fetch = self.icloud._fetch_album_records
+        self.icloud._fetch_album_records = lambda: listings.append(self.clock.now) or fetch()
+        self.run_probe()
+        self.assertEqual(sum(self.clock.sleeps), 10)  # polled to the end
+        self.assertEqual(len([at for at in listings if 0 < at < 10]), 0)
+
     def test_a_listing_that_shows_the_photo_late_is_waited_for_within_the_budget(self):
         self.icloud.unlisted = {"NEWASSET0001", "NEWASSET0002"}
         sleep = self.clock.sleep
@@ -1111,6 +1128,16 @@ class PhotosFieldsThroughPyiCloudTests(unittest.TestCase):
         # Reads only, and a bounded few of them.
         self.assertEqual({endpoint for _, endpoint, _ in self.hosts.requests}, {"/records/query", "/records/lookup"})
         self.assertLessEqual(len(self.hosts.requests), 2 + probe.SAMPLE_ALBUMS + 6)
+
+    def test_empty_albums_count_towards_the_albums_it_lists(self):
+        self.hosts.albums = {}
+        for i in range(30):
+            self.hosts.album(f"OWNER_EMPTY_{i}", "Secret")
+        self.runner.photos_fields()
+        listed = [b for _, b in self.hosts.sent("/records/query")
+                  if b["query"]["recordType"] == "CPLContainerRelationLiveByAssetDate"]
+        self.assertEqual(len(listed), probe.SAMPLE_ALBUMS)
+        self.assert_nothing_of_the_owner_is_told()
 
     def test_a_failure_tells_only_its_kind(self):
         self.hosts.lookup_answers = [(400, {"serverErrorCode": "BAD_REQUEST", "reason": "Secret OWNER_0-IN-OWNER_ALBUM"})]

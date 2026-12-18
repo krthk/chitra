@@ -84,8 +84,9 @@ ALBUM_ADD_VARIANTS = (
 QUEUE_ORDER_LABEL = "png"
 # How long to wait for the album's listing to show the photos: five times what wasn't enough (#303).
 MEMBER_POLL_SEC = 300.0
-# How many of the owner's album members photos_fields reads, and from how many albums.
-SAMPLE_MEMBERS, SAMPLE_ALBUMS = 20, 5
+# How many of the owner's album members photos_fields reads, and how many albums (empty ones
+# included) it lists to find them.
+SAMPLE_MEMBERS, SAMPLE_ALBUMS = 20, 10
 ALREADY_THERE = ("CONFLICT", "SERVER_RECORD_CHANGED")  # an earlier send was stored after all
 
 
@@ -290,6 +291,7 @@ class UploadProbe:
         self.results: dict[str, Any] = {}  # label -> putAsset result
         self.created: dict[str, str] = {}  # label -> asset this run created (to clean up)
         self.uploaded_at: dict[str, float] = {}  # label -> clock() when putAsset answered
+        self.sent: set[str] = set()  # labels whose album add was sent, whatever came of it
         self.joined: dict[str, str] = {}  # label -> the album add step that made or found the relation
         self.found_there: set[str] = set()  # labels whose relation a later send found already stored
         self.steps: list[dict[str, Any]] = []
@@ -538,6 +540,7 @@ class UploadProbe:
 
         def on_busy(code: str) -> None:
             busy.append({"code": code, "since_upload_ms": self.since_upload_ms(label)})
+        self.sent.add(label)
         try:
             already_there = add_to_album(self.lib, asset_id, self.album_id, on_busy=on_busy)
         except Exception as exc:
@@ -567,6 +570,7 @@ class UploadProbe:
             detail: dict[str, Any] = {"since_upload_ms": self.since_upload_ms(label),
                                       "zone_id_in_record": zone_in_record, "atomic": atomic}
             started = self.clock()
+            self.sent.add(label)
             try:
                 response = self.lib.all._client.modify(operations=[operation], zone_id=CKZoneIDReq(**self.lib.zone_id),
                                                        atomic=atomic)
@@ -685,8 +689,8 @@ class UploadProbe:
 
     def album_members(self, *labels: str) -> None:
         """Do the photos show up in the album, by record and in the album's listing?"""
-        # Only those the probe added (or tried to).
-        wanted = {label: self.created[label] for label in labels if label in self.created and label in self.results}
+        # A refused add may be stored anyway; one never sent (no read-back) isn't worth the wait.
+        wanted = {label: self.created[label] for label in labels if label in self.created and label in self.sent}
         if not self.album_id or not wanted:
             return
         for label, asset_id in wanted.items():
@@ -704,10 +708,13 @@ class UploadProbe:
 
         started = self.clock()
         missing = dict(wanted)
+        album: Any = None
 
         def listed() -> bool:
-            record = self.album_records().get(self.album_id)
-            album = self.lib._convert_record_to_album(record) if record is not None else None
+            nonlocal album
+            if album is None:  # once: this lists every album of the owner's
+                record = self.album_records().get(self.album_id)
+                album = self.lib._convert_record_to_album(record) if record is not None else None
             if album is not None:
                 shown = {getattr(a, "id", None) for a in album._get_photos_at(0, DirectionEnum.ASCENDING, 50)}
                 for label in [label for label, asset_id in missing.items() if asset_id in shown]:
@@ -774,15 +781,15 @@ class UploadProbe:
     def owner_members(self) -> list[tuple[str, str]]:
         """A few (asset, album) pairs from the owner's own albums, as their listings show them."""
         members: list[tuple[str, str]] = []
-        sampled = 0
+        listed = 0
         for album_id, record in self.album_records().items():
             if album_id == self.album_id or record_field_value(record, "albumType") not in (None, AlbumTypeEnum.ALBUM.value):
                 continue
             album = self.lib._convert_record_to_album(record)
             photos = list(album._get_photos_at(0, DirectionEnum.ASCENDING, 5)) if album is not None else []
             members += [(photo.id, album_id) for photo in photos]
-            sampled += bool(photos)
-            if len(members) >= SAMPLE_MEMBERS or sampled >= SAMPLE_ALBUMS:
+            listed += 1
+            if len(members) >= SAMPLE_MEMBERS or listed >= SAMPLE_ALBUMS:
                 break
         return members[:SAMPLE_MEMBERS]
 
