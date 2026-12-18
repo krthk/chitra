@@ -4,6 +4,7 @@
 #include <QAbstractItemModelTester>
 #include <QColorSpace>
 #include <QDBusConnection>
+#include <QDBusConnectionInterface>
 #include <QDBusError>
 #include <QDBusMessage>
 #include <QDBusMetaType>
@@ -3599,6 +3600,10 @@ private slots:
             QVERIFY(backend.viewerOpen());
             backend.stopSlideshow();
             QVERIFY(!backend.viewerOpen());
+            // The portal registers on a connection of its own. The bus answers the app's in
+            // order, so after this round trip it has refused the request above: the portal
+            // that starts next can't be the one to get it (#383).
+            QVERIFY(!QDBusConnection::sessionBus().interface()->isServiceRegistered(service));
 
             // Quitting mid-slideshow lets go too.
             QVERIFY(portal.start());
