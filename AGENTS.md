@@ -154,6 +154,7 @@ PR pass. Invariants:
 | `src/i18n/*.json` | Translations (embedded via CMake; keys are the English `qsTr`/`tr` source; plurals via CLDR `%Ln` objects; validated by `scripts/i18n.py` and `chitra_tests`) |
 | `share/migrations/NNN_name.sql` | The **only** schema definition, shared by C++ and the sidecar |
 | `share/basemap/world.cbm` | Offline map, built by `tools/basemap/build_basemap.py` |
+| `share/omarchy/icons/`, `tools/icon/build_icon.py` | App icon: Omarchy's themed templates (papercraft is the drawing; the arcade pixel map lives in the script), which the script turns into `share/chitra.svg`, the icon other desktops show. Edit the template or map, then run the script |
 | `tools/demo/build_demo.py` | Builds `build/demo/`, the sample library `chitra --demo` opens (51 CC0 items with synthetic EXIF and a ready catalog), installed to `share/chitra/demo` |
 | `sync/` | `chitra-sync` sidecar (uv project): `server.py` (protocol + sync), `db.py`, `schema.py`, `probe.py`; tests in `sync/tests` with a fake CloudKit |
 | `tests/` | `chitra_tests.cpp` (backend/model), `qa_ui_tests.cpp` (real window input against `Main.qml`), `migration_tests.cpp`, `test_qa.py` |

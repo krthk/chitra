@@ -61,6 +61,9 @@ package() {
   DESTDIR="$pkgdir" cmake --install build
   # cmake --install puts the demo's sample library (about 5 MB) in /usr/share/chitra/demo.
   test -f "$pkgdir/usr/share/chitra/demo/catalog.db"
+  # Omarchy draws these in the current theme's colors; other desktops never read them.
+  install -Dm644 -t "$pkgdir/usr/share/omarchy/icons/papercraft" share/omarchy/icons/papercraft/chitra.svg.tpl
+  install -Dm644 -t "$pkgdir/usr/share/omarchy/icons/arcade" share/omarchy/icons/arcade/chitra.svg.tpl
 
   # The bundled environment only works with the Python minor version that built it.
   local minor

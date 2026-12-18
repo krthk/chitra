@@ -53,6 +53,9 @@ elif name == "curl":
     if config.get("fail_download") == filename:
         sys.exit(22)
     Path(args[args.index("--output") + 1]).write_bytes((state / filename).read_bytes())
+elif name == "omarchy-theme-set-icons":
+    assert args == [], args
+    sys.exit(config.get("redraw_exit", 0))
 elif name == "sudo":
     assert args[:3] == ["pacman", "-U", "--"] or args[:4] == ["pacman", "-S", "--needed", "--"], args
     assert event["confirmation"] == "y", event
@@ -74,7 +77,7 @@ class InstallerTests(unittest.TestCase):
         tool = self.commands / "fake_tool"
         tool.write_text(f"#!{sys.executable}\n" + FAKE_TOOL)
         tool.chmod(0o755)
-        for name in ("uname", "id", "pacman", "curl", "sudo"):
+        for name in ("uname", "id", "pacman", "curl", "sudo", "omarchy-theme-set-icons"):
             (self.commands / name).symlink_to(tool)
         self.config = {}
         (self.state / PACKAGE).write_bytes(PAYLOAD)
@@ -164,6 +167,29 @@ printf '%s\\n' 'synthetic installed app' > "$PREFIX/bin/chitra"
         self.assertEqual(len(downloads), 3)
         self.assertIn(f"https://github.com/krthk/chitra/releases/download/v0.2.0/{PACKAGE}",
                       downloads[1]["args"])
+
+    def test_package_install_redraws_omarchy_icons_after_pacman(self):
+        for redraw_exit in (0, 1):
+            with self.subTest(redraw_exit=redraw_exit):
+                (self.state / "calls.jsonl").unlink(missing_ok=True)
+                self.config = {"redraw_exit": redraw_exit}
+                result = self.run_installer()
+                # A failed redraw leaves the packaged icon, never a failed install.
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertIn("Installed Chitra.", result.stdout)
+                order = [json.loads(line)["command"]
+                         for line in (self.state / "calls.jsonl").read_text().splitlines()]
+                self.assertEqual(order[-2:], ["sudo", "omarchy-theme-set-icons"])
+
+    def test_failed_pacman_or_user_install_never_redraws_omarchy_icons(self):
+        self.config = {"install_exit": 1}
+        self.run_installer()
+        self.assertEqual(self.calls("omarchy-theme-set-icons"), [])
+        self.config = {}
+        result = self.run_installer("--user")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        # Omarchy can't theme a per-user install: its own icon file is never replaced.
+        self.assertEqual(self.calls("omarchy-theme-set-icons"), [])
 
     def test_user_archive_is_verified_and_installed_in_disposable_prefix(self):
         previous_app = self.state / "prefix/bin/chitra"

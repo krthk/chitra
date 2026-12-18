@@ -97,6 +97,11 @@ PY
         printf '%s\n' 'Installing with pacman. Review its dependency and install confirmation below.'
         sudo pacman -U -- "$workdir/$artifact" </dev/tty || \
             die 'pacman did not complete. Resolve the reported error and run this command again.'
+        # Omarchy draws app icons in the theme's colors only when the theme or icon set
+        # changes; draw Chitra's now. Best effort: the packaged icon shows if this fails.
+        if command -v omarchy-theme-set-icons >/dev/null; then
+            omarchy-theme-set-icons >/dev/null 2>&1 || true
+        fi
         printf '%s\n' 'Installed Chitra. Open it from your app launcher or run: chitra'
     else
         printf '%s\n' 'Installing system dependencies with pacman, then Chitra for your user.'

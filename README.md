@@ -55,6 +55,8 @@ Cached photos remain available offline.
   included for Arabic, Chinese (Simplified & Traditional), Danish, Dutch,
   English, French, German, Hindi, Italian, Japanese, Korean, Portuguese
   (Portugal & Brazil), Russian, and Spanish.
+- Installed as the Arch package on Omarchy, its launcher icon follows the theme's
+  colors and the Papercraft or Arcade icon set, like Omarchy's own apps.
 
 Chitra is built in C++17 and Qt 6 Quick, with a Python sidecar for iCloud access.
 It is designed for large libraries and refreshes on window focus or an explicit
@@ -173,7 +175,9 @@ tar -xf chitra-*-arch-x86_64.tar.gz
 ```
 
 Open Chitra from the app launcher or run `chitra` (the archive needs `~/.local/bin` on
-your `PATH`), then choose **Sign in to iCloud**.
+your `PATH`), then choose **Sign in to iCloud**. On Omarchy, a package built with
+`makepkg` takes the theme's colors at the next theme change, or right away with
+`omarchy-theme-set-icons`; the archive keeps Chitra's own colors.
 
 </details>
 
