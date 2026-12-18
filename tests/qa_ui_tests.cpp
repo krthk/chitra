@@ -13648,6 +13648,28 @@ private slots:
         collectNamed(gridList, "tileThumbnail", before);
         QVERIFY(before.size() >= cols);
 
+        // Tiles showing a photo keep pixels on screen while the step hands them another
+        // photo (#361): none may drop to its blank, loading state.
+        QTRY_VERIFY(std::all_of(before.cbegin(), before.cend(), [](const QPointer<QQuickItem> &tile) {
+            return !tile || !tile->isVisible() || tile->property("status").toInt() == 1;
+        }));
+        before.removeAll(QPointer<QQuickItem>());
+        // On screen only: the list may recycle a row outside the viewport for another
+        // part of the day, and a recycled tile starts blank by design.
+        const auto onScreen = [gridList](QQuickItem *tile) {
+            const qreal y = tile->mapToItem(gridList, QPointF(0, 0)).y();
+            return tile->isVisible() && y >= 0 && y + tile->height() <= gridList->height();
+        };
+        QSet<QQuickItem *> blanked;
+        QObject guard;
+        for (const auto &tile : before) {
+            if (onScreen(tile))
+                connect(tile.data(), &QQuickItem::opacityChanged, &guard, [&blanked, item = tile.data()] {
+                    if (item->opacity() < 1.0)
+                        blanked.insert(item);
+                });
+        }
+
         // Zoom out one step: more columns. Every existing tile is kept.
         pressChar(ui.window, '-');
         QTRY_VERIFY(gridArea->property("computedColumns").toInt() > cols);
@@ -13661,6 +13683,15 @@ private slots:
             gone += tile ? 0 : 1;
         QVERIFY2(gone * 4 <= before.size(),
                  qPrintable(QString("a zoom-out step recreated %1 of %2 tiles").arg(gone).arg(before.size())));
+        // Image.retainWhileLoading is Qt 6.8+; older Qt (still supported) doesn't retain.
+        // A slot left without a photo (the short last row of a day) goes blank by design.
+        if (QLibraryInfo::version() >= QVersionNumber(6, 8)) {
+            int blankedWithPhoto = 0;
+            for (const auto &tile : before)
+                blankedWithPhoto += tile && blanked.contains(tile.data()) && onScreen(tile)
+                    && !tile->property("contentKey").toString().isEmpty() ? 1 : 0;
+            QCOMPARE(blankedWithPhoto, 0);
+        }
         QList<QPointer<QQuickItem>> afterOut;
         collectNamed(gridList, "tileThumbnail", afterOut);
         QSet<QQuickItem *> known;

@@ -2583,6 +2583,13 @@ ApplicationWindow {
                             property int detentDirection: 0
                             property bool zoomHudVisible: false
                             property bool zoomTransactionActive: false
+                            // Translated once, not once per tile.
+                            readonly property string liveBadgeText: {
+                                const _lang = translator.language
+                                return qsTr("LIVE")
+                            }
+                            // True while a column change hands the live tiles their new photos.
+                            property bool reassigningTiles: false
                             property real wheelAngleAccum: 0
                             property var pendingZoomAnchor: null
                             readonly property bool zoomBusy: gridPinch.active || zoomSettleAnim.running
@@ -3408,7 +3415,9 @@ ApplicationWindow {
                             onComputedColumnsChanged: {
                                 const zoomAnchor = pendingZoomAnchor
                                 const anchor = zoomAnchor ? zoomAnchor : viewAnchor()
+                                reassigningTiles = true
                                 backend.rowModel.columns = computedColumns
+                                reassigningTiles = false
                                 slotTrimTimer.restart()
                                 if (zoomAnchor) {
                                     restoreFocalAnchor(zoomAnchor)
@@ -3640,6 +3649,7 @@ ApplicationWindow {
                                                     id: tileImg
                                                     objectName: "tileThumbnail"
                                                     contentKey: tile.compositeKey
+                                                    holdOnKeyChange: gridArea.reassigningTiles
                                                     anchors.fill: parent
                                                     animationAllowed: win.visible && !backend.viewerOpen && !gridList.moving
                                                         && rowDelegate.y + rowDelegate.height > gridList.contentY
@@ -3768,13 +3778,16 @@ ApplicationWindow {
                                                     Text {
                                                         id: kindLbl
                                                         objectName: "tileKindBadge"
-                                                        readonly property string badgeText: !tile.tileData ? ""
-                                                            : tile.tileData.isVideo ? (tile.tileData.durationText || "")
-                                                            : tile.tileData.isLivePhoto ? qsTr("LIVE") : ""
                                                         // Compact tiles keep LIVE: a Live Photo has no glyph of its
                                                         // own (videos do), so it is the only thing telling it apart.
-                                                        visible: text.length > 0 && (gridArea.chromeTier === 2
+                                                        // Empty when not shown: every tile re-evaluates this on a
+                                                        // column change, and hidden text is still laid out.
+                                                        readonly property bool shown: Boolean(tile.tileData) && (gridArea.chromeTier === 2
                                                             || (gridArea.chromeTier === 1 && tile.tileData.isLivePhoto && !tile.tileData.isVideo))
+                                                        readonly property string badgeText: !shown ? ""
+                                                            : tile.tileData.isVideo ? (tile.tileData.durationText || "")
+                                                            : tile.tileData.isLivePhoto ? gridArea.liveBadgeText : ""
+                                                        visible: text.length > 0
                                                         anchors.left: mediaGlyph.right
                                                         anchors.leftMargin: 4
                                                         anchors.verticalCenter: parent.verticalCenter

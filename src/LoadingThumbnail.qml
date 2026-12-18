@@ -4,6 +4,10 @@ import QtQuick
 // When sourceSize upgrades for the same photo (e.g. after tile zoom settles),
 // retainWhileLoading (Qt 6.8+) keeps the existing texture visible so tiles never
 // flash blank; switching to a different photo (recycled delegate) clears it at once.
+// The exception is holdOnKeyChange: a grid reflow hands every tile another photo in one
+// go, nearly all of them already decoded, so each tile keeps its pixels for the moment
+// the replacement takes instead of blanking and running its placeholder (#361, #367).
+// The grace timer below ends the hold if the replacement is slow.
 Image {
     id: root
     property bool animationAllowed: true
@@ -12,7 +16,10 @@ Image {
     property string renderedKey: ""
     property bool hasRetainWhileLoading: false
     readonly property bool showingCurrentKey: contentKey !== "" && renderedKey === contentKey
-    readonly property bool retainTexture: hasRetainWhileLoading && showingCurrentKey
+    // Set by the owner while the photos are being reassigned among live tiles.
+    property bool holdOnKeyChange: false
+    property bool holdingPrevious: false
+    readonly property bool retainTexture: hasRetainWhileLoading && (showingCurrentKey || holdingPrevious)
     asynchronous: true
     cache: false
     opacity: (status === Image.Ready || retainTexture) ? 1 : 0
@@ -28,16 +35,22 @@ Image {
     // Cache-ready retries change the URL query while keeping the same asset.
     // Preserve its delayed state; reset only when the delegate changes identity.
     onContentKeyChanged: {
+        // Set before renderedKey clears, so retainTexture never drops in between.
+        holdingPrevious = holdOnKeyChange && contentKey !== "" && renderedKey !== ""
         delayedLoad = false
         renderedKey = ""
     }
     onStatusChanged: {
-        if (status === Image.Ready && contentKey !== "")
+        if (status === Image.Ready && contentKey !== "") {
             renderedKey = contentKey
+            holdingPrevious = false
+        }
         // A failed (or emptied) replacement leaves no texture to retain: let the delayed
         // preview and the grid fallback show instead of a blank tile.
-        else if (status === Image.Error || status === Image.Null)
+        else if (status === Image.Error || status === Image.Null) {
             renderedKey = ""
+            holdingPrevious = false
+        }
     }
 
     Timer {
@@ -45,8 +58,11 @@ Image {
         // The grace period also gates retained previews, independently of whether
         // scrolling/visibility currently permits an arrival animation.
         running: (root.status === Image.Loading || root.status === Image.Error)
-                 && !root.delayedLoad && !root.retainTexture
-        onTriggered: root.delayedLoad = true
+                 && !root.delayedLoad && !(root.hasRetainWhileLoading && root.showingCurrentKey)
+        onTriggered: {
+            root.holdingPrevious = false
+            root.delayedLoad = true
+        }
     }
     Behavior on opacity {
         enabled: root.delayedLoad && root.animationAllowed && root.status === Image.Ready
