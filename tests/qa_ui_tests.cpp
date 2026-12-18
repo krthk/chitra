@@ -2422,6 +2422,9 @@ private slots:
         QTRY_VERIFY(menuOpen());
         for (const char *item : {"contextMenuItem_delete", "contextMenuItem_favorite"})
             QVERIFY2(!named(ui.root, item) || !named(ui.root, item)->isVisible(), item);
+        // What only reads the photo stays: iCloud still holds it.
+        for (const char *item : {"contextMenuItem_openWith", "contextMenuItem_copy", "contextMenuItem_export"})
+            QVERIFY2(named(ui.root, item) && named(ui.root, item)->isVisible(), item);
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(!menuOpen());
         // The viewer opens it, and offers no delete there either.

@@ -2327,6 +2327,17 @@ class SyncServer:
                 every_zone_read = every_zone_read and bool(refreshed and refreshed.initial_crawl_done)
                 albums_need_sync = True
 
+            # Recently Deleted, for each zone that changed since its last complete listing.
+            # Before the decision below, so the deletions a listing finds count with the
+            # deltas' in one decision. A listing that fails records nothing and doesn't hold
+            # the decision up: iCloud's index failing must not stop deletions for good.
+            for zone_name, lib, _state in zones:
+                if self._sync_stopping():
+                    return
+                self._sync_recently_deleted(zone_name, lib)
+            if self._sync_stopping():
+                return
+
             # Deletions wait until here: only the whole run shows how many there are (F2.14).
             # Before the albums, whose counts and covers leave deleted photos out.
             if every_zone_read:
@@ -2363,12 +2374,6 @@ class SyncServer:
             # Recover any missing album cover thumbnails (user + shared) not yet on disk.
             if not self._sync_stopping():
                 self._queue_missing_album_covers()
-
-            # Recently Deleted, for each zone that changed since its last complete listing.
-            for zone_name, lib, _state in zones:
-                if self._sync_stopping():
-                    return
-                self._sync_recently_deleted(zone_name, lib)
 
             # Media types for zones crawled before they were stored (migration 008).
             for zname, zlib, zstate in zones_for_kinds_backfill:

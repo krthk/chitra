@@ -9,6 +9,7 @@ from pathlib import Path
 
 from unittest.mock import patch
 
+from chitra_sync import db as db_mod
 from chitra_sync import server as server_mod
 from fake_cloudkit import FakeAsset, Fault, FakeZone
 from scale_harness import EventSink, make_server
@@ -45,7 +46,8 @@ class RecentlyDeletedTests(unittest.TestCase):
             conn.close()
 
     def shown(self) -> set[str]:
-        return {aid for aid, (_, listed, _) in self.rows().items() if listed}
+        """What the Recently Deleted view reads (visibleSql in src/catalogdb.cpp)."""
+        return {aid for aid, (deleted, listed, _) in self.rows().items() if deleted and listed}
 
     def test_photos_deleted_before_the_first_crawl_are_listed(self) -> None:
         zone = FakeZone(count=30)
@@ -188,11 +190,11 @@ class RecentlyDeletedTests(unittest.TestCase):
         srv, _, _ = make_server(self.tmp, [zone])
         try:
             srv.db.mark_asset_deleted(zone.asset_name(2))
-            newly, other = srv.db.apply_recently_deleted_listing(
+            changed = srv.db.apply_recently_deleted_listing(
                 zone.name, [], keep=[zone.asset_name(2)])
         finally:
             srv.shutdown()
-        self.assertEqual((newly, other), (0, 1))
+        self.assertEqual(changed, 1)
         self.assertEqual(self.shown(), {zone.asset_name(2)})
 
     def test_a_stale_record_cannot_take_a_confirmed_delete_out_of_the_view(self) -> None:
@@ -275,6 +277,141 @@ class RecentlyDeletedTests(unittest.TestCase):
         zone.fault_hook = None
         self.sync_once(zone)
         self.assertEqual(self.shown(), {zone.asset_name(1)})
+
+
+class RecentlyDeletedBehindTheGuardTests(RecentlyDeletedTests):
+    """With the mass-delete guard (F2.14): the listing reports deletions, it never applies them."""
+
+    test_photos_deleted_before_the_first_crawl_are_listed = None  # type: ignore[assignment]
+
+    def setUp(self) -> None:
+        super().setUp()
+        limit = patch.object(db_mod, "MASS_DELETE_MIN", 5)  # with 60 photos, 5% is 3
+        limit.start()
+        self.addCleanup(limit.stop)
+
+    def pending(self) -> dict[str, int]:
+        """asset_id -> held, for every recorded deletion."""
+        conn = sqlite3.connect(str(self.db))
+        try:
+            return dict(conn.execute("SELECT asset_id, held FROM pending_deletions"))
+        finally:
+            conn.close()
+
+    def names(self, zone: FakeZone, keys: range | list[int]) -> set[str]:
+        return {zone.asset_name(k) for k in keys}
+
+    def apply_held(self) -> list[int]:
+        """The user's Apply, in a sidecar started afresh."""
+        srv, _, _ = make_server(self.tmp, [])
+        steps: list[int] = []
+        try:
+            count, revision = srv.db.held_deletions()
+            self.assertGreater(count, 0)
+            self.assertTrue(srv.db.apply_held_deletions(revision, steps.append))
+        finally:
+            srv.shutdown()
+        return steps
+
+    def test_a_wave_split_between_the_delta_and_the_listing_is_judged_as_one(self) -> None:
+        zone = FakeZone(count=60)
+        self.sync_once(zone)
+        zone.soft_delete([1, 2, 3, 4])               # the delta reports these: within the limit
+        zone.soft_delete([11, 12, 13, 14], log=False, expunge_ms=EXPUNGE_MS)  # only the listing does: within it too
+        self.sync_once(zone)
+        wave = self.names(zone, [1, 2, 3, 4, 11, 12, 13, 14])
+        self.assertEqual(self.pending(), dict.fromkeys(wave, 1))
+        rows = self.rows()
+        self.assertEqual({rows[name][0] for name in wave}, {0}, "held photos stay live")
+        self.assertEqual(self.shown(), set(), "and out of Recently Deleted")
+
+    def test_a_listing_that_succeeds_after_a_failed_one_is_still_judged_as_a_whole(self) -> None:
+        zone = FakeZone(count=60)
+        self.sync_once(zone)
+        zone.soft_delete(list(range(10, 18)), log=False)
+        zone.add_new(1)
+
+        def fail(kind: str, offset: int) -> None:
+            if kind == "deleted_query":
+                raise Fault("down")
+
+        zone.fault_hook = fail
+        self.sync_once(zone)
+        self.assertEqual((self.pending(), self.shown()), ({}, set()))  # nothing recorded from a failed listing
+
+        zone.fault_hook = None
+        self.sync_once(zone)
+        self.assertEqual(self.pending(), dict.fromkeys(self.names(zone, range(10, 18)), 1))
+        self.assertEqual(self.shown(), set())
+        self.assertEqual(sum(1 for deleted, _, _ in self.rows().values() if deleted), 0)
+
+    def test_a_failed_listing_does_not_hold_up_what_the_delta_reported(self) -> None:
+        zone = FakeZone(count=60)
+        self.sync_once(zone)
+        zone.soft_delete([1, 2])
+
+        def fail(kind: str, offset: int) -> None:
+            if kind == "deleted_query":
+                raise Fault("down")
+
+        zone.fault_hook = fail
+        self.sync_once(zone)
+        self.assertEqual(self.pending(), {})
+        self.assertEqual(self.shown(), self.names(zone, [1, 2]))
+
+    def test_held_deletions_enter_the_view_when_applied_after_a_restart(self) -> None:
+        zone = FakeZone(count=60)
+        self.sync_once(zone)
+        zone.soft_delete(list(range(10, 18)), expunge_ms=EXPUNGE_MS)
+        self.sync_once(zone)
+        held = self.names(zone, range(10, 18))
+        self.assertEqual((set(self.pending()), self.shown()), (held, set()))
+
+        self.assertEqual(sum(self.apply_held()), 8)
+        self.assertEqual(self.pending(), {})
+        self.assertEqual(self.shown(), held)
+        self.assertEqual({self.rows()[name] for name in held}, {(1, 1, EXPUNGE_MS)})
+        self.assertEqual(len(self.rows()), 60)
+
+    def test_a_held_photo_icloud_reports_live_again_never_enters_the_view(self) -> None:
+        zone = FakeZone(count=60)
+        self.sync_once(zone)
+        zone.soft_delete(list(range(10, 18)))
+        self.sync_once(zone)
+        zone.restore([10])
+        self.sync_once(zone)
+        self.assertEqual(set(self.pending()), self.names(zone, range(11, 18)))
+        self.assertEqual(self.rows()[zone.asset_name(10)][:2], (0, 0))
+        self.apply_held()
+        self.assertEqual(self.shown(), self.names(zone, range(11, 18)))
+
+    def test_a_held_photo_icloud_removed_for_good_is_applied_without_entering_the_view(self) -> None:
+        zone = FakeZone(count=60)
+        self.sync_once(zone)
+        zone.soft_delete(list(range(10, 18)))
+        self.sync_once(zone)
+        zone.remove_permanently([10])
+        self.sync_once(zone)
+        self.apply_held()
+        self.assertEqual(self.rows()[zone.asset_name(10)][:2], (1, 0))
+        self.assertEqual(self.shown(), self.names(zone, range(11, 18)))
+
+    def test_photos_the_user_deletes_in_chitra_never_count_toward_the_guard(self) -> None:
+        zone = FakeZone(count=60)
+        self.sync_once(zone)
+        srv, _, _ = make_server(self.tmp, [zone])
+        try:
+            for key in range(10, 18):  # more than the limit
+                self.assertEqual(srv.db.mark_asset_deleted(zone.asset_name(key)), 1)
+            self.assertEqual(srv.db.settle_deletions(), (0, 0))
+        finally:
+            srv.shutdown()
+        self.assertEqual(self.pending(), {})
+        self.assertEqual(self.shown(), self.names(zone, range(10, 18)))
+        zone.soft_delete(list(range(10, 18)))  # iCloud then reports the same deletes
+        self.sync_once(zone)
+        self.assertEqual(self.pending(), {})
+        self.assertEqual(self.shown(), self.names(zone, range(10, 18)))
 
 
 if __name__ == "__main__":

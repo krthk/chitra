@@ -10088,6 +10088,57 @@ private slots:
 
     // Recently Deleted (#24): the deleted photos iCloud still holds, and no others; days
     // remaining only from a date that makes sense; nothing in it can be changed.
+    // Recently Deleted follows Both / Personal / Shared like the other views, count included (#22).
+    void recentlyDeletedFollowsTheLibraryChoice() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QDir().mkpath(opts.dataDir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            QVector<chitra::LightAsset> assets;
+            for (const char *id : {"mine", "mine-deleted-1", "mine-deleted-2", "ours", "ours-deleted"}) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = id;
+                a.filename = a.assetId + ".jpg";
+                a.localDay = 20200101 + int(assets.size());
+                a.captureEpochMs = 1577836800000LL + assets.size() * 86400000LL;
+                a.width = 400;
+                a.height = 300;
+                assets << a;
+            }
+            QVERIFY(fixtures::seedAssets(db, "icloud", assets));
+        }
+        QVERIFY(execSql(dbPath,
+            "UPDATE assets SET zone_name = 'SharedSync-0000' WHERE asset_id LIKE 'ours%';"
+            "UPDATE assets SET is_deleted = 1, in_recently_deleted = 1 WHERE asset_id LIKE '%deleted%';"));
+
+        chitra::Backend backend(opts, new FakeFilePicker);
+        const auto shownIds = [&] {
+            QStringList ids;
+            for (int i = 0; i < backend.totalCount(); ++i)
+                ids << backend.rowModel()->assetAt(i).value("assetId").toString();
+            return ids;
+        };
+        QTRY_COMPARE(backend.allCount(), 2);
+        QCOMPARE(backend.deletedCount(), 3);
+        backend.setView("deleted");
+        QTRY_COMPARE(shownIds(), QStringList({"ours-deleted", "mine-deleted-2", "mine-deleted-1"}));
+
+        backend.setLibrary("shared");
+        QTRY_COMPARE(shownIds(), QStringList({"ours-deleted"}));
+        QCOMPARE(backend.deletedCount(), 1);
+        backend.setLibrary("personal");
+        QTRY_COMPARE(shownIds(), QStringList({"mine-deleted-2", "mine-deleted-1"}));
+        QCOMPARE(backend.deletedCount(), 2);
+        backend.setLibrary("both");
+        QTRY_COMPARE(backend.deletedCount(), 3);
+        QCOMPARE(shownIds().size(), 3);
+    }
+
     void recentlyDeletedView() {
         QTemporaryDir dir;
         auto opts = backendOptions(dir);

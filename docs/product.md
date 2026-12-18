@@ -461,9 +461,9 @@ tiles get no badge for Shared Library photos for now, and no setting for one.
 - **Confirmation.** Deleting up to 20 photos happens at once, with an Undo toast. Above
   20, Chitra asks first and then also offers Undo.
 - **Local removal waits for the guard.** Nothing removes catalog rows or cached files
-  for photos iCloud has removed for good until the mass-delete guard (F2.14, #25) exists;
-  that removal is built last, on top of it. Until then a photo iCloud no longer lists in
-  Recently Deleted only leaves that view.
+  for photos iCloud has removed for good until that is built on top of the mass-delete
+  guard (F2.14, #25), last. Until then a photo iCloud no longer lists in Recently Deleted
+  only leaves that view.
 
 The Recently Deleted view (Utilities) lists photos in capture-date order, like the other
 filtered views, and is read-only until restore ships. It shows days remaining only when
