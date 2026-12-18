@@ -131,8 +131,9 @@ tagged by the contents of `ci/`. The checkout is mounted at its own path, so
 container builds live in `build/container/` with their own sidecar venv and ccache,
 separate from host builds. `bin/qa ci` (optional, for reproducing CI or debugging a
 CI-only failure) runs in three phases so nothing competes with the bench: the `pr` and `sanitizer` profiles and the bench builds (base and head) at once, then the
-two bench parts alone, one after the other. ctest runs suites in parallel only when the machine has cores to spare
-(serial on a 4-vCPU CI runner).
+two bench parts alone, one after the other. ctest runs one suite per CPU, up to eight: the
+Qt suites mostly wait for timers, animations and worker threads, so four at once fit a
+4-vCPU CI runner.
 
 A failed step prints the lines that name the failure and the end of its log, both
 locally and in the CI job log, so a failure can be read without downloading evidence.
@@ -246,11 +247,15 @@ and disables leak detection for framework process-lifetime allocations. Its buil
 run 1.5–2× slower, so each test suite gets a 360 s hang guard instead of the usual
 180 s (`suite_timeout` in `scripts/qa.py`; release gets 600 s). The guard catches
 hangs, not slowness: if a suite's normal time on CI nears it, trim or split the
-suite rather than raising it again (#247). The suites run one after another on a CI
-runner, so the whole `tests` step gets four times the guard (`step_timeout`). The UI binary runs as two CTest
-partitions (#334), discovered from Qt's function list; every function and all its
-data rows run once. Both retain the profile's original hang guard, and their
-separate JUnit reports fold into the same core journeys. Direct focused invocations
+suite rather than raising it again (#247). Suites queue when there
+are more of them than CPUs, so the whole `tests` step gets four times the guard (`step_timeout`).
+The UI binary runs as six CTest partitions (`chitra_ui_parts` in `CMakeLists.txt`), discovered
+from Qt's function list; every function and all its data rows run once. Each keeps the
+profile's original hang guard, and their separate JUnit reports fold into the same core
+journeys. Suites run side by side, so a test must not write a file that another suite also
+writes: the 2x run names its screenshots `…@2x.png`. Tests that replay wheel or touchpad input
+in real time and assert on the speed the app measured need a quiet CPU: list them in
+`chitra_ui_gesture_tests` (`CMakeLists.txt`), and they run alone. Direct focused invocations
 of `build/chitra_ui_tests <testFunction>` still work. This does not substitute for
 a leak investigation or a thread sanitizer. Run it separately from performance
 measurements. Debug builds (including `sanitizer`) also enable

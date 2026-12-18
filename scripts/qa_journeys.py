@@ -24,7 +24,7 @@ def qt_results(report_dir: Path) -> dict[str, str]:
     skipped only if every row was skipped."""
     rows: dict[str, list[str]] = {}
     for report in sorted(report_dir.glob("*.xml")):
-        suite = re.sub(r"__part\d+$", "", report.stem)
+        suite = re.sub(r"__part\w+$", "", report.stem)
         try:
             cases = list(ET.parse(report).getroot().iter("testcase"))
         except ET.ParseError:

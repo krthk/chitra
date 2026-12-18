@@ -62,8 +62,11 @@ else()
 endif()
 target_compile_definitions(chitra_core PUBLIC
   CHITRA_VERSION="${PROJECT_VERSION}"
-  CHITRA_GIT_COMMIT="${CHITRA_GIT_COMMIT}"
   $<$<CONFIG:Debug>:CHITRA_GUI_WATCHDOG=1>)
+# One file only: on every command line, it made each commit miss ccache's direct lookup
+# for the whole tree and recompile backend.cpp.
+set_source_files_properties(src/buildinfo.cpp PROPERTIES
+  COMPILE_DEFINITIONS CHITRA_GIT_COMMIT="${CHITRA_GIT_COMMIT}")
 
 # Schema migrations (F0.3): share/migrations/*.sql is the single source; it is
 # embedded as :/migrations/* here and shipped to chitra-sync as package data.
@@ -83,8 +86,13 @@ qt_add_resources(chitra_core chitra_i18n PREFIX /i18n BASE src/i18n FILES ${chit
 qt_add_resources(chitra_core chitra_basemap PREFIX /basemap BASE share/basemap
   FILES share/basemap/world.cbm OPTIONS --no-compress)
 
-add_executable(chitra src/main.cpp src/resources.qrc)
-target_link_libraries(chitra PRIVATE chitra_core)
+# The QML, compiled once for the app and the tests that load the real Main.qml. An object
+# library, so its static initializer registers the files in every executable it links into.
+add_library(chitra_qml OBJECT src/resources.qrc)
+target_link_libraries(chitra_qml PRIVATE Qt6::Core)
+
+add_executable(chitra src/main.cpp)
+target_link_libraries(chitra PRIVATE chitra_core chitra_qml)
 
 # The sample library `chitra --demo` opens (#178): a trimmed copy of the CC0 pack with
 # synthetic EXIF and a ready catalog, installed as data files (about 5 MB), never in the binary.
@@ -105,7 +113,6 @@ target_link_options(chitra PRIVATE $<$<CONFIG:Debug>:-rdynamic>)
 
 if(BUILD_TESTING)
 find_package(Qt6 6.4 REQUIRED COMPONENTS Test QuickTest)
-# The tests load the real Main.qml, so they carry the resources too.
 enable_testing()
 # Qt suites also write per-function JUnit here, read by the core-journeys check in
 # scripts/qa.py; ctest itself only knows whole executables. Time limits belong to the
@@ -115,8 +122,8 @@ file(MAKE_DIRECTORY "${CHITRA_TEST_REPORTS}")
 function(chitra_qt_test name)
   add_test(NAME ${name} COMMAND ${name} -o -,txt -o "${CHITRA_TEST_REPORTS}/${name}.xml,junitxml")
 endfunction()
-add_executable(chitra_tests tests/chitra_tests.cpp tests/throw_trace.cpp src/resources.qrc)
-target_link_libraries(chitra_tests PRIVATE chitra_core Qt6::Test)
+add_executable(chitra_tests tests/chitra_tests.cpp tests/throw_trace.cpp)
+target_link_libraries(chitra_tests PRIVATE chitra_core chitra_qml Qt6::Test)
 if(LIBHEIF_FOUND)
   # The HEIC grid fixtures are encoded with libheif; the app itself never links it.
   target_link_libraries(chitra_tests PRIVATE PkgConfig::LIBHEIF)
@@ -129,20 +136,39 @@ add_dependencies(chitra_tests chitra_demo)
 chitra_qt_test(chitra_tests)
 set_tests_properties(chitra_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
-add_executable(chitra_ui_tests tests/qa_ui_tests.cpp tests/throw_trace.cpp src/resources.qrc)
+add_executable(chitra_ui_tests tests/qa_ui_tests.cpp tests/throw_trace.cpp)
 target_link_options(chitra_ui_tests PRIVATE -rdynamic)
 # QuickTest only for qWaitForPolish; the app doesn't link it.
-target_link_libraries(chitra_ui_tests PRIVATE chitra_core Qt6::Test Qt6::QuickTest)
+target_link_libraries(chitra_ui_tests PRIVATE chitra_core chitra_qml Qt6::Test Qt6::QuickTest)
 add_dependencies(chitra_ui_tests chitra_demo)
-# Keep the growing UI suite below the existing per-process hang guard. Discover
-# functions from Qt itself so new tests and all their data rows are always included.
-foreach(part RANGE 0 1)
+# Split so the parts run side by side (the tests mostly wait, see ctest_parallelism in
+# scripts/qa.py) and each stays well below the per-process hang guard. Discover functions
+# from Qt itself so new tests and all their data rows are always included.
+# These replay wheel or touchpad input in real time and assert on the speed the app measured,
+# which a busy CPU distorts: they run alone, in chitra_ui_tests_gestures, not in a part.
+set(chitra_ui_gesture_tests
+  gridTouchpadPinchAndContinuousGranularityZoom helpOverlayTouchpadAndWheelScroll
+  infoPanelTouchpadScroll mapFilmstripTouchpadScroll mapTouchpadPinchZoomsAroundFingers
+  openingViewerCancelsWheelEase scrollUpToTopClampsWhenOriginRebases
+  sidebarTouchpadAndWheelScroll timelineFocusStopsRailMotion touchpadGainFollowsHyprlandScrollFactor
+  touchpadScrollIsPreciseAndCoasts wheelAfterNavigationKeepsJump wheelScrollsLikeAWebPage
+  wheelSpinPrioritizesVisibleThumbnails)
+set(chitra_ui_parts 6)
+math(EXPR chitra_ui_last_part "${chitra_ui_parts} - 1")
+foreach(part RANGE ${chitra_ui_last_part})
   add_test(NAME chitra_ui_tests_part${part}
     COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/scripts/qa_qt_partition.py"
-            $<TARGET_FILE:chitra_ui_tests> ${part}
-            "${CHITRA_TEST_REPORTS}/chitra_ui_tests__part${part}.xml")
+            $<TARGET_FILE:chitra_ui_tests> ${part} ${chitra_ui_parts}
+            "${CHITRA_TEST_REPORTS}/chitra_ui_tests__part${part}.xml" --except ${chitra_ui_gesture_tests})
   set_tests_properties(chitra_ui_tests_part${part} PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 endforeach()
+add_test(NAME chitra_ui_tests_gestures
+  COMMAND chitra_ui_tests -o -,txt -o "${CHITRA_TEST_REPORTS}/chitra_ui_tests__part_gestures.xml,junitxml"
+    ${chitra_ui_gesture_tests})
+set_tests_properties(chitra_ui_tests_gestures PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen RUN_SERIAL ON)
+# These two are by far the longest compiles. By default their moc step, and so the compile,
+# waits until chitra_core is fully built; neither needs anything it generates.
+set_target_properties(chitra_tests chitra_ui_tests PROPERTIES AUTOGEN_ORIGIN_DEPENDS OFF)
 # The same suite's pixel-sampling tests on a 2x display (the whole suite takes ~2 min more than
 # this subset). Their capture-to-pixel maths must not assume a 1:1 backing buffer.
 add_test(NAME chitra_ui_tests_hidpi

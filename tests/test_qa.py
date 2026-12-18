@@ -65,21 +65,35 @@ else:
         fake.chmod(0o755)
         import json
         seen = []
-        for part, expected_code in ((0, 0), (1, 7)):
+        for part, expected_code in ((0, 0), (1, 7), (2, 0)):
             report = self.root / f"reports/ui__part{part}.xml"
             result = subprocess.run([sys.executable, SCRIPTS_DIR / "qa_qt_partition.py", fake,
-                                     str(part), report], capture_output=True, text=True)
+                                     str(part), "3", report], capture_output=True, text=True)
             self.assertEqual(result.returncode, expected_code, result.stderr)
             args = json.loads(result.stdout)
             seen.extend(args[:args.index("-o")])
             self.assertIn(f"{report},junitxml", args)
         self.assertCountEqual(seen, ["first", "second", "third"])
         # An empty partition must fail, rather than invoke Qt with no filters (all tests).
-        result = subprocess.run([sys.executable, SCRIPTS_DIR / "qa_qt_partition.py", fake, "1",
+        result = subprocess.run([sys.executable, SCRIPTS_DIR / "qa_qt_partition.py", fake, "1", "2",
                                  self.root / "empty.xml"], capture_output=True, text=True,
                                 env={**os.environ, "FAKE_QT_FUNCTIONS": "only()"})
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("no test functions", result.stderr)
+        # A part that isn't one of the N would silently repeat another part's tests.
+        for part in ("3", "-1"):
+            result = subprocess.run([sys.executable, SCRIPTS_DIR / "qa_qt_partition.py", fake, "--", part, "3",
+                                     self.root / "outside.xml"], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("between 0 and", result.stderr)
+        # Functions that run in their own entry are left out; a renamed one must not go unnoticed.
+        result = subprocess.run([sys.executable, SCRIPTS_DIR / "qa_qt_partition.py", fake, "0", "1",
+                                 self.root / "rest.xml", "--except", "second"], capture_output=True, text=True)
+        self.assertEqual(json.loads(result.stdout)[:3], ["first", "third", "-o"], result.stderr)
+        result = subprocess.run([sys.executable, SCRIPTS_DIR / "qa_qt_partition.py", fake, "0", "1",
+                                 self.root / "rest.xml", "--except", "renamed"], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no such test function: renamed", result.stderr)
 
     def test_timeout_is_failure(self):
         result = self.step("import time; time.sleep(10)", timeout=0.05)
@@ -223,11 +237,10 @@ else:
         self.assertNotIn("noise 10\n", digest)
         self.assertLess(len(digest.splitlines()), 80)
 
-    def test_ctest_runs_serially_without_spare_cores(self):
+    def test_ctest_runs_one_suite_per_cpu_up_to_a_cap(self):
         self.assertEqual(qa.ctest_parallelism(1), 1)
-        self.assertEqual(qa.ctest_parallelism(2), 1)  # GitHub's private-repo runners
-        self.assertEqual(qa.ctest_parallelism(8), 2)
-        self.assertEqual(qa.ctest_parallelism(24), 6)
+        self.assertEqual(qa.ctest_parallelism(4), 4)  # GitHub's public-repo runners
+        self.assertEqual(qa.ctest_parallelism(24), 8)
         self.assertEqual(qa.ctest_parallelism(128), 8)
 
     def test_sanitizer_suites_get_a_hang_guard_with_room(self):
@@ -236,7 +249,7 @@ else:
         self.assertEqual(qa.suite_timeout("sanitizer"), 360)
         self.assertEqual(qa.suite_timeout("release"), 600)
 
-    def test_the_tests_step_outlasts_suites_that_run_one_after_another(self):
+    def test_the_tests_step_outlasts_suites_that_queue_for_a_cpu(self):
         # No suite hung, yet the pr suites together ran past the step's old 360 s limit on a hosted
         # runner and the last three never reported: 355 s had gone when the tenth started.
         self.assertEqual(qa.step_timeout("tests", qa.suite_timeout("pr")), 720)
@@ -343,7 +356,7 @@ class JourneyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             reports = Path(temp)
             first = reports / "ui__part0.xml"
-            second = reports / "ui__part1.xml"
+            second = reports / "ui__part_gestures.xml"
             first.write_text('<testsuite><testcase name="albums(dark)"/></testsuite>')
             second.write_text('<testsuite><testcase name="video"/><testcase name="albums(rtl)"><failure/></testcase></testsuite>')
             results = qa_journeys.qt_results(reports)
