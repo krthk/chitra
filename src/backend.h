@@ -412,6 +412,8 @@ public:
 
     // Viewport prioritization (called by QML on scroll / view settle)
     Q_INVOKABLE void prioritizeViewport(int firstRow, int lastRow);
+    // True while a viewport's missing-thumbnail lookup is still running or its result not yet applied.
+    bool viewportLookupPending() const { return m_viewportLookupBusy; }
     // The grid reports how many tiles it keeps alive (visible plus cacheBuffer) and their
     // size in device pixels when either changes; the decoded-thumbnail memory budget
     // follows from it (F0.8c), instead of a fixed 64 MiB.

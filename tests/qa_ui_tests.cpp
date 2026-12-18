@@ -8053,6 +8053,7 @@ private slots:
         const int duringEnd = int(recordedCommands(sidecar).size());
         QTRY_VERIFY(!scroller->property("easing").toBool());
         QTRY_VERIFY(!timer->property("running").toBool());
+        QTRY_VERIFY(!ui.backend->viewportLookupPending()); // the last viewport's lookup has been applied
         // The view at rest is prioritized.
         QTRY_VERIFY(highFetches(recordedCommands(sidecar).mid(duringEnd)) > 0);
         const QList<QJsonObject> all = recordedCommands(sidecar);
