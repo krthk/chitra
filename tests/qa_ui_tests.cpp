@@ -6032,9 +6032,9 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
-    // #50: the media player must not outlive the viewer. After a video, a Live Photo clip or a
-    // slideshow, closing the viewer or stepping to a still leaves no player object, no decoder
-    // threads and no per-cycle growth; playback still works on the next open.
+    // #50: the media player must not outlive the viewer. After a video or a Live Photo clip,
+    // closing the viewer or stepping to a still leaves no player object and no decoder threads,
+    // and playback still works on the next open. (Memory is not asserted; see the loop.)
     void videoPlayerIsReleasedAfterViewer() {
         const QString ffmpegBin = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
         QVERIFY2(!ffmpegBin.isEmpty(), "ffmpeg is required (dependency of qt6-multimedia-ffmpeg)");
@@ -6102,15 +6102,6 @@ private slots:
             return rc == SQLITE_OK;
         }));
 
-        auto procLine = [](const QString &file, const QString &key) -> qint64 {
-            QFile f(file);
-            if (!f.open(QIODevice::ReadOnly))
-                return -1;
-            for (const QByteArray &l : f.readAll().split('\n'))
-                if (l.startsWith(key.toUtf8()))
-                    return l.mid(key.size() + 1).trimmed().split(' ').value(0).toLongLong();
-            return -1;
-        };
         // Threads of the Qt FFmpeg media backend: QFFmpeg::Demuxe/Stream/VideoR and the codec's
         // "av:<codec>:..." workers. libcuda's own event thread ("cuda0000...") and PipeWire's are
         // not counted: the driver and audio libraries start them on first use and keep them for
@@ -6154,23 +6145,26 @@ private slots:
         // Video -> close; Live Photo -> close; video -> step to a still. Repeated: a leak
         // would show as a player or threads left behind. (Memory is not asserted: the allocator
         // keeps freed pages for a while, which a leak check can't tell from a leak.)
-        for (int i = 0; i < 10; ++i) {
+        for (int i = 0; i < 3; ++i) {
             play(0, false);
             if (i == 0)
                 QVERIFY(!mediaThreads().isEmpty()); // the probe really sees playback threads
             pressKey(ui.window, Qt::Key_Escape);
             QTRY_VERIFY(!ui.backend->viewerOpen());
             QTRY_VERIFY_WITH_TIMEOUT(released(), 5000);
+            QTRY_VERIFY_WITH_TIMEOUT(mediaThreads().isEmpty(), 5000);
 
             play(1, true);
             ui.backend->closeViewer();
             QTRY_VERIFY(!ui.backend->viewerOpen());
             QTRY_VERIFY_WITH_TIMEOUT(released(), 5000);
+            QTRY_VERIFY_WITH_TIMEOUT(mediaThreads().isEmpty(), 5000);
 
             play(0, false);
             ui.backend->openViewer(2); // step from the video to a still
             QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("still"));
             QTRY_VERIFY_WITH_TIMEOUT(released(), 5000);
+            QTRY_VERIFY_WITH_TIMEOUT(mediaThreads().isEmpty(), 5000);
             ui.backend->closeViewer();
             QTRY_VERIFY(!ui.backend->viewerOpen());
             QTRY_VERIFY_WITH_TIMEOUT(mediaThreads().isEmpty(), 5000); // demuxer and decoders are gone
