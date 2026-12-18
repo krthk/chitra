@@ -1367,10 +1367,11 @@ private slots:
         };
         QVERIFY(near({256, 100}, QColor(241, 150, 125)));  // a front petal
         QVERIFY(near({153, 153}, QColor(236, 183, 172)));  // a paler petal behind
-        QVERIFY(near({256, 170}, QColor(44, 37, 37)));     // the iris's dark rim
-        QVERIFY(near({296, 226}, QColor(249, 204, 108)));  // its blades
-        QVERIFY(near({216, 286}, QColor(249, 204, 108)));
-        QVERIFY(near({256, 256}, QColor(44, 37, 37)));     // and its opening
+        QVERIFY(near({122, 122}, QColor(242, 147, 120)));  // its rim, at the tip
+        QVERIFY(near({256, 170}, QColor(24, 20, 20)));     // the iris's dark rim
+        QVERIFY(near({296, 226}, QColor(241, 210, 158)));  // its pale blades
+        QVERIFY(near({216, 286}, QColor(241, 210, 158)));
+        QVERIFY(near({256, 256}, QColor(24, 20, 20)));     // and its opening
         for (const QPoint outside : {QPoint(10, 10), QPoint(420, 92), QPoint(256, 500)})
             QCOMPARE(image.pixelColor(outside).alpha(), 0);
         // Still a flower with a center at taskbar size, not an empty or blurred square.
