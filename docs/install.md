@@ -155,8 +155,9 @@ These dependency lists are community-tested.
 ```bash
 sudo dnf install git gcc-c++ cmake pkgconf-pkg-config sqlite-devel \
   qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtsvg-devel qt6-qtmultimedia \
-  qt6-qtimageformats qt6-qtwayland kf6-kimageformats libheif-devel python3
+  qt6-qtimageformats qt6-qtwayland kf6-kimageformats libheif-devel tomlplusplus-devel python3
 # For HEIC/H.265 video decoding, also install libheif-freeworld and ffmpeg from RPM Fusion.
+# Install uv from astral.sh.
 ```
 
 **Debian 13 / Ubuntu 24.04+:**
@@ -165,7 +166,7 @@ sudo dnf install git gcc-c++ cmake pkgconf-pkg-config sqlite-devel \
 sudo apt install git build-essential cmake pkg-config libsqlite3-dev \
   qt6-base-dev qt6-declarative-dev qt6-svg-dev qt6-wayland \
   qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtmultimedia \
-  qt6-image-formats-plugins kimageformat6-plugins libheif-dev python3
+  qt6-image-formats-plugins kimageformat6-plugins libheif-dev libtomlplusplus-dev python3
 # Ubuntu 24.04 ships libheif 1.17 (tiled HEIC zoom uses whole-image decode); install uv from astral.sh.
 ```
 
