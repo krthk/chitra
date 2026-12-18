@@ -86,6 +86,7 @@ class CloudKitHosts:
         self.asset_reply_omits_fields = False  # an accepted asset change comes back without its fields
         self.after_asset_change = lambda: None
         self.zones_list_refused: set[str] = set()  # databases that answer zones/list 401
+        self.zones_list_failing: set[str] = set()  # databases that answer zones/list 500
         self.album_listing_error: tuple[int, dict[str, Any]] | None = None  # answers every album listing
         self.photos_in: dict[str, list[str]] = {}  # each zone's photos (asset record names), newest first
         self.failures: dict[str, list[tuple[int, dict[str, Any]]]] = {}  # by endpoint: answers for the next requests
@@ -106,6 +107,8 @@ class CloudKitHosts:
             return status, json.dumps(reply).encode(), {"Content-Type": "application/json"}
         if endpoint == "zones/list" and database in self.zones_list_refused:
             return 401, json.dumps({"serverErrorCode": "AUTHENTICATION_FAILED"}).encode()
+        if endpoint == "zones/list" and database in self.zones_list_failing:
+            return 500, json.dumps({"serverErrorCode": "INTERNAL_ERROR"}).encode()
         if endpoint == "zones/list":
             reply: dict[str, Any] = {"zones": self.private_zones if database == "private" else self.shared_zones}
         elif endpoint == "records/modify" and self.modify_answers:
@@ -216,6 +219,17 @@ class LibraryDiscoveryTests(unittest.TestCase):
         self.assertEqual(lib.zone_id["ownerRecordName"], OTHER_OWNER)
         self.assertFalse(lib.correlated_album_creation_available)
 
+    def test_a_scope_that_fails_to_list_keeps_its_previous_libraries_of_this_session_only(self) -> None:
+        previous = _discover_libraries(self.hosts.photos)
+        self.hosts.zones_list_failing = {"private", "shared"}
+        # Both failing: no listing at all, so what was open stays.
+        self.assertEqual(_discover_libraries(self.hosts.photos, previous), previous)
+        # Another session's libraries are not this one's to keep.
+        with tempfile.TemporaryDirectory() as other_dir:
+            other = CloudKitHosts(other_dir)
+            other.zones_list_failing = {"private", "shared"}
+            self.assertEqual(_discover_libraries(other.photos, previous), {})
+
 
 class NewAlbumThroughPyiCloudTests(unittest.TestCase):
     """The sidecar, signed in, with pyicloud's own library and client under it."""
@@ -253,6 +267,42 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         # own library still opens.
         self.hosts.zones_list_refused = {"shared"}
         self.assertEqual(sorted(_discover_libraries(self.hosts.photos)), ["root", "shared:SharedSync-A"])
+
+    def test_a_failed_shared_listing_keeps_the_shared_libraries_and_the_next_one_applies(self) -> None:
+        before = self.srv._ensure_libraries()
+        self.assertEqual(set(before), {"root", "shared:SharedSync-A", "shared:SharedSync-B"})
+        self.hosts.zones_list_failing = {"shared"}
+        self.hosts.shared_zones = []  # gone, but this listing cannot say so
+        after = self.srv._session_libraries(force_refresh=True)[0]
+        self.assertEqual(set(after), set(before))
+        self.assertIs(after["shared:SharedSync-B"], before["shared:SharedSync-B"])
+        self.assertTrue(self.events("capabilities")[-1]["canAlbums"])
+        self.hosts.zones_list_failing = set()  # recovery: the listing answers, and applies
+        self.assertEqual(set(self.srv._session_libraries(force_refresh=True)[0]), {"root", "shared:SharedSync-A"})
+
+    def test_a_failed_private_listing_keeps_the_personal_library_and_albums(self) -> None:
+        before = self.srv._ensure_libraries()
+        self.hosts.zones_list_failing = {"private"}
+        after = self.srv._session_libraries(force_refresh=True)[0]
+        self.assertEqual(set(after), set(before))
+        self.assertIs(after["root"], before["root"])
+        self.assertIs(after["shared:SharedSync-A"], before["shared:SharedSync-A"])
+        self.assertTrue(self.srv.capabilities()["canAlbums"])
+        self.hosts.zones_list_failing = set()
+        self.assertEqual(set(self.srv._session_libraries(force_refresh=True)[0]), set(before))
+
+    def test_a_zone_removed_in_a_scope_that_lists_is_dropped_while_the_other_scope_fails(self) -> None:
+        self.srv._ensure_libraries()
+        self.hosts.zones_list_failing = {"shared"}
+        self.hosts.private_zones = [z for z in self.hosts.private_zones if z["zoneID"]["zoneName"] != "SharedSync-A"]
+        self.assertEqual(set(self.srv._session_libraries(force_refresh=True)[0]), {"root", "shared:SharedSync-B"})
+
+    def test_the_personal_library_really_gone_turns_albums_off(self) -> None:
+        self.srv._ensure_libraries()
+        self.hosts.private_zones = [z for z in self.hosts.private_zones if z["zoneID"]["zoneName"] != "PrimarySync"]
+        libs = self.srv._session_libraries(force_refresh=True)[0]
+        self.assertNotIn("root", libs)
+        self.assertFalse(self.events("capabilities")[-1]["canAlbums"])
 
     def create_album(self, title: str) -> dict[str, Any]:
         self.srv.handle_command({"cmd": "album_create", "id": 2, "title": title})
