@@ -183,6 +183,9 @@ int main(int argc, char *argv[]) {
         const QStringList size = qEnvironmentVariable("OMARCHY_LOOK_SIZE").split('x');
         if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst()); window && size.size() == 2)
             window->resize(size[0].toInt(), size[1].toInt());
+        // bin/qa shot: a sidebar view that no key opens (Recently Deleted, Edited, a media type).
+        if (const QString view = qEnvironmentVariable("CHITRA_LOOK_VIEW"); !view.isEmpty())
+            backend.setView(view);
         const QStringList keys = qEnvironmentVariable("OMARCHY_LOOK_KEYS").split(' ', Qt::SkipEmptyParts);
         for (int i = 0; i < keys.size(); ++i) {
             QTimer::singleShot(800 + i * 300, &app, [&engine, key = QKeySequence(keys[i])] {

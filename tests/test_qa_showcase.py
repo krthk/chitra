@@ -193,6 +193,22 @@ class ShowcaseTests(unittest.TestCase):
             display_bytes = (session / "cache/chitra" / display_rel).read_bytes()
             self.assertTrue(display_bytes.startswith(b"\xff\xd8\xff\xe1"))
 
+    def test_the_deleted_preset_moves_photos_to_recently_deleted_and_no_other_does(self):
+        showcase = load_showcase()
+        self.assertEqual(showcase.VIEW_PRESETS["deleted"]["view"], "deleted")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_hermetic_root(Path(tmp) / "repo")
+            counts = {}
+            for name, flag in (("plain", False), ("deleted", True)):
+                session = Path(tmp) / name
+                showcase.build_showcase_profile(root, session, recently_deleted=flag)
+                with closing(sqlite3.connect(session / "data/chitra/catalog.db")) as db:
+                    counts[name] = db.execute(
+                        "SELECT COUNT(*), SUM(is_deleted), SUM(in_recently_deleted), SUM(expunge_epoch_ms > 0) "
+                        "FROM assets WHERE source_id='icloud'").fetchone()
+            self.assertEqual(counts["plain"], (4, 0, 0, 0))
+            self.assertEqual(counts["deleted"], (4, 1, 1, 1))
+
     def test_mock_sidecar_handles_fetch_assets_ready_and_failed(self):
         showcase = load_showcase()
         with tempfile.TemporaryDirectory() as tmp:

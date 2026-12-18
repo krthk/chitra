@@ -76,7 +76,13 @@ VIEW_PRESETS: dict[str, dict] = {
     "diagnostics": {"keys": "D", "delay_ms": 1200, "info_open": False},
     "shortcuts": {"keys": "?", "delay_ms": 1200, "info_open": False},
     "preferences": {"keys": "Ctrl+,", "delay_ms": 1200, "info_open": False},
+    # A sidebar view no key opens: "view" names it, and the library gets photos to show there.
+    "deleted": {"keys": "", "delay_ms": 1400, "info_open": False, "view": "deleted", "recently_deleted": True},
 }
+
+# Days until iCloud removes each showcase photo in Recently Deleted; None is a photo iCloud
+# gave no date for, which shows no number.
+RECENTLY_DELETED_DAYS: tuple[int | None, ...] = (29, 27, 24, 21, 16, 12, 9, None, 5, 3, 2, 1)
 
 ALBUM_FOLDERS: dict[str, str] = {
     "Kyoto & Tokyo": "trips",
@@ -367,7 +373,7 @@ for line in sys.stdin:
         if ok:
             with sqlite3.connect(db) as conn:
                 conn.execute(
-                    "UPDATE assets SET is_deleted=1 WHERE source_id=? AND asset_id=?",
+                    "UPDATE assets SET is_deleted=1, in_recently_deleted=1 WHERE source_id=? AND asset_id=?",
                     (message["source_id"], message["asset_id"]),
                 )
         emit({{
@@ -449,8 +455,11 @@ def build_showcase_profile(
     auth: str = "connected",
     info_open: bool = False,
     held_deletions: int = 0,
+    recently_deleted: bool = False,
 ) -> dict:
-    """Populate a private Chitra HOME/XDG profile with the curated 100-item CC0 showcase library."""
+    """Populate a private Chitra HOME/XDG profile with the curated 100-item CC0 showcase library.
+
+    ``recently_deleted`` moves a dozen of its photos to Recently Deleted (the "deleted" preset)."""
     cc0_dir = root / "fixtures/cc0"
     manifest_path = cc0_dir / "manifest.json"
     if not manifest_path.is_file():
@@ -568,6 +577,18 @@ def build_showcase_profile(
             album_name = entry.get("album")
             if album_name in album_members:
                 album_members[album_name].append((asset_id, capture_ms))
+
+        if recently_deleted:
+            noon = datetime.combine(datetime.now().date(), datetime.min.time()).timestamp() * 1000 + 12 * 3600_000
+            picked = [row[0] for row in db.execute(
+                "SELECT asset_id FROM assets WHERE source_id = 'icloud' AND rowid % 4 = 3 ORDER BY rowid LIMIT ?",
+                (len(RECENTLY_DELETED_DAYS),))]
+            for asset_id, days in zip(picked, RECENTLY_DELETED_DAYS):
+                db.execute(
+                    "UPDATE assets SET is_deleted = 1, in_recently_deleted = 1, expunge_epoch_ms = ? "
+                    "WHERE source_id = 'icloud' AND asset_id = ?",
+                    (int(noon + days * 86_400_000) if days else 0, asset_id),
+                )
 
         # Trips folder + realistic user albums
         db.execute(
@@ -779,6 +800,7 @@ def capture_shot(
         build_showcase_profile(
             root, session, theme=theme, lang=lang, auth=auth,
             info_open=bool(preset["info_open"]), held_deletions=preset.get("held_deletions", 0),
+            recently_deleted=bool(preset.get("recently_deleted")),
         )
         env = showcase_environment(session, os.environ, auth=auth, offscreen=offscreen)
         env["OMARCHY_LOOK_SCREENSHOT"] = str(staged_png)
@@ -786,6 +808,8 @@ def capture_shot(
         env["OMARCHY_LOOK_DELAY_MS"] = str(actual_delay)
         if actual_keys:
             env["OMARCHY_LOOK_KEYS"] = actual_keys
+        if preset.get("view"):
+            env["CHITRA_LOOK_VIEW"] = preset["view"]
         proc = subprocess.run([str(binary)], env=env, capture_output=True, text=True, timeout=45)
         if proc.returncode != 0:
             raise RuntimeError(f"chitra exited {proc.returncode}:\n{proc.stderr}")

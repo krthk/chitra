@@ -82,6 +82,9 @@ MAX_SHARED_STREAM_URL_CACHE = 12000
 SHARED_STREAM_CRAWL_PAGE_SIZE = 50  # _get_photos_at multiplies by 2 -> 100 items/request
 SHARED_STREAM_RESOLVE_WINDOW = 50   # 100 items per targeted webgetassets window
 USER_ALBUMS_SYNC_SENTINEL = "PrimarySync:AlbumMembers"
+# "<zone>:RecentlyDeleted" is done while the catalog agrees with a complete listing of the
+# zone's Recently Deleted and nothing has changed in the zone since (#24).
+RECENTLY_DELETED_SENTINEL_SUFFIX = ":RecentlyDeleted"
 ALBUM_RELATIONS_FLUSH_PAGES = 5
 SHARED_STREAM_SYNC_SENTINEL = "SharedStream:v2"
 GC_COLLECT_EVERY_PAGES = 20
@@ -247,6 +250,17 @@ def _all_photos(lib: Any) -> Any:
     return SmartPhotoAlbum(lib, name=SmartAlbumEnum.ALL_PHOTOS, obj_type=spec.obj_type, list_type=spec.list_type,
                            direction=spec.direction, client=lib._client, zone_id=lib.zone_id,
                            query_filters=list(spec.query_filters) or None)
+
+
+def _recently_deleted(lib: Any) -> Any:
+    """The library's Recently Deleted album (CPLAssetAndMasterDeletedByExpungedDate), built
+    like ``_all_photos`` without listing the albums; None for a stand-in without one."""
+    if not isinstance(lib, PhotoLibrary):
+        return getattr(lib, "recently_deleted", None)
+    spec = lib.SMART_ALBUMS[SmartAlbumEnum.RECENTLY_DELETED]
+    return SmartPhotoAlbum(lib, name=SmartAlbumEnum.RECENTLY_DELETED, obj_type=spec.obj_type,
+                           list_type=spec.list_type, direction=spec.direction, client=lib._client,
+                           zone_id=lib.zone_id, query_filters=list(spec.query_filters) or None)
 
 
 def _make_zone_id_req(zone_id: Any, fallback_zone_name: str = "") -> CKZoneIDReq:
@@ -606,6 +620,11 @@ def _asset_to_row(asset: Any, zone_name: str, source_id: str = "icloud") -> Asse
     is_fav = bool(_field_val(asset_rec, "isFavorite", False))
     is_hidden = bool(_field_val(asset_rec, "isHidden", False))
     is_deleted = bool(_field_val(asset_rec, "isDeleted", False))
+    # Recently Deleted holds records that are deleted and not yet expunged (#24).
+    in_recently_deleted = is_deleted and not _field_val(asset_rec, "isExpunged", False)
+    # A TIMESTAMP, which pyicloud's typed records decode to a datetime. Only a badge reads
+    # it, so anything that isn't a usable time is 0, never a reason to drop the record.
+    expunge_ms = _coerce_epoch_ms(_field_val(asset_rec, "dateExpunged", 0))
     has_adj = bool(_field_val(asset_rec, "adjustmentType", None) or _field_val(asset_rec, "resJPEGFullRes", None))
 
     versions = getattr(asset, "versions", {}) or {}
@@ -674,6 +693,8 @@ def _asset_to_row(asset: Any, zone_name: str, source_id: str = "icloud") -> Asse
         longitude=lon,
         duration_ms=duration_ms,
         media_kinds=media_kinds,
+        in_recently_deleted=in_recently_deleted,
+        expunge_epoch_ms=int(expunge_ms),
     )
 
 
@@ -2057,6 +2078,7 @@ class SyncServer:
                         row.is_favorite = value
                     if key in self._deleted_overrides:
                         row.is_deleted = True
+                        row.in_recently_deleted = True  # a delete iCloud just confirmed (#24)
             return self.db.upsert_asset_batch(rows, **kwargs)
 
     def _start_favorite(self, msg: dict[str, Any]) -> None:
@@ -2297,12 +2319,24 @@ class SyncServer:
                     USER_ALBUMS_SYNC_SENTINEL, sync_token=None, total_remote_count=0,
                     initial_crawl_done=False,
                 )
+                self._recently_deleted_stale(zone_name)
                 self._crawl_zone_newest_first(zone_name, lib, mode=mode, existing_state=state)
                 refreshed = self.db.get_zone_state(zone_name)
                 if refreshed and refreshed.initial_crawl_done and not refreshed.media_kinds_backfilled:
                     zones_for_kinds_backfill.append((zone_name, lib, refreshed))
                 every_zone_read = every_zone_read and bool(refreshed and refreshed.initial_crawl_done)
                 albums_need_sync = True
+
+            # Recently Deleted, for each zone that changed since its last complete listing.
+            # Before the decision below, so the deletions a listing finds count with the
+            # deltas' in one decision. A listing that fails records nothing and doesn't hold
+            # the decision up: iCloud's index failing must not stop deletions for good.
+            for zone_name, lib, _state in zones:
+                if self._sync_stopping():
+                    return
+                self._sync_recently_deleted(zone_name, lib)
+            if self._sync_stopping():
+                return
 
             # Deletions wait until here: only the whole run shows how many there are (F2.14).
             # Before the albums, whose counts and covers leave deleted photos out.
@@ -2462,6 +2496,8 @@ class SyncServer:
         album_ids = self.db.get_album_sync_tags("icloud")
 
         def _flush() -> None:
+            if changed or dead_assets or dead_masters:
+                self._recently_deleted_stale(zone_name)
             if changed:
                 ids = list(changed)
                 known = self.db.lookup_assets_zone_batch(ids)
@@ -2536,6 +2572,7 @@ class SyncServer:
                             USER_ALBUMS_SYNC_SENTINEL, sync_token=None, total_remote_count=0,
                             initial_crawl_done=False,
                         )
+                        self._recently_deleted_stale(zone_name)  # any change in the zone
                     albums_dirty = True
                     continue
                 if deleted:
@@ -2599,6 +2636,93 @@ class SyncServer:
                 order_ms={aid: ms for ms, aid in eager},
             )
         return (True, albums_dirty)
+
+    # ------------------------------------------------------------------
+    # Recently Deleted (#24)
+    # ------------------------------------------------------------------
+    def _recently_deleted_stale(self, zone_name: str) -> None:
+        """The zone changed: its Recently Deleted is listed again by this or a later sync."""
+        key = zone_name + RECENTLY_DELETED_SENTINEL_SUFFIX
+        state = self.db.get_zone_state(key)
+        if state is None or state.initial_crawl_done:
+            self.db.upsert_zone_state(key, sync_token=None, total_remote_count=0, initial_crawl_done=False)
+
+    def _sync_recently_deleted(self, zone_name: str, lib: Any) -> None:
+        """List the zone's Recently Deleted and make the catalog agree, if the zone changed.
+
+        The crawl reads an index without deleted photos, and a delta only reports what
+        changed since its token, so photos deleted before the first crawl, or during a
+        stale token, reach the catalog only through this listing. It also settles which
+        deleted rows iCloud still holds: the rest leave the view (never the catalog).
+
+        All or nothing: the listing is read to its end (an empty page) before anything is
+        written. A failed, refused, interrupted or odd listing (a record that isn't
+        deleted, or can't be parsed) changes nothing and is read again by the next sync.
+        """
+        key = zone_name + RECENTLY_DELETED_SENTINEL_SUFFIX
+        state = self.db.get_zone_state(key)
+        if state is not None and state.initial_crawl_done:
+            return
+        # An unfinished crawl resumes from the oldest row it stored (zone_crawl_frontier_ms):
+        # until it is done, every row of the zone must be the crawl's.
+        crawl = self.db.get_zone_state(zone_name)
+        if crawl is None or not crawl.initial_crawl_done:
+            return
+        album = _recently_deleted(lib)
+        get_at = getattr(album, "_get_photos_at", None)
+        if not callable(get_at):
+            return
+        rows: dict[str, AssetRow] = {}
+        token = getattr(lib, "current_sync_token", None)
+        try:
+            offset = 0
+            while True:
+                if self._sync_stopping():
+                    return
+                page = 0
+                known = len(rows)
+                for asset in get_at(offset, DirectionEnum.ASCENDING, CRAWL_PAGE_SIZE):
+                    page += 1
+                    row = _asset_to_row(asset, zone_name)
+                    if not row.asset_id or not row.is_deleted:
+                        raise ValueError("a listed record is not a deleted asset")
+                    rows[row.asset_id] = row
+                if not page:
+                    break
+                if len(rows) == known:  # the index ignored the rank: this would never end
+                    raise ValueError("a page repeated records already listed")
+                offset += page
+            # An index can be behind its records: a photo restored a moment ago may still be
+            # listed. Before a listed photo that is live here is reported deleted, its record
+            # is read by name, as a delta reads it, and that record decides. Usually none is.
+            live = self.db.live_assets_without_recorded_deletion(rows)
+            if live:
+                fresh = self._batch_lookup_assets(lib, zone_name, list(live.items()), cache=False, strict=True)
+                for asset_id in live:
+                    if asset_id not in fresh:
+                        raise ValueError("a listed photo's record could not be read")
+                    row = _asset_to_row(fresh[asset_id], zone_name)
+                    if row.is_deleted:
+                        rows[asset_id] = row
+                    else:
+                        del rows[asset_id]  # live in iCloud: the index has yet to catch up
+        except Exception as exc:
+            if not self._sync_lost_session(exc):
+                self._log(f"Recently Deleted listing failed for {zone_name}; nothing changed: {exc}")
+            return
+        finally:
+            # A query moves the library's token; the zone's saved position is the delta's.
+            try:
+                lib.current_sync_token = token
+            except Exception:
+                pass
+        if self._sync_stopping():  # paused during the last request: an interrupted listing
+            return
+        with self._favorite_lock:
+            keep = [aid for zone, aid in self._deleted_overrides if zone == zone_name]
+            changed = self.db.apply_recently_deleted_listing(zone_name, rows.values(), keep=keep)
+        self.db.upsert_zone_state(key, sync_token=None, total_remote_count=len(rows), initial_crawl_done=True)
+        self._note_catalog_change(0, changed, 0)
 
     # ------------------------------------------------------------------
     # Initial newest-first crawl

@@ -71,7 +71,7 @@ CatalogCounts CatalogLoader::readCounts(const CatalogFilter &filter, int total, 
         side.sourceId = filter.sourceId;
     // The view's own total stands in for the count it is; the others are read.
     const bool narrowed = filter.isAlbum() || filter.mediaKinds != 0 || filter.addedSinceMs > 0 || filter.editedOnly
-        || filter.heldDeletionsOnly;
+        || filter.heldDeletionsOnly || filter.deletedOnly;
     c.all = !filter.favoritesOnly && !narrowed ? total : m_db->countAssetsForFilter(side);
     CatalogFilter favorites = side;
     favorites.favoritesOnly = true;
@@ -88,6 +88,12 @@ CatalogCounts CatalogLoader::readCounts(const CatalogFilter &filter, int total, 
     edited.library = filter.library;
     edited.editedOnly = true;
     c.edited = m_db->countAssetsForFilter(edited);
+    CatalogFilter deleted;
+    deleted.library = filter.library;
+    deleted.deletedOnly = true;
+    c.deleted = m_db->countAssetsForFilter(deleted);
+    if (filter.deletedOnly)
+        c.deletedExpiry = m_db->loadDeletedExpiry();
     c.sources = m_db->listSources();
     if (filter.library != Library::Both) {
         for (SourceInfo &s : c.sources) {
@@ -206,7 +212,8 @@ void CatalogLoader::startUpdate(int generation, const CatalogFilter &filter, qin
         const qint64 maxRowid = m_db->maxAssetRowid();
         SnapshotPtr next;
         QSet<int> touched;
-        if (filter.isAlbum())
+        // Photos enter and leave an album or Recently Deleted without a new rowid.
+        if (filter.isAlbum() || filter.deletedOnly)
             verify = true;
         if (!verify) {
             // New rows only: the sidecar updates rows in place, and new rows get higher rowids

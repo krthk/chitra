@@ -49,7 +49,7 @@ An Omarchy, Hyprland, or Linux desktop user whose photos come from an iPhone and
 | J1 | **See it:** fast browsing and viewing | Grid, Years/Months/Days views, viewer zoom/pan, video & Live Photos, info panel | Justified grid, compare edited vs original |
 | J2 | **Find it:** get to any photo in seconds | Scroll, timeline rail, albums, folders, Shared Albums, Shared Library, Places map | Search, media-type filters, go-to-date; later an intelligent-search release |
 | J3 | **Grab it:** get photos into other apps | Copy, drag, export, Open with… | Export presets, wallpaper, CLI |
-| J4 | **Tidy it:** changes that sync with iCloud | Favorite/unfavorite and single-item delete (to Recently Deleted) behind the write switch | Favorite, hide, delete (with Recently Deleted view & restore), albums |
+| J4 | **Tidy it:** changes that sync with iCloud | Favorite/unfavorite and single-item delete (to Recently Deleted) behind the write switch; a read-only Recently Deleted view | Favorite, hide, delete (with Recently Deleted view & restore), albums |
 | J5 | **Keep it:** your library survives on disk | Optimize Storage cache | Download Originals mode, sync-safety guards, export the whole library |
 | J6 | **Add to it:** get files into iCloud | None | Upload from Chitra or the file manager (low priority) |
 
@@ -456,5 +456,17 @@ the extra memory of rounding up (about 38% more pixels in the case measured in #
 switcher is a dropdown on the sidebar's Library heading with Both Libraries, Personal
 Library and Shared Library, as in Photos on a Mac, and `Shift+L` cycles through them. Grid
 tiles get no badge for Shared Library photos for now, and no setting for one.
+
+**Q41. Delete and Recently Deleted (#24)?** ✅ **Decided (2026-12-17):**
+- **Confirmation.** Deleting up to 20 photos happens at once, with an Undo toast. Above
+  20, Chitra asks first and then also offers Undo.
+- **Local removal waits for the guard.** Nothing removes catalog rows or cached files
+  for photos iCloud has removed for good until that is built on top of the mass-delete
+  guard (F2.14, #25), last. Until then a photo iCloud no longer lists in Recently Deleted
+  only leaves that view.
+
+The Recently Deleted view (Utilities) lists photos in capture-date order, like the other
+filtered views, and is read-only until restore ships. It shows days remaining only when
+iCloud gives a date that makes sense (see [architecture.md](architecture.md#recently-deleted)).
 
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

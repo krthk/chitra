@@ -129,6 +129,13 @@ else:
             self.assertEqual(result.returncode, 2, argv)
             self.assertIn("--uploads only goes with the live-probe profile", result.stderr)
 
+    def test_recently_deleted_probe_is_only_offered_with_the_host_live_probe(self):
+        for argv in (["pr", "--recently-deleted"], ["live-probe", "--recently-deleted", "--container"]):
+            result = subprocess.run([sys.executable, str(SCRIPTS_DIR / "qa.py"), *argv],
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 2, argv)
+            self.assertIn("--recently-deleted only goes with the live-probe profile", result.stderr)
+
     def test_live_probe_scorecard_says_whether_the_upload_probe_ran(self):
         steps = [{"name": "live-probe", "status": "PASS", "log": "live-probe.log"}]
         qa.write_report(self.root, {"profile": "live-probe", "commit": "abc", "dirty": False, "steps": steps})
