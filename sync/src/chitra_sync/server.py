@@ -2912,7 +2912,7 @@ class SyncServer:
                 return None
             # The albums wait for the next sync, which lists them again; the photos still sync.
             self._log(f"Album listing failed in {zone_name}: {exc}")
-            self._emit({"event": "error", "code": "network", "message": redact_text(f"Album sync error: {exc}")})
+            self._emit({"event": "error", "code": "network", "message": redact_text(f"Album sync error: {_sync_error_text(exc)}")})
             return None
 
         if self._sync_stopping():

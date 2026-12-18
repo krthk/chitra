@@ -575,6 +575,8 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.hosts.failures["records/query"] = [(500, {"serverErrorCode": "INTERNAL_ERROR"})]
         self.srv._run_sync("full")
         self.assertEqual(self.hosts.failures["records/query"], [])  # the listing met it
+        self.assertEqual([e["message"] for e in self.events("error")], [
+            "Album sync error: iCloud had a server problem (500). Chitra will try again at the next sync."])
         self.assertEqual(self.events("auth_state"), [])
         self.assertTrue(self.srv._auth_ready.is_set())
         self.assertEqual(self.live_albums(), {"OLD": []})
