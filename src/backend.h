@@ -192,6 +192,8 @@ public:
         std::function<bool(const QUrl &)> openUrl;
         // Tests: see CatalogLoader::setAfterFirstPart.
         std::function<void()> afterLoaderFirstPart;
+        // Tests: called on the thread that checks which viewport thumbnails are cached.
+        std::function<void()> onViewportThumbLookup;
     };
 
     // The real data, cache and session folders, config.toml, the installed sidecar and
@@ -727,6 +729,15 @@ private:
     QString m_waitingVideoSourceId;
     QString m_waitingVideoAssetId;
     QSet<QString> m_activeViewportThumbIds;
+    struct ViewportThumbCandidate {
+        QString id;  // asset id
+        QString key; // thumbnail cache key
+    };
+    void startViewportLookup(QList<ViewportThumbCandidate> candidates, int gen);
+    void applyViewportMissing(const QStringList &missingICloudIds);
+    int m_viewportLookupGen = 0;           // bumped by every viewport; stale lookups are dropped
+    bool m_viewportLookupBusy = false;     // one m_ioPool lookup at a time
+    std::optional<QList<ViewportThumbCandidate>> m_viewportPending; // the newest viewport, waiting
     int m_focusedIndex = -1;
     AssetLocator m_focused;                     // empty while the focused photo is still loading
     // compositeKey -> where it was: the selected photos, or after Select All (m_selectAll) the

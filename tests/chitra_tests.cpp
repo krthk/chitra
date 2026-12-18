@@ -1217,6 +1217,79 @@ QByteArray tinyJpeg() {
     return bytes;
 }
 
+// Six iCloud photos on six days (p1 oldest), a fake sidecar that logs
+// every command and never answers a fetch, and p3 already cached.
+struct ViewportThumbFixture {
+    QTemporaryDir dir;
+    chitra::Backend::Options opts;
+    FakeFilePicker picker;
+
+    ViewportThumbFixture() {
+        QDir(dir.path()).mkpath("data");
+        QDir(dir.path()).mkpath("cache");
+        const QString cached = dir.filePath("p3.png");
+        QVERIFY(writeTestImage(cached, Qt::darkCyan, 64, 48));
+        {
+            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            QVector<chitra::LightAsset> assets;
+            for (int i = 1; i <= 6; ++i) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = QByteArray("p") + QByteArray::number(i);
+                a.filename = a.assetId + ".HEIC";
+                a.localDay = 20251001 + (i - 1);
+                a.captureEpochMs = QDateTime(QDate(a.localDay / 10000, a.localDay / 100 % 100, a.localDay % 100),
+                                             QTime(12, 0), Qt::UTC).toMSecsSinceEpoch();
+                assets.push_back(a);
+            }
+            QVERIFY(fixtures::seedAssets(db, "icloud", assets, {{"p3", cached}}));
+        }
+        const QByteArray script = QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "def emit(o):\n"
+            "    sys.stdout.write(json.dumps(o) + '\\n'); sys.stdout.flush()\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    open(sys.argv[1], 'a').write(json.dumps(msg) + '\\n')\n"
+            "    cmd = msg.get('cmd')\n"
+            "    if cmd == 'hello':\n"
+            "        emit({'event': 'hello', 'id': msg.get('id'), 'ok': True})\n"
+            "    elif cmd == 'auth_resume':\n"
+            "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com', 'hint': ''})\n"
+            "    elif cmd == 'shutdown':\n"
+            "        emit({'event': 'shutdown', 'ok': True}); break\n");
+        // The sidecar is started with the log path inserted as argv[1] by this wrapper.
+        const QString inner = dir.filePath("fake-inner.py");
+        QVERIFY(write(inner, script));
+        const QString wrapper = dir.filePath("fake-sync");
+        QVERIFY(write(wrapper, "#!/bin/sh\nexec python3 '" + inner.toUtf8() + "' '" + logPath().toUtf8() + "'\n"));
+        QVERIFY(QFile::setPermissions(wrapper, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        opts = backendOptions(dir);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = wrapper;
+    }
+
+    QString logPath() const { return dir.filePath("sidecar_cmds.jsonl"); }
+
+    // The asset ids of every thumbnail fetch the sidecar was sent, in order.
+    QList<QStringList> thumbRequests() const {
+        QList<QStringList> out;
+        for (const QByteArray &line : readFile(logPath()).split('\n')) {
+            const QJsonObject o = QJsonDocument::fromJson(line).object();
+            if (o.value("cmd").toString() != "fetch_assets" || o.value("tier").toString() != "thumb")
+                continue;
+            QStringList ids;
+            for (const QJsonValue &v : o.value("asset_ids").toArray())
+                ids.push_back(v.toString());
+            out.push_back(ids);
+        }
+        return out;
+    }
+};
+
 class ChitraTests : public QObject {
     Q_OBJECT
 
@@ -7384,6 +7457,55 @@ private slots:
         QVERIFY(backend.viewerMediaUrl().isEmpty());
     }
 
+    // Which viewport thumbnails are still missing is decided on m_ioPool (#338): the cache
+    // and catalog lookups never run on the GUI thread, the same uncached thumbnails are
+    // requested, and a viewport replaced while a lookup is in flight is never requested.
+    void viewportThumbLookupRunsOffTheGuiThread() {
+        ViewportThumbFixture fx;
+        std::atomic<int> guiCalls{0}, poolCalls{0};
+        QThread *gui = QThread::currentThread();
+        fx.opts.onViewportThumbLookup = [&] { ++(QThread::currentThread() == gui ? guiCalls : poolCalls); };
+        chitra::Backend backend(fx.opts, &fx.picker);
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        const int rows = backend.rowModel()->rowCount();
+        backend.prioritizeViewport(0, rows - 1);
+        QTRY_VERIFY(!fx.thumbRequests().isEmpty());
+        // Newest first; p3 already has its thumbnail, so it is not requested.
+        QCOMPARE(fx.thumbRequests(), (QList<QStringList>{{"p6", "p5", "p4", "p2", "p1"}}));
+        QCOMPARE(guiCalls.load(), 0);
+        QCOMPARE(poolCalls.load(), 1);
+    }
+
+    void viewportThumbLookupDropsSupersededViewports() {
+        ViewportThumbFixture fx;
+        QSemaphore entered, release;
+        std::atomic<int> lookups{0};
+        fx.opts.onViewportThumbLookup = [&] {
+            if (++lookups == 1) { // hold the first lookup until later viewports have been asked for
+                entered.release();
+                release.acquire();
+            }
+        };
+        chitra::Backend backend(fx.opts, &fx.picker);
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        const int rows = backend.rowModel()->rowCount();
+        QCOMPARE(rows, 12); // six days: a header and a photo row each, newest first
+        backend.prioritizeViewport(0, 1);
+        entered.acquire();
+        backend.prioritizeViewport(2, 3); // waits behind the running lookup ...
+        backend.prioritizeViewport(rows - 2, rows - 1); // ... and is replaced before it starts
+        release.release();
+        QTRY_VERIFY(!fx.thumbRequests().isEmpty());
+        // Only the last viewport (the oldest day, p1) went out; the first was dropped, the middle never looked up.
+        QCOMPARE(fx.thumbRequests(), (QList<QStringList>{{"p1"}}));
+        QCOMPARE(lookups.load(), 2);
+        // Leaving for the viewer drops a lookup in flight, so it requests nothing either.
+        backend.prioritizeViewport(0, 1);
+        backend.closeViewer();
+        backend.openViewer(0);
+        QCOMPARE(fx.thumbRequests().size(), 1);
+    }
+
     void backendVideoAndLivePhotoViewerLifecycle() {
         QTemporaryDir dir;
         QVERIFY(QDir(dir.path()).mkpath("data"));
@@ -7512,6 +7634,9 @@ private slots:
 
         // Prioritize grid viewport thumbs first, then open viewer -> stale viewport thumbs are cancelled.
         backend.prioritizeViewport(0, backend.rowModel()->rowCount() - 1);
+        // The cache check runs off the GUI thread, so the thumbnails are requested a moment later.
+        QTRY_VERIFY(QFileInfo::exists(cmdLogPath));
+        QTRY_VERIFY(readFile(cmdLogPath).contains("\"tier\": \"thumb\""));
 
         // 1. Open iCloud video (index 0): fails first attempt -> viewerMediaError set; retry -> succeeds!
         backend.openViewer(0);
