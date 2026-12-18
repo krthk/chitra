@@ -289,7 +289,6 @@ def _discover_libraries(photos: Any, previous: dict[str, Any] | None = None) -> 
     or kept that is the result; only with none does pyicloud's own ``photos.libraries`` answer.
     """
     discovered: dict[str, Any] = {}
-    kept: dict[str, Any] = {}
     private_client = getattr(photos, "_private_client", None)
     shared_client = getattr(photos, "_shared_client", None)
 
@@ -308,7 +307,7 @@ def _discover_libraries(photos: Any, previous: dict[str, Any] | None = None) -> 
         except Exception:
             for key, lib in (previous or {}).items():
                 if getattr(lib, "service", None) is photos and getattr(lib, "_client", None) is client:
-                    kept[key] = lib
+                    discovered.setdefault(key, lib)  # private first, as for listed zones
             continue
         for zone in getattr(zones_resp, "zones", []) or []:
             if getattr(zone, "deleted", False):
@@ -336,10 +335,10 @@ def _discover_libraries(photos: Any, previous: dict[str, Any] | None = None) -> 
                 lib.current_sync_token = zone.syncToken
             discovered[key] = lib
 
-    if discovered or kept:
+    if discovered:
         # Never pyicloud's own map beside kept libraries: with the listings failing it
         # holds the root library at most, and would drop the Shared Library.
-        return {**kept, **discovered}
+        return discovered
     return dict(getattr(photos, "libraries", {}) or {})
 
 

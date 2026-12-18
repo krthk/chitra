@@ -294,6 +294,14 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.hosts.zones_list_failing = set()
         self.assertEqual(set(self.srv._session_libraries(force_refresh=True)[0]), set(before))
 
+    def test_a_failed_private_listing_is_not_overwritten_by_a_primary_zone_the_shared_database_lists(self) -> None:
+        before = self.srv._ensure_libraries()
+        self.hosts.zones_list_failing = {"private"}
+        self.hosts.shared_zones = [_zone("PrimarySync", OTHER_OWNER, "tok-other")]
+        after = self.srv._session_libraries(force_refresh=True)[0]
+        self.assertIs(after["root"], before["root"])
+        self.assertTrue(self.srv.capabilities()["canAlbums"])
+
     def test_a_zone_removed_in_a_scope_that_lists_is_dropped_while_the_other_scope_fails(self) -> None:
         self.srv._ensure_libraries()
         self.hosts.zones_list_failing = {"shared"}
