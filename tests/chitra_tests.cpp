@@ -2300,6 +2300,181 @@ private slots:
         QCOMPARE(backend.selectedCount(), 0);
     }
 
+    // #22: switching library keeps the view and the date, clears the selection, closes the
+    // viewer, and takes every count and My Albums with it; the choice survives a restart.
+    void librarySwitcherKeepsDateAndFollowsEveryView() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        // Three photos a day for 400 days: -000 and -002 personal, -001 shared. Favorites every
+        // tenth day. The newest day is personal only, so the libraries' newest photos differ.
+        QVector<SyncRow> seed = syncRows("p", QDate(2026, 11, 30), 400, 3);
+        for (SyncRow &r : seed)
+            r.favorite = r.id.mid(2, 4).toInt() % 10 == 0;
+        seed << syncRows("p-new", QDate(2026, 12, 1), 1, 1);
+        QVERIFY(seedICloudCatalog(dbPath, seed));
+        QVERIFY(execSql(dbPath,
+            "UPDATE assets SET zone_name = 'SharedSync-1' WHERE asset_id LIKE 'p-%-001';"
+            "UPDATE assets SET latitude = 10, longitude = 20 WHERE asset_id LIKE 'p-0000-%';"
+            "INSERT INTO albums (source_id, album_id, zone_name, kind, title) VALUES "
+            "  ('icloud', 'A', 'PrimarySync', 'album', 'Trip'), ('icloud', 'P', 'PrimarySync', 'album', 'Mine');"
+            "INSERT INTO album_assets (source_id, album_id, asset_id) VALUES ('icloud', 'A', 'p-0000-000'), "
+            "  ('icloud', 'A', 'p-0000-001'), ('icloud', 'A', 'p-0000-002'), ('icloud', 'P', 'p-0000-000');"));
+        const auto loaded = [](chitra::Backend &b) {
+            return !b.viewLoading() && b.rowModel()->loadedCount() == b.totalCount();
+        };
+        const auto albumCount = [](chitra::Backend &b, const QString &id) {
+            for (const QVariant &a : b.userAlbums()) {
+                if (a.toMap().value("albumId").toString() == id)
+                    return a.toMap().value("itemCount").toInt();
+            }
+            return -1;
+        };
+        {
+            chitra::Backend backend(opts);
+            QTRY_VERIFY(loaded(backend));
+            chitra::PhotoRowModel *model = backend.rowModel();
+            QVERIFY(backend.hasSharedLibrary());
+            QCOMPARE(backend.library(), QString("both"));
+            QCOMPARE(backend.totalCount(), 1201);
+            QTRY_COMPARE(albumCount(backend, "A"), 3);
+
+            // At the newest photos it stays at the newest.
+            QSignalSpy toRow(&backend, &chitra::Backend::scrollToRowRequested);
+            QSignalSpy toPlace(&backend, &chitra::Backend::navigationPositionRequested);
+            backend.setLibrary("shared");
+            QTRY_VERIFY(loaded(backend) && backend.totalCount() == 400);
+            QCOMPARE(toPlace.count(), 0);
+            QCOMPARE(toRow.last().at(0).toInt(), 0);
+            for (int i = 0; i < backend.totalCount(); ++i)
+                QVERIFY(model->assetAt(i).value("isShared").toBool());
+            QCOMPARE(backend.allCount(), 400);
+            QCOMPARE(backend.favoritesCount(), 40);
+            QCOMPARE(backend.geoCount(), 1);
+            QCOMPARE(backend.wholeLibraryCount(), 1201); // the disk projection covers everything
+            QCOMPARE(backend.sources().first().toMap().value("itemCount").toInt(), 400);
+            QTRY_COMPARE(albumCount(backend, "A"), 1);
+            QCOMPARE(albumCount(backend, "P"), 0);
+
+            // Scrolled to a day, with its photo focused: the other library opens at that day.
+            const int at = model->indexForKey("icloud|p-0200-001");
+            QVERIFY(at > 0);
+            const int day = model->localDayAt(at);
+            backend.setFocusedIndex(at);
+            backend.noteViewportTop(model->rowForAssetIndex(at), day / 10000, day / 100 % 100);
+            backend.toggleSelected(at);
+            QCOMPARE(backend.selectedCount(), 1);
+            const int steps = backend.navHistory().size();
+            backend.setLibrary("personal");
+            QCOMPARE(backend.selectedCount(), 0);
+            QTRY_VERIFY(loaded(backend) && backend.totalCount() == 801);
+            QTRY_COMPARE(toPlace.count(), 1);
+            QCOMPARE(model->rowAt(toPlace.last().at(0).toInt()).localDay, day);
+            QTRY_COMPARE(model->localDayAt(backend.focusedIndex()), day);
+            QCOMPARE(backend.navHistory().size(), steps); // not a place to go Back to
+
+            // An open photo both libraries show: the viewer closes, the grid lands on it.
+            const int open = model->indexForKey("icloud|p-0300-002");
+            backend.openViewer(open);
+            QVERIFY(backend.viewerOpen());
+            backend.cycleLibrary(false); // personal, then shared
+            QVERIFY(!backend.viewerOpen());
+            QTRY_VERIFY(loaded(backend) && backend.totalCount() == 400);
+            QTRY_COMPARE(model->compositeKeyAt(backend.focusedIndex()), QString("icloud|p-0300-001")); // the same day
+
+            // Views and albums follow it, and a switch inside one stays in it.
+            backend.setView("favorites");
+            QTRY_VERIFY(loaded(backend) && backend.totalCount() == 40);
+            backend.openAlbum("icloud", "A");
+            QTRY_VERIFY(loaded(backend) && backend.totalCount() == 1);
+            QCOMPARE(model->compositeKeyAt(0), QString("icloud|p-0000-001"));
+            backend.cycleLibrary(true);
+            QCOMPARE(backend.library(), QString("both"));
+            QCOMPARE(backend.noticeMessage(), QString("Both Libraries"));
+            QTRY_VERIFY(loaded(backend) && backend.totalCount() == 3);
+            QCOMPARE(backend.activeAlbumId(), QString("A"));
+
+            // An empty album in one library has a way back.
+            backend.setLibrary("shared");
+            backend.openAlbum("icloud", "P");
+            QTRY_VERIFY(loaded(backend) && backend.totalCount() == 0);
+            backend.setLibrary("both");
+            QTRY_VERIFY(loaded(backend) && backend.totalCount() == 1);
+
+            // Places.
+            backend.openMap();
+            QTRY_COMPARE(backend.mapController()->totalGeoCount(), 3);
+            backend.setLibrary("personal");
+            QTRY_COMPARE(backend.mapController()->totalGeoCount(), 2);
+            QCOMPARE(backend.activeView(), QString("map"));
+            QTRY_COMPARE(backend.geoCount(), 2);
+        }
+        {
+            chitra::Backend backend(opts); // remembered, from the first frame
+            QCOMPARE(backend.library(), QString("personal"));
+            QCOMPARE(backend.totalCount(), 801);
+            QTRY_COMPARE(albumCount(backend, "A"), 2);
+        }
+    }
+
+    // #22: without a Shared Library nothing is filtered, whatever was chosen before; the
+    // choice applies again when one arrives at a sync. New photos keep to their library.
+    void librarySwitcherFollowsTheSharedLibraryComingAndGoing() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(seedICloudCatalog(dbPath, syncRows("p", QDate(2026, 11, 30), 5, 2)));
+        {
+            QSettings settings(QDir(opts.dataDir).filePath("settings.ini"), QSettings::IniFormat);
+            settings.setValue("ui/library", "shared");
+        }
+        const QByteArray join = syncUpsertSql(syncRows("s", QDate(2026, 11, 29), 2, 1))
+            + "UPDATE assets SET zone_name = 'SharedSync-1' WHERE asset_id LIKE 's-%';";
+        QVERIFY(write(dir.filePath("batch-1.sql"), join));
+        opts.autoStartICloud = true;
+        opts.syncExecutable = writeBatchSidecar(dir, dbPath);
+        QVERIFY(!opts.syncExecutable.isEmpty());
+
+        chitra::Backend backend(opts);
+        const auto ids = [&] {
+            QStringList out;
+            for (int i = 0; i < backend.totalCount(); ++i)
+                out << backend.rowModel()->assetAt(i).value("assetId").toString();
+            return out;
+        };
+        QCOMPARE(backend.totalCount(), 10);
+        QVERIFY(!backend.hasSharedLibrary());
+        QCOMPARE(backend.library(), QString("both"));
+        backend.setLibrary("personal"); // nothing to choose between
+        backend.cycleLibrary(true);
+        QCOMPARE(backend.library(), QString("both"));
+        QVERIFY(backend.noticeMessage().isEmpty());
+
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        if (!backend.hasSharedLibrary())
+            backend.refreshNow();
+        QTRY_VERIFY(backend.hasSharedLibrary());
+        QCOMPARE(backend.library(), QString("shared"));
+        QTRY_COMPARE(ids(), QStringList({"s-0000-000", "s-0001-000"}));
+        QTRY_VERIFY(!backend.syncBusy());
+        // Each batch is written only now, so no extra sync can run it early.
+        QVERIFY(write(dir.filePath("batch-2.sql"),
+                      syncUpsertSql(syncRows("p-late", QDate(2026, 12, 2), 1, 1))
+                      + syncUpsertSql(syncRows("s-late", QDate(2026, 12, 1), 1, 1))
+                      + "UPDATE assets SET zone_name = 'SharedSync-1' WHERE asset_id LIKE 's-late-%';"));
+        backend.refreshNow();
+        QTRY_COMPARE(ids(), QStringList({"s-late-0000-000", "s-0000-000", "s-0001-000"}));
+        QTRY_VERIFY(!backend.syncBusy());
+        QVERIFY(write(dir.filePath("batch-3.sql"), "UPDATE assets SET is_deleted = 1 WHERE zone_name = 'SharedSync-1';"));
+        backend.refreshNow();
+        QTRY_VERIFY(!backend.hasSharedLibrary());
+        QCOMPARE(backend.library(), QString("both"));
+        QTRY_COMPARE(backend.totalCount(), 11);
+        QVERIFY(ids().contains("p-late-0000-000"));
+    }
+
     // Select All during a startup load counts, exports and drags the photos loaded so far, and
     // the rest join as they stream in. Taking every photo out again leaves no selection behind
     // to catch the photos that load later. The rest of each load is held back until the test
@@ -7760,6 +7935,150 @@ private slots:
                                 .arg(withShared.pagesRead).arg(library.pagesRead)));
     }
 
+    // #22: every row and count follows the library switcher. Personal and Shared together are
+    // exactly Both, Shared Albums belong to neither, and a file waiting to upload is personal.
+    // Both's queries stay what they were; the others must not look up every photo's row to
+    // learn its zone (~250 ms at 300k), so they may only read a little more than Both.
+    void libraryFilterSplitsRowsAndCountsWithoutReadingEveryRow() {
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db");
+        {
+            chitra::CatalogDb schema(dbPath);
+            QVERIFY(schema.open());
+            QVERIFY(!schema.hasSharedLibrary());
+            QCOMPARE(schema.effectiveLibrary(chitra::Library::Shared), chitra::Library::Both);
+        }
+        QVERIFY(execSql(dbPath,
+            "BEGIN;"
+            "INSERT INTO sources (source_id, kind, label) VALUES ('icloud', 'icloud', 'iCloud Photos'),"
+            "  ('icloud_shared', 'icloud_shared', 'Shared Albums'), ('upload', 'upload', 'Uploads');"
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < 20000) "
+            "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, local_day, "
+            "  added_epoch_ms, is_favorite, is_hidden, is_deleted, has_adjustments, latitude, longitude, media_kinds) "
+            "SELECT 'icloud', printf('%s%05d', CASE WHEN i % 5 < 2 THEN 's' ELSE 'p' END, i), "
+            "  CASE WHEN i % 5 < 2 THEN 'SharedSync-1' ELSE 'PrimarySync' END, '', "
+            "  1600000000000 + ((i * 7919) % 3000) * 86400000 + i, 20200000 + (i * 7919) % 3000, "
+            "  1700000000000 + i * 1000, i % 13 = 0, i % 97 = 0, i % 89 = 0, i % 17 = 0, "
+            "  CASE WHEN i % 3 != 0 THEN (i * 31) % 170 - 85.0 END, CASE WHEN i % 3 != 0 THEN (i * 17) % 350 - 175.0 END, "
+            "  (CASE WHEN i % 11 = 0 THEN 1 ELSE 0 END) | (CASE WHEN i % 7 = 0 THEN 2 ELSE 0 END) FROM n;"
+            "INSERT INTO assets (source_id, asset_id, zone_name, local_day, capture_epoch_ms, added_epoch_ms, latitude, longitude) VALUES "
+            "  ('upload', 'p-u1', '', 20290101, 1800000000000, 1800000000000, 1.0, 1.0), "
+            "  ('icloud_shared', 'x1', 'SharedStream:x', 20290102, 1800000001000, 1800000001000, 2.0, 2.0);"
+            "INSERT INTO albums (source_id, album_id, zone_name, kind, title) VALUES "
+            "  ('icloud', 'A', 'PrimarySync', 'album', 'Trip'), ('icloud_shared', 'X', 'SharedStream:x', 'shared', 'Family');"
+            "INSERT INTO album_assets (source_id, album_id, asset_id) "
+            "  SELECT source_id, 'A', asset_id FROM assets WHERE source_id = 'icloud' AND rowid % 51 = 0;"
+            "INSERT INTO album_assets (source_id, album_id, asset_id) VALUES ('icloud_shared', 'X', 'x1');"
+            "COMMIT;"));
+
+        PageReadCounter pages;
+        chitra::CatalogDb db(dbPath);
+        QVERIFY(db.open());
+        QVERIFY(db.hasSharedLibrary());
+        QCOMPARE(db.effectiveLibrary(chitra::Library::Shared), chitra::Library::Shared);
+
+        using chitra::Library;
+        const auto rows = [&](chitra::CatalogFilter f, Library library, qint64 afterRowid = -1) {
+            f.library = library;
+            QStringList ids;
+            db.streamGridAssets(f, afterRowid, [&](chitra::GridAsset &&g) {
+                ids << g.assetId();
+                return true;
+            });
+            return ids;
+        };
+        const auto dayTotal = [&](chitra::CatalogFilter f, Library library) {
+            f.library = library;
+            int n = 0;
+            for (const auto &d : db.loadDayCounts(f)) {
+                if (d.second <= 0)
+                    return -1;
+                n += d.second;
+            }
+            return n;
+        };
+        const auto count = [&](chitra::CatalogFilter f, Library library) {
+            f.library = library;
+            return db.countAssetsForFilter(f);
+        };
+        chitra::CatalogFilter all, favorites, videos, recent, edited, album, source;
+        favorites.favoritesOnly = true;
+        videos.mediaKinds = chitra::MediaVideo;
+        recent.addedSinceMs = 1700000000000LL + 15000 * 1000;
+        edited.editedOnly = true;
+        album.albumSourceId = "icloud";
+        album.albumId = "A";
+        source.sourceId = "icloud";
+        for (const chitra::CatalogFilter &f : {all, favorites, videos, recent, edited, album, source}) {
+            for (const qint64 after : {qint64(-1), qint64(18000)}) {
+                const QStringList both = rows(f, Library::Both, after);
+                QStringList personal, shared; // Both's rows in their order, parted by id
+                for (const QString &id : both)
+                    (id.startsWith('s') ? shared : personal) << id;
+                QVERIFY(!personal.isEmpty() && !shared.isEmpty());
+                QVERIFY(!both.contains("x1"));
+                QCOMPARE(rows(f, Library::Personal, after), personal);
+                QCOMPARE(rows(f, Library::Shared, after), shared);
+                if (after >= 0)
+                    continue;
+                QCOMPARE(count(f, Library::Both), int(both.size()));
+                QCOMPARE(count(f, Library::Personal), int(personal.size()));
+                QCOMPARE(count(f, Library::Shared), int(shared.size()));
+                QCOMPARE(dayTotal(f, Library::Personal), int(personal.size()));
+                QCOMPARE(dayTotal(f, Library::Shared), int(shared.size()));
+            }
+        }
+        // A Shared Album shows all its photos whichever library is chosen.
+        chitra::CatalogFilter sharedAlbum;
+        sharedAlbum.albumSourceId = "icloud_shared";
+        sharedAlbum.albumId = "X";
+        for (const Library library : {Library::Both, Library::Personal, Library::Shared}) {
+            QCOMPARE(rows(sharedAlbum, library), QStringList("x1"));
+            QCOMPARE(count(sharedAlbum, library), 1);
+            QCOMPARE(dayTotal(sharedAlbum, library), 1);
+            int trip = -1, family = -1;
+            for (const chitra::AlbumInfo &a : db.listAlbums(QString(), library))
+                (a.albumId == "A" ? trip : family) = a.itemCount;
+            QCOMPARE(trip, count(album, library));
+            QCOMPARE(family, 1);
+            QStringList geo;
+            for (const chitra::GeoAsset &g : db.loadGeoAssets(library))
+                geo << g.assetId;
+            QCOMPARE(db.countGeoAssets(library), int(geo.size()));
+            QVERIFY(!geo.contains("x1"));
+            const auto inGeo = [&](const char *prefix) { return !geo.filter(QRegularExpression(QStringLiteral("^") + prefix)).isEmpty(); };
+            QCOMPARE(inGeo("p"), library != Library::Shared);
+            QCOMPARE(inGeo("s"), library != Library::Personal);
+            QCOMPARE(db.countMediaKinds(library).value(0), count(videos, library));
+        }
+        qint64 newest = 0;
+        const int newBoth = db.countNewSince(QString(), recent.addedSinceMs - 1);
+        const int newPersonal = db.countNewSince(QString(), recent.addedSinceMs - 1, &newest, Library::Personal);
+        QCOMPARE(newest, 1800000000000LL); // the upload's placeholder
+        const int newShared = db.countNewSince(QString(), recent.addedSinceMs - 1, &newest, Library::Shared);
+        QVERIFY(newest < 1800000000000LL && newShared > 0);
+        QCOMPARE(newPersonal + newShared, newBoth);
+
+        // What one catalog update reads.
+        const auto pagesRead = [&](Library library) {
+            pages.take();
+            for (const chitra::CatalogFilter &f : {all, favorites, recent, edited})
+                count(f, library);
+            dayTotal(all, library);
+            db.countGeoAssets(library);
+            db.countMediaKinds(library);
+            return pages.take();
+        };
+        const qint64 both = pagesRead(Library::Both);
+        // Personal reads Both's pages plus Shared's (2.3 times Both here); without the index
+        // it is 6 times, and grows with the library.
+        for (const Library library : {Library::Personal, Library::Shared}) {
+            const qint64 read = pagesRead(library);
+            QVERIFY2(read < both * 4, qPrintable(QStringLiteral("library %1 read %2 pages, both %3")
+                                                        .arg(int(library)).arg(read).arg(both)));
+        }
+    }
+
     // chitra-sync writes the catalog in transactions while the UI reads it. The image
     // loader's LRU touch for a viewer image is a write on the UI's shared connection: it
     // used to wait out sync's lock (up to 5 s) while holding that connection, so every
@@ -8382,6 +8701,56 @@ private slots:
         uploads->importFiles("SH1");
         QTest::qWait(50);
         QCOMPARE(uploadCommands().size(), sent);
+    }
+
+    // #22: uploads go to the Personal Library (Q29), so while only the Shared Library shows they
+    // don't appear. The view stays; the Undo message, or a notice when there is none, says
+    // where they went.
+    void uploadsWhileOnlySharedShowsSayWhereTheyGo() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(seedICloudCatalog(dbPath, syncRows("s", QDate(2026, 11, 30), 1, 2)));
+        QVERIFY(execSql(dbPath, "UPDATE assets SET zone_name = 'SharedSync-1';"
+                                "INSERT INTO albums (source_id, album_id, zone_name, kind, title) VALUES"
+                                " ('icloud', 'TRIP', 'PrimarySync', 'album', 'Trip');"));
+        const QString script = dir.filePath("upload.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        opts.autoStartICloud = true;
+        opts.syncExecutable = script;
+        QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
+        const QString files = dir.filePath("files");
+        QVERIFY(QDir().mkpath(files + "/Folder"));
+        for (const char *name : {"a.jpg", "b.jpg", "Folder/c.jpg"})
+            QVERIFY(write(files + "/" + name, tinyJpeg()));
+
+        chitra::Backend backend(opts, new FakeFilePicker);
+        chitra::UploadController *uploads = backend.uploads();
+        QTRY_VERIFY(backend.canUpload() && backend.canAlbums());
+        QTRY_VERIFY(!backend.userAlbums().isEmpty());
+        backend.setLibrary("shared");
+        uploads->addPaths({files + "/a.jpg"});
+        QTRY_VERIFY2(!uploads->undoText().isEmpty(), qPrintable(backend.errorMessage()));
+        QVERIFY2(uploads->undoText().endsWith("to your Personal Library"), qPrintable(uploads->undoText()));
+        QCOMPARE(backend.library(), QString("shared"));
+        QTRY_COMPARE(backend.wholeLibraryCount(), 3); // the placeholder is in the catalog
+        QCOMPARE(backend.totalCount(), 2);
+        QVERIFY(uploads->undo());
+        uploads->addPaths({files + "/b.jpg"}, "TRIP");
+        QTRY_VERIFY2(uploads->undoText().endsWith("to “Trip” in your Personal Library"), qPrintable(uploads->undoText()));
+        QVERIFY(uploads->undo());
+        // A folder asks first and has no Undo window.
+        uploads->addPaths({files + "/Folder"});
+        QTRY_VERIFY(!uploads->confirmText().isEmpty());
+        uploads->confirm(true);
+        QTRY_VERIFY2(backend.noticeMessage().endsWith("to your Personal Library"), qPrintable(backend.noticeMessage()));
+        // Where they do appear, it says what it always did.
+        backend.setLibrary("both");
+        uploads->addPaths({files + "/a.jpg"});
+        QTRY_VERIFY2(uploads->undoText().endsWith("to iCloud"), qPrintable(uploads->undoText()));
     }
 
     // What review of #242 found: pastes in the same second, pasted image data keeping an old

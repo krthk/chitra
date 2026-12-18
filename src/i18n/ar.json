@@ -189,6 +189,28 @@
   "Photo not cached while offline.": "الصورة غير مخزنة مؤقتًا أثناء عدم الاتصال.",
   "Select a photo to see its details": "اختر صورة لعرض تفاصيلها",
   "Shared Library": "المكتبة المشتركة",
+  "Both Libraries": "كلتا المكتبتين",
+  "Show Both Libraries": "إظهار كلتا المكتبتين",
+  "Library to show": "المكتبة المعروضة",
+  "No Shared Library photos here": "لا توجد هنا صور من المكتبة المشتركة",
+  "No Personal Library photos here": "لا توجد هنا صور من المكتبة الشخصية",
+  "Switch between both libraries, Personal and Shared": "التبديل بين كلتا المكتبتين والشخصية والمشتركة",
+  "Adding %Ln files to your Personal Library": {
+    "zero": "جارٍ إضافة %Ln ملف إلى مكتبتك الشخصية",
+    "one": "جارٍ إضافة ملف واحد إلى مكتبتك الشخصية",
+    "two": "جارٍ إضافة ملفين إلى مكتبتك الشخصية",
+    "few": "جارٍ إضافة %Ln ملفات إلى مكتبتك الشخصية",
+    "many": "جارٍ إضافة %Ln ملفًا إلى مكتبتك الشخصية",
+    "other": "جارٍ إضافة %Ln ملف إلى مكتبتك الشخصية"
+  },
+  "Adding %Ln files to “%1” in your Personal Library": {
+    "zero": "جارٍ إضافة %Ln ملف إلى «%1» في مكتبتك الشخصية",
+    "one": "جارٍ إضافة ملف واحد إلى «%1» في مكتبتك الشخصية",
+    "two": "جارٍ إضافة ملفين إلى «%1» في مكتبتك الشخصية",
+    "few": "جارٍ إضافة %Ln ملفات إلى «%1» في مكتبتك الشخصية",
+    "many": "جارٍ إضافة %Ln ملفًا إلى «%1» في مكتبتك الشخصية",
+    "other": "جارٍ إضافة %Ln ملف إلى «%1» في مكتبتك الشخصية"
+  },
   "Show in Places": "عرض في الأماكن",
   "Show or hide photo info; hold to peek": "إظهار أو إخفاء معلومات الصورة؛ اضغط مطولًا للمعاينة",
   "Size": "الحجم",

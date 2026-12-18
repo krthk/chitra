@@ -29,7 +29,8 @@ CatalogLoader::~CatalogLoader() {
     m_albumDb.reset();
 }
 
-void CatalogLoader::startAlbumsRead() {
+void CatalogLoader::startAlbumsRead(Library library) {
+    m_albumLibrary.store(library);
     // A read already waiting to start will see whatever changed: don't queue another.
     if (m_albumsQueued.exchange(true))
         return;
@@ -44,7 +45,7 @@ void CatalogLoader::startAlbumsRead() {
             m_albumDb->open(&m.error);
         }
         if (m_albumDb->isOpen())
-            m.albums = m_albumDb->listAlbums();
+            m.albums = m_albumDb->listAlbums(QString(), m_albumDb->effectiveLibrary(m_albumLibrary.load()));
         else if (m.error.isEmpty())
             m.error = QStringLiteral("catalog not open");
         post(std::move(m));
@@ -62,34 +63,47 @@ bool CatalogLoader::ensureOpen(QString *error) {
 CatalogCounts CatalogLoader::readCounts(const CatalogFilter &filter, int total, qint64 newCutoffMs,
                                         qint64 recentSinceMs) const {
     CatalogCounts c;
-    if (filter.isAlbum()) {
-        c.all = m_db->countAssets(QString(), false);
-        c.favorites = m_db->countAssets(QString(), true);
-        c.newSince = m_db->countNewSince(QString(), newCutoffMs, &c.newestAddedMs);
-    } else {
-        // The view's own total stands in for the count it is; the others are read.
-        const bool narrowed = filter.mediaKinds != 0 || filter.addedSinceMs > 0 || filter.editedOnly;
-        const bool favoritesView = filter.favoritesOnly && !narrowed;
-        const bool allView = !filter.favoritesOnly && !narrowed;
-        c.all = allView ? total : m_db->countAssets(filter.sourceId, false);
-        c.favorites = favoritesView ? total : m_db->countAssets(filter.sourceId, true);
-        c.newSince = m_db->countNewSince(filter.sourceId, newCutoffMs, &c.newestAddedMs);
-    }
-    c.geo = m_db->countGeoAssets();
-    c.mediaKinds = m_db->countMediaKinds();
+    c.hasSharedLibrary = filter.library != Library::Both || m_db->hasSharedLibrary();
+    // An album's counts are the library's; a source's are its own.
+    CatalogFilter side;
+    side.library = filter.library;
+    if (!filter.isAlbum())
+        side.sourceId = filter.sourceId;
+    // The view's own total stands in for the count it is; the others are read.
+    const bool narrowed = filter.isAlbum() || filter.mediaKinds != 0 || filter.addedSinceMs > 0 || filter.editedOnly;
+    c.all = !filter.favoritesOnly && !narrowed ? total : m_db->countAssetsForFilter(side);
+    CatalogFilter favorites = side;
+    favorites.favoritesOnly = true;
+    c.favorites = filter.favoritesOnly && !narrowed ? total : m_db->countAssetsForFilter(favorites);
+    c.newSince = m_db->countNewSince(side.sourceId, newCutoffMs, &c.newestAddedMs, filter.library);
+    c.wholeLibrary = filter.library == Library::Both ? c.all : m_db->countAssets(QString(), false);
+    c.geo = m_db->countGeoAssets(filter.library);
+    c.mediaKinds = m_db->countMediaKinds(filter.library);
     CatalogFilter recent;
+    recent.library = filter.library;
     recent.addedSinceMs = recentSinceMs;
     c.recent = m_db->countAssetsForFilter(recent);
     CatalogFilter edited;
+    edited.library = filter.library;
     edited.editedOnly = true;
     c.edited = m_db->countAssetsForFilter(edited);
     c.sources = m_db->listSources();
+    if (filter.library != Library::Both) {
+        for (SourceInfo &s : c.sources) {
+            if (s.kind != QLatin1String("icloud"))
+                continue;
+            CatalogFilter source;
+            source.library = filter.library;
+            source.sourceId = s.sourceId;
+            s.itemCount = m_db->countAssetsForFilter(source);
+        }
+    }
     return c;
 }
 
 void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, qint64 newCutoffMs,
                                   qint64 recentSinceMs) {
-    m_pool.start([this, generation, filter, newCutoffMs, recentSinceMs] {
+    m_pool.start([this, generation, filter = filter, newCutoffMs, recentSinceMs]() mutable {
         if (cancelled(generation))
             return;
         QString err;
@@ -102,6 +116,7 @@ void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, q
             return;
         }
         m_db->beginRead();
+        filter.library = m_db->effectiveLibrary(filter.library);
         auto snap = std::make_shared<CatalogSnapshot>();
         snap->setSkeleton(m_db->loadDayCounts(filter));
         snap->maxRowid = m_db->maxAssetRowid();
@@ -173,7 +188,7 @@ void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, q
 
 void CatalogLoader::startUpdate(int generation, const CatalogFilter &filter, qint64 newCutoffMs,
                                 qint64 recentSinceMs, SnapshotPtr base, bool verify) {
-    m_pool.start([this, generation, filter, newCutoffMs, recentSinceMs, base, verify]() mutable {
+    m_pool.start([this, generation, filter = filter, newCutoffMs, recentSinceMs, base, verify]() mutable {
         if (cancelled(generation) || !base)
             return;
         QString err;
@@ -186,6 +201,7 @@ void CatalogLoader::startUpdate(int generation, const CatalogFilter &filter, qin
             return;
         }
         m_db->beginRead();
+        filter.library = m_db->effectiveLibrary(filter.library);
         const qint64 maxRowid = m_db->maxAssetRowid();
         SnapshotPtr next;
         QSet<int> touched;

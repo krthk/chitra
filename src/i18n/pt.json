@@ -150,6 +150,22 @@
   "Photo not cached while offline.": "Fotografia não disponível em cache offline.",
   "Select a photo to see its details": "Selecione uma fotografia para ver os detalhes",
   "Shared Library": "Fototeca partilhada",
+  "Both Libraries": "Ambas as fototecas",
+  "Show Both Libraries": "Mostrar ambas as fototecas",
+  "Library to show": "Fototeca a mostrar",
+  "No Shared Library photos here": "Nenhuma fotografia da fototeca partilhada aqui",
+  "No Personal Library photos here": "Nenhuma fotografia da fototeca pessoal aqui",
+  "Switch between both libraries, Personal and Shared": "Alternar entre ambas as fototecas, a pessoal e a partilhada",
+  "Adding %Ln files to your Personal Library": {
+    "one": "A adicionar %Ln ficheiro à sua fototeca pessoal",
+    "many": "A adicionar %Ln ficheiros à sua fototeca pessoal",
+    "other": "A adicionar %Ln ficheiros à sua fototeca pessoal"
+  },
+  "Adding %Ln files to “%1” in your Personal Library": {
+    "one": "A adicionar %Ln ficheiro a “%1” na sua fototeca pessoal",
+    "many": "A adicionar %Ln ficheiros a “%1” na sua fototeca pessoal",
+    "other": "A adicionar %Ln ficheiros a “%1” na sua fototeca pessoal"
+  },
   "Show in Places": "Mostrar em Locais",
   "Show or hide photo info; hold to peek": "Mostrar ou ocultar informação da fotografia; mantenha premido para espreitar",
   "Size": "Tamanho",

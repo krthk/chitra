@@ -84,6 +84,8 @@ public:
         // folders, albums that are gone, or album writes unavailable).
         std::function<QString(const QString &albumId, QString *why)> albumTitle;
         std::function<bool()> canAlbums; // the sidecar's canAlbums: adding to and creating albums
+        // Only the Shared Library is on show, so files bound for the Personal one won't appear.
+        std::function<bool()> showsSharedLibraryOnly;
     };
 
     UploadController(QThreadPool *pool, const QString &pasteDir, Hooks hooks, QObject *parent = nullptr);

@@ -79,6 +79,22 @@ QString normalizeAlbumSortOrder(const QString &raw) {
     return QStringLiteral("recent");
 }
 
+// The switcher's choice as QML and settings.ini name it.
+QString libraryKey(Library library) {
+    switch (library) {
+    case Library::Both:     break;
+    case Library::Personal: return QStringLiteral("personal");
+    case Library::Shared:   return QStringLiteral("shared");
+    }
+    return QStringLiteral("both");
+}
+
+Library libraryFromKey(const QString &key) {
+    return key == QLatin1String("personal") ? Library::Personal
+        : key == QLatin1String("shared")    ? Library::Shared
+                                            : Library::Both;
+}
+
 } // namespace
 
 Backend::Options Backend::defaultOptions() {
@@ -191,6 +207,7 @@ void Backend::initialize(bool autoStartICloud) {
     m_tileZoomSaveTimer.setInterval(250);
     connect(&m_tileZoomSaveTimer, &QTimer::timeout, this, &Backend::flushTileZoomAsync);
     m_syncPaused = settings.value(QStringLiteral("icloud/sync_paused"), false).toBool();
+    m_library = libraryFromKey(settings.value(QStringLiteral("ui/library")).toString());
     m_albumSortOrder = normalizeAlbumSortOrder(
         settings.value(QStringLiteral("albums/sort_order"), QStringLiteral("recent")).toString());
     // Internal state: what the last thumbnail pass kept, for Diagnostics across restarts.
@@ -362,6 +379,7 @@ void Backend::initialize(bool autoStartICloud) {
                 return {};
             },
             [this] { return canAlbums(); },
+            [this] { return m_hasSharedLibrary && m_library == Library::Shared; },
         });
     m_uploads->setSource(m_icloudSource.get());
     // What the catalog says is waiting, for badges and the status popup before (or without) a sidecar.
@@ -490,11 +508,11 @@ void Backend::initialize(bool autoStartICloud) {
             if (m_mapController) {
                 m_mapController->pruneDrawerAsset(deletedKey);
                 if (m_activeView == QLatin1String("map"))
-                    m_mapController->loadFromCatalog(false);
+                    m_mapController->loadFromCatalog(false, m_library);
             }
             setNotice(wasVideo ? tr("Moved video to Recently Deleted") : tr("Moved photo to Recently Deleted"));
             if (m_loader)
-                m_loader->startAlbumsRead();
+                m_loader->startAlbumsRead(m_library);
         } else {
             setError(wasVideo ? tr("Could not delete video from iCloud. Try again.")
                               : tr("Could not delete photo from iCloud. Try again."));
@@ -515,7 +533,7 @@ void Backend::initialize(bool autoStartICloud) {
     connect(m_icloudSource.get(), &ICloudSource::libraryCleared, this, &Backend::onLibraryCleared);
     connect(m_icloudSource.get(), &ICloudSource::albumsChanged, this, [this] {
         if (m_loader)
-            m_loader->startAlbumsRead();
+            m_loader->startAlbumsRead(m_library);
         if (m_activeView == QLatin1String("album"))
             reloadCatalog(ReloadKind::Verify);
     });
@@ -528,7 +546,7 @@ void Backend::initialize(bool autoStartICloud) {
     // The sidebar's album list is read on its own connection while the window loads;
     // nothing waits for it (started after the wait, which takes the first message).
     if (m_loader)
-        m_loader->startAlbumsRead();
+        m_loader->startAlbumsRead(m_library);
 
     if (autoStartICloud) {
         if (!m_opts.syncExecutable.isEmpty()) {
@@ -771,10 +789,10 @@ void Backend::attachSource(ICloudSource *source) {
                     m_reloadCoalesceTimer.stop();
                     // Album counts follow deletes and hides that only this pass shows.
                     if (m_loader)
-                        m_loader->startAlbumsRead();
+                        m_loader->startAlbumsRead(m_library);
                     reloadCatalog(ReloadKind::Verify);
                     if (m_activeView == QLatin1String("map") && m_mapController)
-                        m_mapController->loadFromCatalog(false);
+                        m_mapController->loadFromCatalog(false, m_library);
                 }
             });
 
@@ -963,6 +981,7 @@ void Backend::scheduleCatalogReload() {
 
 CatalogFilter Backend::currentFilter() const {
     CatalogFilter f;
+    f.library = m_library;
     f.sourceId = m_activeSourceId;
     f.favoritesOnly = (m_activeView == QLatin1String("favorites"));
     f.mediaKinds = mediaKindForView(m_activeView);
@@ -1102,12 +1121,15 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
 }
 
 void Backend::applyCounts(const CatalogCounts &counts, bool assetsChanged) {
-    const bool countsChanged = (counts.all != m_allCount)
+    const bool countsChanged = (counts.all != m_allCount) || (counts.wholeLibrary != m_wholeLibraryCount)
         || (counts.favorites != m_favoritesCount)
         || (counts.geo != m_geoCount)
         || (counts.mediaKinds != m_mediaKindCounts)
         || (counts.recent != m_recentCount) || (counts.edited != m_editedCount);
     m_allCount = counts.all;
+    m_wholeLibraryCount = counts.wholeLibrary;
+    if (std::exchange(m_hasSharedLibrary, counts.hasSharedLibrary) != counts.hasSharedLibrary)
+        emit libraryChanged();
     m_favoritesCount = counts.favorites;
     m_geoCount = counts.geo;
     m_mediaKindCounts = counts.mediaKinds;
@@ -1902,8 +1924,8 @@ double Backend::cacheOriginalsMb() const {
 }
 
 double Backend::thumbnailProjectedMb() const {
-    const double thumbs = m_thumbFiles > 0 ? double(m_lastThumbBytes) / m_thumbFiles * qMax(m_allCount, m_thumbFiles) : 0;
-    const double previews = m_previewFiles > 0 ? double(m_lastPreviewBytes) / m_previewFiles * qMax(m_allCount, m_previewFiles) : 0;
+    const double thumbs = m_thumbFiles > 0 ? double(m_lastThumbBytes) / m_thumbFiles * qMax(m_wholeLibraryCount, m_thumbFiles) : 0;
+    const double previews = m_previewFiles > 0 ? double(m_lastPreviewBytes) / m_previewFiles * qMax(m_wholeLibraryCount, m_previewFiles) : 0;
     return (thumbs + previews) / (1024.0 * 1024.0);
 }
 
@@ -1939,6 +1961,61 @@ void Backend::showSource(const QString &sourceId) {
     const NavEntry leaving = captureNav();
     applyGridView(QStringLiteral("all"), sourceId, {}, {}, {});
     commitNavigation(leaving);
+}
+
+QString Backend::library() const {
+    return m_hasSharedLibrary ? libraryKey(m_library) : libraryKey(Library::Both);
+}
+
+void Backend::saveLibrary(Library library) {
+    m_library = library;
+    QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
+    settings.setValue(QStringLiteral("ui/library"), libraryKey(library));
+    emit libraryChanged();
+}
+
+void Backend::setLibrary(const QString &key) {
+    const Library library = libraryFromKey(key);
+    if (!m_hasSharedLibrary || library == m_library)
+        return;
+    // Not a history step: like the zoom, the choice stays put while Back and Forward move.
+    const bool inMap = m_activeView == QLatin1String("map");
+    const NavEntry here = captureNav();
+    // Someone looking at the newest photos keeps looking at the newest ones.
+    const bool rows = m_gridGranularity == QLatin1String("days") || m_gridGranularity == QLatin1String("all");
+    const bool atNewest = rows && !m_navPending.active && m_viewportTopRow <= 0 && m_focusedIndex <= 0 && !m_viewerOpen;
+    saveLibrary(library);
+    if (m_loader)
+        m_loader->startAlbumsRead(m_library);
+    if (inMap) {
+        closeViewer();
+        clearSelection();
+        if (m_mapController) {
+            m_mapController->closeDrawer();
+            m_mapController->loadFromCatalog(false, m_library);
+        }
+        reloadCatalog(ReloadKind::Full); // the sidebar's counts
+        return;
+    }
+    applyGridView(m_activeView, m_activeSourceId, m_activeAlbumSourceId, m_activeAlbumId, m_activeAlbumTitle);
+    if (atNewest)
+        return;
+    // Land on the same date: the photo itself if this library has it, else the nearest.
+    m_navPending.active = true;
+    m_navPending.top = here.viewerInGrid ? here.viewer : here.top;
+    m_navPending.focus = here.viewerInGrid ? here.viewer : here.focus;
+    m_navPending.topYear = here.topYear;
+    m_navPending.topMonth = here.topMonth;
+}
+
+void Backend::cycleLibrary(bool announce) {
+    setLibrary(libraryKey(m_library == Library::Both       ? Library::Personal
+                          : m_library == Library::Personal ? Library::Shared
+                                                           : Library::Both));
+    if (announce && m_hasSharedLibrary)
+        setNotice(m_library == Library::Both       ? tr("Both Libraries")
+                  : m_library == Library::Personal ? tr("Personal Library")
+                                                   : tr("Shared Library"));
 }
 
 void Backend::openAlbum(const QString &sourceId, const QString &albumId) {
@@ -2031,7 +2108,7 @@ void Backend::openMapView(bool autoFit) {
     clearSelection();
     closeViewer();
     if (m_mapController)
-        m_mapController->loadFromCatalog(autoFit);
+        m_mapController->loadFromCatalog(autoFit, m_library);
     emit viewChanged();
 }
 
@@ -3898,6 +3975,8 @@ void Backend::onLibraryCleared() {
         emit deleteChanged();
     }
     m_nav = {};
+    if (m_library != Library::Both)
+        saveLibrary(Library::Both);
     m_pendingExportAssets.clear();
     if (m_imageProvider)
         m_imageProvider->clearMemoryCache();
@@ -3912,7 +3991,7 @@ void Backend::onLibraryCleared() {
     applyGridView(QStringLiteral("all"), {}, {}, {}, {}); // reads the catalog from scratch
     emit navigationChanged();
     if (m_loader)
-        m_loader->startAlbumsRead();
+        m_loader->startAlbumsRead(m_library);
     scheduleCacheLimitEnforce();
 }
 

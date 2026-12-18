@@ -28,23 +28,47 @@ QString excludeNonLibrarySql(QLatin1String sourceIdColumn, bool hasSharedAlbums)
     return QStringLiteral(" AND %1 NOT IN (%2)").arg(sourceIdColumn, kSharedSources);
 }
 
+// Holds asset rows to one library; prefix is the assets table alias ("a." or empty). The
+// Shared Library's zone is SharedSync-<uuid>, and anything else (the personal zone, files
+// waiting to upload to it) is personal. The range is idx_assets_shared_library's own.
+QString librarySql(Library library, QLatin1String prefix) {
+    if (library == Library::Both)
+        return QString();
+    return QStringLiteral(" AND %2(%1zone_name >= 'SharedSync' AND %1zone_name < 'SharedSynd')")
+        .arg(prefix, library == Library::Personal ? QStringLiteral("NOT ") : QString());
+}
+
 // COUNT(*) of the library's visible assets matching `where`, grouped by `key` unless it is
 // empty. Testing each row's source_id would look up every row in the table, as the
 // counting indexes have no source_id (#51), so with Shared Albums present this counts
 // every row from the index and subtracts the Shared Albums' rows, which
 // idx_assets_source_sort finds directly. One statement, so both read the same snapshot.
-QString libraryCountSql(const QString &key, const QString &indexHint, const QString &where, bool hasSharedAlbums) {
+// The Shared Library's photos are all in idx_assets_shared_library, so its counts read
+// only that, and the Personal Library's are everything's minus those (#22).
+QString libraryCountSql(const QString &key, const QString &indexHint, const QString &where, bool hasSharedAlbums,
+                        Library library) {
     const QString cols = key.isEmpty() ? QString() : key + QStringLiteral(", ");
     const QString group = key.isEmpty() ? QString() : QStringLiteral(" GROUP BY ") + key;
+    const auto sharedLibrary = [&](const char *count) {
+        return QStringLiteral("SELECT %1%2 AS n FROM assets INDEXED BY idx_assets_shared_library WHERE %3%4%5")
+            .arg(cols, QLatin1String(count), where, librarySql(Library::Shared, QLatin1String("")), group);
+    };
+    if (library == Library::Shared)
+        return sharedLibrary("COUNT(*)");
     const QString all = QStringLiteral("SELECT %1COUNT(*) AS n FROM assets%2 WHERE %3%4").arg(cols, indexHint, where, group);
-    if (!hasSharedAlbums)
+    QStringList parts{all};
+    if (hasSharedAlbums)
+        parts << QStringLiteral("SELECT %1-COUNT(*) FROM assets INDEXED BY idx_assets_source_sort "
+                                "WHERE source_id IN (%2) AND %3%4")
+                     .arg(cols, kSharedSources, where, group);
+    if (library == Library::Personal)
+        parts << sharedLibrary("-COUNT(*)");
+    if (parts.size() == 1)
         return all;
-    const QString shared = QStringLiteral("SELECT %1-COUNT(*) FROM assets INDEXED BY idx_assets_source_sort "
-                                          "WHERE source_id IN (%2) AND %3%4")
-                               .arg(cols, kSharedSources, where, group);
     if (key.isEmpty())
-        return QStringLiteral("SELECT (%1) + (%2)").arg(all, shared);
-    return QStringLiteral("SELECT %1, SUM(n) FROM (%2 UNION ALL %3) GROUP BY %1 HAVING SUM(n) > 0").arg(key, all, shared);
+        return QStringLiteral("SELECT (%1)").arg(parts.join(QLatin1String(") + (")));
+    return QStringLiteral("SELECT %1, SUM(n) FROM (%2) GROUP BY %1 HAVING SUM(n) > 0")
+        .arg(key, parts.join(QLatin1String(" UNION ALL ")));
 }
 
 // The view's own conditions on assets (Favorites, a media type, Recently Added, Edited);
@@ -361,21 +385,22 @@ QVector<QPair<int, int>> CatalogDb::loadDayCounts(const CatalogFilter &filter) c
     QVector<QPair<int, int>> out;
     if (!m_db)
         return out;
+    const Library library = filter.viewLibrary();
     QString sql;
     if (filter.isAlbum()) {
         sql = QStringLiteral(
             "SELECT a.local_day, COUNT(*) "
             "FROM album_assets aa "
             "CROSS JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id "
-            "WHERE aa.source_id IN (?3, 'upload') AND aa.album_id = ?4 AND a.is_deleted = 0 AND a.is_hidden = 0 "
-            "GROUP BY a.local_day ORDER BY a.local_day DESC;");
+            "WHERE aa.source_id IN (?3, 'upload') AND aa.album_id = ?4 AND a.is_deleted = 0 AND a.is_hidden = 0%1 "
+            "GROUP BY a.local_day ORDER BY a.local_day DESC;").arg(librarySql(library, QLatin1String("a.")));
     } else {
         const QString where = QStringLiteral("is_deleted = 0 AND is_hidden = 0") + viewFilterSql(filter, QLatin1String(""));
         if (!filter.sourceId.isEmpty())
-            sql = QStringLiteral("SELECT local_day, COUNT(*) FROM assets WHERE %1 AND source_id = ?1 GROUP BY local_day")
-                      .arg(where);
+            sql = QStringLiteral("SELECT local_day, COUNT(*) FROM assets WHERE %1 AND source_id = ?1%2 GROUP BY local_day")
+                      .arg(where, librarySql(library, QLatin1String("")));
         else
-            sql = libraryCountSql(QStringLiteral("local_day"), QString(), where, hasSharedAlbumsSourceLocked());
+            sql = libraryCountSql(QStringLiteral("local_day"), QString(), where, hasSharedAlbumsSourceLocked(), library);
         sql += QStringLiteral(" ORDER BY local_day DESC;");
     }
 
@@ -418,6 +443,7 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
     if (!m_db)
         return false;
 
+    const Library library = filter.viewLibrary();
     // Text columns first, in GridAsset::Field order, so they pack straight into one buffer.
     QString sql = QStringLiteral(
         "SELECT a.source_id, a.asset_id, COALESCE(m.filename, ''), COALESCE(m.thumb_checksum, ''), "
@@ -457,6 +483,7 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
             sql += excludeNonLibrarySql(QLatin1String("a.source_id"), hasShared);
         sql += viewFilterSql(filter, QLatin1String("a."));
     }
+    sql += librarySql(library, QLatin1String("a."));
     sql += QStringLiteral(" ORDER BY a.local_day DESC, a.capture_epoch_ms DESC, a.asset_id DESC;");
 
     const QByteArray sqlUtf8 = sql.toUtf8();
@@ -595,14 +622,22 @@ int CatalogDb::countAssetsForFilter(const CatalogFilter &filter) const {
     else if (filter.editedOnly)
         hint = QStringLiteral(" INDEXED BY idx_assets_edited");
     const QString where = QStringLiteral("is_deleted = 0 AND is_hidden = 0") + viewFilterSql(filter, QLatin1String(""));
+    const Library library = filter.viewLibrary();
     QString sql;
-    if (!sourceFilter.isEmpty())
+    if (!sourceFilter.isEmpty()) {
         sql = QStringLiteral("SELECT COUNT(*) FROM assets%1 WHERE %2 AND source_id = ?1").arg(hint, where);
-    else if (!hint.isEmpty()) // these partial indexes hold source_id, so leaving rows out is cheap
+        // The Shared Library's photos all belong to the iCloud source.
+        const QString shared = libraryCountSql(QString(), QString(), where, false, Library::Shared);
+        if (library == Library::Shared)
+            sql = shared;
+        else if (library == Library::Personal)
+            sql = QStringLiteral("SELECT (%1) - (%2)").arg(sql, shared);
+    } else if (!hint.isEmpty() && library == Library::Both) { // these partial indexes hold source_id, so leaving rows out is cheap
         sql = QStringLiteral("SELECT COUNT(*) FROM assets%1 WHERE %2").arg(hint, where)
             + excludeNonLibrarySql(QLatin1String("assets.source_id"), hasSharedAlbumsSourceLocked());
-    else
-        sql = libraryCountSql(QString(), QString(), where, hasSharedAlbumsSourceLocked());
+    } else {
+        sql = libraryCountSql(QString(), hint, where, hasSharedAlbumsSourceLocked(), library);
+    }
     sql += QLatin1Char(';');
 
     const QByteArray sqlUtf8 = sql.toUtf8();
@@ -625,12 +660,13 @@ int CatalogDb::countAlbumAssets(const CatalogFilter &filter) const {
     QMutexLocker locker(&m_mutex);
     if (!m_db)
         return 0;
-    const char *sql =
+    const QByteArray sql = (QStringLiteral(
         "SELECT COUNT(*) FROM album_assets aa "
         "CROSS JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id "
-        "WHERE aa.source_id IN (?1, 'upload') AND aa.album_id = ?2 AND a.is_deleted = 0 AND a.is_hidden = 0;";
+        "WHERE aa.source_id IN (?1, 'upload') AND aa.album_id = ?2 AND a.is_deleted = 0 AND a.is_hidden = 0")
+        + librarySql(filter.viewLibrary(), QLatin1String("a."))).toUtf8();
     sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+    if (sqlite3_prepare_v2(m_db, sql.constData(), int(sql.size()), &stmt, nullptr) != SQLITE_OK)
         return 0;
     const QByteArray s = filter.albumSourceId.toUtf8();
     const QByteArray a = filter.albumId.toUtf8();
@@ -643,7 +679,8 @@ int CatalogDb::countAlbumAssets(const CatalogFilter &filter) const {
     return count;
 }
 
-int CatalogDb::countNewSince(const QString &sourceFilter, qint64 sinceEpochMs, qint64 *newestAddedMs) const {
+int CatalogDb::countNewSince(const QString &sourceFilter, qint64 sinceEpochMs, qint64 *newestAddedMs,
+                             Library library) const {
     if (newestAddedMs)
         *newestAddedMs = 0;
     if (sinceEpochMs <= 0)
@@ -661,6 +698,7 @@ int CatalogDb::countNewSince(const QString &sourceFilter, qint64 sinceEpochMs, q
         sql += QStringLiteral(" AND source_id = ?2");
     else
         sql += excludeNonLibrarySql(QLatin1String("assets.source_id"), hasShared);
+    sql += librarySql(library, QLatin1String(""));
     sql += QLatin1Char(';');
 
     const QByteArray sqlUtf8 = sql.toUtf8();
@@ -683,7 +721,22 @@ int CatalogDb::countNewSince(const QString &sourceFilter, qint64 sinceEpochMs, q
     return count;
 }
 
-QVector<AlbumInfo> CatalogDb::listAlbums(const QString &sourceFilter) const {
+bool CatalogDb::hasSharedLibrary() const {
+    QMutexLocker locker(&m_mutex);
+    if (!m_db)
+        return false;
+    const QByteArray sql = (QStringLiteral("SELECT 1 FROM assets INDEXED BY idx_assets_shared_library "
+                                           "WHERE is_deleted = 0 AND is_hidden = 0")
+                            + librarySql(Library::Shared, QLatin1String("")) + QStringLiteral(" LIMIT 1;")).toUtf8();
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, sql.constData(), int(sql.size()), &stmt, nullptr) != SQLITE_OK)
+        return false;
+    const bool found = sqlite3_step(stmt) == SQLITE_ROW;
+    sqlite3_finalize(stmt);
+    return found;
+}
+
+QVector<AlbumInfo> CatalogDb::listAlbums(const QString &sourceFilter, Library library) const {
     QMutexLocker locker(&m_mutex);
     QVector<AlbumInfo> out;
     if (!m_db)
@@ -705,10 +758,12 @@ QVector<AlbumInfo> CatalogDb::listAlbums(const QString &sourceFilter) const {
         "                           THEN aa.added_epoch_ms ELSE a.capture_epoch_ms END) AS last_ms "
         "           FROM album_assets aa "
         "           CROSS JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id "
-        "           WHERE a.is_deleted = 0 AND a.is_hidden = 0 "
+        "           WHERE a.is_deleted = 0 AND a.is_hidden = 0%1 "
         "           GROUP BY aa.source_id, aa.album_id) c "
         "       ON c.source_id = al.source_id AND c.album_id = al.album_id "
-        "WHERE al.is_deleted = 0");
+        "WHERE al.is_deleted = 0")
+        .arg(library == Library::Both ? QString() // Shared Albums belong to neither library
+             : QStringLiteral(" AND (aa.source_id = 'icloud_shared' OR (1%1))").arg(librarySql(library, QLatin1String("a."))));
     if (!sourceFilter.isEmpty())
         sql += QStringLiteral(" AND al.source_id = ?1");
     sql += QStringLiteral(" ORDER BY al.parent_id, al.position, al.title COLLATE NOCASE;");
@@ -849,7 +904,7 @@ bool CatalogDb::replaceAlbumAssets(const QString &sourceId, const QString &album
     return ok;
 }
 
-QVector<int> CatalogDb::countMediaKinds() const {
+QVector<int> CatalogDb::countMediaKinds(Library library) const {
     QMutexLocker locker(&m_mutex);
     QVector<int> out(kMediaKindCount, 0);
     if (!m_db)
@@ -859,7 +914,7 @@ QVector<int> CatalogDb::countMediaKinds() const {
     // A library has a handful of kind combinations, so the bits are summed here.
     const QString sql = libraryCountSql(QStringLiteral("media_kinds"), QStringLiteral(" INDEXED BY idx_assets_media_kinds"),
                                         QStringLiteral("media_kinds != 0 AND is_deleted = 0 AND is_hidden = 0"),
-                                        hasSharedAlbumsSourceLocked())
+                                        hasSharedAlbumsSourceLocked(), library)
         + QLatin1Char(';');
     const QByteArray sqlUtf8 = sql.toUtf8();
     sqlite3_stmt *stmt = nullptr;
@@ -877,14 +932,14 @@ QVector<int> CatalogDb::countMediaKinds() const {
     return out;
 }
 
-int CatalogDb::countGeoAssets() const {
+int CatalogDb::countGeoAssets(Library library) const {
     QMutexLocker locker(&m_mutex);
     if (!m_db)
         return 0;
     const QString sql = libraryCountSql(QString(), QString(),
                                         QStringLiteral("is_deleted = 0 AND is_hidden = 0 "
                                                        "AND latitude IS NOT NULL AND longitude IS NOT NULL"),
-                                        hasSharedAlbumsSourceLocked())
+                                        hasSharedAlbumsSourceLocked(), library)
         + QLatin1Char(';');
     const QByteArray sqlUtf8 = sql.toUtf8();
     sqlite3_stmt *stmt = nullptr;
@@ -941,7 +996,7 @@ CatalogDb::AssetExtras CatalogDb::loadAssetExtras(const QString &sourceId, const
     return out;
 }
 
-QVector<GeoAsset> CatalogDb::loadGeoAssets() const {
+QVector<GeoAsset> CatalogDb::loadGeoAssets(Library library) const {
     QMutexLocker locker(&m_mutex);
     QVector<GeoAsset> out;
     if (!m_db)
@@ -957,6 +1012,7 @@ QVector<GeoAsset> CatalogDb::loadGeoAssets() const {
         "WHERE a.is_deleted = 0 AND a.is_hidden = 0 "
         "  AND a.latitude IS NOT NULL AND a.longitude IS NOT NULL");
     sql += excludeNonLibrarySql(QLatin1String("a.source_id"), hasShared);
+    sql += librarySql(library, QLatin1String("a."));
     sql += QStringLiteral(" ORDER BY a.capture_epoch_ms DESC, a.asset_id DESC;");
 
     const QByteArray sqlUtf8 = sql.toUtf8();

@@ -137,6 +137,20 @@
   "Photo not cached while offline.": "Foto is offline niet in de cache.",
   "Select a photo to see its details": "Selecteer een foto voor details",
   "Shared Library": "Gedeelde bibliotheek",
+  "Both Libraries": "Beide bibliotheken",
+  "Show Both Libraries": "Toon beide bibliotheken",
+  "Library to show": "Getoonde bibliotheek",
+  "No Shared Library photos here": "Geen foto's uit de gedeelde bibliotheek hier",
+  "No Personal Library photos here": "Geen foto's uit de persoonlijke bibliotheek hier",
+  "Switch between both libraries, Personal and Shared": "Wissel tussen beide bibliotheken, persoonlijk en gedeeld",
+  "Adding %Ln files to your Personal Library": {
+    "one": "%Ln bestand toevoegen aan je persoonlijke bibliotheek",
+    "other": "%Ln bestanden toevoegen aan je persoonlijke bibliotheek"
+  },
+  "Adding %Ln files to “%1” in your Personal Library": {
+    "one": "%Ln bestand toevoegen aan “%1” in je persoonlijke bibliotheek",
+    "other": "%Ln bestanden toevoegen aan “%1” in je persoonlijke bibliotheek"
+  },
   "Show in Places": "Toon in Plaatsen",
   "Show or hide photo info; hold to peek": "Foto-info tonen of verbergen; houd ingedrukt voor voorvertoning",
   "Size": "Grootte",

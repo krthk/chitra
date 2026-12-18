@@ -81,7 +81,7 @@ inline bool seedAssets(chitra::CatalogDb &db, const QString &sourceId, const QVe
                      bindText(s, 8, a.thumbChecksum.toUtf8());
                  })
             && run("INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, tz_offset_sec, "
-                   "local_day, added_epoch_ms, is_favorite) VALUES (?1, ?2, 'PrimarySync', ?2, ?3, ?4, ?5, ?6, ?7) "
+                   "local_day, added_epoch_ms, is_favorite) VALUES (?1, ?2, ?8, ?2, ?3, ?4, ?5, ?6, ?7) "
                    "ON CONFLICT(source_id, asset_id) DO UPDATE SET capture_epoch_ms = excluded.capture_epoch_ms, "
                    "tz_offset_sec = excluded.tz_offset_sec, local_day = excluded.local_day, is_deleted = 0;",
                    [&](sqlite3_stmt *s) {
@@ -92,6 +92,7 @@ inline bool seedAssets(chitra::CatalogDb &db, const QString &sourceId, const QVe
                        sqlite3_bind_int(s, 5, a.localDay);
                        sqlite3_bind_int64(s, 6, a.addedEpochMs);
                        sqlite3_bind_int(s, 7, a.isFavorite() ? 1 : 0);
+                       bindText(s, 8, a.zoneName.isEmpty() ? QByteArray("PrimarySync") : a.zoneName.toUtf8());
                    });
     }
     ok = ok

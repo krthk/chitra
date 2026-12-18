@@ -22,7 +22,7 @@ Chitra is a lightweight, native Apple Photos viewer for Linux. Its primary daily
 ### Verified Live Probe Findings (M0)
 Running `chitra probe` and `chitra probe --recheck` against a real iCloud account confirmed end-to-end CloudKit access and surfaced four concrete protocol details baked into M1–M3:
 1. **Unattended cached sessions & PCS work cleanly:** SRP-6a + 2FA + `trust_session()` succeeded and `--recheck` reused the trusted session with `pcsEnabled=true` and `pcsServiceIdentitiesIncluded=true` (no ADP wall when web access is enabled).
-2. **Both `PrimarySync` and `SharedSync-*` are load-bearing:** Users with an iCloud Shared Library can have the majority of their 50,000+ items in `SharedSync-*` alongside their personal `PrimarySync` zone. Chitra merges all non-deleted private & shared-library zones into unified `All Photos` and `Favorites` views.
+2. **Both `PrimarySync` and `SharedSync-*` are load-bearing:** Users with an iCloud Shared Library can have the majority of their 50,000+ items in `SharedSync-*` alongside their personal `PrimarySync` zone. Chitra merges all non-deleted private & shared-library zones into unified `All Photos` and `Favorites` views; the [library switcher](#library-switcher-both-personal-shared) can show one library alone.
 3. **Bypass `CheckIndexingState` during zone discovery:** Apple's `CheckIndexingState` can return `FAILED` on `PrimarySync` for an unrelated album-relation index (`CPLContainerRelationNotHiddenOrDeletedByAddedDate`) while asset queries and `syncToken`s work normally. `chitra-sync` discovers zones via `zones_list()` and opens each `PhotoLibrary` with `check_indexing=False`. The account's own `PrimarySync` is opened as pyicloud opens it, without the `ownerRecordName` that `zones_list()` reports (pyicloud reads an owner as someone else's zone and refuses to create albums there); shared-library zones keep their owner. The catalog keys zones by name only, so this changes no stored state.
 4. **CloudKit sort order & thumbnail sizing:** In `CPLAssetAndMasterByAssetDateWithoutHiddenOrDeleted`, rank `0` is **newest** — crawling with `DirectionEnum.ASCENDING` from `offset=0` yields newest-first (whereas `pyicloud`'s default `all.photos` walks oldest-first). Apple's `thumb` JPEG derivative is ~80–150 KB (`PhotoAsset.download("thumb")` returns raw `bytes`), so `chitra-sync` eagerly pre-fetches the newest 80 thumbnails and fetches normal older thumbnails on demand. Whole-library preparation also downloads this resource into a temporary working tier, derives retained 192-pixel previews in Qt, then removes those working copies.
 
@@ -349,6 +349,28 @@ window is focused, `R` is pressed or the row is picked (no timer). Their sidebar
 and the new-photos count, read partial indexes from migration 009 with `INDEXED BY`,
 because SQLite's planner otherwise picks the `is_deleted`/`is_hidden` sort index and
 scans every row.
+
+### Library switcher (Both, Personal, Shared)
+
+`CatalogFilter.library` narrows any grid view to one of the account's two libraries, so a
+new view gets it by loading through the filter. Shared means `zone_name` starts with
+`SharedSync`; everything else is Personal, including a waiting upload's placeholder,
+which has no zone yet. Shared Albums (`icloud_shared`) belong to neither library:
+`viewLibrary()` exempts their views, and their sidebar counts never change.
+
+Both runs the queries as they were. The other two would have to look up every photo's
+row to learn its zone, so migration 014 adds a partial index of only the visible Shared
+Library photos, carrying the columns the counts need. Shared is counted from it, and
+Personal is always everything less Shared. Accounts without a Shared Library have an
+empty index.
+
+The switcher exists only while the catalog has a visible Shared Library photo
+(`CatalogDb::hasSharedLibrary`, one index probe per load). Without one,
+`effectiveLibrary()` reads the choice as Both, so nobody is left with an empty grid and
+no control to change it. The choice is app state (`ui/library` in `settings.ini`), goes
+back to Both when another account takes over the library, and applies on the loader's own
+connection so the first frame is already filtered. The thumbnail disk projection stays
+on the whole library (`CatalogCounts.wholeLibrary`), because that is what gets cached.
 
 ### First-sync discovery order
 
