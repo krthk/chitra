@@ -6032,6 +6032,150 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // #50: the media player must not outlive the viewer. After a video or a Live Photo clip,
+    // closing the viewer or stepping to a still leaves no player object and no decoder threads,
+    // and playback still works on the next open. (Memory is not asserted; see the loop.)
+    void videoPlayerIsReleasedAfterViewer() {
+        const QString ffmpegBin = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
+        QVERIFY2(!ffmpegBin.isEmpty(), "ffmpeg is required (dependency of qt6-multimedia-ffmpeg)");
+
+        UiHarness ui;
+        const QString mp4Path = ui.dir.filePath("clip.mp4");
+        {
+            QProcess p;
+            p.start(ffmpegBin, {"-y", "-loglevel", "error", "-f", "lavfi", "-i",
+                                "color=c=0x1e88e5:s=160x120:r=15:d=2.0", "-c:v", "mpeg4",
+                                "-pix_fmt", "yuv420p", "-movflags", "+faststart", mp4Path});
+            QVERIFY(p.waitForFinished(15000) && p.exitCode() == 0);
+        }
+        QFile clip(mp4Path);
+        QVERIFY(clip.open(QIODevice::ReadOnly));
+        const QByteArray clipBytes = clip.readAll();
+
+        QVERIFY(ui.init("video-released", "en", false, [&](const QString &dataDir, const QString &rootDir) {
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
+            if (!db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}))
+                return false;
+            QImage img(160, 120, QImage::Format_RGB32);
+            img.fill(QColor("#2060c8"));
+            QByteArray png;
+            QBuffer buf(&png);
+            buf.open(QIODevice::WriteOnly);
+            img.save(&buf, "PNG");
+
+            QVector<chitra::LightAsset> assets;
+            const struct { const char *id; quint8 flags; bool clipCached; } rows[] = {
+                {"vid", chitra::FlagVideo, true},
+                {"live", chitra::FlagLivePhoto, true},
+                {"still", chitra::FlagNone, false},
+            };
+            qint64 ts = 1796800004000LL;
+            for (const auto &r : rows) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = r.id;
+                a.filename = QString("%1.X").arg(r.id);
+                a.captureEpochMs = ts -= 1000;
+                a.localDay = 20261209;
+                a.width = 160;
+                a.height = 120;
+                a.flags = r.flags;
+                a.thumbChecksum = QString("th_") + r.id;
+                assets.push_back(a);
+                if (cache.storeBytes(a.thumbChecksum, chitra::CacheTier::Thumb, "png", png).isEmpty()
+                    || cache.storeBytes(a.compositeKey(), chitra::CacheTier::Display, "png", png).isEmpty()
+                    || (r.clipCached
+                        && cache.storeBytes(a.compositeKey(), chitra::CacheTier::Video, "mp4", clipBytes).isEmpty()))
+                    return false;
+            }
+            if (!fixtures::seedAssets(db, "icloud", assets))
+                return false;
+            sqlite3 *raw = nullptr;
+            if (sqlite3_open(QDir(dataDir).filePath("catalog.db").toUtf8().constData(), &raw) != SQLITE_OK)
+                return false;
+            const int rc = sqlite3_exec(raw, "UPDATE assets SET is_live_photo = 1 WHERE asset_id = 'live';",
+                                        nullptr, nullptr, nullptr);
+            sqlite3_close(raw);
+            return rc == SQLITE_OK;
+        }));
+
+        // Threads of the Qt FFmpeg media backend: QFFmpeg::Demuxe/Stream/VideoR and the codec's
+        // "av:<codec>:..." workers. libcuda's own event thread ("cuda0000...") and PipeWire's are
+        // not counted: the driver and audio libraries start them on first use and keep them for
+        // the life of the process, whatever Chitra does.
+        auto mediaThreads = [] {
+            QStringList names;
+            const auto tasks = QDir("/proc/self/task").entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+            for (const QString &t : tasks) {
+                QFile f("/proc/self/task/" + t + "/comm");
+                if (f.open(QIODevice::ReadOnly)) {
+                    const QString n = QString::fromUtf8(f.readAll()).trimmed();
+                    if (n.startsWith("QFFmpeg") || n.startsWith("av:"))
+                        names << n;
+                }
+            }
+            return names;
+        };
+        // named() sees only visual items, so the MediaPlayer is tracked by pointer instead.
+        QPointer<QObject> player;
+        auto released = [&] {
+            return player.isNull() && !named(ui.root, "videoPlayerView")
+                && !named(ui.root, "videoPlayerLoader")->property("item").value<QObject *>()
+                && !named(ui.root, "videoPlayerLoader")->property("active").toBool();
+        };
+        QTRY_VERIFY(ui.visibleTile("icloud|vid") != nullptr);
+        auto *loader = named(ui.root, "videoPlayerLoader");
+        QVERIFY(loader && released());
+
+        auto play = [&](int index, bool live) {
+            ui.backend->openViewer(index);
+            QTRY_VERIFY(ui.backend->viewerOpen());
+            if (live) {
+                ui.backend->startLivePhotoPlayback();
+                QTRY_VERIFY(ui.backend->viewerLivePlaying());
+            }
+            QTRY_VERIFY(loader->property("active").toBool());
+            QQuickItem *view = nullptr;
+            QTRY_VERIFY((view = named(ui.root, "videoPlayerView")) != nullptr);
+            player = view->findChild<QObject *>("mediaPlayer");
+            QVERIFY(player);
+            QTRY_VERIFY_WITH_TIMEOUT(view->property("playing").toBool(), 5000);
+            QTRY_VERIFY_WITH_TIMEOUT(view->property("positionMs").toInt() > 0, 5000);
+        };
+
+        // Video -> close; Live Photo -> close; video -> step to a still. Repeated: a leak
+        // would show as a player or threads left behind. (Memory is not asserted: the allocator
+        // keeps freed pages for a while, which a leak check can't tell from a leak.)
+        for (int i = 0; i < 3; ++i) {
+            play(0, false);
+            if (i == 0)
+                QVERIFY(!mediaThreads().isEmpty()); // the probe really sees playback threads
+            pressKey(ui.window, Qt::Key_Escape);
+            QTRY_VERIFY(!ui.backend->viewerOpen());
+            QTRY_VERIFY_WITH_TIMEOUT(released(), 5000);
+            QTRY_VERIFY_WITH_TIMEOUT(mediaThreads().isEmpty(), 5000);
+
+            play(1, true);
+            ui.backend->closeViewer();
+            QTRY_VERIFY(!ui.backend->viewerOpen());
+            QTRY_VERIFY_WITH_TIMEOUT(released(), 5000);
+            QTRY_VERIFY_WITH_TIMEOUT(mediaThreads().isEmpty(), 5000);
+
+            play(0, false);
+            ui.backend->openViewer(2); // step from the video to a still
+            QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("still"));
+            QTRY_VERIFY_WITH_TIMEOUT(released(), 5000);
+            QTRY_VERIFY_WITH_TIMEOUT(mediaThreads().isEmpty(), 5000);
+            ui.backend->closeViewer();
+            QTRY_VERIFY(!ui.backend->viewerOpen());
+            QTRY_VERIFY_WITH_TIMEOUT(mediaThreads().isEmpty(), 5000); // demuxer and decoders are gone
+        }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // Videos start muted (#281): the player's AudioOutput, for a video and a Live Photo, with
     // the setting at its default, in config.toml, in the environment and changed live. The
     // viewer's own mute choice outlasts the setting.
