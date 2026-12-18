@@ -194,6 +194,8 @@ public:
         std::function<void()> afterLoaderFirstPart;
         // Tests: called on the thread that checks which viewport thumbnails are cached.
         std::function<void()> onViewportThumbLookup;
+        // Tests: called with m_ioPool when the backend starts, to keep its workers busy.
+        std::function<void(QThreadPool *)> onIoPool;
     };
 
     // The real data, cache and session folders, config.toml, the installed sidecar and
@@ -800,6 +802,7 @@ private:
     QTimer m_viewerPrefetchTimer; // reads the neighbours ahead once the viewer settles
     int m_viewerStepDirection = 1; // +1 or -1: the way the user last stepped
     QThreadPool m_ioPool;
+    QThreadPool m_viewportPool; // one thread for viewport thumbnail lookups (#338)
     std::unique_ptr<CatalogLoader> m_loader;
     int m_loadGeneration = 0;
     bool m_loadInFlight = false;    // a full load (until LoadDone) or an update is running

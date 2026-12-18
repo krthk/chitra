@@ -7520,6 +7520,76 @@ private slots:
         QCOMPARE(fx.thumbRequests().last(), (QStringList{"p1"}));
     }
 
+    // Exports and cache eviction share m_ioPool; they must not hold back the visible thumbnails.
+    void viewportThumbLookupIgnoresBusyIoPool() {
+        ViewportThumbFixture fx;
+        QSemaphore started, release;
+        fx.opts.onIoPool = [&](QThreadPool *pool) {
+            for (int i = 0; i < pool->maxThreadCount(); ++i)
+                pool->start([&] { started.release(); release.tryAcquire(1, 20000); });
+        };
+        chitra::Backend backend(fx.opts, &fx.picker);
+        const auto unpark = qScopeGuard([&] { release.release(8); });
+        QVERIFY(started.tryAcquire(2, 10000)); // both workers are held
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        backend.prioritizeViewport(0, backend.rowModel()->rowCount() - 1);
+        QTRY_COMPARE(fx.thumbRequests(), (QList<QStringList>{{"p6", "p5", "p4", "p2", "p1"}}));
+    }
+
+    // Signing out stops the sidecar's work; a lookup begun before must not queue the old
+    // viewport's photos afterwards.
+    void viewportThumbLookupDroppedBySignOut() {
+        ViewportThumbFixture fx;
+        QSemaphore entered, release;
+        std::atomic<bool> hold{true};
+        QThread *gui = QThread::currentThread();
+        fx.opts.onViewportThumbLookup = [&] {
+            if (hold && QThread::currentThread() != gui) {
+                entered.release();
+                release.tryAcquire(1, 10000);
+            }
+        };
+        chitra::Backend backend(fx.opts, &fx.picker);
+        const auto unpark = qScopeGuard([&] { hold = false; release.release(); });
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        backend.prioritizeViewport(0, backend.rowModel()->rowCount() - 1);
+        QVERIFY(entered.tryAcquire(1, 10000));
+        backend.signOut();
+        hold = false;
+        release.release();
+        QTRY_VERIFY(!backend.viewportLookupPending());
+        // A second sign_out is written after anything the first lookup could have sent.
+        backend.signOut();
+        QTRY_VERIFY(readFile(fx.logPath()).count("\"sign_out\"") >= 2);
+        QVERIFY(fx.thumbRequests().isEmpty());
+    }
+
+    // The grid is hidden in Years and Months: a lookup in flight there is for nobody.
+    void viewportThumbLookupDroppedByYearsView() {
+        ViewportThumbFixture fx;
+        QSemaphore entered, release;
+        std::atomic<bool> hold{true};
+        QThread *gui = QThread::currentThread();
+        fx.opts.onViewportThumbLookup = [&] {
+            if (hold && QThread::currentThread() != gui) {
+                entered.release();
+                release.tryAcquire(1, 10000);
+            }
+        };
+        chitra::Backend backend(fx.opts, &fx.picker);
+        const auto unpark = qScopeGuard([&] { hold = false; release.release(); });
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        backend.prioritizeViewport(0, backend.rowModel()->rowCount() - 1);
+        QVERIFY(entered.tryAcquire(1, 10000));
+        backend.setGridGranularity("years");
+        hold = false;
+        release.release();
+        QTRY_VERIFY(!backend.viewportLookupPending());
+        backend.signOut(); // ordered marker after anything the lookup could have sent
+        QTRY_VERIFY(readFile(fx.logPath()).contains("\"sign_out\""));
+        QVERIFY(fx.thumbRequests().isEmpty());
+    }
+
     void backendVideoAndLivePhotoViewerLifecycle() {
         QTemporaryDir dir;
         QVERIFY(QDir(dir.path()).mkpath("data"));

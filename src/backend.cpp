@@ -135,6 +135,7 @@ Backend::~Backend() {
         m_icloudSource.reset();
     }
     m_ioPool.waitForDone();
+    m_viewportPool.waitForDone();
     if (m_tileZoomDirty) {
         QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
         settings.setValue(QStringLiteral("ui/days_tile_zoom"), m_daysTileZoom);
@@ -146,6 +147,12 @@ Backend::~Backend() {
 
 void Backend::initialize(bool autoStartICloud) {
     m_ioPool.setMaxThreadCount(2);
+    if (m_opts.onIoPool)
+        m_opts.onIoPool(&m_ioPool);
+    // Viewport lookups never queue behind exports or cache eviction on m_ioPool; the thread
+    // starts on first use and exits when idle.
+    m_viewportPool.setMaxThreadCount(1);
+    m_viewportPool.setExpiryTimeout(1000);
 
     // Files staged for earlier drags (#2) are no longer being read by anyone.
     m_ioPool.start([root = dragStagingRoot()] { dragout::pruneStaging(root, 0); });
@@ -2876,6 +2883,8 @@ void Backend::setGridGranularity(const QString &granularity) {
         return;
     m_gridGranularity = norm;
     m_rowModel.setDenseMode(norm == QLatin1String("all"));
+    if (norm == QLatin1String("years") || norm == QLatin1String("months"))
+        cancelActiveViewportThumbs(); // the grid is hidden: a lookup in flight is for nobody
     rebuildSummariesIfActive();
     emit gridGranularityChanged();
 }
@@ -3152,11 +3161,11 @@ void Backend::prioritizeViewport(int firstRow, int lastRow) {
 void Backend::startViewportLookup(QList<ViewportThumbCandidate> candidates, int gen) {
     m_viewportLookupBusy = true;
     QPointer<Backend> self(this);
-    // ~Backend waits for m_ioPool before m_cache goes away. CacheManager::lookupPath
+    // ~Backend waits for m_viewportPool before m_cache goes away. CacheManager::lookupPath
     // without touchLru only reads, through CatalogDb's own mutex.
     const CacheManager *cache = &m_cache;
     const std::function<void()> probe = m_opts.onViewportThumbLookup;
-    m_ioPool.start([self, cache, probe, gen, candidates = std::move(candidates)] {
+    m_viewportPool.start([self, cache, probe, gen, candidates = std::move(candidates)] {
         if (probe)
             probe();
         QStringList missing;
