@@ -33,7 +33,9 @@ std::string_view view(const QByteArray &b) {
 
 } // namespace
 
-PhotoRowModel::PhotoRowModel(QObject *parent) : QAbstractListModel(parent), m_firstRow(kNoRows) {}
+PhotoRowModel::PhotoRowModel(QObject *parent) : QAbstractListModel(parent), m_firstRow(kNoRows) {
+    m_tileSlots.setCount(m_columns);
+}
 
 QVector<int> PhotoRowModel::computeFirstRows(const CatalogSnapshot &snap, int cols) const {
     QVector<int> out;
@@ -179,11 +181,26 @@ QHash<int, QByteArray> PhotoRowModel::roleNames() const {
     };
 }
 
+void TileSlotModel::setCount(int count) {
+    count = qMax(0, count);
+    if (count > m_count) {
+        beginInsertRows(QModelIndex(), m_count, count - 1);
+        m_count = count;
+        endInsertRows();
+    } else if (count < m_count) {
+        beginRemoveRows(QModelIndex(), count, m_count - 1);
+        m_count = count;
+        endRemoveRows();
+    }
+}
+
 void PhotoRowModel::setColumns(int cols) {
     const int clamped = qBound(1, cols, 24);
     if (m_columns == clamped)
         return;
     emit columnsAboutToChange();
+    if (clamped > m_tileSlots.rowCount())
+        m_tileSlots.setCount(clamped);
     if (!m_snap || m_snap->days.isEmpty()) {
         m_columns = clamped;
         if (m_snap)

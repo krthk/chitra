@@ -2683,6 +2683,13 @@ ApplicationWindow {
                             property int detentDirection: 0
                             property bool zoomHudVisible: false
                             property bool zoomTransactionActive: false
+                            // Translated once, not once per tile.
+                            readonly property string liveBadgeText: {
+                                const _lang = translator.language
+                                return qsTr("LIVE")
+                            }
+                            // True while a column change hands the live tiles their new photos.
+                            property bool reassigningTiles: false
                             property real wheelAngleAccum: 0
                             property var pendingZoomAnchor: null
                             readonly property bool zoomBusy: gridPinch.active || zoomSettleAnim.running
@@ -3273,6 +3280,18 @@ ApplicationWindow {
                                         gridArea.settledDecodePixels = gridArea.targetDecodePixels
                                 }
                             }
+                            // Zooming in leaves spare (hidden) tile slots so zooming back out
+                            // reuses them; drop them once the zoom has rested.
+                            Timer {
+                                id: slotTrimTimer
+                                interval: 2000
+                                onTriggered: {
+                                    if (gridArea.zoomBusy)
+                                        restart()
+                                    else
+                                        backend.rowModel.trimTileSlots()
+                                }
+                            }
                             Timer {
                                 id: zoomHudTimer
                                 interval: 1350
@@ -3496,7 +3515,10 @@ ApplicationWindow {
                             onComputedColumnsChanged: {
                                 const zoomAnchor = pendingZoomAnchor
                                 const anchor = zoomAnchor ? zoomAnchor : viewAnchor()
+                                reassigningTiles = true
                                 backend.rowModel.columns = computedColumns
+                                reassigningTiles = false
+                                slotTrimTimer.restart()
                                 if (zoomAnchor) {
                                     restoreFocalAnchor(zoomAnchor)
                                     // Row heights follow tileSize, whose binding can update after this
@@ -3525,6 +3547,7 @@ ApplicationWindow {
                                     lastGridMode = "all"
                                 settledDecodePixels = targetDecodePixels
                                 backend.rowModel.columns = computedColumns
+                                backend.rowModel.trimTileSlots()
                                 Qt.callLater(gridArea.updateActiveMonth)
                                 Qt.callLater(gridArea.reportThumbnailViewport)
                             }
@@ -3634,8 +3657,10 @@ ApplicationWindow {
                                         spacing: gridArea.tileGap
                                         height: gridArea.tileSize
 
+                                        // Shared slots, not a column count: a column change then
+                                        // creates or destroys only the tiles that differ (#367).
                                         Repeater {
-                                            model: gridArea.computedColumns
+                                            model: backend.rowModel.tileSlots
 
                                             delegate: Rectangle {
                                                 id: tile
@@ -3724,6 +3749,7 @@ ApplicationWindow {
                                                     id: tileImg
                                                     objectName: "tileThumbnail"
                                                     contentKey: tile.compositeKey
+                                                    holdOnKeyChange: gridArea.reassigningTiles
                                                     anchors.fill: parent
                                                     animationAllowed: win.visible && !backend.viewerOpen && !gridList.moving
                                                         && rowDelegate.y + rowDelegate.height > gridList.contentY
@@ -3852,13 +3878,16 @@ ApplicationWindow {
                                                     Text {
                                                         id: kindLbl
                                                         objectName: "tileKindBadge"
-                                                        readonly property string badgeText: !tile.tileData ? ""
-                                                            : tile.tileData.isVideo ? (tile.tileData.durationText || "")
-                                                            : tile.tileData.isLivePhoto ? qsTr("LIVE") : ""
                                                         // Compact tiles keep LIVE: a Live Photo has no glyph of its
                                                         // own (videos do), so it is the only thing telling it apart.
-                                                        visible: text.length > 0 && (gridArea.chromeTier === 2
+                                                        // Empty when not shown: every tile re-evaluates this on a
+                                                        // column change, and hidden text is still laid out.
+                                                        readonly property bool shown: Boolean(tile.tileData) && (gridArea.chromeTier === 2
                                                             || (gridArea.chromeTier === 1 && tile.tileData.isLivePhoto && !tile.tileData.isVideo))
+                                                        readonly property string badgeText: !shown ? ""
+                                                            : tile.tileData.isVideo ? (tile.tileData.durationText || "")
+                                                            : tile.tileData.isLivePhoto ? gridArea.liveBadgeText : ""
+                                                        visible: text.length > 0
                                                         anchors.left: mediaGlyph.right
                                                         anchors.leftMargin: 4
                                                         anchors.verticalCenter: parent.verticalCenter
