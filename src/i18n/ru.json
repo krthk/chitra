@@ -422,7 +422,7 @@
   "Auto keeps it to a tenth of the disk, less when the disk is nearly full.": "«Авто» ограничивает кэш десятой частью диска и уменьшает его, когда диск почти полон.",
   "Cache limit": "Лимит кэша",
   "Downloads small previews of photos not on this computer yet, so they show sooner.": "Загружает небольшие превью фото, которых ещё нет на этом компьютере, чтобы они открывались быстрее.",
-  "Favorite photos, move them to Recently Deleted and add new ones. Off by default.": "Добавление в избранное, перемещение в «Недавно удалённые» и загрузка новых фото. Выключено по умолчанию.",
+  "Favorite photos, move them to Recently Deleted and add new ones.": "Добавление в избранное, перемещение в «Недавно удалённые» и загрузка новых фото.",
   "GB": "ГБ",
   "Photos, videos and thumbnails kept on this computer. When the cache is full, the ones unused for longest are removed; iCloud keeps every original.": "Фото, видео и миниатюры, хранящиеся на этом компьютере. При заполнении кэша удаляются давно не использовавшиеся файлы; iCloud хранит все оригиналы.",
   "Preferences": "Настройки",

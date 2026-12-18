@@ -36,8 +36,9 @@ const QVector<Setting> &schema() {
         // Background preparation of small previews for uncached photos (Q22).
         {QStringLiteral("cache.prepare_previews"), Type::Bool, true, 0, nullptr, false,
          "Prepare small previews of photos that aren't cached yet, in the background."},
-        // The switch every iCloud write sits behind (F0.6). Off by default.
-        {QStringLiteral("icloud.writes"), Type::Bool, false, 0, "CHITRA_ICLOUD_WRITES", false,
+        // The switch every iCloud write sits behind (F0.6). On by default: turning it off
+        // makes Chitra read-only.
+        {QStringLiteral("icloud.writes"), Type::Bool, true, 0, "CHITRA_ICLOUD_WRITES", false,
          "Allow changes to iCloud: favoriting, moving a photo to Recently Deleted, and adding photos."},
         // Whether videos and Live Photos open without sound. The viewer's mute toggle still
         // wins for the rest of the session.

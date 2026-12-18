@@ -419,7 +419,7 @@
   "Auto keeps it to a tenth of the disk, less when the disk is nearly full.": "Auto la mantiene a un decimo del disco, meno quando il disco è quasi pieno.",
   "Cache limit": "Limite cache",
   "Downloads small previews of photos not on this computer yet, so they show sooner.": "Scarica piccole anteprime delle foto non ancora presenti su questo computer per mostrarle più rapidamente.",
-  "Favorite photos, move them to Recently Deleted and add new ones. Off by default.": "Aggiungi foto ai preferiti, spostale in Eliminati di recente e aggiungine di nuove. Disattivato per impostazione predefinita.",
+  "Favorite photos, move them to Recently Deleted and add new ones.": "Aggiungi foto ai preferiti, spostale in Eliminati di recente e aggiungine di nuove.",
   "GB": "GB",
   "Photos, videos and thumbnails kept on this computer. When the cache is full, the ones unused for longest are removed; iCloud keeps every original.": "Foto, video e miniature conservati su questo computer. Quando la cache è piena, gli elementi inutilizzati da più tempo vengono rimossi; iCloud conserva ogni originale.",
   "Preferences": "Impostazioni",

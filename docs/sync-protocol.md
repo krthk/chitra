@@ -183,7 +183,7 @@ and the old owner signing back in gets a full crawl.
 A capability is true only when all of these hold:
 
 1. **The `icloud.writes` switch is on.** The UI reads it at startup (`CHITRA_ICLOUD_WRITES`,
-   else `writes` under `[icloud]` in `config.toml`; off by default) and sends it with `hello`.
+   else `writes` under `[icloud]` in `config.toml`; on by default) and sends it with `hello`.
 2. **The session is usable**: signed in, not expired, not offline, not blocked by
    Advanced Data Protection.
 3. **The sidecar implements that write.** `canFavorite`, `canDelete`, `canUpload` and

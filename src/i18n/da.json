@@ -416,7 +416,7 @@
   "Auto keeps it to a tenth of the disk, less when the disk is nearly full.": "Auto holder den på en tiendedel af disken, mindre når disken er næsten fuld.",
   "Cache limit": "Cachegrænse",
   "Downloads small previews of photos not on this computer yet, so they show sooner.": "Henter små forhåndsvisninger af fotos, der ikke er på denne computer endnu, så de vises hurtigere.",
-  "Favorite photos, move them to Recently Deleted and add new ones. Off by default.": "Marker fotos som favoritter, flyt dem til Senest slettet, og tilføj nye. Slået fra som standard.",
+  "Favorite photos, move them to Recently Deleted and add new ones.": "Marker fotos som favoritter, flyt dem til Senest slettet, og tilføj nye.",
   "GB": "GB",
   "Photos, videos and thumbnails kept on this computer. When the cache is full, the ones unused for longest are removed; iCloud keeps every original.": "Fotos, videoer og miniaturer, der gemmes på denne computer. Når cachen er fuld, fjernes dem, der har været ubrugt længst; iCloud beholder alle originaler.",
   "Preferences": "Indstillinger",

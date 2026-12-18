@@ -481,7 +481,7 @@
   "Auto keeps it to a tenth of the disk, less when the disk is nearly full.": "「自動」會將快取控制在磁碟容量的十分之一以內，磁碟快滿時會更少。",
   "Cache limit": "快取上限",
   "Downloads small previews of photos not on this computer yet, so they show sooner.": "預先下載尚未在這部電腦上的照片小圖預覽，以加快顯示速度。",
-  "Favorite photos, move them to Recently Deleted and add new ones. Off by default.": "將照片加入喜好項目、移至「最近刪除」以及加入新照片。預設關閉。",
+  "Favorite photos, move them to Recently Deleted and add new ones.": "將照片加入喜好項目、移至「最近刪除」以及加入新照片。",
   "GB": "GB",
   "Photos, videos and thumbnails kept on this computer. When the cache is full, the ones unused for longest are removed; iCloud keeps every original.": "保留在這部電腦上的照片、影片和縮圖。快取已滿時會移除最久未使用的項目；iCloud 會保留所有原始檔。",
   "Preferences": "偏好設定",

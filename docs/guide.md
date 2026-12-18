@@ -87,8 +87,10 @@ asks you first: review them, apply the deletions, or ignore them for now.
 
 ## Making changes in iCloud
 
-**Chitra is read-only by default.** Turn on iCloud writes in
-[Configuration](#configuration) (`[icloud] writes = true`) to:
+Chitra can change your iCloud library, and every change syncs to your other devices.
+To keep Chitra read-only, turn off **Allow changes to iCloud** in Preferences, or set
+`writes = false` under `[icloud]` in [Configuration](#configuration). The switch takes
+effect at the next start. With writes on, you can:
 
 - **Favorite** or unfavorite photos and videos with `F` or the viewer's heart,
   including in Shared Libraries.
@@ -206,7 +208,7 @@ and uncomment only what you change: the rest keeps following Chitra's defaults.
 | `[cache]` `limit_gb = 20` | | A fixed cache limit in GB instead of Auto. If the disk runs low, Chitra still uses less |
 | `[cache]` `prepare_previews = false` | | Disable background low-res preview preparation for uncached photos |
 | `[slideshow]` `interval_s = 10` | | Seconds each photo stays on screen in a slideshow (`Shift+S`): 5 by default, from 1 to 600 |
-| `[icloud]` `writes = true` | `CHITRA_ICLOUD_WRITES=1` | Allow changes to iCloud: favoriting, moving a photo to Recently Deleted, and adding photos. Off by default |
+| `[icloud]` `writes = false` | `CHITRA_ICLOUD_WRITES=0` | Allow changes to iCloud: favoriting, moving a photo to Recently Deleted, and adding photos. On by default; `false` makes Chitra read-only |
 | `[viewer]` `videos_start_muted = true` | `CHITRA_VIDEOS_START_MUTED=1` | Start videos and Live Photos muted. If you mute or unmute in the viewer (`M`), that choice lasts until you quit |
 | `[grid]` `default_view = "months"` | `CHITRA_GRID_VIEW=months` | The grid view Chitra opens in: `years`, `months`, `days` (default) or `all`. Keys `1`-`4` switch views afterwards without changing it. Applies at the next start |
 | `[drag]` `format = "jpeg"` | `CHITRA_DRAG_FORMAT=jpeg` | The file other apps get when you drag a photo out: `auto` (default: the original when browsers and chat apps accept it, else a JPEG), `jpeg` (always iCloud's JPEG rendition, with edits) or `original` (always the original file, without edits). Videos always go out as they are |

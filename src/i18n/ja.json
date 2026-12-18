@@ -413,7 +413,7 @@
   "Auto keeps it to a tenth of the disk, less when the disk is nearly full.": "「自動」ではディスク容量の10分の1以下に抑え、空き容量が少ない場合はさらに減らします。",
   "Cache limit": "キャッシュ上限",
   "Downloads small previews of photos not on this computer yet, so they show sooner.": "まだこのコンピュータにない写真の小さなプレビューを事前にダウンロードし、素早く表示します。",
-  "Favorite photos, move them to Recently Deleted and add new ones. Off by default.": "写真のお気に入り登録、「最近削除した項目」への移動、新しい写真の追加を有効にします。デフォルトはオフです。",
+  "Favorite photos, move them to Recently Deleted and add new ones.": "写真のお気に入り登録、「最近削除した項目」への移動、新しい写真の追加を有効にします。",
   "GB": "GB",
   "Photos, videos and thumbnails kept on this computer. When the cache is full, the ones unused for longest are removed; iCloud keeps every original.": "このコンピュータに保持される写真、ビデオ、サムネイル。キャッシュが上限に達すると、最も長く使われていない項目から削除されます。オリジナルはすべてiCloudに残ります。",
   "Preferences": "設定",

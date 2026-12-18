@@ -46,8 +46,8 @@ photos it has already cached.
   full list. Works just as well with a mouse.
 - **At home on your desktop.** Follows the live Omarchy theme in light and dark, and
   its icon changes with the theme. Translated into 16 languages, including Arabic.
-- **Read-only until you say so.** Turn on iCloud writes to favorite, delete and add
-  photos by dropping files on the window.
+- **Tidy up without reaching for your phone.** Favorite photos, move them to Recently
+  Deleted, and add new ones by dropping files on the window. Changes sync to iCloud.
 
 | Viewer and photo info | Places, an offline map | Light theme |
 |---|---|---|
@@ -81,8 +81,9 @@ Account and no network, and keeps nothing when you close it.
 - **Your password goes only to Apple** and is never saved to disk.
 - **iCloud stays the home of your photos.** Chitra is a cache, and an expired sign-in,
   an outage or signing out never wipes it: you can keep browsing offline.
-- **Nothing changes in iCloud** unless you turn on writes, and if a sync would delete
-  an unusually large number of photos, Chitra asks you first.
+- **Mass deletions wait for you.** If a sync would delete an unusually large number of
+  photos, Chitra asks before removing them. Prefer it read-only? Set `writes = false`
+  under `[icloud]` in its [settings](docs/guide.md#configuration).
 - **No background daemon.** Chitra checks for new photos when you switch to its window
   or press `R`, and never polls.
 
