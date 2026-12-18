@@ -13774,6 +13774,37 @@ private slots:
         QCOMPARE(gridArea->property("computedColumns").toInt(), cols);
     }
 
+    // #369: one Ctrl+two-finger swipe crosses at most one view, even when the fingers rest
+    // (or a slow frame lands) between its events. A 120 ms pause used to end the gesture,
+    // so the rest of the swipe crossed again, from Days through Months into Years.
+    void gridCtrlTouchpadSwipeCrossesOneViewDespitePauses() {
+        UiHarness ui;
+        QVERIFY(ui.init("grid-ctrl-swipe-one-crossing", "en", false, seedMultiYearCatalog));
+        auto *gridArea = named(ui.root, "gridArea");
+        QVERIFY(gridArea);
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0") != nullptr);
+        QTRY_VERIFY(!gridArea->property("zoomBusy").toBool());
+        QCOMPARE(ui.backend->gridGranularity(), QString("days"));
+        const QPointF center = gridArea->mapToScene(QPointF(gridArea->width() * 0.45, gridArea->height() * 0.45));
+        const QPointF globalCenter = ui.window->mapToGlobal(center);
+        const auto sendCtrl = [&](Qt::ScrollPhase phase, int angle) {
+            QWheelEvent event(center, globalCenter, QPoint(0, qRound(angle / 12.0)), QPoint(0, angle), Qt::NoButton,
+                              Qt::ControlModifier, phase, false, Qt::MouseEventNotSynthesized, waylandSeatDevice());
+            event.setTimestamp(QTest::lastMouseTimestamp += 8);
+            QCoreApplication::sendEvent(ui.window, &event);
+        };
+        // 4000 px of zoom-out travel: far more than Days -> Months needs, resting 150 ms
+        // between bursts while the fingers stay down (no ScrollEnd).
+        for (int burst = 0; burst < 8; ++burst) {
+            for (int i = 0; i < 50; ++i)
+                sendCtrl(Qt::ScrollUpdate, -120);
+            QTest::qWait(150);
+        }
+        sendCtrl(Qt::ScrollEnd, 0);
+        QCOMPARE(ui.backend->gridGranularity(), QString("months"));
+        QTRY_VERIFY(!gridArea->property("zoomBusy").toBool());
+    }
+
     void gridZoomGestureHandoffAndModeMemory() {
         if (!isOffscreenPlatform())
             QSKIP("Window sizes are owned by the compositor on a live session");

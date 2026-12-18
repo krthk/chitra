@@ -3108,6 +3108,9 @@ ApplicationWindow {
                                 handleControlWheel(p.x, p.y, angleY, pixelY, phase)
                             }
 
+                            // Ctrl+two-finger scroll: tile size changes by e^(travel * this) per
+                            // logical pixel of finger travel, so about 350 px doubles or halves it.
+                            readonly property real touchpadZoomPerPx: 0.002
                             function handleControlWheel(localX, localY, angleY, pixelY, phase) {
                                 if (backend.totalCount <= 0)
                                     return
@@ -3124,7 +3127,11 @@ ApplicationWindow {
                                     if (!touchCtrlWheelSettleTimer.running && !gridPinch.active)
                                         beginZoomGesture()
                                     touchCtrlWheelSettleTimer.restart()
-                                    applyPinchDelta(Math.exp(deltaPx * 0.0045), localX, localY)
+                                    // Zoom by finger travel, not by what the compositor made of it:
+                                    // a desktop's touchpad scroll factor scales every delta (0.4 on
+                                    // Omarchy), which must not change how far a swipe zooms.
+                                    const fingerPx = deltaPx / Math.max(0.05, theme.touchpadScrollFactor)
+                                    applyPinchDelta(Math.exp(fingerPx * touchpadZoomPerPx), localX, localY)
                                     return
                                 }
                                 const rawDelta = angleY !== 0 ? angleY : (pixelY > 0 ? 120 : (pixelY < 0 ? -120 : 0))
@@ -3208,9 +3215,13 @@ ApplicationWindow {
                                     }
                                 }
                             }
+                            // Lifting the fingers ends a Ctrl+scroll zoom (ScrollEnd). This is only the
+                            // fallback for an end that never arrives, e.g. Ctrl released first: long
+                            // enough that resting fingers or a slow frame don't split one swipe into
+                            // several gestures, each with its own view crossing.
                             Timer {
                                 id: touchCtrlWheelSettleTimer
-                                interval: 120
+                                interval: 400
                                 onTriggered: if (!gridPinch.active) gridArea.endPinch()
                             }
                             Timer {
