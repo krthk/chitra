@@ -188,6 +188,13 @@ void waitForPlaced(QQuickWindow *window, QQuickItem *item) {
     }
 }
 
+// For tests whose content must overflow the window: a native window can be much taller than
+// the default one, and then there is nothing left to scroll.
+void useDefaultWindowSize(QQuickWindow *window) {
+    window->resize(1120, 740);
+    QTRY_COMPARE(window->contentItem()->size(), QSizeF(1120, 740));
+}
+
 // Presses at the item's centre and moves by delta in steps, leaving the button held: a drag
 // that has not been released yet. Release with QTest::mouseRelease at the returned point.
 QPoint pressAndDrag(QQuickWindow *window, QQuickItem *item, const QPoint &delta) {
@@ -8703,6 +8710,7 @@ for line in sys.stdin:
             return true;
         }));
 
+        useDefaultWindowSize(ui.window);
         auto *scroll = named(ui.root, "sidebarScroll");
         auto *grid = named(ui.root, "gridList");
         QVERIFY(scroll && grid);
@@ -9280,6 +9288,7 @@ for line in sys.stdin:
     void scrollingDownNeverFlashesNewestYear() {
         UiHarness ui;
         QVERIFY(ui.init("wheel-rail-flicker", "en", false, seedMultiYearCatalog));
+        useDefaultWindowSize(ui.window);
         auto *rail = named(ui.root, "scrubberRail");
         QVERIFY(rail);
         const struct { const char *list; const char *button; } views[] = {
@@ -11102,8 +11111,10 @@ for line in sys.stdin:
         QCOMPARE(chip->property("text").toString(),
                  QCoreApplication::translate("Main", "Back to photo"));
         // Starts the top bar, before the heading: on the left, or the right in right-to-left.
-        const QRectF chipRect = chip->mapRectToScene(QRectF(0, 0, chip->width(), chip->height()));
         auto *heading = named(ui.root, "mapHeading");
+        waitForPlaced(ui.window, chip); // only just visible: the row may not have made room yet
+        waitForPlaced(ui.window, heading);
+        const QRectF chipRect = chip->mapRectToScene(QRectF(0, 0, chip->width(), chip->height()));
         const QRectF headingRect = heading->mapRectToScene(QRectF(0, 0, heading->width(), heading->height()));
         const bool rtl = QGuiApplication::layoutDirection() == Qt::RightToLeft;
         QVERIFY(rtl ? chipRect.left() >= headingRect.right() : chipRect.right() <= headingRect.left());
@@ -11655,7 +11666,9 @@ for line in sys.stdin:
         const auto pixelAt = [&](const QPointF &scene) {
             ui.window->update();
             const QImage frame = grabScene(ui.window);
-            const QPoint px = (scene * frame.devicePixelRatio()).toPoint();
+            // The pixel that contains the point; rounding can pick its neighbour, a whole pixel off.
+            const QPointF at = scene * frame.devicePixelRatio();
+            const QPoint px(qFloor(at.x()), qFloor(at.y()));
             return frame.rect().contains(px) ? frame.pixelColor(px) : QColor();
         };
 
