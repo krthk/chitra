@@ -172,6 +172,8 @@ FileValues parseFile(const QString &text) {
         const QString table = fromStd(tableKey.str());
         const toml::table *t = tableNode.as_table();
         if (!t) {
+            if (table == u"icloud") // [[icloud]] and the like: writes may be in there
+                out.present.insert(kWrites);
             warn(tableKey, QStringLiteral("unknown setting %1, ignored").arg(table));
             continue;
         }
@@ -187,7 +189,7 @@ FileValues parseFile(const QString &text) {
             if (const auto v = validate(*setting, toVariant(node), &error))
                 out.valid.insert(id, *v);
             else if (id == kWrites)
-                warn(key, error + QStringLiteral("; iCloud writes stay off until this is fixed"));
+                warn(key, error + QStringLiteral("; read as false until this is fixed"));
             else
                 warn(key, error + QStringLiteral("; using the default"));
         }
@@ -226,11 +228,19 @@ bool isDefault(const Setting &setting, const QVariant &value) {
 
 // Whether text, read back, gives id the value (null: the default). Every edit is checked
 // this way before it is saved, so an edit that wouldn't count is never saved or trusted.
+// What the file sets a setting to, before the environment. iCloud writes fail closed: a
+// file Chitra can't read, or a writes line it can't use, may have meant false. Only a
+// missing line means the default.
+QVariant fileValue(const FileValues &file, const Setting &setting) {
+    const bool unsure = setting.id == kWrites && (!file.readable || file.present.contains(setting.id));
+    return file.valid.value(setting.id, unsure ? QVariant(false) : setting.defaultValue);
+}
+
 bool holds(const QString &text, const QString &id, const QVariant &value) {
     const Setting *setting = find(id);
     const FileValues file = parseFile(text);
     const QVariant want = isDefault(*setting, value) ? setting->defaultValue : value;
-    return file.readable && file.valid.value(id, setting->defaultValue) == want;
+    return file.readable && fileValue(file, *setting) == want;
 }
 
 // Index in line of a toml++ column: 1-based, counted in code points.
@@ -277,10 +287,7 @@ Values resolve(const QString &text) {
     out.warnings = file.warnings;
     out.readFailed = !file.readable;
     for (const Setting &setting : schema()) {
-        // iCloud writes fail closed: a file Chitra can't read, or a writes line it can't use,
-        // may have meant false. Only a missing line means the default.
-        const bool unsure = setting.id == kWrites && (!file.readable || file.present.contains(setting.id));
-        QVariant value = file.valid.value(setting.id, unsure ? QVariant(false) : setting.defaultValue);
+        QVariant value = fileValue(file, setting);
         if (setting.env && qEnvironmentVariableIsSet(setting.env)) {
             const QString env = qEnvironmentVariable(setting.env);
             if (setting.type == Type::Bool && !env.trimmed().isEmpty())
@@ -542,7 +549,7 @@ Values load(const QString &path, const QString &iniPath) {
         }
     }
     if (!readError.isEmpty() && !setByEnvironment(*find(kWrites)))
-        out.values.insert(kWrites, false); // writes fail closed, as in resolve()
+        out.values.insert(kWrites, false); // writes fail closed, as in fileValue()
     out.readFailed = !canSave;
     out.log = log;
     out.warnings = warnings + out.warnings;

@@ -5283,7 +5283,7 @@ private slots:
             lines << w.section(':', 0, 0);
         QCOMPARE(lines, QStringList({"config.toml line 2", "config.toml line 3", "config.toml line 6",
                                      "config.toml line 7", "config.toml line 10"}));
-        QVERIFY2(v.warnings.at(0).contains("icloud.writes must be true or false; iCloud writes stay off"), qPrintable(v.warnings.at(0)));
+        QVERIFY2(v.warnings.at(0).contains("icloud.writes must be true or false; read as false"), qPrintable(v.warnings.at(0)));
         QVERIFY2(v.warnings.at(1).contains("unknown setting icloud.write"), qPrintable(v.warnings.at(1)));
         QVERIFY2(v.warnings.at(2).contains("must be at least 0"), qPrintable(v.warnings.at(2)));
         QVERIFY2(v.warnings.at(4).contains("unknown setting map.tiles_enabled"), qPrintable(v.warnings.at(4)));
@@ -5296,6 +5296,11 @@ private slots:
         QCOMPARE(config::resolve("[slideshow]\ninterval_s = 600\n").value("slideshow.interval_s"), QVariant(600.0));
 
         // A syntax error: nothing in the file is used, and the read failed.
+        // An [icloud] Chitra can't read as a table may hold writes = false too.
+        v = config::resolve("[[icloud]]\nwrites = false\n");
+        QCOMPARE(v.value("icloud.writes"), QVariant(false));
+        QCOMPARE(v.warnings.size(), 1);
+
         // iCloud writes fail closed: the file may have turned them off.
         v = config::resolve("[icloud]\nwrites = true\n[cache]\nlimit_gb = 2 GB\n");
         QVERIFY(v.readFailed);
@@ -5381,6 +5386,17 @@ private slots:
         // The failed choice isn't dropped: the next save carries it.
         QVERIFY(writer.flush());
         QCOMPARE(config::readText(dotfiles), QString(original) + "\n[cache]\nlimit_gb = 4\n\n[icloud]\nwrites = false\n");
+
+        // A writes value the writer can't replace (inline tables are left alone) reads as
+        // false: turning writes on can't be saved there, so the save says so.
+        {
+            const QString inlineTable = dir.filePath("inline.toml");
+            QVERIFY(write(inlineTable, "icloud = { writes = \"false\" }\n"));
+            config::Writer inlineWriter(inlineTable, QString());
+            inlineWriter.set("icloud.writes", true);
+            QVERIFY(!inlineWriter.flush());
+            QCOMPARE(config::readText(inlineTable), QString("icloud = { writes = \"false\" }\n"));
+        }
 
         // A file with a syntax error is never edited: the save is refused and waits.
         const QByteArray unfinished = "[map]\nnotes = \"\"\"\nnot closed\n";
