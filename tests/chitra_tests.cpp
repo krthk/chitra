@@ -9769,6 +9769,7 @@ private slots:
         QCOMPARE(commands("album_create").last().value("title").toString(), QString("New Album"));
         QTRY_COMPARE(commands("upload").size(), 2);
         // Done before the next: a batch is turned away while the last one is being queued.
+        QTRY_VERIFY(!albumNamed(backend, "New Album").isEmpty()); // the album list refreshes on its own
         backend.openAlbum("icloud", albumNamed(backend, "New Album"));
         QTRY_COMPARE(shown(), QStringList({"A_c"}));
 

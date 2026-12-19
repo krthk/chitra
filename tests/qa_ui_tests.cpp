@@ -133,14 +133,29 @@ void settle(QQuickWindow *window) {
     QVERIFY2(QQuickTest::qWaitForPolish(window), "window still has items waiting for polish");
 }
 
-void click(QQuickWindow *window, QQuickItem *item, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+// Clicks where the item is now, without running the event loop first.
+void clickPlaced(QQuickWindow *window, QQuickItem *item, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
     QVERIFY2(item != nullptr, "Attempted to click null QQuickItem");
-    settle(window);
     QVERIFY2(item->isVisible() && item->width() > 0 && item->height() > 0,
              qPrintable(QStringLiteral("Item not clickable: %1").arg(item->objectName())));
     const QPoint point = item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint();
     QTest::mouseMove(window, point);
     QTest::mouseClick(window, Qt::LeftButton, modifiers, point);
+}
+
+void click(QQuickWindow *window, QQuickItem *item, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+    QPointer<QQuickItem> target(item);
+    QVERIFY2(target != nullptr, "Attempted to click null QQuickItem");
+    settle(window);
+    QVERIFY2(target != nullptr, "Click target was destroyed during settle");
+    clickPlaced(window, target, modifiers);
+}
+
+// For items a model can rebuild while the window settles, such as map pins: looks the item
+// up only after that, so the click can't land on a deleted one (#345).
+void clickNamed(QQuickWindow *window, QQuickItem *root, const QString &name) {
+    settle(window);
+    clickPlaced(window, named(root, name));
 }
 
 void rightClick(QQuickWindow *window, QQuickItem *item, QPointF localPos = QPointF(-1, -1)) {
@@ -171,6 +186,13 @@ void waitForPlaced(QQuickWindow *window, QQuickItem *item) {
             return;
         last = now;
     }
+}
+
+// For tests whose content must overflow the window: a native window can be much taller than
+// the default one, and then there is nothing left to scroll.
+void useDefaultWindowSize(QQuickWindow *window) {
+    window->resize(1120, 740);
+    QTRY_COMPARE(window->contentItem()->size(), QSizeF(1120, 740));
 }
 
 // Presses at the item's centre and moves by delta in steps, leaving the button held: a drag
@@ -7603,8 +7625,11 @@ for line in sys.stdin:
 
         // One-world zoom-out must keep both partial copies of an edge tile;
         // independently wrapping each retained tile collapses them onto one side.
-        ui.window->resize(ui.window->width() + 1024 - qRound(surface->width()), ui.window->height());
+        // The zoom floor fills the larger side, so a map taller than 1024 (a tall native window)
+        // would stop above one world.
+        ui.window->resize(ui.window->width() + 1024 - qRound(surface->width()), qMin(ui.window->height(), 900));
         QTRY_COMPARE(qRound(surface->width()), 1024);
+        QTRY_VERIFY(surface->height() <= 1024);
         map->setCenterAndZoom(0, 22, 2.51);
         QTRY_VERIFY(settled());
         tiles->hold = true;
@@ -7711,7 +7736,7 @@ for line in sys.stdin:
         auto *map = ui.backend->mapController();
         QTRY_VERIFY(!map->loading());
         QTRY_VERIFY(named(ui.root, "mapPin_0"));
-        click(ui.window, named(ui.root, "mapPin_0"));
+        clickNamed(ui.window, ui.root, "mapPin_0");
         QTRY_VERIFY(map->drawerOpen());
         QTRY_COMPARE(map->drawerPhotos().size(), 96);
         auto *strip = named(ui.root, "mapDrawerList");
@@ -8685,6 +8710,7 @@ for line in sys.stdin:
             return true;
         }));
 
+        useDefaultWindowSize(ui.window);
         auto *scroll = named(ui.root, "sidebarScroll");
         auto *grid = named(ui.root, "gridList");
         QVERIFY(scroll && grid);
@@ -9262,6 +9288,7 @@ for line in sys.stdin:
     void scrollingDownNeverFlashesNewestYear() {
         UiHarness ui;
         QVERIFY(ui.init("wheel-rail-flicker", "en", false, seedMultiYearCatalog));
+        useDefaultWindowSize(ui.window);
         auto *rail = named(ui.root, "scrubberRail");
         QVERIFY(rail);
         const struct { const char *list; const char *button; } views[] = {
@@ -11084,8 +11111,10 @@ for line in sys.stdin:
         QCOMPARE(chip->property("text").toString(),
                  QCoreApplication::translate("Main", "Back to photo"));
         // Starts the top bar, before the heading: on the left, or the right in right-to-left.
-        const QRectF chipRect = chip->mapRectToScene(QRectF(0, 0, chip->width(), chip->height()));
         auto *heading = named(ui.root, "mapHeading");
+        waitForPlaced(ui.window, chip); // only just visible: the row may not have made room yet
+        waitForPlaced(ui.window, heading);
+        const QRectF chipRect = chip->mapRectToScene(QRectF(0, 0, chip->width(), chip->height()));
         const QRectF headingRect = heading->mapRectToScene(QRectF(0, 0, heading->width(), heading->height()));
         const bool rtl = QGuiApplication::layoutDirection() == Qt::RightToLeft;
         QVERIFY(rtl ? chipRect.left() >= headingRect.right() : chipRect.right() <= headingRect.left());
@@ -11637,7 +11666,9 @@ for line in sys.stdin:
         const auto pixelAt = [&](const QPointF &scene) {
             ui.window->update();
             const QImage frame = grabScene(ui.window);
-            const QPoint px = (scene * frame.devicePixelRatio()).toPoint();
+            // The pixel that contains the point; rounding can pick its neighbour, a whole pixel off.
+            const QPointF at = scene * frame.devicePixelRatio();
+            const QPoint px(qFloor(at.x()), qFloor(at.y()));
             return frame.rect().contains(px) ? frame.pixelColor(px) : QColor();
         };
 
