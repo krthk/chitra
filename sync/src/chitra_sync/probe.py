@@ -43,12 +43,23 @@ def default_session_dir() -> Path:
     return base / "chitra" / "icloud-session"
 
 
+def _owns_keyring_entry(session_dir: Path) -> bool:
+    """Older versions kept the Apple ID in the keyring, one entry for the whole desktop.
+
+    It belongs to the default session folder: a sidecar on any other folder (a test, a QA
+    run) must not read it, and above all not delete it.
+    """
+    return session_dir.resolve() == default_session_dir().resolve()
+
+
 def load_saved_apple_id(session_dir: Path) -> str | None:
-    """The last-used Apple ID: from the session folder if it had to be kept there, else the keyring."""
+    """The last-used Apple ID: from the session folder, else where older versions kept it."""
     try:
         return (session_dir / APPLE_ID_FILE).read_text(encoding="utf-8").strip() or None
     except (OSError, ValueError):
         pass
+    if not _owns_keyring_entry(session_dir):
+        return None
     try:
         import keyring
 
@@ -58,53 +69,35 @@ def load_saved_apple_id(session_dir: Path) -> str | None:
         return None
 
 
-def _is_secure_keyring_backend(backend: Any) -> bool:
-    """Reject null, fail, and plaintext fallback keyrings (e.g. keyrings.alt)."""
-    if backend is None:
-        return False
-    cls = type(backend)
-    module = (getattr(cls, "__module__", "") or "").lower()
-    name = (getattr(cls, "__name__", "") or "").lower()
-    if module.startswith("keyrings.alt"):
-        return False
-    if any(token in name for token in ("plaintext", "null", "fail")):
-        return False
-    return True
-
-
 def save_apple_id(apple_id: str, session_dir: Path) -> None:
-    """Remember the Apple ID (never the password) in the keyring, or in the session folder without one.
+    """Remember the Apple ID (never the password) beside the session it belongs to.
 
-    The file exists only when the keyring couldn't take the last sign-in, so it wins over
-    whatever an older one left there.
+    Kept apart, as in a keyring, one could vanish without the other: a valid session that
+    nobody can resume looks signed out.
     """
     apple_id = apple_id.strip().lower()
     path = session_dir / APPLE_ID_FILE
-    path.unlink(missing_ok=True)
     try:
-        import keyring
-
-        backend = keyring.get_keyring() if hasattr(keyring, "get_keyring") else object()
-        if _is_secure_keyring_backend(backend):
-            keyring.set_password(KEYRING_SERVICE, KEYRING_APPLE_ID_USER, apple_id)
-            # The null backend accepts everything and keeps nothing.
-            if keyring.get_password(KEYRING_SERVICE, KEYRING_APPLE_ID_USER) == apple_id:
-                return
-    except Exception:
+        if path.read_text(encoding="utf-8") == apple_id:
+            return
+    except (OSError, ValueError):
         pass
+    path.unlink(missing_ok=True)
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as file:
         file.write(apple_id)
 
 
-def clear_saved_apple_id() -> bool:
-    """Remove any saved Apple ID from the OS keyring."""
+def clear_saved_apple_id(session_dir: Path) -> None:
+    """Forget the Apple ID, including one an older version left in the keyring."""
+    (session_dir / APPLE_ID_FILE).unlink(missing_ok=True)
+    if not _owns_keyring_entry(session_dir):
+        return
     try:
         import keyring
 
         keyring.delete_password(KEYRING_SERVICE, KEYRING_APPLE_ID_USER)
-        return True
     except Exception:
-        return False
+        pass  # no keyring, or nothing in it
 
 
 @dataclass
@@ -360,6 +353,23 @@ def reuse_cached_session(api: Any) -> bool:
         return False
     api._update_state()
     return True
+
+
+def authenticate_with_password(api: Any) -> None:
+    """Sign ``api`` in with its password.
+
+    pyicloud's ``authenticate()`` tries the saved session token first, so while that is valid
+    it accepts any password. A sign-in that fails puts the token back: a typo must not end a
+    working session.
+    """
+    token = api.session.data.pop("session_token", None)
+    try:
+        api.authenticate()
+    except Exception:
+        if token and not api.session.data.get("session_token"):
+            api.session.data["session_token"] = token
+            api.session._save_session_data()
+        raise
 
 
 def run_probe(

@@ -78,7 +78,7 @@ flowchart LR
         DB[("SQLite WAL DB (catalog.db)")]
         ThumbDir["Tier 1: Pinned Sharded Thumbnails (thumbs/ab/cd/...)"]
         OrigDir["Tier 2: Bounded LRU Originals (originals/...)"]
-        Keyring["OS Keyring (libsecret) + 0700 Session Cookies"]
+        Session["0700 Session Folder (cookies, tokens, Apple ID)"]
     end
 
     subgraph SyncProc["Process 2: chitra-sync (Python Sidecar)"]
@@ -105,7 +105,7 @@ flowchart LR
     CKSync -- "Write SQL (WAL batches)" --> DB
     Downloader -- "Atomic rename" --> ThumbDir
     Downloader -- "Atomic rename" --> OrigDir
-    Auth <--> Keyring
+    Auth <--> Session
     Auth <--> IDMSA
     CKSync <--> CK
     Downloader <--> CDN

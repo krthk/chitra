@@ -33,6 +33,7 @@ class FakeApple:
         self.accounts = accounts
         self.needs_2fa = False
         self.rejects_session = False  # cached sessions are refused until the next password sign-in
+        self.wrong_password = False
         self.down = False  # no network
         self.paths: list[str] = []
         self.services: list[_Service] = []
@@ -67,9 +68,12 @@ class FakeApple:
             number = base64.b64encode(b"\x05" * 256).decode()
             body = {"salt": base64.b64encode(b"salt").decode(), "b": number, "c": "c", "iteration": 1, "protocol": "s2k"}
         elif path.endswith("/signin/complete"):
-            self._tokens += 1
-            self.rejects_session = False
-            headers["X-Apple-Session-Token"] = f"SECRET-TOKEN-{self._tokens}"
+            if self.wrong_password:
+                status = 401
+            else:
+                self._tokens += 1
+                self.rejects_session = False
+                headers["X-Apple-Session-Token"] = f"SECRET-TOKEN-{self._tokens}"
         elif path.endswith("/2sv/trust"):
             self.needs_2fa = False
         elif path.endswith("/accountLogin") or path.endswith("/validate"):

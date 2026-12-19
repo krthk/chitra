@@ -60,6 +60,7 @@ from .db import (
 from .probe import (
     _discover_libraries,
     _ensure_private_dir,
+    authenticate_with_password,
     clear_saved_apple_id,
     load_saved_apple_id,
     reuse_cached_session,
@@ -875,7 +876,7 @@ class SyncServer:
         service_factory: Callable[..., Any] | None = None,
         load_apple_id_fn: Callable[[], str | None] | None = None,
         save_apple_id_fn: Callable[[str], Any] | None = None,
-        clear_apple_id_fn: Callable[[], bool] | None = None,
+        clear_apple_id_fn: Callable[[], Any] | None = None,
         previous: SyncServer | None = None,
     ) -> None:
         self.db = SyncDatabase(db_path)
@@ -890,7 +891,7 @@ class SyncServer:
         self._factory = service_factory or PyiCloudService
         self._load_apple_id = load_apple_id_fn or (lambda: load_saved_apple_id(session_dir))
         self._save_apple_id = save_apple_id_fn or (lambda apple_id: save_apple_id(apple_id, session_dir))
-        self._clear_apple_id = clear_apple_id_fn or clear_saved_apple_id
+        self._clear_apple_id = clear_apple_id_fn or (lambda: clear_saved_apple_id(session_dir))
 
         # Shared with the instance this one replaces: they write to the same streams.
         self._out_lock = previous._out_lock if previous else threading.Lock()
@@ -1588,7 +1589,7 @@ class SyncServer:
         self._retire()
         log: list[str] = []
 
-        # Remove the session cookies and, without a keyring, the Apple ID.
+        # Remove the session cookies and the Apple ID.
         try:
             if self.session_dir.exists():
                 for child in self.session_dir.iterdir():
@@ -1605,7 +1606,7 @@ class SyncServer:
         try:
             self._clear_apple_id()
         except Exception as exc:
-            log.append(f"Could not clear saved Apple ID from keyring: {exc}")
+            log.append(f"Could not clear saved Apple ID: {exc}")
 
         successor = self._successor()
         for line in log:
@@ -1637,6 +1638,10 @@ class SyncServer:
                 if self._session_guard is not guard:
                     return
                 _configure_session_pool(candidate)
+                try:  # an older version kept it in the keyring only
+                    guard.persist(lambda: self._save_apple_id(resolved))
+                except OSError as exc:
+                    self._log(f"Could not save Apple ID: {exc}")
                 self._log(f"Resumed cached iCloud session for {resolved}")
                 self._open_session(candidate, guard)
                 return
@@ -1677,7 +1682,7 @@ class SyncServer:
             guard = self._claim_session(api)
             if guard is None:
                 return
-            api.authenticate()
+            authenticate_with_password(api)
         except PyiCloudPCSTimeoutException:
             self._emit_auth_state({
                 "event": "auth_state",
