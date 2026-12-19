@@ -6378,6 +6378,8 @@ ApplicationWindow {
                     clip: true
                     boundsBehavior: Flickable.StopAtBounds
                     activeFocusOnTab: true
+                    Accessible.role: Accessible.Pane
+                    Accessible.name: qsTr("Diagnostics")
                     ScrollBar.vertical: ScrollBar { id: debugLogBar; policy: ScrollBar.AsNeeded }
 
                     readonly property real maxY: Math.max(0, contentHeight - height)

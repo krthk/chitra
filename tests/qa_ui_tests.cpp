@@ -4575,6 +4575,11 @@ for line in sys.stdin:
         // Every button is inside, whole, and clear of the others and of the log.
         auto *log = named(ui.root, "debugLog");
         QVERIFY(log && log->height() >= 60 && rect.contains(sceneRect(log)));
+        // It has the focus on opening, so a screen reader needs a name for it.
+        QVERIFY(log->hasActiveFocus());
+        QAccessibleInterface *accessibleLog = QAccessible::queryAccessibleInterface(log);
+        QVERIFY(accessibleLog && accessibleLog->role() == QAccessible::Pane);
+        QCOMPARE(accessibleLog->text(QAccessible::Name), QCoreApplication::translate("Main", "Diagnostics"));
         QList<QRectF> taken{sceneRect(log)};
         for (const char *name : {"clearCacheButton", "copyDiagnosticsButton", "signOutButton", "debugCloseButton"}) {
             auto *button = named(ui.root, name);
