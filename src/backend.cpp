@@ -4220,9 +4220,8 @@ void Backend::signOut(bool removeLibrary) {
         closeViewer();
         setView(QStringLiteral("all")); // where its progress shows
         m_removingBytes = qMax<qint64>(0, m_lastThumbBytes) + m_lastPreviewBytes + qMax<qint64>(0, m_lastOriginalsBytes);
-    } else if (m_wholeLibraryCount > 0 && m_authState != QLatin1String("account_mismatch")) {
-        setNotice(tr("Signed out. Your library is still here to browse offline."));
     }
+    const bool mismatch = m_authState == QLatin1String("account_mismatch");
     m_appleId.clear();
     m_authHint.clear();
     if (m_icloudSource) {
@@ -4231,6 +4230,9 @@ void Backend::signOut(bool removeLibrary) {
         m_authState = QStringLiteral("needs_login");
         emit authChanged();
     }
+    // Unless it failed (no sidecar), or ended an export, whose result is the news then.
+    if (!removeLibrary && !mismatch && m_wholeLibraryCount > 0 && m_errorMessage.isEmpty())
+        setNotice(tr("Signed out. Your library is still here to browse offline."));
 }
 
 void Backend::exploreSampleLibrary() {

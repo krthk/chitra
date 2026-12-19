@@ -5873,8 +5873,24 @@ private slots:
         QTemporaryDir dir;
         chitra::Backend::Options opts = backendOptions(dir);
         opts.syncExecutable.clear();
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        {
+            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+            QVERIFY(db.open());
+            chitra::SourceInfo src;
+            src.sourceId = "icloud";
+            src.kind = "icloud";
+            QVERIFY(db.upsertSource(src));
+            chitra::LightAsset a;
+            a.sourceId = "icloud";
+            a.assetId = "photo";
+            a.captureEpochMs = 1700000000000LL;
+            a.localDay = 20231114;
+            QVERIFY(fixtures::seedAssets(db, "icloud", {a}));
+        }
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
+        QTRY_COMPARE(backend.wholeLibraryCount(), 1);
         backend.signOut(removeLibrary);
         QCOMPARE(backend.authState(), QString("sidecar_missing"));
         QVERIFY2(backend.errorMessage().contains("chitra-sync"), qPrintable(backend.errorMessage()));
@@ -5886,12 +5902,15 @@ private slots:
     // Keeping the library deletes nothing.
     void removingTheLibraryTakesWhatIsStillBeingSaved_data() {
         QTest::addColumn<bool>("removeLibrary");
-        QTest::newRow("remove") << true;
-        QTest::newRow("keep") << false;
+        QTest::addColumn<bool>("copyAfterwards");
+        QTest::newRow("remove") << true << false;
+        QTest::newRow("remove, copied before it began") << true << true;
+        QTest::newRow("keep") << false << false;
     }
 
     void removingTheLibraryTakesWhatIsStillBeingSaved() {
         QFETCH(bool, removeLibrary);
+        QFETCH(bool, copyAfterwards);
         QTemporaryDir dir;
         chitra::Backend::Options opts = backendOptions(dir);
         QVERIFY(QDir().mkpath(opts.dataDir));
@@ -5970,9 +5989,12 @@ private slots:
         QGuiApplication::clipboard()->setMimeData(clip);
         backend.uploads()->paste();
         QCOMPARE(backend.uploads()->pastedCount(), 1); // the dialog warns about it already
-        backend.copyAssetToClipboard(0);
+        if (!copyAfterwards)
+            backend.copyAssetToClipboard(0);
         backend.signOut(removeLibrary);
-        if (removeLibrary) { // done before the app hears from the sidecar again
+        if (copyAfterwards)
+            backend.copyAssetToClipboard(0);
+        else if (removeLibrary) { // done before the app hears from the sidecar again
             release.release(workers);
             QVERIFY(pool->waitForDone(10000));
         }
