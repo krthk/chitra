@@ -206,7 +206,8 @@ A file named `library-removal` next to the catalog exists from the command, befo
 deleted, until step 5. When the sidecar finds it at `hello` (Chitra quit or crashed halfway),
 it starts again at step 1. With `CHITRA_OFFLINE=1` the UI starts no sidecar, so that waits for
 the next start without it. A failure sends `error` with code `clear_library` and reason
-`remove_library`, then `needs_login`, and leaves the file for the next start. A plain
+`remove_library`, then `needs_login`, and leaves the file for the next start. Until then
+`auth_resume` only answers `needs_login`: a saved sign-in can't call off the removal. A plain
 `sign_out` deletes it, and signing in deletes it or fails: a library someone went on using is
 never removed. If the file can't be created, nothing is removed and the `error` has no
 `reason`: nothing will try again.

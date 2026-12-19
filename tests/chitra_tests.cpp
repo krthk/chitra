@@ -1542,12 +1542,15 @@ private slots:
     // The thumbnail cap deletes the file too, but of a photo that stays: it keeps its preview.
     void cachePreviewOfADeletedFileIsTakenBack_data() {
         QTest::addColumn<bool>("photoStays");
-        QTest::newRow("library-removed") << false;
-        QTest::newRow("thumbnail-evicted") << true;
+        QTest::addColumn<QString>("key");
+        QTest::newRow("library-removed") << false << "photo";
+        QTest::newRow("thumbnail-evicted") << true << "photo";
+        QTest::newRow("thumbnail-without-checksum-evicted") << true << "icloud|photo";
     }
 
     void cachePreviewOfADeletedFileIsTakenBack() {
         QFETCH(bool, photoStays);
+        QFETCH(QString, key);
         QTemporaryDir dir;
         chitra::CatalogDb db(dir.filePath("catalog.db"));
         QVERIFY(db.open());
@@ -1560,7 +1563,8 @@ private slots:
             chitra::LightAsset asset;
             asset.sourceId = source.sourceId;
             asset.assetId = "photo";
-            asset.thumbChecksum = "photo";
+            if (!key.contains('|'))
+                asset.thumbChecksum = key;
             QVERIFY(fixtures::seedAssets(db, "icloud", {asset}));
         }
         const QString photo = QFileInfo(dir.path()).canonicalFilePath() + "/photo.png";
@@ -1575,7 +1579,7 @@ private slots:
                 }) && QFile::remove(photo);
             }
         });
-        const QString preview = cache.ensurePreview("photo", photo);
+        const QString preview = cache.ensurePreview(key, photo);
         done = true;
         deleter.join();
         QVERIFY(deletedWhileOpen);
@@ -1584,7 +1588,7 @@ private slots:
             QVERIFY(QFileInfo::exists(preview));
             return;
         }
-        QVERIFY(cache.lookupPath("photo", chitra::CacheTier::Preview, false).isEmpty());
+        QVERIFY(cache.lookupPath(key, chitra::CacheTier::Preview, false).isEmpty());
         QVERIFY(!QDirIterator(dir.filePath("cache"), QDir::Files, QDirIterator::Subdirectories).hasNext());
     }
 
@@ -5855,6 +5859,26 @@ private slots:
         QCOMPARE(sent.at(0).value("cmd").toString(), QString("hello"));
         QCOMPARE(sent.at(1).value("cmd").toString(), QString("sign_out"));
         QCOMPARE(sent.at(1).value("remove_library").toBool(), removeLibrary);
+    }
+
+    // Without chitra-sync nothing is deleted, so nothing may say that it was.
+    void signOutWithoutASidecarClaimsNothing_data() {
+        QTest::addColumn<bool>("removeLibrary");
+        QTest::newRow("keep") << false;
+        QTest::newRow("remove") << true;
+    }
+
+    void signOutWithoutASidecarClaimsNothing() {
+        QFETCH(bool, removeLibrary);
+        QTemporaryDir dir;
+        chitra::Backend::Options opts = backendOptions(dir);
+        opts.syncExecutable.clear();
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        backend.signOut(removeLibrary);
+        QCOMPARE(backend.authState(), QString("sidecar_missing"));
+        QVERIFY2(backend.errorMessage().contains("chitra-sync"), qPrintable(backend.errorMessage()));
+        QCOMPARE(backend.noticeMessage(), QString());
     }
 
     // #410: Sign Out and Remove empties the folders in the sidecar, while a copied video or a

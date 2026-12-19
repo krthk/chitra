@@ -1242,6 +1242,9 @@ class SyncServer:
             self._close_video()
             return
         if cmd == "auth_resume":
+            if self._removal_marker.exists():  # a removal that failed: the saved sign-in is to go too
+                self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": "", "hint": ""})
+                return
             apple_id = str(msg.get("apple_id") or "").strip().lower()
             threading.Thread(target=self._do_auth_resume, args=(apple_id,), daemon=True).start()
             return
@@ -1775,9 +1778,9 @@ class SyncServer:
             successor._start_removing_library(session_left)
             return successor
         if unmarked is not None:  # don't start a removal that, cut short, would never be finished
-            what = "remove" if remove_library else "call off removing"
-            successor._emit({"event": "error", "code": "clear_library", "message": redact_text(
-                f"Could not {what} the library: {unmarked}")})
+            what = ("Could not remove the library" if remove_library
+                    else "The library may still be removed at the next start, which could not be called off")
+            successor._emit({"event": "error", "code": "clear_library", "message": redact_text(f"{what}: {unmarked}")})
         if session_left is not None:  # last, because the UI shows the last error
             successor._emit({"event": "error", "code": "auth", "message": redact_text(
                 f"Could not delete the saved sign-in, so Chitra may sign in again: {session_left}")})

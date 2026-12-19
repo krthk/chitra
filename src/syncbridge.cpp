@@ -251,12 +251,16 @@ void ICloudSource::signOut(bool removeLibrary) {
     // A stopped sidecar left its session on disk: only a running one deletes it.
     start(false);
     // It may still be starting; what it is sent waits for it.
-    const bool reached = m_process.state() != QProcess::NotRunning;
+    if (m_process.state() == QProcess::NotRunning) { // nothing can be deleted, so don't say it was
+        if (m_syncExecutable.isEmpty()) // else onProcessError() said why
+            emit errorOccurred(tr("Could not find chitra-sync. Reinstall Chitra or set CHITRA_SYNC_BIN."));
+        return;
+    }
     sendCommand(QStringLiteral("sign_out"),
                 removeLibrary ? QJsonObject{{QStringLiteral("remove_library"), true}} : QJsonObject{});
     m_appleId.clear();
     clearAuthHint();
-    m_authState = removeLibrary && reached ? QStringLiteral("clearing_library") : QStringLiteral("needs_login");
+    m_authState = removeLibrary ? QStringLiteral("clearing_library") : QStringLiteral("needs_login");
     emit authRequired(m_authState, m_authHint);
     // The sidecar drops everything it was asked for.
     emit workStopped();

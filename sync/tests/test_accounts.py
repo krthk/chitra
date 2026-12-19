@@ -671,6 +671,23 @@ class RemoveLibraryTests(AccountTestCase):
         self.hello_until_removed()
         self.assert_nothing_left()
 
+    def test_a_saved_sign_in_never_calls_off_a_removal_that_failed(self) -> None:
+        with self.locked(self.sessions):
+            self.send("sign_out", remove_library=True)
+            self.assert_failure_reported()
+            self.saved_id = ALICE  # as if it had stayed too
+            self.srv.shutdown()
+            self.srv = self.make_server()
+            failures = len(self.events("error"))
+            self.send("hello", id=1)
+            self.wait(lambda: len(self.events("error")) > failures and not self.srv._clearing, "the second failure")
+            self.saved_id = ALICE
+        with patch.object(SyncServer, "_do_auth_resume") as resume:
+            self.send("auth_resume")  # what the UI sends after hello
+            resume.assert_not_called()
+        self.assertEqual(self.auth_states()[-1], "needs_login")
+        self.assertTrue((self.root / "library-removal").exists())
+
     def test_a_removal_is_recorded_before_anything_is_deleted(self) -> None:
         recorded = []
         delete = SyncServer._delete_session
@@ -711,7 +728,7 @@ class RemoveLibraryTests(AccountTestCase):
         (self.root / "library-removal").mkdir()  # can't be unlinked
         self.send("sign_out")
         self.assertEqual(self.auth_states()[-1], "needs_login")
-        self.assertIn("call off", self.events("error")[-1]["message"])
+        self.assertIn("may still be removed", self.events("error")[-1]["message"])
 
     def test_deleted_rows_still_in_the_catalog_are_a_failure(self) -> None:
         reader = sqlite3.connect(self.root / "catalog.db")

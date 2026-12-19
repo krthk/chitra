@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import sqlite3
 import stat
 import sys
@@ -318,6 +319,21 @@ class MigrateTests(unittest.TestCase):
         self.assertEqual(user_version(result.backup_path), self.latest)
         self.assertEqual(data_dump(result.backup_path), data_before)
         self.assertEqual(stat.S_IMODE(result.backup_path.stat().st_mode), 0o600)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read every folder")
+    def test_backups_out_of_reach_are_not_taken_for_none(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            closed = Path(tmp, "closed")
+            (closed / "backups").mkdir(parents=True)
+            db_path = Path(tmp, "catalog.db")
+            self.assertEqual(schema.list_backups(db_path), [])
+            schema.backup_dir_for(db_path).symlink_to(closed / "backups")
+            closed.chmod(0)
+            try:
+                with self.assertRaises(PermissionError):
+                    schema.list_backups(db_path)
+            finally:
+                closed.chmod(0o700)
 
     def test_failing_migration_rolls_back_and_keeps_bounded_backups(self) -> None:
         make_populated_db(self.db)

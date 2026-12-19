@@ -143,11 +143,11 @@ def _backup_glob(db_path: Path) -> str:
 
 def list_backups(db_path: Path) -> list[Path]:
     """Backups of ``db_path``, oldest first (names start with a UTC timestamp)."""
-    folder = backup_dir_for(db_path)
-    if not folder.is_dir():
+    try:  # not Path.is_dir() or glob(): they take a folder that can't be read for a missing or empty one
+        files = list(backup_dir_for(db_path).iterdir())
+    except FileNotFoundError:
         return []
-    # Not Path.glob(): it takes a folder that can't be read for an empty one.
-    return sorted((p for p in folder.iterdir() if p.match(_backup_glob(db_path))), key=lambda p: p.name)
+    return sorted((p for p in files if p.match(_backup_glob(db_path))), key=lambda p: p.name)
 
 
 def _write_backup(db_path: Path, from_version: int, max_backups: int) -> Path:
