@@ -194,7 +194,7 @@ When the sidecar finds it at `hello` (Chitra quit or crashed halfway), it starts
 step 1. A failure sends `error` with code `clear_library` and reason `remove_library`, then
 `needs_login`, and leaves the file for the next start. A plain `sign_out` deletes it, and signing in deletes it or fails: a
 library someone went on using is never removed. If the file can't be created, nothing is
-removed and the same `error` is sent.
+removed and the `error` has no `reason`: nothing will try again.
 
 ## Capabilities (v2)
 

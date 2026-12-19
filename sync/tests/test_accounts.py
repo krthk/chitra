@@ -592,6 +592,24 @@ class RemoveLibraryTests(AccountTestCase):
         self.assertEqual(self.events("error"), [])
         self.assert_nothing_left()
 
+    def test_a_preview_saved_in_a_new_folder_during_the_sweep_goes_too(self) -> None:
+        late = self.root / "cache/previews/zz/zz/late.jpg"
+        sweep, calls = SyncServer._delete_tree, []
+
+        def save_then_sweep(server, entry, keep) -> None:
+            if not calls:
+                late.parent.mkdir(parents=True, exist_ok=True)
+                late.write_bytes(b"alice-A0000007")
+                server.db.record_cache_entry("late", "preview", "previews/zz/zz/late.jpg", 14)
+            calls.append(entry)
+            sweep(server, entry, keep)
+
+        with patch.object(SyncServer, "_delete_tree", save_then_sweep):
+            self.send("sign_out", remove_library=True)
+            self.wait(lambda: self.auth_states()[-1] == "needs_login", "the library to be removed")
+        self.assertEqual(self.events("error"), [])
+        self.assert_nothing_left()
+
     def assert_failure_reported(self) -> None:
         self.wait(lambda: self.auth_states()[-1] == "needs_login", "the failure")
         self.assertEqual(self.events("error")[-1]["reason"], "remove_library")
@@ -627,7 +645,9 @@ class RemoveLibraryTests(AccountTestCase):
         stored = self.stored()
         with patch.object(Path, "touch", side_effect=PermissionError("denied")):
             self.send("sign_out", remove_library=True)
-        self.assert_failure_reported()
+        self.assertEqual(self.auth_states()[-1], "needs_login")
+        self.assertNotIn("reason", self.events("error")[-1])  # its text promises another try
+        self.assertIn("denied", self.events("error")[-1]["message"])
         self.assertEqual(self.stored(), stored)
         self.assertEqual(self.session_files(), [])  # signed out all the same
 

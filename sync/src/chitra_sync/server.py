@@ -1599,6 +1599,9 @@ class SyncServer:
                 percent = done * 100 // len(folders)
                 self._emit({"event": "library_removal", "percent": percent})
             self._delete_tree(entry, keep)
+        # And what the UI saved since the folders were listed.
+        self._delete_tree(self.cache_dir / CACHE_TIER_DIRS["preview"], keep)
+        self.db.drop_unused_cache_entries()
 
     def _delete_tree(self, entry: Path, keep: set[str]) -> None:
         """Delete ``entry`` and everything in it, except the cached files named in ``keep``."""
@@ -1647,8 +1650,9 @@ class SyncServer:
             return
         self._removal_ended()
 
-    def _removal_failed(self, exc: Exception) -> None:
-        self._emit({"event": "error", "code": "clear_library", "reason": "remove_library",
+    def _removal_failed(self, exc: Exception, *, resumes: bool = True) -> None:
+        # The reason's text in the UI says that the next start tries again.
+        self._emit({"event": "error", "code": "clear_library", **({"reason": "remove_library"} if resumes else {}),
                     "message": redact_text(f"Could not remove the library: {exc}")})
         self._removal_ended()
 
@@ -1695,7 +1699,7 @@ class SyncServer:
         for line in log:
             successor._log(line)
         if unmarked is not None:  # cut short, it would never be finished: don't start
-            successor._removal_failed(unmarked)
+            successor._removal_failed(unmarked, resumes=False)
             return successor
         if remove_library:
             successor._start_removing_library()

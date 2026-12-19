@@ -1539,11 +1539,30 @@ private slots:
     }
 
     // Sign Out and Remove deletes a photo while its preview is being made: nothing may stay.
+    // The thumbnail cap deletes the file too, but of a photo that stays: it keeps its preview.
+    void cachePreviewOfADeletedFileIsTakenBack_data() {
+        QTest::addColumn<bool>("photoStays");
+        QTest::newRow("library-removed") << false;
+        QTest::newRow("thumbnail-evicted") << true;
+    }
+
     void cachePreviewOfADeletedFileIsTakenBack() {
+        QFETCH(bool, photoStays);
         QTemporaryDir dir;
         chitra::CatalogDb db(dir.filePath("catalog.db"));
         QVERIFY(db.open());
         chitra::CacheManager cache(&db, dir.filePath("cache"), 0);
+        if (photoStays) {
+            chitra::SourceInfo source;
+            source.sourceId = "icloud";
+            source.kind = "icloud";
+            QVERIFY(db.upsertSource(source));
+            chitra::LightAsset asset;
+            asset.sourceId = source.sourceId;
+            asset.assetId = "photo";
+            asset.thumbChecksum = "photo";
+            QVERIFY(fixtures::seedAssets(db, "icloud", {asset}));
+        }
         const QString photo = QFileInfo(dir.path()).canonicalFilePath() + "/photo.png";
         QVERIFY(writeTestImage(photo, QColor(220, 40, 20), 8000, 8000, QColorSpace::SRgb));
         std::atomic<bool> done{false};
@@ -1560,7 +1579,11 @@ private slots:
         done = true;
         deleter.join();
         QVERIFY(deletedWhileOpen);
-        QCOMPARE(preview, QString());
+        QCOMPARE(!preview.isEmpty(), photoStays);
+        if (photoStays) {
+            QVERIFY(QFileInfo::exists(preview));
+            return;
+        }
         QVERIFY(cache.lookupPath("photo", chitra::CacheTier::Preview, false).isEmpty());
         QVERIFY(!QDirIterator(dir.filePath("cache"), QDir::Files, QDirIterator::Subdirectories).hasNext());
     }
