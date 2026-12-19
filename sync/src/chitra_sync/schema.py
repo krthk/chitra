@@ -172,7 +172,8 @@ def _write_backup(db_path: Path, from_version: int, max_backups: int) -> Path:
     os.chmod(target, 0o600)
     with contextlib.suppress(OSError):  # an old backup too many must not stop the upgrade
         for old in list_backups(db_path)[:-max_backups] if max_backups > 0 else []:
-            old.unlink()
+            with contextlib.suppress(OSError):
+                old.unlink()
     return target
 
 

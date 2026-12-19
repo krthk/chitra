@@ -671,14 +671,37 @@ class RemoveLibraryTests(AccountTestCase):
         recorded = []
         delete = SyncServer._delete_session
 
-        def check_then_delete(server) -> None:
+        def check_then_delete(server) -> Exception | None:
             recorded.append((self.root / "library-removal").exists())
-            delete(server)
+            return delete(server)
 
         with patch.object(SyncServer, "_delete_session", check_then_delete):
             self.send("sign_out", remove_library=True)
             self.wait(lambda: self.auth_states()[-1] == "needs_login", "the library to be removed")
-        self.assertEqual(recorded, [True, True])
+        self.assertEqual(recorded, [True])
+
+    def test_a_removal_never_deletes_the_session_of_a_later_sign_in(self) -> None:
+        scrubbed, go_on = threading.Event(), threading.Event()
+        self.addCleanup(go_on.set)
+        scrub = SyncDatabase.scrub
+
+        def scrub_then_wait(db) -> None:
+            scrub(db)
+            scrubbed.set()
+            go_on.wait(timeout=10)
+
+        with patch.object(SyncDatabase, "scrub", scrub_then_wait):
+            self.send("sign_out", remove_library=True)
+            self.assertTrue(scrubbed.wait(timeout=5))
+            remover = next(t for t in threading.enumerate() if t.name == "chitra-remove")
+            self.send("sign_out")
+            self.srv._do_auth_login(BOB, "pw")
+            self.assertEqual(self.auth_states()[-1], "authenticated")
+            files = self.session_files()
+            go_on.set()
+            remover.join(timeout=5)
+        self.assertEqual(self.session_files(), files)
+        self.assertEqual(self.saved_id, BOB)
 
     def test_keeping_the_library_says_when_it_cannot_call_off_a_removal(self) -> None:
         (self.root / "library-removal").mkdir()  # can't be unlinked
@@ -692,10 +715,10 @@ class RemoveLibraryTests(AccountTestCase):
         reader.execute("BEGIN")
         reader.execute("SELECT COUNT(*) FROM assets").fetchone()
 
-        def remove_impatiently(server) -> None:
+        def remove_impatiently(server, session_left) -> None:
             with server.db._lock:
                 server.db._conn.execute("PRAGMA busy_timeout = 50")
-            server._remove_library()
+            server._remove_library(session_left)
 
         with patch.object(SyncServer, "_start_removing_library", remove_impatiently):
             self.send("sign_out", remove_library=True)

@@ -4216,6 +4216,7 @@ void Backend::signOut(bool removeLibrary) {
                                  : QStringLiteral("Signing out of iCloud."));
     if (removeLibrary) {
         ++m_libraryRemovals;
+        m_uploads->dropUnfinished();
         closeViewer();
         setView(QStringLiteral("all")); // where its progress shows
         m_removingBytes = qMax<qint64>(0, m_lastThumbBytes) + m_lastPreviewBytes + qMax<qint64>(0, m_lastOriginalsBytes);
@@ -4283,6 +4284,7 @@ void Backend::setLibraryRemovalPercent(int percent) {
 }
 
 void Backend::onLibraryCleared() {
+    ++m_libraryRemovals; // also one resumed at startup, or a copy begun since signOut()
     setHeldDeletions(0, false);
     // Nothing of the old library may stay reachable: views, history, details or pixels.
     if (m_favoriteAsset.isValid())

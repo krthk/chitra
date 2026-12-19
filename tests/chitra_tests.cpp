@@ -5859,7 +5859,15 @@ private slots:
 
     // #410: Sign Out and Remove empties the folders in the sidecar, while a copied video or a
     // pasted image may still be on its way into one. Those delete themselves.
+    // Keeping the library deletes nothing.
+    void removingTheLibraryTakesWhatIsStillBeingSaved_data() {
+        QTest::addColumn<bool>("removeLibrary");
+        QTest::newRow("remove") << true;
+        QTest::newRow("keep") << false;
+    }
+
     void removingTheLibraryTakesWhatIsStillBeingSaved() {
+        QFETCH(bool, removeLibrary);
         QTemporaryDir dir;
         chitra::Backend::Options opts = backendOptions(dir);
         QVERIFY(QDir().mkpath(opts.dataDir));
@@ -5886,7 +5894,7 @@ private slots:
         const QString fakeSync = dir.filePath("fake-sync");
         QVERIFY(write(fakeSync, QByteArray(
             "#!/usr/bin/env python3\n"
-            "import json, sys\n"
+            "import json, sys, time\n"
             "def emit(**event): print(json.dumps(event), flush=True)\n"
             "for line in sys.stdin:\n"
             "    cmd = json.loads(line).get('cmd')\n"
@@ -5894,8 +5902,9 @@ private slots:
             "        emit(event='auth_state', state='authenticated')\n"
             "        emit(event='capabilities', canUpload=True)\n"
             "    elif cmd == 'sign_out':\n"
+            "        time.sleep(0.3)\n" // what was being saved is done first
             "        emit(event='capabilities')\n"
-            "        emit(event='library_cleared')\n"
+            "        if json.loads(line).get('remove_library'): emit(event='library_cleared')\n"
             "        emit(event='auth_state', state='needs_login')\n"
             "    elif cmd == 'shutdown':\n"
             "        break\n")));
@@ -5935,13 +5944,18 @@ private slots:
         backend.uploads()->paste();
         QCOMPARE(backend.uploads()->pastedCount(), 1); // the dialog warns about it already
         backend.copyAssetToClipboard(0);
-        backend.signOut(true);
+        backend.signOut(removeLibrary);
+        if (removeLibrary) { // done before the app hears from the sidecar again
+            release.release(workers);
+            QVERIFY(pool->waitForDone(10000));
+        }
         QTRY_COMPARE(backend.authState(), QString("needs_login"));
+        QTRY_VERIFY(!backend.canUpload());
         release.release(workers);
         QTRY_COMPARE(backend.uploads()->pastedCount(), 0); // saved, and its answer is in
         QVERIFY(pool->waitForDone(10000));
-        QCOMPARE(filesIn("cache/clipboard"), QStringList());
-        QCOMPARE(filesIn("data/pasted"), QStringList());
+        QCOMPARE(filesIn("cache/clipboard").size(), removeLibrary ? 0 : 1);
+        QCOMPARE(filesIn("data/pasted").size(), removeLibrary ? 0 : 1);
     }
 
     // The sidecar drops its queue on sign-out, so whatever waited for it must say so

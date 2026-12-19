@@ -93,6 +93,8 @@ public:
     UploadController(QThreadPool *pool, const QString &pasteDir, Hooks hooks, QObject *parent = nullptr);
 
     void setSource(ICloudSource *source);
+    // The library is about to be removed: a paste or scan still running ends with nothing.
+    void dropUnfinished() { ++m_generation; }
 
     int pendingCount() const;
     int failedCount() const;

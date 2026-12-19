@@ -446,7 +446,7 @@ void UploadController::paste(const QString &albumId) {
             emit self->changed();
             if (!ok)
                 self->m_hooks.error(tr("Could not save the pasted image."));
-            else if (generation != self->m_generation || self->refuse(albumId)) // signed out meanwhile
+            else if (generation != self->m_generation) // the library was removed meanwhile
                 self->dropPasted({uploads::File{path}});
             else
                 self->addPaths({path}, albumId);
