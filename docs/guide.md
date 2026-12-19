@@ -1,0 +1,255 @@
+# Chitra user guide
+
+Everything Chitra does, and how to set it up the way you like. To install it, see
+[Installing Chitra](install.md).
+
+- [Try it without signing in](#try-it-without-signing-in)
+- [Browse your library](#browse-your-library)
+- [Find photos](#find-photos)
+- [View photos and videos](#view-photos-and-videos)
+- [Get photos out](#get-photos-out)
+- [Syncing with iCloud](#syncing-with-icloud)
+- [Making changes in iCloud](#making-changes-in-icloud)
+- [Look and language](#look-and-language)
+- [Keyboard and mouse](#keyboard-and-mouse)
+- [Configuration](#configuration)
+- [Privacy and account security](#privacy-and-account-security)
+- [Troubleshooting and feedback](#troubleshooting-and-feedback)
+
+## Try it without signing in
+
+Choose **Explore Sample Library** on the start screen, or run `chitra --demo`. It opens
+a sample library of 51 CC0 photos, Live Photos and a video in a temporary folder, with
+no Apple Account and no network. Nothing in it can be changed, and nothing is kept:
+closing the window removes it, and **Sign in to iCloud** in its banner closes it and
+opens Chitra's sign-in.
+
+## Browse your library
+
+- A date-grouped grid with **Years**, **Months**, **Days** and **All Photos** views
+  (`1`–`4`). Resize tiles with `Ctrl`+wheel or a trackpad pinch; zooming out past the
+  densest tiles steps into Months and Years.
+- A timeline scrubber rail beside the grid, in two styles (`T`). Crowded years group
+  into decades, and the rail scrolls when even the decades can't fit.
+- Albums, folders, Shared Albums and iCloud Shared Library in the sidebar. On first
+  sync, album and folder titles appear first, then their photos and memberships fill in.
+- With an iCloud Shared Library, show both libraries, only the Personal Library or only
+  the Shared Library (the Library heading in the sidebar, or `Shift+L`). Every view,
+  album and count follows the choice, and Chitra remembers it.
+- The new-photos badge jumps to newly added photos. Seen markers clear when you leave
+  the view or return to the window.
+
+## Find photos
+
+- **Go to a date** with `Ctrl+G`: type a year, a month or a day and land on the first
+  photo from then.
+- **Media Types** in the sidebar: Videos, Live Photos, Portraits, Panoramas, Time-lapse,
+  Slo-mo, Bursts, Screenshots and Animated GIFs, as iCloud classifies them, plus
+  Recently Added (the last 30 days) and Edited.
+- **Places** (`P`): explore photo locations and search places on a bundled offline map.
+- **Recently Deleted**: see what is in iCloud's Recently Deleted, deleted here or on
+  another device, with the days left where iCloud says. Restore them from an Apple
+  device or iCloud.com.
+
+## View photos and videos
+
+- View HEIC images and zoom to full detail: mouse wheel or pinch to zoom, drag to pan,
+  double-click to switch between fit and 100%.
+- Play videos and Live Photos.
+- Inspect camera, exposure, location and file information (`I`).
+- Play a fullscreen slideshow of the view, album or Places photos you're in with
+  `Shift+S`, crossfading from one photo to the next. Chitra asks the desktop portal to
+  keep the screen awake while it runs.
+
+## Get photos out
+
+- Copy photos (`Ctrl+C`), drag them into other apps, or export originals (`Ctrl+S`).
+- **Open with…** (`Ctrl+O`) opens a photo or video in another app, downloading it first
+  if needed. The app gets its own temporary copy of the original (as Export saves it,
+  without edits made in Photos), so nothing it does changes your library. Chitra removes
+  the copy a day after it was last changed: save edits you want to keep somewhere else.
+
+## Syncing with iCloud
+
+Chitra refreshes when its window gets focus or when you press `R`, never with
+background polling. The sidebar's iCloud menu offers **Check now** and
+**Pause/Resume library updates**. `Shift+R` also pauses library updates, including
+across restarts; photos you open can still download. Connection and sign-in problems
+show a prominent recovery action in the same menu.
+
+Chitra caches thumbnails and downloads full-size media on demand. Automatic cache
+limits adapt to disk space; adjust them in Diagnostics (`D`). Cached photos stay
+available offline.
+
+Photos you delete in iCloud go from Chitra too. If one sync reports an unusually large
+number (more than 500 photos and more than 5% of the library), Chitra keeps them and
+asks you first: review them, apply the deletions, or ignore them for now.
+
+## Making changes in iCloud
+
+**Chitra is read-only by default.** Turn on iCloud writes in
+[Configuration](#configuration) (`[icloud] writes = true`) to:
+
+- **Favorite** or unfavorite photos and videos with `F` or the viewer's heart,
+  including in Shared Libraries.
+- **Delete**: move them to Recently Deleted (`Del`), after confirmation.
+- **Add photos and videos**: drop files or folders anywhere on the window, paste with
+  `Ctrl+V`, or choose **Import…** (`Ctrl+Shift+I`).
+
+New files go to the open album, otherwise the Library. To add them to a particular
+album, drop on it in the sidebar or use its right-click menu (**Add Photos…**,
+**Add Folder…**, **Paste into Album**). Dropping on **New Album**, which appears in the
+sidebar while you drag, asks for a name and creates the album first.
+
+Added files appear at once at their capture date and upload one at a time. `Ctrl+Z`
+takes a batch back within 5 seconds, and folders or more than 50 files ask first.
+Progress and failed uploads (with Retry and Discard) are in the sidebar's iCloud menu,
+and the queue survives restarts and lost connections.
+
+Hiding is planned behind the same switch. See the [roadmap and scope](product.md) for
+non-goals.
+
+## Look and language
+
+- Chitra follows the live Omarchy theme in light or dark mode, and your desktop's
+  light/dark scheme and system locale on other Linux desktops.
+- Installed as the Arch package on Omarchy, its launcher icon follows the theme's
+  colors and the Papercraft or Arcade icon set, like Omarchy's own apps.
+- Translations are included for Arabic, Chinese (Simplified & Traditional), Danish,
+  Dutch, English, French, German, Hindi, Italian, Japanese, Korean, Portuguese
+  (Portugal & Brazil), Russian, and Spanish.
+
+## Keyboard and mouse
+
+Press `?` in the app for shortcut help. Pinch on a trackpad or use `Ctrl`+wheel in the
+gallery to resize tiles smoothly and cross between Days, Months, and Years. In the
+viewer, use the mouse wheel or pinch to zoom, drag to pan, and double-click to switch
+between fit and full detail.
+
+| Shortcut | Action |
+|---|---|
+| `←` `→` `↑` `↓` / `H` `J` `K` `L` | Navigate photos; pan when a photo is zoomed |
+| `PgUp` / `PgDn` / `Home` / `End` | Jump by page or to start/end of the grid |
+| `g` `g` / `G` | Go to the top or the bottom of the grid (press `g` twice within a second, without moving in between) |
+| `[` / `]` | Go to the month above or below the focused photo (`AltGr+8` / `AltGr+9` on a Danish keyboard) |
+| Mouse wheel | Zoom a photo or the map at the cursor (in the viewer, drag pans while zoomed and double-click toggles fit and 100%) |
+| `Ctrl`+wheel / trackpad pinch | Resize gallery tiles continuously (zooming out past the densest tiles steps into Months and Years) |
+| `+` / `-` / `0` / `1` | Zoom gallery tiles, a photo, or the map: in, out, auto/fit, or 100% (`Ctrl++` / `Ctrl+=` / `Ctrl+-` / `Ctrl+0` also work in the gallery) |
+| `1` / `2` / `3` / `4` | Switch Years / Months / Days / All Photos views (in grid) |
+| `Ctrl+G` | Go to a date: type `2019`, `2019-07`, `Jul 2019`, `2019-07-14` or `14 July 2019` |
+| `T` | Switch timeline rail style |
+| `Enter` / `Space` | Open or close viewer; play/pause video |
+| `Shift+Space` / press-and-hold | Play Live Photo motion clip in viewer |
+| `←` `→` (while playing) / `,` `.` | Seek video (±5 s) or step frames |
+| `M` | Mute or unmute video |
+| `X` / `Shift+Click` / `Ctrl+Click` | Multi-select photos for batch export |
+| `Ctrl+A` | Select every photo in the view; `X` or `Ctrl+Click` takes one out again |
+| `Ctrl+C` | Copy photo to clipboard (a video is copied as a file) |
+| `Ctrl+S` | Export original photo(s) |
+| `Ctrl+O` | Open the current photo or video with another app |
+| `F` | Favorite/unfavorite the current photo or video (iCloud writes enabled) |
+| `Del` / `Backspace` | Move the current photo or video to iCloud Recently Deleted after confirmation (iCloud writes enabled) |
+| `Ctrl+Shift+I` / drop files on the window | Add photos and videos to iCloud (iCloud writes enabled) |
+| `Ctrl+V` | Add the copied photo or files to iCloud (iCloud writes enabled) |
+| `Ctrl+Z` | Take back the files just added, before they upload |
+| `Right-click` / `Menu` / `Shift+F10` | Open context menu on a photo in the gallery or viewer |
+| `R` | Refresh library (incremental sync) |
+| `Shift+R` | Pause or resume library updates (also in the sidebar's iCloud menu) |
+| `P` | Open or close Places map |
+| `Alt+←` / `Alt+→`, mouse back/forward buttons | Go back or forward, as in a browser: to the photo you opened Places from, the grid position you jumped away from, the album you left |
+| `I` | Show or hide photo info (hold to peek) |
+| `S` | Toggle sidebar |
+| `Shift+L` | Switch between both libraries, the Personal Library and the Shared Library (with an iCloud Shared Library) |
+| `Shift+S` | Slideshow from the current photo, in the view's order (`Esc` ends, `←` `→` step, `Space` pauses) |
+| `D` | Diagnostics and cache usage |
+| `Ctrl+,` | Preferences |
+| `Esc` | Fit a zoomed photo, then close the viewer, or clear selection |
+| `?` | Show or hide shortcuts overlay |
+| `Q` | Quit |
+
+## Configuration
+
+Change settings in **Preferences** (`Ctrl+,`, or **Chitra ▾ → Preferences** in the
+sidebar). The Chitra menu also opens Keyboard Shortcuts, Diagnostics and About Chitra.
+
+Settings live in `~/.config/chitra/config.toml` (or under `$XDG_CONFIG_HOME`), a TOML
+file you can also edit by hand and keep with your dotfiles:
+
+```toml
+[cache]
+limit_gb = 20
+```
+
+- **Precedence:** an environment variable wins over the file, and the file wins over
+  the default. A setting an environment variable sets can't be changed in Preferences.
+- **When changes apply:** the cache limit and the slideshow interval apply as soon as
+  you save; the other settings take effect at the next start.
+- **Mistakes:** a setting Chitra can't use is listed in Diagnostics (`D`) and keeps its
+  default. A file with a TOML syntax error isn't used until it's fixed, and the settings
+  in force stay.
+- **Editing in Preferences** saves to the same file, changing only the line of the
+  setting you changed and keeping your comments. **Reset** next to a setting, or
+  **Reset all** for a section, removes its line from the file so the default applies
+  again. **Open config file** opens the file in your text editor, first creating it from
+  `chitra config --print-defaults` if you don't have one yet; an existing file is never
+  replaced.
+- **Older versions:** settings from `settings.ini` move to `config.toml` on the first
+  start.
+
+`chitra config --print-defaults` prints a commented `config.toml` with every setting at
+its default, what it does and its environment variable, then exits without opening the
+window. Every setting in it is commented out, so you can save it as your `config.toml`
+and uncomment only what you change: the rest keeps following Chitra's defaults.
+
+| Setting | Environment variable | What it does |
+|---|---|---|
+| `[cache]` `limit_gb = 20` | | A fixed cache limit in GB instead of Auto. If the disk runs low, Chitra still uses less |
+| `[cache]` `prepare_previews = false` | | Disable background low-res preview preparation for uncached photos |
+| `[slideshow]` `interval_s = 10` | | Seconds each photo stays on screen in a slideshow (`Shift+S`): 5 by default, from 1 to 600 |
+| `[icloud]` `writes = true` | `CHITRA_ICLOUD_WRITES=1` | Allow changes to iCloud: favoriting, moving a photo to Recently Deleted, and adding photos. Off by default |
+| `[viewer]` `videos_start_muted = true` | `CHITRA_VIDEOS_START_MUTED=1` | Start videos and Live Photos muted. If you mute or unmute in the viewer (`M`), that choice lasts until you quit |
+| `[grid]` `default_view = "months"` | `CHITRA_GRID_VIEW=months` | The grid view Chitra opens in: `years`, `months`, `days` (default) or `all`. Keys `1`-`4` switch views afterwards without changing it. Applies at the next start |
+| `[drag]` `format = "jpeg"` | `CHITRA_DRAG_FORMAT=jpeg` | The file other apps get when you drag a photo out: `auto` (default: the original when browsers and chat apps accept it, else a JPEG), `jpeg` (always iCloud's JPEG rendition, with edits) or `original` (always the original file, without edits). Videos always go out as they are |
+| | `CHITRA_OFFLINE=1` | Start offline without launching `chitra-sync` |
+| | `CHITRA_SYNC_BIN=/path/to/chitra-sync` | Override the path to the `chitra-sync` sidecar binary |
+
+## Privacy and account security
+
+Chitra has no telemetry and requires no Chitra account. Network requests go only to
+Apple, through the `chitra-sync` sidecar, which uses Apple's private web services via
+[pyicloud](https://github.com/timlaing/pyicloud). Apple can change or block them
+without notice, so keep an independent backup of your photos.
+
+- Your password is sent only to Apple and is not saved to disk. The sync process can
+  retain it in memory until it exits.
+- Session cookies live in `~/.local/share/chitra/icloud-session`. Treat this directory
+  like a password. Chitra restricts its permissions to your user. Your Apple ID is
+  saved in the system keyring, or in this directory when no keyring is available.
+- Photos and metadata are stored **unencrypted** in `~/.cache/chitra` and
+  `~/.local/share/chitra`.
+- Signing out removes the local session and saved Apple ID while preserving cached
+  photos for offline browsing.
+
+Report vulnerabilities privately using [SECURITY.md](../SECURITY.md). Before sharing
+logs or screenshots, remove account identifiers, personal photos, filenames, album
+names and locations. Never share session files.
+
+## Troubleshooting and feedback
+
+In the app, open **Diagnostics & Cache** (`D`) to inspect cache usage, copy redacted
+diagnostics for a bug report, or sign out.
+
+Useful CLI commands:
+
+- `chitra --version`: print the app version and build commit.
+- `chitra --demo`: explore the sample library without signing in (nothing is kept).
+- `chitra --help`: list CLI commands and probe options.
+- `chitra probe` (`--apple-id`, `--recheck`, `--samples`, `--json`): verify
+  authentication, two-factor codes, and CloudKit Photos access in a terminal. Probe
+  output can contain recent filenames; review it before sharing.
+
+For questions, distro setup help, or early feedback, use
+[GitHub Discussions](https://github.com/krthk/chitra/discussions). For bugs,
+[open a bug report](https://github.com/krthk/chitra/issues/new/choose) with your
+version, desktop environment, and steps to reproduce. Check existing issues first. Use
+synthetic photos when possible.

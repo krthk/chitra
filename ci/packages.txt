@@ -1,5 +1,5 @@
 # Everything CI and `bin/qa --container` need, installed from the snapshot in
-# ci/arch-snapshot. Runtime dependencies of the app are in README and the PKGBUILD;
+# ci/arch-snapshot. Runtime dependencies of the app are in docs/install.md and the PKGBUILD;
 # this list adds build and test tools on top.
 base-devel
 cmake

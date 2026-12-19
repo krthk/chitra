@@ -111,11 +111,11 @@ These budgets are **product requirements**, not aspirations. They are measured b
 - [ ] CI's `pr` (core journeys included), `sanitizer`, `bench-runtime` and `bench-static` jobs pass on the PR. Report any FAIL or NOT_RUN checks. UI changes also run `./bin/qa release` with the PNGs inspected.
 - [ ] Unit/QML tests added; `bin/test` green; `qmllint` clean. iCloud writes are tested against a mocked CloudKit.
 - [ ] Respects the library model: no Chitra-only user data, and no path that deletes local data except an iCloud deletion or expiry, or a confirmed change of account.
-- [ ] Every new shortcut appears in the `?` overlay and the README; all new user-visible strings use `qsTr`/`tr` and appear in every catalog in `src/i18n/*.json` (`python3 scripts/i18n.py check` and `bin/test` pass).
+- [ ] Every new shortcut appears in the `?` overlay and the [user guide](guide.md#keyboard-and-mouse); all new user-visible strings use `qsTr`/`tr` and appear in every catalog in `src/i18n/*.json` (`python3 scripts/i18n.py check` and `bin/test` pass).
 - [ ] Works offline; cloud-dependent UI degrades gracefully.
 - [ ] Dark, light and RTL screenshots checked (`./bin/qa release`).
 - [ ] Any schema change ships as a numbered migration in `share/migrations/`.
-- [ ] Docs updated: README for user-facing changes, `architecture.md` if a contract changed, this file if a budget or rule changed. The PR closes its issue.
+- [ ] Docs updated: the [user guide](guide.md) for user-facing changes (README only for headline features), `architecture.md` if a contract changed, this file if a budget or rule changed. The PR closes its issue.
 
 ---
 

@@ -262,7 +262,8 @@ Rules that keep this cheap and honest:
   `python3 scripts/i18n.py check`). Never concatenate translated fragments or hardcode
   `"MMMM yyyy"` / `"MMM yyyy"` formats (use `Translator::formatYearMonth`). Layouts must
   stay RTL-safe (the release matrix renders Arabic RTL).
-- **Every new shortcut** appears in the `?` overlay and the README shortcut table.
+- **Every new shortcut** appears in the `?` overlay and the shortcut table in
+  [docs/guide.md](docs/guide.md#keyboard-and-mouse).
   Keyboard-first: new controls need keyboard operation and focus handling.
 - Follow the live Omarchy theme (dark *and* light) and window rounding via the
   theme object; avoid new hard-coded UI colors (map cartography and test fixtures
@@ -271,17 +272,19 @@ Rules that keep this cheap and honest:
   (`objectName` is for tests, not accessibility: also set `Accessible.*`).
 - User settings live in `~/.config/chitra/config.toml` with `CHITRA_*` env overrides;
   add one by adding an entry to `config::schema()` (`src/config.cpp`), its label and
-  section in `PreferencesSheet.qml` (a UI test fails without one), and the README
-  table. `settings.ini` in the data directory holds the app's own state only. Offer
-  new behaviour toggles in `config.toml` rather than inventing a new mechanism.
+  section in `PreferencesSheet.qml` (a UI test fails without one), and the settings
+  table in `docs/guide.md`. `settings.ini` in the data directory holds the app's own
+  state only. Offer new behaviour toggles in `config.toml` rather than inventing a new mechanism.
 - Sidecar protocol (stdio JSON lines) changes must update `docs/sync-protocol.md`
   (and `architecture.md` §6 if the summary changes) and both ends' contract tests.
   New iCloud write actions bind to the sidecar's capability flags
   (`backend.canFavorite` …), never a hard-coded `true`.
 - Match the surrounding style. Don't introduce new `-Wall -Wextra` warnings;
   `qmllint` runs in the QA gate. Test helpers stay in `tests/`, not `src/`.
-- User-facing docs: update README (features, shortcuts, settings) and
-  `architecture.md` when a contract changes; close the issue (`Closes #N`) when you
+- User-facing docs: update `docs/guide.md` (features, shortcuts, settings),
+  `docs/install.md` (install, update, removal), the README only when a headline
+  feature or the install command changes (it is the landing page; keep it short),
+  and `architecture.md` when a contract changes; close the issue (`Closes #N`) when you
   finish it.
 
 ## Finish and converge

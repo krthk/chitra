@@ -35,7 +35,7 @@ roadmap label: judge those by impact, not by label. Record lower-severity except
   work. If `bin/bench`/watchdog tooling is absent, record that gap and
   use documented reproducible measurements; do not invent benchmark results.
 - [ ] Rehearse the release build ([docs/qa.md](../../../../docs/qa.md#shipping-a-release)) and
-  follow the README's install, update and removal steps with the files it produced, in a
+  follow the [install guide](../../../../docs/install.md)'s install, update and removal steps with the files it produced, in a
   clean Arch container or VM: both the package and the archive, bundled
   resources, sidecar discovery, upgrade a synthetic prior-version catalog/cache,
   and uninstall. The CMake staged smoke does not certify the installer or upgrades.

@@ -18,9 +18,9 @@ main() {
     if [[ ${1:-} == --user ]]; then mode=user; shift; fi
     [[ $# == 0 ]] || die 'Unknown argument. Use --help for usage.'
     [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || \
-        die 'Prebuilt releases require Linux x86_64. See https://github.com/krthk/chitra#build-from-source'
+        die 'Prebuilt releases require Linux x86_64. See https://github.com/krthk/chitra/blob/master/docs/install.md#build-from-source'
     command -v pacman >/dev/null && pacman -Q archlinux-keyring >/dev/null 2>&1 || \
-        die 'This installer requires Omarchy / Arch Linux. See https://github.com/krthk/chitra#build-from-source'
+        die 'This installer requires Omarchy / Arch Linux. See https://github.com/krthk/chitra/blob/master/docs/install.md#build-from-source'
     [[ $(id -u) != 0 ]] || die 'Run this installer as your normal user; it uses sudo only for pacman.'
     for tool in curl python3 sha256sum sudo; do
         command -v "$tool" >/dev/null || die "Missing $tool. Install it with pacman, then run this command again."
