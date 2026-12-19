@@ -50,7 +50,7 @@ and `uploadDropPasteImportAndUndoInTheWindow` in `tests/qa_ui_tests.cpp`.
 
 ## Commands (`chitra` → `chitra-sync`)
 
-### Prototype: medium-quality video streaming
+### Medium-quality video playback
 
 The sidecar advertises `video_streaming: true` in its `hello` reply. The UI
 uses the existing complete-download path when this flag is absent.
@@ -66,18 +66,30 @@ uses the existing complete-download path when this flag is absent.
   stream and requests the existing complete `video` download. A player error
   also takes this fallback. Replies from old requests are ignored.
 
-The sidecar forwards validated single HTTP byte ranges with bounded buffers and
-at most four handlers across active/retiring streams. Partial streams never
-register a complete cache entry. URL expiry ends streaming and falls back to a
-fresh download; resources from separate signed URLs are never spliced together.
-Closing playback revokes the token and interrupts tracked upstream/downstream
-sockets. A request still waiting for upstream headers remains timeout-bounded.
-Live Photo clips, already cached playback, clipboard and original export retain
-their file-based paths. Streamed videos are not automatically available offline.
+The stream is served from the download itself. The sidecar downloads the video
+into the cache and the loopback endpoint answers the player's byte-range requests
+from that growing file, so the player can start before the download ends. Every
+byte fetched is kept: seeking back, looping and replaying cost nothing. A seek to
+a part that is not downloaded gets its first megabyte from a short fetch at the
+seek point. When playback uses up such a megabyte within seconds, the main
+download moves on from there; regions that read slowly (audio, metadata tracks,
+the one-packet visits a player pays to them) are fed one fetch at a time and
+never move it. A paused player holds nothing open upstream.
 
-This prototype does not provide adaptive quality or a persistent range cache.
-A previous CloudKit lookup can delay a newly selected video until that lookup
-returns; pending lookups are coalesced rather than spawning unbounded workers.
+When the file is complete it is moved into the cache and the sidecar emits
+`asset_ready` for tier `video`, without a `fetch_assets`. A stream closed before
+that leaves nothing behind. If the video is already cached when `open_video`
+arrives, the sidecar emits `asset_ready` at once and opens no stream. A refused or
+expired link, an answer that does not match the request, a changed file or
+repeated network errors end the stream with `video_stream_failed`; a fresh signed
+link is only ever obtained by the complete download, and bytes from separate links
+are never combined.
+
+The endpoint serves at most sixteen concurrent handlers across active and retiring
+streams. Closing playback revokes the token, interrupts the downloads and shuts
+down client sockets. A request still waiting for upstream headers remains
+timeout-bounded. Live Photo clips, clipboard and original export retain their
+file-based paths. There is no adaptive quality.
 
 | Command | Fields | Effect |
 |---|---|---|

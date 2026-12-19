@@ -745,7 +745,13 @@ void Backend::attachSource(ICloudSource *source) {
                 }
 
                 // A slideshow shows the still: a clip that lands meanwhile isn't played.
-                if (tier == CacheTier::Video && m_viewerOpen && key == m_viewer.key && !m_slideshowRunning) {
+                // A video playing from the loopback stream keeps playing: changing the player's
+                // source restarts it, and cancelling would cut the stream it reads. The file is
+                // cached now, so the next open plays it locally (resolveVideoFile).
+                const bool playingFromStream = m_viewerMediaUrl.startsWith(QLatin1String("http://127.0.0.1:"))
+                    && m_waitingVideoKey == key;
+                if (tier == CacheTier::Video && m_viewerOpen && key == m_viewer.key && !m_slideshowRunning
+                    && !playingFromStream) {
                     if (m_icloudSource)
                         m_icloudSource->cancelVideoStream();
                     m_waitingVideoKey.clear();

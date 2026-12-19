@@ -8224,6 +8224,81 @@ private slots:
         QVERIFY(backend.viewerMediaUrl().isEmpty());
     }
 
+    // The sidecar finishes the real download behind the stream while the clip plays: the player
+    // keeps its source (changing it restarts playback), and the next open plays the cached file.
+    void finishedStreamDownloadKeepsPlayingAndIsCachedForNextOpen() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("data"));
+        {
+            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud", "{}", 0, 0}));
+            chitra::LightAsset asset;
+            asset.sourceId = "icloud";
+            asset.assetId = "stream-video";
+            asset.filename = "SYNTHETIC.MOV";
+            asset.flags = chitra::FlagVideo;
+            asset.captureEpochMs = 1796800004000LL;
+            asset.localDay = 20261209;
+            asset.width = 640;
+            asset.height = 480;
+            QVERIFY(fixtures::seedAssets(db, "icloud", {asset}));
+        }
+        const QString commands = dir.filePath("commands.log");
+        const QString fake = dir.filePath("stream-sidecar");
+        QVERIFY(write(fake, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "args = sys.argv[1:]\n"
+            "cache = Path(args[args.index('--cache-dir') + 1])\n"
+            "log = Path('") + commands.toUtf8() + QByteArray("')\n"
+            "marker = False\n"
+            "def emit(obj): print(json.dumps(obj), flush=True)\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    cmd = msg.get('cmd')\n"
+            "    with log.open('a') as f: f.write(str(cmd) + '\\n')\n"
+            "    if cmd == 'hello': emit({'event': 'hello', 'video_streaming': True})\n"
+            "    elif cmd == 'auth_resume': emit({'event': 'auth_state', 'state': 'authenticated'})\n"
+            "    elif cmd == 'open_video':\n"
+            "        emit({'event': 'video_stream_ready', 'asset_id': msg['asset_id'], 'request_id': msg['request_id'], 'url': 'http://127.0.0.1:9/medium'})\n"
+            "        target = cache / 'videos/test.mp4'\n"
+            "        target.parent.mkdir(parents=True, exist_ok=True)\n"
+            "        target.write_bytes(b'synthetic-video')\n"
+            "        emit({'event': 'asset_ready', 'asset_id': msg['asset_id'], 'tier': 'video', 'rel_path': 'videos/test.mp4'})\n"
+            // Events are handled in order: once this marker shows, asset_ready has been handled.
+            "        emit({'event': 'sync_progress', 'phase': 'idle', 'synced': 7, 'total': 7})\n"
+            "        marker = True\n"
+            // Reports the open_video count seen so far, after every command sent before it.
+            "    elif cmd == 'sync_start' and marker:\n"
+            "        n = sum(1 for l in log.read_text().split() if l == 'open_video')\n"
+            "        emit({'event': 'sync_progress', 'phase': 'idle', 'synced': 100 + n, 'total': 100 + n})\n"
+            "    elif cmd == 'shutdown': break\n")));
+        QVERIFY(QFile::setPermissions(fake, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        auto opts = backendOptions(dir);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = fake;
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        backend.openViewer(0);
+        QTRY_COMPARE(backend.viewerMediaUrl(), QString("http://127.0.0.1:9/medium"));
+        QTRY_COMPARE(backend.syncSynced(), 7);
+        QCOMPARE(backend.viewerMediaUrl(), QString("http://127.0.0.1:9/medium"));
+        QVERIFY(!backend.viewerMediaLoading());
+        QVERIFY(QFileInfo::exists(dir.filePath("cache/videos/test.mp4")));
+
+        backend.closeViewer();
+        backend.openViewer(0);
+        QVERIFY(backend.viewerMediaUrl().startsWith("file:"));
+        QVERIFY(backend.viewerMediaUrl().endsWith("videos/test.mp4"));
+        // Commands reach the sidecar in order: its reply to this one reports how many
+        // open_video commands preceded it (101 = just the first open).
+        backend.refreshNow();
+        QTRY_COMPARE(backend.syncSynced(), 101);
+    }
+
     // Which viewport thumbnails are still missing is decided on m_ioPool (#338): the cache
     // and catalog lookups never run on the GUI thread, the same uncached thumbnails are
     // requested, and a viewport replaced while a lookup is in flight is never requested.

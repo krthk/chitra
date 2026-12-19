@@ -1,16 +1,35 @@
-"""Ephemeral loopback range transport. No Apple URLs, cache files or decoded media in Qt."""
+"""Play a video while it downloads.
+
+``PlayableDownload`` fetches a video into the cache and keeps every byte it gets;
+``VideoStream`` serves a player from that growing file over loopback HTTP. No Apple
+URLs, cache files or decoded media reach Qt.
+"""
 from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 import hmac
+import os
 import re
 import secrets
+import select
 import socket
+import tempfile
 import threading
+import time
 from typing import Any, Callable
 
 
-_NETWORK_SLOTS = threading.BoundedSemaphore(4)
+REQUEST_TIMEOUT = 10  # seconds a client may take to send its request; never applies to the body
+# What a handler has passed to its socket must track what the player has really read, to
+# within the socket buffers and well under PlayableDownload.BLOCK_BYTES. A handler that
+# pushed a whole block into the kernel would make every one-packet visit to a far-away
+# track look like playback consuming that block.
+SEND_BUFFER_BYTES = 64 * 1024
+SERVE_CHUNK_BYTES = 64 * 1024
+
+
+_NETWORK_SLOTS = threading.BoundedSemaphore(16)  # handlers hold no upstream connection: cheap
 
 
 def _abort_response(response: Any) -> None:
@@ -35,8 +54,8 @@ class _BoundedServer(ThreadingHTTPServer):
     block_on_close = False
 
     def __init__(self, handler):
-        # Retiring a listener must not reset the budget while its upstream
-        # connection is still waiting for headers or unwinding cancellation.
+        # One budget for every stream: a retiring listener's handlers still count
+        # until they unwind.
         self.slots = _NETWORK_SLOTS
         super().__init__(("127.0.0.1", 0), handler)
 
@@ -57,19 +76,453 @@ class _BoundedServer(ThreadingHTTPServer):
             self.slots.release()
 
 
+class StreamError(Exception):
+    """The download failed or was closed, so the bytes will never arrive."""
+
+
+class _Fatal(Exception):
+    """Fails the whole download at once (expired link, bad answer, changed file)."""
+
+
+class _Retry(Exception):
+    """A failure worth another attempt (network error, unexpected status)."""
+
+
+class _Req:
+    """One upstream request: next byte to write, exclusive end (None until known)."""
+
+    __slots__ = ("pos", "end", "open", "main", "response")
+
+    def __init__(self, pos: int, end: int | None, *, open_ended: bool, main: bool):
+        self.pos = pos
+        self.end = end
+        self.open = open_ended  # asked as "bytes=N-"
+        self.main = main
+        self.response: Any = None
+
+
+class PlayableDownload:
+    """Downloads one video into ``target`` while readers consume it at any offset.
+
+    A main thread downloads sequentially. A reader that needs a byte far from it gets a
+    short block fetch. Only a region that uses up a whole fetched block within seconds
+    ("hot": that is where playback is) gets the main download moved behind it, so a
+    player visiting far-away tracks one packet at a time never drags it around. Every
+    byte fetched is kept, so seeking back or replaying is free.
+    It only ever uses the ``open_range`` it was given: never splice in a new URL.
+    """
+
+    BLOCK_BYTES = 1024 * 1024
+    MAX_BLOCK_FETCHES = 2
+    NEAR_BYTES = 2 * 1024 * 1024
+    CHUNK_BYTES = 64 * 1024
+    ABANDON_CHECK_SEC = 0.25  # how soon a starved reader notices its player hung up
+    HOT_SEC = 5.0  # a block used up within this long marks the region playback is in
+    MAX_ATTEMPTS = 3
+    RETRY_DELAYS = (0.5, 1.5)
+
+    def __init__(self, open_range: Callable[[str], Any], target: Path,
+                 on_complete: Callable[[int], None], on_failed: Callable[[str], None]):
+        self._open_range = open_range
+        self.target = Path(target)
+        self._on_complete = on_complete
+        self._on_failed = on_failed
+        self.target.parent.mkdir(parents=True, exist_ok=True)
+        self._fd, self._tmp = tempfile.mkstemp(prefix=".chitra_", dir=str(self.target.parent))
+        self._cond = threading.Condition()
+        # Everything below is guarded by _cond.
+        self.total: int | None = None
+        self.content_type = "video/mp4"
+        self._present: list[tuple[int, int]] = []  # sorted, disjoint, non-touching [a, b)
+        self._closed = self._failed = self._complete = self._finishing = False
+        self._main: _Req | None = None
+        self._redirect: int | None = None
+        self._blocks: list[_Req] = []
+        self._hot: dict[int, float] = {}  # end of a block fetched in full -> when it completed
+        self._threads: list[threading.Thread] = []
+        self._start(self._run_main, "chitra-video-main")
+
+    # -- public ---------------------------------------------------------------
+
+    def wait_total(self) -> int:
+        with self._cond:
+            self._cond.wait_for(lambda: self.total is not None or self._failed or self._closed)
+            if self.total is None:
+                raise StreamError("download failed" if self._failed else "download closed")
+            return self.total
+
+    def nudge(self) -> None:
+        """Wake every waiting reader so it re-checks whether its client is still there."""
+        with self._cond:
+            self._cond.notify_all()
+
+    def read(self, offset: int, limit: int, *, abandoned: Callable[[], bool]) -> bytes:
+        """Up to ``limit`` bytes at ``offset``, waiting until the first one is on disk.
+
+        ``abandoned`` says whether whoever wants the bytes has gone away: a player drops
+        its connection on every seek, and a reader left waiting for it must not steer the
+        download.
+        """
+        while True:
+            interrupt = None
+            with self._cond:
+                if self._failed:
+                    raise StreamError("download failed")
+                if self._closed:
+                    raise StreamError("download closed")
+                end = self._present_end(offset)
+                if end is not None:
+                    try:
+                        return os.pread(self._fd, min(limit, end - offset), offset)
+                    except OSError as exc:
+                        raise StreamError("download unreadable") from exc
+                if self.total is not None and offset >= self.total:
+                    return b""
+                if abandoned():
+                    raise StreamError("reader gone")
+                interrupt = self._schedule(offset)
+                if interrupt is None:
+                    self._cond.wait(self.ABANDON_CHECK_SEC)
+            if interrupt is not None:
+                _abort_response(interrupt)
+
+    def close(self) -> None:
+        with self._cond:
+            if self._closed:
+                return
+            self._closed = True
+            responses = self._inflight()
+            threads = list(self._threads)
+            self._cond.notify_all()
+        for response in responses:
+            _abort_response(response)
+        for thread in threads:
+            if thread is not threading.current_thread():
+                thread.join(timeout=1)
+        with self._cond:
+            try:
+                os.close(self._fd)
+            except OSError:
+                pass
+            complete = self._complete
+        if not complete:
+            self._unlink_tmp()
+
+    # -- deciding how to get a missing byte (lock held) ------------------------
+
+    def _main_covers(self, offset: int) -> bool:
+        """Is the main download (or its pending redirect) fetching ``offset``, or about to?"""
+        if self._redirect is not None:
+            pos, end = self._redirect, None
+        elif self._main is not None:
+            pos, end = self._main.pos, self._main.end
+        else:
+            return True  # between requests: the next one notifies
+        return pos <= offset < pos + self.NEAR_BYTES and (end is None or offset < end)
+
+    def _redirect_main(self, offset: int) -> Any:
+        self._redirect = offset
+        response = self._main.response if self._main is not None else None
+        self._cond.notify_all()
+        return response
+
+    def _schedule(self, offset: int) -> Any:
+        """Make sure someone is fetching ``offset``. Returns a response to interrupt."""
+        if self._main_covers(offset):
+            return None  # ordinary buffering
+        if any(b.pos <= offset < b.end for b in self._blocks):
+            return None
+        completed = self._hot.pop(offset, None)
+        if completed is not None and time.monotonic() - completed < self.HOT_SEC:
+            # The block before this point was used up within seconds: playback is here.
+            return self._redirect_main(offset)
+        if self.total is None or len(self._blocks) >= self.MAX_BLOCK_FETCHES:
+            return None
+        end = min(offset + self.BLOCK_BYTES, self.total)
+        for start, _ in self._present:
+            if start > offset:
+                end = min(end, start)
+                break
+        req = _Req(offset, end, open_ended=False, main=False)
+        self._blocks.append(req)
+        self._start(lambda: self._run_block(req), "chitra-video-block")
+        return None
+
+    def _start(self, target: Callable[[], None], name: str) -> None:
+        thread = threading.Thread(target=target, daemon=True, name=name)
+        self._threads.append(thread)
+        thread.start()
+
+    # -- byte bookkeeping (lock held) ------------------------------------------
+
+    def _present_end(self, offset: int) -> int | None:
+        for start, end in self._present:
+            if start <= offset < end:
+                return end
+        return None
+
+    def _add(self, a: int, b: int) -> None:
+        merged: list[tuple[int, int]] = []
+        placed = False
+        for start, end in self._present:
+            if end < a:
+                merged.append((start, end))
+            elif start > b:
+                if not placed:
+                    merged.append((a, b))
+                    placed = True
+                merged.append((start, end))
+            else:
+                a, b = min(a, start), max(b, end)
+        if not placed:
+            merged.append((a, b))
+        self._present = merged
+
+    def _hole_from(self, pos: int) -> tuple[int, int | None] | None:
+        """The first missing range at or after ``pos`` (end None: size unknown)."""
+        if self.total is None:
+            return (0, None)
+        for start, end in self._present:
+            if end <= pos:
+                continue
+            if start <= pos:
+                pos = end
+                continue
+            return (pos, start)
+        return (pos, self.total) if pos < self.total else None
+
+    def _inflight(self) -> list[Any]:
+        reqs = ([self._main] if self._main is not None else []) + self._blocks
+        return [r.response for r in reqs if r.response is not None]
+
+    def _halted(self, req: _Req) -> bool:
+        return (self._closed or self._failed or self._finishing or self._complete
+                or (req.main and self._redirect is not None))
+
+    def _claim_finish(self) -> bool:
+        if (self.total is not None and self._present == [(0, self.total)]
+                and not (self._finishing or self._closed or self._failed)):
+            self._finishing = True
+            return True
+        return False
+
+    # -- fetching ----------------------------------------------------------------
+
+    def _run_main(self) -> None:
+        pos = 0
+        try:
+            while True:
+                with self._cond:
+                    if self._closed or self._failed or self._finishing:
+                        return
+                    start = pos if self._redirect is None else self._redirect
+                    self._redirect = None
+                    hole = self._hole_from(start) or self._hole_from(0)
+                    if hole is None:
+                        finish = self._claim_finish()
+                        break
+                    end = hole[1]
+                    req = _Req(hole[0], end, open_ended=end is None or end == self.total, main=True)
+                    self._main = req
+                    self._cond.notify_all()
+                finish = self._fetch(req)
+                with self._cond:
+                    self._main = None
+                if finish:
+                    break
+                pos = req.pos
+            if finish:
+                self._finish()
+        except _Fatal as exc:
+            self._fail(str(exc))
+        except Exception as exc:
+            self._fail(f"internal error ({type(exc).__name__})")
+
+    def _run_block(self, req: _Req) -> None:
+        finish = False
+        try:
+            finish = self._fetch(req)
+        except _Fatal as exc:
+            self._fail(str(exc))
+        except Exception as exc:
+            self._fail(f"internal error ({type(exc).__name__})")
+        with self._cond:
+            self._blocks.remove(req)
+            self._cond.notify_all()
+        if finish:
+            self._finish()
+
+    def _fetch(self, req: _Req) -> bool:
+        """Fetch ``req`` with retries. True when this thread completed the file."""
+        failures = 0
+        while True:
+            before = req.pos
+            try:
+                return self._attempt(req)
+            except _Fatal:
+                raise
+            except Exception as exc:
+                with self._cond:
+                    if self._halted(req):
+                        return False  # interrupted on purpose
+                failures = 1 if req.pos > before else failures + 1
+                if failures >= self.MAX_ATTEMPTS:
+                    detail = str(exc) if isinstance(exc, _Retry) else type(exc).__name__
+                    raise _Fatal(f"upstream failed ({detail})") from exc
+                with self._cond:
+                    self._cond.wait_for(lambda: self._halted(req), timeout=self.RETRY_DELAYS[failures - 1])
+
+    def _attempt(self, req: _Req) -> bool:
+        rng = f"bytes={req.pos}-" if req.open else f"bytes={req.pos}-{req.end - 1}"
+        response = self._open_range(rng)
+        with self._cond:
+            stale = self._halted(req)
+            if not stale:
+                req.response = response
+        if stale:
+            _abort_response(response)
+            return False
+        try:
+            answer_end, total, content_type = self._validate(response, req)
+            with self._cond:
+                if self.total is None:
+                    self.total = total
+                    self.content_type = content_type
+                    self._cond.notify_all()
+                elif self.total != total:
+                    raise _Fatal("video changed during download")
+                req.end = answer_end
+            for chunk in response.iter_content(self.CHUNK_BYTES):
+                if not chunk:
+                    continue
+                with self._cond:
+                    if self._halted(req):
+                        return False
+                    if req.pos + len(chunk) > req.end:
+                        raise _Fatal("video range exceeded its declared length")
+                    try:
+                        os.pwrite(self._fd, chunk, req.pos)
+                    except OSError as exc:
+                        raise _Fatal("could not write the video cache file") from exc
+                    self._add(req.pos, req.pos + len(chunk))
+                    req.pos += len(chunk)
+                    if not req.main and req.pos == req.end:
+                        now = time.monotonic()
+                        self._hot = {e: t for e, t in self._hot.items() if now - t < self.HOT_SEC}
+                        self._hot[req.end] = now
+                    finish = self._claim_finish()
+                    self._cond.notify_all()
+                if finish:
+                    return True
+            with self._cond:
+                if req.pos < req.end and not self._halted(req):
+                    raise _Retry("interrupted body")
+            return False
+        finally:
+            with self._cond:
+                req.response = None
+            try:
+                response.close()
+            except Exception:
+                pass
+
+    def _validate(self, response: Any, req: _Req) -> tuple[int, int, str]:
+        """Check an upstream answer; returns (exclusive end it covers, total, content type)."""
+        status = response.status_code
+        if status in (401, 403, 410):
+            raise _Fatal(f"upstream link refused (HTTP {status})")
+        if status not in (200, 206):
+            raise _Retry(f"HTTP {status}")
+        headers = response.headers
+        content_range = headers.get("Content-Range") or ""
+        match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", content_range)
+        if status == 206:
+            if not match:
+                raise _Fatal("invalid range answer")
+            first, last, total = map(int, match.groups())
+            wanted_last = total - 1 if req.open else req.end - 1
+            if first != req.pos or last != wanted_last or last >= total:
+                raise _Fatal("invalid range answer")
+        else:
+            # Apple answers "bytes=0-" with 200 and the whole file. Anything else that is
+            # 200 means the server ignored the range.
+            if req.pos != 0:
+                raise _Fatal("upstream ignored the byte range")
+            if match:
+                first, last, total = map(int, match.groups())
+                if first != 0 or last != total - 1:
+                    raise _Fatal("invalid range answer")
+            elif content_range:
+                raise _Fatal("invalid range answer")
+            else:
+                try:
+                    total = int(headers.get("Content-Length", ""))
+                except ValueError:
+                    raise _Fatal("upstream answered without a size") from None
+                first, last = 0, total - 1
+        length = headers.get("Content-Length")
+        try:
+            bad_length = length is not None and int(length) != last - first + 1
+        except ValueError:
+            bad_length = True
+        if total <= 0 or bad_length:
+            raise _Fatal("invalid range answer")
+        content_type = (headers.get("Content-Type", "") or "").split(";", 1)[0].strip().lower()
+        return last + 1, total, content_type if content_type.startswith("video/") else "video/mp4"
+
+    # -- ending ------------------------------------------------------------------
+
+    def _finish(self) -> None:
+        try:
+            os.fsync(self._fd)
+            os.replace(self._tmp, self.target)
+        except OSError:
+            with self._cond:
+                closed = self._closed
+            if not closed:
+                self._fail("could not finish the video cache file")
+            return
+        with self._cond:
+            self._complete = True
+            total = self.total
+            self._cond.notify_all()
+        self._on_complete(total)
+
+    def _fail(self, reason: str) -> None:
+        with self._cond:
+            if self._failed or self._closed or self._complete:
+                return
+            self._failed = True
+            responses = self._inflight()
+        for response in responses:
+            _abort_response(response)
+        self._unlink_tmp()
+        try:
+            self._on_failed(reason)
+        finally:
+            with self._cond:
+                self._cond.notify_all()
+
+    def _unlink_tmp(self) -> None:
+        try:
+            os.unlink(self._tmp)
+        except OSError:
+            pass
+
+
 class VideoStream:
-    def __init__(self, open_range: Callable[[str], Any], failed: Callable[[str], None]):
+    """Loopback HTTP endpoint that serves one token-protected URL from a PlayableDownload."""
+
+    def __init__(self, download: PlayableDownload):
+        self._download = download
         self._stop = threading.Event()
         self._lock = threading.Lock()
-        self._responses: list[Any] = []
         self._clients: set[Any] = set()
-        self._failed = False
-        self._size: int | None = None
         token = "/" + secrets.token_urlsafe(32)
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
-            timeout = 10
+            timeout = REQUEST_TIMEOUT
 
             def setup(self):
                 super().setup()
@@ -92,6 +545,17 @@ class VideoStream:
             def do_GET(self):
                 self._serve(head=False)
 
+            def _client_gone(self):
+                # A player sends nothing after its request: readable means it hung up.
+                try:
+                    if not select.select([self.connection], [], [], 0)[0]:
+                        return False
+                    return self.connection.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT) == b""
+                except BlockingIOError:
+                    return False
+                except (OSError, ValueError):
+                    return True
+
             def _serve(self, *, head):
                 if owner._stop.is_set() or not hmac.compare_digest(self.path, token):
                     self.send_error(404)
@@ -106,88 +570,68 @@ class VideoStream:
                 ):
                     self.send_error(403)
                     return
-                requested = self.headers.get("Range", "bytes=0-")
-                match = re.fullmatch(r"bytes=(\d*)-(\d*)", requested)
-                if not match or not any(match.groups()):
-                    self.send_error(416)
-                    return
-                left, right = match.groups()
-                if (left and right and int(left) > int(right)) or (not left and int(right) == 0):
-                    self.send_error(416)
-                    return
-                response = None
+                requested = self.headers.get("Range")
+                left = right = ""
+                if requested is not None:
+                    match = re.fullmatch(r"bytes=(\d*)-(\d*)", requested)
+                    if not match or not any(match.groups()):
+                        self.send_error(416)
+                        return
+                    left, right = match.groups()
+                    if (left and right and int(left) > int(right)) or (not left and int(right) == 0):
+                        self.send_error(416)
+                        return
                 headers_sent = False
+                download.nudge()  # the player's previous connections have most likely hung up
                 try:
-                    response = open_range("bytes=0-0" if head else requested)
-                    with owner._lock:
-                        if owner._stop.is_set():
-                            return
-                        owner._responses.append(response)
-                    if response.status_code == 416:
+                    self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, SEND_BUFFER_BYTES)
+                    try:
+                        total = download.wait_total()
+                    except StreamError:
+                        self.send_error(502)
+                        return
+                    if head or requested is None:
+                        start, end, ranged = 0, total - 1, False
+                    elif not left:
+                        start, end, ranged = max(0, total - int(right)), total - 1, True
+                    else:
+                        start, end, ranged = int(left), min(total - 1, int(right or total)), True
+                    if start >= total:
                         self.send_response(416)
-                        unsatisfied = response.headers.get("Content-Range", "")
-                        if re.fullmatch(r"bytes \*/\d+", unsatisfied):
-                            self.send_header("Content-Range", unsatisfied)
+                        self.send_header("Content-Range", f"bytes */{total}")
+                        self.send_header("Content-Length", "0")
                         self.end_headers()
                         return
-                    content_range = response.headers.get("Content-Range", "")
-                    parts = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", content_range)
-                    if response.status_code != 206 or not parts:
-                        raise ValueError("Video server does not support byte-range playback")
-                    start, end, total = map(int, parts.groups())
-                    expected_start = 0 if head else (int(left) if left else max(0, total - int(right)))
-                    expected_end = 0 if head else (min(total - 1, int(right)) if left and right else total - 1)
-                    length = end - start + 1
-                    if (total <= 0 or start != expected_start or end != expected_end
-                            or not 0 <= start <= end < total
-                            or int(response.headers.get("Content-Length", "-1")) != length):
-                        raise ValueError("Invalid video byte-range response")
-                    with owner._lock:
-                        if owner._size is not None and owner._size != total:
-                            raise ValueError("Video resource changed during playback")
-                        owner._size = total
-                    ranged = "Range" in self.headers and not head
                     self.send_response(206 if ranged else 200)
-                    raw_ct = (response.headers.get("Content-Type", "") or "").split(";", 1)[0].strip().lower()
-                    content_type = raw_ct if raw_ct.startswith("video/") else "video/mp4"
-                    self.send_header("Content-Type", content_type)
+                    self.send_header("Content-Type", download.content_type)
                     self.send_header("X-Content-Type-Options", "nosniff")
                     self.send_header("Accept-Ranges", "bytes")
-                    self.send_header("Content-Length", str(total if head else length))
-                    if ranged and not head:
-                        self.send_header("Content-Range", content_range)
+                    self.send_header("Content-Length", str(total if head else end - start + 1))
+                    if ranged:
+                        self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
                     self.send_header("Cache-Control", "no-store")
                     self.end_headers()
                     headers_sent = True
-                    if not head:
-                        remaining = length
-                        for chunk in response.iter_content(256 * 1024):
-                            if owner._stop.is_set():
-                                return
-                            if len(chunk) > remaining:
-                                raise ValueError("Video range exceeded declared length")
-                            if chunk:
-                                self.wfile.write(chunk)
-                                remaining -= len(chunk)
-                        if remaining:
-                            raise ValueError("Video range was interrupted")
-                except (BrokenPipeError, ConnectionResetError):
-                    pass  # Normal on seeking or closing the player.
+                    if head:
+                        return
+                    # A paused player stops reading and the write blocks: that is not a
+                    # failure. close() shuts the socket down, which ends the write.
+                    self.connection.settimeout(None)
+                    position, remaining = start, end - start + 1
+                    while remaining and not owner._stop.is_set():
+                        chunk = download.read(position, min(SERVE_CHUNK_BYTES, remaining), abandoned=self._client_gone)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        position += len(chunk)
+                        remaining -= len(chunk)
+                except (BrokenPipeError, ConnectionResetError, StreamError):
+                    pass  # Normal on seeking or closing the player, or a failed download.
+                except OSError:
+                    pass  # Socket shut down by close().
                 except Exception:
-                    if not owner._stop.is_set():
-                        with owner._lock:
-                            notify = not owner._failed
-                            owner._failed = True
-                        if notify:
-                            failed("Streaming unavailable; downloading video instead")
-                        if not headers_sent:
-                            self.send_error(502)
-                finally:
-                    if response is not None:
-                        with owner._lock:
-                            if response in owner._responses:
-                                owner._responses.remove(response)
-                        response.close()
+                    if not headers_sent and not owner._stop.is_set():
+                        self.send_error(502)
 
         self._server = _BoundedServer(Handler)
         self.url = f"http://127.0.0.1:{self._server.server_port}{token}"
@@ -202,13 +646,11 @@ class VideoStream:
         self._server.shutdown()
         self._server.server_close()
         with self._lock:
-            responses = list(self._responses)
             clients = list(self._clients)
         for client in clients:
             try:
                 client.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
-        for response in responses:
-            _abort_response(response)
+        self._download.close()
         self._thread.join(timeout=1)

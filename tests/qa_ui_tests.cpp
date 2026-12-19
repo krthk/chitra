@@ -10,6 +10,7 @@
 #include <QDate>
 #include <QDateTime>
 #include <QDir>
+#include <QDirIterator>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
@@ -6608,22 +6609,66 @@ for line in sys.stdin:
         qint64 transferred = 0;
         for (const auto &line : bytesFile.readAll().split('\n')) transferred += line.toLongLong();
         QVERIFY(transferred > 0 && transferred < QFileInfo(clip).size());
-        if (!isOffscreenPlatform()) {
-            auto *output = named(player, "videoOutput");
-            QVERIFY(output);
+        auto showsGreen = [&](QQuickItem *view) {
+            auto *output = named(view, "videoOutput");
+            if (!output)
+                return false;
             const QPointF center = output->mapToScene(QPointF(output->width() / 2, output->height() / 2));
-            QTRY_VERIFY_WITH_TIMEOUT(([&] {
-                const QImage frame = grabScene(ui.window);
-                return isGreenPixel(frame.pixelColor((center * frame.devicePixelRatio()).toPoint()));
-            })(), 5000);
+            const QImage frame = grabScene(ui.window);
+            return isGreenPixel(frame.pixelColor((center * frame.devicePixelRatio()).toPoint()));
+        };
+        if (!isOffscreenPlatform()) {
+            QTRY_VERIFY_WITH_TIMEOUT(showsGreen(player), 5000);
             QVERIFY(ui.snapshot("first-frame"));
         }
-        QVERIFY(writeFile(finish, "ready"));
-        QVERIFY(QMetaObject::invokeMethod(player, "seekBy", Q_ARG(QVariant, QVariant(3000))));
-        QTRY_VERIFY(player->property("positionMs").toInt() >= 3000);
+
+        // Closing before the download is complete leaves nothing in the cache. The sidecar marks
+        // close_video as handled with a later event on the same pipe.
+        const QString videos = ui.dir.filePath("cache/videos");
+        auto cachedFiles = [&] {
+            QStringList found;
+            QDirIterator it(videos, QDir::Files | QDir::Hidden | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+            while (it.hasNext())
+                found << it.next();
+            return found;
+        };
         QTest::keyClick(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(!ui.backend->viewerOpen());
-        QVERIFY(!QFileInfo::exists(ui.dir.filePath("cache/videos")));
+        QTRY_COMPARE(ui.backend->syncSynced(), 50);
+        QVERIFY2(cachedFiles().isEmpty(), qPrintable(cachedFiles().join(", ")));
+
+        // Reopen: it streams again. Seek ahead, then let the download finish while it plays.
+        doubleClick(ui.window, ui.visibleTile("icloud|stream"));
+        QTRY_VERIFY(ui.backend->viewerMediaUrl().startsWith("http://127.0.0.1:"));
+        const QString streamUrl = ui.backend->viewerMediaUrl();
+        QTRY_VERIFY((player = named(ui.root, "videoPlayerView")));
+        QTRY_VERIFY_WITH_TIMEOUT(player->property("positionMs").toInt() > 0, 10000);
+        QVERIFY(QMetaObject::invokeMethod(player, "seekBy", Q_ARG(QVariant, QVariant(3000))));
+        QTRY_VERIFY(player->property("positionMs").toInt() >= 3000);
+        QVERIFY(!QFileInfo::exists(ui.dir.filePath("cache/videos/stream.mp4")));
+        QVERIFY(writeFile(finish, "ready"));
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->syncSynced(), 77, 15000); // after the app handled asset_ready
+        QCOMPARE(QFileInfo(ui.dir.filePath("cache/videos/stream.mp4")).size(), QFileInfo(clip).size());
+        // Playback was neither restarted nor swapped to the file.
+        QCOMPARE(ui.backend->viewerMediaUrl(), streamUrl);
+        QCOMPARE(named(ui.root, "videoPlayerView"), player);
+        QCOMPARE(player->property("mediaSource").toUrl().toString(), streamUrl);
+        QVERIFY(player->property("positionMs").toInt() >= 3000);
+
+        // The next open plays the cached file and asks the sidecar for nothing.
+        QTest::keyClick(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+        doubleClick(ui.window, ui.visibleTile("icloud|stream"));
+        QTRY_VERIFY(ui.backend->viewerMediaUrl().startsWith("file:"));
+        QVERIFY(ui.backend->viewerMediaUrl().endsWith("/cache/videos/stream.mp4"));
+        QTRY_VERIFY((player = named(ui.root, "videoPlayerView")));
+        QTRY_VERIFY_WITH_TIMEOUT(player->property("positionMs").toInt() > 0, 10000);
+        QTRY_VERIFY(player->property("showingFrame").toBool());
+        if (!isOffscreenPlatform())
+            QTRY_VERIFY_WITH_TIMEOUT(showsGreen(player), 5000);
+        // sync_start is answered with 100 + the open_video commands received so far (two).
+        ui.backend->refreshNow();
+        QTRY_COMPARE(ui.backend->syncSynced(), 102);
     }
 
     void videoAndLivePhotoViewerPlayback() {

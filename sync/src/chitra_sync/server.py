@@ -1328,7 +1328,7 @@ class SyncServer:
             self._prepare_video_stream(*pending)
 
     def _prepare_video_stream(self, asset_id: str, request_id: Any, generation: int) -> None:
-        from .videostream import VideoStream  # Optional: no listener or imports at startup.
+        from .videostream import PlayableDownload, VideoStream  # Optional: no listener or imports at startup.
 
         info = self.db.lookup_asset_zone(asset_id) or {}
         source_id = str(info.get("source_id") or "icloud")
@@ -1359,6 +1359,22 @@ class SyncServer:
             if not urls or session is None:
                 raise RuntimeError("Video streaming unavailable")
             url = urls[0]
+            cache_key, ext, _ = _cache_plan_for_info(asset_id, "video", info)
+            rel_path = sharded_rel_path("video", cache_key, ext)
+            target = self.cache_dir / rel_path
+
+            def ready(size: int) -> None:
+                # A finished file is a valid cache entry whoever is watching.
+                try:
+                    self.db.record_cache_entry(cache_key, "video", rel_path, size)
+                    self._emit({"event": "asset_ready", "source_id": source_id, "asset_id": asset_id,
+                                "tier": "video", "cache_key": cache_key, "rel_path": rel_path})
+                except Exception as exc:
+                    self._log(f"Video cache entry not recorded ({asset_id}): {exc}")
+
+            if target.is_file() and target.stat().st_size > 0:
+                ready(target.stat().st_size)
+                return
 
             def open_range(byte_range: str) -> Any:
                 # A failed/expired URL falls back to a fresh complete download. Do not
@@ -1370,16 +1386,19 @@ class SyncServer:
                     timeout=(15, 30),
                 )
 
-            stream = VideoStream(open_range, lambda _reason: report("video_stream_failed"))
+            def failed(reason: str) -> None:
+                self._log(redact_text(f"Video stream failed ({asset_id}): {reason}"))
+                report("video_stream_failed")
+
             with self._video_lock:
-                accepted = generation == self._video_generation and not self._stop_event.is_set()
-                if accepted:
+                # Under the lock so a download that fails at once reports after "ready".
+                if generation == self._video_generation and not self._stop_event.is_set():
+                    stream = VideoStream(PlayableDownload(open_range, target, ready, failed))
                     self._video_stream = stream
                     self._emit({"event": "video_stream_ready", "source_id": source_id,
                                 "asset_id": asset_id, "request_id": request_id, "url": stream.url})
-            if not accepted:
-                stream.close()
-        except Exception:
+        except Exception as exc:
+            self._log(redact_text(f"Video stream unavailable ({asset_id}): {exc}"))
             report("video_stream_failed")
 
     def _claim_session(self, api: Any) -> SessionGuard | None:
