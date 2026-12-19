@@ -4521,6 +4521,9 @@ for line in sys.stdin:
         print(json.dumps({'event': 'hello', 'protocol': 3, 'ok': True}), flush=True)
     elif cmd == 'auth_resume':
         print(json.dumps({'event': 'auth_state', 'state': 'authenticated'}), flush=True)
+    elif cmd == 'sync_start':
+        print('tall entry ' + 'x' * 1500, file=sys.stderr, flush=True)
+        print(json.dumps({'event': 'sync_progress', 'phase': 'idle', 'synced': 1, 'total': 1}), flush=True)
     elif cmd == 'shutdown':
         break
 )PY"));
@@ -4600,6 +4603,48 @@ for line in sys.stdin:
         QVERIFY(log->property("contentY").toReal() > 0);
         pressKey(ui.window, Qt::Key_End);
         QTRY_VERIFY(logAtEnd());
+
+        // The text stays clear of the scroll bar, on either side.
+        auto *text = named(ui.root, "debugLogText");
+        QObject *barObject = nullptr;
+        for (QQuickItem *child : log->childItems())
+            if (child->inherits("QQuickScrollBar"))
+                barObject = child;
+        auto *bar = qobject_cast<QQuickItem *>(barObject);
+        QVERIFY(text && bar && bar->property("size").toReal() < 1);
+        const QRectF textArea = sceneRect(text), barArea = sceneRect(bar);
+        QVERIFY2(textArea.right() <= barArea.left() + 0.5 || textArea.left() >= barArea.right() - 0.5,
+                 qPrintable(QStringLiteral("text %1-%2, bar %3-%4").arg(textArea.left()).arg(textArea.right())
+                                .arg(barArea.left()).arg(barArea.right())));
+
+        // Entries that replace old ones, taller or shorter, keep the newest in view...
+        const qreal shortLog = log->property("contentHeight").toReal();
+        ui.backend->refreshNow();
+        QTRY_VERIFY(ui.backend->debugLogs().last().contains("tall entry"));
+        QTRY_VERIFY(log->property("contentHeight").toReal() > shortLog);
+        QTRY_VERIFY(logAtEnd());
+        const auto appendShort = [&] {
+            const QStringList old = ui.backend->debugLogs();
+            click(ui.window, named(ui.root, "clearCacheButton"));
+            return QTest::qWaitFor([&] { return ui.backend->debugLogs() != old; }, 5000);
+        };
+        const qreal tallLog = log->property("contentHeight").toReal();
+        QVERIFY(appendShort());
+        QTRY_VERIFY(log->property("contentHeight").toReal() < tallLog);
+        QTRY_VERIFY(logAtEnd());
+        // ...unless scrolled away from it. A click in the text leaves the keys scrolling.
+        click(ui.window, log);
+        QVERIFY(text->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Home);
+        QCOMPARE(log->property("contentY").toReal(), 0.0);
+        pressKey(ui.window, Qt::Key_Down);
+        const qreal reading = log->property("contentY").toReal();
+        QVERIFY(reading > 0);
+        QVERIFY(appendShort());
+        settle(ui.window);
+        QCOMPARE(log->property("contentY").toReal(), reading);
+        pressKey(ui.window, Qt::Key_End);
+        QVERIFY(logAtEnd());
 
         // Tab reaches the buttons and Return presses them.
         auto *close = named(ui.root, "debugCloseButton");

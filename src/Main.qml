@@ -6378,7 +6378,7 @@ ApplicationWindow {
                     clip: true
                     boundsBehavior: Flickable.StopAtBounds
                     activeFocusOnTab: true
-                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                    ScrollBar.vertical: ScrollBar { id: debugLogBar; policy: ScrollBar.AsNeeded }
 
                     readonly property real maxY: Math.max(0, contentHeight - height)
                     // Stays on the newest entry as more arrive, until scrolled away from it.
@@ -6390,8 +6390,9 @@ ApplicationWindow {
                     function scrollTo(y: real) {
                         contentY = Math.max(0, Math.min(maxY, y))
                     }
-                    onContentYChanged: atNewest = contentY >= maxY - 2
-                    onMaxYChanged: if (atNewest) contentY = maxY
+                    // Not maxY: Flickable moves contentY for a shorter content before maxY updates.
+                    onContentYChanged: atNewest = contentY >= contentHeight - height - 2
+                    onMaxYChanged: if (atNewest || contentY > maxY) contentY = maxY
                     Keys.onUpPressed: scrollTo(contentY - 40)
                     Keys.onDownPressed: scrollTo(contentY + 40)
                     Keys.onPressed: event => {
@@ -6411,7 +6412,10 @@ ApplicationWindow {
 
                     TextEdit {
                         id: debugLogText
-                        width: debugLog.width - 10 // clear of the scroll bar
+                        objectName: "debugLogText"
+                        // Clear of the scroll bar, which is on the left in RTL.
+                        x: win.rightToLeft ? debugLogBar.width : 0
+                        width: debugLog.width - debugLogBar.width
                         readOnly: true
                         selectByMouse: true
                         textFormat: TextEdit.PlainText
