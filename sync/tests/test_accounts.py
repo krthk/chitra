@@ -631,6 +631,20 @@ class RemoveLibraryTests(AccountTestCase):
         self.assertEqual(self.stored(), stored)
         self.assertEqual(self.session_files(), [])  # signed out all the same
 
+    def test_keeping_the_library_calls_off_a_removal_that_failed(self) -> None:
+        stored = self.stored()
+        with patch.object(SyncDatabase, "clear_icloud_library", side_effect=sqlite3.OperationalError("locked")):
+            self.send("sign_out", remove_library=True)
+            self.assert_failure_reported()
+        self.srv._do_auth_login(BOB, "pw")
+        self.assertEqual(self.auth_states()[-1], "account_mismatch")
+        self.send("sign_out")  # Cancel: "keeps the old library"
+        self.srv.shutdown()
+        self.srv = self.make_server()
+        self.send("hello", id=1)
+        self.assertFalse(self.srv._clearing)
+        self.assertEqual(self.stored(), stored)
+
     def test_signing_in_fails_rather_than_leave_a_removal_pending(self) -> None:
         self.send("sign_out")
         marker = self.root / "library-removal"

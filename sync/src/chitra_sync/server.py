@@ -1685,6 +1685,11 @@ class SyncServer:
                 self._removal_marker.touch(mode=0o600)
             except OSError as exc:
                 unmarked = exc
+        else:  # keeping the library also calls off an earlier removal that failed
+            try:
+                self._removal_marker.unlink(missing_ok=True)
+            except OSError as exc:
+                log.append(f"Could not call off the library's removal: {exc}")
 
         successor = self._successor()
         for line in log:

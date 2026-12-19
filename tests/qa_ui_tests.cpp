@@ -1908,7 +1908,9 @@ private slots:
         auto *popup = ui.window->findChild<QObject *>("syncDetailsPopup");
         auto *dialog = ui.window->findChild<QObject *>("signOutDialog");
         QVERIFY(cloud && popup && dialog);
-        QCOMPARE(named(ui.root, "signOutLoader"), nullptr); // nothing loaded before first use
+        auto *loader = dialog->findChild<QObject *>("signOutLoader");
+        QVERIFY(loader);
+        QVERIFY(!loader->property("item").value<QObject *>()); // costs nothing before first use
 
         // Mouse: the account, then Sign Out…; Escape and Cancel leave everything as it was.
         for (const bool escape : {true, false}) {
