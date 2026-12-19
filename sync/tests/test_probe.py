@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import datetime as dt
+import importlib
+import importlib.metadata
 import io
 import json
 import tempfile
@@ -12,6 +14,7 @@ from unittest.mock import patch
 
 from pyicloud.exceptions import PyiCloudAPIResponseException, PyiCloudPCSTimeoutException
 
+import chitra_sync
 from chitra_sync import cli
 from chitra_sync.probe import run_probe
 from chitra_sync.redact import RedactingTextIO, redact_email, redact_text
@@ -444,6 +447,14 @@ class ProbeTests(unittest.TestCase):
         self.assertNotIn("LEAKED_STDOUT_TOKEN", captured_err.getvalue())
         self.assertNotIn("LEAKED_STDERR_COOKIE", captured_err.getvalue())
         self.assertIn("<redacted>", captured_err.getvalue())
+
+
+class VersionTests(unittest.TestCase):
+    def test_without_package_metadata_the_version_is_not_a_stale_number(self):
+        """A hard-coded fallback kept saying 0.1.0 through two later releases (#414)."""
+        self.addCleanup(importlib.reload, chitra_sync)
+        with patch("importlib.metadata.version", side_effect=importlib.metadata.PackageNotFoundError):
+            self.assertEqual(importlib.reload(chitra_sync).__version__, "unknown")
 
 
 if __name__ == "__main__":
