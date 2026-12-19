@@ -534,7 +534,7 @@ struct UiHarness {
     QQuickItem *root = nullptr;
     QString artifactPrefix;
     bool initialized = false;
-    bool icloudWrites = false;
+    bool icloudWrites = true; // the app's default; false writes writes = false to config.toml
     QByteArray configText; // written to config.toml before the backend starts
     bool demo = false;
     bool openSignIn = false;
@@ -603,8 +603,8 @@ struct UiHarness {
         options.syncExecutable = syncExecutable;
         options.autoStartICloud = autoStartICloud;
         options.configPath = dir.filePath("config/chitra/config.toml");
-        if (icloudWrites)
-            configText = "[icloud]\nwrites = true\n";
+        if (!icloudWrites)
+            configText += "\n[icloud]\nwrites = false\n";
         if (!configText.isEmpty()) {
             QDir().mkpath(QFileInfo(options.configPath).absolutePath());
             QFile config(options.configPath);
@@ -2358,7 +2358,6 @@ private slots:
     // remaining only where iCloud gave a believable date, and nothing in it can be changed.
     void recentlyDeletedRowShowsDeletedPhotosReadOnly() {
         UiHarness ui;
-        ui.icloudWrites = true;
         const QString script = ui.dir.filePath("favorite.py");
         QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
@@ -4044,17 +4043,18 @@ private slots:
         pressKey(ui.window, rtl ? Qt::Key_Left : Qt::Key_Right);
         auto *writes = named(ui.root, "settingToggle_icloud.writes");
         QTRY_VERIFY(writes->hasActiveFocus());
-        // Space turns it on and saves it; again turns it off, which is the default, so the
+        // Space turns it off and saves it; again turns it on, which is the default, so the
         // line goes. The bare shortcuts stay off while the sheet is open (S would hide the sidebar).
-        pressKey(ui.window, Qt::Key_Space);
-        QTRY_VERIFY(saved().contains("[icloud]\nwrites = true"));
-        QCOMPARE(settingValue("icloud.writes"), QVariant(true));
         QVERIFY(writes->property("on").toBool());
+        pressKey(ui.window, Qt::Key_Space);
+        QTRY_VERIFY(saved().contains("[icloud]\nwrites = false"));
+        QCOMPARE(settingValue("icloud.writes"), QVariant(false));
+        QVERIFY(!writes->property("on").toBool());
         pressChar(ui.window, 'S');
         QVERIFY(named(ui.root, "sidebar")->isVisible());
         pressKey(ui.window, Qt::Key_Space);
         QTRY_VERIFY(!saved().contains("writes"));
-        QCOMPARE(settingValue("icloud.writes"), QVariant(false));
+        QCOMPARE(settingValue("icloud.writes"), QVariant(true));
         QVERIFY(writes->hasActiveFocus()); // a change keeps the row and its focus
 
         // Storage, by mouse: prepare_previews applies at the next start and says so; the
@@ -4701,7 +4701,6 @@ private slots:
     // sidecar keeps the queue with chitra-sync's own SyncDatabase.
     void uploadDropPasteImportAndUndoInTheWindow() {
         UiHarness ui;
-        ui.icloudWrites = true;
         const QString script = ui.dir.filePath("upload.py");
         QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
@@ -4790,7 +4789,6 @@ private slots:
     // why it can't take photos while the drag is over it, and nothing is sent.
     void uploadDropOnASidebarAlbumAddsToItAndSharedAlbumsSayWhy() {
         UiHarness ui;
-        ui.icloudWrites = true;
         const QString script = ui.dir.filePath("upload.py");
         QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
@@ -4900,6 +4898,7 @@ private slots:
 
     void uploadDropWithWritesOffSaysWhyAndSendsNothing() {
         UiHarness ui;
+        ui.icloudWrites = false;
         const QString script = ui.dir.filePath("upload.py");
         QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
@@ -4929,6 +4928,7 @@ private slots:
 
     void favoriteSwitchOffHidesActionAndIgnoresShortcut() {
         UiHarness ui;
+        ui.icloudWrites = false;
         const QString script = ui.dir.filePath("favorite.py");
         // "../tests" also resolves from build/: makepkg maps __FILE__ to a path that doesn't exist.
         QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
@@ -4955,7 +4955,6 @@ private slots:
         QFETCH(QString, language);
         QFETCH(bool, light);
         UiHarness ui;
-        ui.icloudWrites = true;
         const QString script = ui.dir.filePath("favorite.py");
         QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
@@ -12693,7 +12692,6 @@ private slots:
         QFETCH(QString, language);
         QFETCH(bool, light);
         UiHarness ui;
-        ui.icloudWrites = true;
         const QString script = ui.dir.filePath("favorite.py");
         QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
@@ -12982,7 +12980,6 @@ private slots:
         QFETCH(QString, language);
         QFETCH(bool, light);
         UiHarness ui;
-        ui.icloudWrites = true;
         const QString script = ui.dir.filePath("favorite.py");
         QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
@@ -13453,7 +13450,6 @@ private slots:
         // Part A: Del blocked in Years & multi-select; Places viewer index/dimensions/drawer & history pruning.
         {
             UiHarness ui;
-            ui.icloudWrites = true;
             const QString script = ui.dir.filePath("favorite.py");
             QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
             QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
@@ -13578,7 +13574,6 @@ private slots:
         // Part B: Capability loss while dialog is open closes it; sidecar crash preserves SQLite state.
         {
             UiHarness ui;
-            ui.icloudWrites = true;
             const QString script = ui.dir.filePath("favorite.py");
             QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
             QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
@@ -13605,7 +13600,6 @@ private slots:
         // Part C: Sidecar crash during delete revokes capability, shows error, and preserves SQLite state.
         {
             UiHarness ui;
-            ui.icloudWrites = true;
             const QString script = ui.dir.filePath("favorite.py");
             QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
             QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));

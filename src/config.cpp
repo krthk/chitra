@@ -36,8 +36,9 @@ const QVector<Setting> &schema() {
         // Background preparation of small previews for uncached photos (Q22).
         {QStringLiteral("cache.prepare_previews"), Type::Bool, true, 0, nullptr, false,
          "Prepare small previews of photos that aren't cached yet, in the background."},
-        // The switch every iCloud write sits behind (F0.6). Off by default.
-        {QStringLiteral("icloud.writes"), Type::Bool, false, 0, "CHITRA_ICLOUD_WRITES", false,
+        // The switch every iCloud write sits behind (F0.6). On by default: turning it off
+        // makes Chitra read-only.
+        {QStringLiteral("icloud.writes"), Type::Bool, true, 0, "CHITRA_ICLOUD_WRITES", false,
          "Allow changes to iCloud: favoriting, moving a photo to Recently Deleted, and adding photos."},
         // Whether videos and Live Photos open without sound. The viewer's mute toggle still
         // wins for the rest of the session.
@@ -80,6 +81,7 @@ bool setByEnvironment(const Setting &setting) {
 namespace {
 
 const QString kName = QStringLiteral("config.toml");
+const QString kWrites = QStringLiteral("icloud.writes");
 
 QString fromStd(std::string_view s) {
     return QString::fromUtf8(s.data(), qsizetype(s.size()));
@@ -170,6 +172,8 @@ FileValues parseFile(const QString &text) {
         const QString table = fromStd(tableKey.str());
         const toml::table *t = tableNode.as_table();
         if (!t) {
+            if (table == u"icloud") // [[icloud]] and the like: writes may be in there
+                out.present.insert(kWrites);
             warn(tableKey, QStringLiteral("unknown setting %1, ignored").arg(table));
             continue;
         }
@@ -184,6 +188,8 @@ FileValues parseFile(const QString &text) {
             QString error;
             if (const auto v = validate(*setting, toVariant(node), &error))
                 out.valid.insert(id, *v);
+            else if (id == kWrites)
+                warn(key, error + QStringLiteral("; read as false until this is fixed"));
             else
                 warn(key, error + QStringLiteral("; using the default"));
         }
@@ -222,11 +228,19 @@ bool isDefault(const Setting &setting, const QVariant &value) {
 
 // Whether text, read back, gives id the value (null: the default). Every edit is checked
 // this way before it is saved, so an edit that wouldn't count is never saved or trusted.
+// What the file sets a setting to, before the environment. iCloud writes fail closed: a
+// file Chitra can't read, or a writes line it can't use, may have meant false. Only a
+// missing line means the default.
+QVariant fileValue(const FileValues &file, const Setting &setting) {
+    const bool unsure = setting.id == kWrites && (!file.readable || file.present.contains(setting.id));
+    return file.valid.value(setting.id, unsure ? QVariant(false) : setting.defaultValue);
+}
+
 bool holds(const QString &text, const QString &id, const QVariant &value) {
     const Setting *setting = find(id);
     const FileValues file = parseFile(text);
     const QVariant want = isDefault(*setting, value) ? setting->defaultValue : value;
-    return file.readable && file.valid.value(id, setting->defaultValue) == want;
+    return file.readable && fileValue(file, *setting) == want;
 }
 
 // Index in line of a toml++ column: 1-based, counted in code points.
@@ -273,7 +287,7 @@ Values resolve(const QString &text) {
     out.warnings = file.warnings;
     out.readFailed = !file.readable;
     for (const Setting &setting : schema()) {
-        QVariant value = file.valid.value(setting.id, setting.defaultValue);
+        QVariant value = fileValue(file, setting);
         if (setting.env && qEnvironmentVariableIsSet(setting.env)) {
             const QString env = qEnvironmentVariable(setting.env);
             if (setting.type == Type::Bool && !env.trimmed().isEmpty())
@@ -534,6 +548,8 @@ Values load(const QString &path, const QString &iniPath) {
                 out.values.insert(it.key(), isDefault(*setting, it.value()) ? setting->defaultValue : it.value());
         }
     }
+    if (!readError.isEmpty() && !setByEnvironment(*find(kWrites)))
+        out.values.insert(kWrites, false); // writes fail closed, as in fileValue()
     out.readFailed = !canSave;
     out.log = log;
     out.warnings = warnings + out.warnings;

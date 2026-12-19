@@ -179,7 +179,7 @@ semantics are Q32.
 
 **Signing in to a different Apple Account (#149).** ✅ **Decided (2026-12-13):** Show a warning and offer to clear the old library. Cancel keeps it, browsable offline. One library belongs to one account; a library that doesn't know its owner yet adopts the next account that signs in, without asking.
 
-**Q1. Write-back to iCloud?** ✅ **Decided:** Yes, for **favorite, hide, delete (to Recently Deleted, with restore) and upload**. If Apple's API breaks, disable it in a release or fix forward. All writes go behind the `icloud.writes` switch and capability flags. Album editing is a separate question (Q15).
+**Q1. Write-back to iCloud?** ✅ **Decided:** Yes, for **favorite, hide, delete (to Recently Deleted, with restore) and upload**. If Apple's API breaks, disable it in a release or fix forward. All writes go behind the `icloud.writes` switch and capability flags. **On by default (2026-12-18):** the switch starts on; `writes = false` makes Chitra read-only. Album editing is a separate question (Q15).
 
 **Q2. Which clouds?** ✅ **Decided:** iCloud only. Google Photos was of interest but is blocked by Google's API policy (parked as F3.9). No rclone, Takeout or Immich.
 

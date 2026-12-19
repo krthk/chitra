@@ -52,7 +52,7 @@ Item {
             "icloud.writes": {
                 section: "icloud",
                 title: qsTr("Allow changes to iCloud"),
-                help: qsTr("Favorite photos, move them to Recently Deleted and add new ones. Off by default.")
+                help: qsTr("Favorite photos, move them to Recently Deleted and add new ones.")
             },
             "viewer.videos_start_muted": {
                 section: "viewer",
