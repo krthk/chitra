@@ -136,6 +136,8 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(QString authState READ authState NOTIFY authChanged)
     Q_PROPERTY(QString authHint READ authHint NOTIFY authChanged)
     Q_PROPERTY(QString appleId READ appleId NOTIFY authChanged)
+    // How far authState "clearing_library" is, in percent.
+    Q_PROPERTY(int libraryRemovalPercent READ libraryRemovalPercent NOTIFY libraryRemovalChanged)
     Q_PROPERTY(QString syncPhase READ syncPhase NOTIFY syncChanged)
     Q_PROPERTY(int syncSynced READ syncSynced NOTIFY syncChanged)
     Q_PROPERTY(int syncTotal READ syncTotal NOTIFY syncChanged)
@@ -318,6 +320,7 @@ public:
     bool signInOnStart() const { return m_opts.openSignIn; }
     QString authHint() const { return m_authHint; }
     QString appleId() const { return m_appleId; }
+    int libraryRemovalPercent() const { return m_libraryRemovalPercent; }
     QString syncPhase() const { return m_syncPhase; }
     int syncSynced() const { return m_syncSynced; }
     int syncTotal() const { return m_syncTotal; }
@@ -493,7 +496,8 @@ public:
     Q_INVOKABLE void signIn(const QString &appleId, const QString &password);
     Q_INVOKABLE void submit2FA(const QString &code);
     Q_INVOKABLE void retryAuth();
-    Q_INVOKABLE void signOut();
+    // removeLibrary: nothing of the library stays on this computer. iCloud keeps all of it.
+    Q_INVOKABLE void signOut(bool removeLibrary = false);
     // Quit and start `chitra --demo`, or (from the demo) normal Chitra at its sign-in dialog.
     Q_INVOKABLE void exploreSampleLibrary();
     Q_INVOKABLE void leaveSampleLibrary();
@@ -530,6 +534,7 @@ signals:
     void selectionChanged();
     void accessibilityChanged();
     void authChanged();
+    void libraryRemovalChanged();
     // main() quits, then starts Chitra again with these arguments.
     void relaunchRequested(const QStringList &arguments);
     void capabilitiesChanged();
@@ -584,6 +589,7 @@ private:
 
     void initialize(bool autoStartICloud);
     void scheduleCatalogReload();
+    void setLibraryRemovalPercent(int percent);
     void onLibraryCleared();
     void reloadCatalog(ReloadKind kind = ReloadKind::Verify);
     void updateRecentCutoff();
@@ -819,6 +825,9 @@ private:
     QString m_authState = QStringLiteral("offline");
     QString m_authHint;
     QString m_appleId;
+    int m_libraryRemovalPercent = 0;
+    // Cache bytes the running Sign Out and Remove frees, for its closing notice; -1 without one.
+    qint64 m_removingBytes = -1;
     QString m_syncPhase = QStringLiteral("idle");
     int m_syncSynced = 0;
     int m_syncTotal = 0;

@@ -825,6 +825,15 @@ void Backend::attachSource(ICloudSource *source) {
 
     connect(source, &ICloudSource::authRequired, this, [this](const QString &state, const QString &hint) {
         const bool stateChanged = (m_authState != state);
+        if (stateChanged && state == QLatin1String("clearing_library"))
+            setLibraryRemovalPercent(0);
+        if (state != QLatin1String("clearing_library") && m_removingBytes >= 0) {
+            const qint64 freed = std::exchange(m_removingBytes, -1);
+            if (state == QLatin1String("needs_login"))
+                setNotice(freed > 0 ? tr("Library removed. %1 freed.").arg(QLocale().formattedDataSize(
+                                          freed, 1, QLocale::DataSizeTraditionalFormat))
+                                    : tr("Library removed from this computer."));
+        }
         m_authState = state;
         if (m_previews) {
             if (state == QLatin1String("authenticated"))
@@ -844,7 +853,10 @@ void Backend::attachSource(ICloudSource *source) {
             requestMissingAlbumCovers();
     });
 
+    connect(source, &ICloudSource::libraryRemovalProgress, this, &Backend::setLibraryRemovalPercent);
+
     connect(source, &ICloudSource::errorOccurred, this, [this, source](const QString &msg) {
+        m_removingBytes = -1; // the removal failed, if one was running
         appendDebugLog(QStringLiteral("Source error: %1").arg(msg));
         setError(msg);
         // Only a sidecar error event keeps its reason for retranslation; process failures don't.
@@ -4169,13 +4181,21 @@ void Backend::retryAuth() {
         m_icloudSource->resumeAuth(m_appleId);
 }
 
-void Backend::signOut() {
+void Backend::signOut(bool removeLibrary) {
     clearNotice();
-    appendDebugLog(QStringLiteral("Signing out of iCloud."));
+    appendDebugLog(removeLibrary ? QStringLiteral("Signing out of iCloud and removing the library from this computer.")
+                                 : QStringLiteral("Signing out of iCloud."));
+    if (removeLibrary) {
+        closeViewer();
+        setView(QStringLiteral("all")); // where its progress shows
+        m_removingBytes = qMax<qint64>(0, m_lastThumbBytes) + m_lastPreviewBytes + qMax<qint64>(0, m_lastOriginalsBytes);
+    } else if (m_wholeLibraryCount > 0 && m_authState != QLatin1String("account_mismatch")) {
+        setNotice(tr("Signed out. Your library is still here to browse offline."));
+    }
     m_appleId.clear();
     m_authHint.clear();
     if (m_icloudSource) {
-        m_icloudSource->signOut();
+        m_icloudSource->signOut(removeLibrary);
     } else {
         m_authState = QStringLiteral("needs_login");
         emit authChanged();
@@ -4222,6 +4242,13 @@ void Backend::applyHeldDeletions() {
 
 void Backend::ignoreHeldDeletions() {
     setHeldDeletions(m_heldDeletions, true);
+}
+
+void Backend::setLibraryRemovalPercent(int percent) {
+    if (m_libraryRemovalPercent == percent)
+        return;
+    m_libraryRemovalPercent = percent;
+    emit libraryRemovalChanged();
 }
 
 void Backend::onLibraryCleared() {

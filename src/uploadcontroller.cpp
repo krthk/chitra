@@ -184,6 +184,10 @@ int UploadController::failedCount() const {
     return int(m_items.size()) - pendingCount();
 }
 
+int UploadController::pastedCount() const {
+    return int(std::count_if(m_items.cbegin(), m_items.cend(), [this](const Item &i) { return isPasted(i.path); }));
+}
+
 bool UploadController::uploading() const {
     return std::any_of(m_items.cbegin(), m_items.cend(),
                        [](const Item &i) { return i.state == QLatin1String("uploading"); });

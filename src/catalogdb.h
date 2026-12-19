@@ -109,6 +109,8 @@ public:
     QString lookupCacheRelPath(const QString &cacheKey, CacheTier tier) const;
     bool hasCacheEntry(const QString &cacheKey, CacheTier tier) const;
     bool removeCacheEntry(const QString &cacheKey, CacheTier tier, const QString &expectedRelPath);
+    // Whether any photo still has this thumbnail. Reads the whole table: for rare checks only.
+    bool thumbnailInUse(const QString &cacheKey) const;
     bool touchCacheEntry(const QString &cacheKey, CacheTier tier, qint64 nowEpochMs);
     qint64 tierTotalBytes(CacheTier tier) const;
     qint64 tierTotalBytes(const QVector<CacheTier> &tiers) const;

@@ -78,6 +78,9 @@ VIEW_PRESETS: dict[str, dict] = {
     "preferences": {"keys": "Ctrl+,", "delay_ms": 1200, "info_open": False},
     # A sidebar view no key opens: "view" names it, and the library gets photos to show there.
     "deleted": {"keys": "", "delay_ms": 1400, "info_open": False, "view": "deleted", "recently_deleted": True},
+    # Popups no key opens: "open" is the objectName.
+    "icloud-menu": {"keys": "", "delay_ms": 1400, "info_open": False, "open": "syncDetailsPopup"},
+    "sign-out": {"keys": "", "delay_ms": 1400, "info_open": False, "open": "signOutDialog"},
 }
 
 # Days until iCloud removes each showcase photo in Recently Deleted; None is a photo iCloud
@@ -322,10 +325,10 @@ for line in sys.stdin:
     cmd = message.get("cmd")
     if cmd == "hello":
         can_write = message.get("icloud_writes") is True
-        emit({{"event": "hello", "id": message["id"], "protocol": 10, "ok": True}})
+        emit({{"event": "hello", "id": message["id"], "protocol": 11, "ok": True}})
         announce_held()
     elif cmd == "auth_resume":
-        emit({{"event": "auth_state", "state": auth_state}})
+        emit({{"event": "auth_state", "state": auth_state, "apple_id": "you@example.com"}})
         allowed = can_write and auth_state == "authenticated"
         emit({{"event": "capabilities", "canFavorite": allowed, "canDelete": allowed}})
     elif cmd in ("sync", "sync_start"):
@@ -394,6 +397,12 @@ for line in sys.stdin:
     elif cmd == "sign_out":
         auth_state = "needs_login"
         can_write = False
+        if message.get("remove_library") and db is not None:  # rows only: the profile is disposable
+            emit({{"event": "auth_state", "state": "clearing_library"}})
+            with sqlite3.connect(db) as conn:
+                for table in ("upload_queue", "assets", "masters", "albums"):
+                    conn.execute("DELETE FROM " + table)
+            emit({{"event": "library_cleared"}})
         emit({{"event": "auth_state", "state": "needs_login"}})
         emit({{"event": "capabilities", "canFavorite": False, "canDelete": False}})
     elif cmd == "shutdown":
@@ -818,6 +827,8 @@ def capture_shot(
             env["OMARCHY_LOOK_KEYS"] = actual_keys
         if preset.get("view"):
             env["CHITRA_LOOK_VIEW"] = preset["view"]
+        if preset.get("open"):
+            env["CHITRA_LOOK_OPEN"] = preset["open"]
         proc = subprocess.run([str(binary)], env=env, capture_output=True, text=True, timeout=45)
         if proc.returncode != 0:
             raise RuntimeError(f"chitra exited {proc.returncode}:\n{proc.stderr}")

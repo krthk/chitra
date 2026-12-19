@@ -247,12 +247,16 @@ void ICloudSource::submit2FA(const QString &code) {
     });
 }
 
-void ICloudSource::signOut() {
-    if (isRunning())
-        sendCommand(QStringLiteral("sign_out"));
+void ICloudSource::signOut(bool removeLibrary) {
+    // A stopped sidecar left its session on disk: only a running one deletes it.
+    start(false);
+    // It may still be starting; what it is sent waits for it.
+    const bool reached = m_process.state() != QProcess::NotRunning;
+    sendCommand(QStringLiteral("sign_out"),
+                removeLibrary ? QJsonObject{{QStringLiteral("remove_library"), true}} : QJsonObject{});
     m_appleId.clear();
     clearAuthHint();
-    m_authState = QStringLiteral("needs_login");
+    m_authState = removeLibrary && reached ? QStringLiteral("clearing_library") : QStringLiteral("needs_login");
     emit authRequired(m_authState, m_authHint);
     // The sidecar drops everything it was asked for.
     emit workStopped();
@@ -528,6 +532,11 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
         return;
     }
 
+    if (event == QLatin1String("library_removal")) {
+        emit libraryRemovalProgress(qBound(0, obj.value(QStringLiteral("percent")).toInt(), 100));
+        return;
+    }
+
     if (event == QLatin1String("deletions_held")) {
         emit deletionsHeld(qMax(0, obj.value(QStringLiteral("count")).toInt()),
                            obj.value(QStringLiteral("revision")).toInt(),
@@ -631,6 +640,8 @@ QString ICloudSource::localizedAuthHint(const QString &hintCode, const QString &
 }
 
 QString ICloudSource::localizedError(const QString &reason, const QString &fallback) {
+    if (reason == QLatin1String("remove_library"))
+        return tr("Could not remove the whole library from this computer. Chitra tries again the next time it starts.");
     if (reason == QLatin1String("account_locked"))
         return tr("This Apple Account is locked. Unlock it at iforgot.apple.com, then try again.");
     if (reason == QLatin1String("security_keys_unsupported"))

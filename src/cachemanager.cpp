@@ -211,7 +211,17 @@ QString CacheManager::ensurePreview(const QString &cacheKey, const QString &thum
     QBuffer buffer(&bytes);
     if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "JPEG", 60))
         return {};
-    return storeBytes(cacheKey, CacheTier::Preview, QStringLiteral("jpg"), bytes);
+    const QString saved = storeBytes(cacheKey, CacheTier::Preview, QStringLiteral("jpg"), bytes);
+    // The sidecar may be removing the library. It deletes the rows, then the files, previews
+    // last: one saved too late for it to see finds its own file gone. The thumbnail cap
+    // deletes that file too, but the photo is still in the catalog then and needs its preview.
+    if (!saved.isEmpty() && !QFileInfo::exists(thumbnailPath) && !m_db->thumbnailInUse(cacheKey)) {
+        m_db->removeCacheEntry(cacheKey, CacheTier::Preview,
+                               shardedRelPath(CacheTier::Preview, cacheKey, QStringLiteral("jpg")));
+        QFile::remove(saved);
+        return {};
+    }
+    return saved;
 }
 
 namespace {

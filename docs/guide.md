@@ -77,6 +77,23 @@ background polling. The sidebar's iCloud menu offers **Check now** and
 across restarts; photos you open can still download. Connection and sign-in problems
 show a prominent recovery action in the same menu.
 
+**Sign Out…** is in that menu too. Chitra asks what to do with the library on this
+computer:
+
+- **Keep it** (the default): you can go on browsing it offline, and so can anyone else who
+  uses this computer account. Waiting uploads continue when you sign in again.
+- **Remove it**: deletes the downloaded photos and videos, thumbnails, the catalog and its
+  backups, and cancels waiting uploads. Photos in iCloud, photos you exported, the original
+  files you picked for upload and your settings are not touched. Signing in again downloads
+  the library.
+
+Copies you made with **Open with…** stay until a day after they were last changed, since
+the other app may still be editing them.
+
+If you kept the library, the menu offers **Remove Library from This Computer…** while you
+are signed out. If Chitra closes before a removal is done, it finishes the next time it
+starts.
+
 Chitra caches thumbnails and downloads full-size media on demand. Automatic cache
 limits adapt to disk space; adjust them in Preferences (`Ctrl+,`). Cached photos stay
 available offline.
@@ -230,8 +247,8 @@ without notice, so keep an independent backup of your photos.
   saved there too.
 - Photos and metadata are stored **unencrypted** in `~/.cache/chitra` and
   `~/.local/share/chitra`.
-- Signing out removes the local session and saved Apple ID while preserving cached
-  photos for offline browsing.
+- Signing out removes the local session and saved Apple ID. It keeps the library for
+  offline browsing unless you choose [Remove it](#syncing-with-icloud).
 
 Report vulnerabilities privately using [SECURITY.md](../SECURITY.md). Before sharing
 logs or screenshots, remove account identifiers, personal photos, filenames, album
@@ -239,8 +256,8 @@ names and locations. Never share session files.
 
 ## Troubleshooting and feedback
 
-In the app, open **Diagnostics & Cache** (`D`) to inspect cache usage, copy redacted
-diagnostics for a bug report, or sign out.
+In the app, open **Diagnostics & Cache** (`D`) to inspect cache usage or copy redacted
+diagnostics for a bug report.
 
 Useful CLI commands:
 

@@ -1153,6 +1153,19 @@ bool CatalogDb::removeCacheEntry(const QString &cacheKey, CacheTier tier, const 
     return ok;
 }
 
+bool CatalogDb::thumbnailInUse(const QString &cacheKey) const {
+    QMutexLocker locker(&m_mutex);
+    sqlite3_stmt *stmt = nullptr;
+    if (!m_db || sqlite3_prepare_v2(m_db, "SELECT 1 FROM masters WHERE thumb_checksum = ?1 LIMIT 1;",
+                                    -1, &stmt, nullptr) != SQLITE_OK)
+        return true; // unknown: callers delete what isn't
+    const QByteArray key = cacheKey.toUtf8();
+    sqlite3_bind_text(stmt, 1, key.constData(), key.size(), SQLITE_TRANSIENT);
+    const bool inUse = sqlite3_step(stmt) != SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    return inUse;
+}
+
 QString CatalogDb::lookupCacheRelPath(const QString &cacheKey, CacheTier tier) const {
     QMutexLocker locker(&m_mutex);
     if (!m_db)

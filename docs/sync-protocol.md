@@ -1,4 +1,4 @@
-# Sync Protocol v10 (`chitra` ↔ `chitra-sync`)
+# Sync Protocol v11 (`chitra` ↔ `chitra-sync`)
 
 The contract between the UI process (`chitra`, `src/syncbridge.cpp`) and the sidecar
 (`chitra-sync serve`, `sync/src/chitra_sync/server.py`). The UI never talks to Apple;
@@ -29,6 +29,7 @@ the sidecar's scale behaviour are in [architecture.md §6](architecture.md#6-sid
 | 8 | `upload`, `upload_release`, `upload_retry`, `upload_discard`; `upload_queued`, `upload_state`; `canUpload` capability |
 | 9 | `libraries_open` |
 | 10 | `deletions_apply`; `deletions_held` |
+| 11 | `sign_out.remove_library`; `library_removal` |
 
 Versions only **add** commands, events and fields. Both ends ignore events, commands'
 extra fields and event fields they don't know, so either side can be older:
@@ -41,7 +42,7 @@ extra fields and event fields they don't know, so either side can be older:
 
 A change that would break an older peer (renaming or removing anything, changing a
 field's meaning) needs a new major design, not a version bump. Any change here must also
-update both ends' contract tests: `AccountMismatchTests` in `sync/tests/test_accounts.py`, `FavoriteWritesTests` in `sync/tests/test_writes.py`, `UploadQueueTests` in `sync/tests/test_uploads.py`, `DecisionTests` in `sync/tests/test_mass_delete.py`, `SyncProtocolV2Tests` and `SyncPauseTests` in
+update both ends' contract tests: `AccountMismatchTests` and `RemoveLibraryTests` in `sync/tests/test_accounts.py`, `FavoriteWritesTests` in `sync/tests/test_writes.py`, `UploadQueueTests` in `sync/tests/test_uploads.py`, `DecisionTests` in `sync/tests/test_mass_delete.py`, `SyncProtocolV2Tests` and `SyncPauseTests` in
 `sync/tests/test_server.py`, and `syncProtocolV2CapabilitiesComeFromTheSidecar`,
 `pauseSyncStopsCatalogSyncAndSurvivesRestart`, `pausedFocusOpensTheLibrariesButNeverSyncs`, `heldDeletionsAreAskedAboutUntilDecided` and `uploadsShowAtOnceWaitForUndoAndRetryFailures` in
 `tests/chitra_tests.cpp`, and `favoritePhotoAndVideoWriteAndRollback`, `otherAccountKeepsOrClearsTheLibrary`
@@ -84,7 +85,7 @@ returns; pending lookups are coalesced rather than spawning unbounded workers.
 | `auth_resume` | `apple_id` (optional; else the one saved by the last sign-in) | Reuse the cached trusted session. Never prompts or sends a password. `offline` when iCloud can't be reached, `session_expired` when it refuses the session. While `offline`, window focus and `R` send it again; nothing retries on its own |
 | `auth_login` | `apple_id`, `password` | SRP login. The password lives in memory only and is never logged |
 | `auth_2fa` | `code` | Submit the 6-digit code and trust the session |
-| `sign_out` | — | Stop all work, drop the session cookies and saved Apple ID, then `sync_progress` `idle` and `auth_state` `needs_login`. Queued downloads are dropped without an `asset_failed` each. A request that is still running is not waited for; its result is discarded. Never touches the catalog or cache |
+| `sign_out` | `remove_library` (bool, v11, optional) | Stop all work, drop the session cookies and saved Apple ID, then `sync_progress` `idle` and `auth_state` `needs_login`. Queued downloads are dropped without an `asset_failed` each. A request that is still running is not waited for; its result is discarded. Touches the catalog and cache only with `remove_library`, see [Removing the library](#removing-the-library-v11) |
 | `clear_library` | — | v6. Answers `account_mismatch`: replace the old account's library with the new account's. See below. Ignored in any other state |
 | `sync_start` | `mode`: `incremental` \| `full` | Start a sync unless one is running; ignored while signed out. One that arrives while a stopped sync winds down runs right after it |
 | `sync_stop` | — | v3. Stop the running sync at its next checkpoint (an interrupted crawl resumes from there on the next `sync_start`), then `sync_progress` `idle`. Drops a `sync_start` queued behind an earlier stop. Downloads are unaffected. A no-op when nothing runs |
@@ -147,13 +148,14 @@ requests, and stops requesting further batches while hidden, paused or offline.
 | `sync_progress` | `zone`, `synced`, `total`, `phase`: `crawl` \| `changes` \| `albums` \| `idle` | Status-bar progress, throttled. `idle` ends a sync, including one that failed |
 | `catalog_batch` | `inserted`, `updated`, `deleted` | Committed catalog changes: a reload signal, coalesced to at most one per second (architecture.md §6). With `deleted` > 0 the UI rereads the whole view, since a new row may reuse a deleted row's rowid |
 | `deletions_held` | `count`, `revision` (int), `notify` (bool) | v10. The mass-delete guard holds `count` deletions; 0 when none are left. `revision` names exactly this set and is another one after any change. With `notify` the UI asks the user, even after Ignore: sent so after `hello`, when deletions joined the set, and when `deletions_apply` was refused or cut short. Without it the set shrank |
-| `library_cleared` | — | v6. Every iCloud row and cached file of the old account is gone; drop what is in memory and reload. Sent before `authenticated` |
+| `library_cleared` | — | v6. Every iCloud row is gone; drop what is in memory and reload. When switching accounts the cached files are gone too, and `authenticated` follows; when removing the library the files follow |
+| `library_removal` | `percent` (int) | v11. How much of the cached files `clear_library` or `sign_out` with `remove_library` has deleted |
 | `albums_updated` | — | Album metadata or membership changed. Initial/full sync publishes user album/folder and Shared Album titles before photo crawling; counts, members and covers may still be incomplete |
 | `asset_ready` | `source_id`, `asset_id`, `tier`, `cache_key`, `rel_path` | A download is in the cache at `rel_path` (relative to the cache root; the UI rejects paths that escape it) |
 | `asset_progress` | `asset_id`, `tier`, `received`, `total` | Byte progress of a large download, throttled |
 | `asset_failed` | `source_id`, `asset_id`, `tier`, `reason` | A download gave up; `reason` is redacted, user-readable text |
 | `shutdown` | `id`, `ok` | Reply to `shutdown` |
-| `error` | `id` (optional), `code`, `message`, `reason` (optional) | `code` is one of `auth`, `network`, `protocol` (unparseable line), `unknown_cmd`, `schema_error`, `schema_too_new`, `schema_migration_failed`, `clear_library` (v6). Schema errors are sent before the sidecar exits with status 3. `message` is redacted. When `reason` is one of `account_locked`, `security_keys_unsupported`, `photos_not_enabled`, `icloud_unreachable`, `invalid_credentials`, `legacy_2sa_unsupported` or `invalid_2fa_code`, the UI translates it locally and falls back to `message` otherwise |
+| `error` | `id` (optional), `code`, `message`, `reason` (optional) | `code` is one of `auth`, `network`, `protocol` (unparseable line), `unknown_cmd`, `schema_error`, `schema_too_new`, `schema_migration_failed`, `clear_library` (v6). Schema errors are sent before the sidecar exits with status 3. `message` is redacted. When `reason` is one of `account_locked`, `security_keys_unsupported`, `photos_not_enabled`, `icloud_unreachable`, `invalid_credentials`, `legacy_2sa_unsupported`, `invalid_2fa_code` or `remove_library` (v11), the UI translates it locally and falls back to `message` otherwise |
 
 ## One account per library (v6)
 
@@ -167,12 +169,32 @@ written. A library without an owner adopts the account; another owner gives
   offline. Its owner can sign back in and carry on.
 - `clear_library`: `auth_state` `clearing_library`, then the sidecar deletes the rows of
   `icloud` and `icloud_shared` in short transactions and every cached file the catalog no
-  longer lists, sends `library_cleared`, records the new owner and sends `authenticated`.
-  iCloud is never touched.
+  longer lists, sends `library_cleared`, deletes the catalog's backups, compacts the
+  database, records the new owner and sends `authenticated`. iCloud is never touched.
 
 The owner changes last and the sync positions go first. So after a crash, `sign_out` or an
 `error` halfway, the library still belongs to the old account: the question is asked again,
 and the old owner signing back in gets a full crawl.
+
+## Removing the library (v11)
+
+`sign_out` with `remove_library: true` signs out and then leaves nothing of the library in
+Chitra's folders. It works in any state, so the UI also sends it when already signed out, to
+remove a library an earlier sign-out kept:
+
+1. `auth_state` `clearing_library`. Sign-in commands are ignored until the end.
+2. The catalog rows and the upload queue go, then `library_cleared`.
+3. The cached files and the images pasted for upload go, with `library_removal` progress.
+4. The library's owner is forgotten, the catalog's backups are deleted and the database is
+   compacted, so deleted rows can't be read from the file.
+5. `auth_state` `needs_login`.
+
+A file named `library-removal` next to the catalog exists from the command until step 5.
+When the sidecar finds it at `hello` (Chitra quit or crashed halfway), it starts again at
+step 1. A failure sends `error` with code `clear_library` and reason `remove_library`, then
+`needs_login`, and leaves the file for the next start. A plain `sign_out` deletes it, and signing in deletes it or fails: a
+library someone went on using is never removed. If the file can't be created, nothing is
+removed and the `error` has no `reason`: nothing will try again.
 
 ## Capabilities (v2)
 

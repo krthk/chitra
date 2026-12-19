@@ -1444,6 +1444,57 @@ for line in sys.stdin:
     return file;
 }
 
+// A sidecar that signs out (v11). Removing the library deletes its rows, reports 40 percent and
+// then waits until `finish` exists next to it.
+static QString signOutSidecar(const QString &directory, const QString &state = QStringLiteral("authenticated")) {
+    const QString file = QDir(directory).filePath("sign-out.py");
+    const QByteArray script = R"PY(#!/usr/bin/env python3
+import json, sqlite3, sys, time
+from pathlib import Path
+db = sys.argv[sys.argv.index('--db') + 1]
+log = Path(sys.argv[0]).with_suffix('.commands')
+finish = Path(sys.argv[0]).with_name('finish')
+def emit(event, **fields):
+    print(json.dumps({'event': event, **fields}), flush=True)
+def auth(state, apple_id=''):
+    emit('auth_state', state=state, apple_id=apple_id)
+for line in sys.stdin:
+    msg = json.loads(line)
+    cmd = msg.get('cmd')
+    with log.open('a') as out:
+        out.write(cmd + (' remove' if msg.get('remove_library') else '') + '\n')
+    if cmd == 'hello':
+        emit('hello', id=msg.get('id'), ok=True, protocol=11)
+    elif cmd == 'auth_resume':
+        auth('@STATE@', 'qa@example.com')
+    elif cmd == 'sign_out' and msg.get('remove_library'):
+        auth('clearing_library')
+        with sqlite3.connect(db) as catalog:
+            for table in ('upload_queue', 'assets', 'masters', 'albums'):
+                catalog.execute('DELETE FROM ' + table)
+        emit('library_cleared')
+        emit('library_removal', percent=40)
+        while not finish.exists():
+            time.sleep(0.02)
+        if finish.read_text() == 'fail':
+            emit('error', code='clear_library', reason='remove_library', message='disk trouble')
+        auth('needs_login')
+    elif cmd == 'sign_out':
+        auth('needs_login')
+    elif cmd == 'shutdown':
+        break
+)PY";
+    if (!writeFile(file, QByteArray(script).replace("@STATE@", state.toUtf8()))
+        || !QFile::setPermissions(file, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner))
+        return {};
+    return file;
+}
+
+static int sentToSignOutSidecar(const QTemporaryDir &dir, const QByteArray &command) {
+    QFile log(dir.filePath("sign-out.commands"));
+    return log.open(QIODevice::ReadOnly) ? int(log.readAll().split('\n').count(command)) : 0;
+}
+
 // F1.18 slideshow fixture: six iCloud photos on one day, newest first. s2's display image is
 // corrupt, s3 is a video whose still is blue, s4 a Live Photo with its clip on disk, and s5
 // wraps round to s0. Each photo is 1-coloured, so a pixel names it. The interval is long
@@ -1833,6 +1884,231 @@ private slots:
         QTRY_COMPARE(ui.backend->authState(), QString("session_expired"));
         settle(ui.window);
         QVERIFY(!dialog->property("opened").toBool());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void signOutAsksAboutTheLibrary_data() { scrubberViewportAndReflow_data(); }
+
+    // Sign Out is in the cloud's popover. It asks first, an absent-minded Return keeps the
+    // library, and a library kept can still be removed later from the same place.
+    void signOutAsksAboutTheLibrary() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        QTemporaryDir script;
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("sign-out-" + QString::fromLatin1(QTest::currentDataTag()), language, light,
+                        seedICloudLibrary, signOutSidecar(script.path()), true));
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0"));
+        auto *cloud = named(ui.root, "syncStatusButton");
+        auto *popup = ui.window->findChild<QObject *>("syncDetailsPopup");
+        auto *dialog = ui.window->findChild<QObject *>("signOutDialog");
+        QVERIFY(cloud && popup && dialog);
+        auto *loader = dialog->findChild<QObject *>("signOutLoader");
+        QVERIFY(loader);
+        QVERIFY(!loader->property("item").value<QObject *>()); // costs nothing before first use
+
+        // Mouse: the account, then Sign Out…; Escape and Cancel leave everything as it was.
+        for (const bool escape : {true, false}) {
+            click(ui.window, cloud);
+            QTRY_VERIFY(popup->property("opened").toBool());
+            auto *account = popup->findChild<QQuickItem *>("syncAccountLabel");
+            QVERIFY(account && account->isVisible());
+            QCOMPARE(account->property("text").toString(), QString("qa@example.com"));
+            QVERIFY(!popup->findChild<QQuickItem *>("removeLibraryAction")->isVisible());
+            if (escape) {
+                QTest::qWait(250); // the popup's fade, for the picture
+                QVERIFY(ui.snapshot("popover"));
+            }
+            click(ui.window, popup->findChild<QQuickItem *>("signOutAction"));
+            QTRY_VERIFY(dialog->property("opened").toBool());
+            auto *keep = named(ui.root, "keepLibraryChoice");
+            QVERIFY(keep);
+            QTRY_VERIFY(keep->hasActiveFocus());
+            QVERIFY(keep->property("chosen").toBool());
+            if (escape) {
+                QVERIFY(ui.snapshot("dialog"));
+                pressKey(ui.window, Qt::Key_Down); // the next time starts from Keep again
+                QVERIFY(named(ui.root, "removeLibraryChoice")->property("chosen").toBool());
+                pressKey(ui.window, Qt::Key_Escape);
+            } else {
+                click(ui.window, named(ui.root, "signOutCancelButton"));
+            }
+            QTRY_VERIFY(!dialog->property("visible").toBool());
+            QCOMPARE(ui.backend->authState(), QString("authenticated"));
+            QVERIFY(!cloud->hasActiveFocus()); // no ring after a mouse
+        }
+
+        // Keyboard: End reaches Sign Out, and Return on the dialog keeps the library.
+        cloud->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(popup->property("opened").toBool());
+        pressKey(ui.window, Qt::Key_End);
+        QTRY_VERIFY(popup->findChild<QQuickItem *>("signOutAction")->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QTRY_VERIFY(named(ui.root, "keepLibraryChoice")->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE(ui.backend->authState(), QString("needs_login"));
+        QTRY_COMPARE(sentToSignOutSidecar(script, "sign_out"), 1);
+        QCOMPARE(ui.backend->totalCount(), 648);
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0"));
+        QVERIFY(!ui.backend->noticeMessage().isEmpty());
+
+        // Later: Remove Library…, with Cancel as the default.
+        for (const bool remove : {false, true}) {
+            click(ui.window, cloud);
+            QTRY_VERIFY(popup->property("opened").toBool());
+            QVERIFY(!popup->findChild<QQuickItem *>("signOutAction")->isVisible());
+            QVERIFY(!popup->findChild<QQuickItem *>("syncAccountLabel")->isVisible());
+            click(ui.window, popup->findChild<QQuickItem *>("removeLibraryAction"));
+            QTRY_VERIFY(dialog->property("opened").toBool());
+            QVERIFY(!named(ui.root, "keepLibraryChoice")->isVisible());
+            QTRY_VERIFY(named(ui.root, "signOutCancelButton")->hasActiveFocus());
+            if (remove) {
+                QVERIFY(ui.snapshot("remove-later"));
+                click(ui.window, named(ui.root, "removeLibraryButton"));
+            } else {
+                pressKey(ui.window, Qt::Key_Return);
+            }
+            QTRY_VERIFY(!dialog->property("visible").toBool());
+            QCOMPARE(ui.backend->authState(), QString(remove ? "clearing_library" : "needs_login"));
+        }
+        QTRY_COMPARE(sentToSignOutSidecar(script, "sign_out remove"), 1);
+        QVERIFY(writeFile(script.filePath("finish"), {}));
+        QTRY_COMPARE(ui.backend->authState(), QString("needs_login"));
+        QTRY_COMPARE(ui.backend->totalCount(), 0);
+        click(ui.window, cloud);
+        QTRY_VERIFY(popup->property("opened").toBool());
+        QVERIFY(!popup->findChild<QQuickItem *>("removeLibraryAction")->isVisible());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void signOutAndRemoveTheLibrary_data() {
+        QTest::addColumn<bool>("failing");
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("light");
+        QTest::newRow("dark-en") << false << "en" << false;
+        QTest::newRow("light-ar-rtl") << false << "ar" << true;
+        QTest::newRow("failing") << true << "en" << false;
+    }
+
+    // With uploads waiting, one of them pasted and so maybe the only copy, the dialog says what
+    // each answer does to them. Removing hides the photos at once and ends on the start screen.
+    void signOutAndRemoveTheLibrary() {
+        QFETCH(bool, failing);
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        QTemporaryDir script;
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        const auto seed = [](const QString &dataDir, const QString &rootDir) {
+            return seedICloudLibrary(dataDir, rootDir) && QDir(rootDir).mkpath("cache/originals/aa/bb")
+                && writeFile(QDir(rootDir).filePath("cache/originals/aa/bb/photo.jpg"), QByteArray(3 * 1024 * 1024, 'x'))
+                && execCatalog(dataDir, "INSERT INTO cache_entries (cache_key, tier, rel_path, size_bytes, last_access_epoch_ms)"
+                                        " VALUES ('photo', 'original', 'originals/aa/bb/photo.jpg', 3145728, 1);")
+                && execCatalog(dataDir, "INSERT INTO upload_queue (upload_id, path, state, created_ms) VALUES"
+                                        " (1, '/nowhere/a.jpg', 'queued', 1), (2, '/nowhere/b.jpg', 'failed', 1), (3, '"
+                                            + QDir(dataDir).filePath("pasted/Pasted image.png").toUtf8() + "', 'queued', 1);");
+        };
+        // An expired session can sign out too.
+        QVERIFY(ui.init("sign-out-remove-" + QString::fromLatin1(QTest::currentDataTag()), language, light, seed,
+                        signOutSidecar(script.path(), "session_expired"), true));
+        QTRY_COMPARE(ui.backend->authState(), QString("session_expired"));
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0"));
+        auto *uploads = ui.backend->property("uploads").value<QObject *>();
+        QVERIFY(uploads);
+        QTRY_COMPARE(uploads->property("pendingCount").toInt(), 2);
+        QCOMPARE(uploads->property("pastedCount").toInt(), 1);
+
+        auto *cloud = named(ui.root, "syncStatusButton");
+        auto *popup = ui.window->findChild<QObject *>("syncDetailsPopup");
+        auto *dialog = ui.window->findChild<QObject *>("signOutDialog");
+        ui.window->resize(720, 480); // the smallest window, with the most text
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(720, 480));
+        settle(ui.window);
+        click(ui.window, cloud);
+        QTRY_VERIFY(popup->property("opened").toBool());
+        click(ui.window, popup->findChild<QQuickItem *>("signOutAction"));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        auto *keep = named(ui.root, "keepLibraryChoice");
+        auto *remove = named(ui.root, "removeLibraryChoice");
+        auto *confirm = named(ui.root, "signOutConfirmButton");
+        QVERIFY(keep && remove && confirm);
+        QCOMPARE(keep->property("warnings").toStringList().size(), 1);
+        QCOMPARE(remove->property("warnings").toStringList().size(), 2);
+        if (language == "en") {
+            QVERIFY(keep->property("warnings").toStringList().at(0).startsWith("2 photos"));
+            QVERIFY(remove->property("warnings").toStringList().at(0).startsWith("3 photos"));
+            QVERIFY(remove->property("warnings").toStringList().at(1).startsWith("1 was pasted"));
+        }
+        const QRectF window = ui.root->boundingRect();
+        auto *frame = qvariant_cast<QQuickItem *>(dialog->property("background"));
+        QVERIFY(window.adjusted(20, 20, -20, -20).contains(frame->mapRectToItem(ui.root, frame->boundingRect())));
+
+        QTRY_VERIFY(keep->hasActiveFocus());
+        const QString plain = confirm->property("text").toString();
+        pressKey(ui.window, Qt::Key_Down);
+        QTRY_VERIFY(remove->hasActiveFocus());
+        QVERIFY(confirm->property("text").toString() != plain);
+        QVERIFY(ui.snapshot("dialog-minimum"));
+        // Even where the dialog has to scroll, the answer chosen and the buttons are whole.
+        const auto visibleIn = [&](QQuickItem *item, QQuickItem *area) {
+            return area->mapRectToItem(ui.root, area->boundingRect()).adjusted(-1, -1, 1, 1)
+                .contains(item->mapRectToItem(ui.root, item->boundingRect()));
+        };
+        QTRY_VERIFY(visibleIn(remove, named(ui.root, "signOutScroller")));
+        QVERIFY(visibleIn(confirm, frame));
+        pressKey(ui.window, Qt::Key_Tab);
+        pressKey(ui.window, Qt::Key_Tab);
+        QTRY_VERIFY(confirm->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return);
+
+        QTRY_COMPARE(ui.backend->libraryRemovalPercent(), 40);
+        QCOMPARE(sentToSignOutSidecar(script, "sign_out remove"), 1);
+        auto *progress = named(ui.root, "libraryRemovalState");
+        QVERIFY(progress && progress->isVisible());
+        QTRY_COMPARE(ui.backend->totalCount(), 0);
+        QVERIFY(!named(ui.root, "emptyState")->isVisible());
+        QVERIFY(!named(ui.root, "sidebarSignInButton")->isVisible());
+        QCOMPARE(uploads->property("pendingCount").toInt(), 0);
+        ui.window->resize(1120, 740);
+        QTRY_COMPARE(ui.root->width(), 1120.0);
+        settle(ui.window);
+        QVERIFY(ui.snapshot("removing"));
+        // The progress stays in view whatever is picked meanwhile, Places included.
+        pressChar(ui.window, 'P');
+        QCOMPARE(ui.backend->activeView(), QString("map"));
+        settle(ui.window);
+        QVERIFY(progress->isVisible());
+        ui.backend->setView("all");
+        if (failing) {
+            QVERIFY(writeFile(script.filePath("finish"), "fail"));
+            QTRY_COMPARE(ui.backend->authState(), QString("needs_login"));
+            QCOMPARE(ui.backend->errorMessage(),
+                     QCoreApplication::translate("chitra::ICloudSource", "Could not remove the whole library from this computer."
+                                                 " Chitra tries again the next time it starts."));
+            QVERIFY(ui.backend->noticeMessage().isEmpty()); // never "Library removed"
+            QVERIFY(!progress->isVisible());
+            QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+            return;
+        }
+        QVERIFY(writeFile(script.filePath("finish"), {}));
+        QTRY_COMPARE(ui.backend->authState(), QString("needs_login"));
+        QTRY_VERIFY(named(ui.root, "emptySignInButton")->isVisible());
+        QVERIFY(!progress->isVisible());
+        if (language == "en")
+            QCOMPARE(ui.backend->noticeMessage(), QString("Library removed. 3.5 MB freed.")); // and its thumbnails
+        QVERIFY(!ui.backend->noticeMessage().isEmpty());
+        QVERIFY(ui.backend->errorMessage().isEmpty());
+        QVERIFY(ui.snapshot("removed"));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
@@ -2590,7 +2866,7 @@ private slots:
             QTRY_VERIFY(popup->property("opened").toBool());
             if (closeKey == Qt::Key_Tab) {
                 pressKey(ui.window, Qt::Key_End);
-                QTRY_VERIFY(popup->findChild<QQuickItem *>("syncUpdatesAction")->hasActiveFocus());
+                QTRY_VERIFY(popup->findChild<QQuickItem *>("signOutAction")->hasActiveFocus());
             }
             pressKey(ui.window, closeKey);
             QTRY_VERIFY(!popup->property("visible").toBool());
@@ -3649,6 +3925,16 @@ private slots:
         auto *menu = ui.window->findChild<QObject *>("applicationMenu");
         QVERIFY(button && menu);
         QVERIFY(inViewport(button, ui.root));
+        // Its highlight hugs the label, which starts at the edge of the sidebar's rows.
+        auto *brand = named(ui.root, "appBrandLabel");
+        auto *navRow = named(ui.root, "navAll");
+        QVERIFY(brand && navRow);
+        const auto sceneRect = [&](QQuickItem *item) { return item->mapRectToItem(ui.root, item->boundingRect()); };
+        QVERIFY(button->width() < brand->width() + 40);
+        const bool rtl = ui.root->property("rightToLeft").toBool() || QGuiApplication::layoutDirection() == Qt::RightToLeft;
+        const qreal gap = rtl ? sceneRect(navRow).right() - sceneRect(brand).right()
+                              : sceneRect(brand).left() - sceneRect(navRow).left();
+        QVERIFY2(qAbs(gap) <= 1, qPrintable(QString::number(gap))); // text widths aren't whole pixels
         QVERIFY(!named(ui.root, "preferencesButton"));
         auto *accessible = QAccessible::queryAccessibleInterface(button);
         QVERIFY(accessible);
@@ -4581,7 +4867,7 @@ for line in sys.stdin:
         QVERIFY(accessibleLog && accessibleLog->role() == QAccessible::Pane);
         QCOMPARE(accessibleLog->text(QAccessible::Name), QCoreApplication::translate("Main", "Diagnostics"));
         QList<QRectF> taken{sceneRect(log)};
-        for (const char *name : {"clearCacheButton", "copyDiagnosticsButton", "signOutButton", "debugCloseButton"}) {
+        for (const char *name : {"clearCacheButton", "copyDiagnosticsButton", "debugCloseButton"}) {
             auto *button = named(ui.root, name);
             QVERIFY2(button && button->isVisible(), name);
             const QRectF area = sceneRect(button);
@@ -5598,17 +5884,18 @@ for line in sys.stdin:
         QTRY_COMPARE(sidecarCommands("sync_start"), syncStarts + 1);
         QTRY_COMPARE(syncLabel->property("statusText").toString(), QCoreApplication::translate("Main", "iCloud connected"));
 
-        // 6. Open Diagnostics (D) -> click Sign Out -> returns to needs_login and closes dialog!
-        pressChar(ui.window, 'D');
-        auto *diagnostics = ui.window->findChild<QObject *>("debugDialog");
-        QTRY_VERIFY(diagnostics && diagnostics->property("opened").toBool());
-        auto *signOutBtn = named(ui.root, "signOutButton");
-        QVERIFY(signOutBtn && signOutBtn->isVisible());
-        click(ui.window, signOutBtn);
+        // 6. Sign out from the cloud's popover (signOutAsksAboutTheLibrary covers the dialog).
+        click(ui.window, named(ui.root, "syncStatusButton"));
+        QTRY_VERIFY(syncDetails && syncDetails->property("opened").toBool());
+        click(ui.window, syncDetails->findChild<QQuickItem *>("signOutAction"));
+        auto *signOutDialog = ui.window->findChild<QObject *>("signOutDialog");
+        QTRY_VERIFY(signOutDialog && signOutDialog->property("opened").toBool());
+        click(ui.window, named(ui.root, "signOutConfirmButton"));
         QTRY_COMPARE(ui.backend->authState(), QString("needs_login"));
-        QTRY_VERIFY(!diagnostics->property("visible").toBool());
+        QTRY_VERIFY(!signOutDialog->property("visible").toBool());
 
         // Verify mock sidecar actually observed the full JSONL command sequence.
+        QTRY_COMPARE(sidecarCommands("sign_out"), 1);
         QFile logFile(cmdLogPath);
         QVERIFY(logFile.open(QIODevice::ReadOnly));
         const QString cmds = QString::fromUtf8(logFile.readAll());
@@ -13876,7 +14163,7 @@ for line in sys.stdin:
         QTRY_VERIFY(ui.window->findChild<QObject *>("contextMenu")->property("opened").toBool());
         audit("context menu");
         pressKey(ui.window, Qt::Key_Escape);
-        for (const char *popupName : {"help", "debugDialog", "preferencesDialog", "aboutDialog", "applicationMenu", "signInDialog",
+        for (const char *popupName : {"help", "debugDialog", "preferencesDialog", "aboutDialog", "signOutDialog", "applicationMenu", "signInDialog",
                                        "twoFactorDialog", "accountDialog", "uploadConfirmDialog", "deleteDialog"}) {
             auto *popup = ui.window->findChild<QObject *>(popupName);
             QVERIFY2(popup, popupName);

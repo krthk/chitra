@@ -101,6 +101,7 @@ verified CC0 1.0 with stripped upstream EXIF and checked by
 ./bin/qa shot --view grid --lang ar --theme light       # RTL / Danish visual review
 ./bin/qa shot --view deletions --theme both             # the mass-delete guard's banner
 ./bin/qa shot --view deleted --theme both               # Recently Deleted, with a dozen photos moved there
+./bin/qa shot --view icloud-menu --view sign-out        # the sidebar's iCloud menu, and the Sign Out dialog
 ./bin/qa shot --docs                                    # regenerate docs/screenshot*.png and social-preview.png
 ```
 

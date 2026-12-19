@@ -7,6 +7,8 @@ Item {
     objectName: "syncHeader"
     property string authMessage: ""
     signal authenticationRequested()
+    signal signOutRequested()
+    signal libraryRemovalRequested()
     signal applicationMenuRequested(bool fromKeyboard)
     property bool applicationMenuOpen: false
     readonly property Item applicationMenuButton: appMenuButton
@@ -37,7 +39,7 @@ Item {
         if (backend.authState === "resuming") return qsTr("Connecting to iCloud…")
         if (backend.authState === "signing_in") return qsTr("Signing in to iCloud…")
         if (backend.authState === "verifying_2fa") return qsTr("Verifying code…")
-        if (backend.authState === "clearing_library") return qsTr("Removing the old library…")
+        if (backend.authState === "clearing_library") return qsTr("Removing the library from this computer…")
         if (backend.syncPaused) return working ? qsTr("Pausing library updates…") : qsTr("Library updates paused")
         if (backend.syncPhase === "crawl")
             return backend.syncTotal > 0
@@ -62,6 +64,9 @@ Item {
         : backend.authState === "sidecar_missing" ? qsTr("Diagnostics") : qsTr("Sign in to iCloud")
     readonly property bool controlFocused: appMenuButton.activeFocus || quickAction.activeFocus || statusButton.activeFocus || attentionAction.activeFocus
     readonly property bool detailsOpen: details.opened
+    // Not only while connected: an expired session, or one iCloud can't be reached for, ends too.
+    readonly property bool canSignOut: backend.authState === "authenticated"
+        || (backend.appleId !== "" && ["session_expired", "offline", "needs_2fa", "adp_blocked"].includes(backend.authState))
     function coreLabel(state) {
         const _lang = translator.language
         switch (state) {
@@ -119,10 +124,12 @@ Item {
             AbstractButton {
                 id: appMenuButton
                 objectName: "applicationMenuButton"
-                Layout.fillWidth: true
+                // As wide as its label, with the label where the sidebar's other text starts.
+                Layout.leftMargin: -leftPadding
                 Layout.minimumWidth: implicitWidth
-                implicitWidth: brandContent.implicitWidth + rightPadding
+                implicitWidth: brandContent.implicitWidth + leftPadding + rightPadding
                 implicitHeight: 34
+                leftPadding: 6
                 rightPadding: 6
                 focusPolicy: Qt.TabFocus
                 hoverEnabled: true
@@ -160,9 +167,9 @@ Item {
                         font.pixelSize: 12
                         Accessible.ignored: true
                     }
-                    Item { Layout.fillWidth: true }
                 }
             }
+            Item { Layout.fillWidth: true }
             ActionButton {
                 id: quickAction
                 objectName: "syncPauseButton"
@@ -196,10 +203,11 @@ Item {
                 rightPadding: 0
                 down: pressed || details.opened
                 Accessible.name: qsTr("iCloud status: %1").arg(status.coreLabel(status.coreState))
-                Accessible.description: qsTr("Show sync details")
+                Accessible.description: qsTr("Show account and sync details")
                 ToolTip.visible: hovered
                 ToolTip.delay: 400
-                ToolTip.text: status.statusText + "\n" + qsTr("Show sync details")
+                ToolTip.text: [status.statusText, status.canSignOut ? backend.appleId : "", qsTr("Show account and sync details")]
+                    .filter(line => line !== "").join("\n")
                 onClicked: details.opened ? details.close() : details.open()
                 contentItem: Item {
                     SyncIcon {
@@ -269,10 +277,15 @@ Item {
         modal: false
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
         property bool fromKeyboard: false
-        property bool authenticateOnClose: false
+        property var afterClose: null // what the chosen action opens, once this is out of the way
+        function closeThen(action) {
+            afterClose = action
+            close()
+        }
         function actions() {
             // In the order the popup shows them.
-            return [uploadRetryAction, uploadDiscardAction, attentionAction, refreshAction, updatesAction]
+            return [uploadRetryAction, uploadDiscardAction, attentionAction, refreshAction, updatesAction,
+                    signOutAction, removeLibraryAction]
                 .filter(action => action.visible && action.enabled)
         }
         function focusAction(index) {
@@ -302,10 +315,10 @@ Item {
         onClosed: {
             if (fromKeyboard && statusButton.visible)
                 statusButton.forceActiveFocus(Qt.PopupFocusReason)
-            if (authenticateOnClose) {
-                authenticateOnClose = false
-                status.authenticationRequested()
-            }
+            const action = afterClose
+            afterClose = null
+            if (action)
+                action()
         }
         background: Rectangle {
             color: theme.background
@@ -349,6 +362,16 @@ Item {
                 font.pixelSize: 13
                 font.bold: true
                 wrapMode: Text.Wrap
+            }
+            Label {
+                objectName: "syncAccountLabel"
+                visible: status.canSignOut && text !== ""
+                textFormat: Text.PlainText
+                text: backend.appleId
+                Layout.fillWidth: true
+                color: theme.colors.muted || theme.foreground
+                font.pixelSize: 12
+                wrapMode: Text.WrapAnywhere
             }
             Label {
                 textFormat: Text.PlainText
@@ -423,8 +446,7 @@ Item {
                 text: status.coreState === "unreachable" ? qsTr("Retry") : status.attentionActionText
                 onClicked: {
                     if (status.needsAttention) {
-                        details.authenticateOnClose = true
-                        details.close()
+                        details.closeThen(status.authenticationRequested)
                     } else {
                         details.close()
                         backend.retryAuth()
@@ -464,6 +486,27 @@ Item {
                 opacity: 0.75
                 font.pixelSize: 11
                 wrapMode: Text.Wrap
+            }
+            Rectangle {
+                visible: signOutAction.visible || removeLibraryAction.visible
+                Layout.fillWidth: true
+                implicitHeight: 1
+                color: theme.colors.selection
+            }
+            MenuAction {
+                id: signOutAction
+                objectName: "signOutAction"
+                visible: status.canSignOut
+                text: qsTr("Sign Out…")
+                onClicked: details.closeThen(status.signOutRequested)
+            }
+            // For a library an earlier sign-out kept.
+            MenuAction {
+                id: removeLibraryAction
+                objectName: "removeLibraryAction"
+                visible: backend.authState === "needs_login" && backend.wholeLibraryCount > 0
+                text: qsTr("Remove Library from This Computer…")
+                onClicked: details.closeThen(status.libraryRemovalRequested)
             }
         }
     }

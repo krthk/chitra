@@ -61,6 +61,8 @@ class UploadController : public QObject {
     Q_OBJECT
     Q_PROPERTY(int pendingCount READ pendingCount NOTIFY changed)
     Q_PROPERTY(int failedCount READ failedCount NOTIFY changed)
+    // Images pasted into Chitra among them: it may hold the only copy.
+    Q_PROPERTY(int pastedCount READ pastedCount NOTIFY changed)
     Q_PROPERTY(bool uploading READ uploading NOTIFY changed)
     Q_PROPERTY(QString statusText READ statusText NOTIFY changed)
     Q_PROPERTY(QVariantList failed READ failed NOTIFY changed)
@@ -94,6 +96,7 @@ public:
 
     int pendingCount() const;
     int failedCount() const;
+    int pastedCount() const;
     bool uploading() const;
     QString statusText() const;
     QVariantList failed() const;

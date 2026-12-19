@@ -278,7 +278,6 @@
   "Photos you open can still download.": "आपके द्वारा खोले गए फ़ोटो अभी भी डाउनलोड हो सकते हैं।",
   "Resume": "फिर शुरू करें",
   "Retry iCloud connection": "iCloud कनेक्शन पुनः प्रयास करें",
-  "Show sync details": "सिंक विवरण दिखाएँ",
   "Verification required": "सत्यापन आवश्यक है",
   "iCloud access blocked": "iCloud ऐक्सेस अवरुद्ध है",
   "iCloud session expired": "iCloud सत्र समाप्त हो गया",
@@ -306,7 +305,43 @@
   "Removes the old library from this computer": "इस कंप्यूटर से पुरानी लाइब्रेरी हटाता है",
   "Cancel": "रद्द करें",
   "Signs out and keeps the old library": "साइन आउट करता है और पुरानी लाइब्रेरी रखता है",
-  "Removing the old library…": "पुरानी लाइब्रेरी हटाई जा रही है…",
+  "Sign out of iCloud?": "iCloud से साइन आउट करें?",
+  "Chitra will stop updating on this computer. Your photos stay in iCloud and on your other devices.": "Chitra इस कंप्यूटर पर अपडेट होना बंद हो जाएगा। आपके फ़ोटो iCloud और आपके दूसरे डिवाइस पर बने रहेंगे।",
+  "The library on this computer": "इस कंप्यूटर पर मौजूद लाइब्रेरी",
+  "Keep it": "इसे रखें",
+  "Remove it": "इसे हटाएँ",
+  "Frees %1. Signing in again downloads the library from iCloud.": "%1 जगह ख़ाली होगी। फिर से साइन इन करने पर लाइब्रेरी iCloud से डाउनलोड होगी।",
+  "Signing in again downloads the library from iCloud.": "फिर से साइन इन करने पर लाइब्रेरी iCloud से डाउनलोड होगी।",
+  "Sign Out and Remove": "साइन आउट करें और हटाएँ",
+  "Remove the library from this computer?": "इस कंप्यूटर से लाइब्रेरी हटाएँ?",
+  "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "इससे %1 जगह ख़ाली होगी। आपके फ़ोटो iCloud में बने रहेंगे और फिर से साइन इन करने पर लाइब्रेरी डाउनलोड होगी।",
+  "Your photos stay in iCloud, and signing in again downloads the library.": "आपके फ़ोटो iCloud में बने रहेंगे और फिर से साइन इन करने पर लाइब्रेरी डाउनलोड होगी।",
+  "Remove": "हटाएँ",
+  "Sign Out…": "साइन आउट करें…",
+  "Remove Library from This Computer…": "इस कंप्यूटर से लाइब्रेरी हटाएँ…",
+  "Removing the library from this computer…": "इस कंप्यूटर से लाइब्रेरी हटाई जा रही है…",
+  "Your photos stay in iCloud.": "आपके फ़ोटो iCloud में बने रहेंगे।",
+  "Show account and sync details": "खाते और सिंक का विवरण दिखाएँ",
+  "Signed out. Your library is still here to browse offline.": "साइन आउट हो गया। आपकी लाइब्रेरी ऑफ़लाइन देखने के लिए अब भी यहाँ है।",
+  "Library removed. %1 freed.": "लाइब्रेरी हटा दी गई। %1 जगह ख़ाली हुई।",
+  "Library removed from this computer.": "इस कंप्यूटर से लाइब्रेरी हटा दी गई।",
+  "Could not remove the whole library from this computer. Chitra tries again the next time it starts.": "इस कंप्यूटर से पूरी लाइब्रेरी नहीं हटाई जा सकी। Chitra अगली बार शुरू होने पर फिर कोशिश करेगा।",
+  "Browse %Ln photos offline. Anyone using this computer account can still see them.": {
+    "one": "%Ln फ़ोटो ऑफ़लाइन देखें। इस कंप्यूटर खाते का इस्तेमाल करने वाला कोई भी व्यक्ति उसे अब भी देख सकता है।",
+    "other": "%Ln फ़ोटो ऑफ़लाइन देखें। इस कंप्यूटर खाते का इस्तेमाल करने वाला कोई भी व्यक्ति उन्हें अब भी देख सकता है।"
+  },
+  "%Ln photos waiting to upload will continue when you sign in again.": {
+    "one": "अपलोड की प्रतीक्षा कर रहा %Ln फ़ोटो फिर से साइन इन करने पर जारी रहेगा।",
+    "other": "अपलोड की प्रतीक्षा कर रहे %Ln फ़ोटो फिर से साइन इन करने पर जारी रहेंगे।"
+  },
+  "%Ln photos waiting to upload will be cancelled.": {
+    "one": "अपलोड की प्रतीक्षा कर रहा %Ln फ़ोटो रद्द कर दिया जाएगा।",
+    "other": "अपलोड की प्रतीक्षा कर रहे %Ln फ़ोटो रद्द कर दिए जाएँगे।"
+  },
+  "%Ln were pasted into Chitra and may have no other copy.": {
+    "one": "%Ln को Chitra में पेस्ट किया गया था और शायद उसकी कोई दूसरी कॉपी नहीं है।",
+    "other": "%Ln को Chitra में पेस्ट किया गया था और शायद उनकी कोई दूसरी कॉपी नहीं है।"
+  },
   "Choose…": "चुनें…",
   "Apple Account (email)": "Apple खाता (ईमेल)",
   "Chitra %1": "Chitra %1",

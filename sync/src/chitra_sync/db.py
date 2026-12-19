@@ -265,13 +265,32 @@ class SyncDatabase:
                 cur.execute(f"DELETE FROM {table} WHERE source_id = 'upload'")
         for table in ("album_assets", "assets", "masters"):
             self._delete_in_chunks(table, mine)
-        # Drop the cache index of every file no remaining row refers to.
+        self.drop_unused_cache_entries()
+
+    def drop_unused_cache_entries(self) -> None:
+        """Drop the cache index of every file no remaining row refers to."""
         self._delete_in_chunks(
             "cache_entries",
             """cache_key NOT IN (SELECT thumb_checksum FROM masters UNION SELECT original_checksum FROM masters
                                  UNION SELECT edited_checksum FROM assets
                                  UNION SELECT source_id || '|' || asset_id FROM assets)""",
         )
+
+    def forget_library(self) -> None:
+        """Forget whose library this was, once ``clear_icloud_library`` has emptied it."""
+        with self._write() as cur:
+            cur.execute("DELETE FROM sources WHERE source_id = 'icloud'")
+
+    def scrub(self) -> None:
+        """Leave no trace of deleted rows: neither in the database file nor in its backups."""
+        for backup in schema.list_backups(self.db_path):
+            backup.unlink(missing_ok=True)
+        with self._lock:
+            self._conn.execute("VACUUM;")
+            # The old pages stay in the file until the WAL is copied back. SQLite only returns
+            # that a reader held this up past the busy timeout.
+            if self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE);").fetchone()[0]:
+                raise sqlite3.OperationalError("the catalog is in use, so deleted rows are still in it")
 
     def _delete_in_chunks(self, table: str, where: str) -> None:
         deleted = 1

@@ -7,4 +7,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 # The environment the QA runner gives tests in CI: no CHITRA_* overrides from the caller's
 # shell, and CHITRA_OFFLINE=1, so a test that depends on either fails here too.
 unset $(compgen -e | grep '^CHITRA_' || true)
-CHITRA_OFFLINE=1 QT_QPA_PLATFORM=offscreen ctest --test-dir "$root/build" --output-on-failure --no-tests=error --timeout 180 "$@"
+# The suites mostly wait, so they run side by side, as many as in CI (ctest_parallelism in
+# scripts/qa.py). One after another they take minutes.
+jobs=$(( $(nproc) < 8 ? $(nproc) : 8 ))
+CHITRA_OFFLINE=1 QT_QPA_PLATFORM=offscreen ctest --test-dir "$root/build" --output-on-failure --no-tests=error --timeout 180 --parallel "$jobs" "$@"

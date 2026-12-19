@@ -278,7 +278,6 @@
   "Photos you open can still download.": "Geöffnete Fotos können weiterhin geladen werden.",
   "Resume": "Fortsetzen",
   "Retry iCloud connection": "Verbindung zu iCloud erneut versuchen",
-  "Show sync details": "Sync-Details zeigen",
   "Verification required": "Bestätigung nötig",
   "iCloud access blocked": "iCloud-Zugriff blockiert",
   "iCloud session expired": "iCloud-Sitzung abgelaufen",
@@ -306,7 +305,43 @@
   "Removes the old library from this computer": "Entfernt die alte Mediathek von diesem Computer",
   "Cancel": "Abbrechen",
   "Signs out and keeps the old library": "Meldet ab und behält die alte Mediathek",
-  "Removing the old library…": "Alte Mediathek wird entfernt…",
+  "Sign out of iCloud?": "Von iCloud abmelden?",
+  "Chitra will stop updating on this computer. Your photos stay in iCloud and on your other devices.": "Chitra wird auf diesem Computer nicht mehr aktualisiert. Deine Fotos bleiben in iCloud und auf deinen anderen Geräten.",
+  "The library on this computer": "Die Mediathek auf diesem Computer",
+  "Keep it": "Behalten",
+  "Remove it": "Entfernen",
+  "Frees %1. Signing in again downloads the library from iCloud.": "Gibt %1 frei. Wenn du dich wieder anmeldest, wird die Mediathek aus iCloud geladen.",
+  "Signing in again downloads the library from iCloud.": "Wenn du dich wieder anmeldest, wird die Mediathek aus iCloud geladen.",
+  "Sign Out and Remove": "Abmelden & entfernen",
+  "Remove the library from this computer?": "Mediathek von diesem Computer entfernen?",
+  "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "Dadurch werden %1 frei. Deine Fotos bleiben in iCloud, und beim nächsten Anmelden wird die Mediathek neu geladen.",
+  "Your photos stay in iCloud, and signing in again downloads the library.": "Deine Fotos bleiben in iCloud, und beim nächsten Anmelden wird die Mediathek neu geladen.",
+  "Remove": "Entfernen",
+  "Sign Out…": "Abmelden …",
+  "Remove Library from This Computer…": "Mediathek von diesem Computer entfernen …",
+  "Removing the library from this computer…": "Mediathek wird von diesem Computer entfernt…",
+  "Your photos stay in iCloud.": "Deine Fotos bleiben in iCloud.",
+  "Show account and sync details": "Account- und Sync-Details zeigen",
+  "Signed out. Your library is still here to browse offline.": "Abgemeldet. Deine Mediathek ist weiterhin offline verfügbar.",
+  "Library removed. %1 freed.": "Mediathek entfernt. %1 freigegeben.",
+  "Library removed from this computer.": "Mediathek von diesem Computer entfernt.",
+  "Could not remove the whole library from this computer. Chitra tries again the next time it starts.": "Die Mediathek konnte nicht vollständig von diesem Computer entfernt werden. Chitra versucht es beim nächsten Start erneut.",
+  "Browse %Ln photos offline. Anyone using this computer account can still see them.": {
+    "one": "%Ln Foto offline ansehen. Wer dieses Benutzerkonto verwendet, kann es weiterhin sehen.",
+    "other": "%Ln Fotos offline ansehen. Wer dieses Benutzerkonto verwendet, kann sie weiterhin sehen."
+  },
+  "%Ln photos waiting to upload will continue when you sign in again.": {
+    "one": "%Ln Foto, das auf den Upload wartet, wird fortgesetzt, wenn du dich wieder anmeldest.",
+    "other": "%Ln Fotos, die auf den Upload warten, werden fortgesetzt, wenn du dich wieder anmeldest."
+  },
+  "%Ln photos waiting to upload will be cancelled.": {
+    "one": "Der Upload von %Ln wartenden Foto wird abgebrochen.",
+    "other": "Der Upload von %Ln wartenden Fotos wird abgebrochen."
+  },
+  "%Ln were pasted into Chitra and may have no other copy.": {
+    "one": "%Ln wurde in Chitra eingefügt und existiert möglicherweise nur hier.",
+    "other": "%Ln wurden in Chitra eingefügt und existieren möglicherweise nur hier."
+  },
   "Choose…": "Auswählen…",
   "Apple Account (email)": "Apple Account (E-Mail)",
   "Chitra %1": "Chitra %1",
