@@ -178,8 +178,8 @@ and the old owner signing back in gets a full crawl.
 
 ## Removing the library (v11)
 
-`sign_out` with `remove_library: true` signs out and then leaves nothing of the library on
-this computer. It works in any state, so the UI also sends it when already signed out, to
+`sign_out` with `remove_library: true` signs out and then leaves nothing of the library in
+Chitra's folders. It works in any state, so the UI also sends it when already signed out, to
 remove a library an earlier sign-out kept:
 
 1. `auth_state` `clearing_library`. Sign-in commands are ignored until the end.
@@ -192,8 +192,9 @@ remove a library an earlier sign-out kept:
 A file named `library-removal` next to the catalog exists from the command until step 5.
 When the sidecar finds it at `hello` (Chitra quit or crashed halfway), it starts again at
 step 1. A failure sends `error` with code `clear_library` and reason `remove_library`, then
-`needs_login`, and leaves the file for the next start. Signing in deletes it: a library
-someone went on using is never removed.
+`needs_login`, and leaves the file for the next start. Signing in deletes it, or fails: a
+library someone went on using is never removed. If the file can't be created, nothing is
+removed and the same `error` is sent.
 
 ## Capabilities (v2)
 

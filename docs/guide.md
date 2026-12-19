@@ -87,6 +87,9 @@ computer:
   files you picked for upload and your settings are not touched. Signing in again downloads
   the library.
 
+Copies you made with **Open with…** stay until a day after they were last changed, since
+the other app may still be editing them.
+
 If you kept the library, the menu offers **Remove Library from This Computer…** while you
 are signed out. If Chitra closes before a removal is done, it finishes the next time it
 starts.

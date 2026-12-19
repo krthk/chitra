@@ -1538,6 +1538,33 @@ private slots:
         QCOMPARE(cache.originalsTierBytes(), 500);
     }
 
+    // Sign Out and Remove deletes a photo while its preview is being made: nothing may stay.
+    void cachePreviewOfADeletedFileIsTakenBack() {
+        QTemporaryDir dir;
+        chitra::CatalogDb db(dir.filePath("catalog.db"));
+        QVERIFY(db.open());
+        chitra::CacheManager cache(&db, dir.filePath("cache"), 0);
+        const QString photo = QFileInfo(dir.path()).canonicalFilePath() + "/photo.png";
+        QVERIFY(writeTestImage(photo, QColor(220, 40, 20), 8000, 8000, QColorSpace::SRgb));
+        std::atomic<bool> done{false};
+        bool deletedWhileOpen = false;
+        std::thread deleter([&] {
+            while (!done && !deletedWhileOpen) {
+                const auto open = QDir("/proc/self/fd").entryInfoList(QDir::Files | QDir::System | QDir::NoDotAndDotDot);
+                deletedWhileOpen = std::any_of(open.cbegin(), open.cend(), [&](const QFileInfo &fd) {
+                    return fd.symLinkTarget() == photo;
+                }) && QFile::remove(photo);
+            }
+        });
+        const QString preview = cache.ensurePreview("photo", photo);
+        done = true;
+        deleter.join();
+        QVERIFY(deletedWhileOpen);
+        QCOMPARE(preview, QString());
+        QVERIFY(cache.lookupPath("photo", chitra::CacheTier::Preview, false).isEmpty());
+        QVERIFY(!QDirIterator(dir.filePath("cache"), QDir::Files, QDirIterator::Subdirectories).hasNext());
+    }
+
     void cachePreviewIsBoundedRecognizableAndRetained() {
         QTemporaryDir dir;
         chitra::CatalogDb db(dir.filePath("catalog.db"));

@@ -476,6 +476,7 @@ default, so Return never deletes anything) or **Remove it**, saying how much spa
 frees and what happens to waiting uploads. Once signed out, the same menu offers **Remove
 Library from This Computer…**. Removing leaves nothing of the library behind, catalog
 backups and waiting uploads included; settings, exported photos and the files picked for
-upload stay.
+upload stay. So do copies handed to other apps with Open with…, for their usual day: they
+may hold unsaved edits.
 
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

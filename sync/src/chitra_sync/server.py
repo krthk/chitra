@@ -1445,9 +1445,13 @@ class SyncServer:
                 if self._session_guard is not guard or self._retired:
                     return
             mine = self.db.claim_library(_account_id(api), redact_email(self._apple_id), replace=replace_library)
-            if mine:  # a removal that failed must not resume on the library this sign-in fills
-                with contextlib.suppress(OSError):
+            if mine:
+                try:  # a removal that failed must not resume on the library this sign-in fills
                     self._removal_marker.unlink(missing_ok=True)
+                except OSError as exc:
+                    self._emit({"event": "error", "code": "auth", "message": redact_text(f"Could not sign in: {exc}")})
+                    self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": "", "hint": ""})
+                    return
             with self._state_lock:
                 self._api = api if mine else None
                 self._api_guard = guard if mine else None
@@ -1581,10 +1585,13 @@ class SyncServer:
 
     def _delete_cached_files(self) -> None:
         """Delete every cached photo and video that the catalog no longer lists."""
+        self.db.drop_unused_cache_entries()  # again: the UI may have been saving a preview
         keep = self.db.cached_rel_paths()
         # A tier's files are spread evenly over its folders, so folders done is the progress.
-        # clipboard and drag hold copies the UI staged for other apps.
-        folders = [entry for name in (*CACHE_TIER_DIRS.values(), "clipboard", "drag")
+        # clipboard and drag hold copies the UI staged for other apps. Previews go last: the
+        # UI takes back one it saves after the file it was made from is gone (ensurePreview).
+        tiers = sorted(CACHE_TIER_DIRS.values(), key=lambda name: name == CACHE_TIER_DIRS["preview"])
+        folders = [entry for name in ("clipboard", "drag", *tiers)
                    if (self.cache_dir / name).is_dir() for entry in (self.cache_dir / name).iterdir()]
         percent = -1
         for done, entry in enumerate(folders):
@@ -1595,9 +1602,12 @@ class SyncServer:
 
     def _delete_tree(self, entry: Path, keep: set[str]) -> None:
         """Delete ``entry`` and everything in it, except the cached files named in ``keep``."""
+        def unreadable(exc: OSError) -> None:
+            raise exc  # os.walk would skip the folder, and its photos would stay
+
         files = [entry]
         if entry.is_dir() and not entry.is_symlink():
-            files = (Path(folder, name) for folder, _dirs, names in os.walk(entry) for name in names)
+            files = (Path(folder, name) for folder, _dirs, names in os.walk(entry, onerror=unreadable) for name in names)
         for path in files:
             if self._stop_event.is_set():
                 raise RuntimeError("interrupted")
@@ -1633,8 +1643,16 @@ class SyncServer:
         except Exception as exc:
             if self._stop_event.is_set():
                 return  # quitting: the next start carries on
-            self._emit({"event": "error", "code": "clear_library", "reason": "remove_library",
-                        "message": redact_text(f"Could not remove the library: {exc}")})
+            self._removal_failed(exc)
+            return
+        self._removal_ended()
+
+    def _removal_failed(self, exc: Exception) -> None:
+        self._emit({"event": "error", "code": "clear_library", "reason": "remove_library",
+                    "message": redact_text(f"Could not remove the library: {exc}")})
+        self._removal_ended()
+
+    def _removal_ended(self) -> None:
         self._clearing = False
         self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": "", "hint": ""})
 
@@ -1661,15 +1679,19 @@ class SyncServer:
         except Exception as exc:
             log.append(f"Could not clear saved Apple ID: {exc}")
 
+        unmarked: OSError | None = None
         if remove_library:
             try:
                 self._removal_marker.touch(mode=0o600)
             except OSError as exc:
-                log.append(f"An interrupted library removal won't resume by itself: {exc}")
+                unmarked = exc
 
         successor = self._successor()
         for line in log:
             successor._log(line)
+        if unmarked is not None:  # cut short, it would never be finished: don't start
+            successor._removal_failed(unmarked)
+            return successor
         if remove_library:
             successor._start_removing_library()
             return successor

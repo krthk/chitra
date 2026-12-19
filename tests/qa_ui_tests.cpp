@@ -1476,6 +1476,8 @@ for line in sys.stdin:
         emit('library_removal', percent=40)
         while not finish.exists():
             time.sleep(0.02)
+        if finish.read_text() == 'fail':
+            emit('error', code='clear_library', reason='remove_library', message='disk trouble')
         auth('needs_login')
     elif cmd == 'sign_out':
         auth('needs_login')
@@ -1984,11 +1986,19 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
-    void signOutAndRemoveTheLibrary_data() { scrubberViewportAndReflow_data(); }
+    void signOutAndRemoveTheLibrary_data() {
+        QTest::addColumn<bool>("failing");
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("light");
+        QTest::newRow("dark-en") << false << "en" << false;
+        QTest::newRow("light-ar-rtl") << false << "ar" << true;
+        QTest::newRow("failing") << true << "en" << false;
+    }
 
     // With uploads waiting, one of them pasted and so maybe the only copy, the dialog says what
     // each answer does to them. Removing hides the photos at once and ends on the start screen.
     void signOutAndRemoveTheLibrary() {
+        QFETCH(bool, failing);
         QFETCH(QString, language);
         QFETCH(bool, light);
         QTemporaryDir script;
@@ -1998,7 +2008,10 @@ private slots:
                 ui.snapshot("failure");
         });
         const auto seed = [](const QString &dataDir, const QString &rootDir) {
-            return seedICloudLibrary(dataDir, rootDir)
+            return seedICloudLibrary(dataDir, rootDir) && QDir(rootDir).mkpath("cache/originals/aa/bb")
+                && writeFile(QDir(rootDir).filePath("cache/originals/aa/bb/photo.jpg"), QByteArray(3 * 1024 * 1024, 'x'))
+                && execCatalog(dataDir, "INSERT INTO cache_entries (cache_key, tier, rel_path, size_bytes, last_access_epoch_ms)"
+                                        " VALUES ('photo', 'original', 'originals/aa/bb/photo.jpg', 3145728, 1);")
                 && execCatalog(dataDir, "INSERT INTO upload_queue (upload_id, path, state, created_ms) VALUES"
                                         " (1, '/nowhere/a.jpg', 'queued', 1), (2, '/nowhere/b.jpg', 'failed', 1), (3, '"
                                             + QDir(dataDir).filePath("pasted/Pasted image.png").toUtf8() + "', 'queued', 1);");
@@ -2068,10 +2081,29 @@ private slots:
         QTRY_COMPARE(ui.root->width(), 1120.0);
         settle(ui.window);
         QVERIFY(ui.snapshot("removing"));
+        // The progress stays in view whatever is picked meanwhile, Places included.
+        pressChar(ui.window, 'P');
+        QCOMPARE(ui.backend->activeView(), QString("map"));
+        settle(ui.window);
+        QVERIFY(progress->isVisible());
+        ui.backend->setView("all");
+        if (failing) {
+            QVERIFY(writeFile(script.filePath("finish"), "fail"));
+            QTRY_COMPARE(ui.backend->authState(), QString("needs_login"));
+            QCOMPARE(ui.backend->errorMessage(),
+                     QCoreApplication::translate("chitra::ICloudSource", "Could not remove the whole library from this computer."
+                                                 " Chitra tries again the next time it starts."));
+            QVERIFY(ui.backend->noticeMessage().isEmpty()); // never "Library removed"
+            QVERIFY(!progress->isVisible());
+            QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+            return;
+        }
         QVERIFY(writeFile(script.filePath("finish"), {}));
         QTRY_COMPARE(ui.backend->authState(), QString("needs_login"));
         QTRY_VERIFY(named(ui.root, "emptySignInButton")->isVisible());
         QVERIFY(!progress->isVisible());
+        if (language == "en")
+            QCOMPARE(ui.backend->noticeMessage(), QString("Library removed. 3.5 MB freed.")); // and its thumbnails
         QVERIFY(!ui.backend->noticeMessage().isEmpty());
         QVERIFY(ui.backend->errorMessage().isEmpty());
         QVERIFY(ui.snapshot("removed"));

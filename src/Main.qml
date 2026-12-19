@@ -59,7 +59,7 @@ ApplicationWindow {
 
     readonly property bool viewerIsVideo: backend.viewerOpen && Boolean(backend.viewerAsset.isVideo)
     readonly property bool viewerIsLivePhoto: backend.viewerOpen && Boolean(backend.viewerAsset.isLivePhoto && !backend.viewerAsset.isVideo)
-    readonly property bool inMap: backend.activeView === "map" && !backend.viewerOpen
+    readonly property bool inMap: backend.activeView === "map" && !backend.viewerOpen && !win.removingLibrary
     // Clear and Continue, or Sign Out and Remove: its progress replaces the photos.
     readonly property bool removingLibrary: backend.authState === "clearing_library"
     readonly property bool inGrid: !backend.viewerOpen && !win.inMap && backend.totalCount > 0 && !win.removingLibrary
@@ -2266,7 +2266,7 @@ ApplicationWindow {
             StackLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                currentIndex: backend.viewerOpen ? 1 : (backend.activeView === "map" ? 2 : 0)
+                currentIndex: win.removingLibrary ? 0 : backend.viewerOpen ? 1 : (backend.activeView === "map" ? 2 : 0)
 
                 // Page 0: Chronological Photo Grid + Toolbar + Scrubber
                 Item {

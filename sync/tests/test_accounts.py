@@ -576,6 +576,73 @@ class RemoveLibraryTests(AccountTestCase):
         self.hello_until_removed()
         self.assert_nothing_left()
 
+    def test_a_preview_the_app_saves_meanwhile_goes_too(self) -> None:
+        late = self.root / "cache/previews/ab/cd/late.jpg"
+        clear = SyncDatabase.clear_icloud_library
+
+        def clear_then_save(db) -> None:
+            clear(db)
+            late.parent.mkdir(parents=True, exist_ok=True)
+            late.write_bytes(b"alice-A0000007")
+            db.record_cache_entry("late", "preview", "previews/ab/cd/late.jpg", 14)
+
+        with patch.object(SyncDatabase, "clear_icloud_library", clear_then_save):
+            self.send("sign_out", remove_library=True)
+            self.wait(lambda: self.auth_states()[-1] == "needs_login", "the library to be removed")
+        self.assertEqual(self.events("error"), [])
+        self.assert_nothing_left()
+
+    def assert_failure_reported(self) -> None:
+        self.wait(lambda: self.auth_states()[-1] == "needs_login", "the failure")
+        self.assertEqual(self.events("error")[-1]["reason"], "remove_library")
+
+    def test_a_folder_that_cannot_be_read_is_a_failure(self) -> None:
+        def unreadable(_top, onerror=None, **_options):
+            if onerror:
+                onerror(PermissionError("denied"))
+            return iter(())
+
+        with patch("chitra_sync.server.os.walk", unreadable):
+            self.send("sign_out", remove_library=True)
+            self.assert_failure_reported()
+        self.assertTrue((self.root / "library-removal").exists())
+
+    def test_deleted_rows_still_in_the_catalog_are_a_failure(self) -> None:
+        reader = sqlite3.connect(self.root / "catalog.db")
+        self.addCleanup(reader.close)
+        reader.execute("BEGIN")
+        reader.execute("SELECT COUNT(*) FROM assets").fetchone()
+
+        def remove_impatiently(server) -> None:
+            with server.db._lock:
+                server.db._conn.execute("PRAGMA busy_timeout = 50")
+            server._remove_library()
+
+        with patch.object(SyncServer, "_start_removing_library", remove_impatiently):
+            self.send("sign_out", remove_library=True)
+        self.assert_failure_reported()
+        self.assertTrue((self.root / "library-removal").exists())
+
+    def test_a_removal_that_could_not_resume_does_not_start(self) -> None:
+        stored = self.stored()
+        with patch.object(Path, "touch", side_effect=PermissionError("denied")):
+            self.send("sign_out", remove_library=True)
+        self.assert_failure_reported()
+        self.assertEqual(self.stored(), stored)
+        self.assertEqual(self.session_files(), [])  # signed out all the same
+
+    def test_signing_in_fails_rather_than_leave_a_removal_pending(self) -> None:
+        self.send("sign_out")
+        marker = self.root / "library-removal"
+        marker.mkdir()  # can't be unlinked
+        self.srv._do_auth_login(ALICE, "pw")
+        self.assertEqual(self.auth_states()[-1], "needs_login")
+        self.assertEqual(self.events("error")[-1]["code"], "auth")
+        self.assertIsNone(self.srv._api)
+        marker.rmdir()
+        self.srv._do_auth_login(ALICE, "pw")
+        self.assertEqual(self.auth_states()[-1], "authenticated")
+
     def test_a_failed_removal_says_so_and_never_takes_a_library_signed_in_to_since(self) -> None:
         with patch.object(SyncServer, "_delete_cached_files", side_effect=OSError("read-only")):
             self.send("sign_out", remove_library=True)
