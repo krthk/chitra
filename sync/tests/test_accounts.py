@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import sqlite3
 import stat
 import sys
@@ -624,6 +625,66 @@ class RemoveLibraryTests(AccountTestCase):
             self.send("sign_out", remove_library=True)
             self.assert_failure_reported()
         self.assertTrue((self.root / "library-removal").exists())
+
+    def locked(self, locked: Path, calls: tuple[str, ...] = ("listdir", "scandir", "unlink")):
+        """These calls are refused for ``locked`` and what is in it, whoever runs the tests."""
+        def refusing(real):
+            def call(path=".", *args, **kwargs):
+                if not isinstance(path, int) and locked in (Path(path), Path(path).parent):
+                    raise PermissionError("denied")
+                return real(path, *args, **kwargs)
+            return call
+
+        patches = contextlib.ExitStack()
+        for name in calls:
+            patches.enter_context(patch.object(os, name, refusing(getattr(os, name))))
+        return patches
+
+    def test_backups_that_cannot_be_listed_are_a_failure(self) -> None:
+        with self.locked(schema.backup_dir_for(self.root / "catalog.db"), ("listdir", "scandir")):
+            self.send("sign_out", remove_library=True)
+            self.assert_failure_reported()
+        self.assertIn("denied", self.events("error")[-1]["message"])
+        self.assertTrue((self.root / "library-removal").exists())
+
+    def test_a_session_that_stays_is_reported(self) -> None:
+        stored = self.stored()
+        with self.locked(self.sessions):
+            self.send("sign_out")
+        self.assertEqual(self.auth_states()[-1], "needs_login")
+        self.assertIn("saved sign-in", self.events("error")[-1]["message"])
+        self.assertIsNone(self.saved_id)  # the rest still goes
+        self.assertEqual(self.stored(), stored)
+
+    def test_a_session_that_stays_fails_the_removal_and_goes_on_the_next_start(self) -> None:
+        with self.locked(self.sessions):
+            self.send("sign_out", remove_library=True)
+            self.assert_failure_reported()
+        self.assertIn("denied", self.events("error")[-1]["message"])
+        self.assertNotEqual(self.session_files(), [])
+        self.srv.shutdown()
+        self.srv = self.make_server()
+        self.hello_until_removed()
+        self.assert_nothing_left()
+
+    def test_a_removal_is_recorded_before_anything_is_deleted(self) -> None:
+        recorded = []
+        delete = SyncServer._delete_session
+
+        def check_then_delete(server) -> None:
+            recorded.append((self.root / "library-removal").exists())
+            delete(server)
+
+        with patch.object(SyncServer, "_delete_session", check_then_delete):
+            self.send("sign_out", remove_library=True)
+            self.wait(lambda: self.auth_states()[-1] == "needs_login", "the library to be removed")
+        self.assertEqual(recorded, [True, True])
+
+    def test_keeping_the_library_says_when_it_cannot_call_off_a_removal(self) -> None:
+        (self.root / "library-removal").mkdir()  # can't be unlinked
+        self.send("sign_out")
+        self.assertEqual(self.auth_states()[-1], "needs_login")
+        self.assertIn("call off", self.events("error")[-1]["message"])
 
     def test_deleted_rows_still_in_the_catalog_are_a_failure(self) -> None:
         reader = sqlite3.connect(self.root / "catalog.db")

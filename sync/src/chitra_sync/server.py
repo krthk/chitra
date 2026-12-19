@@ -1708,6 +1708,7 @@ class SyncServer:
                 shutil.rmtree(self.db.db_path.with_name("pasted"))
             self.db.forget_library()
             self.db.scrub()
+            self._delete_session()  # what signing out could not
             self._removal_marker.unlink(missing_ok=True)
         except Exception as exc:
             if self._stop_event.is_set():
@@ -1726,50 +1727,58 @@ class SyncServer:
         self._clearing = False
         self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": "", "hint": ""})
 
+    def _delete_session(self) -> None:
+        """Delete the session cookies and the Apple ID: all that can be, then raise if any stayed."""
+        failed: OSError | None = None
+        try:
+            children = list(self.session_dir.iterdir())
+        except FileNotFoundError:
+            children = []
+        except OSError as exc:
+            children, failed = [], exc
+        for child in children:
+            try:
+                if child.is_dir() and not child.is_symlink():
+                    shutil.rmtree(child)
+                else:
+                    child.unlink(missing_ok=True)
+            except OSError as exc:
+                failed = exc
+        self._clear_apple_id()
+        if failed is not None:
+            raise failed
+
     def _do_sign_out(self, *, remove_library: bool = False) -> SyncServer:
         self._retire()
-        log: list[str] = []
-
-        # Remove the session cookies and the Apple ID.
-        try:
-            if self.session_dir.exists():
-                for child in self.session_dir.iterdir():
-                    try:
-                        if child.is_dir() and not child.is_symlink():
-                            shutil.rmtree(child)
-                        else:
-                            child.unlink(missing_ok=True)
-                    except OSError:
-                        pass
-        except OSError as exc:
-            log.append(f"Error cleaning session_dir on sign_out: {exc}")
-
-        try:
-            self._clear_apple_id()
-        except Exception as exc:
-            log.append(f"Could not clear saved Apple ID: {exc}")
-
+        # Before anything is deleted: a removal cut short from here on is finished later.
+        # Keeping the library also calls off an earlier removal that failed.
         unmarked: OSError | None = None
-        if remove_library:
-            try:
+        try:
+            if remove_library:
                 self._removal_marker.touch(mode=0o600)
-            except OSError as exc:
-                unmarked = exc
-        else:  # keeping the library also calls off an earlier removal that failed
-            try:
+            else:
                 self._removal_marker.unlink(missing_ok=True)
-            except OSError as exc:
-                log.append(f"Could not call off the library's removal: {exc}")
+        except OSError as exc:
+            unmarked = exc
+        session_left: Exception | None = None
+        try:
+            self._delete_session()
+        except Exception as exc:
+            session_left = exc
 
         successor = self._successor()
-        for line in log:
-            successor._log(line)
-        if unmarked is not None:  # cut short, it would never be finished: don't start
+        if remove_library and unmarked is None:
+            successor._start_removing_library()  # tries the session again, and reports it
+            return successor
+        if session_left is not None:
+            successor._emit({"event": "error", "code": "auth", "message": redact_text(
+                f"Could not delete the saved sign-in, so Chitra may sign in again: {session_left}")})
+        if remove_library:  # cut short, it would never be finished: don't start
             successor._removal_failed(unmarked, resumes=False)
             return successor
-        if remove_library:
-            successor._start_removing_library()
-            return successor
+        if unmarked is not None:
+            successor._emit({"event": "error", "code": "clear_library", "message": redact_text(
+                f"Could not call off removing the library: {unmarked}")})
         successor._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": "", "hint": ""})
         return successor
 

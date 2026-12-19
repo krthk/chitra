@@ -22,6 +22,7 @@ follow the same rules, so either process can bring the database up to date:
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import os
 import re
@@ -145,7 +146,8 @@ def list_backups(db_path: Path) -> list[Path]:
     folder = backup_dir_for(db_path)
     if not folder.is_dir():
         return []
-    return sorted(folder.glob(_backup_glob(db_path)), key=lambda p: p.name)
+    # Not Path.glob(): it takes a folder that can't be read for an empty one.
+    return sorted((p for p in folder.iterdir() if p.match(_backup_glob(db_path))), key=lambda p: p.name)
 
 
 def _write_backup(db_path: Path, from_version: int, max_backups: int) -> Path:
@@ -168,11 +170,9 @@ def _write_backup(db_path: Path, from_version: int, max_backups: int) -> Path:
     finally:
         reader.close()
     os.chmod(target, 0o600)
-    for old in list_backups(db_path)[:-max_backups] if max_backups > 0 else []:
-        try:
+    with contextlib.suppress(OSError):  # an old backup too many must not stop the upgrade
+        for old in list_backups(db_path)[:-max_backups] if max_backups > 0 else []:
             old.unlink()
-        except OSError:
-            pass
     return target
 
 
