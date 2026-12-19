@@ -19,13 +19,13 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 SHARED_ZONE = "SharedSync-CC0-SHOWCASE-0001"
 
-# Curated Omarchy-compatible palettes (Catppuccin Mocha & Latte) so dark/light
+# Omarchy's Catppuccin and Catppuccin Latte palettes, as it ships them, so dark/light
 # PR and documentation screenshots are deterministic across machines and CI.
 THEME_PALETTES: dict[str, str] = {
     "dark": """mode = "dark"
 accent = "#89b4fa"
 selection = "#45475a"
-muted = "#6c7086"
+muted = "#585b70"
 background = "#1e1e2e"
 dark_background = "#161622"
 darker_background = "#101019"
@@ -45,7 +45,7 @@ magenta = "#f5c2e7"
     "light": """mode = "light"
 accent = "#1e66f5"
 selection = "#ccd0da"
-muted = "#7c7f93"
+muted = "#acb0be"
 background = "#eff1f5"
 dark_background = "#e6e9ef"
 darker_background = "#dce0e8"
