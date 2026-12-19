@@ -1380,10 +1380,13 @@ class SyncServer:
                 with source_lock:
                     used = state["source"]
                 response = self._request_video_range(used, byte_range)
-                if getattr(response, "status_code", 200) not in (401, 403, 410):
+                status = getattr(response, "status_code", 200)
+                if status in (200, 206):  # an answer bytes will be taken from fixes the link
                     with source_lock:
                         state["accepted"] = True
                     return response
+                if status not in (401, 403, 410):
+                    return response  # e.g. a 503 the download retries: the link is still open to refresh
                 with source_lock:
                     if state["accepted"]:
                         return response
@@ -1406,7 +1409,7 @@ class SyncServer:
                     return response
                 response.close()
                 response = self._request_video_range(newer, byte_range)
-                if getattr(response, "status_code", 200) not in (401, 403, 410):
+                if getattr(response, "status_code", 200) in (200, 206):
                     with source_lock:
                         state["accepted"] = True
                 return response

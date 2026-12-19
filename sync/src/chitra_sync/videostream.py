@@ -146,9 +146,13 @@ class PlayableDownload:
 
     # -- public ---------------------------------------------------------------
 
-    def wait_total(self) -> int:
+    def wait_total(self, abandoned: Callable[[], bool] | None = None) -> int:
+        """The video's size, once the first answer is in. ``abandoned`` as for ``read``."""
         with self._cond:
-            self._cond.wait_for(lambda: self.total is not None or self._failed or self._closed)
+            while self.total is None and not (self._failed or self._closed):
+                if abandoned is not None and abandoned():
+                    raise StreamError("reader gone")
+                self._cond.wait(self.ABANDON_CHECK_SEC if abandoned is not None else None)
             if self.total is None:
                 raise StreamError("download failed" if self._failed else "download closed")
             return self.total
@@ -604,9 +608,10 @@ class VideoStream:
                 try:
                     self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, SEND_BUFFER_BYTES)
                     try:
-                        total = download.wait_total()
+                        total = download.wait_total(abandoned=self._client_gone)
                     except StreamError:
-                        self.send_error(502)
+                        if not self._client_gone():  # nobody to tell when the player hung up
+                            self.send_error(502)
                         return
                     if head or requested is None:
                         start, end, ranged = 0, total - 1, False

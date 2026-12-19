@@ -608,6 +608,30 @@ class VideoStreamHttpTests(DownloadCase):
             self.assertEqual(denied.exception.code, 403)
             denied.exception.close()
 
+    def test_a_client_that_hangs_up_before_the_first_answer_frees_its_slot(self):
+        held = self.cdn.hold_headers("bytes=0-")
+        stream = self.stream()
+        port = int(stream.url.split(":")[2].split("/")[0])
+        path = stream.url.split(str(port))[1]
+        gone = socket.create_connection(("127.0.0.1", port), timeout=GUARD)
+        gone.sendall(f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nRange: bytes=0-9\r\n\r\n".encode())
+        self.assertTrue(held.reached.wait(GUARD))  # the first answer is still held
+        gone.close()
+        acquired = 0
+        try:
+            for _ in range(videostream._SLOT_COUNT):  # the handler lets go before any header arrives
+                self.assertTrue(stream._server.slots.acquire(timeout=GUARD), "waiting handler kept its slot")
+                acquired += 1
+        finally:
+            for _ in range(acquired):
+                stream._server.slots.release()
+        stayed = []
+        thread = threading.Thread(target=lambda: stayed.append(self.get(stream, "bytes=0-9").read()), daemon=True)
+        thread.start()
+        held.release.set()
+        thread.join(GUARD)
+        self.assertEqual(stayed, [self.cdn.payload[:10]])
+
     def test_head_reports_size_without_a_body(self):
         stream = self.stream()
         with self.get(stream, method="HEAD") as response:
@@ -865,10 +889,14 @@ class StreamLinkRefreshTests(DownloadCase):
             stream.close()
         super().tearDown()
 
-    def asset(self, url, refuse=lambda byte_range: False):
+    def asset(self, url, refuse=lambda byte_range: False, first=()):
+        script = list(first)  # statuses answered to the first requests, before the usual behaviour
+
         def request_raw(_method, requested_url, **kwargs):
             byte_range = kwargs["headers"]["Range"]
             self.requested.append((requested_url, byte_range))
+            if script:
+                return SimpleNamespace(status_code=script.pop(0), headers={}, close=lambda: None)
             if refuse(byte_range):
                 refused = SimpleNamespace(status_code=403 if byte_range != "bytes=0-" else 401, headers={},
                                           close=lambda: self.refused_closed.append(requested_url))
@@ -904,6 +932,17 @@ class StreamLinkRefreshTests(DownloadCase):
         events = [json.loads(line) for line in self.output.getvalue().splitlines()]
         done = next(e for e in events if e["event"] == "asset_ready")
         self.assertEqual((self.root / "cache" / done["rel_path"]).read_bytes(), self.cdn.payload)
+
+    def test_a_retryable_error_does_not_use_up_the_lookup(self):
+        cached = self.asset("https://cvws.icloud-content.com/stale", refuse=lambda _r: True, first=(503,))
+        fresh = self.asset("https://cvws.icloud-content.com/fresh")
+        with patch.object(PlayableDownload, "RETRY_DELAYS", (0, 0)):
+            ready = self.prepare(cached, fresh)
+            with urlopen(Request(ready["url"], headers={"Range": "bytes=0-99"}), timeout=GUARD) as response:
+                self.assertEqual(response.read(), self.cdn.payload[:100])
+            self.assertTrue(self.seen["asset_ready"].wait(GUARD))
+        self.assertFalse(self.seen["video_stream_failed"].is_set())
+        self.assertEqual(self.lookups, [False, True])  # the 503 did not fix the link; the 401 after it was looked up
 
     def test_a_link_that_is_refused_again_fails_after_one_lookup(self):
         cached = self.asset("https://cvws.icloud-content.com/stale", refuse=lambda _r: True)

@@ -96,6 +96,9 @@ for line in sys.stdin:
         if stream:
             stream.close()
             stream = None
+            # close() returns at once; the test reads the cache folder after this marker.
+            if not download.retired.wait(30):
+                raise SystemExit("the closed download never finished cleaning up")
         mark(MARK_CLOSED)
     elif command == "sync_start":
         mark(MARK_OPENS + opens)
