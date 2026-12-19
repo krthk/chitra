@@ -55,7 +55,7 @@ Item {
     // Scrolls the answer chosen into view where the dialog is too small for both.
     function showChoice() {
         const target = removeChosen ? removeChoice : keepChoice
-        if (removeOnly || !target.activeFocus)
+        if (removeOnly)
             return
         const top = target.mapToItem(column, 0, 0).y
         scroller.contentY = Math.max(0, Math.min(scroller.contentY, top), top + target.height - scroller.height)

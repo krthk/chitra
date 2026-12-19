@@ -2068,14 +2068,22 @@ private slots:
         QTRY_VERIFY(visibleIn(remove, named(ui.root, "signOutScroller")));
         QVERIFY(visibleIn(confirm, frame));
         // Also when the window shrinks, as a tiling desktop does, after the answer was chosen.
-        ui.window->resize(1280, 900);
-        QTRY_COMPARE(named(ui.root, "signOutScroller")->property("contentY").toReal(), 0.0);
-        ui.window->resize(720, 480);
-        QTRY_COMPARE(ui.root->size().toSize(), QSize(720, 480));
-        QTRY_VERIFY(visibleIn(remove, named(ui.root, "signOutScroller")));
+        const auto resizeBackAndForth = [&] {
+            ui.window->resize(1280, 900);
+            QTRY_COMPARE(named(ui.root, "signOutScroller")->property("contentY").toReal(), 0.0);
+            ui.window->resize(720, 480);
+            QTRY_COMPARE(ui.root->size().toSize(), QSize(720, 480));
+            QTRY_VERIFY(visibleIn(remove, named(ui.root, "signOutScroller")));
+        };
+        resizeBackAndForth();
+        if (QTest::currentTestFailed())
+            return;
         pressKey(ui.window, Qt::Key_Tab);
         pressKey(ui.window, Qt::Key_Tab);
         QTRY_VERIFY(confirm->hasActiveFocus());
+        resizeBackAndForth();
+        if (QTest::currentTestFailed())
+            return;
         pressKey(ui.window, Qt::Key_Return);
 
         QTRY_COMPARE(ui.backend->libraryRemovalPercent(), 40);
