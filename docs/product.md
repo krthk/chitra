@@ -239,9 +239,11 @@ quiet themed placeholders with a photo cue and a brief arrival fade for delayed
 thumbnails. Keep cached browsing immediate. The original deferral of a tiny-preview
 tier is superseded by Q22.
 
-**Q19. Early-start video playback (#88).** ✅ **Decided (2026-12-10):** Prototype
-sidecar-mediated range playback with medium quality as the default, accepting
-more buffering instead of automatically reducing quality.
+**Q19. Early-start video playback (#88).** ✅ **Decided (2026-12-10):** Sidecar-mediated
+range playback with medium quality as the default, accepting more buffering
+instead of automatically reducing quality. **Updated (2026-12-19):** the stream is
+served from the download itself, so a played video is cached and seeks fetch from
+the seek point.
 
 **Q20. How big may the cache get?** ✅ **Decided (2026-12-10):** One cache limit
 for every cached photo file, configurable, and on Auto by default so it suits

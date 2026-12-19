@@ -745,7 +745,15 @@ void Backend::attachSource(ICloudSource *source) {
                 }
 
                 // A slideshow shows the still: a clip that lands meanwhile isn't played.
-                if (tier == CacheTier::Video && m_viewerOpen && key == m_viewer.key && !m_slideshowRunning) {
+                // A video playing from the loopback stream keeps playing: changing the player's
+                // source restarts it, and cancelling would cut the stream it reads. The file is
+                // cached now, so the next open plays it locally (resolveVideoFile).
+                const bool playingFromStream = m_viewerMediaUrl.startsWith(QLatin1String("http://127.0.0.1:"))
+                    && m_waitingVideoKey == key;
+                if (tier == CacheTier::Video && playingFromStream && m_viewerOpen && key == m_viewer.key)
+                    m_finishedStreamKey = key; // not a pending download any more: sign-out or offline leave it playing
+                if (tier == CacheTier::Video && m_viewerOpen && key == m_viewer.key && !m_slideshowRunning
+                    && !playingFromStream) {
                     if (m_icloudSource)
                         m_icloudSource->cancelVideoStream();
                     m_waitingVideoKey.clear();
@@ -950,6 +958,20 @@ void Backend::failPendingTransfersForSource(const QString &sourceId) {
         }
     }
 
+    if (m_waitingVideoKey.startsWith(prefix) && m_waitingVideoKey == m_finishedStreamKey) {
+        // The download behind the stream finished and the file is cached, but the stream is gone:
+        // the sidecar exited, or closed it on sign-out. Play the file: the player starts over
+        // (a rare case), but the viewer neither goes blank nor shows an error.
+        const auto cur = currentViewerLightAsset();
+        const QString cached = cur ? resolveVideoFile(*cur) : QString();
+        if (m_viewerOpen && m_viewer.key == m_waitingVideoKey && !cached.isEmpty()) {
+            cancelViewerVideoRequest();
+            m_viewerMediaUrl = QUrl::fromLocalFile(cached).toString();
+            m_viewerMediaError.clear();
+            emit viewerMediaChanged();
+            return;
+        }
+    }
     if (m_waitingVideoKey.startsWith(prefix)) {
         const auto cur = currentViewerLightAsset();
         const bool showErr = m_viewerOpen && m_viewer.key == m_waitingVideoKey
@@ -2622,6 +2644,7 @@ QString Backend::resolveVideoFile(const LightAsset &asset) const {
 }
 
 void Backend::cancelViewerVideoRequest() {
+    m_finishedStreamKey.clear();
     if (m_waitingVideoKey.isEmpty())
         return;
     if (m_icloudSource)
@@ -2752,7 +2775,7 @@ void Backend::failUnavailableDownloads() {
         m_viewerOriginalFailed = true;
         emit viewerOriginalChanged();
     }
-    if (!m_waitingVideoKey.isEmpty()
+    if (!m_waitingVideoKey.isEmpty() && m_waitingVideoKey != m_finishedStreamKey
         && (m_waitingVideoSourceId == QLatin1String("icloud")
             || m_waitingVideoSourceId == QLatin1String("icloud_shared"))) {
         if (m_icloudSource)
@@ -2798,6 +2821,7 @@ void Backend::fallbackViewerStream() {
         || m_waitingVideoKey != m_viewer.key)
         return;
     m_icloudSource->cancelVideoStream();
+    m_finishedStreamKey.clear();
     m_viewerMediaUrl.clear();
     m_viewerMediaError.clear();
     if (m_icloudSource->isRunning() && canDownload()) {

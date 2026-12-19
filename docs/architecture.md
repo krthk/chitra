@@ -524,12 +524,14 @@ The full contract, **Sync Protocol v11**, with every command, event, field and t
 - **Pause Sync (v3).** The UI keeps the pause (`icloud/sync_paused` in `settings.ini`): while paused it sends no `sync_start` (sign-in, focus, `R`), and pausing sends `sync_stop`, which ends the running sync at its next checkpoint. While paused with writes on and `canAlbums` off, focus and `R` send `libraries_open` (v9) instead, which only opens the libraries a failed discovery after sign-in left closed. On-demand downloads keep working, so the grid still fills in.
 - **Mass-delete guard (v10).** Deletions iCloud reports are recorded in `pending_deletions` before the sync token passes them, and decided once per sync, after every zone is read: up to max(500, 5% of the library) are applied, more are held until the user chooses Apply. `settle_deletions()` in `db.py` decides. See [Held deletions](sync-protocol.md#held-deletions-v10).
 - Events: `hello`, `capabilities`, `auth_state`, `sync_progress`, `catalog_batch`, `albums_updated`, `favorite_result`, `delete_result`, `deletions_held`, `asset_ready`, `asset_progress`, `asset_failed`, `library_cleared`, `library_removal`, `shutdown`, `error`.
-- Prototype video playback adds `open_video`/`close_video` and
+- Video playback adds `open_video`/`close_video` and
   `video_stream_ready`/`video_stream_failed`, gated by `hello.video_streaming`.
-  An ephemeral loopback range endpoint stays inside the sidecar's network/auth
-  boundary; Qt consumes only local HTTP. Medium/rendered video is preferred,
-  unsupported streams fall back to complete downloads, and partial streams are
-  never recorded as cached files. See the protocol for cancellation and limits.
+  The sidecar downloads the video into the cache and an ephemeral loopback range
+  endpoint serves the player from that growing file, inside the sidecar's
+  network/auth boundary; Qt consumes only local HTTP. Medium/rendered video is
+  preferred. Seeks fetch from the seek point, a finished download becomes a normal
+  cache entry (`asset_ready`), a stream closed early leaves nothing, and failures
+  fall back to the complete download. See the protocol for cancellation and limits.
 - Versions only add things; each end ignores what it doesn't know.
 - **Sign-out.** One `SyncServer` instance serves one session. Sign-out closes its catalog connection first (so a sync cut off halfway can't save a position past changes it never stored), then its pyicloud session (`SessionGuard`), deletes the session files, and hands the streams to a new instance. Requests that still hang keep only the retired instance alive; their results can't reach the files, the catalog or the UI. The UI fails whatever was waiting for a download.
 - **Remove the library (v11).** `sign_out` with `remove_library` also deletes the rows, cached files, pasted images and catalog backups, then compacts the database so no deleted row can be read from it. A `library-removal` file next to the catalog marks it as under way, so one cut short resumes at the next `hello`. See [Removing the library](sync-protocol.md#removing-the-library-v11).
