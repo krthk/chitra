@@ -94,6 +94,18 @@ QColor blendColor(const QColor &a, const QColor &b, double weightA) {
         a.blueF() * weightA + b.blueF() * wb);
 }
 
+// The foreground toned down towards the background: by 35% where that still
+// reads, and by less on themes whose foreground is itself soft, as light ones
+// often are.
+QColor readableMuted(const QColor &fg, const QColor &bg) {
+    for (int percent = 65; percent < 100; percent += 5) {
+        const QColor muted = blendColor(fg, bg, percent / 100.0);
+        if (contrastRatio(muted, bg) >= 4.5)
+            return muted;
+    }
+    return fg;
+}
+
 } // namespace
 
 Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, const QString &hyprlandEvents)
@@ -229,7 +241,6 @@ Theme::Palette Theme::readThemeColors(const QString &path) {
         else
             modes.insert(key, value);
     }
-    const bool hasExplicitMuted = palette.colors.contains("muted");
     for (const QStringList &names : aliases())
         for (const QString &name : names.mid(1))
             if (!palette.colors.contains(names.first()) && palette.colors.contains(name))
@@ -244,16 +255,14 @@ Theme::Palette Theme::readThemeColors(const QString &path) {
     }
     palette.light = mode == "light";
 
-    // Terminal themes often alias color8 (very dark grey) as muted; ensure legible
-    // contrast by blending foreground 65% with background whenever muted is missing
-    // or falls below WCAG AA contrast against the theme background.
+    // Muted is Chitra's secondary text color, but themes use it for anything
+    // from comments to borders (Omarchy's light themes set a pale grey, and
+    // terminal themes alias color8), so one that is missing or below WCAG AA
+    // against the background is replaced by a blend of the two.
     if (palette.colors.contains("background") && palette.colors.contains("foreground")) {
         const QColor bg = palette.colors.value("background");
-        const QColor fg = palette.colors.value("foreground");
-        const bool missingMuted = !palette.colors.contains("muted");
-        const bool lowContrastMuted = !missingMuted && contrastRatio(palette.colors.value("muted"), bg) < 4.5;
-        if (missingMuted || (!hasExplicitMuted && lowContrastMuted) || (!palette.light && lowContrastMuted))
-            palette.colors.insert("muted", blendColor(fg, bg, 0.65));
+        if (!palette.colors.contains("muted") || contrastRatio(palette.colors.value("muted"), bg) < 4.5)
+            palette.colors.insert("muted", readableMuted(palette.colors.value("foreground"), bg));
     }
     return palette;
 }
