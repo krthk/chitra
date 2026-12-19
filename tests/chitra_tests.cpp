@@ -8299,6 +8299,120 @@ private slots:
         QTRY_COMPARE(backend.syncSynced(), 101);
     }
 
+    // A fake sidecar that streams "stream-video" from a loopback URL. `after` is Python run after
+    // video_stream_ready, in `open_video`: it may write the cache file, emit asset_ready, sign
+    // the session out or exit. Every close_video is answered with sync_progress 200 + the number
+    // of close_video commands seen so far, so a test can count them.
+    static QString writeStreamSidecar(const QTemporaryDir &dir, const QByteArray &after) {
+        const QString fake = dir.filePath("stream-sidecar");
+        QByteArray body(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "args = sys.argv[1:]\n"
+            "cache = Path(args[args.index('--cache-dir') + 1])\n"
+            "closes = 0\n"
+            "def emit(obj): print(json.dumps(obj), flush=True)\n"
+            "def finish_download(asset_id):\n"
+            "    target = cache / 'videos/test.mp4'\n"
+            "    target.parent.mkdir(parents=True, exist_ok=True)\n"
+            "    target.write_bytes(b'synthetic-video')\n"
+            "    emit({'event': 'asset_ready', 'asset_id': asset_id, 'tier': 'video', 'rel_path': 'videos/test.mp4'})\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    cmd = msg.get('cmd')\n"
+            "    if cmd == 'hello': emit({'event': 'hello', 'video_streaming': True})\n"
+            "    elif cmd == 'auth_resume': emit({'event': 'auth_state', 'state': 'authenticated'})\n"
+            "    elif cmd == 'open_video':\n"
+            "        emit({'event': 'video_stream_ready', 'asset_id': msg['asset_id'], 'request_id': msg['request_id'], 'url': 'http://127.0.0.1:9/medium'})\n");
+        body += after;
+        body += "    elif cmd == 'close_video':\n"
+                "        closes += 1\n"
+                "        emit({'event': 'sync_progress', 'phase': 'idle', 'synced': 200 + closes, 'total': 200 + closes})\n"
+                "    elif cmd == 'shutdown': break\n";
+        write(fake, body);
+        QFile::setPermissions(fake, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        return fake;
+    }
+
+    static void seedStreamVideo(const QTemporaryDir &dir) {
+        QVERIFY(QDir(dir.path()).mkpath("data"));
+        chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+        QVERIFY(db.open());
+        QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud", "{}", 0, 0}));
+        chitra::LightAsset asset;
+        asset.sourceId = "icloud";
+        asset.assetId = "stream-video";
+        asset.filename = "SYNTHETIC.MOV";
+        asset.flags = chitra::FlagVideo;
+        asset.captureEpochMs = 1796800004000LL;
+        asset.localDay = 20261209;
+        asset.width = 640;
+        asset.height = 480;
+        QVERIFY(fixtures::seedAssets(db, "icloud", {asset}));
+    }
+
+    // Signing out ends downloads that are still pending, but a stream whose download has
+    // finished is playing a cached file: it keeps playing, and closing the viewer still
+    // releases the sidecar's listener.
+    void finishedStreamKeepsPlayingWhenSignedOut() {
+        QTemporaryDir dir;
+        seedStreamVideo(dir);
+        auto opts = backendOptions(dir);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = writeStreamSidecar(dir, QByteArray(
+            "        finish_download(msg['asset_id'])\n"
+            "        emit({'event': 'auth_state', 'state': 'needs_login', 'hint': ''})\n"));
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        backend.openViewer(0);
+        // Same pipe, in order: the sign-out is handled after the stream and its asset_ready.
+        QTRY_COMPARE(backend.authState(), QString("needs_login"));
+        QCOMPARE(backend.viewerMediaUrl(), QString("http://127.0.0.1:9/medium"));
+        QVERIFY(backend.viewerMediaError().isEmpty());
+        QVERIFY(!backend.viewerMediaLoading());
+        backend.closeViewer(); // sends close_video: exactly one in total, answered with 201
+        QTRY_COMPARE(backend.syncSynced(), 201);
+    }
+
+    // The same sign-out while the download is still pending cancels the stream and shows an error.
+    void unfinishedStreamStopsWhenSignedOut() {
+        QTemporaryDir dir;
+        seedStreamVideo(dir);
+        auto opts = backendOptions(dir);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = writeStreamSidecar(dir, QByteArray(
+            "        emit({'event': 'auth_state', 'state': 'needs_login', 'hint': ''})\n"));
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        backend.openViewer(0);
+        QTRY_COMPARE(backend.authState(), QString("needs_login"));
+        QVERIFY(!backend.viewerMediaError().isEmpty());
+        QTRY_COMPARE(backend.syncSynced(), 201); // the stream was cancelled: one close_video
+    }
+
+    // If the sidecar goes away after the download finished, the viewer plays the cached file
+    // (from the start: the player's source changes) instead of going blank with an error.
+    void finishedStreamSwitchesToCachedFileWhenSidecarStops() {
+        QTemporaryDir dir;
+        seedStreamVideo(dir);
+        auto opts = backendOptions(dir);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = writeStreamSidecar(dir, QByteArray(
+            "        finish_download(msg['asset_id'])\n"
+            "        sys.exit(0)\n"));
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        backend.openViewer(0);
+        QTRY_VERIFY(backend.viewerMediaUrl().startsWith("file:"));
+        QVERIFY(backend.viewerMediaUrl().endsWith("videos/test.mp4"));
+        QVERIFY(backend.viewerMediaError().isEmpty());
+        QVERIFY(!backend.viewerMediaLoading());
+    }
+
     // Which viewport thumbnails are still missing is decided on m_ioPool (#338): the cache
     // and catalog lookups never run on the GUI thread, the same uncached thumbnails are
     // requested, and a viewport replaced while a lookup is in flight is never requested.

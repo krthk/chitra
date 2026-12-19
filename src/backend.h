@@ -793,6 +793,7 @@ private:
     int m_viewerProbeGen = 0;
     int m_viewerOriginalGen = 0;
     QString m_waitingVideoKey;
+    QString m_finishedStreamKey; // the loopback stream's download completed: the file is cached, the stream keeps serving it
     QString m_waitingVideoSourceId;
     QString m_waitingVideoAssetId;
     QSet<QString> m_activeViewportThumbIds;
