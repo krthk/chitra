@@ -827,6 +827,7 @@ private:
     QString m_authHint;
     QString m_appleId;
     int m_libraryRemovalPercent = 0;
+    std::atomic<int> m_libraryRemovals = 0; // a clipboard copy that outlives one deletes itself
     // Cache bytes the running Sign Out and Remove frees, for its closing notice; -1 without one.
     qint64 m_removingBytes = -1;
     QString m_syncPhase = QStringLiteral("idle");

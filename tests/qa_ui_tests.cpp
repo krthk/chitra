@@ -1989,6 +1989,43 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // The way most people answer: with the mouse only, anywhere on the answer.
+    void signOutAndRemoveWithTheMouse_data() {
+        QTest::addColumn<QSize>("window");
+        QTest::addColumn<QPointF>("spot");
+        QTest::newRow("on its radio button") << QSize(1280, 900) << QPointF(0.04, 0.2);
+        QTest::newRow("anywhere, in a small window") << QSize(720, 480) << QPointF(0.5, 0.5);
+    }
+
+    void signOutAndRemoveWithTheMouse() {
+        QFETCH(QSize, window);
+        QFETCH(QPointF, spot);
+        QTemporaryDir script;
+        UiHarness ui;
+        QVERIFY(ui.init("sign-out-mouse", "en", false, seedICloudLibrary, signOutSidecar(script.path()), true));
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0"));
+        ui.window->resize(window);
+        QTRY_COMPARE(ui.root->size().toSize(), window);
+        settle(ui.window);
+        auto *dialog = ui.window->findChild<QObject *>("signOutDialog");
+        click(ui.window, named(ui.root, "syncStatusButton"));
+        auto *popup = ui.window->findChild<QObject *>("syncDetailsPopup");
+        QTRY_VERIFY(popup->property("opened").toBool());
+        click(ui.window, popup->findChild<QQuickItem *>("signOutAction"));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        settle(ui.window);
+        auto *remove = named(ui.root, "removeLibraryChoice");
+        const QPoint at = remove->mapToScene(QPointF(remove->width() * spot.x(), remove->height() * spot.y())).toPoint();
+        QTest::mouseMove(ui.window, at);
+        QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier, at);
+        QTRY_VERIFY(remove->property("chosen").toBool());
+        click(ui.window, named(ui.root, "signOutConfirmButton"));
+        QTRY_COMPARE(sentToSignOutSidecar(script, "sign_out") + sentToSignOutSidecar(script, "sign_out remove"), 1);
+        QCOMPARE(sentToSignOutSidecar(script, "sign_out remove"), 1);
+        QTRY_COMPARE(ui.backend->totalCount(), 0);
+    }
+
     void signOutAndRemoveTheLibrary_data() {
         QTest::addColumn<bool>("failing");
         QTest::addColumn<QString>("language");
@@ -2067,9 +2104,23 @@ private slots:
         };
         QTRY_VERIFY(visibleIn(remove, named(ui.root, "signOutScroller")));
         QVERIFY(visibleIn(confirm, frame));
+        // Also when the window shrinks, as a tiling desktop does, after the answer was chosen.
+        const auto resizeBackAndForth = [&] {
+            ui.window->resize(1280, 900);
+            QTRY_COMPARE(named(ui.root, "signOutScroller")->property("contentY").toReal(), 0.0);
+            ui.window->resize(720, 480);
+            QTRY_COMPARE(ui.root->size().toSize(), QSize(720, 480));
+            QTRY_VERIFY(visibleIn(remove, named(ui.root, "signOutScroller")));
+        };
+        resizeBackAndForth();
+        if (QTest::currentTestFailed())
+            return;
         pressKey(ui.window, Qt::Key_Tab);
         pressKey(ui.window, Qt::Key_Tab);
         QTRY_VERIFY(confirm->hasActiveFocus());
+        resizeBackAndForth();
+        if (QTest::currentTestFailed())
+            return;
         pressKey(ui.window, Qt::Key_Return);
 
         QTRY_COMPARE(ui.backend->libraryRemovalPercent(), 40);

@@ -1156,11 +1156,18 @@ bool CatalogDb::removeCacheEntry(const QString &cacheKey, CacheTier tier, const 
 bool CatalogDb::thumbnailInUse(const QString &cacheKey) const {
     QMutexLocker locker(&m_mutex);
     sqlite3_stmt *stmt = nullptr;
-    if (!m_db || sqlite3_prepare_v2(m_db, "SELECT 1 FROM masters WHERE thumb_checksum = ?1 LIMIT 1;",
+    // A photo without a checksum goes by its source and id.
+    if (!m_db || sqlite3_prepare_v2(m_db, "SELECT 1 FROM masters WHERE thumb_checksum = ?1 UNION ALL "
+                                          "SELECT 1 FROM assets WHERE source_id = ?2 AND asset_id = ?3 LIMIT 1;",
                                     -1, &stmt, nullptr) != SQLITE_OK)
         return true; // unknown: callers delete what isn't
     const QByteArray key = cacheKey.toUtf8();
+    const int bar = key.indexOf('|');
     sqlite3_bind_text(stmt, 1, key.constData(), key.size(), SQLITE_TRANSIENT);
+    if (bar >= 0) {
+        sqlite3_bind_text(stmt, 2, key.constData(), bar, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 3, key.constData() + bar + 1, key.size() - bar - 1, SQLITE_TRANSIENT);
+    }
     const bool inUse = sqlite3_step(stmt) != SQLITE_DONE;
     sqlite3_finalize(stmt);
     return inUse;
