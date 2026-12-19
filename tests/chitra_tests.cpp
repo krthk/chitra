@@ -35,6 +35,7 @@
 #include <QImageWriter>
 #include <QSet>
 #include <QRegularExpression>
+#include <cmath>
 #include <QScopeGuard>
 #include <QSemaphore>
 #include <QSettings>
@@ -7662,6 +7663,51 @@ private slots:
         QCOMPARE(theme.foreground(), QColor("#202020"));
         QCOMPARE(theme.colors().value("red").value<QColor>(), QColor("#aa0000"));
         QVERIFY(theme.light());
+    }
+
+    // Secondary text is drawn in muted, so it has to read on the background
+    // whatever the theme meant by it. The palettes are Omarchy's own.
+    void themeMutedReadsOnTheBackground_data() {
+        QTest::addColumn<QByteArray>("toml");
+        QTest::addColumn<bool>("kept");
+        QTest::newRow("rose-pine: light, pale muted")
+            << QByteArray("mode = \"light\"\nbackground = \"#faf4ed\"\nforeground = \"#575279\"\nmuted = \"#cecacd\"\n") << false;
+        QTest::newRow("catppuccin-latte: light, pale muted")
+            << QByteArray("mode = \"light\"\nbackground = \"#eff1f5\"\nforeground = \"#4c4f69\"\nmuted = \"#acb0be\"\n") << false;
+        QTest::newRow("flexoki-light: light, pale muted")
+            << QByteArray("mode = \"light\"\nbackground = \"#FFFCF0\"\nforeground = \"#100F0F\"\nmuted = \"#B7B5AC\"\n") << false;
+        QTest::newRow("light, soft foreground, no muted")
+            << QByteArray("mode = \"light\"\nbackground = \"#eff1f5\"\nforeground = \"#4c4f69\"\n") << false;
+        QTest::newRow("tokyo-night: dark, dim muted")
+            << QByteArray("mode = \"dark\"\nbackground = \"#1a1b26\"\nforeground = \"#a9b1d6\"\nmuted = \"#414868\"\n") << false;
+        QTest::newRow("starship: dark, readable muted is kept")
+            << QByteArray("mode = \"dark\"\nbackground = \"#1c1c1e\"\nforeground = \"#f5f5f7\"\nmuted = \"#8e8e93\"\n") << true;
+        QTest::newRow("light, readable muted is kept")
+            << QByteArray("mode = \"light\"\nbackground = \"#f6f6f8\"\nforeground = \"#18181b\"\nmuted = \"#585862\"\n") << true;
+    }
+
+    void themeMutedReadsOnTheBackground() {
+        QFETCH(QByteArray, toml);
+        QFETCH(bool, kept);
+        QTemporaryDir dir;
+        QVERIFY(write(dir.filePath("colors.toml"), toml));
+        const auto colors = Theme::readThemeColors(dir.filePath("colors.toml")).colors;
+        const QColor bg = colors.value("background"), fg = colors.value("foreground"), muted = colors.value("muted");
+        auto luminance = [](const QColor &c) {
+            auto linear = [](double v) { return v <= .04045 ? v / 12.92 : std::pow((v + .055) / 1.055, 2.4); };
+            return .2126 * linear(c.redF()) + .7152 * linear(c.greenF()) + .0722 * linear(c.blueF());
+        };
+        auto contrast = [&](const QColor &a, const QColor &b) {
+            const double la = luminance(a), lb = luminance(b);
+            return (std::max(la, lb) + .05) / (std::min(la, lb) + .05);
+        };
+        QVERIFY2(contrast(muted, bg) >= 4.5, qPrintable(QString("muted %1 on %2 is %3:1")
+                                                            .arg(muted.name(), bg.name()).arg(contrast(muted, bg))));
+        // Still quieter than primary text.
+        QVERIFY2(contrast(muted, bg) < contrast(fg, bg), qPrintable(muted.name()));
+        const QRegularExpression given("muted = \"(#[0-9a-fA-F]{6})\"");
+        if (kept)
+            QCOMPARE(muted, QColor(given.match(QString::fromUtf8(toml)).captured(1)));
     }
 
     // F0.8c: QML reads theme.colors in many bindings, so the map is built once per
