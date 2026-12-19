@@ -78,7 +78,7 @@ across restarts; photos you open can still download. Connection and sign-in prob
 show a prominent recovery action in the same menu.
 
 Chitra caches thumbnails and downloads full-size media on demand. Automatic cache
-limits adapt to disk space; adjust them in Diagnostics (`D`). Cached photos stay
+limits adapt to disk space; adjust them in Preferences (`Ctrl+,`). Cached photos stay
 available offline.
 
 Photos you delete in iCloud go from Chitra too. If one sync reports an unusually large
