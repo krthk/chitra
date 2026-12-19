@@ -68,7 +68,7 @@ This is the product's foundation. Every item must respect it.
    - **Optimize Storage** (default, as in v0.1): thumbnails are kept, and full-size images and originals are downloaded on demand into a bounded cache.
    - **Download Originals:** every original is kept on this machine, in a location you choose (for example an external disk).
 4. **Deletes follow iCloud.** A photo deleted anywhere (iPhone, Mac, icloud.com or Chitra) shows up in Chitra's **Recently Deleted**. When iCloud permanently removes it (about 30 days later), Chitra removes its local copies too.
-5. **Local data survives broken sync.** Local data is only removed because of an explicit deletion or expiry from iCloud, protected by a mass-delete guard (F2.14). The one exception: when you sign in to a different Apple Account and choose **Clear and Continue**, the old account's library is removed from this machine, never from iCloud. An expired sign-in, a broken Apple API, a network outage, sign-out or a sync bug never wipe local data. If sync stops working, Chitra keeps working read-only from what's on disk.
+5. **Local data survives broken sync.** Local data is only removed because of an explicit deletion or expiry from iCloud, protected by a mass-delete guard (F2.14). Sign-out keeps local data unless the user explicitly chooses to remove it: **Remove it** when signing out, **Remove Library from This Computer** afterwards, or **Clear and Continue** when signing in to a different Apple Account. That removes the library from this machine, never from iCloud. An expired sign-in, a broken Apple API, a network outage or a sync bug never wipe local data. If sync stops working, Chitra keeps working read-only from what's on disk.
 6. **Getting photos out:** copy, drag, export, Open with… and a full **Export Library** escape hatch (F2.13).
 7. **Getting photos in:** upload to iCloud (F3.7, low priority).
 8. **Multiple machines:** each machine is an independent iCloud client with its own trusted session, cache and storage mode. iCloud is the only shared state; Chitra never syncs anything between machines itself. Settings travel via dotfiles (`config.toml`).
@@ -468,5 +468,14 @@ tiles get no badge for Shared Library photos for now, and no setting for one.
 The Recently Deleted view (Utilities) lists photos in capture-date order, like the other
 filtered views, and is read-only until restore ships. It shows days remaining only when
 iCloud gives a date that makes sense (see [architecture.md](architecture.md#recently-deleted)).
+
+**Q42. Where is Sign Out, and what happens to the library?** ✅ **Decided (2026-12-18):**
+Sign Out… is in the sidebar's iCloud menu, below the account's name, and no longer in
+Diagnostics. It asks what to do with the library on this computer: **Keep it** (the
+default, so Return never deletes anything) or **Remove it**, saying how much space that
+frees and what happens to waiting uploads. Once signed out, the same menu offers **Remove
+Library from This Computer…**. Removing leaves nothing of the library behind, catalog
+backups and waiting uploads included; settings, exported photos and the files picked for
+upload stay.
 
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

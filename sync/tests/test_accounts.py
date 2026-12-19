@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
+import sqlite3
 import stat
 import sys
 import tempfile
@@ -16,6 +18,7 @@ from unittest.mock import patch
 from fake_apple import FakeApple
 from fake_cloudkit import FakeZone
 
+from chitra_sync import schema
 from chitra_sync.db import SyncDatabase
 from chitra_sync.probe import load_saved_apple_id, run_probe
 from chitra_sync.server import SyncServer
@@ -95,6 +98,10 @@ class AccountTestCase(unittest.TestCase):
 
         zone.fault_hook = hook
         return held, release
+
+    def table(self, name: str, columns: str = "*") -> list[tuple]:
+        with self.srv.db._lock:
+            return [tuple(r) for r in self.srv.db._conn.execute(f"SELECT {columns} FROM {name} ORDER BY 1, 2")]
 
 
 class SignOutTests(AccountTestCase):
@@ -249,10 +256,6 @@ class AccountMismatchTests(AccountTestCase):
         self.alice = self.zones[ALICE].live_names()
         self.assertEqual(self.stored(), self.alice)
 
-    def table(self, name: str, columns: str = "*") -> list[tuple]:
-        with self.srv.db._lock:
-            return [tuple(r) for r in self.srv.db._conn.execute(f"SELECT {columns} FROM {name} ORDER BY 1, 2")]
-
     def owner(self) -> str:
         with self.srv.db._lock:
             return self.srv.db._conn.execute("SELECT account_id FROM sources WHERE source_id = 'icloud'").fetchone()[0]
@@ -367,11 +370,16 @@ class AccountMismatchTests(AccountTestCase):
 
         self.sign_in_as_bob()
         self.assertGreater(len(self.cached_files()), 3)
+        backup = schema.backup_dir_for(self.root / "catalog.db") / "catalog-20260101-000000-000-v7.db"
+        backup.parent.mkdir(exist_ok=True)
+        backup.write_bytes(b"alice-A0000007")
         self.send("clear_library")
         self.wait(lambda: self.auth_states()[-1] == "authenticated", "the library to be cleared")
         self.assertEqual(self.auth_states()[-3:], ["account_mismatch", "clearing_library", "authenticated"])
         self.assertEqual(len(self.events("library_cleared")), 1)
         self.assertEqual(self.cached_files(), {thumb, tile})
+        self.assertFalse(backup.exists())
+        self.assertNotIn(b"alice-A0000007", b"".join(p.read_bytes() for p in self.root.glob("catalog.db*")))
         self.assertEqual(self.stored(), {"scan"})
         for name in ("sync_zones", "albums", "album_assets"):
             self.assertEqual(self.table(name), [], name)
@@ -470,6 +478,115 @@ class AccountMismatchTests(AccountTestCase):
         old._sync_thread.join(timeout=5)
         self.assertFalse(old._sync_thread.is_alive())
         self.assertEqual(self.stored(), set())
+
+
+class RemoveLibraryTests(AccountTestCase):
+    """Sign Out and Remove: nothing of the library stays on this computer, iCloud keeps all of it."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.srv._do_auth_login(ALICE, "pw")
+        self.sync()
+        self.send("fetch_assets", tier="original", asset_ids=["alice-A0000007"])
+        self.wait(lambda: any(e["tier"] == "original" for e in self.events("asset_ready")), "a download")
+        # What else holds parts of the library: upgrade backups, pasted images, staged copies.
+        backup = schema.backup_dir_for(self.root / "catalog.db") / "catalog-20260101-000000-000-v7.db"
+        self.leftovers = [backup, self.root / "pasted/Pasted image.png", self.root / "cache/drag/1/copy.jpg"]
+        for path in self.leftovers:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"alice-A0000007")
+        self.remote = (len(self.zones[ALICE].live), len(self.zones[ALICE].changes))
+        self.assertIn(b"alice-A0000007", self.bytes_on_disk())
+
+    def bytes_on_disk(self) -> bytes:
+        return b"".join(p.read_bytes() for p in self.root.rglob("*") if p.is_file())
+
+    def cached_files(self) -> set[Path]:
+        return {p for p in (self.root / "cache").rglob("*") if p.is_file()}
+
+    def hello_until_removed(self) -> None:
+        self.send("hello", id=1)
+        self.send("auth_resume")  # what the UI sends next; the removal comes first
+        self.wait(lambda: self.auth_states()[-1] == "needs_login" and not self.srv._clearing, "the removal")
+
+    def assert_nothing_left(self) -> None:
+        self.assertEqual(self.cached_files(), set())
+        self.assertFalse(any(p.exists() for p in self.leftovers))
+        self.assertFalse((self.root / "library-removal").exists())
+        self.assertEqual(self.session_files(), [])
+        for name in ("sources", "assets", "masters", "albums", "album_assets", "sync_zones", "cache_entries"):
+            self.assertEqual([r for r in self.table(name) if r[0] != "upload"], [], name)
+        self.srv.db.close()  # settles the WAL, as quitting does
+        # Many SQLite builds zero deleted rows by themselves (SECURE_DELETE) and hide a missing
+        # VACUUM from the byte search below; the pages it frees tell on any build.
+        with contextlib.closing(sqlite3.connect(self.root / "catalog.db")) as catalog:
+            self.assertEqual(catalog.execute("PRAGMA freelist_count").fetchone()[0], 0)
+        left = self.bytes_on_disk()
+        for trace in (b"alice-", b"IMG_", b"a***"):
+            self.assertNotIn(trace, left)
+        self.assertEqual((len(self.zones[ALICE].live), len(self.zones[ALICE].changes)), self.remote)
+
+    def test_sign_out_and_remove_leaves_nothing_on_this_computer(self) -> None:
+        self.send("sign_out", remove_library=True)
+        self.wait(lambda: self.auth_states()[-1] == "needs_login", "the library to be removed")
+        self.assertEqual(self.auth_states()[-2:], ["clearing_library", "needs_login"])
+        self.assertEqual(len(self.events("library_cleared")), 1)
+        self.assertEqual(self.events("library_removal")[0]["percent"], 0)
+        self.assertEqual(self.events("error"), [])
+        self.assert_nothing_left()
+
+    def test_plain_sign_out_keeps_the_library(self) -> None:
+        files, stored = self.cached_files(), self.stored()
+        self.send("sign_out", remove_library=False)
+        self.assertEqual(self.auth_states()[-1], "needs_login")
+        self.assertLessEqual(files, self.cached_files())  # a thumbnail may still have arrived
+        self.assertEqual(self.stored(), stored)
+        self.assertTrue(all(p.exists() for p in self.leftovers))
+
+    def test_the_library_can_be_removed_after_signing_out_and_another_account_may_follow(self) -> None:
+        self.send("sign_out")
+        self.send("sign_out", remove_library=True)
+        self.wait(lambda: self.auth_states()[-2:] == ["clearing_library", "needs_login"], "the removal")
+        self.srv._do_auth_login(BOB, "pw")
+        self.assertEqual(self.auth_states()[-1], "authenticated")  # not account_mismatch
+        self.sync()
+        self.assertEqual(self.stored(), self.zones[BOB].live_names())
+
+    def test_a_removal_cut_short_finishes_on_the_next_start(self) -> None:
+        reached, go_on = threading.Event(), threading.Event()
+        self.addCleanup(go_on.set)
+        original = SyncServer._delete_cached_files
+
+        def wait_first(server) -> None:
+            reached.set()
+            go_on.wait(timeout=10)
+            original(server)
+
+        with patch.object(SyncServer, "_delete_cached_files", wait_first):
+            self.send("sign_out", remove_library=True)
+            self.assertTrue(reached.wait(timeout=5))
+            self.srv.shutdown()
+            go_on.set()
+        self.assertNotEqual(self.cached_files(), set())
+        self.assertEqual(self.auth_states()[-1], "clearing_library")
+        self.srv = self.make_server()
+        self.hello_until_removed()
+        self.assert_nothing_left()
+
+    def test_a_failed_removal_says_so_and_never_takes_a_library_signed_in_to_since(self) -> None:
+        with patch.object(SyncServer, "_delete_cached_files", side_effect=OSError("read-only")):
+            self.send("sign_out", remove_library=True)
+            self.wait(lambda: self.auth_states()[-1] == "needs_login", "the failure")
+        self.assertEqual(self.events("error")[-1]["reason"], "remove_library")
+        self.assertTrue((self.root / "library-removal").exists())
+        self.srv._do_auth_login(ALICE, "pw")
+        self.sync()
+        self.srv.shutdown()
+        self.srv = self.make_server()
+        self.send("hello", id=1)
+        self.srv._do_auth_resume("")
+        self.assertEqual(self.auth_states()[-1], "authenticated")
+        self.assertEqual(self.stored(), self.zones[ALICE].live_names())
 
 
 class ResumeTests(AccountTestCase):

@@ -80,7 +80,8 @@ Account and no network, and keeps nothing when you close it.
 - **No telemetry and no Chitra account.** Chitra talks only to Apple.
 - **Your password goes only to Apple** and is never saved to disk.
 - **iCloud stays the home of your photos.** Chitra is a cache, and an expired sign-in,
-  an outage or signing out never wipes it: you can keep browsing offline.
+  or an outage never wipes it: you can keep browsing offline. Signing out keeps it too,
+  unless you choose to remove it.
 - **Mass deletions wait for you.** If a sync would delete an unusually large number of
   photos, Chitra asks before removing them. Prefer it read-only? Set `writes = false`
   under `[icloud]` in its [settings](docs/guide.md#configuration).

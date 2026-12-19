@@ -60,16 +60,20 @@ ApplicationWindow {
     readonly property bool viewerIsVideo: backend.viewerOpen && Boolean(backend.viewerAsset.isVideo)
     readonly property bool viewerIsLivePhoto: backend.viewerOpen && Boolean(backend.viewerAsset.isLivePhoto && !backend.viewerAsset.isVideo)
     readonly property bool inMap: backend.activeView === "map" && !backend.viewerOpen
-    readonly property bool inGrid: !backend.viewerOpen && !win.inMap && backend.totalCount > 0
+    // Clear and Continue, or Sign Out and Remove: its progress replaces the photos.
+    readonly property bool removingLibrary: backend.authState === "clearing_library"
+    readonly property bool inGrid: !backend.viewerOpen && !win.inMap && backend.totalCount > 0 && !win.removingLibrary
     readonly property var activeVideoPlayer: videoPlayerLoader.item
     readonly property var activeMapView: mapViewLoader.item
     readonly property var activeCompressedView: compressedViewsLoader.item
     readonly property var preferencesSheet: preferencesLoader.item
     readonly property var goToDateSheet: goToDateLoader.item
+    readonly property var signOutSheet: signOutLoader.item
     readonly property var activeSlideshow: slideshowLoader.item
     readonly property bool dialogTyping: signInDialog.opened || twoFactorDialog.opened || debugDialog.opened
                                          || preferencesDialog.opened || aboutDialog.visible || goToDateDialog.opened
                                          || accountDialog.opened || deleteDialog.opened || uploadConfirmDialog.opened
+                                         || signOutDialog.opened
     // Return and Space press the focused header control, sidebar row, or timeline rail control instead of opening a photo.
     readonly property bool headerControlFocused: syncHeaderControl.controlFocused || bannerActionBtn.activeFocus || newPhotosBadge.activeFocus
                                                  || demoSignInBtn.activeFocus || deletionsBanner.controlFocused
@@ -1632,6 +1636,8 @@ ApplicationWindow {
                         applicationMenuOpen: applicationMenu.opened
                         onApplicationMenuRequested: fromKeyboard => win.toggleApplicationMenu(fromKeyboard)
                         onAuthenticationRequested: win.openAuthentication()
+                        onSignOutRequested: signOutDialog.ask(false)
+                        onLibraryRemovalRequested: signOutDialog.ask(true)
                     }
 
                     // Scrollable sidebar navigation: Library, Places, My Albums, Shared Albums, Sources
@@ -4298,10 +4304,61 @@ ApplicationWindow {
                                 onToggleHeatmapPinnedRequested: backend.heatmapPinned = !backend.heatmapPinned
                             }
 
+                            Rectangle {
+                                objectName: "libraryRemovalState"
+                                visible: win.removingLibrary
+                                anchors.fill: parent
+                                z: 50
+                                color: theme.background
+                                // The photos below are on their way out: no clicks, no scrolling.
+                                MouseArea {
+                                    anchors.fill: parent
+                                    acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+                                    hoverEnabled: true
+                                    onWheel: wheel => wheel.accepted = true
+                                }
+                                ColumnLayout {
+                                    anchors.centerIn: parent
+                                    width: Math.min(400, parent.width - 48)
+                                    spacing: 14
+                                    Label {
+                                        Layout.fillWidth: true
+                                        horizontalAlignment: Text.AlignHCenter
+                                        wrapMode: Text.Wrap
+                                        text: qsTr("Removing the library from this computer…")
+                                        font.pixelSize: 20
+                                        font.bold: true
+                                    }
+                                    Label {
+                                        Layout.fillWidth: true
+                                        horizontalAlignment: Text.AlignHCenter
+                                        wrapMode: Text.Wrap
+                                        color: theme.colors.muted || theme.foreground
+                                        text: qsTr("Your photos stay in iCloud.")
+                                    }
+                                    Rectangle {
+                                        id: removalTrack
+                                        objectName: "libraryRemovalProgress"
+                                        Layout.alignment: Qt.AlignHCenter
+                                        implicitWidth: 260
+                                        implicitHeight: 4
+                                        color: theme.colors.selection
+                                        Accessible.role: Accessible.ProgressBar
+                                        Accessible.name: qsTr("Removing the library from this computer…")
+                                        Rectangle {
+                                            height: parent.height
+                                            width: Math.round(removalTrack.width * backend.libraryRemovalPercent / 100)
+                                            anchors.left: parent.left
+                                            color: theme.accent
+                                        }
+                                    }
+                                }
+                            }
+
                             // Empty state: never a blank pane.
                             ColumnLayout {
                                 objectName: "emptyState"
-                                visible: backend.totalCount === 0
+                                visible: backend.totalCount === 0 && !win.removingLibrary
                                 anchors.centerIn: parent
                                 spacing: 14
                                 width: Math.min(400, parent.width - 48)
@@ -6458,16 +6515,6 @@ ApplicationWindow {
                         text: qsTr("Clear Cache")
                         onClicked: backend.clearOriginalsCache()
                     }
-
-                    DebugButton {
-                        objectName: "signOutButton"
-                        visible: backend.authState === "authenticated"
-                        text: qsTr("Sign Out")
-                        onClicked: {
-                            backend.signOut()
-                            debugDialog.close()
-                        }
-                    }
                 }
 
                 DebugButton {
@@ -6516,6 +6563,55 @@ ApplicationWindow {
                 sheet.closeRequested.connect(preferencesDialog.close)
                 if (preferencesDialog.opened)
                     sheet.focusSections()
+            }
+        }
+    }
+
+    // Sign out, or remove the library an earlier sign-out kept: from the cloud's popover.
+    Dialog {
+        id: signOutDialog
+        objectName: "signOutDialog"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        closePolicy: Popup.CloseOnEscape
+        enter: null
+        exit: null
+        property bool removeOnly: false
+        property bool everOpened: false
+        title: removeOnly ? qsTr("Remove the library from this computer?") : qsTr("Sign out of iCloud?")
+        width: Math.min(460, win.width - 48)
+        height: Math.min(implicitHeight, win.height - 48)
+        Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        function ask(remove: bool) {
+            removeOnly = remove
+            open()
+        }
+        onAboutToShow: {
+            everOpened = true
+            backend.refreshCacheStats()
+        }
+        onOpened: if (win.signOutSheet) win.signOutSheet.reset()
+
+        contentItem: Loader {
+            id: signOutLoader
+            objectName: "signOutLoader"
+            active: signOutDialog.everOpened
+            source: "qrc:/SignOutSheet.qml"
+            onLoaded: {
+                const sheet = win.signOutSheet
+                sheet.backendRef = backend
+                sheet.themeObj = Qt.binding(() => theme)
+                sheet.languageKey = Qt.binding(() => translator.language)
+                sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
+                sheet.removeOnly = Qt.binding(() => signOutDialog.removeOnly)
+                sheet.closeRequested.connect(signOutDialog.close)
+                if (signOutDialog.opened)
+                    sheet.reset()
             }
         }
     }

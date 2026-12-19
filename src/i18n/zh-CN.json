@@ -262,7 +262,6 @@
   "Photos you open can still download.": "你打开的照片仍可下载。",
   "Resume": "继续",
   "Retry iCloud connection": "重试连接 iCloud",
-  "Show sync details": "显示同步详情",
   "Verification required": "需要验证",
   "iCloud access blocked": "iCloud 访问受阻",
   "iCloud session expired": "iCloud 会话已过期",
@@ -289,7 +288,39 @@
   "Removes the old library from this computer": "从此电脑上移除旧图库",
   "Cancel": "取消",
   "Signs out and keeps the old library": "退出登录并保留旧图库",
-  "Removing the old library…": "正在移除旧图库…",
+  "Sign out of iCloud?": "要退出登录 iCloud 吗？",
+  "Chitra will stop updating on this computer. Your photos stay in iCloud and on your other devices.": "Chitra 将停止在此电脑上更新。你的照片仍保留在 iCloud 和你的其他设备上。",
+  "The library on this computer": "此电脑上的图库",
+  "Keep it": "保留",
+  "Remove it": "移除",
+  "Frees %1. Signing in again downloads the library from iCloud.": "可释放 %1。再次登录时会从 iCloud 下载图库。",
+  "Signing in again downloads the library from iCloud.": "再次登录时会从 iCloud 下载图库。",
+  "Sign Out and Remove": "退出登录并移除",
+  "Remove the library from this computer?": "要从此电脑上移除图库吗？",
+  "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "这会释放 %1。你的照片仍保留在 iCloud 中，再次登录时会下载图库。",
+  "Your photos stay in iCloud, and signing in again downloads the library.": "你的照片仍保留在 iCloud 中，再次登录时会下载图库。",
+  "Remove": "移除",
+  "Sign Out…": "退出登录…",
+  "Remove Library from This Computer…": "从此电脑上移除图库…",
+  "Removing the library from this computer…": "正在从此电脑上移除图库…",
+  "Your photos stay in iCloud.": "你的照片仍保留在 iCloud 中。",
+  "Show account and sync details": "显示账户和同步详情",
+  "Signed out. Your library is still here to browse offline.": "已退出登录。你仍可离线浏览图库。",
+  "Library removed. %1 freed.": "图库已移除，释放了 %1。",
+  "Library removed from this computer.": "已从此电脑上移除图库。",
+  "Could not remove the whole library from this computer. Chitra tries again the next time it starts.": "无法从此电脑上移除整个图库。Chitra 会在下次启动时重试。",
+  "Browse %Ln photos offline. Anyone using this computer account can still see them.": {
+    "other": "可离线浏览 %Ln 张照片。使用此电脑账户的任何人仍可看到它们。"
+  },
+  "%Ln photos waiting to upload will continue when you sign in again.": {
+    "other": "%Ln 张等待上传的照片会在你再次登录后继续上传。"
+  },
+  "%Ln photos waiting to upload will be cancelled.": {
+    "other": "%Ln 张等待上传的照片将被取消。"
+  },
+  "%Ln were pasted into Chitra and may have no other copy.": {
+    "other": "其中 %Ln 张是粘贴到 Chitra 的，可能没有其他副本。"
+  },
   "Choose…": "选择…",
   "Apple Account (email)": "Apple 账户（电子邮箱）",
   "Chitra %1": "Chitra %1",

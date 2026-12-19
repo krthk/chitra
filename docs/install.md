@@ -114,7 +114,7 @@ rm -rf ~/.local/bin/chitra ~/.local/bin/chitra-sync ~/.local/lib/chitra \
   ~/.local/share/icons/hicolor/scalable/apps/chitra.svg
 ```
 
-Both keep your data. To delete that too, sign out in Chitra before removing it, then run
+Both keep your data. To delete that too, sign out in Chitra first (the cloud in the sidebar, **Sign Out…**), then run
 `rm -rf ~/.local/share/chitra ~/.cache/chitra`. Photos in iCloud are not affected.
 
 ## Build from source

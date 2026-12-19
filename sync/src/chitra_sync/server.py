@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import collections
+import contextlib
 import dataclasses
 import datetime as dt
 import gc
@@ -97,7 +98,7 @@ SYNC_PROGRESS_MIN_INTERVAL_SEC = 0.8
 ASSET_PROGRESS_MIN_INTERVAL_SEC = 0.25
 # Sync Protocol version this sidecar speaks (docs/sync-protocol.md). Versions only add
 # events, commands and fields, so a peer on an older version keeps working.
-PROTOCOL_VERSION = 10
+PROTOCOL_VERSION = 11
 # The iCloud writes the UI can offer, in the order of the `capabilities` event.
 CAPABILITY_KEYS = ("canFavorite", "canHide", "canDelete", "canUpload", "canAlbums")
 # Which writes this sidecar has a command for. A capability is only ever reported true
@@ -1212,7 +1213,9 @@ class SyncServer:
             self._emit_capabilities()
             self._uploader.announce()
             self._uploader.kick()
-            if self.db.held_deletions()[0]:
+            if self._removal_marker.exists():  # Chitra closed before it was done
+                self._start_removing_library()
+            elif self.db.held_deletions()[0]:
                 self._announce_held_deletions(notify=True)
             return
         if cmd == "shutdown":
@@ -1220,7 +1223,7 @@ class SyncServer:
             self._emit({"event": "shutdown", "id": req_id, "ok": True})
             return
         if cmd == "sign_out":
-            return self._do_sign_out()
+            return self._do_sign_out(remove_library=msg.get("remove_library") is True)
         if cmd == "clear_library":
             return self._do_clear_library()
         if self._clearing and cmd.startswith("auth_"):
@@ -1442,6 +1445,9 @@ class SyncServer:
                 if self._session_guard is not guard or self._retired:
                     return
             mine = self.db.claim_library(_account_id(api), redact_email(self._apple_id), replace=replace_library)
+            if mine:  # a removal that failed must not resume on the library this sign-in fills
+                with contextlib.suppress(OSError):
+                    self._removal_marker.unlink(missing_ok=True)
             with self._state_lock:
                 self._api = api if mine else None
                 self._api_guard = guard if mine else None
@@ -1560,6 +1566,7 @@ class SyncServer:
         try:
             self.db.clear_icloud_library()
             self._delete_cached_files()
+            self.db.scrub()
             self._emit({"event": "library_cleared"})
             self._open_session(api, self._session_guard, replace_library=True)
             self._clearing = False
@@ -1575,17 +1582,63 @@ class SyncServer:
     def _delete_cached_files(self) -> None:
         """Delete every cached photo and video that the catalog no longer lists."""
         keep = self.db.cached_rel_paths()
+        # A tier's files are spread evenly over its folders, so folders done is the progress.
         # clipboard and drag hold copies the UI staged for other apps.
-        for name in (*CACHE_TIER_DIRS.values(), "clipboard", "drag"):
-            for folder, _dirs, files in os.walk(self.cache_dir / name):
-                for file in files:
-                    if self._stop_event.is_set():
-                        raise RuntimeError("interrupted")
-                    path = Path(folder, file)
-                    if path.relative_to(self.cache_dir).as_posix() not in keep:
-                        path.unlink(missing_ok=True)
+        folders = [entry for name in (*CACHE_TIER_DIRS.values(), "clipboard", "drag")
+                   if (self.cache_dir / name).is_dir() for entry in (self.cache_dir / name).iterdir()]
+        percent = -1
+        for done, entry in enumerate(folders):
+            if done * 100 // len(folders) != percent:
+                percent = done * 100 // len(folders)
+                self._emit({"event": "library_removal", "percent": percent})
+            self._delete_tree(entry, keep)
 
-    def _do_sign_out(self) -> SyncServer:
+    def _delete_tree(self, entry: Path, keep: set[str]) -> None:
+        """Delete ``entry`` and everything in it, except the cached files named in ``keep``."""
+        files = [entry]
+        if entry.is_dir() and not entry.is_symlink():
+            files = (Path(folder, name) for folder, _dirs, names in os.walk(entry) for name in names)
+        for path in files:
+            if self._stop_event.is_set():
+                raise RuntimeError("interrupted")
+            if path.relative_to(self.cache_dir).as_posix() not in keep:
+                path.unlink(missing_ok=True)
+        if entry.is_dir() and not entry.is_symlink():
+            for folder, _dirs, _names in os.walk(entry, topdown=False):
+                with contextlib.suppress(OSError):  # still holds a kept file
+                    os.rmdir(folder)
+
+    @property
+    def _removal_marker(self) -> Path:
+        """Exists from the user's choice to remove the library until all of it is gone."""
+        return self.db.db_path.with_name("library-removal")
+
+    def _start_removing_library(self) -> None:
+        self._clearing = True
+        threading.Thread(target=self._remove_library, daemon=True, name="chitra-remove").start()
+
+    def _remove_library(self) -> None:
+        """Signed out, and the user chose to keep nothing here. iCloud is never touched."""
+        self._emit_auth_state({"event": "auth_state", "state": "clearing_library", "apple_id": "", "hint": ""})
+        try:
+            self.db.clear_icloud_library()
+            self._emit({"event": "library_cleared"})
+            self._delete_cached_files()
+            # Images pasted to be uploaded, which is cancelled.
+            with contextlib.suppress(FileNotFoundError):
+                shutil.rmtree(self.db.db_path.with_name("pasted"))
+            self.db.forget_library()
+            self.db.scrub()
+            self._removal_marker.unlink(missing_ok=True)
+        except Exception as exc:
+            if self._stop_event.is_set():
+                return  # quitting: the next start carries on
+            self._emit({"event": "error", "code": "clear_library", "reason": "remove_library",
+                        "message": redact_text(f"Could not remove the library: {exc}")})
+        self._clearing = False
+        self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": "", "hint": ""})
+
+    def _do_sign_out(self, *, remove_library: bool = False) -> SyncServer:
         self._retire()
         log: list[str] = []
 
@@ -1608,9 +1661,18 @@ class SyncServer:
         except Exception as exc:
             log.append(f"Could not clear saved Apple ID: {exc}")
 
+        if remove_library:
+            try:
+                self._removal_marker.touch(mode=0o600)
+            except OSError as exc:
+                log.append(f"An interrupted library removal won't resume by itself: {exc}")
+
         successor = self._successor()
         for line in log:
             successor._log(line)
+        if remove_library:
+            successor._start_removing_library()
+            return successor
         successor._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": "", "hint": ""})
         return successor
 

@@ -5717,7 +5717,7 @@ private slots:
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
             QCOMPARE(sent.first().value("cmd").toString(), QString("hello"));
-            QCOMPARE(sent.first().value("protocol").toInt(), 10);
+            QCOMPARE(sent.first().value("protocol").toInt(), 11);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(true));
 
             backend.signOut();
@@ -5739,7 +5739,7 @@ private slots:
             QTRY_COMPARE(backend.authState(), QString("authenticated"));
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
-            QCOMPARE(sent.first().value("protocol").toInt(), 10);
+            QCOMPARE(sent.first().value("protocol").toInt(), 11);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(false));
         }
 
@@ -5765,6 +5765,46 @@ private slots:
             QTest::qWait(100);
             QCOMPARE(capsOf(backend), QStringList());
         }
+    }
+
+    // The session is on disk, so a sidecar that stopped has to start again to delete it.
+    void signOutReachesAStoppedSidecar_data() {
+        QTest::addColumn<bool>("removeLibrary");
+        QTest::addColumn<QString>("state");
+        QTest::newRow("keep") << false << "needs_login";
+        QTest::newRow("remove") << true << "clearing_library";
+    }
+
+    void signOutReachesAStoppedSidecar() {
+        QFETCH(bool, removeLibrary);
+        QFETCH(QString, state);
+        QTemporaryDir dir;
+        const QString fakeSync = dir.filePath("stopped-sync.py");
+        QVERIFY(write(fakeSync, "#!/usr/bin/env python3\n"
+                                "import sys\n"
+                                "for line in sys.stdin:\n"
+                                "    with open(sys.argv[0] + '.commands', 'a') as f:\n"
+                                "        f.write(line)\n"));
+        const auto sentCommands = [&] {
+            QList<QJsonObject> sent;
+            for (const QByteArray &line : readFile(fakeSync + ".commands").split('\n')) {
+                if (!line.trimmed().isEmpty())
+                    sent << QJsonDocument::fromJson(line).object();
+            }
+            return sent;
+        };
+        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        chitra::Backend::Options opts = backendOptions(dir);
+        opts.syncExecutable = fakeSync;
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        backend.signOut(removeLibrary);
+        QCOMPARE(backend.authState(), state);
+        QTRY_COMPARE(sentCommands().size(), 2);
+        const QList<QJsonObject> sent = sentCommands();
+        QCOMPARE(sent.at(0).value("cmd").toString(), QString("hello"));
+        QCOMPARE(sent.at(1).value("cmd").toString(), QString("sign_out"));
+        QCOMPARE(sent.at(1).value("remove_library").toBool(), removeLibrary);
     }
 
     // The sidecar drops its queue on sign-out, so whatever waited for it must say so
@@ -5936,7 +5976,7 @@ private slots:
             chitra::Backend backend(opts, &picker);
             QTRY_COMPARE(backend.heldDeletions(), 5);
             QCOMPARE(backend.totalCount(), 30);
-            QCOMPARE(commands("hello").constFirst().value("protocol").toInt(), 10);
+            QCOMPARE(commands("hello").constFirst().value("protocol").toInt(), 11);
             backend.setView("deletions");
             QTRY_COMPARE(backend.totalCount(), 5); // not the ones a sync is still counting
             QTRY_COMPARE(backend.allCount(), 30); // the sidebar still counts the library

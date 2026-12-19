@@ -278,7 +278,6 @@
   "Photos you open can still download.": "Foto's die je opent kunnen nog steeds worden gedownload.",
   "Resume": "Hervat",
   "Retry iCloud connection": "Opnieuw verbinden met iCloud",
-  "Show sync details": "Toon synchronisatiedetails",
   "Verification required": "Verificatie vereist",
   "iCloud access blocked": "iCloud-toegang geblokkeerd",
   "iCloud session expired": "iCloud-sessie verlopen",
@@ -306,7 +305,43 @@
   "Removes the old library from this computer": "Verwijdert de oude bibliotheek van deze computer",
   "Cancel": "Annuleer",
   "Signs out and keeps the old library": "Logt uit en bewaart de oude bibliotheek",
-  "Removing the old library…": "Oude bibliotheek verwijderen…",
+  "Sign out of iCloud?": "Uitloggen bij iCloud?",
+  "Chitra will stop updating on this computer. Your photos stay in iCloud and on your other devices.": "Chitra wordt op deze computer niet meer bijgewerkt. Je foto's blijven in iCloud en op je andere apparaten.",
+  "The library on this computer": "De bibliotheek op deze computer",
+  "Keep it": "Bewaren",
+  "Remove it": "Verwijderen",
+  "Frees %1. Signing in again downloads the library from iCloud.": "Maakt %1 vrij. Als je weer inlogt, wordt de bibliotheek uit iCloud gedownload.",
+  "Signing in again downloads the library from iCloud.": "Als je weer inlogt, wordt de bibliotheek uit iCloud gedownload.",
+  "Sign Out and Remove": "Log uit en verwijder",
+  "Remove the library from this computer?": "De bibliotheek van deze computer verwijderen?",
+  "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "Dit maakt %1 vrij. Je foto's blijven in iCloud en de bibliotheek wordt gedownload als je weer inlogt.",
+  "Your photos stay in iCloud, and signing in again downloads the library.": "Je foto's blijven in iCloud en de bibliotheek wordt gedownload als je weer inlogt.",
+  "Remove": "Verwijder",
+  "Sign Out…": "Log uit…",
+  "Remove Library from This Computer…": "Verwijder bibliotheek van deze computer…",
+  "Removing the library from this computer…": "Bibliotheek van deze computer verwijderen…",
+  "Your photos stay in iCloud.": "Je foto's blijven in iCloud.",
+  "Show account and sync details": "Toon account- en synchronisatiedetails",
+  "Signed out. Your library is still here to browse offline.": "Uitgelogd. Je bibliotheek is er nog om offline te bekijken.",
+  "Library removed. %1 freed.": "Bibliotheek verwijderd. %1 vrijgemaakt.",
+  "Library removed from this computer.": "Bibliotheek van deze computer verwijderd.",
+  "Could not remove the whole library from this computer. Chitra tries again the next time it starts.": "De bibliotheek kon niet volledig van deze computer worden verwijderd. Chitra probeert het opnieuw bij de volgende start.",
+  "Browse %Ln photos offline. Anyone using this computer account can still see them.": {
+    "one": "Bekijk %Ln foto offline. Iedereen die dit computeraccount gebruikt, kan die nog zien.",
+    "other": "Bekijk %Ln foto's offline. Iedereen die dit computeraccount gebruikt, kan ze nog zien."
+  },
+  "%Ln photos waiting to upload will continue when you sign in again.": {
+    "one": "%Ln foto die op uploaden wacht, gaat verder als je weer inlogt.",
+    "other": "%Ln foto's die op uploaden wachten, gaan verder als je weer inlogt."
+  },
+  "%Ln photos waiting to upload will be cancelled.": {
+    "one": "De upload van %Ln wachtende foto wordt geannuleerd.",
+    "other": "De upload van %Ln wachtende foto's wordt geannuleerd."
+  },
+  "%Ln were pasted into Chitra and may have no other copy.": {
+    "one": "%Ln is in Chitra geplakt en heeft mogelijk geen andere kopie.",
+    "other": "%Ln zijn in Chitra geplakt en hebben mogelijk geen andere kopie."
+  },
   "Choose…": "Kies…",
   "Apple Account (email)": "Apple Account (e-mail)",
   "Chitra %1": "Chitra %1",
