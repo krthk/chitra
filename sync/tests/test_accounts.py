@@ -489,6 +489,9 @@ class RemoveLibraryTests(AccountTestCase):
         self.sync()
         self.send("fetch_assets", tier="original", asset_ids=["alice-A0000007"])
         self.wait(lambda: any(e["tier"] == "original" for e in self.events("asset_ready")), "a download")
+        # A thumbnail is a temp file until it is complete: a file must not change its name
+        # between two looks at the cache.
+        self.wait(lambda: self.srv.fetches_pending() == 0, "the downloads to finish")
         # What else holds parts of the library: upgrade backups, pasted images, staged copies.
         backup = schema.backup_dir_for(self.root / "catalog.db") / "catalog-20260101-000000-000-v7.db"
         self.leftovers = [backup, self.root / "pasted/Pasted image.png", self.root / "cache/drag/1/copy.jpg"]
@@ -539,7 +542,7 @@ class RemoveLibraryTests(AccountTestCase):
         files, stored = self.cached_files(), self.stored()
         self.send("sign_out", remove_library=False)
         self.assertEqual(self.auth_states()[-1], "needs_login")
-        self.assertLessEqual(files, self.cached_files())  # a thumbnail may still have arrived
+        self.assertEqual(self.cached_files(), files)
         self.assertEqual(self.stored(), stored)
         self.assertTrue(all(p.exists() for p in self.leftovers))
 
