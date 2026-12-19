@@ -61,7 +61,7 @@ class UploadController : public QObject {
     Q_OBJECT
     Q_PROPERTY(int pendingCount READ pendingCount NOTIFY changed)
     Q_PROPERTY(int failedCount READ failedCount NOTIFY changed)
-    // Images pasted into Chitra among them: it may hold the only copy.
+    // Images pasted into Chitra among them, or still being saved: it may hold the only copy.
     Q_PROPERTY(int pastedCount READ pastedCount NOTIFY changed)
     Q_PROPERTY(bool uploading READ uploading NOTIFY changed)
     Q_PROPERTY(QString statusText READ statusText NOTIFY changed)
@@ -181,6 +181,7 @@ private:
     QMap<qint64, Item> m_items;
     QVariantMap m_tileStates;
     int m_generation = 0; // bumped when the library is replaced
+    int m_pasting = 0;    // pasted images still being saved
 
     int m_request = 0;                   // the upload command awaiting upload_queued
     QVector<uploads::File> m_requestFiles;

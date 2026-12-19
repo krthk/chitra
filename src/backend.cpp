@@ -3493,7 +3493,8 @@ void Backend::startAsyncClipboardFileCopy(const dragout::Source &src) {
     const QString root = QDir(m_cache.cacheRoot()).filePath(QStringLiteral("clipboard"));
     auto locker = std::make_shared<QEventLoopLocker>();
     QPointer<Backend> self(this);
-    m_ioPool.start([self, src, root, locker] {
+    const std::atomic<int> *removals = &m_libraryRemovals; // ~Backend waits for m_ioPool
+    m_ioPool.start([self, src, root, locker, removals, before = removals->load()] {
         QString path = src.path;
         QString err;
         if (!QFileInfo::exists(path)) {
@@ -3504,6 +3505,10 @@ void Backend::startAsyncClipboardFileCopy(const dragout::Source &src) {
             QDir().mkpath(batchDir);
             path = QDir(batchDir).filePath(src.fileName);
             dragout::placeFile(src.path, path, &err);
+            if (before != removals->load()) { // the sidecar may have emptied the folder already
+                QDir(batchDir).removeRecursively();
+                return;
+            }
         }
         if (!self)
             return;
@@ -4210,6 +4215,7 @@ void Backend::signOut(bool removeLibrary) {
     appendDebugLog(removeLibrary ? QStringLiteral("Signing out of iCloud and removing the library from this computer.")
                                  : QStringLiteral("Signing out of iCloud."));
     if (removeLibrary) {
+        ++m_libraryRemovals;
         closeViewer();
         setView(QStringLiteral("all")); // where its progress shows
         m_removingBytes = qMax<qint64>(0, m_lastThumbBytes) + m_lastPreviewBytes + qMax<qint64>(0, m_lastOriginalsBytes);
@@ -4239,6 +4245,7 @@ void Backend::leaveSampleLibrary() {
 void Backend::clearLibrary() {
     clearNotice();
     appendDebugLog(QStringLiteral("Clearing the previous account's library."));
+    ++m_libraryRemovals;
     closeViewer();
     if (m_icloudSource)
         m_icloudSource->clearLibrary();
