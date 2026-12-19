@@ -696,10 +696,17 @@ class RemoveLibraryTests(AccountTestCase):
             recorded.append((self.root / "library-removal").exists())
             return delete(server)
 
-        with patch.object(SyncServer, "_delete_session", check_then_delete):
+        retire = SyncServer._retire
+
+        def check_then_retire(server) -> None:  # it waits for what is still running
+            recorded.append((self.root / "library-removal").exists())
+            retire(server)
+
+        with (patch.object(SyncServer, "_delete_session", check_then_delete),
+              patch.object(SyncServer, "_retire", check_then_retire)):
             self.send("sign_out", remove_library=True)
             self.wait(lambda: self.auth_states()[-1] == "needs_login", "the library to be removed")
-        self.assertEqual(recorded, [True])
+        self.assertEqual(recorded, [True, True])
 
     def test_a_removal_never_deletes_the_session_of_a_later_sign_in(self) -> None:
         scrubbed, go_on = threading.Event(), threading.Event()

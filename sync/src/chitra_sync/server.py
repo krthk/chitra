@@ -1760,17 +1760,20 @@ class SyncServer:
         return failed
 
     def _do_sign_out(self, *, remove_library: bool = False) -> SyncServer:
-        self._retire()
-        # Before anything is deleted: a removal cut short from here on is finished later.
+        # First of all, before waiting for anything: a removal cut short from here on is
+        # finished later. Again once retired, as a sign-in ending just then deletes the file.
         # Keeping the library also calls off an earlier removal that failed.
         unmarked: OSError | None = None
-        try:
-            if remove_library:
-                self._removal_marker.touch(mode=0o600)
-            else:
-                self._removal_marker.unlink(missing_ok=True)
-        except OSError as exc:
-            unmarked = exc
+        for step in (lambda: None, self._retire):
+            step()
+            try:
+                if remove_library:
+                    self._removal_marker.touch(mode=0o600)
+                else:
+                    self._removal_marker.unlink(missing_ok=True)
+                unmarked = None
+            except OSError as exc:
+                unmarked = exc
         session_left = self._delete_session()
 
         successor = self._successor()
