@@ -5775,6 +5775,7 @@ ApplicationWindow {
         objectName: "signInDialog"
         anchors.centerIn: Overlay.overlay
         modal: true
+        width: Math.min(428, win.width - 48)
         title: qsTr("Sign in to iCloud Photos")
         Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
         background: Rectangle {
@@ -5810,8 +5811,7 @@ ApplicationWindow {
             passwordField.text = ""
         }
 
-        ColumnLayout {
-            implicitWidth: 380
+        contentItem: ColumnLayout {
             spacing: 12
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
@@ -5879,6 +5879,7 @@ ApplicationWindow {
         objectName: "twoFactorDialog"
         anchors.centerIn: Overlay.overlay
         modal: true
+        width: Math.min(388, win.width - 48)
         title: qsTr("Two-Factor Verification")
         Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
         background: Rectangle {
@@ -5917,8 +5918,7 @@ ApplicationWindow {
                 backend.submit2FA(codeField.text.trim())
         }
 
-        ColumnLayout {
-            implicitWidth: 340
+        contentItem: ColumnLayout {
             spacing: 12
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
@@ -6273,18 +6273,30 @@ ApplicationWindow {
         anchors.centerIn: Overlay.overlay
         modal: true
         title: qsTr("Diagnostics & Cache")
+        // A fixed width and a log that scrolls: the log, up to 200 entries, never sizes it.
+        width: Math.min(560, win.width - 48)
+        height: Math.min(implicitHeight, win.height - 48)
         Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
         background: Rectangle {
             color: theme.background
             border.color: theme.colors.selection
             radius: theme.radius
         }
-        onOpened: backend.refreshCacheStats()
+        onAboutToShow: backend.refreshCacheStats()
+        onOpened: {
+            debugLog.forceActiveFocus()
+            debugLog.showNewest()
+        }
 
-        ColumnLayout {
-            implicitWidth: 520
-            implicitHeight: 380
-            spacing: 12
+        // Tab, not a click, gives these the focus, so a click leaves no focus ring.
+        component DebugButton: SecondaryButton {
+            focusPolicy: Qt.TabFocus
+            Keys.onReturnPressed: clicked()
+            Keys.onEnterPressed: clicked()
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 6
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
 
@@ -6298,11 +6310,13 @@ ApplicationWindow {
             }
 
             Label {
+                objectName: "cacheUsageLabel"
                 Layout.fillWidth: true
+                wrapMode: Text.Wrap
                 font.pixelSize: 12
                 text: {
                     const _lang = translator.language
-                    if (!debugDialog.opened)
+                    if (!debugDialog.visible)
                         return ""
                     const loc = Qt.locale()
                     let lines = [qsTr("Cache: %1 GB of %2 GB (thumbnails %3 GB, opened photos and videos %4 GB)")
@@ -6321,13 +6335,14 @@ ApplicationWindow {
             // average size, and how far back the cache limit kept them.
             Label {
                 objectName: "thumbnailDiskLabel"
+                visible: text !== ""
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 font.pixelSize: 12
                 color: theme.colors.muted || theme.foreground
                 text: {
                     const _lang = translator.language
-                    if (!debugDialog.opened)
+                    if (!debugDialog.visible)
                         return ""
                     const loc = Qt.locale()
                     let lines = []
@@ -6343,55 +6358,123 @@ ApplicationWindow {
                 }
             }
 
-            RowLayout {
+            Rectangle {
                 Layout.fillWidth: true
-                spacing: 10
+                Layout.fillHeight: true
+                Layout.topMargin: 6
+                Layout.preferredHeight: 160
+                Layout.minimumHeight: 60
+                radius: Math.min(6, theme.radius)
+                color: "transparent"
+                border.color: debugLog.activeFocus ? (theme.colors.muted || theme.foreground) : theme.colors.selection
 
-                SecondaryButton {
-                    objectName: "clearCacheButton"
-                    // The demo's sample media can't be downloaded again.
-                    visible: !backend.demoMode
-                    text: qsTr("Clear Cache")
-                    onClicked: backend.clearOriginalsCache()
-                }
+                Flickable {
+                    id: debugLog
+                    objectName: "debugLog"
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    contentWidth: width
+                    contentHeight: debugLogText.implicitHeight
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    activeFocusOnTab: true
+                    Accessible.role: Accessible.Pane
+                    Accessible.name: qsTr("Diagnostics")
+                    ScrollBar.vertical: ScrollBar { id: debugLogBar; policy: ScrollBar.AsNeeded }
 
-                SecondaryButton {
-                    objectName: "copyDiagnosticsButton"
-                    text: qsTr("Copy Diagnostics")
-                    onClicked: backend.copyDiagnostics()
-                }
-
-                SecondaryButton {
-                    objectName: "signOutButton"
-                    visible: backend.authState === "authenticated"
-                    text: qsTr("Sign Out")
-                    onClicked: {
-                        backend.signOut()
-                        debugDialog.close()
+                    readonly property real maxY: Math.max(0, contentHeight - height)
+                    // Stays on the newest entry as more arrive, until scrolled away from it.
+                    property bool atNewest: true
+                    function showNewest() {
+                        atNewest = true
+                        contentY = maxY
                     }
-                }
+                    function scrollTo(y: real) {
+                        contentY = Math.max(0, Math.min(maxY, y))
+                    }
+                    // Not maxY: Flickable moves contentY for a shorter content before maxY updates.
+                    onContentYChanged: atNewest = contentY >= contentHeight - height - 2
+                    onMaxYChanged: if (atNewest || contentY > maxY) contentY = maxY
+                    Keys.onUpPressed: scrollTo(contentY - 40)
+                    Keys.onDownPressed: scrollTo(contentY + 40)
+                    Keys.onPressed: event => {
+                        const page = height * 0.9
+                        if (event.key === Qt.Key_PageUp) scrollTo(contentY - page)
+                        else if (event.key === Qt.Key_PageDown) scrollTo(contentY + page)
+                        else if (event.key === Qt.Key_Home) scrollTo(0)
+                        else if (event.key === Qt.Key_End) scrollTo(maxY)
+                        else return
+                        event.accepted = true
+                    }
 
-                Item { Layout.fillWidth: true }
+                    WheelScroller {
+                        objectName: "debugLogWheelScroller"
+                        flickable: debugLog
+                    }
 
-                SecondaryButton {
-                    objectName: "debugCloseButton"
-                    text: qsTr("Close")
-                    onClicked: debugDialog.close()
+                    TextEdit {
+                        id: debugLogText
+                        objectName: "debugLogText"
+                        // Clear of the scroll bar, which is on the left in RTL.
+                        x: win.rightToLeft ? debugLogBar.width : 0
+                        width: debugLog.width - debugLogBar.width
+                        readOnly: true
+                        selectByMouse: true
+                        textFormat: TextEdit.PlainText
+                        wrapMode: TextEdit.Wrap
+                        font.pixelSize: 11
+                        color: theme.foreground
+                        selectionColor: theme.accent
+                        selectedTextColor: theme.accentForeground
+                        text: !debugDialog.visible
+                              ? ""
+                              : (backend.debugLogs.length > 0
+                                 ? backend.debugLogs.join("\n")
+                                 : qsTr("No sidecar diagnostic messages yet."))
+                    }
                 }
             }
 
-            ScrollView {
+            RowLayout {
                 Layout.fillWidth: true
-                Layout.fillHeight: true
-                TextArea {
-                    readOnly: true
-                    wrapMode: Text.Wrap
-                    font.pixelSize: 11
-                    text: !debugDialog.opened
-                          ? ""
-                          : (backend.debugLogs.length > 0
-                             ? backend.debugLogs.join("\n")
-                             : qsTr("No sidecar diagnostic messages yet."))
+                Layout.topMargin: 8
+                spacing: 10
+
+                // Wraps where a language's labels don't fit on one line.
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 10
+
+                    DebugButton {
+                        objectName: "copyDiagnosticsButton"
+                        text: qsTr("Copy Diagnostics")
+                        onClicked: backend.copyDiagnostics()
+                    }
+
+                    DebugButton {
+                        objectName: "clearCacheButton"
+                        // The demo's sample media can't be downloaded again.
+                        visible: !backend.demoMode
+                        text: qsTr("Clear Cache")
+                        onClicked: backend.clearOriginalsCache()
+                    }
+
+                    DebugButton {
+                        objectName: "signOutButton"
+                        visible: backend.authState === "authenticated"
+                        text: qsTr("Sign Out")
+                        onClicked: {
+                            backend.signOut()
+                            debugDialog.close()
+                        }
+                    }
+                }
+
+                DebugButton {
+                    objectName: "debugCloseButton"
+                    Layout.alignment: Qt.AlignBottom
+                    text: qsTr("Close")
+                    onClicked: debugDialog.close()
                 }
             }
         }
