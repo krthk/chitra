@@ -1346,19 +1346,9 @@ class SyncServer:
                     return
             if found is None:
                 raise RuntimeError("Video rendition unavailable")
-            _, asset = found
-            # Rendered clips preserve trims/slo-mo. Never silently select small quality.
-            rendered = [(field, url) for field, url in self._adjusted_video_urls(asset)
-                        if field in ("resVidMedRes", "resVidFullRes")]
-            versions = getattr(asset, "versions", {}) or {}
-            urls = [url for _, url in rendered if _is_safe_asset_url(url)]
-            if not urls:
-                urls = [str(versions[v]["url"]) for v in ("medium", "original")
-                        if _is_safe_asset_url(versions.get(v, {}).get("url"))]
-            session = getattr(getattr(asset, "_service", None), "session", None)
-            if not urls or session is None:
+            source = self._video_stream_source(found[1])
+            if source is None:
                 raise RuntimeError("Video streaming unavailable")
-            url = urls[0]
             cache_key, ext, _ = _cache_plan_for_info(asset_id, "video", info)
             rel_path = sharded_rel_path("video", cache_key, ext)
             target = self.cache_dir / rel_path
@@ -1376,15 +1366,47 @@ class SyncServer:
                 ready(target.stat().st_size)
                 return
 
+            # The lookup cache can hold links that are already refused. Until the first answer
+            # is accepted the link may be looked up again, once; after that it is fixed for the
+            # life of the stream: bytes from a newly resolved link are never spliced into a
+            # file that already has bytes. Called from the main and block download threads.
+            source_lock = threading.Lock()
+            state = {"source": source, "accepted": False, "refreshed": False}
+
             def open_range(byte_range: str) -> Any:
-                # A failed/expired URL falls back to a fresh complete download. Do not
-                # splice bytes from newly resolved representations into active playback.
-                return _request_validated_asset(
-                    session,
-                    url,
-                    headers={"Range": byte_range, "Accept-Encoding": "identity"},
-                    timeout=(15, 30),
-                )
+                with source_lock:
+                    used = state["source"]
+                response = self._request_video_range(used, byte_range)
+                if getattr(response, "status_code", 200) not in (401, 403, 410):
+                    with source_lock:
+                        state["accepted"] = True
+                    return response
+                with source_lock:
+                    if state["accepted"]:
+                        return response
+                    newer = state["source"] if state["source"] is not used else None
+                    lookup = newer is None and not state["refreshed"]
+                    state["refreshed"] = state["refreshed"] or lookup
+                if lookup:
+                    try:
+                        self._log(redact_text(f"Video link refused, looked up again ({asset_id})"))
+                        refreshed = self._lookup_live_asset(asset_id, force_refresh=True, wait_for_batch=False,
+                                                            tier="video")
+                        newer = self._video_stream_source(refreshed[1]) if refreshed is not None else None
+                    except Exception as exc:
+                        self._log(redact_text(f"Video link lookup failed ({asset_id}): {exc}"))
+                        newer = None
+                    if newer is not None:
+                        with source_lock:
+                            state["source"] = newer
+                if newer is None:
+                    return response
+                response.close()
+                response = self._request_video_range(newer, byte_range)
+                if getattr(response, "status_code", 200) not in (401, 403, 410):
+                    with source_lock:
+                        state["accepted"] = True
+                return response
 
             def failed(reason: str) -> None:
                 self._log(redact_text(f"Video stream failed ({asset_id}): {reason}"))
@@ -1400,6 +1422,25 @@ class SyncServer:
         except Exception as exc:
             self._log(redact_text(f"Video stream unavailable ({asset_id}): {exc}"))
             report("video_stream_failed")
+
+    def _video_stream_source(self, asset: Any) -> tuple[str, Any] | None:
+        """The (url, session) a video stream reads from, or None when the asset has none."""
+        # Rendered clips preserve trims/slo-mo. Never silently select small quality.
+        rendered = [(field, url) for field, url in self._adjusted_video_urls(asset)
+                    if field in ("resVidMedRes", "resVidFullRes")]
+        versions = getattr(asset, "versions", {}) or {}
+        urls = [url for _, url in rendered if _is_safe_asset_url(url)]
+        if not urls:
+            urls = [str(versions[v]["url"]) for v in ("medium", "original")
+                    if _is_safe_asset_url(versions.get(v, {}).get("url"))]
+        session = getattr(getattr(asset, "_service", None), "session", None)
+        return (urls[0], session) if urls and session is not None else None
+
+    @staticmethod
+    def _request_video_range(source: tuple[str, Any], byte_range: str) -> Any:
+        url, session = source
+        return _request_validated_asset(
+            session, url, headers={"Range": byte_range, "Accept-Encoding": "identity"}, timeout=(15, 30))
 
     def _claim_session(self, api: Any) -> SessionGuard | None:
         """Make ``api`` the only session that may save itself; None once signed out."""

@@ -727,28 +727,28 @@ class StreamProtocolTests(unittest.TestCase):
                 root = Path(tmp)
                 srv, output = self.make_server(root)
                 seen = self.watch(srv, "video_stream_failed")
-                transport = FakeTransport((status, b""))
+                transport = FakeTransport(lambda _request: (status, b""))
                 asset = SimpleNamespace(versions={"medium": {"url": "https://cvws.icloud-content.com/medium"}},
                                         _service=SimpleNamespace(session=real_session(tmp, transport)))
                 try:
                     srv._auth_ready.set()
                     with patch.object(srv, "_lookup_live_asset", return_value=("icloud", asset)):
                         srv._prepare_video_stream("clip", 7, 0)
-                    self.assertTrue(seen["video_stream_failed"].wait(GUARD))
+                        self.assertTrue(seen["video_stream_failed"].wait(GUARD))  # the lookup runs while patched
                     url = json.loads(output.getvalue().splitlines()[0])["url"]
                     with self.assertRaises(HTTPError) as caught:
                         urlopen(Request(url, headers={"Range": "bytes=0-1"}), timeout=GUARD)
                     self.assertEqual(caught.exception.code, 502)
                     caught.exception.close()
                     self.assertTrue(srv._auth_ready.is_set())
-                    self.assertEqual(len(transport.requests), 1)  # no retry of an expired link
+                    self.assertEqual(len(transport.requests), 2)  # the link, then one lookup's link; no more
                     self.assertFalse(list((root / "cache").rglob(".chitra_*")))
                 finally:
                     stream = srv._video_stream
                     srv.shutdown()
                     if stream:
                         stream.close()
-                self.assertTrue(transport.responses[0].raw.closed)
+                self.assertTrue(all(r.raw.closed for r in transport.responses))
 
     def test_cancelled_resolution_cannot_publish_a_stale_url(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -761,6 +761,88 @@ class StreamProtocolTests(unittest.TestCase):
                 self.assertIsNone(srv._video_stream)
             finally:
                 srv.shutdown()
+
+
+class StreamLinkRefreshTests(DownloadCase):
+    """A refused link is looked up again once, but only before any answer was accepted."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = Path(self.tmp.name)
+        self.srv, self.output = StreamProtocolTests.make_server(self, self.root)
+        self.seen = StreamProtocolTests.watch(self.srv, "video_stream_failed", "asset_ready")
+        self.requested = []  # (url, range)
+        self.lookups = []  # force_refresh of each lookup
+        self.refused_closed = []
+
+    def tearDown(self):
+        stream = self.srv._video_stream
+        self.srv.shutdown()
+        if stream:
+            stream.close()
+        super().tearDown()
+
+    def asset(self, url, refuse=lambda byte_range: False):
+        def request_raw(_method, requested_url, **kwargs):
+            byte_range = kwargs["headers"]["Range"]
+            self.requested.append((requested_url, byte_range))
+            if refuse(byte_range):
+                refused = SimpleNamespace(status_code=403 if byte_range != "bytes=0-" else 401, headers={},
+                                          close=lambda: self.refused_closed.append(requested_url))
+                return refused
+            return self.cdn.open_range(byte_range)
+        session = SimpleNamespace(request_raw=request_raw)
+        return SimpleNamespace(versions={"medium": {"url": url}}, _service=SimpleNamespace(session=session))
+
+    def prepare(self, cached, fresh):
+        def lookup(_asset_id, force_refresh=False, **_kwargs):
+            self.lookups.append(force_refresh)
+            return ("icloud", fresh if force_refresh else cached)
+
+        # Patched for the whole test: the lookup runs later, on the download thread.
+        patcher = patch.object(self.srv, "_lookup_live_asset", side_effect=lookup)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.srv._prepare_video_stream("clip", 7, 0)
+        events = [json.loads(line) for line in self.output.getvalue().splitlines()]
+        return next(e for e in events if e["event"] == "video_stream_ready")
+
+    def test_a_refused_cached_link_is_looked_up_again_once(self):
+        cached = self.asset("https://cvws.icloud-content.com/stale", refuse=lambda _r: True)
+        fresh = self.asset("https://cvws.icloud-content.com/fresh")
+        ready = self.prepare(cached, fresh)
+        with urlopen(Request(ready["url"], headers={"Range": "bytes=0-99"}), timeout=GUARD) as response:
+            self.assertEqual(response.read(), self.cdn.payload[:100])
+        self.assertTrue(self.seen["asset_ready"].wait(GUARD))
+        self.assertFalse(self.seen["video_stream_failed"].is_set())
+        self.assertEqual(self.lookups, [False, True])
+        self.assertEqual([u for u, _ in self.requested].count("https://cvws.icloud-content.com/stale"), 1)
+        self.assertEqual(self.refused_closed, ["https://cvws.icloud-content.com/stale"])
+        events = [json.loads(line) for line in self.output.getvalue().splitlines()]
+        done = next(e for e in events if e["event"] == "asset_ready")
+        self.assertEqual((self.root / "cache" / done["rel_path"]).read_bytes(), self.cdn.payload)
+
+    def test_a_link_that_is_refused_again_fails_after_one_lookup(self):
+        cached = self.asset("https://cvws.icloud-content.com/stale", refuse=lambda _r: True)
+        fresh = self.asset("https://cvws.icloud-content.com/also-stale", refuse=lambda _r: True)
+        self.prepare(cached, fresh)
+        self.assertTrue(self.seen["video_stream_failed"].wait(GUARD))
+        self.assertEqual(self.lookups, [False, True])
+        self.assertEqual(len(self.requested), 2)
+
+    def test_a_refusal_after_the_first_answer_is_not_looked_up_again(self):
+        self.cdn.gate(512 * 1024)
+        link = self.asset("https://cvws.icloud-content.com/medium", refuse=lambda r: r != "bytes=0-")
+        fresh = self.asset("https://cvws.icloud-content.com/fresh")
+        self.prepare(link, fresh)
+        download = self.srv._video_stream._download
+        download.wait_total()
+        with self.assertRaises(StreamError):
+            self.rd(download, 6 * MIB, 10)  # a block fetch: its link is now refused
+        self.assertTrue(self.seen["video_stream_failed"].wait(GUARD))
+        self.assertEqual(self.lookups, [False])
+        self.assertFalse(self.seen["asset_ready"].is_set())
+
 
 
 if __name__ == "__main__":

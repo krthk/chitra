@@ -79,11 +79,12 @@ never move it. A paused player holds nothing open upstream.
 When the file is complete it is moved into the cache and the sidecar emits
 `asset_ready` for tier `video`, without a `fetch_assets`. A stream closed before
 that leaves nothing behind. If the video is already cached when `open_video`
-arrives, the sidecar emits `asset_ready` at once and opens no stream. A refused or
-expired link, an answer that does not match the request, a changed file or
-repeated network errors end the stream with `video_stream_failed`; a fresh signed
-link is only ever obtained by the complete download, and bytes from separate links
-are never combined.
+arrives, the sidecar emits `asset_ready` at once and opens no stream. A link that
+is refused before any byte was accepted is looked up again, once; after that,
+bytes from separate links are never combined. A refused or expired link after
+that, an answer that does not match the request, a changed file or repeated
+network errors end the stream with `video_stream_failed`, and the app falls back to
+the complete download.
 
 The endpoint serves at most sixteen concurrent handlers across active and retiring
 streams. Closing playback revokes the token, interrupts the downloads and shuts
