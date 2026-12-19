@@ -134,11 +134,8 @@ cd chitra
 ./bin/build
 ```
 
-Optional runtime packages:
-
-- `xdg-desktop-portal` with a backend for your desktop, such as `xdg-desktop-portal-gtk`
-  or `-kde`, for the Export, Import… and Open with… dialogs;
-- a Secret Service keyring such as `gnome-keyring` or `kwallet`.
+Optional runtime package: `xdg-desktop-portal` with a backend for your desktop, such as
+`xdg-desktop-portal-gtk` or `-kde`, for the Export, Import… and Open with… dialogs.
 
 To build only the application without the test suite:
 

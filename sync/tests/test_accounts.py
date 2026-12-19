@@ -538,25 +538,22 @@ class ResumeTests(AccountTestCase):
 
 
 class FakeKeyring:
-    """Replaces the keyring module: "working", "broken" (no service) or "null" (stores nothing)."""
+    """Replaces the keyring module, where older versions kept the Apple ID."""
 
-    def __init__(self, kind: str) -> None:
-        self.kind = kind
-        self.stored: str | None = None
+    def __init__(self, stored: str | None = None, *, broken: bool = False) -> None:
+        self.stored = stored
+        self.broken = broken
 
     def get_password(self, _service: str, _user: str) -> str | None:
-        if self.kind == "broken":
+        if self.broken:
             raise RuntimeError("No recommended backend was available")
         return self.stored
 
-    def set_password(self, _service: str, _user: str, value: str) -> None:
-        if self.kind == "broken":
-            raise RuntimeError("No recommended backend was available")
-        if self.kind == "working":
-            self.stored = value
+    def set_password(self, _service: str, _user: str, _value: str) -> None:
+        raise AssertionError("the Apple ID belongs in the session folder")
 
     def delete_password(self, _service: str, _user: str) -> None:
-        if self.kind == "broken":
+        if self.broken:
             raise RuntimeError("No recommended backend was available")
         self.stored = None
 
@@ -566,21 +563,23 @@ class SavedAppleIdTests(AccountTestCase):
         # The real storage functions, over a keyring module that isn't the real one.
         return super().make_server(load_apple_id_fn=None, save_apple_id_fn=None, clear_apple_id_fn=None)
 
-    def use_keyring(self, kind: str) -> FakeKeyring:
-        keyring = FakeKeyring(kind)
-        patcher = patch.dict(sys.modules, {"keyring": keyring})
-        patcher.start()
-        self.addCleanup(patcher.stop)
+    def use_keyring(self, stored: str | None = None, *, broken: bool = False, default_folder: bool = True) -> FakeKeyring:
+        keyring = FakeKeyring(stored, broken=broken)
+        folder = self.sessions if default_folder else self.root / "another"
+        for patcher in (patch.dict(sys.modules, {"keyring": keyring}),
+                        patch("chitra_sync.probe.default_session_dir", lambda: folder)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
         return keyring
 
     def restart(self) -> None:
         self.srv.shutdown()
         self.srv = self.make_server()
 
-    def test_without_a_working_keyring_the_next_start_still_resumes(self) -> None:
-        for kind in ("broken", "null"):
-            with self.subTest(kind):
-                self.use_keyring(kind)
+    def test_the_next_start_resumes_whatever_the_keyring_does(self) -> None:
+        for broken in (False, True):
+            with self.subTest(broken=broken):
+                self.use_keyring(broken=broken)
                 self.srv._do_auth_login(ALICE, "hunter2-secret")
                 saved = self.sessions / "apple-id"
                 self.assertEqual(saved.read_text(), ALICE)
@@ -599,29 +598,50 @@ class SavedAppleIdTests(AccountTestCase):
                 self.srv._do_auth_resume("")
                 self.assertEqual(self.auth_states()[-1], "needs_login")
 
-    def test_a_working_keyring_is_enough_and_replaces_the_file(self) -> None:
-        self.use_keyring("broken")
+    def test_a_sign_in_kept_in_the_keyring_survives_the_upgrade_and_then_the_keyring(self) -> None:
         self.srv._do_auth_login(ALICE, "pw")
-        self.assertIn("apple-id", self.session_files())
-        keyring = self.use_keyring("working")
-        self.srv._do_auth_login(ALICE, "pw")
-        self.assertEqual(keyring.stored, ALICE)
-        self.assertNotIn("apple-id", self.session_files())
+        (self.sessions / "apple-id").unlink()
+        keyring = self.use_keyring(ALICE)
         self.restart()
         self.srv._do_auth_resume("")
         self.assertEqual(self.auth_states()[-1], "authenticated")
+
+        keyring.stored = None
+        self.restart()
+        self.srv._do_auth_resume("")
+        self.assertEqual(self.auth_states()[-1], "authenticated")
+
+    def test_sign_out_clears_what_an_older_version_left_in_the_keyring(self) -> None:
+        keyring = self.use_keyring(ALICE)
         self.send("sign_out")
         self.assertIsNone(keyring.stored)
 
-    def test_a_stale_keyring_entry_does_not_win_over_the_last_sign_in(self) -> None:
-        keyring = self.use_keyring("broken")
-        keyring.stored = BOB
+    def test_another_session_folder_leaves_the_keyring_entry_alone(self) -> None:
+        # Tests signing out of throwaway folders used to delete the developer's own entry.
+        keyring = self.use_keyring(BOB, default_folder=False)
+        self.assertIsNone(load_saved_apple_id(self.sessions))
         self.srv._do_auth_login(ALICE, "pw")
-        keyring.kind = "working"
+        self.send("sign_out")
+        self.assertEqual(keyring.stored, BOB)
+
+    def test_a_stale_keyring_entry_does_not_win_over_the_last_sign_in(self) -> None:
+        self.use_keyring(BOB)
+        self.srv._do_auth_login(ALICE, "pw")
         self.assertEqual(load_saved_apple_id(self.sessions), ALICE)
 
+    def test_a_valid_session_does_not_excuse_a_wrong_password(self) -> None:
+        self.srv._do_auth_login(ALICE, "pw")
+        self.apple.wrong_password = True
+        self.srv._do_auth_login(ALICE, "dummy")
+        self.assertEqual(self.events("error")[-1].get("reason"), "invalid_credentials")
+        self.assertEqual(self.auth_states()[-1], "needs_login")
+
+        # The typo didn't cost the session that was there.
+        self.restart()
+        self.srv._do_auth_resume("")
+        self.assertEqual(self.auth_states()[-1], "authenticated")
+
     def test_a_sign_in_that_finishes_after_sign_out_saves_nothing(self) -> None:
-        self.use_keyring("broken")
         self.apple.hold_path = "/accountLogin"
         login = threading.Thread(target=self.srv._do_auth_login, args=(ALICE, "pw"))
         login.start()
@@ -633,7 +653,6 @@ class SavedAppleIdTests(AccountTestCase):
         self.assertEqual(self.session_files(), [])
 
     def test_auth_errors_and_hints_emit_structured_codes(self) -> None:
-        self.use_keyring("working")
         import requests
         from pyicloud.exceptions import (
             PyiCloudAccountLockedException,

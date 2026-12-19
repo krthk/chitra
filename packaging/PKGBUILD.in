@@ -27,7 +27,6 @@ depends=(
 )
 optdepends=(
   'xdg-desktop-portal: file dialogs and the Open with app chooser (with a desktop portal backend)'
-  'org.freedesktop.secrets: store Apple Account in the system keyring'
 )
 makedepends=('cmake' 'uv' 'tomlplusplus')
 checkdepends=('dbus' 'git' 'noto-fonts')
