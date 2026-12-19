@@ -186,6 +186,13 @@ int main(int argc, char *argv[]) {
         // bin/qa shot: a sidebar view that no key opens (Recently Deleted, Edited, a media type).
         if (const QString view = qEnvironmentVariable("CHITRA_LOOK_VIEW"); !view.isEmpty())
             backend.setView(view);
+        // And a popup or dialog that no key opens (the iCloud menu, Sign Out), by objectName.
+        if (const QString popup = qEnvironmentVariable("CHITRA_LOOK_OPEN"); !popup.isEmpty()) {
+            QTimer::singleShot(800, &app, [&engine, popup] {
+                if (QObject *object = engine.rootObjects().constFirst()->findChild<QObject *>(popup))
+                    QMetaObject::invokeMethod(object, "open");
+            });
+        }
         const QStringList keys = qEnvironmentVariable("OMARCHY_LOOK_KEYS").split(' ', Qt::SkipEmptyParts);
         for (int i = 0; i < keys.size(); ++i) {
             QTimer::singleShot(800 + i * 300, &app, [&engine, key = QKeySequence(keys[i])] {
