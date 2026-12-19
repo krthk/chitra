@@ -4489,6 +4489,128 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // Dialogs stay inside the window whatever they hold. Diagnostics grew by a line for each
+    // log entry, and the sign-in dialogs were as wide as their longest sentence.
+    void dialogsFitTheWindow_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("light");
+        QTest::addColumn<QSize>("size");
+        QTest::newRow("en-minimum") << "en" << false << QSize(720, 480);
+        QTest::newRow("en-large") << "en" << true << QSize(1280, 800);
+        QTest::newRow("ru-minimum") << "ru" << false << QSize(720, 480);
+        QTest::newRow("ar-minimum") << "ar" << true << QSize(720, 480);
+    }
+
+    void dialogsFitTheWindow() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        QFETCH(QSize, size);
+
+        QTemporaryDir script;
+        const QString sidecar = QDir(script.path()).filePath("chatty-sync.py");
+        // A full log (200 entries), each too long for one line, and one unbroken word.
+        QVERIFY(writeFile(sidecar, R"PY(#!/usr/bin/env python3
+import json, sys
+for n in range(220):
+    print(f'entry {n} ' + 'Batch resolve failed for PrimarySync: connection timed out ' * 3, file=sys.stderr)
+print('w' * 400, file=sys.stderr)
+print('newest entry', file=sys.stderr, flush=True)
+for line in sys.stdin:
+    cmd = json.loads(line).get('cmd')
+    if cmd == 'hello':
+        print(json.dumps({'event': 'hello', 'protocol': 3, 'ok': True}), flush=True)
+    elif cmd == 'auth_resume':
+        print(json.dumps({'event': 'auth_state', 'state': 'authenticated'}), flush=True)
+    elif cmd == 'shutdown':
+        break
+)PY"));
+        QVERIFY(QFile::setPermissions(sidecar, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+
+        UiHarness ui;
+        QVERIFY(ui.init("dialogs-fit-" + QString::fromLatin1(QTest::currentDataTag()), language, light,
+                        seedMultiYearCatalog, sidecar, true));
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        ui.window->resize(size);
+        QTRY_COMPARE(ui.root->size().toSize(), size);
+        QTRY_VERIFY(ui.backend->debugLogs().join('\n').contains("newest entry"));
+        QCOMPARE(ui.backend->debugLogs().size(), 200);
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+
+        const QRectF window(QPointF(0, 0), QSizeF(size));
+        const auto sceneRect = [](QQuickItem *item) {
+            return item->mapRectToScene(QRectF(0, 0, item->width(), item->height()));
+        };
+        const auto dialogRect = [&](QObject *dialog) {
+            return sceneRect(qvariant_cast<QQuickItem *>(dialog->property("background")));
+        };
+
+        for (const char *name : {"signInDialog", "twoFactorDialog"}) {
+            auto *dialog = ui.window->findChild<QObject *>(name);
+            QVERIFY(dialog && QMetaObject::invokeMethod(dialog, "open"));
+            QTRY_VERIFY(dialog->property("opened").toBool());
+            const QRectF rect = dialogRect(dialog);
+            QVERIFY2(window.contains(rect) && rect.width() <= 440,
+                     qPrintable(QStringLiteral("%1 is %2x%3").arg(name).arg(rect.width()).arg(rect.height())));
+            QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
+            QTRY_VERIFY(!dialog->property("visible").toBool());
+        }
+
+        ui.root->forceActiveFocus();
+        pressChar(ui.window, 'D');
+        auto *diagnostics = ui.window->findChild<QObject *>("debugDialog");
+        QTRY_VERIFY(diagnostics && diagnostics->property("opened").toBool());
+        // Let the cache numbers arrive, then the size must hold.
+        QTRY_VERIFY(ui.backend->thumbnailFiles() > 0);
+        QTRY_VERIFY(window.adjusted(20, 20, -20, -20).contains(dialogRect(diagnostics)));
+        const QRectF rect = dialogRect(diagnostics);
+        QVERIFY2(rect.width() <= 560 && rect.height() <= 440,
+                 qPrintable(QStringLiteral("Diagnostics is %1x%2").arg(rect.width()).arg(rect.height())));
+
+        // Every button is inside, whole, and clear of the others and of the log.
+        auto *log = named(ui.root, "debugLog");
+        QVERIFY(log && log->height() >= 60 && rect.contains(sceneRect(log)));
+        QList<QRectF> taken{sceneRect(log)};
+        for (const char *name : {"clearCacheButton", "copyDiagnosticsButton", "signOutButton", "debugCloseButton"}) {
+            auto *button = named(ui.root, name);
+            QVERIFY2(button && button->isVisible(), name);
+            const QRectF area = sceneRect(button);
+            QVERIFY2(rect.contains(area) && button->width() >= button->implicitWidth() - 0.5, name);
+            for (const QRectF &other : std::as_const(taken))
+                QVERIFY2(!other.intersects(area), name);
+            taken << area;
+        }
+
+        // It opens at the newest entry, wraps the unbroken word, and scrolls to the oldest.
+        const auto logAtEnd = [&] {
+            return qAbs(log->property("contentY").toReal() + log->height() - log->property("contentHeight").toReal()) < 1;
+        };
+        QVERIFY(log->property("contentHeight").toReal() > 10 * log->height());
+        QCOMPARE(log->property("contentWidth").toReal(), log->width());
+        QTRY_VERIFY(logAtEnd());
+        QVERIFY(ui.snapshot("diagnostics"));
+        const qreal end = log->property("contentY").toReal();
+        wheel(ui.window, log, 120);
+        QTRY_VERIFY(log->property("contentY").toReal() < end - 20);
+        pressKey(ui.window, Qt::Key_Home);
+        QTRY_COMPARE(log->property("contentY").toReal(), 0.0);
+        pressKey(ui.window, Qt::Key_PageDown);
+        QVERIFY(log->property("contentY").toReal() > 0);
+        pressKey(ui.window, Qt::Key_End);
+        QTRY_VERIFY(logAtEnd());
+
+        // Tab reaches the buttons and Return presses them.
+        auto *close = named(ui.root, "debugCloseButton");
+        for (int i = 0; i < 8 && !close->hasActiveFocus(); ++i)
+            pressKey(ui.window, Qt::Key_Tab);
+        QVERIFY(close->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(!diagnostics->property("visible").toBool());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void diagnosticsAndKeyboardCombinations() {
         UiHarness ui;
         const auto failureShot = qScopeGuard([&] {

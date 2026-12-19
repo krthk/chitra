@@ -306,6 +306,14 @@ def announce_held():
         emit({{"event": "deletions_held", "count": count, "revision": 1, "notify": count > 0}})
 
 
+# A working session's log, as long as the real sidecar's gets: Diagnostics shows it.
+for rank in range(1200, 13200, 200):
+    print(f"Crawl gap in PrimarySync at rank {{rank}}; rewinding 200", file=sys.stderr)
+print("Batch resolve failed for PrimarySync: HTTPSConnectionPool(host='ckdatabasews.example.invalid', port=443): "
+      "Max retries exceeded with url: /database/1/com.apple.photos.cloud/production/private/records/lookup "
+      "(Caused by ConnectTimeoutError('Connection timed out. (connect timeout=30)'))", file=sys.stderr)
+print("Backfilled media types of 100 item(s) in PrimarySync", file=sys.stderr, flush=True)
+
 for line in sys.stdin:
     line = line.strip()
     if not line:
