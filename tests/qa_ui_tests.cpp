@@ -133,14 +133,29 @@ void settle(QQuickWindow *window) {
     QVERIFY2(QQuickTest::qWaitForPolish(window), "window still has items waiting for polish");
 }
 
-void click(QQuickWindow *window, QQuickItem *item, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+// Clicks where the item is now, without running the event loop first.
+void clickPlaced(QQuickWindow *window, QQuickItem *item, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
     QVERIFY2(item != nullptr, "Attempted to click null QQuickItem");
-    settle(window);
     QVERIFY2(item->isVisible() && item->width() > 0 && item->height() > 0,
              qPrintable(QStringLiteral("Item not clickable: %1").arg(item->objectName())));
     const QPoint point = item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint();
     QTest::mouseMove(window, point);
     QTest::mouseClick(window, Qt::LeftButton, modifiers, point);
+}
+
+void click(QQuickWindow *window, QQuickItem *item, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+    QPointer<QQuickItem> target(item);
+    QVERIFY2(target != nullptr, "Attempted to click null QQuickItem");
+    settle(window);
+    QVERIFY2(target != nullptr, "Click target was destroyed during settle");
+    clickPlaced(window, target, modifiers);
+}
+
+// For items a model can rebuild while the window settles, such as map pins: looks the item
+// up only after that, so the click can't land on a deleted one (#345).
+void clickNamed(QQuickWindow *window, QQuickItem *root, const QString &name) {
+    settle(window);
+    clickPlaced(window, named(root, name));
 }
 
 void rightClick(QQuickWindow *window, QQuickItem *item, QPointF localPos = QPointF(-1, -1)) {
@@ -7603,8 +7618,11 @@ for line in sys.stdin:
 
         // One-world zoom-out must keep both partial copies of an edge tile;
         // independently wrapping each retained tile collapses them onto one side.
-        ui.window->resize(ui.window->width() + 1024 - qRound(surface->width()), ui.window->height());
+        // The zoom floor fills the larger side, so a map taller than 1024 (a tall native window)
+        // would stop above one world.
+        ui.window->resize(ui.window->width() + 1024 - qRound(surface->width()), qMin(ui.window->height(), 900));
         QTRY_COMPARE(qRound(surface->width()), 1024);
+        QTRY_VERIFY(surface->height() <= 1024);
         map->setCenterAndZoom(0, 22, 2.51);
         QTRY_VERIFY(settled());
         tiles->hold = true;
@@ -7711,7 +7729,7 @@ for line in sys.stdin:
         auto *map = ui.backend->mapController();
         QTRY_VERIFY(!map->loading());
         QTRY_VERIFY(named(ui.root, "mapPin_0"));
-        click(ui.window, named(ui.root, "mapPin_0"));
+        clickNamed(ui.window, ui.root, "mapPin_0");
         QTRY_VERIFY(map->drawerOpen());
         QTRY_COMPARE(map->drawerPhotos().size(), 96);
         auto *strip = named(ui.root, "mapDrawerList");
