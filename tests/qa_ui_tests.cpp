@@ -3891,6 +3891,16 @@ private slots:
         click(ui.window, named(ui.root, "aboutCloseButton"));
         QTRY_COMPARE(hiding.count(), 1);
         QVERIFY(about->property("visible").toBool());
+        // Its highlight hugs the label, which starts at the edge of the sidebar's rows.
+        auto *brand = named(ui.root, "appBrandLabel");
+        auto *navRow = named(ui.root, "navAll");
+        QVERIFY(brand && navRow);
+        const auto sceneRect = [&](QQuickItem *item) { return item->mapRectToItem(ui.root, item->boundingRect()); };
+        QVERIFY(button->width() < brand->width() + 40);
+        const bool rtl = ui.root->property("rightToLeft").toBool() || QGuiApplication::layoutDirection() == Qt::RightToLeft;
+        const qreal gap = rtl ? sceneRect(navRow).right() - sceneRect(brand).right()
+                              : sceneRect(brand).left() - sceneRect(navRow).left();
+        QVERIFY2(qAbs(gap) <= 1, qPrintable(QString::number(gap))); // text widths aren't whole pixels
         QVERIFY(!about->property("opened").toBool());
         QVERIFY(loader->property("active").toBool());
         QCOMPARE(about->property("height").toReal(), height);

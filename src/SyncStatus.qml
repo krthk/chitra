@@ -119,15 +119,17 @@ Item {
             AbstractButton {
                 id: appMenuButton
                 objectName: "applicationMenuButton"
-                Layout.fillWidth: true
+                // As wide as its label, with the label where the sidebar's other text starts.
+                Layout.leftMargin: -leftPadding
                 Layout.minimumWidth: implicitWidth
-                implicitWidth: brandContent.implicitWidth + rightPadding
+                implicitWidth: brandContent.implicitWidth + leftPadding + rightPadding
                 implicitHeight: 34
                 rightPadding: 6
                 focusPolicy: Qt.TabFocus
                 hoverEnabled: true
                 down: pressed || status.applicationMenuOpen
                 Accessible.name: qsTr("Chitra menu")
+                leftPadding: 6
                 Accessible.expandable: true
                 Accessible.expanded: status.applicationMenuOpen
                 Accessible.description: qsTr("Open application menu")
@@ -160,7 +162,6 @@ Item {
                         font.pixelSize: 12
                         Accessible.ignored: true
                     }
-                    Item { Layout.fillWidth: true }
                 }
             }
             ActionButton {
@@ -168,6 +169,7 @@ Item {
                 objectName: "syncPauseButton"
                 visible: !backend.demoMode && !status.needsAttention && (status.coreState === "unreachable" || backend.syncPaused || status.offersPause)
                 // Hidden items keep the keyboard focus, so hand it to the neighbour that stays.
+            Item { Layout.fillWidth: true }
                 onVisibleChanged: if (!visible && activeFocus && statusButton.visible) statusButton.forceActiveFocus(Qt.TabFocusReason)
                 Layout.preferredWidth: status.offersPause ? 32 : implicitWidth
                 text: status.coreState === "unreachable" ? qsTr("Retry") : backend.syncPaused ? qsTr("Resume") : ""
