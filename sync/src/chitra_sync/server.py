@@ -1752,6 +1752,8 @@ class SyncServer:
             self._clear_apple_id()
         except Exception as exc:
             failed = exc
+        if isinstance(failed, OSError):  # without the path: the files are named after the Apple ID
+            failed = OSError(failed.errno, failed.strerror)
         return failed
 
     def _do_sign_out(self, *, remove_library: bool = False) -> SyncServer:

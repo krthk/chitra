@@ -5933,7 +5933,10 @@ private slots:
 
         QVERIFY(pool->waitForDone(10000));
         QSemaphore started, release;
-        const auto unpark = qScopeGuard([&] { release.release(64); });
+        const auto unpark = qScopeGuard([&] {
+            release.release(64);
+            pool->waitForDone(10000); // they use the semaphores
+        });
         const int workers = pool->maxThreadCount();
         for (int i = 0; i < workers; ++i)
             pool->start([&] { started.release(); release.tryAcquire(1, 20000); });

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import io
 import json
 import os
@@ -631,7 +632,7 @@ class RemoveLibraryTests(AccountTestCase):
         def refusing(real):
             def call(path=".", *args, **kwargs):
                 if not isinstance(path, int) and locked in (Path(path), Path(path).parent):
-                    raise PermissionError("denied")
+                    raise PermissionError(errno.EACCES, "denied", str(path))
                 return real(path, *args, **kwargs)
             return call
 
@@ -649,10 +650,13 @@ class RemoveLibraryTests(AccountTestCase):
 
     def test_a_session_that_stays_is_reported(self) -> None:
         stored = self.stored()
-        with self.locked(self.sessions):
+        with self.locked(self.sessions, ("unlink",)):
             self.send("sign_out")
         self.assertEqual(self.auth_states()[-1], "needs_login")
         self.assertIn("saved sign-in", self.events("error")[-1]["message"])
+        # pyicloud names these files after the Apple ID, and diagnostics get shared.
+        self.assertIn("aliceexamplecom", "".join(self.session_files()))
+        self.assertNotIn("aliceexamplecom", self.out.getvalue())
         self.assertIsNone(self.saved_id)  # the rest still goes
         self.assertEqual(self.stored(), stored)
 
