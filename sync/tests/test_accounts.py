@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import io
 import json
+import os
 import sqlite3
 import stat
 import sys
@@ -625,16 +627,119 @@ class RemoveLibraryTests(AccountTestCase):
             self.assert_failure_reported()
         self.assertTrue((self.root / "library-removal").exists())
 
+    def locked(self, locked: Path, calls: tuple[str, ...] = ("listdir", "scandir", "unlink")):
+        """These calls are refused for ``locked`` and what is in it, whoever runs the tests."""
+        def refusing(real):
+            def call(path=".", *args, **kwargs):
+                if not isinstance(path, int) and locked in (Path(path), Path(path).parent):
+                    raise PermissionError(errno.EACCES, "denied", str(path))
+                return real(path, *args, **kwargs)
+            return call
+
+        patches = contextlib.ExitStack()
+        for name in calls:
+            patches.enter_context(patch.object(os, name, refusing(getattr(os, name))))
+        return patches
+
+    def test_backups_that_cannot_be_listed_are_a_failure(self) -> None:
+        with self.locked(schema.backup_dir_for(self.root / "catalog.db"), ("listdir", "scandir")):
+            self.send("sign_out", remove_library=True)
+            self.assert_failure_reported()
+        self.assertIn("denied", self.events("error")[-1]["message"])
+        self.assertTrue((self.root / "library-removal").exists())
+
+    def test_a_session_that_stays_is_reported(self) -> None:
+        stored = self.stored()
+        with self.locked(self.sessions, ("unlink",)):
+            self.send("sign_out")
+        self.assertEqual(self.auth_states()[-1], "needs_login")
+        self.assertIn("saved sign-in", self.events("error")[-1]["message"])
+        # pyicloud names these files after the Apple ID, and diagnostics get shared.
+        self.assertIn("aliceexamplecom", "".join(self.session_files()))
+        self.assertNotIn("aliceexamplecom", self.out.getvalue())
+        self.assertIsNone(self.saved_id)  # the rest still goes
+        self.assertEqual(self.stored(), stored)
+
+    def test_a_session_that_stays_fails_the_removal_and_goes_on_the_next_start(self) -> None:
+        with self.locked(self.sessions):
+            self.send("sign_out", remove_library=True)
+            self.assert_failure_reported()
+        self.assertIn("denied", self.events("error")[-1]["message"])
+        self.assertNotEqual(self.session_files(), [])
+        self.srv.shutdown()
+        self.srv = self.make_server()
+        self.hello_until_removed()
+        self.assert_nothing_left()
+
+    def test_a_saved_sign_in_never_calls_off_a_removal_that_failed(self) -> None:
+        with self.locked(self.sessions):
+            self.send("sign_out", remove_library=True)
+            self.assert_failure_reported()
+            self.saved_id = ALICE  # as if it had stayed too
+            self.srv.shutdown()
+            self.srv = self.make_server()
+            failures = len(self.events("error"))
+            self.send("hello", id=1)
+            self.wait(lambda: len(self.events("error")) > failures and not self.srv._clearing, "the second failure")
+            self.saved_id = ALICE
+        with patch.object(SyncServer, "_do_auth_resume") as resume:
+            self.send("auth_resume")  # what the UI sends after hello
+            resume.assert_not_called()
+        self.assertEqual(self.auth_states()[-1], "needs_login")
+        self.assertTrue((self.root / "library-removal").exists())
+
+    def test_a_removal_is_recorded_before_anything_is_deleted(self) -> None:
+        recorded = []
+        delete = SyncServer._delete_session
+
+        def check_then_delete(server) -> Exception | None:
+            recorded.append((self.root / "library-removal").exists())
+            return delete(server)
+
+        with patch.object(SyncServer, "_delete_session", check_then_delete):
+            self.send("sign_out", remove_library=True)
+            self.wait(lambda: self.auth_states()[-1] == "needs_login", "the library to be removed")
+        self.assertEqual(recorded, [True])
+
+    def test_a_removal_never_deletes_the_session_of_a_later_sign_in(self) -> None:
+        scrubbed, go_on = threading.Event(), threading.Event()
+        self.addCleanup(go_on.set)
+        scrub = SyncDatabase.scrub
+
+        def scrub_then_wait(db) -> None:
+            scrub(db)
+            scrubbed.set()
+            go_on.wait(timeout=10)
+
+        with patch.object(SyncDatabase, "scrub", scrub_then_wait):
+            self.send("sign_out", remove_library=True)
+            self.assertTrue(scrubbed.wait(timeout=5))
+            remover = next(t for t in threading.enumerate() if t.name == "chitra-remove")
+            self.send("sign_out")
+            self.srv._do_auth_login(BOB, "pw")
+            self.assertEqual(self.auth_states()[-1], "authenticated")
+            files = self.session_files()
+            go_on.set()
+            remover.join(timeout=5)
+        self.assertEqual(self.session_files(), files)
+        self.assertEqual(self.saved_id, BOB)
+
+    def test_keeping_the_library_says_when_it_cannot_call_off_a_removal(self) -> None:
+        (self.root / "library-removal").mkdir()  # can't be unlinked
+        self.send("sign_out")
+        self.assertEqual(self.auth_states()[-1], "needs_login")
+        self.assertIn("may still be removed", self.events("error")[-1]["message"])
+
     def test_deleted_rows_still_in_the_catalog_are_a_failure(self) -> None:
         reader = sqlite3.connect(self.root / "catalog.db")
         self.addCleanup(reader.close)
         reader.execute("BEGIN")
         reader.execute("SELECT COUNT(*) FROM assets").fetchone()
 
-        def remove_impatiently(server) -> None:
+        def remove_impatiently(server, session_left) -> None:
             with server.db._lock:
                 server.db._conn.execute("PRAGMA busy_timeout = 50")
-            server._remove_library()
+            server._remove_library(session_left)
 
         with patch.object(SyncServer, "_start_removing_library", remove_impatiently):
             self.send("sign_out", remove_library=True)

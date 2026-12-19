@@ -1542,12 +1542,15 @@ private slots:
     // The thumbnail cap deletes the file too, but of a photo that stays: it keeps its preview.
     void cachePreviewOfADeletedFileIsTakenBack_data() {
         QTest::addColumn<bool>("photoStays");
-        QTest::newRow("library-removed") << false;
-        QTest::newRow("thumbnail-evicted") << true;
+        QTest::addColumn<QString>("key");
+        QTest::newRow("library-removed") << false << "photo";
+        QTest::newRow("thumbnail-evicted") << true << "photo";
+        QTest::newRow("thumbnail-without-checksum-evicted") << true << "icloud|photo";
     }
 
     void cachePreviewOfADeletedFileIsTakenBack() {
         QFETCH(bool, photoStays);
+        QFETCH(QString, key);
         QTemporaryDir dir;
         chitra::CatalogDb db(dir.filePath("catalog.db"));
         QVERIFY(db.open());
@@ -1560,7 +1563,8 @@ private slots:
             chitra::LightAsset asset;
             asset.sourceId = source.sourceId;
             asset.assetId = "photo";
-            asset.thumbChecksum = "photo";
+            if (!key.contains('|'))
+                asset.thumbChecksum = key;
             QVERIFY(fixtures::seedAssets(db, "icloud", {asset}));
         }
         const QString photo = QFileInfo(dir.path()).canonicalFilePath() + "/photo.png";
@@ -1575,7 +1579,7 @@ private slots:
                 }) && QFile::remove(photo);
             }
         });
-        const QString preview = cache.ensurePreview("photo", photo);
+        const QString preview = cache.ensurePreview(key, photo);
         done = true;
         deleter.join();
         QVERIFY(deletedWhileOpen);
@@ -1584,7 +1588,7 @@ private slots:
             QVERIFY(QFileInfo::exists(preview));
             return;
         }
-        QVERIFY(cache.lookupPath("photo", chitra::CacheTier::Preview, false).isEmpty());
+        QVERIFY(cache.lookupPath(key, chitra::CacheTier::Preview, false).isEmpty());
         QVERIFY(!QDirIterator(dir.filePath("cache"), QDir::Files, QDirIterator::Subdirectories).hasNext());
     }
 
@@ -5855,6 +5859,130 @@ private slots:
         QCOMPARE(sent.at(0).value("cmd").toString(), QString("hello"));
         QCOMPARE(sent.at(1).value("cmd").toString(), QString("sign_out"));
         QCOMPARE(sent.at(1).value("remove_library").toBool(), removeLibrary);
+    }
+
+    // Without chitra-sync nothing is deleted, so nothing may say that it was.
+    void signOutWithoutASidecarClaimsNothing_data() {
+        QTest::addColumn<bool>("removeLibrary");
+        QTest::newRow("keep") << false;
+        QTest::newRow("remove") << true;
+    }
+
+    void signOutWithoutASidecarClaimsNothing() {
+        QFETCH(bool, removeLibrary);
+        QTemporaryDir dir;
+        chitra::Backend::Options opts = backendOptions(dir);
+        opts.syncExecutable.clear();
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        backend.signOut(removeLibrary);
+        QCOMPARE(backend.authState(), QString("sidecar_missing"));
+        QVERIFY2(backend.errorMessage().contains("chitra-sync"), qPrintable(backend.errorMessage()));
+        QCOMPARE(backend.noticeMessage(), QString());
+    }
+
+    // #410: Sign Out and Remove empties the folders in the sidecar, while a copied video or a
+    // pasted image may still be on its way into one. Those delete themselves.
+    // Keeping the library deletes nothing.
+    void removingTheLibraryTakesWhatIsStillBeingSaved_data() {
+        QTest::addColumn<bool>("removeLibrary");
+        QTest::newRow("remove") << true;
+        QTest::newRow("keep") << false;
+    }
+
+    void removingTheLibraryTakesWhatIsStillBeingSaved() {
+        QFETCH(bool, removeLibrary);
+        QTemporaryDir dir;
+        chitra::Backend::Options opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(QDir().mkpath(dir.filePath("cache/video")));
+        QVERIFY(write(dir.filePath("cache/video/clip.mov"), "video"));
+        {
+            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+            QVERIFY(db.open());
+            chitra::SourceInfo src;
+            src.sourceId = "icloud";
+            src.kind = "icloud";
+            src.label = "iCloud Photos";
+            QVERIFY(db.upsertSource(src));
+            chitra::LightAsset a;
+            a.sourceId = "icloud";
+            a.assetId = "clip";
+            a.filename = "IMG_0001.MOV";
+            a.captureEpochMs = 1700000000000LL;
+            a.localDay = 20231114;
+            a.flags = chitra::FlagVideo;
+            QVERIFY(fixtures::seedAssets(db, "icloud", {a}));
+            QVERIFY(db.recordCacheEntry("icloud|clip", chitra::CacheTier::Video, "video/clip.mov", 5, 1));
+        }
+        const QString fakeSync = dir.filePath("fake-sync");
+        QVERIFY(write(fakeSync, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys, time\n"
+            "def emit(**event): print(json.dumps(event), flush=True)\n"
+            "for line in sys.stdin:\n"
+            "    cmd = json.loads(line).get('cmd')\n"
+            "    if cmd == 'auth_resume':\n"
+            "        emit(event='auth_state', state='authenticated')\n"
+            "        emit(event='capabilities', canUpload=True)\n"
+            "    elif cmd == 'sign_out':\n"
+            "        time.sleep(0.3)\n" // what was being saved is done first
+            "        emit(event='capabilities')\n"
+            "        if json.loads(line).get('remove_library'): emit(event='library_cleared')\n"
+            "        emit(event='auth_state', state='needs_login')\n"
+            "    elif cmd == 'shutdown':\n"
+            "        break\n")));
+        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        opts.autoStartICloud = true;
+        opts.syncExecutable = fakeSync;
+        QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
+        QThreadPool *pool = nullptr;
+        opts.onIoPool = [&](QThreadPool *p) { pool = p; };
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QTRY_VERIFY(backend.canUpload());
+        QTRY_COMPARE(backend.totalCount(), 1);
+        const auto filesIn = [&](const QString &folder) {
+            QStringList out;
+            for (QDirIterator it(dir.filePath(folder), QDir::Files, QDirIterator::Subdirectories); it.hasNext();)
+                out << it.next();
+            return out;
+        };
+
+        // Without a sign-out, the copy stays.
+        backend.copyAssetToClipboard(0);
+        QTRY_COMPARE(backend.noticeMessage(), QString("Copied video to clipboard"));
+        QCOMPARE(filesIn("cache/clipboard").size(), 1);
+        QVERIFY(QDir(dir.filePath("cache/clipboard")).removeRecursively());
+
+        QVERIFY(pool->waitForDone(10000));
+        QSemaphore started, release;
+        const auto unpark = qScopeGuard([&] {
+            release.release(64);
+            pool->waitForDone(10000); // they use the semaphores
+        });
+        const int workers = pool->maxThreadCount();
+        for (int i = 0; i < workers; ++i)
+            pool->start([&] { started.release(); release.tryAcquire(1, 20000); });
+        QVERIFY(started.tryAcquire(workers, 10000));
+        auto *clip = new QMimeData;
+        clip->setData("image/png", "png");
+        QGuiApplication::clipboard()->setMimeData(clip);
+        backend.uploads()->paste();
+        QCOMPARE(backend.uploads()->pastedCount(), 1); // the dialog warns about it already
+        backend.copyAssetToClipboard(0);
+        backend.signOut(removeLibrary);
+        if (removeLibrary) { // done before the app hears from the sidecar again
+            release.release(workers);
+            QVERIFY(pool->waitForDone(10000));
+        }
+        QTRY_COMPARE(backend.authState(), QString("needs_login"));
+        QTRY_VERIFY(!backend.canUpload());
+        release.release(workers);
+        QTRY_COMPARE(backend.uploads()->pastedCount(), 0); // saved, and its answer is in
+        QVERIFY(pool->waitForDone(10000));
+        QCOMPARE(filesIn("cache/clipboard").size(), removeLibrary ? 0 : 1);
+        QCOMPARE(filesIn("data/pasted").size(), removeLibrary ? 0 : 1);
     }
 
     // The sidecar drops its queue on sign-out, so whatever waited for it must say so

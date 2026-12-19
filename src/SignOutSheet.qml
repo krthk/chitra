@@ -52,6 +52,15 @@ Item {
             keepChoice.forceActiveFocus(Qt.TabFocusReason)
     }
 
+    // Scrolls the answer chosen into view where the dialog is too small for both.
+    function showChoice() {
+        const target = removeChosen ? removeChoice : keepChoice
+        if (removeOnly)
+            return
+        const top = target.mapToItem(column, 0, 0).y
+        scroller.contentY = Math.max(0, Math.min(scroller.contentY, top), top + target.height - scroller.height)
+    }
+
     function confirm() {
         const remove = root.removeOnly || root.removeChosen
         root.closeRequested()
@@ -178,10 +187,13 @@ Item {
         interactive: contentHeight > height
         clip: interactive
         WheelScroller { flickable: scroller }
+        // The window was resized, or a size measured late made an answer longer.
+        onHeightChanged: Qt.callLater(root.showChoice)
 
         ColumnLayout {
             id: column
             width: scroller.width
+            onHeightChanged: Qt.callLater(root.showChoice)
             spacing: 14
 
             Line {
@@ -214,9 +226,7 @@ Item {
                     root.removeChosen = remove
                     const target = remove ? removeChoice : keepChoice
                     target.forceActiveFocus(Qt.TabFocusReason)
-                    const top = target.mapToItem(column, 0, 0).y
-                    scroller.contentY = Math.max(0, Math.min(scroller.contentY, top),
-                                                 top + target.height - scroller.height)
+                    root.showChoice()
                 }
 
                 Line { text: qsTr("The library on this computer") }

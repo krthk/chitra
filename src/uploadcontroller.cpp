@@ -185,7 +185,7 @@ int UploadController::failedCount() const {
 }
 
 int UploadController::pastedCount() const {
-    return int(std::count_if(m_items.cbegin(), m_items.cend(), [this](const Item &i) { return isPasted(i.path); }));
+    return m_pasting + int(std::count_if(m_items.cbegin(), m_items.cend(), [this](const Item &i) { return isPasted(i.path); }));
 }
 
 bool UploadController::uploading() const {
@@ -421,7 +421,9 @@ void UploadController::paste(const QString &albumId) {
         + QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH.mm.ss"));
     const QString dir = m_pasteDir;
     QPointer<UploadController> self(this);
-    m_pool->start([self, dir, stem, suffix, bytes, image, albumId] {
+    ++m_pasting;
+    emit changed();
+    m_pool->start([self, dir, stem, suffix, bytes, image, albumId, generation = m_generation] {
         QDir().mkpath(dir);
         // A file of its own, even for two pastes in the same second.
         QFile file;
@@ -437,13 +439,17 @@ void UploadController::paste(const QString &albumId) {
         const QString path = file.fileName();
         if (created && !ok)
             QFile::remove(path);
-        QMetaObject::invokeMethod(qApp, [self, path, ok, albumId] {
+        QMetaObject::invokeMethod(qApp, [self, path, ok, albumId, generation] {
             if (!self)
                 return;
-            if (ok)
-                self->addPaths({path}, albumId);
-            else
+            --self->m_pasting;
+            emit self->changed();
+            if (!ok)
                 self->m_hooks.error(tr("Could not save the pasted image."));
+            else if (generation != self->m_generation) // the library was removed meanwhile
+                self->dropPasted({uploads::File{path}});
+            else
+                self->addPaths({path}, albumId);
         }, Qt::QueuedConnection);
     });
 }
