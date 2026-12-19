@@ -29,7 +29,8 @@ SEND_BUFFER_BYTES = 64 * 1024
 SERVE_CHUNK_BYTES = 64 * 1024
 
 
-_NETWORK_SLOTS = threading.BoundedSemaphore(16)  # handlers hold no upstream connection: cheap
+_SLOT_COUNT = 16  # handlers hold no upstream connection: cheap
+_NETWORK_SLOTS = threading.BoundedSemaphore(_SLOT_COUNT)
 
 
 def _abort_response(response: Any) -> None:
@@ -130,6 +131,7 @@ class PlayableDownload:
         self.target.parent.mkdir(parents=True, exist_ok=True)
         self._fd, self._tmp = tempfile.mkstemp(prefix=".chitra_", dir=str(self.target.parent))
         self._cond = threading.Condition()
+        self.retired = threading.Event()  # set once close() has finished cleaning up
         # Everything below is guarded by _cond.
         self.total: int | None = None
         self.content_type = "video/mp4"
@@ -187,6 +189,7 @@ class PlayableDownload:
                 _abort_response(interrupt)
 
     def close(self) -> None:
+        """Stop at once; a short-lived thread finishes the cleanup (see ``retired``)."""
         with self._cond:
             if self._closed:
                 return
@@ -196,9 +199,14 @@ class PlayableDownload:
             self._cond.notify_all()
         for response in responses:
             _abort_response(response)
-        for thread in threads:
-            if thread is not threading.current_thread():
-                thread.join(timeout=1)
+        threading.Thread(target=self._retire, args=(threads,), daemon=True, name="chitra-video-retire").start()
+
+    def _retire(self, workers: list[threading.Thread]) -> None:
+        # A worker may still be waiting for response headers, which cannot be interrupted.
+        # It writes nothing once closed (it checks under the lock), so the file goes only
+        # after the last worker is gone.
+        for worker in workers:
+            worker.join()
         with self._cond:
             try:
                 os.close(self._fd)
@@ -207,6 +215,7 @@ class PlayableDownload:
             complete = self._complete
         if not complete:
             self._unlink_tmp()
+        self.retired.set()
 
     # -- deciding how to get a missing byte (lock held) ------------------------
 
@@ -370,7 +379,8 @@ class PlayableDownload:
                     detail = str(exc) if isinstance(exc, _Retry) else type(exc).__name__
                     raise _Fatal(f"upstream failed ({detail})") from exc
                 with self._cond:
-                    self._cond.wait_for(lambda: self._halted(req), timeout=self.RETRY_DELAYS[failures - 1])
+                    if self._cond.wait_for(lambda: self._halted(req), timeout=self.RETRY_DELAYS[failures - 1]):
+                        return False
 
     def _attempt(self, req: _Req) -> bool:
         rng = f"bytes={req.pos}-" if req.open else f"bytes={req.pos}-{req.end - 1}"
@@ -401,7 +411,12 @@ class PlayableDownload:
                     if req.pos + len(chunk) > req.end:
                         raise _Fatal("video range exceeded its declared length")
                     try:
-                        os.pwrite(self._fd, chunk, req.pos)
+                        written = 0
+                        while written < len(chunk):  # a write may be short (disk nearly full)
+                            count = os.pwrite(self._fd, memoryview(chunk)[written:], req.pos + written)
+                            if count <= 0:
+                                raise OSError("no progress")
+                            written += count
                     except OSError as exc:
                         raise _Fatal("could not write the video cache file") from exc
                     self._add(req.pos, req.pos + len(chunk))
@@ -475,7 +490,10 @@ class PlayableDownload:
     def _finish(self) -> None:
         try:
             os.fsync(self._fd)
-            os.replace(self._tmp, self.target)
+            with self._cond:
+                if self._closed:
+                    return  # closed meanwhile: nothing is published
+                os.replace(self._tmp, self.target)
         except OSError:
             with self._cond:
                 closed = self._closed

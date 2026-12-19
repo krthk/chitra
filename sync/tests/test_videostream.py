@@ -50,6 +50,7 @@ class FakeCDN:
         self.ranges = []
         self.cond = threading.Condition()
         self.gates = []
+        self.header_holds = {}  # range header -> Gate held before the answer's headers
         self.holds = {}  # range header -> Gate held before any body byte is sent
         self.stopping = False
         owner = self
@@ -79,6 +80,12 @@ class FakeCDN:
         self.gates.append(gate)
         return gate
 
+    def hold_headers(self, byte_range):
+        gate = Gate(0)
+        self.header_holds[byte_range] = gate
+        self.gates.append(gate)
+        return gate
+
     def wait_for_requests(self, count):
         with self.cond:
             self.cond.wait_for(lambda: len(self.ranges) >= count, timeout=GUARD)
@@ -90,6 +97,11 @@ class FakeCDN:
             self.ranges.append(requested)
             index = len(self.ranges)
             self.cond.notify_all()
+        hold = self.header_holds.get(requested)
+        if hold is not None:
+            hold.reached.set()
+            if not hold.release.wait(GUARD):
+                return
         if self.mode == "expired":
             handler.send_error(403)
             return
@@ -339,7 +351,10 @@ class PlayFromDownloadTests(DownloadCase):
         gate.release.set()
 
     def visit(self, stream, start, count):
-        """One player connection: ask for ``bytes=start-``, read ``count`` bytes, leave it open."""
+        """One player connection: ask for ``bytes=start-``, read ``count`` bytes, leave it open.
+
+        The endpoint speaks HTTP/1.0, so the socket belongs to the response: the caller keeps
+        it and closes it when the player would."""
         port = int(stream.url.split(":")[2].split("/")[0])
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=GUARD)
         conn.request("GET", stream.url.split(str(port))[1], headers={"Range": f"bytes={start}-", "Connection": "close"})
@@ -347,7 +362,7 @@ class PlayFromDownloadTests(DownloadCase):
         self.assertEqual(response.status, 206, f"request at {start} was refused")
         data = response.read(count)
         self.assertEqual(data, self.cdn.payload[start:start + count])
-        return conn
+        return response
 
     def test_rapid_visits_to_two_far_tracks_never_move_the_main_download(self):
         # What FFmpeg does after a seek on Apple's files: one packet from the video data, one
@@ -418,7 +433,7 @@ class PlayFromDownloadTests(DownloadCase):
             self.assertEqual(response.read(), self.cdn.payload[:11])
         acquired = 0
         try:
-            for _ in range(16):  # the abandoned handler lets go of its slot
+            for _ in range(videostream._SLOT_COUNT):  # the abandoned handler lets go of its slot
                 self.assertTrue(stream._server.slots.acquire(timeout=GUARD), "abandoned handler kept its slot")
                 acquired += 1
         finally:
@@ -469,6 +484,7 @@ class PlayFromDownloadTests(DownloadCase):
         thread.join(GUARD)
         self.assertEqual(outcome, ["released"])
         self.assertTrue(all(r.closed.is_set() for r in self.responses))
+        self.assertTrue(download.retired.wait(GUARD))
         self.assertFalse(self.target.exists())
         self.assertEqual(self.leftovers(), [])
         self.assertEqual(self.completed, [])
@@ -476,6 +492,47 @@ class PlayFromDownloadTests(DownloadCase):
             self.rd(download, 0, 1)
         download.close()  # idempotent
         gate.release.set()
+
+    def test_close_returns_while_a_worker_waits_for_headers(self):
+        held = self.cdn.hold_headers("bytes=0-")
+        download = self.download()
+        self.assertTrue(held.reached.wait(GUARD))  # the main worker has no response to interrupt
+        download.close()
+        self.assertFalse(download.retired.is_set())  # close() returned; cleanup waits for the worker
+        held.release.set()
+        self.assertTrue(download.retired.wait(GUARD))
+        self.assertEqual(self.leftovers(), [])
+        self.assertFalse(self.target.exists())
+        self.assertEqual(self.completed, [])
+        self.assertEqual(self.failures, [])
+
+    def test_halted_during_the_retry_delay_makes_no_further_request(self):
+        self.cdn.mode = "error"
+        waiting = threading.Event()
+
+        class Delays:
+            def __getitem__(self, _index):
+                waiting.set()  # asked under the lock just before the worker waits out the delay
+                return GUARD
+
+        with patch.object(PlayableDownload, "RETRY_DELAYS", Delays()):
+            download = self.download()
+            self.assertTrue(waiting.wait(GUARD))
+            download.close()  # takes the lock only once the worker is waiting
+            self.assertTrue(download.retired.wait(GUARD))
+        self.assertEqual(self.cdn.ranges, ["bytes=0-"])
+        self.assertEqual(self.failures, [])
+
+    def test_short_writes_still_produce_the_whole_file(self):
+        real = os.pwrite
+
+        def short(fd, data, offset):
+            return real(fd, bytes(data[:1000]), offset)
+
+        with patch.object(videostream.os, "pwrite", short):
+            self.download()
+            self.assertTrue(self.completed_event.wait(GUARD))
+        self.assertEqual(self.target.read_bytes(), self.cdn.payload)
 
     def test_close_keeps_a_finished_file(self):
         download = self.download()
@@ -585,27 +642,33 @@ class VideoStreamHttpTests(DownloadCase):
     def test_close_interrupts_a_client_waiting_on_held_bytes(self):
         self.cdn.gate(256 * 1024)
         stream = self.stream()
+        waiting = threading.Event()
+        schedule = PlayableDownload._schedule
+
+        def schedule_and_signal(download, offset):
+            waiting.set()  # the lock is held until the reader waits, so close() comes after it blocks
+            return schedule(download, offset)
+
         finished = threading.Event()
-        started = threading.Event()
 
         def read():
             try:
                 with self.get(stream, "bytes=300000-300100") as response:
-                    started.set()
                     response.read()
             except OSError:
                 pass
             finally:
                 finished.set()
 
-        thread = threading.Thread(target=read, daemon=True)
-        thread.start()
-        self.cdn.wait_for_requests(1)
-        stream.close()
-        self.assertTrue(finished.wait(GUARD), "closing did not end the waiting HTTP read")
+        with patch.object(PlayableDownload, "_schedule", schedule_and_signal):
+            thread = threading.Thread(target=read, daemon=True)
+            thread.start()
+            self.assertTrue(waiting.wait(GUARD))
+            stream.close()
+            self.assertTrue(finished.wait(GUARD), "closing did not end the waiting HTTP read")
         acquired = 0
         try:
-            for _ in range(4):
+            for _ in range(videostream._SLOT_COUNT):  # no handler is left holding a slot
                 self.assertTrue(stream._server.slots.acquire(timeout=GUARD), "stream handler retained a slot")
                 acquired += 1
         finally:
@@ -718,6 +781,26 @@ class StreamProtocolTests(unittest.TestCase):
                 self.assertEqual(events[-1]["event"], "asset_ready")
                 self.assertEqual(events[-1]["rel_path"], "videos/x.mp4")
                 self.assertEqual([e["event"] for e in events], ["asset_ready"])
+            finally:
+                srv.shutdown()
+
+    def test_cached_video_whose_entry_cannot_be_recorded_reports_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            srv, output = self.make_server(root)
+            asset = SimpleNamespace(versions={"medium": {"url": "https://cvws.icloud-content.com/medium"}},
+                                    _service=SimpleNamespace(session=SimpleNamespace(request_raw=None)))
+            try:
+                cached = root / "cache" / "videos" / "x.mp4"
+                cached.parent.mkdir(parents=True)
+                cached.write_bytes(b"data")
+                with patch.object(srv, "_lookup_live_asset", return_value=("icloud", asset)), \
+                        patch("chitra_sync.server.sharded_rel_path", return_value="videos/x.mp4"), \
+                        patch.object(srv.db, "record_cache_entry", side_effect=RuntimeError("closed")):
+                    srv._prepare_video_stream("clip", 8, 0)
+                events = [json.loads(line) for line in output.getvalue().splitlines()]
+                self.assertEqual([e["event"] for e in events], ["video_stream_failed"])
+                self.assertEqual(events[0]["request_id"], 8)
             finally:
                 srv.shutdown()
 

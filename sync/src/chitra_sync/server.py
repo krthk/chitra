@@ -1353,17 +1353,20 @@ class SyncServer:
             rel_path = sharded_rel_path("video", cache_key, ext)
             target = self.cache_dir / rel_path
 
-            def ready(size: int) -> None:
+            def ready(size: int) -> bool:
                 # A finished file is a valid cache entry whoever is watching.
                 try:
                     self.db.record_cache_entry(cache_key, "video", rel_path, size)
                     self._emit({"event": "asset_ready", "source_id": source_id, "asset_id": asset_id,
                                 "tier": "video", "cache_key": cache_key, "rel_path": rel_path})
+                    return True
                 except Exception as exc:
                     self._log(f"Video cache entry not recorded ({asset_id}): {exc}")
+                    return False
 
             if target.is_file() and target.stat().st_size > 0:
-                ready(target.stat().st_size)
+                if not ready(target.stat().st_size):
+                    report("video_stream_failed")  # the app falls back to fetch_assets
                 return
 
             # The lookup cache can hold links that are already refused. Until the first answer
