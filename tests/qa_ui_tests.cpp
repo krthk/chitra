@@ -3422,6 +3422,220 @@ private slots:
     // F0.8: a column change keeps the grid's rows (no model reset), the photo at the top of
     // the viewport and the focused photo in view, and the selection on its photos. At the
     // top of the library it stays at the top.
+    // A catalog change leaves the grid where the user was, in both views that show it.
+    void catalogChangesKeepTheScrollPosition_data() {
+        QTest::addColumn<QString>("view");
+        QTest::addColumn<QString>("change");
+        for (const char *view : {"days", "all"})
+            for (const char *change : {"delete", "delete-in-viewer", "delete-last-of-day", "sync-newer", "sync-newer-at-top"})
+                QTest::addRow("%s-%s", view, change) << QString(view) << QString(change);
+    }
+    void catalogChangesKeepTheScrollPosition() {
+        QFETCH(QString, view);
+        QFETCH(QString, change);
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] { if (QTest::currentTestFailed()) ui.snapshot("failure"); });
+        const QString script = ui.dir.filePath("favorite.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const bool lastOfDay = change == "delete-last-of-day";
+        auto seed = [lastOfDay](const QString &data, const QString &root) {
+            return seedMultiYearCatalog(data, root)
+                && (!lastOfDay || execCatalog(data, "UPDATE assets SET is_deleted = 1 WHERE asset_id LIKE '2022-03-%' "
+                                                    "AND asset_id <> '2022-03-3';"));
+        };
+        const bool deletes = change.startsWith("delete");
+        QVERIFY(ui.init(QStringLiteral("keep-scroll-%1-%2").arg(view, change), "en", false, seed,
+                        deletes ? script : catalogBatchSidecar(ui.dir.path()), true));
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        QTRY_VERIFY(!deletes || ui.backend->canDelete());
+        auto *model = ui.backend->rowModel();
+        const int total = ui.backend->totalCount();
+        ui.backend->setGridGranularity(view);
+        auto *grid = named(ui.root, "gridList");
+        auto *gridArea = named(ui.root, "gridArea");
+        QVERIFY(grid && gridArea);
+        settle(ui.window);
+
+        // Several rows' worth, so a view that kept its pixel offset shows other photos.
+        auto syncNewer = [&] {
+            for (int i = 0; i < 60; ++i)
+                if (!addNewestPhoto(ui.dir.filePath("data"), "new-" + QByteArray::number(i), 16 + i / 20, 3000))
+                    return false;
+            ui.backend->refreshNow();
+            return QTest::qWaitFor([&] { return ui.backend->totalCount() == total + 60; }, 5000);
+        };
+        if (change == "sync-newer-at-top") { // at the top, the newest photos come into view
+            QVERIFY(grid->property("atYBeginning").toBool());
+            QVERIFY(syncNewer());
+            settle(ui.window);
+            QTRY_VERIFY(ui.visibleTile(model->compositeKeyAt(0)));
+            QVERIFY(model->compositeKeyAt(0).startsWith("icloud|new-"));
+            QVERIFY(grid->property("atYBeginning").toBool());
+            return;
+        }
+
+        // April 2022 at the top of the viewport; March, whose photo goes, comes right after it.
+        QVERIFY(QMetaObject::invokeMethod(gridArea, "jumpGridToYearMonth", Q_ARG(QVariant, 2022), Q_ARG(QVariant, 4),
+                                          Q_ARG(QVariant, QString())));
+        const QString anchorKey = "icloud|2022-04-5", goneKey = "icloud|2022-03-3";
+        QTRY_VERIFY(ui.visibleTile(anchorKey) && ui.visibleTile(goneKey));
+        settle(ui.window);
+        QVERIFY(!grid->property("atYBeginning").toBool());
+        QVERIFY(!grid->property("atYEnd").toBool());
+        auto anchorY = [&] {
+            auto *tile = ui.visibleTile(anchorKey);
+            return tile ? tile->mapToItem(grid, QPointF(0, 0)).y() : -1.0;
+        };
+        const qreal before = anchorY();
+        const qreal rowHeight = ui.visibleTile(anchorKey)->height() + grid->property("spacing").toReal();
+        QSignalSpy resets(model, &QAbstractItemModel::modelReset);
+
+        if (change == "sync-newer") {
+            QVERIFY(syncNewer());
+        } else {
+            click(ui.window, ui.visibleTile(goneKey));
+            QTRY_COMPARE(model->compositeKeyAt(ui.backend->focusedIndex()), goneKey);
+            if (change == "delete-in-viewer") {
+                ui.backend->openViewer(ui.backend->focusedIndex());
+                QTRY_VERIFY(ui.backend->viewerOpen());
+            }
+            pressKey(ui.window, Qt::Key_Delete);
+            auto *dialog = ui.window->findChild<QObject *>("deleteDialog");
+            QVERIFY(dialog);
+            QTRY_VERIFY(dialog->property("opened").toBool());
+            click(ui.window, named(ui.root, "deleteConfirmButton"));
+            QTRY_COMPARE(ui.backend->totalCount(), total - 1);
+            QCOMPARE(model->indexForKey(goneKey), -1);
+            if (change == "delete-in-viewer") {
+                ui.backend->closeViewer();
+                QTRY_VERIFY(!ui.backend->viewerOpen());
+            }
+        }
+        settle(ui.window);
+        QTRY_VERIFY2(ui.visibleTile(anchorKey), "the photos on screen were scrolled away");
+        // Photos added above shift the tiles along their rows in All, so by a row at most.
+        const qreal allowed = view == "all" && change == "sync-newer" ? rowHeight : 0;
+        QVERIFY2(qAbs(anchorY() - before) <= allowed + 0.5,
+                 qPrintable(QString("moved from y=%1 to y=%2").arg(before).arg(anchorY())));
+        QCOMPARE(resets.count(), 0);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #422: the same for the Years and Months cards.
+    void catalogChangesKeepTheCardsInPlace_data() {
+        QTest::addColumn<QString>("view");
+        QTest::addColumn<bool>("newYear");
+        QTest::addColumn<bool>("atTop");
+        for (const char *view : {"years", "months"}) {
+            QTest::addRow("%s-same-cards", view) << QString(view) << false << false;
+            QTest::addRow("%s-new-year", view) << QString(view) << true << false;
+            QTest::addRow("%s-same-cards-at-top", view) << QString(view) << false << true;
+            QTest::addRow("%s-new-year-at-top", view) << QString(view) << true << true;
+        }
+        QTest::newRow("years-new-year-two-columns") << QString("years") << true << false;
+    }
+    void catalogChangesKeepTheCardsInPlace() {
+        QFETCH(QString, view);
+        QFETCH(bool, newYear);
+        QFETCH(bool, atTop);
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] { if (QTest::currentTestFailed()) ui.snapshot("failure"); });
+        QVERIFY(ui.init(QStringLiteral("keep-cards-") + QString::fromLatin1(QTest::currentDataTag()), "en", false,
+                        seedMultiYearCatalog, catalogBatchSidecar(ui.dir.path()), true));
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        ui.backend->setGridGranularity(view);
+        QTRY_VERIFY(named(ui.root, view + "List") && named(ui.root, view + "List")->isVisible());
+        auto *list = named(ui.root, view + "List");
+        auto *gridArea = named(ui.root, "gridArea");
+        QVERIFY(gridArea);
+        settle(ui.window);
+        auto *cards = ui.window->property("activeCompressedView").value<QObject *>();
+        QVERIFY(cards);
+        // Two years to a row: a new one moves every other card to the row below.
+        if (QByteArray(QTest::currentDataTag()).endsWith("two-columns")) {
+            if (!isOffscreenPlatform())
+                QSKIP("Window sizes are owned by the compositor on a live session");
+            ui.window->resize(QSize(1900, 740));
+            QTRY_COMPARE(cards->property("yearColumns").toInt(), 2);
+            settle(ui.window);
+        }
+
+        const QString cardName = view == "years" ? "yearCard_2022" : "monthCard_2022_4";
+        auto cardY = [&] {
+            auto *card = named(ui.root, cardName);
+            return card && inViewport(card, list) ? card->mapToItem(list, QPointF(0, 0)).y() : -1e6;
+        };
+        if (!atTop) {
+            QVERIFY(QMetaObject::invokeMethod(cards, "scrollToYearMonth", Q_ARG(QVariant, 2022), Q_ARG(QVariant, 4)));
+            settle(ui.window);
+            list->setProperty("contentY", list->property("contentY").toReal() - 57); // resting between rows
+            settle(ui.window);
+            QVERIFY(!list->property("atYBeginning").toBool() && !list->property("atYEnd").toBool());
+        }
+        const qreal before = cardY();
+        QVERIFY(atTop || before > -1e6);
+        const qreal contentY = list->property("contentY").toReal();
+        const int activeYear = gridArea->property("activeYear").toInt();
+        QSignalSpy activeYears(gridArea, SIGNAL(activeYearChanged()));
+
+        QVERIFY(addNewestPhoto(ui.dir.filePath("data"), "newer", 16, 3000));
+        if (newYear)
+            QVERIFY(execCatalog(ui.dir.filePath("data"),
+                                "UPDATE assets SET local_day = 20270115, capture_epoch_ms = 1800014400000 "
+                                "WHERE asset_id = 'newer';"));
+        QSignalSpy summaries(ui.backend.get(), &chitra::Backend::summariesChanged);
+        ui.backend->refreshNow();
+        QTRY_COMPARE(ui.backend->totalCount(), 108 * 6 + 1);
+        QVERIFY(!summaries.isEmpty());
+        if (atTop && !newYear) {
+            settle(ui.window);
+            QCOMPARE(list->property("contentY").toReal(), contentY);
+        } else if (atTop) { // the new newest card comes into view
+            settle(ui.window);
+            auto *card = named(ui.root, view == "years" ? "yearCard_2027" : "monthCard_2027_1");
+            QVERIFY(card && inViewport(card, list));
+            QVERIFY(list->property("atYBeginning").toBool());
+        } else {
+            QCOMPARE(cardY(), before); // at once: no frame is drawn from the top
+            settle(ui.window);
+            QCOMPARE(cardY(), before);
+            QCOMPARE(gridArea->property("activeYear").toInt(), activeYear);
+            QCOMPARE(activeYears.count(), 0); // the timeline rail doesn't flash the newest year
+        }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Keeping the place is for changes to the photos shown: another view opens at its newest.
+    void switchingViewsOpensTheNewestCards_data() {
+        QTest::addColumn<QString>("view");
+        QTest::newRow("years") << QString("years");
+        QTest::newRow("months") << QString("months");
+    }
+    void switchingViewsOpensTheNewestCards() {
+        QFETCH(QString, view);
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] { if (QTest::currentTestFailed()) ui.snapshot("failure"); });
+        QVERIFY(ui.init("switch-view-cards-" + view, "en", false, seedMultiYearCatalog));
+        ui.backend->setGridGranularity(view);
+        QTRY_VERIFY(named(ui.root, view + "List") && named(ui.root, view + "List")->isVisible());
+        settle(ui.window);
+        auto *cards = ui.window->property("activeCompressedView").value<QObject *>();
+        QVERIFY(cards);
+        QVERIFY(QMetaObject::invokeMethod(cards, "scrollToYearMonth", Q_ARG(QVariant, 2022), Q_ARG(QVariant, 4)));
+        settle(ui.window);
+        QVERIFY(!named(ui.root, view + "List")->property("atYBeginning").toBool());
+
+        ui.backend->setView("favorites"); // one photo of every month
+        QTRY_COMPARE(ui.backend->totalCount(), 108);
+        settle(ui.window);
+        auto *list = named(ui.root, view + "List");
+        QVERIFY(list && list->property("atYBeginning").toBool());
+        auto *card = named(ui.root, view == "years" ? "yearCard_2026" : "monthCard_2026_12");
+        QVERIFY(card && inViewport(card, list));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void resizeKeepsAnchorFocusAndSelection() {
         if (!isOffscreenPlatform())
             QSKIP("Window sizes are owned by the compositor on a live session");

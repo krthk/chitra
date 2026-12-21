@@ -314,8 +314,13 @@ void PhotoRowModel::applyUpdate(SnapshotPtr next, const QVector<DayRun> &runs, b
         }
         runsFit = runsFit && (m_snap->days.size() - prevOld) == (next->days.size() - prevNew);
     }
-    if (reset || emptyEitherSide || !runsFit || m_denseMode) {
+    if (reset || emptyEitherSide || !runsFit) {
         resetSnapshot(std::move(next));
+        return;
+    }
+
+    if (m_denseMode) {
+        applyDenseUpdate(std::move(next), runs.first().newBegin);
         return;
     }
 
@@ -364,6 +369,38 @@ void PhotoRowModel::applyUpdate(SnapshotPtr next, const QVector<DayRun> &runs, b
     const bool bucketsChanged = rebuildBucketsIfChanged();
     if (bucketsChanged || oldTotal != m_snap->size() || firstChanged >= 0)
         notifyAssetsChanged();
+}
+
+// Dense rows run across days, so one photo more or less shifts every later tile. The rows are
+// added or removed at the first photo that differs: the view keeps its place (a reset would
+// send it to the top), and the rows above that photo don't move.
+void PhotoRowModel::applyDenseUpdate(SnapshotPtr next, int firstChangedDay) {
+    int first = firstChangedDay < next->days.size() ? next->days[firstChangedDay].first : next->size();
+    const int common = qMin(m_snap->size(), next->size());
+    while (first < common && m_snap->items[first] == next->items[first])
+        ++first;
+    const int firstRow = first / m_columns;
+    const int oldCount = structuralRowCount();
+    const int newCount = (next->size() + m_columns - 1) / m_columns;
+    const auto adopt = [&] {
+        m_snap = std::move(next);
+        m_firstRow = computeFirstRows(*m_snap, m_columns);
+    };
+    if (newCount > oldCount) {
+        beginInsertRows(QModelIndex(), firstRow, firstRow + newCount - oldCount - 1);
+        adopt();
+        endInsertRows();
+    } else if (newCount < oldCount) {
+        beginRemoveRows(QModelIndex(), firstRow, firstRow + oldCount - newCount - 1);
+        adopt();
+        endRemoveRows();
+    } else {
+        adopt();
+    }
+    if (firstRow < newCount)
+        emit dataChanged(index(firstRow), index(newCount - 1));
+    rebuildBucketsIfChanged();
+    notifyAssetsChanged();
 }
 
 void PhotoRowModel::adoptEquivalentSnapshot(SnapshotPtr snap) {

@@ -215,6 +215,7 @@ private:
     int dayForYearMonth(int year, int month) const;
     int dayForYear(int year) const;
     int firstRowOfDay(int day) const;
+    void applyDenseUpdate(SnapshotPtr next, int firstChangedDay);
     void rebuildBuckets();
     bool rebuildBucketsIfChanged();
     QString formatDayLabel(int localDay) const;
