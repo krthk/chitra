@@ -3533,6 +3533,7 @@ private slots:
             QTest::addRow("%s-same-cards-at-top", view) << QString(view) << false << true;
             QTest::addRow("%s-new-year-at-top", view) << QString(view) << true << true;
         }
+        QTest::newRow("years-new-year-two-columns") << QString("years") << true << false;
     }
     void catalogChangesKeepTheCardsInPlace() {
         QFETCH(QString, view);
@@ -3549,6 +3550,16 @@ private slots:
         auto *gridArea = named(ui.root, "gridArea");
         QVERIFY(gridArea);
         settle(ui.window);
+        auto *cards = ui.window->property("activeCompressedView").value<QObject *>();
+        QVERIFY(cards);
+        // Two years to a row: a new one moves every other card to the row below.
+        if (QByteArray(QTest::currentDataTag()).endsWith("two-columns")) {
+            if (!isOffscreenPlatform())
+                QSKIP("Window sizes are owned by the compositor on a live session");
+            ui.window->resize(QSize(1900, 740));
+            QTRY_COMPARE(cards->property("yearColumns").toInt(), 2);
+            settle(ui.window);
+        }
 
         const QString cardName = view == "years" ? "yearCard_2022" : "monthCard_2022_4";
         auto cardY = [&] {
@@ -3556,8 +3567,7 @@ private slots:
             return card && inViewport(card, list) ? card->mapToItem(list, QPointF(0, 0)).y() : -1e6;
         };
         if (!atTop) {
-            QVERIFY(QMetaObject::invokeMethod(ui.window->property("activeCompressedView").value<QObject *>(),
-                                              "scrollToYearMonth", Q_ARG(QVariant, 2022), Q_ARG(QVariant, 4)));
+            QVERIFY(QMetaObject::invokeMethod(cards, "scrollToYearMonth", Q_ARG(QVariant, 2022), Q_ARG(QVariant, 4)));
             settle(ui.window);
             list->setProperty("contentY", list->property("contentY").toReal() - 57); // resting between rows
             settle(ui.window);
@@ -3593,6 +3603,36 @@ private slots:
             QCOMPARE(gridArea->property("activeYear").toInt(), activeYear);
             QCOMPARE(activeYears.count(), 0); // the timeline rail doesn't flash the newest year
         }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Keeping the place is for changes to the photos shown: another view opens at its newest.
+    void switchingViewsOpensTheNewestCards_data() {
+        QTest::addColumn<QString>("view");
+        QTest::newRow("years") << QString("years");
+        QTest::newRow("months") << QString("months");
+    }
+    void switchingViewsOpensTheNewestCards() {
+        QFETCH(QString, view);
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] { if (QTest::currentTestFailed()) ui.snapshot("failure"); });
+        QVERIFY(ui.init("switch-view-cards-" + view, "en", false, seedMultiYearCatalog));
+        ui.backend->setGridGranularity(view);
+        QTRY_VERIFY(named(ui.root, view + "List") && named(ui.root, view + "List")->isVisible());
+        settle(ui.window);
+        auto *cards = ui.window->property("activeCompressedView").value<QObject *>();
+        QVERIFY(cards);
+        QVERIFY(QMetaObject::invokeMethod(cards, "scrollToYearMonth", Q_ARG(QVariant, 2022), Q_ARG(QVariant, 4)));
+        settle(ui.window);
+        QVERIFY(!named(ui.root, view + "List")->property("atYBeginning").toBool());
+
+        ui.backend->setView("favorites"); // one photo of every month
+        QTRY_COMPARE(ui.backend->totalCount(), 108);
+        settle(ui.window);
+        auto *list = named(ui.root, view + "List");
+        QVERIFY(list && list->property("atYBeginning").toBool());
+        auto *card = named(ui.root, view == "years" ? "yearCard_2026" : "monthCard_2026_12");
+        QVERIFY(card && inViewport(card, list));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
