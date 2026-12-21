@@ -3522,6 +3522,80 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // #422: the same for the Years and Months cards.
+    void catalogChangesKeepTheCardsInPlace_data() {
+        QTest::addColumn<QString>("view");
+        QTest::addColumn<bool>("newYear");
+        QTest::addColumn<bool>("atTop");
+        for (const char *view : {"years", "months"}) {
+            QTest::addRow("%s-same-cards", view) << QString(view) << false << false;
+            QTest::addRow("%s-new-year", view) << QString(view) << true << false;
+            QTest::addRow("%s-same-cards-at-top", view) << QString(view) << false << true;
+            QTest::addRow("%s-new-year-at-top", view) << QString(view) << true << true;
+        }
+    }
+    void catalogChangesKeepTheCardsInPlace() {
+        QFETCH(QString, view);
+        QFETCH(bool, newYear);
+        QFETCH(bool, atTop);
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] { if (QTest::currentTestFailed()) ui.snapshot("failure"); });
+        QVERIFY(ui.init(QStringLiteral("keep-cards-") + QString::fromLatin1(QTest::currentDataTag()), "en", false,
+                        seedMultiYearCatalog, catalogBatchSidecar(ui.dir.path()), true));
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        ui.backend->setGridGranularity(view);
+        QTRY_VERIFY(named(ui.root, view + "List") && named(ui.root, view + "List")->isVisible());
+        auto *list = named(ui.root, view + "List");
+        auto *gridArea = named(ui.root, "gridArea");
+        QVERIFY(gridArea);
+        settle(ui.window);
+
+        const QString cardName = view == "years" ? "yearCard_2022" : "monthCard_2022_4";
+        auto cardY = [&] {
+            auto *card = named(ui.root, cardName);
+            return card && inViewport(card, list) ? card->mapToItem(list, QPointF(0, 0)).y() : -1e6;
+        };
+        if (!atTop) {
+            QVERIFY(QMetaObject::invokeMethod(ui.window->property("activeCompressedView").value<QObject *>(),
+                                              "scrollToYearMonth", Q_ARG(QVariant, 2022), Q_ARG(QVariant, 4)));
+            settle(ui.window);
+            list->setProperty("contentY", list->property("contentY").toReal() - 57); // resting between rows
+            settle(ui.window);
+            QVERIFY(!list->property("atYBeginning").toBool() && !list->property("atYEnd").toBool());
+        }
+        const qreal before = cardY();
+        QVERIFY(atTop || before > -1e6);
+        const qreal contentY = list->property("contentY").toReal();
+        const int activeYear = gridArea->property("activeYear").toInt();
+        QSignalSpy activeYears(gridArea, SIGNAL(activeYearChanged()));
+
+        QVERIFY(addNewestPhoto(ui.dir.filePath("data"), "newer", 16, 3000));
+        if (newYear)
+            QVERIFY(execCatalog(ui.dir.filePath("data"),
+                                "UPDATE assets SET local_day = 20270115, capture_epoch_ms = 1800014400000 "
+                                "WHERE asset_id = 'newer';"));
+        QSignalSpy summaries(ui.backend.get(), &chitra::Backend::summariesChanged);
+        ui.backend->refreshNow();
+        QTRY_COMPARE(ui.backend->totalCount(), 108 * 6 + 1);
+        QVERIFY(!summaries.isEmpty());
+        if (atTop && !newYear) {
+            settle(ui.window);
+            QCOMPARE(list->property("contentY").toReal(), contentY);
+        } else if (atTop) { // the new newest card comes into view
+            settle(ui.window);
+            auto *card = named(ui.root, view == "years" ? "yearCard_2027" : "monthCard_2027_1");
+            QVERIFY(card && inViewport(card, list));
+            QVERIFY(list->property("atYBeginning").toBool());
+        } else {
+            QCOMPARE(cardY(), before); // at once: no frame is drawn from the top
+            settle(ui.window);
+            QCOMPARE(cardY(), before);
+            QCOMPARE(gridArea->property("activeYear").toInt(), activeYear);
+            QCOMPARE(activeYears.count(), 0); // the timeline rail doesn't flash the newest year
+        }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void resizeKeepsAnchorFocusAndSelection() {
         if (!isOffscreenPlatform())
             QSKIP("Window sizes are owned by the compositor on a live session");
