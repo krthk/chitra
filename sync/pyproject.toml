@@ -1,6 +1,6 @@
 [project]
 name = "chitra-sync"
-version = "0.2.1"
+version = "0.2.2"
 description = "iCloud Photos sync sidecar for Chitra"
 license = "MIT"
 license-files = ["LICENSE"]
