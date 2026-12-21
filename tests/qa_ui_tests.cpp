@@ -3422,6 +3422,106 @@ private slots:
     // F0.8: a column change keeps the grid's rows (no model reset), the photo at the top of
     // the viewport and the focused photo in view, and the selection on its photos. At the
     // top of the library it stays at the top.
+    // A catalog change leaves the grid where the user was, in both views that show it.
+    void catalogChangesKeepTheScrollPosition_data() {
+        QTest::addColumn<QString>("view");
+        QTest::addColumn<QString>("change");
+        for (const char *view : {"days", "all"})
+            for (const char *change : {"delete", "delete-in-viewer", "delete-last-of-day", "sync-newer", "sync-newer-at-top"})
+                QTest::addRow("%s-%s", view, change) << QString(view) << QString(change);
+    }
+    void catalogChangesKeepTheScrollPosition() {
+        QFETCH(QString, view);
+        QFETCH(QString, change);
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] { if (QTest::currentTestFailed()) ui.snapshot("failure"); });
+        const QString script = ui.dir.filePath("favorite.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const bool lastOfDay = change == "delete-last-of-day";
+        auto seed = [lastOfDay](const QString &data, const QString &root) {
+            return seedMultiYearCatalog(data, root)
+                && (!lastOfDay || execCatalog(data, "UPDATE assets SET is_deleted = 1 WHERE asset_id LIKE '2022-03-%' "
+                                                    "AND asset_id <> '2022-03-3';"));
+        };
+        const bool deletes = change.startsWith("delete");
+        QVERIFY(ui.init(QStringLiteral("keep-scroll-%1-%2").arg(view, change), "en", false, seed,
+                        deletes ? script : catalogBatchSidecar(ui.dir.path()), true));
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        QTRY_VERIFY(!deletes || ui.backend->canDelete());
+        auto *model = ui.backend->rowModel();
+        const int total = ui.backend->totalCount();
+        ui.backend->setGridGranularity(view);
+        auto *grid = named(ui.root, "gridList");
+        auto *gridArea = named(ui.root, "gridArea");
+        QVERIFY(grid && gridArea);
+        settle(ui.window);
+
+        // Several rows' worth, so a view that kept its pixel offset shows other photos.
+        auto syncNewer = [&] {
+            for (int i = 0; i < 60; ++i)
+                if (!addNewestPhoto(ui.dir.filePath("data"), "new-" + QByteArray::number(i), 16 + i / 20, 3000))
+                    return false;
+            ui.backend->refreshNow();
+            return QTest::qWaitFor([&] { return ui.backend->totalCount() == total + 60; }, 5000);
+        };
+        if (change == "sync-newer-at-top") { // at the top, the newest photos come into view
+            QVERIFY(grid->property("atYBeginning").toBool());
+            QVERIFY(syncNewer());
+            settle(ui.window);
+            QTRY_VERIFY(ui.visibleTile(model->compositeKeyAt(0)));
+            QVERIFY(model->compositeKeyAt(0).startsWith("icloud|new-"));
+            QVERIFY(grid->property("atYBeginning").toBool());
+            return;
+        }
+
+        // April 2022 at the top of the viewport; March, whose photo goes, comes right after it.
+        QVERIFY(QMetaObject::invokeMethod(gridArea, "jumpGridToYearMonth", Q_ARG(QVariant, 2022), Q_ARG(QVariant, 4),
+                                          Q_ARG(QVariant, QString())));
+        const QString anchorKey = "icloud|2022-04-5", goneKey = "icloud|2022-03-3";
+        QTRY_VERIFY(ui.visibleTile(anchorKey) && ui.visibleTile(goneKey));
+        settle(ui.window);
+        QVERIFY(!grid->property("atYBeginning").toBool());
+        QVERIFY(!grid->property("atYEnd").toBool());
+        auto anchorY = [&] {
+            auto *tile = ui.visibleTile(anchorKey);
+            return tile ? tile->mapToItem(grid, QPointF(0, 0)).y() : -1.0;
+        };
+        const qreal before = anchorY();
+        const qreal rowHeight = ui.visibleTile(anchorKey)->height() + grid->property("spacing").toReal();
+        QSignalSpy resets(model, &QAbstractItemModel::modelReset);
+
+        if (change == "sync-newer") {
+            QVERIFY(syncNewer());
+        } else {
+            click(ui.window, ui.visibleTile(goneKey));
+            QTRY_COMPARE(model->compositeKeyAt(ui.backend->focusedIndex()), goneKey);
+            if (change == "delete-in-viewer") {
+                ui.backend->openViewer(ui.backend->focusedIndex());
+                QTRY_VERIFY(ui.backend->viewerOpen());
+            }
+            pressKey(ui.window, Qt::Key_Delete);
+            auto *dialog = ui.window->findChild<QObject *>("deleteDialog");
+            QVERIFY(dialog);
+            QTRY_VERIFY(dialog->property("opened").toBool());
+            click(ui.window, named(ui.root, "deleteConfirmButton"));
+            QTRY_COMPARE(ui.backend->totalCount(), total - 1);
+            QCOMPARE(model->indexForKey(goneKey), -1);
+            if (change == "delete-in-viewer") {
+                ui.backend->closeViewer();
+                QTRY_VERIFY(!ui.backend->viewerOpen());
+            }
+        }
+        settle(ui.window);
+        QTRY_VERIFY2(ui.visibleTile(anchorKey), "the photos on screen were scrolled away");
+        // Photos added above shift the tiles along their rows in All, so by a row at most.
+        const qreal allowed = view == "all" && change == "sync-newer" ? rowHeight : 0;
+        QVERIFY2(qAbs(anchorY() - before) <= allowed + 0.5,
+                 qPrintable(QString("moved from y=%1 to y=%2").arg(before).arg(anchorY())));
+        QCOMPARE(resets.count(), 0);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void resizeKeepsAnchorFocusAndSelection() {
         if (!isOffscreenPlatform())
             QSKIP("Window sizes are owned by the compositor on a live session");
