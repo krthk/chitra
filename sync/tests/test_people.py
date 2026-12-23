@@ -49,6 +49,8 @@ class PeopleParsingTests(unittest.TestCase):
 
 class PeopleTests(unittest.TestCase):
     def setUp(self) -> None:
+        if getattr(self, "srv", None) is not None:  # a subtest starting over: stop the server it replaces
+            self.srv.shutdown()
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.tmp = Path(folder.name)
