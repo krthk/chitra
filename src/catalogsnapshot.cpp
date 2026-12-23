@@ -72,6 +72,7 @@ GridAsset GridAsset::fromLightAsset(const LightAsset &a) {
     g.height = a.height;
     g.flags = a.flags;
     g.durationSec = a.durationSec;
+    g.setTzOffsetSec(a.tzOffsetSec);
     return g;
 }
 
@@ -90,12 +91,14 @@ LightAsset GridAsset::toLightAsset() const {
     a.height = height;
     a.flags = flags;
     a.durationSec = durationSec;
+    a.tzOffsetSec = tzOffsetSec();
     return a;
 }
 
 bool GridAsset::operator==(const GridAsset &o) const {
     return localDay == o.localDay && captureEpochMs == o.captureEpochMs && addedEpochMs == o.addedEpochMs
         && width == o.width && height == o.height && flags == o.flags && durationSec == o.durationSec
+        && tzQuarterHours == o.tzQuarterHours
         && text == o.text;
 }
 

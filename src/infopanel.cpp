@@ -8,7 +8,6 @@
 #include <QLocale>
 #include <QSettings>
 #include <QSet>
-#include <QTimeZone>
 
 #include <algorithm>
 #include <cmath>
@@ -40,8 +39,16 @@ qint64 nowMs() {
     return QDateTime::currentMSecsSinceEpoch();
 }
 
-QDateTime captureTime(const LightAsset &a) {
-    return QDateTime::fromMSecsSinceEpoch(a.captureEpochMs, QTimeZone::fromSecondsAheadOfUtc(a.tzOffsetSec));
+// The days a selection spans, given as local_day (yyyymmdd where each photo was taken).
+QString dayRangeText(int firstDay, int lastDay) {
+    if (firstDay <= 0)
+        return {};
+    auto date = [](int day) { return QDate(day / 10000, day / 100 % 100, day % 100); };
+    const QLocale loc;
+    if (firstDay == lastDay)
+        return loc.toString(date(firstDay), QLocale::LongFormat);
+    return QStringLiteral("%1 – %2").arg(loc.toString(date(firstDay), QLocale::ShortFormat),
+                                         loc.toString(date(lastDay), QLocale::ShortFormat));
 }
 
 QString formatName(const QString &filename) {
@@ -180,7 +187,7 @@ QString InfoPanel::offsetText(int tzOffsetSec) {
 
 QVariantMap InfoPanel::immediateDetails(const LightAsset &a) {
     const QLocale loc;
-    const QDateTime dt = captureTime(a);
+    const QDateTime dt = captureTime(a.captureEpochMs, a.tzOffsetSec);
     QVariantMap d{
         {QStringLiteral("key"), a.compositeKey()},
         {QStringLiteral("multi"), false},
@@ -301,8 +308,8 @@ void InfoPanel::setSubject(const LightAsset &asset, const QVector<LightAsset> &n
     }
     ++m_selectionGeneration;
     m_selectionHash = 0;
-    m_selectionFirstMs = 0;
-    m_selectionLastMs = 0;
+    m_selectionFirstDay = 0;
+    m_selectionLastDay = 0;
     const QString key = asset.compositeKey();
     m_subjectKey = key;
     m_subject = asset;
@@ -335,8 +342,8 @@ void InfoPanel::clearSubject() {
     ++m_selectionGeneration;
     m_subjectKey.clear();
     m_selectionHash = 0;
-    m_selectionFirstMs = 0;
-    m_selectionLastMs = 0;
+    m_selectionFirstDay = 0;
+    m_selectionLastDay = 0;
     publish({});
 }
 
@@ -357,16 +364,9 @@ void InfoPanel::reformatDates() {
         publish(std::move(d));
         return;
     }
-    if (m_details.value(QStringLiteral("multi")).toBool() && m_selectionFirstMs > 0) {
-        const QLocale loc;
-        const QDate a = QDateTime::fromMSecsSinceEpoch(m_selectionFirstMs).date();
-        const QDate b = QDateTime::fromMSecsSinceEpoch(m_selectionLastMs).date();
-        const QString range = a == b
-            ? loc.toString(a, QLocale::LongFormat)
-            : QStringLiteral("%1 – %2").arg(loc.toString(a, QLocale::ShortFormat),
-                                             loc.toString(b, QLocale::ShortFormat));
+    if (m_details.value(QStringLiteral("multi")).toBool() && m_selectionFirstDay > 0) {
         QVariantMap d = m_details;
-        d.insert(QStringLiteral("dateRange"), range);
+        d.insert(QStringLiteral("dateRange"), dayRangeText(m_selectionFirstDay, m_selectionLastDay));
         publish(std::move(d));
     }
 }
@@ -386,25 +386,16 @@ void InfoPanel::setSelection(const QVector<GridAsset> &assets) {
     m_selectionHash = hash;
     const quint64 generation = ++m_selectionGeneration;
     int videos = 0;
-    qint64 first = 0, last = 0;
+    int first = 0, last = 0;
     for (const GridAsset &a : assets) {
         videos += a.isVideo() ? 1 : 0;
         if (a.captureEpochMs <= 0)
             continue;
-        first = first == 0 ? a.captureEpochMs : std::min(first, a.captureEpochMs);
-        last = std::max(last, a.captureEpochMs);
+        first = first == 0 ? a.localDay : std::min(first, a.localDay);
+        last = std::max(last, a.localDay);
     }
-    m_selectionFirstMs = first;
-    m_selectionLastMs = last;
-    const QLocale loc;
-    QString range;
-    if (first > 0) {
-        const QDate a = QDateTime::fromMSecsSinceEpoch(first).date();
-        const QDate b = QDateTime::fromMSecsSinceEpoch(last).date();
-        range = a == b ? loc.toString(a, QLocale::LongFormat)
-                       : QStringLiteral("%1 – %2").arg(loc.toString(a, QLocale::ShortFormat),
-                                                        loc.toString(b, QLocale::ShortFormat));
-    }
+    m_selectionFirstDay = first;
+    m_selectionLastDay = last;
     publish(QVariantMap{
         {QStringLiteral("key"), QString()},
         {QStringLiteral("multi"), true},
@@ -412,7 +403,7 @@ void InfoPanel::setSelection(const QVector<GridAsset> &assets) {
         {QStringLiteral("count"), int(assets.size())},
         {QStringLiteral("photos"), int(assets.size()) - videos},
         {QStringLiteral("videos"), videos},
-        {QStringLiteral("dateRange"), range},
+        {QStringLiteral("dateRange"), dayRangeText(first, last)},
     });
 
     // Places covered: the three most common, read on the worker.

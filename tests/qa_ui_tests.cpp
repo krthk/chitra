@@ -1279,6 +1279,7 @@ bool seedInfoCatalog(const QString &dataDir, const QString &rootDir) {
         a.thumbChecksum = "t-" + a.assetId;
         a.localDay = 20250315;
         a.captureEpochMs = QDateTime(QDate(2025, 3, 15), QTime(18, 42 - i), QTimeZone::UTC).toMSecsSinceEpoch();
+        a.tzOffsetSec = -8 * 3600; // taken at 10:42 local: neither UTC nor this machine's time (#455)
         a.width = 4032;
         a.height = 3024;
         assets.push_back(a);
@@ -11606,7 +11607,13 @@ for line in sys.stdin:
         auto *viewerSubtitle = named(ui.root, "viewerSubtitle");
         QVERIFY(viewerTitle && viewerSubtitle);
         QTRY_COMPARE(viewerTitle->property("text").toString(), QString("Lisbon"));
-        QVERIFY(!viewerSubtitle->property("text").toString().isEmpty());
+        const QString taken = QLocale().toString(QTime(10, 42), QLocale::ShortFormat);
+        QVERIFY2(viewerSubtitle->property("text").toString().endsWith(taken),
+                 qPrintable(viewerSubtitle->property("text").toString()));
+        auto *when = named(drawer, "infoWhen");
+        QVERIFY(when);
+        const QString whenText = when->property("text").toString();
+        QVERIFY2(whenText.contains(taken + QString::fromUtf8(" GMT\u22128")), qPrintable(whenText));
         QVERIFY(ui.snapshot("viewer"));
 
         // Tap I closes; a held I peeks (shown while down) and puts it back on release.
