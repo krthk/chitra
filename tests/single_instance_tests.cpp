@@ -518,6 +518,167 @@ private slots:
         QCOMPARE(requested.size(), 1);
     }
 
+    // Photos the app has only a preview of: too small to read, or to find faces in.
+    void indexFetchesLargerImagesOfPhotosWithOnlyAPreview() {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        const auto restore = qScopeGuard([names = QList<const char *>{"XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME"},
+                                          values = QList<QByteArray>{qgetenv("XDG_DATA_HOME"), qgetenv("XDG_CACHE_HOME"),
+                                                                     qgetenv("XDG_CONFIG_HOME")}] {
+            for (qsizetype i = 0; i < names.size(); ++i)
+                values.at(i).isNull() ? qunsetenv(names.at(i)) : qputenv(names.at(i), values.at(i));
+            qunsetenv("CHITRA_INDEX_WORKER");
+        });
+        qputenv("XDG_DATA_HOME", home.path().toUtf8());
+        qputenv("XDG_CACHE_HOME", home.filePath("cache").toUtf8());
+        qputenv("XDG_CONFIG_HOME", home.filePath("config").toUtf8());
+        qputenv("CHITRA_INDEX_WORKER", "python3 \"" CHITRA_SOURCE_DIR "/tests/index_worker.py\"");
+        const QDir cache(home.filePath("cache/chitra"));
+        QVERIFY(QDir().mkpath(home.filePath("chitra")) && cache.mkpath("files"));
+        const auto writeFile = [](const QString &path, const QByteArray &data) {
+            QFile file(path);
+            return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
+        };
+
+        // Oldest first. "text" and "read" hold text, "read" in a thumbnail; the others have a face, but
+        // iCloud has no data for "empty", and there is no image of "nothing".
+        const QStringList ids{"nothing", "face0", "face1", "face2", "empty", "text0", "text1", "read"};
+        {
+            chitra::CatalogDb db(home.filePath("chitra/catalog.db"));
+            QVERIFY(db.open() && db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            QVector<chitra::LightAsset> assets;
+            for (const QString &id : ids) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = id;
+                a.filename = QStringLiteral("IMG.HEIC");
+                a.captureEpochMs = 1783641600000LL + assets.size() * 1000;
+                a.localDay = 20260710;
+                a.width = a.height = 400;
+                assets.push_back(a);
+            }
+            QVERIFY(fixtures::seedAssets(db, "icloud", assets));
+            for (const QString &id : ids.mid(1)) {
+                const bool text = id.startsWith("text") || id == "read";
+                QVERIFY(writeFile(cache.filePath("files/" + id), text ? "0 0 0 1\nblurry" : "1 0 0 0"));
+                QVERIFY(db.recordCacheEntry("icloud|" + id, id == "read" ? chitra::CacheTier::Thumb : chitra::CacheTier::Preview,
+                                            "files/" + id, 1, 1));
+            }
+        }
+        const QString sidecar = home.filePath("fake-sync");
+        QVERIFY(writeFile(sidecar, "#!/usr/bin/env python3\n"
+                                   "import json, os, sys\n"
+                                   "cache = os.path.join(os.environ['XDG_CACHE_HOME'], 'chitra')\n"
+                                   "def emit(**obj):\n"
+                                   "    print(json.dumps(obj), flush=True)\n"
+                                   "for line in sys.stdin:\n"
+                                   "    msg = json.loads(line)\n"
+                                   "    cmd = msg.get('cmd')\n"
+                                   "    if cmd == 'hello':\n"
+                                   "        emit(event='hello', id=msg.get('id'), ok=True)\n"
+                                   "    elif cmd == 'auth_resume':\n"
+                                   "        emit(event='auth_state', state='authenticated', apple_id='test@example.com', hint='')\n"
+                                   "    elif cmd == 'fetch_assets' and msg.get('priority') == 'export':\n"
+                                   "        for aid in msg['asset_ids']:\n"
+                                   "            tier = msg['tier']\n"
+                                   "            asset = dict(source_id='icloud', asset_id=aid, tier=tier)\n"
+                                   "            if aid == 'empty':\n"
+                                   "                emit(event='asset_failed', reason='Download returned no data', **asset)\n"
+                                   "                continue\n"
+                                   "            rel = 'files/%s-%s' % (tier, aid)\n"
+                                   "            with open(os.path.join(cache, rel), 'w') as f:\n"
+                                   "                f.write('1 0 0 0\\nface 1 0 0 0' if aid.startswith('face') else '0 0 0 1\\nfineprint')\n"
+                                   "            emit(event='asset_ready', cache_key='icloud|' + aid, rel_path=rel, **asset)\n"
+                                   "    elif cmd == 'shutdown':\n"
+                                   "        break\n"));
+        QVERIFY(QFile::setPermissions(sidecar, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+
+        SingleInstance running;
+        QVERIFY(running.claim());
+        QSignalSpy requested(&running, &SingleInstance::downloadRequested);
+        chitra::Backend::Options options = chitra::Backend::defaultOptions();
+        QVERIFY(options.dataDir.startsWith(home.path()) && options.cacheDir.startsWith(home.path()));
+        options.sessionDir = home.filePath("session");
+        options.syncExecutable = sidecar;
+        options.autoStartICloud = true;
+        chitra::Backend backend(options);
+        backend.serve(&running);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.authState(), QStringLiteral("authenticated"), 15000);
+
+        QByteArray output;
+        const auto index = [&](const QStringList &flags) {
+            requested.clear();
+            auto process = chitraCli(QStringList{"index"} + flags);
+            const bool done = QTest::qWaitFor([&] { return ended(*process); }, 30000);
+            output = process->readAllStandardOutput();
+            return done && process->exitCode() == 0;
+        };
+        const auto asked = [&] {
+            QStringList all;
+            for (const QList<QVariant> &request : std::as_const(requested))
+                all << request.at(1).toString() + ' ' + request.at(2).toString();
+            return all;
+        };
+        const auto fetchDone = [&] {
+            QList<QJsonObject> events;
+            for (const QByteArray &line : output.split('\n')) {
+                if (const QJsonObject event = QJsonDocument::fromJson(line).object(); event["event"] == "fetch_done")
+                    events << event;
+            }
+            return events;
+        };
+
+        // Without a flag, and with only the other one, nothing is asked for; the command to use is named.
+        QVERIFY(index({}));
+        QCOMPARE(asked(), QStringList());
+        QVERIFY2(output.contains("2 seem to hold text but have only a small preview here: `chitra index --fetch`"), output.constData());
+        QVERIFY2(output.contains("6 have only a preview too small to find faces in: `chitra index --fetch-thumbnails`"), output.constData());
+        QVERIFY2(output.contains("1 have no thumbnail or preview") && !output.contains("are left"), output.constData());
+
+        // Those that can't be read at all come before "read", which is newer.
+        QVERIFY(index({"--fetch", "--fetch-limit", "2", "--json"}));
+        QCOMPARE(asked(), (QStringList{"text1 display", "text0 display"}));
+        QCOMPARE(fetchDone().size(), 1);
+        QJsonObject result = fetchDone().first();
+        QCOMPARE(result["size"].toString(), QStringLiteral("medium"));
+        QCOMPARE(result["fetched"].toInt(), 2);
+        QCOMPARE(result["read"].toInt(), 2);
+        QCOMPARE(result["faces_read"].toInt(), 2);
+        QCOMPARE(result["remaining"].toInt(), 1);
+        auto search = chitraCli({"search", "--ocr", "fineprint", "--json"});
+        QVERIFY(search->waitForFinished(15000));
+        QCOMPARE(QJsonDocument::fromJson(search->readAllStandardOutput()).object()["total"].toInt(), 2);
+
+        // Both: text first, the limit for each. One that has no data is reported and not asked for again.
+        QVERIFY(index({"--fetch-thumbnails", "--fetch", "--fetch-limit", "3", "--json"}));
+        QCOMPARE(asked(), (QStringList{"read display", "empty thumb", "face2 thumb", "face1 thumb"}));
+        QCOMPARE(fetchDone().size(), 2);
+        QCOMPARE(fetchDone().first()["remaining"].toInt(), 0);
+        result = fetchDone().last();
+        QCOMPARE(result["size"].toString(), QStringLiteral("thumb"));
+        QCOMPARE(result["requested"].toInt(), 3);
+        QCOMPARE(result["fetched"].toInt(), 2);
+        QCOMPARE(result["faces_read"].toInt(), 2);
+        QCOMPARE(result["faces_found"].toInt(), 2);
+        QCOMPARE(result["failures"].toArray(), (QJsonArray{QJsonObject{{"id", "empty"}, {"reason", "Download returned no data"}}}));
+        QCOMPARE(result["remaining"].toInt(), 2);
+
+        QVERIFY(index({"--fetch-thumbnails"}));
+        QCOMPARE(asked(), (QStringList{"empty thumb", "face0 thumb"}));
+        QVERIFY2(output.contains("Downloaded thumbnails of 1 photos, read the text in 0 and found 1 faces in 1"), output.constData());
+        QVERIFY2(output.contains("1 could not be downloaded (the first: Download returned no data)"), output.constData());
+
+        // Signed out: said once for both.
+        chitra::CatalogDb db(home.filePath("chitra/catalog.db"));
+        QVERIFY(db.open());
+        QCOMPARE(sqlite3_exec(db.handle(), "DELETE FROM cache_entries WHERE tier = 'display'", nullptr, nullptr, nullptr), SQLITE_OK);
+        QVERIFY(QFile::remove(home.filePath("chitra/index.db")));
+        backend.signOut();
+        QVERIFY(index({"--fetch", "--fetch-thumbnails"}));
+        QCOMPARE(output.count("offline or signed out"), 1);
+        QVERIFY(!requested.isEmpty() && asked().filter("thumb").isEmpty());
+    }
+
     // A stand-in for uv, which `chitra index` starts its worker with: "text" lists one photo (or
     // hangs), and reading the downloaded image needs the GPU runtime first.
     void indexFetchStopsAndReportsLikeTheBuild() {
@@ -542,11 +703,11 @@ private slots:
                  "    f.write(' '.join(a for a in args if '/' not in a) + '\\n')\n"
                  "def emit(**obj):\n"
                  "    print(json.dumps(obj), flush=True)\n"
-                 "if 'text' in args:\n"
+                 "if 'larger' in args:\n"
                  "    if os.path.exists(os.path.join(home, 'hang')):\n"
                  "        time.sleep(60)\n"
                  "    print(json.dumps([{'source': 'icloud', 'id': 'p'}]))\n"
-                 "elif '--larger-only' in args:\n"
+                 "elif '--photo=p' in args:\n"
                  "    emit(event='gpu_runtime_download')\n"
                  "    emit(event='warning', code='gpu_runtime', message='using the CPU')\n"
                  "    emit(event='done', text={'read': 1, 'thumbnail_only': 0})\n"
@@ -566,8 +727,8 @@ private slots:
         QFile hanging(hang);
         QVERIFY(hanging.open(QIODevice::WriteOnly));
         auto process = chitraCli({"index", "--fetch", "--json"});
-        QTRY_VERIFY_WITH_TIMEOUT(fixtures::readFile(log).contains("text --thumbnail-only"), 30000);
-        QVERIFY2(fixtures::readFile(log).contains("run --offline --script text"), fixtures::readFile(log).constData());
+        QTRY_VERIFY_WITH_TIMEOUT(fixtures::readFile(log).contains("larger medium"), 30000);
+        QVERIFY2(fixtures::readFile(log).contains("run --offline --script larger medium"), fixtures::readFile(log).constData());
         process->terminate();
         QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 15000);
         QCOMPARE(process->exitCode(), 130);

@@ -275,7 +275,7 @@ class IndexTest(WorkerTest):
         self.assertEqual(self.query("--ocr", "sand"), [])
         self.assertEqual(self.text("beach")[0]["state"], "skipped")
         self.assertEqual(self.status()["text"],
-                         {"read": 2, "skipped": 1, "failed": 0, "waiting": 0, "thumbnail_only": 2})
+                         {"read": 2, "skipped": 1, "failed": 0, "waiting": 0, "needs_larger": 0, "no_image": 0, "thumbnail_only": 2})
 
     def test_words_phrases_and_operators(self):
         self.add_text("a", "Café invoices\nfor the\nGreen Market")
@@ -346,14 +346,13 @@ class IndexTest(WorkerTest):
         self.library.add("preview", b"0 0 0 1\ntiny", tier="preview")
         self.assertEqual(self.build()["text"]["waiting"], 1)  # a preview is too small to read
         self.assertEqual([t["rendition"] for t in self.text("opened", "later", "preview")], ["medium", "thumb", None])
-        code, [listed] = self.run_worker("text", "--thumbnail-only", "--json")
-        self.assertEqual((code, listed), (0, [{"source": "icloud", "id": "later", "width": 6, "height": 1}]))
+        self.assertEqual(self.larger("medium"), ["preview", "later"])
         self.library.sql("UPDATE assets SET edited_checksum = 'ed' WHERE asset_id = 'later'")
         self.library.cache_image("ed", "display", b"0 0 0 1\nsharp too")
         self.build()
         self.assertEqual([t["text"] for t in self.text("opened", "later")], ["sharp", "sharp too"])
         self.assertEqual(self.query("--ocr", "blurry"), [])
-        self.assertEqual(self.run_worker("text", "--thumbnail-only", "--json"), (0, [[]]))
+        self.assertEqual(self.larger("medium"), ["preview"])
         # The medium size leaves the cache first: what was read from it stays.
         self.library.sql("DELETE FROM cache_entries WHERE tier = 'display'")
         self.ocr.read.clear()
@@ -527,11 +526,10 @@ class IndexTest(WorkerTest):
         self.add_original("p", "damaged")
         self.assertEqual(self.build()["text"]["thumbnail_only"], 1)
         self.assertEqual(self.status()["text"]["thumbnail_only"], 1)
-        _, [listed] = self.run_worker("text", "--thumbnail-only", "--json")
-        self.assertEqual([photo["id"] for photo in listed], ["p"])
+        self.assertEqual(self.larger("medium"), ["p"])
         self.library.cache_image("icloud|p", "display", b"0 0 0 1\ndamaged")
-        self.assertEqual(self.build("--larger-only")["text"]["thumbnail_only"], 0)  # now it is ruled out
-        self.assertEqual(self.run_worker("text", "--thumbnail-only", "--json"), (0, [[]]))
+        self.assertEqual(self.build("--photo", "p")["text"]["thumbnail_only"], 0)  # now it is ruled out
+        self.assertEqual(self.larger("medium"), [])
 
     def test_a_damaged_medium_size_falls_back_to_the_thumbnail(self):
         self.add_text("new", "from the thumbnail")
@@ -634,11 +632,28 @@ class IndexTest(WorkerTest):
         self.library.sql("UPDATE assets SET is_hidden = 1 WHERE asset_id = 'hidden'")
         self.add_text("newest", "words", capture_epoch_ms=9)
         self.build()
-        _, [listed] = self.run_worker("text", "--thumbnail-only", "--json")
-        self.assertEqual([photo["id"] for photo in listed], ["newest", "new", "old"])
+        self.assertEqual(self.larger("medium"), ["newest", "new", "old"])
         self.assertEqual(self.status()["text"]["thumbnail_only"], 3)
 
-    def test_larger_only_reads_what_was_fetched_and_indexes_nothing_new(self):
+    def test_photos_with_text_and_only_a_preview_come_first_and_are_counted(self):
+        self.add_text("thumb", "blurry", capture_epoch_ms=9)
+        for day, name in enumerate(("old", "new")):
+            self.library.add(name, b"0 0 0 1\ntiny", tier="preview", capture_epoch_ms=day)
+        self.library.add("no text", b"1 0 0 0\ntiny", tier="preview", capture_epoch_ms=5)
+        self.library.add("nothing", None, media_kinds=1 << 7)  # a screenshot without any image: no download helps
+        self.assertEqual(self.status()["text"], {"read": 0, "skipped": 0, "failed": 0, "waiting": 4, "needs_larger": 0,
+                                                 "no_image": 1, "thumbnail_only": 0})  # not yet known to hold text
+        done = self.build()["text"]
+        expected = {"skipped": 1, "waiting": 2, "needs_larger": 2, "no_image": 1, "thumbnail_only": 1}
+        self.assertEqual({key: done[key] for key in expected}, expected)
+        self.assertEqual({key: self.status()["text"][key] for key in expected}, expected)
+        self.assertEqual(self.larger("medium"), ["new", "old", "thumb"])
+        self.library.cache_image("icloud|old", "display", b"0 0 0 1\nsharp")
+        done = self.build("--photo", "old")["text"]
+        self.assertEqual((done["read"], done["waiting"], done["needs_larger"]), (1, 1, 1))
+        self.assertEqual((self.query("--ocr", "sharp"), self.larger("medium")), (["old"], ["new", "thumb"]))
+
+    def test_a_build_of_some_photos_reads_what_was_fetched_and_indexes_nothing_new(self):
         self.add_text("fetched", "blurry")
         self.add_text("not", "blurry")
         self.build()
@@ -646,10 +661,12 @@ class IndexTest(WorkerTest):
         self.add_text("later", "words")
         self.library.cache_image("icloud|later", "display", b"0 0 0 1\nwords")
         self.model.embedded.clear()
-        done = self.build("--larger-only")
+        done = self.build("--photo", "fetched", "--photo", "later")
         self.assertEqual((done["indexed"], done["text"]["read"], done["text"]["thumbnail_only"]), (0, 1, 1))
         self.assertEqual((self.query("--ocr", "sharp"), self.text("later")[0]["state"], self.model.embedded),
                          (["fetched"], None, []))
+        self.library.cache_image("icloud|not", "display", b"0 0 0 1\nsharper")
+        self.assertEqual(self.build("--photo", "fetched")["text"]["read"], 0)  # only what is named
 
     def test_a_photo_found_to_be_a_screenshot_later_is_read(self):
         self.library.add("p", b"1 0 0 0\nBoarding pass")
