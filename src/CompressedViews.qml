@@ -200,6 +200,51 @@ Item {
         }
     }
 
+    // A ListView returns to its top when it gets a new model array, and every catalog change
+    // makes one. Put the row at the top of the viewport back where it was, in the same step, so
+    // neither a frame nor the rail shows the newest date. Not for another view's rows, which
+    // open at the top, nor for a column change, which restoreAfterRepack() handles.
+    property bool replacingRows: false
+    function replaceRows(list, rows, repacked) {
+        const otherView = Boolean(root.backendRef && root.backendRef.viewLoading)
+        let top = -1
+        if (!repacked && !otherView && !list.atYBeginning) {
+            top = list.indexAt(16, list.contentY)
+            if (top < 0) // resting in the gap between two rows
+                top = list.indexAt(16, list.contentY + list.spacing + 1)
+        }
+        const topItem = top >= 0 ? list.itemAtIndex(top) : null
+        const offset = topItem ? list.contentY - topItem.y : 0
+        // Read now: list.model is a live reference and holds the new rows once they are set.
+        const heading = topItem !== null && Boolean(list.model[top].isHeader)
+        const date = topItem ? root.rowDates(list.model[top]).newest : 0
+        // Months opens on its newest cards, just below their year heading: newer ones show there too.
+        const atNewest = top === 1 && offset <= 0 && Boolean(list.model[0].isHeader)
+        replacingRows = true
+        list.model = rows
+        if (topItem && rows.length > 0 && !(atNewest && root.rowDates(rows[1]).newest !== date)) {
+            // The row that now holds the row's first card, or the next older one if it is gone.
+            let row = rows.findIndex(r => Boolean(r.isHeader) === heading && root.rowDates(r).oldest <= date)
+            if (row < 0)
+                row = rows.length - 1
+            list.positionViewAtIndex(row, ListView.Beginning)
+            const item = list.itemAtIndex(row)
+            if (item)
+                list.contentY = item.y + offset
+            list.returnToBounds()
+        }
+        replacingRows = false
+        syncActiveFromView()
+    }
+    // First and last date in a packed row (cards run newest first); a year heading has only its year.
+    function rowDates(row) {
+        if (row.isHeader)
+            return { newest: Number(row.year), oldest: Number(row.year) }
+        const cards = row.years || row.months
+        const date = card => Number(card.year) * 100 + Number(card.month || 0)
+        return { newest: date(cards[0]), oldest: date(cards[cards.length - 1]) }
+    }
+
     // Row near the top of the viewport. The probe can fall in the spacing between rows,
     // or (after a long jump) on rows the view has not built yet. Look just past a gap;
     // if that misses too, keep the current date and check again once the view has laid
@@ -251,6 +296,8 @@ Item {
     }
 
     function syncActiveFromView(isRetry) {
+        if (replacingRows)
+            return
         if (granularity === "years" ? syncedYearColumns !== yearColumns : syncedMonthColumns !== monthColumns) {
             Qt.callLater(root.restoreAfterRepack)
             return
@@ -440,7 +487,8 @@ Item {
         spacing: root.yearGap
         maximumFlickVelocity: 11000
         flickDeceleration: 2400
-        model: root.granularity === "years" ? root.packedYearRows : []
+        readonly property var rows: root.granularity === "years" ? root.packedYearRows : []
+        onRowsChanged: root.replaceRows(yearsList, rows, root.syncedYearColumns !== root.yearColumns)
         onDraggingChanged: if (dragging) root.userScroll()
         onContentYChanged: root.syncActiveFromView()
         onCountChanged: root.syncActiveFromView()
@@ -667,7 +715,8 @@ Item {
         spacing: root.monthGap
         maximumFlickVelocity: 11000
         flickDeceleration: 2400
-        model: root.granularity === "months" ? root.packedMonthRows : []
+        readonly property var rows: root.granularity === "months" ? root.packedMonthRows : []
+        onRowsChanged: root.replaceRows(monthsList, rows, root.syncedMonthColumns !== root.monthColumns)
         onDraggingChanged: if (dragging) root.userScroll()
         onContentYChanged: root.syncActiveFromView()
         onCountChanged: root.syncActiveFromView()

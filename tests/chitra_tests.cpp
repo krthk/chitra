@@ -1922,6 +1922,67 @@ private slots:
 #endif
     }
 
+    // All (dense) has no day rows to line up, but a reset would still send the grid to the top:
+    // rows come and go at the first photo that differs, and none above it changes.
+    void photoRowModelDenseUpdatesNeverReset() {
+        constexpr int kColumns = 4;
+        QVector<chitra::LightAsset> current;
+        for (int d = 0; d < 5; ++d) {
+            for (int k = 0; k < 9; ++k)
+                current.push_back(lightAsset(QStringLiteral("p%1-%2").arg(d).arg(k), 20261130 - d, 1000000 - d * 100 - k));
+        }
+        auto denseRows = [](const QVector<chitra::LightAsset> &assets) {
+            chitra::PhotoRowModel ref;
+            ref.setColumns(kColumns);
+            ref.setDenseMode(true);
+            ref.setAssets(assets);
+            return modelRows(ref);
+        };
+        chitra::PhotoRowModel model;
+        model.setColumns(kColumns);
+        model.setDenseMode(true);
+        model.setAssets(current); // 45 photos: 12 rows, the last with one photo
+        QAbstractItemModelTester tester(&model, QAbstractItemModelTester::FailureReportingMode::QtTest);
+        QSignalSpy resets(&model, &QAbstractItemModel::modelReset);
+        QSignalSpy inserted(&model, &QAbstractItemModel::rowsInserted);
+        QSignalSpy removed(&model, &QAbstractItemModel::rowsRemoved);
+        QSignalSpy changed(&model, &QAbstractItemModel::dataChanged);
+
+        auto step = [&](const char *what, int firstRow, int rowsAdded, const std::function<void(QVector<chitra::LightAsset> &)> &change) {
+            const int before = model.rowCount();
+            change(current);
+            sortGridOrder(current);
+            inserted.clear();
+            removed.clear();
+            changed.clear();
+            QVERIFY2(model.setAssets(current), what);
+            QCOMPARE(modelRows(model), denseRows(current));
+            QCOMPARE(model.rowCount(), before + rowsAdded);
+            QCOMPARE(inserted.count(), rowsAdded > 0 ? 1 : 0);
+            QCOMPARE(removed.count(), rowsAdded < 0 ? 1 : 0);
+            for (const QSignalSpy *spy : {&inserted, &removed})
+                if (!spy->isEmpty())
+                    QCOMPARE(spy->first().at(1).toInt(), firstRow);
+            if (firstRow < model.rowCount())
+                QCOMPARE(changed.first().at(0).toModelIndex().row(), firstRow);
+        };
+
+        step("a delete that empties the last row", 5, -1, [](auto &v) { v.removeAt(22); });
+        step("a delete inside a day", 5, 0, [](auto &v) { v.removeAt(22); });
+        step("a whole day gone", 2, -2, [](auto &v) { v.remove(9, 9); });
+        step("newer photos", 0, 2, [](auto &v) {
+            for (int k = 0; k < 10; ++k)
+                v.push_back(lightAsset(QStringLiteral("new-%1").arg(k), 20261205, 9000000 - k));
+        });
+        const int end = int(current.size()) / kColumns;
+        step("older photos", end, 2, [](auto &v) {
+            for (int k = 0; k < 8; ++k)
+                v.push_back(lightAsset(QStringLiteral("old-%1").arg(k), 20261001, 500 - k));
+        });
+        step("the last photos go", int(current.size() - 8) / kColumns, -2, [](auto &v) { v.remove(v.size() - 8, 8); });
+        QCOMPARE(resets.count(), 0);
+    }
+
     // F0.8: catalog changes become inserts/removes at the right rows, never a reset; every
     // intermediate state is consistent; the result equals a model built from scratch.
     void photoRowModelIncrementalUpdatesMatchFullRebuild() {
