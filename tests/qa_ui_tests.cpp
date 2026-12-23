@@ -57,6 +57,7 @@
 #include "config.h"
 #include "demo.h"
 #include "infopanel.h"
+#include "singleinstance.h"
 #include "maptileprovider.h"
 #include "filepicker.h"
 #include "theme.h"
@@ -8015,6 +8016,80 @@ for line in sys.stdin:
             return frame.rect().contains(point) && isGreenPixel(frame.pixelColor(point));
         };
         QTRY_VERIFY(green());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // `chitra show` (#18): the photo asked for opens over whatever is on screen, and Escape
+    // goes back to it.
+    void showRequestOpensThatPhoto() {
+        UiHarness ui;
+        QVERIFY(ui.init("show", "en", false, [&](const QString &dataDir, const QString &rootDir) {
+            QDir().mkpath(QDir(rootDir).filePath("cache/display"));
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            const QColor colors[] = {QColor("#e8590c"), QColor("#1971c2"), QColor("#2f9e44")};
+            const QString sources[] = {"icloud", "icloud", "icloud_shared"};
+            const QString ids[] = {"red", "blue", "shared"};
+            QVector<chitra::LightAsset> library, shared;
+            for (int i = 0; i < 3; ++i) {
+                db.upsertSource({sources[i], sources[i], sources[i], "{}", 0, 0});
+                const QString file = "display/" + ids[i] + ".png";
+                chitra::LightAsset a;
+                a.sourceId = sources[i];
+                a.assetId = ids[i];
+                a.filename = ids[i] + ".JPG";
+                a.localDay = 20260710;
+                a.captureEpochMs = 1783641600000LL - i * 1000;
+                a.width = 400;
+                a.height = 300;
+                if (!saveSolidPng(QDir(rootDir).filePath("cache/" + file), colors[i], 400, 300)
+                    || !db.recordCacheEntry(a.compositeKey(), chitra::CacheTier::Display, file, 1024, 1000)
+                    || !db.recordCacheEntry(a.compositeKey(), chitra::CacheTier::Thumb, file, 1024, 1000))
+                    return false;
+                (i < 2 ? library : shared).push_back(a);
+            }
+            return fixtures::seedAssets(db, "icloud", library) && fixtures::seedAssets(db, "icloud_shared", shared);
+        }));
+        chitra::SingleInstance instance; // not on the bus: the request arrives as the bus delivers it
+        ui.backend->serve(&instance);
+        QTRY_COMPARE(ui.backend->totalCount(), 2);
+        const auto shows = [&](const QString &id, const QColor &color) {
+            if (!ui.backend->viewerOpen() || ui.backend->viewerAsset().value("assetId").toString() != id)
+                return false;
+            const QImage frame = grabScene(ui.window);
+            const QColor c = frame.pixelColor(frame.width() / 2, frame.height() / 2);
+            return std::abs(c.red() - color.red()) < 12 && std::abs(c.green() - color.green()) < 12
+                && std::abs(c.blue() - color.blue()) < 12;
+        };
+
+        instance.handleOpen({"file:///tmp/other.jpg"}, {});
+        QVERIFY(!ui.backend->viewerOpen());
+        instance.handleOpen({chitra::showUri("icloud|gone")}, {});
+        QVERIFY(!ui.backend->viewerOpen());
+
+        // From a view the photo isn't in.
+        ui.backend->setView("favorites");
+        instance.handleOpen({chitra::showUri("icloud|blue")}, {});
+        QTRY_VERIFY(shows("blue", QColor("#1971c2")));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->activeView(), QString("favorites"));
+
+        // Over an open photo, and over a slideshow, which ends. Shared Albums' photos too.
+        ui.backend->setView("all");
+        QTRY_COMPARE(ui.backend->totalCount(), 2);
+        ui.backend->openViewer(0);
+        QTRY_VERIFY(shows("red", QColor("#e8590c")));
+        ui.backend->startSlideshow();
+        QVERIFY(ui.backend->slideshowRunning());
+        instance.handleOpen({chitra::showUri("icloud_shared|shared")}, {});
+        QTRY_VERIFY(shows("shared", QColor("#2f9e44")));
+        QVERIFY(!ui.backend->slideshowRunning());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(shows("red", QColor("#e8590c")));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

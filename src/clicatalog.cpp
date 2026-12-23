@@ -13,10 +13,6 @@
 
 namespace cli {
 
-namespace {
-
-namespace query = chitra::query;
-
 void out(const QString &line) {
     std::fputs((line + QLatin1Char('\n')).toUtf8().constData(), stdout);
 }
@@ -47,6 +43,10 @@ int runtimeError(const QString &message) {
     note(message);
     return 1;
 }
+
+namespace {
+
+namespace query = chitra::query;
 
 QString kinds(const QJsonObject &asset) {
     QStringList names;
@@ -138,11 +138,16 @@ bool parseDate(const QString &text, QDate *date) {
 
 bool isCatalogCommand(const QString &command) {
     return command == QLatin1String("search") || command == QLatin1String("info")
-        || command == QLatin1String("albums") || command == QLatin1String("stats");
+        || command == QLatin1String("albums") || command == QLatin1String("stats")
+        || command == QLatin1String("export") || command == QLatin1String("show");
 }
 
 int runCatalogCommand(const QStringList &args) {
     const QString command = args.value(1);
+    if (command == QLatin1String("export"))
+        return runExport(args);
+    if (command == QLatin1String("show"))
+        return runShow(args);
     const bool isSearch = command == QLatin1String("search");
     const bool isStats = command == QLatin1String("stats");
     const bool isInfo = command == QLatin1String("info");

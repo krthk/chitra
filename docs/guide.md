@@ -236,6 +236,48 @@ The exit code is 0 on success, 1 when a command can't answer (no library yet, an
 id or album) and 2 for a mistake in the arguments. After an update that changes the
 catalog, open the Chitra window once before using these commands.
 
+### Export and show photos
+
+`chitra export <id>... --to <dir>` copies photo files into a folder, which it creates if
+needed. `-` reads the ids from standard input, one per line:
+
+```console
+$ chitra search --album Trip --json | jq -r '.assets[].id' | chitra export - --to ~/trip
+```
+
+**`export` hands your photo files to whoever runs it, including a script or an AI agent,
+and never asks first.** Hidden and deleted photos are never exported; their ids are
+reported as not found, like unknown ones.
+
+| `--size` | What you get |
+|---|---|
+| `preview` | The grid's 192-pixel image |
+| `thumb` | The thumbnail |
+| `medium` | The image the viewer shows, with your edits |
+| `original` | The file as it was taken, without your edits |
+
+Without `--size` it is the best of `medium`, `thumb` and `preview` that is cached on this
+computer. A video is a still picture in every size but `original`, which is the video
+file. A Live Photo is always its still; the motion clip isn't exported.
+
+Files are named by capture time, local to the photo (`20240310-050000_IMG_0001.jpg`, or
+`undated_...`). A name already taken gets `_2`, `_3` and so on; `--force` replaces the file
+that is there instead.
+
+What isn't cached is downloaded by the Chitra app if it is running and signed in, with
+progress on stderr; `--timeout <seconds>` (default 300) gives up when no download has
+finished for that long. `export` never starts the app and never contacts iCloud itself.
+Previews can't be downloaded: the app makes them from thumbnails.
+
+`--json` prints `{"to", "exported": [{"id", "file", "size", "bytes"}], "missing": [{"id",
+"reason"}], "not_found": [id]}`. The exit code is 3 when some photos are missing or not
+found (the others were exported), 1 when nothing could be done (no library, a folder that
+can't be created) and 2 for a mistake in the arguments.
+
+`chitra show <id>` brings the Chitra window forward and opens that photo, starting Chitra
+if it isn't running. `Esc` goes back to where you were. An unknown or hidden id is an
+error (exit code 1).
+
 ## Configuration
 
 Change settings in **Preferences** (`Ctrl+,`, or **Chitra ▾ → Preferences** in the
@@ -314,7 +356,8 @@ Useful CLI commands:
 - `chitra --version`: print the app version and build commit.
 - `chitra --demo`: explore the sample library without signing in (nothing is kept).
 - `chitra --help`: list CLI commands and probe options (see also
-  [Search from the command line](#search-from-the-command-line)).
+  [Search from the command line](#search-from-the-command-line) and
+  [Export and show photos](#export-and-show-photos)).
 - `chitra probe` (`--apple-id`, `--recheck`, `--samples`, `--json`): verify
   authentication, two-factor codes, and CloudKit Photos access in a terminal. Probe
   output can contain recent filenames; review it before sharing.

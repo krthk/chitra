@@ -95,6 +95,7 @@
 #include "uploadcontroller.h"
 #include "thumbnailcap.h"
 #include "previewpreparation.h"
+#include "singleinstance.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -1544,13 +1545,13 @@ private slots:
         char *signInArgs[] = {prog, signIn};
         QVERIFY(!cli::isCliInvocation(2, signInArgs));
 
-        for (const char *name : {"search", "info", "albums", "stats"}) {
+        for (const char *name : {"search", "info", "albums", "stats", "export", "show"}) {
             QByteArray command(name);
             char *args[] = {prog, command.data()};
             QVERIFY2(cli::isCliInvocation(2, args), name);
         }
         // Files to upload, even ones that share a command's name.
-        for (const char *name : {"./search", "/tmp/stats", "info.jpg"}) {
+        for (const char *name : {"./search", "/tmp/stats", "info.jpg", "./export", "show.jpg", "chitra:show/icloud%7Ca1"}) {
             QByteArray path(name);
             char *args[] = {prog, path.data()};
             QVERIFY2(!cli::isCliInvocation(2, args), name);
@@ -2192,6 +2193,212 @@ private slots:
         QVERIFY(out.isEmpty());
         QCOMPARE(snapshot(), old);
         QVERIFY(!QFileInfo::exists(dataDir + "/backups"));
+    }
+
+    // Nothing here has a running app: the service name follows XDG_DATA_HOME.
+    void cliExportCopiesCachedFiles() {
+        QTemporaryDir home;
+        const QString dataDir = home.filePath("data/chitra"), cacheDir = home.filePath("cache/chitra");
+        const QString dbPath = dataDir + "/catalog.db";
+        const QString to = home.filePath("out/new");
+        QVERIFY(QDir().mkpath(dataDir));
+        QVERIFY(writeCliCatalog(dataDir));
+        const auto write = [](const QString &path, const QByteArray &bytes) {
+            QDir().mkpath(QFileInfo(path).absolutePath());
+            QFile file(path);
+            return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+        };
+        const auto read = [](const QString &path) {
+            QFile file(path);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray("(unreadable)");
+        };
+        QVERIFY(write(home.filePath("cache/outside.jpg"), "outside the cache"));
+        for (const char *name : {"thumbs/a1.jpg", "originals/a1.heic", "display/a2.jpg", "originals/a2.mov", "previews/a3.png",
+                                 "thumbs/a4.jpg", "thumbs/east.jpg", "thumbs/west.jpg", "thumbs/s1.jpg",
+                                 "thumbs/hidden.jpg", "thumbs/deleted.jpg"})
+            QVERIFY(write(cacheDir + QLatin1Char('/') + QLatin1String(name), QByteArray("bytes of ") + name));
+        QVERIFY(QDir().mkpath(cacheDir + "/display"));
+        QVERIFY(QFile::link(home.filePath("cache/outside.jpg"), cacheDir + "/display/a4.jpg"));
+        QVERIFY(execSql(dbPath,
+            "INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES "
+            "('o-a1','original','originals/a1.heic'), ('icloud|a2','display','display/a2.jpg'), "
+            "('o-a2','original','originals/a2.mov'), ('t-a3','preview','previews/a3.png'), "
+            "('t-a4','thumb','thumbs/a4.jpg'), ('icloud|a4','display','display/a4.jpg'), "
+            "('t-east','thumb','thumbs/east.jpg'), ('t-west','thumb','thumbs/west.jpg'), "
+            "('t-s1','thumb','thumbs/s1.jpg'), ('t-hidden','thumb','thumbs/hidden.jpg'), "
+            "('t-deleted','thumb','thumbs/deleted.jpg');"
+            // Names that try to leave the folder; and two photos of one name and time.
+            "UPDATE masters SET filename = '../../../escape.jpg' WHERE master_id = 'm-a4';"
+            "UPDATE masters SET filename = '/etc/absolute.jpg' WHERE master_id = 'm-s1';"
+            "UPDATE masters SET filename = 'SAME.JPG' WHERE master_id IN ('m-east', 'm-west');"
+            "UPDATE assets SET capture_epoch_ms = 0 WHERE asset_id IN ('east', 'west');"));
+        const auto snapshot = [&] { return read(dbPath) + QFileInfo(dbPath).lastModified().toString(Qt::ISODateWithMs).toUtf8(); };
+        const QByteArray before = snapshot();
+
+        QByteArray out, err;
+        const auto run = [&](const QStringList &args, const QByteArray &input = {}) {
+            QProcess process;
+            QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+            env.insert("HOME", home.path());
+            env.insert("XDG_DATA_HOME", home.filePath("data"));
+            env.insert("XDG_CACHE_HOME", home.filePath("cache"));
+            env.insert("XDG_CONFIG_HOME", home.filePath("config"));
+            for (const char *name : {"DISPLAY", "WAYLAND_DISPLAY", "QT_QPA_PLATFORM"})
+                env.remove(QLatin1String(name));
+            process.setProcessEnvironment(env);
+            process.start(QCoreApplication::applicationDirPath() + "/chitra", args);
+            process.write(input);
+            process.closeWriteChannel();
+            if (!process.waitForFinished(60000) || process.exitStatus() != QProcess::NormalExit)
+                return -1;
+            out = process.readAllStandardOutput();
+            err = process.readAllStandardError();
+            return process.exitCode();
+        };
+        const auto json = [&] { return QJsonDocument::fromJson(out).object(); };
+        // "id size file" per exported photo, with each file checked against its cached one.
+        const auto exported = [&] {
+            QStringList lines;
+            for (const QJsonValue &value : json().value("exported").toArray()) {
+                const QJsonObject o = value.toObject();
+                const QFileInfo file(o.value("file").toString());
+                if (file.absolutePath() != to || file.size() != o.value("bytes").toInteger())
+                    lines << "wrong: " + file.filePath();
+                lines << QStringList{o.value("id").toString(), o.value("size").toString(), file.fileName()}.join(' ');
+            }
+            return lines;
+        };
+
+        // By default the best still up to medium: never the original, nor a link out of the cache.
+        QCOMPARE(run({"export", "a1", "a2", "a3", "a4", "s1", "--to", to, "--json"}), 0);
+        QCOMPARE(json().value("to").toString(), to);
+        QCOMPARE(exported(), (QStringList{"a1 thumb 20240310-050000_IMG[31m.jpg", "a2 medium 20240501-130000_IMG_2.jpg",
+                                          "a3 preview 20230701-140000_IMG_3.PNG", "a4 thumb 20220101-120000_escape.jpg",
+                                          "s1 thumb 20240601-120000_absolute.jpg"}));
+        QCOMPARE(read(to + "/20240310-050000_IMG[31m.jpg"), QByteArray("bytes of thumbs/a1.jpg"));
+        QCOMPARE(read(to + "/20240501-130000_IMG_2.jpg"), QByteArray("bytes of display/a2.jpg"));
+        QCOMPARE(read(to + "/20230701-140000_IMG_3.PNG"), QByteArray("bytes of previews/a3.png"));
+        QCOMPARE(read(to + "/20220101-120000_escape.jpg"), QByteArray("bytes of thumbs/a4.jpg"));
+        QCOMPARE(QDir(home.path()).entryList({"*escape*"}, QDir::Files), QStringList());
+
+        // Ids from a pipe; the original keeps its own type. What isn't cached is missing.
+        QCOMPARE(run({"export", "-", "--to", to, "--size", "original", "--json"}, "a1\n\n a2 \na1\na3\n"), 3);
+        QCOMPARE(exported(), (QStringList{"a1 original 20240310-050000_IMG[31m.HEIC", "a2 original 20240501-130000_IMG_2.MOV"}));
+        QCOMPARE(read(to + "/20240501-130000_IMG_2.MOV"), QByteArray("bytes of originals/a2.mov"));
+        QCOMPARE(json().value("missing").toArray().size(), 1);
+        QCOMPARE(json().value("missing").toArray().at(0).toObject().value("id").toString(), QString("a3"));
+        QVERIFY2(err.contains("open Chitra"), err.constData());
+        // The link leaving the cache counts as not cached.
+        QCOMPARE(run({"export", "a4", "--to", to, "--size", "medium", "--json"}), 3);
+        QCOMPARE(exported(), QStringList());
+        QCOMPARE(json().value("missing").toArray().size(), 1);
+
+        // Hidden, deleted and unknown photos can't be told apart, and are never exported.
+        QCOMPARE(run({"export", "hidden", "deleted", "nope", "u1", "--to", to, "--json"}), 3);
+        QCOMPARE(exported(), QStringList());
+        QCOMPARE(json().value("not_found").toArray(), (QJsonArray{"hidden", "deleted", "nope", "u1"}));
+        QCOMPARE(json().value("missing").toArray(), QJsonArray());
+
+        // One name for two photos, then for files already there: nothing is overwritten...
+        QCOMPARE(run({"export", "east", "west", "--to", to, "--json"}), 0);
+        QCOMPARE(exported(), (QStringList{"east thumb undated_SAME.JPG", "west thumb undated_SAME_2.JPG"}));
+        QVERIFY(write(to + "/undated_SAME.JPG", "the user's"));
+        QCOMPARE(run({"export", "west", "--to", to, "--json"}), 0);
+        QCOMPARE(exported(), QStringList{"west thumb undated_SAME_3.JPG"});
+        QCOMPARE(read(to + "/undated_SAME.JPG"), QByteArray("the user's"));
+        // ... without --force, which still keeps the two photos apart and doesn't write through a link.
+        QVERIFY(write(home.filePath("target.jpg"), "linked"));
+        QVERIFY(QFile::remove(to + "/undated_SAME_2.JPG") && QFile::link(home.filePath("target.jpg"), to + "/undated_SAME_2.JPG"));
+        QCOMPARE(run({"export", "east", "west", "--to", to, "--force", "--json"}), 0);
+        QCOMPARE(exported(), (QStringList{"east thumb undated_SAME.JPG", "west thumb undated_SAME_2.JPG"}));
+        QCOMPARE(read(to + "/undated_SAME.JPG"), QByteArray("bytes of thumbs/east.jpg"));
+        QCOMPARE(read(to + "/undated_SAME_2.JPG"), QByteArray("bytes of thumbs/west.jpg"));
+        QCOMPARE(read(home.filePath("target.jpg")), QByteArray("linked"));
+
+        // Plain output, and mistakes.
+        QCOMPARE(run({"export", "a2", "hidden", "--to", to, "--force"}), 3);
+        QVERIFY2(out == "a2  medium  " + to.toUtf8() + "/20240501-130000_IMG_2.jpg\n", out.constData());
+        QVERIFY2(err.contains("no photo with id hidden"), err.constData());
+        QCOMPARE(run({"export", "a2", "--to", to + "/undated_SAME.JPG/sub"}), 1);
+        for (const QStringList &usage : {QStringList{"export", "a1"}, QStringList{"export", "--to", to},
+                                         QStringList{"export", "a1", "--to", to, "--size", "huge"},
+                                         QStringList{"export", "a1", "--to", to, "--timeout", "0"}, QStringList{"show"},
+                                         QStringList{"show", "a1", "a2"}}) {
+            QCOMPARE(run(usage), 2);
+            QVERIFY2(out.isEmpty() && !err.isEmpty(), qPrintable(usage.join(' ')));
+        }
+        QCOMPARE(run({"show", "hidden"}), 1);
+        QVERIFY2(err.contains("no photo with id hidden"), err.constData());
+
+        QCOMPARE(snapshot(), before);
+        QCOMPARE(QFileInfo(dbPath + "-wal").size(), 0);
+    }
+
+    // `chitra export` waits for a thumbnail the grid also asked for: leaving the grid cancels
+    // the grid's downloads, but not that one.
+    void cliDownloadOutlivesTheGridsRequest() {
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(dir.filePath("data")) && QDir().mkpath(dir.filePath("cache")));
+        {
+            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            QVector<chitra::LightAsset> assets;
+            for (const char *id : {"one", "two"}) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = id;
+                a.filename = "IMG.JPG";
+                a.captureEpochMs = 1760000000000LL - assets.size();
+                a.localDay = 20251009;
+                assets.push_back(a);
+            }
+            QVERIFY(fixtures::seedAssets(db, "icloud", assets));
+        }
+        const QString log = dir.filePath("commands.log"), fakeSync = dir.filePath("fake-sync");
+        {
+            QFile file(fakeSync);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("#!/usr/bin/env python3\n"
+                       "import json, sys\n"
+                       "for line in sys.stdin:\n"
+                       "    msg = json.loads(line)\n"
+                       "    cmd = msg.get('cmd')\n"
+                       "    if cmd in ('fetch_assets', 'cancel_fetches'):\n"
+                       "        with open('" + log.toUtf8() + "', 'a') as f:\n"
+                       "            f.write(' '.join([cmd, msg['tier']] + sorted(msg['asset_ids'])) + '\\n')\n"
+                       "    if cmd == 'hello':\n"
+                       "        print(json.dumps({'event': 'hello', 'id': msg.get('id'), 'ok': True}), flush=True)\n"
+                       "    elif cmd == 'auth_resume':\n"
+                       "        print(json.dumps({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'a@example.com', 'hint': ''}), flush=True)\n"
+                       "    elif cmd == 'shutdown':\n"
+                       "        break\n");
+            QVERIFY(file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        }
+        const auto logged = [&] {
+            QFile file(log);
+            return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()).split('\n') : QStringList();
+        };
+        chitra::Backend::Options opts = backendOptions(dir);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = fakeSync;
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        chitra::SingleInstance instance; // not on the bus
+        backend.serve(&instance);
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        QTRY_COMPARE(backend.totalCount(), 2);
+
+        backend.prioritizeViewport(0, backend.rowModel()->rowCount() - 1);
+        QTRY_VERIFY2(logged().contains("fetch_assets thumb one two"), qPrintable(logged().join(", ")));
+        QStringList answers;
+        emit instance.downloadRequested("icloud", "one", "thumb", [&](const QString &error) { answers << error; });
+        emit instance.downloadRequested("icloud", "one", "preview", [&](const QString &error) { answers << error; });
+        QCOMPARE(answers, QStringList{"not something Chitra can download"});
+        backend.openViewer(0);
+        QTRY_VERIFY2(logged().contains("cancel_fetches thumb two"), qPrintable(logged().join(", ")));
+        QVERIFY2(!logged().contains("cancel_fetches thumb one two"), qPrintable(logged().join(", ")));
+        QCOMPARE(answers.size(), 1);
     }
 
     void cliFindsSyncExecutable() {

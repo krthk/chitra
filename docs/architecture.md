@@ -49,7 +49,7 @@ Chitra is split across **two OS processes** communicating over two strict contra
 1. **Control plane:** newline-delimited JSON (`JSONL`) over `stdin`/`stdout` between `SyncBridge` (C++) and `chitra-sync` (Python).
 2. **Data plane:** shared **SQLite database in WAL mode** (bulk writer: `chitra-sync`; the C++ UI reads and makes short writes off the GUI thread) + atomic files in the two-tier disk cache.
 
-**Single instance (F0.5).** A third contract keeps one UI process per catalog: the first `chitra` owns a session-bus name and exports the freedesktop.org `Application` interface (`Activate`, `Open`) at the matching path (`SingleInstance`). A later launch calls `Open(uris, platform_data)` (or `Activate` without arguments), carrying `XDG_ACTIVATION_TOKEN` as `activation-token`, and exits before it builds a window or opens the catalog. The running instance raises its window with that token and emits `openRequested(uris)`, the hook for the CLI (#18) and the file-manager entry (#238). The account's own catalog (`~/.local/share/chitra` under the login's home from the password database, not `$HOME`) takes the plain name `org.chitra.Chitra`, so a file manager can later activate Chitra by name (#238). Any other data directory (a sandboxed `XDG_DATA_HOME` or `HOME`, a QA run, a bench, a test) takes `org.chitra.Chitra.i<hash of the data directory>`, so it never reaches the installed app. No session bus, or a name holder that does not answer, means the app simply starts alone.
+**Single instance (F0.5).** A third contract keeps one UI process per catalog: the first `chitra` owns a session-bus name and exports the freedesktop.org `Application` interface (`Activate`, `Open`) at the matching path (`SingleInstance`). A later launch calls `Open(uris, platform_data)` (or `Activate` without arguments), carrying `XDG_ACTIVATION_TOKEN` as `activation-token`, and exits before it builds a window or opens the catalog. The running instance raises its window with that token and emits `openRequested(uris)`: a `chitra:show/<percent-encoded source|id>` URI opens that photo in the viewer (`chitra show`, #18; a first launch with that argument does the same), and other URIs wait for the file-manager entry (#238). The same object also exports `org.chitra.Library`, with one method for `chitra export`: `Download(source, id, tier) -> error` queues a user-priority download and replies when it has ended, with an empty string or the reason it failed. The account's own catalog (`~/.local/share/chitra` under the login's home from the password database, not `$HOME`) takes the plain name `org.chitra.Chitra`, so a file manager can later activate Chitra by name (#238). Any other data directory (a sandboxed `XDG_DATA_HOME` or `HOME`, a QA run, a bench, a test) takes `org.chitra.Chitra.i<hash of the data directory>`, so it never reaches the installed app. No session bus, or a name holder that does not answer, means the app simply starts alone.
 
 ```mermaid
 flowchart LR
@@ -436,6 +436,13 @@ does), and is called from SQL as `chitra_in_region()` after a bounding-box prefi
 `idx_assets_geo`, so totals and pages come from the same query. A country is the union of
 its states. A point outside every outline belongs to the nearest one within 15 km:
 simplified coastlines and GPS drift put beaches and piers in the sea.
+
+`chitra export` and `chitra show` (`src/cliexport.cpp`) read the catalog the same way.
+`export` copies files that `CacheManager` resolves inside the cache. For the rest it calls
+`org.chitra.Library.Download` on the running app, eight at a time, and copies each file
+when its reply comes, before the cache limit can evict it. It never starts the app
+(`setAutoStartService(false)`), and the app answers at once when it is offline or signed
+out, because the sidecar would hold the request until the next sign-in.
 
 ### First-sync discovery order
 

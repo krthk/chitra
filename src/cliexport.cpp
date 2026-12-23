@@ -1,0 +1,386 @@
+// `chitra export` and `chitra show` (#18). Neither talks to iCloud: a file that isn't cached
+// is downloaded by the running app, and `export` never starts one.
+
+#include "clicatalog.h"
+
+#include <QCommandLineParser>
+#include <QCoreApplication>
+#include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
+#include <QDateTime>
+#include <QDir>
+#include <QEventLoop>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcess>
+#include <QSet>
+#include <QTimeZone>
+#include <QTimer>
+
+#include <cstdio>
+#include <functional>
+
+#include "backend.h"
+#include "catalogquery.h"
+#include "dragout.h"
+#include "singleinstance.h"
+
+namespace cli {
+
+namespace {
+
+using chitra::CacheTier;
+using chitra::SingleInstance;
+using chitra::query::CachedFile;
+
+constexpr int kDefaultTimeoutSec = 300;
+// Few at a time: stopping the command leaves little behind for the app to finish.
+constexpr int kDownloadsAtOnce = 8;
+
+struct Size {
+    const char *name;
+    CacheTier tier;
+};
+constexpr Size kSizes[] = {
+    {"thumb", CacheTier::Thumb},
+    {"preview", CacheTier::Preview},
+    {"medium", CacheTier::Display},
+    {"original", CacheTier::Original},
+};
+
+QString sizeName(CacheTier tier) {
+    for (const Size &size : kSizes) {
+        if (size.tier == tier)
+            return QLatin1String(size.name);
+    }
+    return {};
+}
+
+// "20240310-050000_IMG_0001.jpg": the time is the photo's own, so names sort by it. The
+// extension is the cached file's, as a HEIC's medium size is a JPEG.
+QString exportName(const CachedFile &file) {
+    QString name = chitra::sanitizeExportFilename(file.filename, file.id);
+    const QString suffix = QFileInfo(file.path).suffix();
+    if (QFileInfo(name).suffix().compare(suffix, Qt::CaseInsensitive) != 0)
+        name = QFileInfo(name).completeBaseName() + QLatin1Char('.') + suffix;
+    const QString time = file.captureEpochMs > 0
+        ? QDateTime::fromMSecsSinceEpoch(file.captureEpochMs, QTimeZone::fromSecondsAheadOfUtc(file.tzOffsetSec))
+              .toString(QStringLiteral("yyyyMMdd-HHmmss"))
+        : QStringLiteral("undated");
+    // Again, for the length.
+    return chitra::sanitizeExportFilename(time + QLatin1Char('_') + name, file.id);
+}
+
+class Exporter {
+public:
+    Exporter(const QDir &dir, bool force) : m_dir(dir), m_force(force) {}
+
+    void add(const CachedFile &file) {
+        QString error;
+        const QString path = copy(file, &error);
+        if (path.isEmpty()) {
+            miss(file.id, error);
+            return;
+        }
+        exported << QJsonObject{{QStringLiteral("id"), file.id},
+                                {QStringLiteral("file"), path},
+                                {QStringLiteral("size"), sizeName(file.tier)},
+                                {QStringLiteral("bytes"), QFileInfo(path).size()}};
+    }
+
+    void miss(const QString &id, const QString &reason) {
+        missing << QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("reason"), reason}};
+    }
+
+    QJsonArray exported;
+    QJsonArray missing;
+
+private:
+    // Returns the path written, or an empty string and the error.
+    QString copy(const CachedFile &file, QString *error) {
+        const QFileInfo name(exportName(file));
+        QString path;
+        bool replacing = false;
+        for (int n = 1;; ++n) {
+            path = m_dir.filePath(n == 1 ? name.fileName()
+                                         : QStringLiteral("%1_%2.%3").arg(name.completeBaseName()).arg(n).arg(name.suffix()));
+            const QFileInfo existing(path);
+            const bool taken = existing.exists() || existing.isSymLink();
+            if (taken && (!m_force || m_written.contains(path) || existing.isDir()))
+                continue;
+            // A link would be written through, to wherever it points.
+            if (existing.isSymLink() && !QFile::remove(path)) {
+                *error = QStringLiteral("could not replace %1").arg(path);
+                return {};
+            }
+            replacing = taken && !existing.isSymLink();
+            if (replacing)
+                break;
+            // Creating the file claims its name, also from another export into this folder.
+            QFile claim(path);
+            if (claim.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+                break;
+            if (!QFileInfo::exists(path)) {
+                *error = QStringLiteral("could not write %1: %2").arg(path, claim.errorString());
+                return {};
+            }
+            --n; // someone else just took it: look at it again
+        }
+        QString copyError;
+        chitra::Backend::copyBytesAtomically(file.path, path, &copyError);
+        if (!copyError.isEmpty()) {
+            if (!replacing)
+                QFile::remove(path); // the empty file that claimed the name
+            *error = QStringLiteral("could not write %1: %2").arg(path, copyError);
+            return {};
+        }
+        m_written.insert(path);
+        return path;
+    }
+
+    QDir m_dir;
+    bool m_force;
+    QSet<QString> m_written;
+};
+
+// Has the running app download `wanted` and copies each file as it arrives, before the
+// cache limit can remove it.
+void download(chitra::query::Catalog &catalog, const QVector<CachedFile> &wanted, CacheTier tier, int timeoutSec,
+              Exporter *exporter) {
+    note(QStringLiteral("asking Chitra to download %1 of size %2").arg(wanted.size()).arg(sizeName(tier)));
+    QEventLoop loop;
+    QTimer quiet; // nothing has finished for this long
+    quiet.setSingleShot(true);
+    quiet.setInterval(timeoutSec * 1000);
+    QObject::connect(&quiet, &QTimer::timeout, &loop, &QEventLoop::quit);
+
+    QVector<bool> done(wanted.size(), false);
+    qsizetype next = 0, finished = 0;
+    QObject calls; // owns the watchers
+    std::function<void()> startNext = [&] {
+        if (next >= wanted.size())
+            return;
+        const qsizetype i = next++;
+        const CachedFile &file = wanted.at(i);
+        auto *watcher = new QDBusPendingCallWatcher(
+            SingleInstance::requestDownload(file.source, file.id, chitra::cacheTierName(tier)), &calls);
+        QObject::connect(watcher, &QDBusPendingCallWatcher::finished, &loop, [&, i, watcher] {
+            watcher->deleteLater();
+            const QDBusPendingReply<QString> reply = *watcher;
+            const QString id = wanted.at(i).id;
+            QString error = reply.isError() ? QStringLiteral("Chitra didn't answer: %1").arg(reply.error().message())
+                                            : reply.value();
+            if (error.isEmpty()) {
+                const CachedFile file = catalog.find(id, {tier}, &error);
+                if (!file.path.isEmpty())
+                    exporter->add(file);
+                else if (error.isEmpty())
+                    error = QStringLiteral("no longer in the cache");
+            }
+            if (!error.isEmpty())
+                exporter->miss(id, error);
+            done[i] = true;
+            ++finished;
+            note(QStringLiteral("%1 of %2%3").arg(finished).arg(wanted.size())
+                     .arg(error.isEmpty() ? QString() : QStringLiteral(" (failed: %1)").arg(error)));
+            quiet.start();
+            if (finished == wanted.size())
+                loop.quit();
+            else
+                startNext();
+        });
+    };
+    quiet.start();
+    for (int i = 0; i < kDownloadsAtOnce; ++i)
+        startNext();
+    loop.exec();
+    for (qsizetype i = 0; i < wanted.size(); ++i) {
+        if (!done.at(i))
+            exporter->miss(wanted.at(i).id, QStringLiteral("timed out waiting for the download"));
+    }
+}
+
+} // namespace
+
+int runExport(const QStringList &args) {
+    const QString command = QStringLiteral("export");
+    QCommandLineParser parser;
+    for (const char *name : {"json", "help", "force"})
+        parser.addOption(QCommandLineOption(QLatin1String(name)));
+    for (const char *name : {"to", "size", "timeout"})
+        parser.addOption(QCommandLineOption(QLatin1String(name), QString(), QStringLiteral("value")));
+    QStringList rest = args;
+    rest.removeAt(1);
+    if (!parser.parse(rest))
+        return usageError(command, parser.errorText());
+    if (parser.isSet(QStringLiteral("help"))) {
+        out(QStringLiteral(
+            "Usage: chitra export <id>... --to <dir> [--size thumb|preview|medium|original] [--force]\n"
+            "                     [--timeout <seconds>] [--json]\n"
+            "\n"
+            "Copies photo files into <dir>, named by capture time. `-` reads ids from standard input,\n"
+            "one per line. The files are yours to handle: whoever runs this gets them.\n"
+            "\n"
+            "  --size       thumb, preview (192 px), medium (screen size, with edits) or original (as\n"
+            "               taken, without edits). Default: the best one cached up to medium.\n"
+            "               A video is a still picture in every size but original.\n"
+            "  --force      Replace files of the same name instead of adding _2, _3...\n"
+            "  --timeout    Give up when no download has finished for this long (default 300)\n"
+            "\n"
+            "What isn't cached is downloaded by the Chitra app if it is running. Exit code 3 means\n"
+            "some photos weren't exported."));
+        return 0;
+    }
+
+    QStringList ids;
+    for (const QString &argument : parser.positionalArguments()) {
+        if (argument != QLatin1String("-")) {
+            ids << argument;
+            continue;
+        }
+        QFile input;
+        if (!input.open(stdin, QIODevice::ReadOnly))
+            return runtimeError(QStringLiteral("could not read standard input"));
+        for (const QByteArray &line : input.readAll().split('\n')) {
+            if (const QString id = QString::fromUtf8(line).trimmed(); !id.isEmpty())
+                ids << id;
+        }
+    }
+    ids.removeDuplicates();
+    if (parser.positionalArguments().isEmpty())
+        return usageError(command, QStringLiteral("give at least one photo id, or - to read them from standard input"));
+    if (parser.value(QStringLiteral("to")).isEmpty())
+        return usageError(command, QStringLiteral("--to needs a folder"));
+    QVector<CacheTier> tiers{CacheTier::Display, CacheTier::Thumb, CacheTier::Preview};
+    if (parser.isSet(QStringLiteral("size"))) {
+        tiers.clear();
+        for (const Size &size : kSizes) {
+            if (parser.value(QStringLiteral("size")) == QLatin1String(size.name))
+                tiers << size.tier;
+        }
+        if (tiers.isEmpty())
+            return usageError(command, QStringLiteral("--size is thumb, preview, medium or original"));
+    }
+    int timeoutSec = kDefaultTimeoutSec;
+    if (parser.isSet(QStringLiteral("timeout"))) {
+        bool ok = false;
+        timeoutSec = parser.value(QStringLiteral("timeout")).toInt(&ok);
+        if (!ok || timeoutSec < 1 || timeoutSec > 86400)
+            return usageError(command, QStringLiteral("--timeout is from 1 to 86400 seconds"));
+    }
+
+    const chitra::Backend::Options paths = chitra::Backend::defaultOptions();
+    chitra::query::Catalog catalog(paths.dataDir, paths.cacheDir);
+    QString error;
+    if (!catalog.open(&error))
+        return runtimeError(error);
+    const QDir dir(QFileInfo(parser.value(QStringLiteral("to"))).absoluteFilePath());
+    if (!QDir().mkpath(dir.path()))
+        return runtimeError(QStringLiteral("could not create %1").arg(dir.path()));
+
+    Exporter exporter(dir, parser.isSet(QStringLiteral("force")));
+    QVector<CachedFile> uncached;
+    QJsonArray notFound;
+    for (const QString &id : std::as_const(ids)) {
+        const CachedFile file = catalog.find(id, tiers, &error);
+        if (!error.isEmpty())
+            return runtimeError(error);
+        if (file.source.isEmpty())
+            notFound << id;
+        else if (file.path.isEmpty())
+            uncached << file;
+        else
+            exporter.add(file);
+    }
+
+    if (!uncached.isEmpty()) {
+        const CacheTier tier = tiers.first();
+        QString reason;
+        if (tier == CacheTier::Preview) {
+            // The app makes these from thumbnails; iCloud has none.
+            reason = QStringLiteral("no preview made yet; try --size thumb");
+        } else if (!SingleInstance::isRunning()) {
+            reason = QStringLiteral("not cached, and Chitra isn't running");
+            note(QStringLiteral("%1 not cached: open Chitra to download what is missing").arg(uncached.size()));
+        }
+        if (reason.isEmpty()) {
+            download(catalog, uncached, tier, timeoutSec, &exporter);
+        } else {
+            for (const CachedFile &file : std::as_const(uncached))
+                exporter.miss(file.id, reason);
+        }
+    }
+
+    if (parser.isSet(QStringLiteral("json"))) {
+        const QJsonObject result{{QStringLiteral("to"), dir.path()},
+                                 {QStringLiteral("exported"), exporter.exported},
+                                 {QStringLiteral("missing"), exporter.missing},
+                                 {QStringLiteral("not_found"), notFound}};
+        out(QString::fromUtf8(QJsonDocument(result).toJson(QJsonDocument::Compact)));
+    } else {
+        for (const QJsonValue &value : std::as_const(exporter.exported)) {
+            const QJsonObject item = value.toObject();
+            out(clean(QStringList{item.value(QStringLiteral("id")).toString(), item.value(QStringLiteral("size")).toString(),
+                                  item.value(QStringLiteral("file")).toString()}
+                          .join(QStringLiteral("  "))));
+        }
+        for (const QJsonValue &value : std::as_const(exporter.missing)) {
+            const QJsonObject item = value.toObject();
+            note(QStringLiteral("missing %1: %2")
+                     .arg(item.value(QStringLiteral("id")).toString(), item.value(QStringLiteral("reason")).toString()));
+        }
+        for (const QJsonValue &id : std::as_const(notFound))
+            note(QStringLiteral("no photo with id %1").arg(id.toString()));
+    }
+    return exporter.missing.isEmpty() && notFound.isEmpty() ? 0 : 3;
+}
+
+int runShow(const QStringList &args) {
+    const QString command = QStringLiteral("show");
+    QCommandLineParser parser;
+    parser.addOption(QCommandLineOption(QStringLiteral("help")));
+    QStringList rest = args;
+    rest.removeAt(1);
+    if (!parser.parse(rest))
+        return usageError(command, parser.errorText());
+    if (parser.isSet(QStringLiteral("help"))) {
+        out(QStringLiteral("Usage: chitra show <id>\n\nOpens the photo in the Chitra window, starting Chitra if needed."));
+        return 0;
+    }
+    if (parser.positionalArguments().size() != 1)
+        return usageError(command, QStringLiteral("give one photo id"));
+    const QString id = parser.positionalArguments().constFirst();
+
+    const chitra::Backend::Options paths = chitra::Backend::defaultOptions();
+    chitra::query::Catalog catalog(paths.dataDir, paths.cacheDir);
+    QString error;
+    if (!catalog.open(&error))
+        return runtimeError(error);
+    const CachedFile photo = catalog.find(id, {}, &error);
+    if (!error.isEmpty())
+        return runtimeError(error);
+    if (photo.source.isEmpty())
+        return runtimeError(QStringLiteral("no photo with id %1").arg(id));
+
+    const QString uri = chitra::showUri(photo.source + QLatin1Char('|') + id);
+    if (SingleInstance::isRunning()) {
+        if (SingleInstance::forward({uri}, qEnvironmentVariable("XDG_ACTIVATION_TOKEN")))
+            return 0;
+        return runtimeError(QStringLiteral("Chitra is running but didn't answer"));
+    }
+    QProcess app;
+    app.setProgram(QCoreApplication::applicationFilePath());
+    app.setArguments({uri});
+    // Not this command's streams: a script reading them would wait until the window closes.
+    app.setStandardInputFile(QProcess::nullDevice());
+    app.setStandardOutputFile(QProcess::nullDevice());
+    app.setStandardErrorFile(QProcess::nullDevice());
+    if (!app.startDetached())
+        return runtimeError(QStringLiteral("could not start %1").arg(app.program()));
+    return 0;
+}
+
+} // namespace cli

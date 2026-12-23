@@ -42,6 +42,7 @@
 #include "handout.h"
 #include "portalfilepicker.h"
 #include "regiondecoder.h"
+#include "singleinstance.h"
 
 namespace chitra {
 
@@ -545,6 +546,7 @@ void Backend::initialize(bool autoStartICloud) {
         cancelActiveViewportThumbs(); // a lookup begun before sign-out must not queue work for the next session
         failPendingTransfersForSource(QStringLiteral("icloud"));
         failPendingTransfersForSource(QStringLiteral("icloud_shared"));
+        failWaitingDownloads();
     });
     connect(m_icloudSource.get(), &ICloudSource::libraryCleared, this, &Backend::onLibraryCleared);
     connect(m_icloudSource.get(), &ICloudSource::deletionsHeld, this, [this](int count, int revision, bool notify) {
@@ -731,6 +733,7 @@ void Backend::attachSource(ICloudSource *source) {
                 }
 
                 onDragAssetReady(key, tier, localPath);
+                answerDownloads(key, tier, {});
 
                 if (m_viewerOpen && key == m_viewer.key
                     && (tier == CacheTier::Display || tier == CacheTier::Original)) {
@@ -900,6 +903,7 @@ void Backend::onAssetFailed(const QString &sourceId, const QString &assetId, Cac
     if (tier == CacheTier::Original && m_openWith.waitingKey == key)
         failOpenWith(reason.isEmpty() ? tr("Download failed.") : reason);
     onDragAssetFailed(key, tier, reason);
+    answerDownloads(key, tier, reason.isEmpty() ? QStringLiteral("download failed") : reason);
     if (tier == CacheTier::Display && m_viewerOpen && key == m_viewer.key)
         setViewerImageError(reason.isEmpty() ? tr("Could not load photo.") : reason);
     if (tier == CacheTier::Original && m_viewerOriginalLoading && key == m_viewerOriginalKey) {
@@ -1028,6 +1032,10 @@ bool Backend::transferWaitsFor(const QString &key, CacheTier tier) const {
         return true;
     if (key == m_waitingClipboardKey && tier == m_waitingClipboardSource.fetchTier)
         return true;
+    for (const WaitingDownload &waiting : m_waitingDownloads) {
+        if (waiting.key == key && waiting.tier == tier)
+            return true;
+    }
     const auto drag = m_dragOut.pending.constFind(key);
     if (drag == m_dragOut.pending.cend())
         return false;
@@ -2257,6 +2265,22 @@ void Backend::openViewerForKeys(const QStringList &compositeKeys, int startIndex
     commitNavigation(leaving);
 }
 
+void Backend::serve(SingleInstance *instance) {
+    connect(instance, &SingleInstance::openRequested, this, &Backend::openUris);
+    connect(instance, &SingleInstance::downloadRequested, this, &Backend::downloadForExport);
+}
+
+void Backend::openUris(const QStringList &uris) {
+    for (const QString &uri : uris) {
+        const QString key = showUriKey(uri);
+        if (key.isEmpty())
+            continue;
+        endSlideshow(); // someone asked for this photo, not the next one
+        openViewerForKeys({key});
+        return;
+    }
+}
+
 void Backend::showViewerAssets(QVector<LightAsset> assets, int index, bool detached) {
     if (assets.isEmpty())
         return;
@@ -2683,10 +2707,19 @@ void Backend::cancelActiveViewportThumbs() {
     if (m_activeViewportThumbIds.isEmpty())
         return;
     if (m_icloudSource && m_icloudSource->isRunning()) {
-        const QStringList ids(m_activeViewportThumbIds.cbegin(), m_activeViewportThumbIds.cend());
-        m_icloudSource->cancelAssetRequests(ids, CacheTier::Thumb);
+        cancelViewportThumbs({m_activeViewportThumbIds.cbegin(), m_activeViewportThumbIds.cend()});
     }
     m_activeViewportThumbIds.clear();
+}
+
+// Except those `chitra export` waits for.
+void Backend::cancelViewportThumbs(QStringList assetIds) {
+    for (const WaitingDownload &waiting : m_waitingDownloads) {
+        if (waiting.tier == CacheTier::Thumb)
+            assetIds.removeAll(waiting.key.section(QLatin1Char('|'), 1));
+    }
+    if (!assetIds.isEmpty())
+        m_icloudSource->cancelAssetRequests(assetIds, CacheTier::Thumb);
 }
 
 void Backend::prepareViewerMedia() {
@@ -2763,6 +2796,7 @@ QString Backend::unavailableDownloadReason(CacheTier tier) const {
 // waiting in the sidecar and arrive with that sign-in.
 void Backend::failUnavailableDownloads() {
     failWaitingExports();
+    failWaitingDownloads();
     if (!m_waitingClipboardKey.isEmpty()) {
         m_waitingClipboardKey.clear();
         setError(unavailableDownloadReason(m_waitingClipboardSource.fetchTier));
@@ -3372,8 +3406,7 @@ void Backend::applyViewportMissing(const QStringList &missingICloudIds) {
             if (!currentMissingSet.contains(oldId))
                 staleIds.push_back(oldId);
         }
-        if (!staleIds.isEmpty())
-            m_icloudSource->cancelAssetRequests(staleIds, CacheTier::Thumb);
+        cancelViewportThumbs(staleIds);
     }
     m_activeViewportThumbIds = currentMissingSet;
 
@@ -3749,6 +3782,40 @@ void Backend::failWaitingExports() {
     const auto waiting = std::exchange(m_waitingExportFiles, {});
     for (const WaitingExport &item : waiting)
         finishExportFiles(item.run, {item.destPath}, 1, tr("iCloud is offline or signed out."));
+}
+
+// The answers are for the command line, which is English only.
+void Backend::downloadForExport(const QString &sourceId, const QString &assetId, const QString &tierName,
+                                const DownloadAnswer &answer) {
+    static constexpr CacheTier kTiers[] = {CacheTier::Thumb, CacheTier::Display, CacheTier::Original};
+    const auto tier = std::find_if(std::begin(kTiers), std::end(kTiers),
+                                   [&](CacheTier t) { return cacheTierName(t) == tierName; });
+    if (tier == std::end(kTiers) || !sourceForId(sourceId) || assetId.isEmpty()) {
+        answer(QStringLiteral("not something Chitra can download"));
+        return;
+    }
+    // Signed out, the sidecar would hold it until the next sign-in.
+    if (!canDownload() || !downloadCanArrive(*tier)) {
+        answer(QStringLiteral("Chitra is offline or signed out of iCloud"));
+        return;
+    }
+    m_waitingDownloads.push_back({sourceId + QLatin1Char('|') + assetId, *tier, answer});
+    requestAssetFromSource(sourceId, assetId, *tier, true);
+}
+
+void Backend::answerDownloads(const QString &key, CacheTier tier, const QString &error) {
+    m_waitingDownloads.removeIf([&](const WaitingDownload &waiting) {
+        if (waiting.key != key || waiting.tier != tier)
+            return false;
+        waiting.answer(error); // sends the reply; nothing here runs again because of it
+        return true;
+    });
+}
+
+void Backend::failWaitingDownloads() {
+    const auto waiting = std::exchange(m_waitingDownloads, {});
+    for (const WaitingDownload &download : waiting)
+        download.answer(QStringLiteral("Chitra went offline or signed out of iCloud"));
 }
 
 bool Backend::canDownload() const {

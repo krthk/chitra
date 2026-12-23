@@ -2,20 +2,26 @@
 // launch hands its arguments over and exits (F0.5).
 //
 // The service speaks the freedesktop.org Application interface (Activate / Open),
-// so file managers and launchers can call it directly, and the CLI (#18) and the
-// file-manager entry (#238) only add senders and listeners on top of this.
+// so file managers and launchers can call it directly (the file-manager entry is #238),
+// and one interface of its own for `chitra export` (#18).
 
 #pragma once
 
+#include <QDBusPendingCall>
 #include <QObject>
 #include <QStringList>
 #include <QVariantMap>
+
+#include <functional>
 
 namespace chitra {
 
 class SingleInstance : public QObject {
     Q_OBJECT
 public:
+    // Ends one download request: empty, or why it failed. Call it exactly once.
+    using DownloadAnswer = std::function<void(const QString &)>;
+
     // The account's own catalog (~/.local/share/chitra of the login's home) gets the
     // plain name org.chitra.Chitra, so a file manager can activate Chitra by name
     // (#238). Any other data directory (a sandboxed XDG_DATA_HOME or HOME, a bench,
@@ -35,7 +41,15 @@ public:
     // `token` is typically XDG_ACTIVATION_TOKEN. Blocking: call before the window exists.
     static bool forward(const QStringList &uris, const QString &token);
 
-    // Called by the bus adaptor.
+    // Whether an instance for this catalog holds the name. Never starts one.
+    static bool isRunning();
+
+    // Asks the running instance to download one photo into the cache, for `chitra export`.
+    // The reply comes when that has ended: an empty string, or why it failed. Never starts
+    // an instance.
+    static QDBusPendingCall requestDownload(const QString &sourceId, const QString &assetId, const QString &tier);
+
+    // Called by the bus adaptors.
     void handleActivate(const QVariantMap &platformData);
     void handleOpen(const QStringList &uris, const QVariantMap &platformData);
 
@@ -47,12 +61,19 @@ signals:
     void activateRequested(const QString &activationToken);
     // The user launched Chitra again with files or URLs.
     void openRequested(const QStringList &uris, const QString &activationToken);
+    void downloadRequested(const QString &sourceId, const QString &assetId, const QString &tier,
+                           const chitra::SingleInstance::DownloadAnswer &answer);
 };
 
 // The positional arguments of a launch as URIs: existing paths become file:// URLs
 // (absolute, so they mean the same in the running instance), URLs pass through,
 // flags and anything else are dropped.
 QStringList urisFromArguments(const QStringList &args, const QString &workingDir);
+
+// "chitra:show/<source|id>": the argument and Open() URI that asks the app to show a photo.
+QString showUri(const QString &compositeKey);
+// The key in such a URI; empty for any other.
+QString showUriKey(const QString &uri);
 
 // Platform data of the freedesktop Application interface carries the token under this key.
 QString activationTokenFrom(const QVariantMap &platformData);

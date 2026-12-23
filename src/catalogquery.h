@@ -60,6 +60,17 @@ bool isKnownKind(const QString &kind);
 // The names isKnownKind() accepts, singular, for help and errors.
 QStringList kindNames();
 
+// One photo and the file `chitra export` can copy for it.
+struct CachedFile {
+    QString id;
+    QString source; // empty: unknown, hidden or deleted
+    QString filename;
+    qint64 captureEpochMs = 0;
+    int tzOffsetSec = 0;
+    QString path; // empty: none of the tiers asked for is cached
+    CacheTier tier = CacheTier::Thumb;
+};
+
 class Catalog {
 public:
     Catalog(const QString &dataDir, const QString &cacheDir);
@@ -76,6 +87,8 @@ public:
     // {"assets": [...]} in the order asked; an unknown id (also: hidden or deleted) is
     // {"id", "found": false}.
     QJsonObject info(const QStringList &ids, bool withGps, QString *error);
+    // The first of `tiers` that is cached. No tiers: only whether the photo exists.
+    CachedFile find(const QString &id, const QVector<CacheTier> &tiers, QString *error);
 
 private:
     struct Scope;
@@ -83,6 +96,8 @@ private:
     bool listAlbums(QVector<AlbumInfo> *albums, QString *error);
     bool resolvePlace(const QString &name, std::optional<LatLon> *center, int *region, QJsonObject *area);
     Basemap &basemap();
+    // What the app itself would find in its cache; empty when there is nothing.
+    QString cachedPath(const LightAsset &asset, CacheTier tier, QString *error) const;
 
     std::unique_ptr<CatalogDb> m_db;
     QString m_cacheDir;

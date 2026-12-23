@@ -48,6 +48,7 @@
 
 namespace chitra {
 
+class SingleInstance;
 
 class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_OBJECT
@@ -399,6 +400,10 @@ public:
     Q_INVOKABLE void copyInfoCoordinates();
     Q_INVOKABLE void openViewer(int flatIndex);
     Q_INVOKABLE void openViewerForKeys(const QStringList &compositeKeys, int startIndex = 0);
+    // Answers what other processes ask the running app for: `chitra show` and `chitra export` (#18).
+    void serve(SingleInstance *instance);
+    // Shows the photo a "chitra:show/" URI names; other URIs are ignored.
+    void openUris(const QStringList &uris);
     Q_INVOKABLE void requestMapThumbnails(const QStringList &compositeKeys);
     Q_INVOKABLE void closeViewer();
     Q_INVOKABLE void stepViewer(int delta);
@@ -468,6 +473,8 @@ public:
     Q_INVOKABLE void openWith(int flatIndex = -1);
     Q_INVOKABLE void exportCurrentOrSelected();
     Q_INVOKABLE void exportViewerAsset();
+    // Replaces destPath only once every byte is written.
+    static void copyBytesAtomically(const QString &srcPath, const QString &destPath, QString *errorOut);
 
     // Drag-out (#2). When a press becomes a drag, beginDragOut collects the photos (the whole
     // selection when the tile is selected; flatIndex -1 is the viewer's photo), downloads any
@@ -669,6 +676,18 @@ private:
     QVector<WaitingExport> takeWaitingExports(const QString &key);
     void failWaitingExports();
     void failUnavailableDownloads();
+    // One download for another process; `answer` gets an empty string or the reason it failed.
+    using DownloadAnswer = std::function<void(const QString &error)>;
+    struct WaitingDownload {
+        QString key; // compositeKey
+        CacheTier tier;
+        DownloadAnswer answer;
+    };
+    void downloadForExport(const QString &sourceId, const QString &assetId, const QString &tierName,
+                           const DownloadAnswer &answer);
+    void answerDownloads(const QString &key, CacheTier tier, const QString &error);
+    void failWaitingDownloads();
+    void cancelViewportThumbs(QStringList assetIds);
     QString unavailableDownloadReason(CacheTier tier) const;
     void setViewerImageError(const QString &error);
     void setHeldDeletions(int count, bool ignored);
@@ -685,7 +704,6 @@ private:
     void failOpenWith(const QString &reason);
     void discardOpenWithCopy();
     bool openInDefaultApp(const QUrl &url);
-    static void copyBytesAtomically(const QString &srcPath, const QString &destPath, QString *errorOut);
     void scheduleCacheLimitEnforce();
     void runCacheLimitEnforce();
     void applyCacheStats(const ThumbnailDiskUsage &usage, const CacheLimit &limit);
@@ -847,6 +865,7 @@ private:
     PickerPurpose m_pickerPurpose = PickerPurpose::None;
     QVector<LightAsset> m_pendingExportAssets;
     QMultiHash<QString, WaitingExport> m_waitingExportFiles; // compositeKey -> originals being downloaded
+    QList<WaitingDownload> m_waitingDownloads; // a few at a time per `chitra export`
     QSet<QString> m_exportDests;                             // destinations of unfinished exports
     QStringList m_exportFailures;                            // results still shown as an error
     QString m_waitingClipboardKey;

@@ -3,6 +3,7 @@
 #include <QCryptographicHash>
 #include <QDBusAbstractAdaptor>
 #include <QDBusConnection>
+#include <QDBusConnectionInterface>
 #include <QDBusMessage>
 #include <QDir>
 #include <QFileInfo>
@@ -12,11 +13,15 @@
 #include <pwd.h>
 #include <unistd.h>
 
+#include <limits>
+
 namespace chitra {
 
 namespace {
 
 constexpr auto kInterface = "org.freedesktop.Application";
+constexpr auto kLibraryInterface = "org.chitra.Library";
+constexpr auto kShowPrefix = "chitra:show/";
 constexpr int kForwardTimeoutMs = 3000;
 
 QString objectPath() {
@@ -37,6 +42,26 @@ public slots:
     void Open(const QStringList &uris, const QVariantMap &platformData) { m_owner->handleOpen(uris, platformData); }
     void ActivateAction(const QString &, const QVariantList &, const QVariantMap &platformData) {
         m_owner->handleActivate(platformData);
+    }
+
+private:
+    SingleInstance *m_owner;
+};
+
+// What the freedesktop interface has no call for: `chitra export` waiting for a download.
+class LibraryAdaptor : public QDBusAbstractAdaptor {
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.chitra.Library")
+public:
+    explicit LibraryAdaptor(SingleInstance *parent) : QDBusAbstractAdaptor(parent), m_owner(parent) {}
+
+public slots:
+    QString Download(const QString &source, const QString &id, const QString &tier, const QDBusMessage &message) {
+        message.setDelayedReply(true);
+        emit m_owner->downloadRequested(source, id, tier, [message](const QString &error) {
+            QDBusConnection::sessionBus().send(message.createReply(error));
+        });
+        return {}; // not sent: the reply is the one above
     }
 
 private:
@@ -78,6 +103,15 @@ QStringList urisFromArguments(const QStringList &args, const QString &workingDir
     return uris;
 }
 
+QString showUri(const QString &compositeKey) {
+    return QLatin1String(kShowPrefix) + QString::fromLatin1(QUrl::toPercentEncoding(compositeKey));
+}
+
+QString showUriKey(const QString &uri) {
+    const QLatin1String prefix(kShowPrefix);
+    return uri.startsWith(prefix) ? QUrl::fromPercentEncoding(uri.mid(prefix.size()).toUtf8()) : QString();
+}
+
 SingleInstance::~SingleInstance() {
     // Also frees the name for a successor in this process; exiting does the same.
     QDBusConnection bus = QDBusConnection::sessionBus();
@@ -92,6 +126,7 @@ bool SingleInstance::claim() {
     if (!bus.isConnected())
         return true;
     new ApplicationAdaptor(this);
+    new LibraryAdaptor(this);
     // The object is exported before the name, so a launch that loses the race
     // never finds a name without a listener behind it.
     if (!bus.registerObject(objectPath(), this, QDBusConnection::ExportAdaptors))
@@ -117,6 +152,22 @@ bool SingleInstance::forward(const QStringList &uris, const QString &token) {
     else
         msg << uris << platformData;
     return bus.call(msg, QDBus::Block, kForwardTimeoutMs).type() == QDBusMessage::ReplyMessage;
+}
+
+bool SingleInstance::isRunning() {
+    const QDBusConnection bus = QDBusConnection::sessionBus();
+    return bus.isConnected() && bus.interface()->isServiceRegistered(serviceName());
+}
+
+QDBusPendingCall SingleInstance::requestDownload(const QString &sourceId, const QString &assetId,
+                                                 const QString &tier) {
+    QDBusMessage msg = QDBusMessage::createMethodCall(serviceName(), objectPath(),
+                                                      QString::fromLatin1(kLibraryInterface),
+                                                      QStringLiteral("Download"));
+    msg.setAutoStartService(false);
+    msg << sourceId << assetId << tier;
+    // A big video takes minutes: the caller decides how long to wait.
+    return QDBusConnection::sessionBus().asyncCall(msg, std::numeric_limits<int>::max());
 }
 
 void SingleInstance::handleActivate(const QVariantMap &platformData) {
