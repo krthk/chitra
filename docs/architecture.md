@@ -237,6 +237,7 @@ SQLite runs with `PRAGMA journal_mode = WAL;`, `PRAGMA synchronous = NORMAL;`, `
 erDiagram
     SOURCES ||--o{ SYNC_ZONES : "owns"
     SOURCES ||--o{ ASSETS : "provides"
+    SOURCES ||--o{ ALBUMS : "provides"
     MASTERS ||--o{ ASSETS : "referenced by"
     ASSETS ||--o{ CACHE_ENTRIES : "cached as"
     ASSETS ||--o| ASSET_DETAILS : "described by"
@@ -257,6 +258,15 @@ erDiagram
         int total_remote_count "From index-count lookup"
         int initial_crawl_done "0 or 1"
         int last_sync_epoch_ms
+    }
+
+    ALBUMS {
+        text source_id PK
+        text album_id PK "CloudKit CPLAlbum recordName, or the Shared Album's id"
+        text kind "album | folder | shared"
+        text title
+        text sync_tag "The record's change tag; a Shared Album's ctag once its members are read"
+        int members_pending "1 while a user album's members are to be read (018)"
     }
 
     MASTERS {
@@ -587,6 +597,19 @@ all membership crawls succeed. A missing or pending checkpoint triggers album
 sync on the next refresh even when the library has no new changes. Cancellation
 keeps existing membership; shared albums likewise retain their previous ctag until
 their complete membership has been fetched.
+
+Album sync lists every user album but reads the members only of those with
+`albums.members_pending = 1` (migration 018, #432). The flag is cleared in the
+transaction that stores an album's complete membership, so an interrupted pass goes on
+at the next unread album, and an album that keeps failing is retried alone with its
+stored members kept. A zone delta sets it, before its token is saved, on the albums it
+names: a changed `CPLAlbum`, or the album in a relation's name (`<item>-IN-<album>`), since
+a photo joining or leaving an album does not touch the album's record. New and
+returning albums start with it. It is set on every album when changes may have been
+missed or can't be placed: a crawl that takes a new token, a relation whose name can't be
+read, a photo that is live again after being deleted or hidden (listings leave such
+photos out, and its return changes no album; this alone doesn't start a pass), and once by
+the upgrade. An album is the unit: one that is interrupted is read again from its first page.
 
 - *Initial crawl* stores newest-first pages of 100 assets, 200 rows per write transaction, with `crawl_offset` committed in the same transaction, so a crash at any point loses at most one uncommitted batch. Offsets are only estimates of where to continue. Every page after the first starts one rank before the last stored asset and must reach back to the crawl frontier (the capture time of the oldest stored asset). If it doesn't, remote deletions moved assets up, and the crawl rewinds (doubling) instead of skipping them. The crawl ends on an empty or short final page, not on the album count read when it started, so photos added during a crawl don't push the oldest assets past the end. De-duplication remembers only the last 1,000 ids, and only assets about to be downloaded are kept in memory.
 - *`changes/zone`* is applied while it streams: 500 changed assets are looked up, converted and upserted at a time, and deletions are recorded, then applied when the sync has read every zone, in transactions of 500 rows. Memory and lock hold stay flat for any delta size. After each applied step, the token of the last `changes/zone` page read in full is saved, so a delta that fails part way keeps its progress and the next sync continues there. Changes whose lookup fails stay pending: the token never moves past a page that was not fully applied, and the UI gets an `error` event. A delta that iCloud rejects before its first record (a stale token) still falls back to the newest-first crawl, as in v0.1; an unreachable, overloaded or throttling iCloud does not. Tombstones only mark rows `is_deleted = 1`; the sidecar never removes rows. They carry no record type, so a photo removed from an album is recognised by its relation name (`<item>-IN-<album>`) and a deleted album by its stored id; both refresh the albums and leave the photo alone. A deleted `CPLMaster` record marks its assets deleted, with one table scan per 500 masters (there is no `assets.master_id` index).

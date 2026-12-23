@@ -328,6 +328,28 @@ class MigrateTests(unittest.TestCase):
                     query(db, "SELECT sync_token, initial_crawl_done, details_backfilled, details_backfill_rowid"
                               " FROM sync_zones"), [("tok", 1, 0, 0)])
 
+    def test_album_members_step_leaves_every_album_to_read_and_keeps_its_members(self) -> None:
+        for start in (V01, 17):
+            with self.subTest(start):
+                db = self.tmp / f"albums-from-{start}.db"
+                schema.migrate(db, migrations=migration_set(self.tmp, start))
+                conn = sqlite3.connect(str(db))
+                conn.executescript("""
+                    INSERT INTO albums (source_id, album_id, title, sync_tag) VALUES
+                        ('icloud', 'trip', 'Trip', 't1'), ('icloud_shared', 'friends', 'Friends', 't2');
+                    INSERT INTO album_assets (source_id, album_id, asset_id) VALUES ('icloud', 'trip', 'A1');
+                    INSERT INTO sync_zones (source_id, zone_name, initial_crawl_done)
+                        VALUES ('icloud', 'PrimarySync:AlbumMembers', 1);
+                """)
+                conn.commit()
+                conn.close()
+                self.assertIn(18, schema.migrate(db).applied)
+                self.assertEqual(query(db, "SELECT album_id, title, sync_tag, members_pending FROM albums ORDER BY 1"),
+                                 [("friends", "Friends", "t2", 1), ("trip", "Trip", "t1", 1)])
+                self.assertEqual(query(db, "SELECT album_id, asset_id FROM album_assets"), [("trip", "A1")])
+                self.assertEqual(query(db, "SELECT zone_name, initial_crawl_done FROM sync_zones"),
+                                 [("PrimarySync:AlbumMembers", 1)])
+
     def test_next_step_runs_only_the_new_step_after_a_backup(self) -> None:
         make_populated_db(self.db)
         data_before = data_dump(self.db)

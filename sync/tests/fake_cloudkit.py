@@ -15,10 +15,17 @@ Every remote mutation appends to a change log; a sync token is a position in
 that log (``tok-<zone>-<n>``), and ``iter_changes(since=...)`` replays it in
 pages, moving ``current_sync_token`` forward page by page the way pyicloud
 does. Tombstones have ``record_type=None`` like pyicloud's ``CKTombstoneRecord``.
+
+User albums are CPLAlbum records and one CPLContainerRelation per member, named
+``<asset>-IN-<album>``. Assumed, not checked against a live account: a photo joining or
+leaving an album logs only its relation and leaves the album's ``recordChangeTag`` alone,
+an album's listing leaves deleted and hidden photos out, and deleting or restoring a photo
+logs nothing about its albums.
 """
 
 from __future__ import annotations
 
+import base64
 import datetime as dt
 import io
 import random
@@ -173,6 +180,12 @@ class _FakeClient:
         zone.rpc("lookup", len(record_names))
         records: list[FakeRecord] = []
         for rn in record_names:
+            if rn in zone.albums:
+                records.append(FakeRecord(rn, "CPLAlbum"))
+                continue
+            if rn in zone.deleted_albums:
+                records.append(CKTombstoneRecord(recordName=rn, deleted=True))
+                continue
             key = zone.key_for_name(rn)
             if key is None or not zone.exists(key):
                 continue
@@ -259,6 +272,26 @@ class FakeDeletedAlbum:
             yield asset
 
 
+class FakeUserAlbum:
+    """What pyicloud makes of a CPLAlbum record: lists the live members, oldest first."""
+
+    def __init__(self, zone: "FakeZone", album_id: str) -> None:
+        self._zone = zone
+        self.id = album_id
+
+    def _get_photos_at(self, offset: int, direction: Any, page_size: int) -> Iterator[FakeAsset]:
+        del direction
+        zone = self._zone
+        zone.member_requests.append((self.id, offset))
+        zone.rpc("members", page_size, offset=offset)
+        if self.id in zone.failing_albums:
+            raise Fault(f"album {self.id}")
+        with zone.lock:
+            keys = zone.visible_members(self.id)[offset : offset + page_size]
+        for key in keys:
+            yield FakeAsset(zone, key)
+
+
 class FakeLibrary:
     def __init__(self, zone: "FakeZone") -> None:
         self.zone = zone
@@ -266,6 +299,17 @@ class FakeLibrary:
         self.current_sync_token = zone.token()
         self.all = FakeAlbum(zone)
         self.recently_deleted = FakeDeletedAlbum(zone)
+
+    def _fetch_album_records(self) -> list[dict[str, Any]]:
+        self.zone.rpc("albums", 0)
+        with self.zone.lock:
+            return [{"recordName": album_id, "recordType": "CPLAlbum", "recordChangeTag": f"tag{album['rev']}",
+                     "fields": {"albumNameEnc": {"value": base64.b64encode(album["title"].encode()).decode()},
+                                "albumType": {"value": 0}, "position": {"value": position}}}
+                    for position, (album_id, album) in enumerate(self.zone.albums.items())]
+
+    def _convert_record_to_album(self, record: dict[str, Any]) -> FakeUserAlbum:
+        return FakeUserAlbum(self.zone, record["recordName"])
 
     def iter_changes(self, *, since: str | None = None) -> Iterator[PhotoChangeEvent]:
         zone = self.zone
@@ -337,6 +381,10 @@ class FakeZone:
         # By key: more fields of the CPLAsset and CPLMaster records (asset_details, 017).
         self.asset_details: dict[int, dict[str, Any]] = {}
         self.master_details: dict[int, dict[str, Any]] = {}
+        self.albums: dict[str, dict[str, Any]] = {}  # id -> title, rev (of the record), members (keys)
+        self.deleted_albums: set[str] = set()
+        self.failing_albums: set[str] = set()  # listing their members fails
+        self.member_requests: list[tuple[str, int]] = []  # (album, offset), before any fault
         self.shared_masters: dict[int, int] = {}  # a duplicated photo's key -> the key whose master it uses
 
     # --- identity -------------------------------------------------------
@@ -523,6 +571,39 @@ class FakeZone:
                 over = self.overrides.setdefault(key, {})
                 over["rev"] = over.get("rev", 0) + 1
                 self._log_asset(key, with_master=True)
+
+    def add_album(self, album_id: str, keys: list[int]) -> None:
+        with self.lock:
+            self.albums[album_id] = {"title": f"Album {album_id}", "rev": 1, "members": set()}
+            self.changes.append((album_id, "CPLAlbum", False))
+            self.add_to_album(album_id, keys)
+
+    def rename_album(self, album_id: str, title: str) -> None:
+        with self.lock:
+            self.albums[album_id].update(title=title, rev=self.albums[album_id]["rev"] + 1)
+            self.changes.append((album_id, "CPLAlbum", False))
+
+    def add_to_album(self, album_id: str, keys: list[int]) -> None:
+        with self.lock:
+            self.albums[album_id]["members"] |= set(keys)
+            for key in keys:
+                self.changes.append((f"{self.asset_name(key)}-IN-{album_id}", "CPLContainerRelation", False))
+
+    def remove_from_album(self, album_id: str, keys: list[int]) -> None:
+        with self.lock:
+            self.albums[album_id]["members"] -= set(keys)
+            for key in keys:
+                self.changes.append((f"{self.asset_name(key)}-IN-{album_id}", None, True))
+
+    def delete_album(self, album_id: str) -> None:
+        with self.lock:
+            self.remove_from_album(album_id, sorted(self.albums[album_id]["members"]))
+            del self.albums[album_id]
+            self.deleted_albums.add(album_id)
+            self.changes.append((album_id, None, True))
+
+    def visible_members(self, album_id: str) -> list[int]:
+        return sorted(self.albums[album_id]["members"] & set(self.live))
 
     def random_live_keys(self, rng: random.Random, count: int) -> list[int]:
         with self.lock:

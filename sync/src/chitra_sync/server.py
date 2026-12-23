@@ -2781,8 +2781,15 @@ class SyncServer:
         records_read = 0
         albums_dirty = False
         album_ids = self.db.get_album_sync_tags("icloud")
+        # Albums whose members to read again. Stored with each flush, so before the token
+        # moves past the changes that named them. None: every album.
+        reread: set[str] | None = set()
 
         def _flush() -> None:
+            nonlocal reread
+            if reread is None or reread:
+                self.db.mark_album_members_pending(reread)
+                reread = set()
             if changed or dead_assets or dead_masters:
                 self._recently_deleted_stale(zone_name)
             if changed:
@@ -2800,6 +2807,10 @@ class SyncServer:
                     except Exception as exc:
                         self._log(f"Skipping malformed changed record {rid}: {exc}")
                 resolved.clear()
+                # An album's listing leaves deleted and hidden photos out, so an album read
+                # meanwhile lost this one, and no album change comes with its return.
+                if self.db.any_photo_not_live(r.asset_id for r in rows if not r.is_deleted and not r.is_hidden):
+                    self.db.mark_album_members_pending()
                 for start in range(0, len(rows), DB_COMMIT_BATCH_SIZE):
                     u, d = self._upsert_asset_batch(rows[start : start + DB_COMMIT_BATCH_SIZE])
                     self.db.pace_bulk_write()
@@ -2861,6 +2872,13 @@ class SyncServer:
                         )
                         self._recently_deleted_stale(zone_name)  # any change in the zone
                     albums_dirty = True
+                    # A photo joining or leaving an album changes only their relation, not the
+                    # album's record or its change tag. The relation's name has the album's id.
+                    relation = _parse_relation_record_name(rec_name)
+                    if rec_type == "CPLContainerRelation" and relation is None:
+                        reread = None
+                    elif reread is not None:
+                        reread.add(relation[1] if relation else rec_name)
                     continue
                 if deleted:
                     if rec_type == "CPLMaster":
@@ -3058,6 +3076,9 @@ class SyncServer:
             initial_token = existing_state.sync_token
         else:
             initial_token = getattr(lib, "current_sync_token", None)
+            # What changed in the albums before this token is unknown. A resumed crawl keeps its
+            # token, so the deltas after it name every album changed since one was read.
+            self.db.mark_album_members_pending()
 
         all_album = _all_photos(lib)
         try:
@@ -3461,7 +3482,12 @@ class SyncServer:
             discovered = self._discover_user_albums(zone_name, lib)
         if discovered is None or self._sync_stopping():
             return
-        active_album_ids, albums_to_populate, settled = discovered
+        active_album_ids, listed_albums, settled = discovered
+        # Only the albums that changed since their members were read, so an interrupted pass goes
+        # on where it stopped and one that keeps failing doesn't bring the others back.
+        pending = self.db.albums_with_members_pending()
+        albums_to_populate = [(aid, album) for aid, album in listed_albums if aid in pending]
+        unchanged = [aid for aid, _album in listed_albums if aid not in pending]
         changed = 0
         cover_ids: list[str] = []
 
@@ -3502,6 +3528,8 @@ class SyncServer:
                 self._log(f"Album member sync failed for {album_id}: {exc}")
             self._emit_sync_progress(zone_name, idx + 1, len(albums_to_populate), "albums")
 
+        if unchanged and not self._sync_stopping():  # a cover may have been deleted since
+            changed += self.db.refresh_album_summaries("icloud", unchanged)[0]
         if changed > 0:
             self._emit({"event": "albums_updated"})
         if cover_ids:

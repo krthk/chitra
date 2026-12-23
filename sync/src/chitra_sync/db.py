@@ -952,6 +952,31 @@ class SyncDatabase:
             ).fetchall()
         return {str(r["album_id"]): str(r["sync_tag"] or "") for r in rows}
 
+    def mark_album_members_pending(self, album_ids: Iterable[str] | None = None) -> None:
+        """The next album pass reads these user albums' members again; all of them if None.
+        ``replace_album_members`` clears the mark. An album not known yet starts with it."""
+        with self._write() as cur:
+            if album_ids is None:
+                cur.execute("UPDATE albums SET members_pending = 1 WHERE source_id = 'icloud'")
+            else:
+                cur.execute("UPDATE albums SET members_pending = 1 WHERE source_id = 'icloud'"
+                            " AND album_id IN (SELECT value FROM json_each(?))", (json.dumps(sorted(album_ids)),))
+
+    def albums_with_members_pending(self) -> set[str]:
+        with self._lock:
+            rows = self._conn.execute("SELECT album_id FROM albums WHERE source_id = 'icloud'"
+                                      " AND is_deleted = 0 AND members_pending = 1").fetchall()
+        return {str(r[0]) for r in rows}
+
+    def any_photo_not_live(self, asset_ids: Iterable[str]) -> bool:
+        """Whether the catalog has any of these photos as deleted, hidden or reported deleted."""
+        with self._lock:
+            return self._conn.execute(
+                "SELECT 1 FROM json_each(?) j CROSS JOIN assets a ON a.source_id = 'icloud' AND a.asset_id = j.value"
+                " WHERE a.is_deleted != 0 OR a.is_hidden != 0 OR EXISTS (SELECT 1 FROM pending_deletions p"
+                " WHERE p.source_id = a.source_id AND p.asset_id = a.asset_id) LIMIT 1",
+                (json.dumps(list(asset_ids)),)).fetchone() is not None
+
     def get_album_counts(self, source_id: str) -> dict[str, int]:
         with self._lock:
             rows = self._conn.execute(
@@ -1084,6 +1109,7 @@ class SyncDatabase:
                         item_count = CASE WHEN excluded.item_count > 0 THEN excluded.item_count ELSE albums.item_count END,
                         sync_tag = CASE WHEN albums.is_deleted != 0 THEN excluded.sync_tag
                                         WHEN excluded.sync_tag != '' THEN excluded.sync_tag ELSE albums.sync_tag END,
+                        members_pending = CASE WHEN albums.is_deleted != 0 THEN 1 ELSE albums.members_pending END,
                         is_deleted = excluded.is_deleted,
                         updated_epoch_ms = CASE WHEN excluded.updated_epoch_ms > 0 THEN excluded.updated_epoch_ms ELSE albums.updated_epoch_ms END
                     WHERE
@@ -1191,7 +1217,8 @@ class SyncDatabase:
         sync_tag: str | None = None,
         only_replace_zone: str | None = None,
     ) -> tuple[int, str]:
-        """Atomically replace the membership of one album and refresh its cover & count.
+        """Atomically replace the membership of one album, clear its ``members_pending`` and
+        refresh its cover & count.
 
         When ``only_replace_zone`` is set (e.g. ``'PrimarySync'`` on a Shared Library account),
         existing memberships pointing to assets in other zones (``SharedSync-*``) are preserved.
@@ -1237,6 +1264,8 @@ class SyncDatabase:
                         for m in rows
                     ],
                 )
+            cur.execute("UPDATE albums SET members_pending = 0 WHERE source_id = ? AND album_id = ?",
+                        (source_id, album_id))
             resolved_cover = self._refresh_one_album_summary_locked(
                 cur,
                 source_id,
