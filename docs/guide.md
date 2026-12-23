@@ -198,7 +198,7 @@ to include them.
 | `chitra search [filters]` | Photos and videos, newest first: 50 at a time (`--limit`, up to 500; `--offset`), and how many match. `--text` and `--like` [search by what a photo shows](#search-by-what-a-photo-shows) |
 | `chitra info <id>...` | Everything known about each photo: albums, camera and exposure, keywords, view and share counts, `burst_flags` (iCloud's own burst bits), and the files cached on this computer (`preview`, the grid's 192-pixel image; `thumb`, `medium`, `original` and `video`) |
 | `chitra albums` | Albums, folders and Shared Albums, with their ids and counts |
-| `chitra stats [--by camera\|lens\|year\|kind\|country] [filters]` | How many match per group (by kind unless you say), and how many of those are favorites |
+| `chitra stats --by camera\|lens\|year\|kind\|country [filters]` | How many match per group, and how many of those are favorites |
 
 Filters all have to match:
 

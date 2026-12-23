@@ -322,7 +322,7 @@ int runCatalogCommand(const QStringList &args) {
                 by = query::StatsBy::Year;
             else if (name == QLatin1String("country"))
                 by = query::StatsBy::Country;
-            else if (!name.isEmpty() && name != QLatin1String("kind"))
+            else if (name != QLatin1String("kind"))
                 return usageError(command, QStringLiteral("--by is camera, lens, year, kind or country"));
         }
     }

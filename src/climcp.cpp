@@ -51,6 +51,7 @@ struct Param {
     int min = 0, max = 0;          // for Integer and the length of Strings; max 0: no limit
     bool required = false;
     bool positional = false; // passed without an option name
+    const char *otherwise = nullptr; // the value the command gets when the tool is called without one
 };
 
 // The kinds are catalogquery's to name.
@@ -115,7 +116,7 @@ constexpr Param kInfo[] = {
     kWithGps,
 };
 constexpr Param kStats[] = {
-    {"by", Type::String, "What to group by. Default kind.", "camera|lens|year|kind|country"},
+    {"by", Type::String, "What to group by. Default kind.", "camera|lens|year|kind|country", 0, 0, false, false, "kind"},
 };
 constexpr Param kExport[] = {
     {"ids", Type::Strings, "Ids from search.", nullptr, 1, kMaxExportIds, true, true},
@@ -255,6 +256,8 @@ bool commandLine(const Tool &tool, const QJsonObject &arguments, QStringList *ar
                 *error = QStringLiteral("%1 is required").arg(name);
                 return false;
             }
+            if (param.otherwise)
+                *args << QStringLiteral("--%1=%2").arg(name, QLatin1String(param.otherwise));
             continue;
         }
         const QString option = QStringLiteral("--") + QString(name).replace(QLatin1Char('_'), QLatin1Char('-'));
