@@ -5,6 +5,7 @@
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
 #include <QDBusMessage>
+#include <QDBusServiceWatcher>
 #include <QDir>
 #include <QFileInfo>
 #include <QUrl>
@@ -53,12 +54,21 @@ class LibraryAdaptor : public QDBusAbstractAdaptor {
     Q_OBJECT
     Q_CLASSINFO("D-Bus Interface", "org.chitra.Library")
 public:
-    explicit LibraryAdaptor(SingleInstance *parent) : QDBusAbstractAdaptor(parent), m_owner(parent) {}
+    explicit LibraryAdaptor(SingleInstance *parent) : QDBusAbstractAdaptor(parent), m_owner(parent) {
+        m_callers.setConnection(QDBusConnection::sessionBus());
+        m_callers.setWatchMode(QDBusServiceWatcher::WatchForUnregistration);
+        connect(&m_callers, &QDBusServiceWatcher::serviceUnregistered, this, [this](const QString &caller) {
+            m_callers.removeWatchedService(caller);
+            emit m_owner->callerGone(caller);
+        });
+    }
 
 public slots:
     QString Download(const QString &source, const QString &id, const QString &tier, const QDBusMessage &message) {
         message.setDelayedReply(true);
-        emit m_owner->downloadRequested(source, id, tier, [message](const QString &error) {
+        if (!m_callers.watchedServices().contains(message.service()))
+            m_callers.addWatchedService(message.service());
+        emit m_owner->downloadRequested(source, id, tier, message.service(), [message](const QString &error) {
             QDBusConnection::sessionBus().send(message.createReply(error));
         });
         return {}; // not sent: the reply is the one above
@@ -66,6 +76,7 @@ public slots:
 
 private:
     SingleInstance *m_owner;
+    QDBusServiceWatcher m_callers;
 };
 
 QString SingleInstance::serviceName() {

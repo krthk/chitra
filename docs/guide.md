@@ -246,8 +246,8 @@ $ chitra search --album Trip --json | jq -r '.assets[].id' | chitra export - --t
 ```
 
 **`export` hands your photo files to whoever runs it, including a script or an AI agent,
-and never asks first.** Hidden and deleted photos are never exported; their ids are
-reported as not found, like unknown ones.
+and never asks first.** Hidden and deleted photos, and those whose deletion waits for your
+review, are never exported; their ids are reported as not found, like unknown ones.
 
 | `--size` | What you get |
 |---|---|
@@ -258,7 +258,8 @@ reported as not found, like unknown ones.
 
 Without `--size` it is the best of `medium`, `thumb` and `preview` that is cached on this
 computer. A video is a still picture in every size but `original`, which is the video
-file. A Live Photo is always its still; the motion clip isn't exported.
+file. A Live Photo is always its still; the motion clip isn't exported. A photo for which
+iCloud lists no original is reported as missing, never as another version in its place.
 
 Files are named by capture time, local to the photo (`20240310-050000_IMG_0001.jpg`, or
 `undated_...`). A name already taken gets `_2`, `_3` and so on; `--force` replaces the file

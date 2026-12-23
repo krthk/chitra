@@ -403,6 +403,42 @@ class SyncServerTests(unittest.TestCase):
         heapq.heappush(srv._dl_heap, (1, 0, 11, "visible", "thumb", 11))
         self.assertEqual(srv._pop_fetch_locked(), ("visible", "thumb", 11))
 
+    def test_a_failed_original_is_never_replaced_by_another_version(self) -> None:
+        stamp = dt.datetime(2026, 12, 9, tzinfo=dt.timezone.utc)
+        asked: list[str] = []
+
+        class Broken(_FakeAsset):
+            def download(self, version: str = "original"):
+                asked.append(version)
+                if version == "original":
+                    raise RuntimeError("500 CDN error")
+                return super().download(version)
+
+        photo = Broken("edited", "PHOTO.HEIC", stamp)
+        none = Broken("no-original", "OLD.HEIC", stamp, versions={"medium": {"checksum": "cs_med", "size": 24}})
+        api = _FakeService({"root": _FakeLibrary("PrimarySync", [photo, none])})
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = io.StringIO()
+            srv = SyncServer(db_path=root / "catalog.db", cache_dir=root / "cache",
+                             session_dir=root / "session", out_stream=out, err_stream=io.StringIO(),
+                             service_factory=lambda *a, **kw: api,
+                             load_apple_id_fn=lambda: "fixture@example.com", save_apple_id_fn=lambda _: True)
+            try:
+                srv._do_auth_resume("fixture@example.com")
+                with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
+                    srv._run_sync("incremental")
+                asked.clear()
+                srv._download_one("edited", "original")
+                self.assertEqual(set(asked), {"original"})
+                srv._download_one("no-original", "original")
+                ready = [e for e in _parse_events(out) if e.get("event") == "asset_ready"]
+                # Another version in its place is kept apart: under the photo's own key.
+                self.assertEqual([(e["asset_id"], e["cache_key"]) for e in ready],
+                                 [("no-original", "icloud|no-original")])
+            finally:
+                srv.shutdown()
+
     def test_viewer_read_ahead_never_takes_the_last_viewer_worker(self) -> None:
         srv = SyncServer.__new__(SyncServer)
         srv._dl_active = collections.Counter()
@@ -2730,7 +2766,7 @@ class SyncProtocolV2Tests(unittest.TestCase):
     def test_hello_announces_v9_and_a_baseline_with_everything_off(self) -> None:
         self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
         events = _parse_events(self.out)
-        self.assertEqual(events[0], {"event": "hello", "id": 1, "protocol": 11, "ok": True,
+        self.assertEqual(events[0], {"event": "hello", "id": 1, "protocol": 12, "ok": True,
                                      "video_streaming": True})
         # Not signed in yet: nothing may be offered, whatever the switch says.
         self.assertEqual(events[1], self._all(False))

@@ -16,7 +16,7 @@
 namespace chitra {
 
 // Sync Protocol version this UI speaks (docs/sync-protocol.md).
-inline constexpr int kSyncProtocolVersion = 11;
+inline constexpr int kSyncProtocolVersion = 12;
 
 // The iCloud writes the sidecar says the UI may offer right now (`capabilities` event).
 // Everything is off until a v2 sidecar says otherwise, and again whenever it stops.
@@ -85,6 +85,8 @@ public:
     bool syncPaused() const { return m_syncPaused; }
     void requestAsset(const QString &assetId, CacheTier tier, bool highPriority);
     void requestAssets(const QStringList &assetIds, CacheTier tier, bool highPriority);
+    // For `chitra export`: behind everything the window waits for, and never dropped.
+    void requestForExport(const QString &assetId, CacheTier tier);
     void cancelAssetRequests(const QStringList &assetIds, CacheTier tier);
     bool requestVideoStream(const QString &assetId);
     void cancelVideoStream();

@@ -66,6 +66,7 @@ QString exportName(const CachedFile &file) {
     const QString suffix = QFileInfo(file.path).suffix();
     if (QFileInfo(name).suffix().compare(suffix, Qt::CaseInsensitive) != 0)
         name = QFileInfo(name).completeBaseName() + QLatin1Char('.') + suffix;
+    name = chitra::dragout::nameMatchingContent(name, file.path); // iCloud can serve a HEIC for that JPEG
     const QString time = file.captureEpochMs > 0
         ? QDateTime::fromMSecsSinceEpoch(file.captureEpochMs, QTimeZone::fromSecondsAheadOfUtc(file.tzOffsetSec))
               .toString(QStringLiteral("yyyyMMdd-HHmmss"))
@@ -103,20 +104,16 @@ private:
     QString copy(const CachedFile &file, QString *error) {
         const QFileInfo name(exportName(file));
         QString path;
-        bool replacing = false;
+        bool replacing = false, link = false;
         for (int n = 1;; ++n) {
             path = m_dir.filePath(n == 1 ? name.fileName()
-                                         : QStringLiteral("%1_%2.%3").arg(name.completeBaseName()).arg(n).arg(name.suffix()));
+                                         : QStringLiteral("%1_%2.%3").arg(name.completeBaseName(), QString::number(n), name.suffix()));
             const QFileInfo existing(path);
             const bool taken = existing.exists() || existing.isSymLink();
             if (taken && (!m_force || m_written.contains(path) || existing.isDir()))
                 continue;
-            // A link would be written through, to wherever it points.
-            if (existing.isSymLink() && !QFile::remove(path)) {
-                *error = QStringLiteral("could not replace %1").arg(path);
-                return {};
-            }
-            replacing = taken && !existing.isSymLink();
+            replacing = taken;
+            link = existing.isSymLink();
             if (replacing)
                 break;
             // Creating the file claims its name, also from another export into this folder.
@@ -129,8 +126,16 @@ private:
             }
             --n; // someone else just took it: look at it again
         }
+        // A link would be written through, to wherever it points: write beside it, then take its name.
+        const QString target = link ? m_dir.filePath(QStringLiteral(".chitra-export-%1").arg(QCoreApplication::applicationPid()))
+                                    : path;
         QString copyError;
-        chitra::Backend::copyBytesAtomically(file.path, path, &copyError);
+        chitra::Backend::copyBytesAtomically(file.path, target, &copyError);
+        if (link && copyError.isEmpty()
+            && std::rename(QFile::encodeName(target).constData(), QFile::encodeName(path).constData()) != 0) {
+            copyError = qt_error_string();
+            QFile::remove(target);
+        }
         if (!copyError.isEmpty()) {
             if (!replacing)
                 QFile::remove(path); // the empty file that claimed the name
@@ -296,6 +301,13 @@ int runExport(const QStringList &args) {
             exporter.add(file);
     }
 
+    if (tiers.first() == CacheTier::Original) {
+        uncached.removeIf([&](const CachedFile &file) {
+            if (!file.hasOriginal)
+                exporter.miss(file.id, QStringLiteral("iCloud lists no original for it; try --size medium"));
+            return !file.hasOriginal;
+        });
+    }
     if (!uncached.isEmpty()) {
         const CacheTier tier = tiers.first();
         QString reason;

@@ -63,12 +63,13 @@ QStringList kindNames();
 // One photo and the file `chitra export` can copy for it.
 struct CachedFile {
     QString id;
-    QString source; // empty: unknown, hidden or deleted
+    QString source; // empty: not a photo that may leave the app (CatalogDb::mayLeaveApp)
     QString filename;
     qint64 captureEpochMs = 0;
     int tzOffsetSec = 0;
     QString path; // empty: none of the tiers asked for is cached
     CacheTier tier = CacheTier::Thumb;
+    bool hasOriginal = false; // iCloud listed the original file itself
 };
 
 class Catalog {

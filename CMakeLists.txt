@@ -201,7 +201,8 @@ if(DBUS_RUN_SESSION)
 else()
   chitra_qt_test(chitra_single_instance_tests)
 endif()
-set_tests_properties(chitra_single_instance_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+set_tests_properties(chitra_single_instance_tests PROPERTIES ENVIRONMENT
+  "QT_QPA_PLATFORM=offscreen$<$<BOOL:${DBUS_RUN_SESSION}>:;CHITRA_TEST_PRIVATE_BUS=1>")
 
 # Bench harness (F0.1): the synthetic-library generator, the callgrind hot paths and tests. Not installed.
 add_library(chitra_bench_fixture_lib STATIC bench/fixture.cpp bench/fixture.h)

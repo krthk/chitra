@@ -681,10 +681,11 @@ private:
     struct WaitingDownload {
         QString key; // compositeKey
         CacheTier tier;
+        QString caller; // its bus name
         DownloadAnswer answer;
     };
     void downloadForExport(const QString &sourceId, const QString &assetId, const QString &tierName,
-                           const DownloadAnswer &answer);
+                           const QString &caller, const DownloadAnswer &answer);
     void answerDownloads(const QString &key, CacheTier tier, const QString &error);
     void failWaitingDownloads();
     void cancelViewportThumbs(QStringList assetIds);
