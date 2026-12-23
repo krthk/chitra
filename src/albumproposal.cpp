@@ -14,6 +14,12 @@
 
 namespace chitra {
 
+namespace {
+
+const QString kNotConnected = QStringLiteral("Chitra can't reach iCloud or is signed out of it");
+
+} // namespace
+
 AlbumProposal::AlbumProposal(QThreadPool *pool, CatalogDb *db, ICloudSource *source, Hooks hooks, QObject *parent)
     : QObject(parent), m_pool(pool), m_db(db), m_source(source), m_hooks(std::move(hooks)) {
     connect(source, &ICloudSource::albumCreated, this, &AlbumProposal::onCreated);
@@ -34,19 +40,27 @@ QString AlbumProposal::titleProblem(const QString &title) {
         return QStringLiteral("the album needs a title");
     if (name.size() > kMaxTitleLength)
         return QStringLiteral("the title is longer than %1 characters").arg(kMaxTitleLength);
-    if (std::any_of(name.begin(), name.end(), [](QChar c) { return c.unicode() < 32 || c.unicode() == 127; }))
-        return QStringLiteral("the title has control characters");
+    // Line breaks of every kind too: a title is one line.
+    if (std::any_of(name.begin(), name.end(), [](QChar c) {
+            const QChar::Category category = c.category();
+            return category == QChar::Other_Control || category == QChar::Separator_Line
+                || category == QChar::Separator_Paragraph;
+        }))
+        return QStringLiteral("the title has control characters or line breaks");
     return {};
 }
 
 QString AlbumProposal::blocked() const {
-    if (m_hooks.canAlbums())
-        return {};
-    if (!m_hooks.writesEnabled())
-        return tr("Adding photos to iCloud needs iCloud writes. Turn them on with writes = true under [icloud] in config.toml.");
-    if (m_hooks.connecting())
-        return tr("Connecting to iCloud…");
-    return tr("Can’t add photos while iCloud isn’t connected. Sign in or check the connection, then try again.");
+    return m_hooks.canAlbums() ? QString() : tr("Connecting to iCloud…");
+}
+
+void AlbumProposal::connectionChanged() {
+    if (m_state == State::Asking && unreachable()) {
+        m_hooks.error(tr("Can’t add photos while iCloud isn’t connected. Sign in or check the connection, then try again."));
+        finish(QStringLiteral("unavailable"), QStringLiteral("not_connected"), kNotConnected);
+        return;
+    }
+    emit blockedChanged();
 }
 
 void AlbumProposal::propose(const QString &title, const QStringList &assetIds, const QString &activationToken,
@@ -85,8 +99,8 @@ void AlbumProposal::propose(const QString &title, const QStringList &assetIds, c
             return;
         }
         // Right after starting, it is worth showing the sheet: Create turns on once connected.
-        if (!m_hooks.connecting()) {
-            refuse(QStringLiteral("not_connected"), QStringLiteral("Chitra is offline or signed out of iCloud"));
+        if (unreachable()) {
+            refuse(QStringLiteral("not_connected"), kNotConnected);
             return;
         }
     }
@@ -118,6 +132,10 @@ void AlbumProposal::checked(const QVector<CatalogDb::AlbumCandidate> &candidates
     if (m_ids.isEmpty()) {
         finish(QStringLiteral("unavailable"), QStringLiteral("no_photos"),
                QStringLiteral("none of these photos can be added to an album"));
+        return;
+    }
+    if (unreachable()) { // since propose()
+        finish(QStringLiteral("unavailable"), QStringLiteral("not_connected"), kNotConnected);
         return;
     }
     m_state = State::Asking;
@@ -163,8 +181,12 @@ void AlbumProposal::onCreated(int requestId, bool ok, const QString &albumId, co
     m_albumId = albumId;
     m_state = State::Adding;
     m_request = m_source->addToAlbum(albumId, m_ids);
-    if (!m_request)
-        interrupted(); // the session was lost in between
+    if (!m_request) { // the session was lost in between
+        QMap<QString, QString> unsent;
+        for (const QString &id : std::as_const(m_ids))
+            unsent.insert(id, QStringLiteral("not_sent"));
+        onAdded(0, {}, unsent);
+    }
 }
 
 void AlbumProposal::onAdded(int requestId, const QStringList &added, const QMap<QString, QString> &failed) {
@@ -172,15 +194,32 @@ void AlbumProposal::onAdded(int requestId, const QStringList &added, const QMap<
         return;
     m_added = int(added.size());
     const QSet<QString> in(added.begin(), added.end());
+    int unconfirmed = 0; // iCloud may have taken these
     for (const QString &id : std::as_const(m_ids)) {
         if (in.contains(id))
             continue;
         const QString code = failed.value(id);
-        skip(id, code == QLatin1String("not_addable") ? QStringLiteral("no longer in the Personal Library")
-                 : code == QLatin1String("refused")   ? QStringLiteral("iCloud refused it")
-                                                      : QStringLiteral("iCloud didn't confirm it"));
+        if (code == QLatin1String("not_addable")) {
+            skip(id, QStringLiteral("no longer in the Personal Library"));
+        } else if (code == QLatin1String("refused")) {
+            skip(id, QStringLiteral("iCloud refused it"));
+        } else if (code == QLatin1String("not_sent")) {
+            skip(id, QStringLiteral("not sent: the connection to iCloud was lost"));
+        } else {
+            ++unconfirmed;
+            skip(id, QStringLiteral("not confirmed by iCloud: it may be in the album"));
+        }
     }
     const int missing = int(m_ids.size()) - m_added;
+    if (unconfirmed > 0) {
+        m_hooks.error(tr("Created “%1”, but iCloud didn’t confirm adding %Ln items. Check the album before trying again.",
+                         "", unconfirmed).arg(m_title));
+        finish(QStringLiteral("created"), QStringLiteral("unconfirmed"),
+               QStringLiteral("the album was created and %1 of %2 photos were added; iCloud didn't confirm %3 others, which "
+                              "may be in it too: check the album before trying again")
+                   .arg(m_added).arg(m_ids.size()).arg(unconfirmed));
+        return;
+    }
     if (missing > 0) {
         m_hooks.error(tr("Created “%1”, but %Ln items couldn’t be added.", "", missing).arg(m_title));
         finish(QStringLiteral("created"), QStringLiteral("incomplete"),

@@ -405,13 +405,15 @@ void Backend::initialize(bool autoStartICloud) {
         AlbumProposal::Hooks{
             [this] { return canAlbums(); },
             [this] { return m_icloudWrites; },
-            // Under way, or signed in with the libraries still opening: canAlbums may turn on by itself.
-            [this] { return canDownload(); },
+            [this] {
+                return m_authState == QLatin1String("resuming")
+                    || (m_authState == QLatin1String("authenticated") && m_icloudSource->librariesOpening());
+            },
             [this](const QString &msg) { setNotice(msg); },
             [this](const QString &msg) { setError(msg); },
         });
-    connect(this, &Backend::authChanged, m_albumProposal.get(), &AlbumProposal::blockedChanged);
-    connect(this, &Backend::capabilitiesChanged, m_albumProposal.get(), &AlbumProposal::blockedChanged);
+    connect(this, &Backend::authChanged, m_albumProposal.get(), &AlbumProposal::connectionChanged);
+    connect(this, &Backend::capabilitiesChanged, m_albumProposal.get(), &AlbumProposal::connectionChanged);
     // What the catalog says is waiting, for badges and the status popup before (or without) a sidecar.
     m_ioPool.start([db = &m_db, uploads = QPointer<UploadController>(m_uploads.get())] {
         QVector<UploadController::PendingUpload> rows;

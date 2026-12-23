@@ -142,7 +142,7 @@ constexpr Param kProposeAlbum[] = {
      nullptr, 0, 0, true, true},
     {"ids", Type::Strings, "Ids from search, in the order to add them.", nullptr, 1,
      chitra::AlbumProposal::kMaxPhotos, true, true},
-    {"timeout", Type::Integer, "How many seconds to wait for the user's answer. Default 240.", nullptr, 1, 3600,
+    {"timeout", Type::Integer, "How many seconds to wait for the outcome. Default 240.", nullptr, 1, 3600,
      false, false, "240"},
 };
 constexpr Param kShow[] = {{"id", Type::String, "Id from search.", nullptr, 0, 0, true, true}};
@@ -200,10 +200,11 @@ const Tool kTools[] = {
      "Ask the user, in the Chitra window on their screen, to confirm creating an iCloud album "
      "with these photos. Nothing is created unless they confirm. The title is shown to the user "
      "as given. Waits for their answer; tell them to look at Chitra. \"outcome\" is created, "
-     "cancelled, failed, unavailable (see \"message\") or unanswered: the time ran out, but the "
-     "question stays open in Chitra and they can still confirm, so ask them to answer it there "
-     "instead of proposing again. Photos that can't be added are in \"skipped\". Adding to an "
-     "existing album isn't possible.",
+     "cancelled, failed, unavailable (see \"message\") or unanswered: the time ran out while the "
+     "question was still open in Chitra, where they can still answer it, or while the album was "
+     "being created. Don't propose it again then; the albums tool shows whether it exists. "
+     "Photos that weren't added, or that iCloud didn't confirm, are in \"skipped\". Adding to "
+     "an existing album isn't possible.",
      kProposeAlbum, {}, /*libraryData=*/false, /*json=*/true, /*readOnly=*/false},
 };
 

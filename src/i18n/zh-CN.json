@@ -509,6 +509,9 @@
     "other": "%Ln 个建议的项目无法添加，已排除。"
   },
   "Create Album": "创建相簿",
+  "Created “%1”, but iCloud didn’t confirm adding %Ln items. Check the album before trying again.": {
+    "other": "已创建“%1”，但 iCloud 未确认添加 %Ln 个项目。请先查看相簿，再重试。"
+  },
   "Created “%1”, but %Ln items couldn’t be added.": {
     "other": "已创建“%1”，但有 %Ln 个项目无法添加。"
   },

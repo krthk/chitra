@@ -552,6 +552,10 @@
     "other": "सुझाए गए %Ln आइटम जोड़े नहीं जा सकते और छोड़ दिए गए हैं।"
   },
   "Create Album": "ऐल्बम बनाएँ",
+  "Created “%1”, but iCloud didn’t confirm adding %Ln items. Check the album before trying again.": {
+    "one": "“%1” बन गया, लेकिन iCloud ने %Ln आइटम जोड़ने की पुष्टि नहीं की। फिर से कोशिश करने से पहले ऐल्बम देखें।",
+    "other": "“%1” बन गया, लेकिन iCloud ने %Ln आइटम जोड़ने की पुष्टि नहीं की। फिर से कोशिश करने से पहले ऐल्बम देखें।"
+  },
   "Created “%1”, but %Ln items couldn’t be added.": {
     "one": "“%1” बन गया, लेकिन %Ln आइटम नहीं जोड़ा जा सका।",
     "other": "“%1” बन गया, लेकिन %Ln आइटम नहीं जोड़े जा सके।"

@@ -31,7 +31,7 @@ the sidecar's scale behaviour are in [architecture.md §6](architecture.md#6-sid
 | 10 | `deletions_apply`; `deletions_held` |
 | 11 | `sign_out.remove_library`; `library_removal` |
 | 12 | `export` priority for `fetch_assets` (an older sidecar treats it as `normal`) |
-| 13 | `album_add`; correlated `album_added` |
+| 13 | `album_add`; correlated `album_added`; `libraries_failed` |
 
 Versions only **add** commands, events and fields. Both ends ignore events, commands'
 extra fields and event fields they don't know, so either side can be older:
@@ -139,12 +139,13 @@ permanent removal).
 
 `album_add` writes, for each photo, the `CPLContainerRelation` record an upload into an album
 writes, up to 100 in one `records/modify` request that is not atomic: one photo iCloud turns
-down doesn't stop the others. Only live, unhidden photos of `PrimarySync` are sent; any other
+down doesn't stop the others. Only live, unhidden photos of `PrimarySync` whose deletion iCloud hasn't reported are sent; any other
 id is `not_addable`. A record iCloud was too busy for is sent again as above, alone; one that
 conflicts already is in the album, so it counts as added. A record iCloud refuses is
-`refused`. When a request fails without an answer per record, its photos and the ones not yet
-sent are `not_confirmed` and nothing is sent again: iCloud may have stored some, and the next
-album sync shows them. One `album_add` runs at a time; another gets `write_busy`.
+`refused`. One that the answer leaves out is `not_confirmed`, whatever the other records say, and
+so are a request's photos when it fails without any answer per record. Either ends the command
+after that batch: iCloud may have stored those photos, so they are never sent again, and the
+batches not sent yet are `not_confirmed` too. The next album sync shows which are in. One `album_add` runs at a time; another gets `write_busy`.
 
 Other iCloud writes (hide, removing from albums)
 arrive in P2 as new commands, each gated by its capability below.
@@ -165,6 +166,7 @@ requests, and stops requesting further batches while hidden, paused or offline.
 | Event | Fields | Meaning |
 |---|---|---|
 | `hello` | `id`, `protocol` (the sidecar's version), `ok` | Handshake reply |
+| `libraries_failed` | — | v13. Opening the libraries ended without a Personal library that takes albums (offline, a timeout, or only the shared ones opened), while the session stays signed in. `canAlbums` is off and no longer about to turn on by itself; a later sync or `libraries_open` may still open them, and `capabilities` then says so |
 | `favorite_result` | `id`, `source_id`, `asset_id`, `favorite`, `ok` (bool), `code` on failure | v5. One terminal result for `set_favorite`; replies echo the request identity and desired state |
 | `delete_result` | `id`, `source_id`, `asset_id`, `ok` (bool), `code` on failure | v7. One terminal result for `delete_asset`; replies echo the request identity |
 | `album_created` | `id`, `title`, `ok`, `album_id` or `code` (`invalid_request`, `writes_unavailable`, `write_busy`, `album_create_failed`) | v8. Reply to `album_create`. On success the album is already in the catalog (`albums_updated` comes first), so an `upload` with this `album_id` is accepted at once. A failed create is never retried by the sidecar: iCloud may have made the album anyway, and the next album sync shows it if so. The sidecar sends the create pyicloud would send, under a record name it chooses. A reply that lacks something pyicloud checks (iCloud leaves `isDeleted` out of album records) is settled by looking that record up: a live album with the exact title is the new album, and anything else is `album_create_failed` |

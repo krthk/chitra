@@ -41,6 +41,7 @@ Item {
 
     component Line: Label {
         Layout.fillWidth: true
+        Layout.minimumHeight: implicitHeight // the photos give way, not the text
         wrapMode: Text.Wrap
         font.pixelSize: 13
         color: root.fg
@@ -86,6 +87,9 @@ Item {
             text: root.proposal ? root.proposal.title : ""
             font.pixelSize: 15
             font.bold: true
+            // No title may push the photos or the buttons out of the dialog.
+            maximumLineCount: 4
+            elide: Text.ElideRight
         }
         Line {
             id: question
@@ -136,10 +140,14 @@ Item {
                         anchors.fill: parent
                         asynchronous: true
                         cache: false
-                        retainWhileLoading: true
                         fillMode: Image.PreserveAspectCrop
                         source: "image://chitra/thumb/" + encodeURIComponent(tile.modelData.key)
                                 + (tile.retry > 0 ? "?v=" + tile.retry : "")
+                        // Qt 6.8+; naming it as a property would keep older Qt from loading the sheet.
+                        Component.onCompleted: {
+                            if ("retainWhileLoading" in thumb)
+                                thumb["retainWhileLoading"] = true
+                        }
                         sourceSize: Qt.size(Math.ceil(width * Screen.devicePixelRatio), Math.ceil(height * Screen.devicePixelRatio))
                     }
                 }

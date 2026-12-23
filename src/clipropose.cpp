@@ -17,8 +17,6 @@
 #include <chrono>
 
 #include "albumproposal.h"
-#include "backend.h"
-#include "catalogquery.h"
 #include "singleinstance.h"
 
 namespace cli {
@@ -57,14 +55,10 @@ QJsonObject propose(const QString &title, const QStringList &ids, int timeoutSec
     const QString unavailable = QStringLiteral("unavailable"), noApp = QStringLiteral("no_app");
     if (!QDBusConnection::sessionBus().isConnected())
         return unanswered(unavailable, noApp, QStringLiteral("there is no session bus to reach Chitra on"));
-    if (!SingleInstance::isRunning()) {
-        const chitra::Backend::Options paths = chitra::Backend::defaultOptions();
-        QString error;
-        if (!chitra::query::Catalog(paths.dataDir, paths.cacheDir).open(&error))
-            return unanswered(unavailable, QStringLiteral("no_library"), error);
-        if (!startAndWait())
-            return unanswered(unavailable, noApp, QStringLiteral("could not start Chitra"));
-    }
+    // The app opens the catalog, not this command: after an update it migrates it first. It
+    // answers no_library when it can't.
+    if (!SingleInstance::isRunning() && !startAndWait())
+        return unanswered(unavailable, noApp, QStringLiteral("could not start Chitra"));
     note(QStringLiteral("waiting for your answer in the Chitra window"));
     QDBusPendingReply<QString> reply =
         SingleInstance::requestAlbum(title, ids, qEnvironmentVariable("XDG_ACTIVATION_TOKEN"));
@@ -77,9 +71,10 @@ QJsonObject propose(const QString &title, const QStringList &ids, int timeoutSec
             loop.exec();
         if (!reply.isFinished())
             return unanswered(QStringLiteral("unanswered"), {},
-                              QStringLiteral("no answer within %1 seconds. The question stays open in the Chitra window, "
-                                             "where the user can still create or cancel the album; proposing it again is "
-                                             "refused until then. `chitra albums` lists it once it exists")
+                              QStringLiteral("no outcome within %1 seconds. If the user hasn't answered, the question is still "
+                                             "open in the Chitra window and they can still create or cancel the album; if they "
+                                             "pressed Create, it is being created. Don't propose it again: `chitra albums` "
+                                             "lists it once it exists")
                                   .arg(timeoutSec));
     } else {
         reply.waitForFinished();
@@ -115,11 +110,11 @@ int runPropose(const QStringList &args) {
                 "for you to press Create or Cancel. Nothing is written to iCloud before Create.\n"
                 "`-` reads ids from standard input, one per line; at most %1 photos.\n"
                 "\n"
-                "With --timeout it stops waiting after that long. The question stays in the window, and you\n"
-                "can still answer it.\n"
+                "With --timeout it stops waiting after that long. Chitra carries on: a question you haven't\n"
+                "answered stays in the window, and an album you confirmed is still created.\n"
                 "\n"
                 "Only photos of the Personal Library can be added; others are skipped.\n"
-                "Exit code: 0 created, 3 cancelled, 4 no answer in time, 1 failed or unavailable,\n"
+                "Exit code: 0 created, 3 cancelled, 4 no outcome in time, 1 failed or unavailable,\n"
                 "2 a mistake in the arguments.")
                 .arg(AlbumProposal::kMaxPhotos));
         return 0;

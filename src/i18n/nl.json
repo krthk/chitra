@@ -552,6 +552,10 @@
     "other": "%Ln voorgestelde onderdelen kunnen niet worden toegevoegd en worden weggelaten."
   },
   "Create Album": "Maak album aan",
+  "Created “%1”, but iCloud didn’t confirm adding %Ln items. Check the album before trying again.": {
+    "one": "“%1” is aangemaakt, maar iCloud heeft het toevoegen van %Ln onderdeel niet bevestigd. Controleer het album voordat je het opnieuw probeert.",
+    "other": "“%1” is aangemaakt, maar iCloud heeft het toevoegen van %Ln onderdelen niet bevestigd. Controleer het album voordat je het opnieuw probeert."
+  },
   "Created “%1”, but %Ln items couldn’t be added.": {
     "one": "“%1” is aangemaakt, maar %Ln onderdeel kon niet worden toegevoegd.",
     "other": "“%1” is aangemaakt, maar %Ln onderdelen konden niet worden toegevoegd."

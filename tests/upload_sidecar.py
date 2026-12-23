@@ -136,6 +136,10 @@ for line in sys.stdin:
             mode_file.unlink()
             db.clear_icloud_library()
             emit({"event": "library_cleared"})
+        elif mode == "libraries_closed":  # canAlbums goes off, and may come back
+            emit({"event": "capabilities", "canUpload": enabled})
+        elif mode == "libraries_fail":  # as when discovery times out: still signed in
+            emit({"event": "libraries_failed"})
         elif mode == "exit":
             mode_file.unlink()
             sys.exit(3)

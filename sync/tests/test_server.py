@@ -2812,6 +2812,7 @@ class SyncProtocolV2Tests(unittest.TestCase):
             self._resume()
         self.assertEqual(self._events("auth_state")[-1]["state"], "authenticated")
         self.assertFalse(self._last_caps()["canAlbums"])
+        self.assertEqual(_parse_events(self.out)[-1], {"event": "libraries_failed"})
 
     def _discovery_that_waits(self, result: Any = None) -> tuple[threading.Event, threading.Event, list[Any]]:
         """A _discover_libraries that holds until released: (started, release, calls)."""

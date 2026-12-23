@@ -433,6 +433,9 @@
     "other": "提案された %Ln 項目は追加できないため除外されます。"
   },
   "Create Album": "アルバムを作成",
+  "Created “%1”, but iCloud didn’t confirm adding %Ln items. Check the album before trying again.": {
+    "other": "「%1」を作成しましたが、%Ln 項目の追加を iCloud で確認できませんでした。もう一度試す前にアルバムを確認してください。"
+  },
   "Created “%1”, but %Ln items couldn’t be added.": {
     "other": "「%1」を作成しましたが、%Ln 項目を追加できませんでした。"
   },

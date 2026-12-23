@@ -25,6 +25,7 @@ RETRYABLE_RECORD_ERRORS = frozenset({"THROTTLED", "TRY_AGAIN_LATER", "ZONE_BUSY"
 # nothing was written and nothing names a cause. Straight after an upload, a lone relation got
 # this where an earlier run got the busy 409 above (#274), so it is sent again the same way.
 ATOMIC_ERROR = "ATOMIC_ERROR"
+NOT_ACKNOWLEDGED = "NOT_ACKNOWLEDGED"  # ours: the answer has no record for this write
 ALBUM_ADD_BATCH = 100  # photos per add_batch_to_album request; CloudKit takes at most 200 records
 BUSY_BACKOFF_S = (0.5, 1.0, 2.0)  # the waits between tries; the last try's failure stands
 
@@ -257,7 +258,8 @@ def add_batch_to_album(library: Any, asset_ids: list[str], album_id: str, *, on_
                        authorize: Callable[[], bool] = lambda: True,
                        on_busy: Callable[[str], None] = lambda code: None) -> dict[str, str]:
     """``add_to_album`` for up to ``ALBUM_ADD_BATCH`` photos in one request; returns the error
-    code of each photo iCloud refused.
+    code of each photo that isn't confirmed: ``NOT_ACKNOWLEDGED`` for one an answer left out,
+    which iCloud may have taken, else iCloud's refusal.
 
     The same record per photo, in a batch that isn't atomic, so one refused photo doesn't
     keep the others out. ``on_added`` hears the photos iCloud confirmed after every request:
@@ -272,7 +274,7 @@ def add_batch_to_album(library: Any, asset_ids: list[str], album_id: str, *, on_
         if not authorize():
             raise ValueError("iCloud writes unavailable")
         operations = [album_relation(library, asset_id, album_id) for asset_id in pending.values()]
-        busy = ""
+        busy = whole = ""  # whole: every photo's, when the request was turned down as one
         try:
             response = library._client.modify(operations=operations, zone_id=zone, atomic=False)
             answers = {str(getattr(r, "recordName", None)): "" for r in response.records}
@@ -285,10 +287,10 @@ def add_batch_to_album(library: Any, asset_ids: list[str], album_id: str, *, on_
                 code = busy_code(exc)
                 if code is None or delay is None:
                     raise
-                busy = code
+                busy = whole = code
         added, again = [], {}
         for name, asset_id in pending.items():
-            code = answers.get(name, busy or "NOT_ACKNOWLEDGED")
+            code = answers.get(name, whole or NOT_ACKNOWLEDGED)
             if code in ("", "CONFLICT", "SERVER_RECORD_CHANGED"):  # a conflict: it was in the album
                 added.append(asset_id)
             elif delay is not None and (code in RETRYABLE_RECORD_ERRORS or code == ATOMIC_ERROR):

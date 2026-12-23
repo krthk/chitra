@@ -378,14 +378,16 @@ The sheet opens on the photos: the arrow keys and the wheel look through them, a
 reaches the buttons. A new album is the only thing that can be proposed; there is no command
 that adds to an existing album, or that favorites, hides or deletes photos.
 
-- At most 500 photos and a title of at most 255 characters. `-` reads ids from standard input.
+- At most 500 photos and a one-line title of at most 255 characters. `-` reads ids from standard input.
 - Only photos of your Personal Library can be added. Photos in the Shared Library or a Shared
   Album and unknown, hidden or deleted ids are left out and reported.
   If none is left, nothing is shown.
-- It needs iCloud writes turned on and a signed-in, online Chitra.
+- It needs iCloud writes turned on and a signed-in, online Chitra. If the connection fails
+  while Chitra asks, the sheet closes and nothing is written.
 - One proposal at a time: a second one is refused while the first is open.
-- `--timeout <seconds>` stops waiting after that long. That, or stopping the command
-  (`Ctrl+C`), doesn't close the sheet; you can still answer it.
+- `--timeout <seconds>` stops waiting after that long, also while the album is being created.
+  That, or stopping the command (`Ctrl+C`), doesn't stop Chitra: you can still answer the
+  sheet, and an album you confirmed is still created.
 
 `--json` prints `{"outcome", "title", "requested", "added", "skipped": [{"id", "reason"}]}`,
 with `album_id` once the album exists, and `reason` (a code) and `message` when there is more
@@ -393,9 +395,9 @@ to say:
 
 | `outcome` | Exit code | `reason` |
 |---|---|---|
-| `created` | 0 | `incomplete` when iCloud didn't take every photo; `skipped` lists them |
+| `created` | 0 | `incomplete` when some photos weren't added, `unconfirmed` when iCloud didn't say whether some were (they may be in the album: check it before trying again); `skipped` lists them, each with its reason |
 | `cancelled` | 3 | `closed` when Chitra quit before an answer |
-| `unanswered` | 4 | — (`--timeout` ran out; the sheet is still open, and `skipped` isn't known yet) |
+| `unanswered` | 4 | — (`--timeout` ran out: the sheet is still open, or you pressed Create and the album is still being created; `added` and `skipped` aren't known yet) |
 | `failed` | 1 | why iCloud didn't create it, or `interrupted` when Chitra ended while creating it: check whether the album exists |
 | `unavailable` | 1 | `busy`, `writes_off`, `not_connected`, `no_photos`, `invalid`, `no_app`, `no_library` |
 

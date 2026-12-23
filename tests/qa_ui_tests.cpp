@@ -5733,7 +5733,7 @@ for line in sys.stdin:
         auto *titleLabel = named(ui.root, "albumProposalTitle");
         QCOMPARE(titleLabel->property("text").toString(), title);
         QCOMPARE(titleLabel->property("textFormat").toInt(), int(Qt::PlainText));
-        QVERIFY(!titleLabel->property("truncated").toBool());
+        QTRY_VERIFY(!titleLabel->property("truncated").toBool()); // once laid out
         QVERIFY(named(ui.root, "albumProposalLeftOut")->isVisible());
         QVERIFY(!named(ui.root, "albumProposalBlocked")->isVisible());
         settle(ui.window);
@@ -5821,19 +5821,80 @@ for line in sys.stdin:
         QCOMPARE(ui.backend->activeView(), QString("all"));
         QTRY_VERIFY(ui.hasVisibleLibraryFocus());
 
-        // The session is lost while it asks: Create turns off and the sheet says why.
+        // The libraries close while it asks: Create turns off until they are back, and the sheet
+        // says why. When they can't be opened it goes away, and gives the keys back.
         propose("Peaks", {"p1"});
         QTRY_VERIFY(dialog->property("opened").toBool());
         QVERIFY(named(ui.root, "albumProposalCreateButton")->isEnabled());
-        ui.backend->signOut();
+        const auto setMode = [&](const QByteArray &mode) {
+            QFile file(ui.dir.filePath("upload.mode"));
+            return file.open(QIODevice::WriteOnly) && file.write(mode) == mode.size();
+        };
+        QVERIFY(setMode("libraries_closed"));
+        ui.backend->refreshNow();
         QTRY_VERIFY(!ui.backend->canAlbums());
         QTRY_VERIFY(!named(ui.root, "albumProposalCreateButton")->isEnabled());
         QVERIFY(named(ui.root, "albumProposalBlocked")->isVisible());
         QVERIFY(ui.snapshot("blocked"));
-        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(setMode("libraries_fail"));
+        ui.backend->refreshNow();
         QTRY_VERIFY(!dialog->property("visible").toBool());
+        QCOMPARE(outcomes.last(), QString("unavailable"));
+        QTRY_VERIFY(ui.hasVisibleLibraryFocus());
         QCOMPARE(commands().size(), 2);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Nothing in a title may displace the photos or the buttons, at the smallest window.
+    void albumProposalTitleCannotDisplaceTheButtons() {
+        UiHarness ui;
+        const QString script = ui.dir.filePath("upload.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        QVERIFY(ui.init("album-proposal-title", "en", false, [](const QString &dataDir, const QString &) {
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open() || !db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}))
+                return false;
+            QVector<chitra::LightAsset> photos;
+            for (int i = 0; i < 12; ++i) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = QStringLiteral("p%1").arg(i);
+                a.localDay = 20261115;
+                a.captureEpochMs = 1794744000000LL - i * 1000;
+                a.width = a.height = 96;
+                photos.push_back(a);
+            }
+            return fixtures::seedAssets(db, "icloud", photos);
+        }, script, true));
+        ui.window->resize(720, 480);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(720, 480));
+        QTRY_VERIFY(ui.backend->canAlbums());
+        auto *dialog = ui.window->findChild<QObject *>("albumProposalDialog");
+        QStringList ids{"nope"};
+        for (int i = 0; i < 12; ++i)
+            ids << QStringLiteral("p%1").arg(i);
+        // As wide as 255 characters get.
+        ui.backend->albumProposal()->propose(QString(255, QChar(0x9F98)), ids, {}, [](const QString &) {});
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        settle(ui.window);
+        const auto sceneRect = [](QQuickItem *item) { return item->mapRectToScene(QRectF(0, 0, item->width(), item->height())); };
+        const QRectF frame = sceneRect(qvariant_cast<QQuickItem *>(dialog->property("background")));
+        QVERIFY(QRectF(0, 0, 720, 480).contains(frame));
+        auto *title = named(ui.root, "albumProposalTitle");
+        QVERIFY2(title->property("lineCount").toInt() <= 4, qPrintable(QString::number(title->property("lineCount").toInt())));
+        QRectF above;
+        for (const char *name : {"albumProposalTitle", "albumProposalText", "albumProposalPhotos", "albumProposalLeftOut",
+                                 "albumProposalCreateButton"}) {
+            const QRectF rect = sceneRect(named(ui.root, name));
+            QVERIFY2(frame.contains(rect) && rect.height() > 10, name);
+            QVERIFY2(above.isNull() || rect.top() >= above.bottom() - 0.5, name);
+            above = rect;
+        }
+        QVERIFY(sceneRect(named(ui.root, "albumProposalPhotos")).height() >= 59);
+        QVERIFY(ui.snapshot("open"));
+        ui.backend->albumProposal()->cancel();
     }
 
     void uploadDropWithWritesOffSaysWhyAndSendsNothing() {

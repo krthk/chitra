@@ -1475,6 +1475,47 @@ QStringList cliGroups(const QJsonObject &result) {
 
 } // namespace
 
+// A backend whose sidecar is upload_sidecar.py, with photos P1 and P2 to propose.
+struct ProposalRig {
+    QTemporaryDir dir;
+    chitra::Backend::Options opts;
+    std::unique_ptr<chitra::Backend> backend;
+    QList<QJsonObject> answers;
+
+    bool start(const QByteArray &mode) {
+        opts = backendOptions(dir);
+        if (!QDir().mkpath(opts.dataDir))
+            return false;
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db"), script = dir.filePath("upload.py");
+        {
+            chitra::CatalogDb db(dbPath);
+            if (!db.open())
+                return false;
+        }
+        qputenv("CHITRA_TEST_SYNC_SRC",
+                QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        opts.autoStartICloud = true;
+        opts.syncExecutable = script;
+        if (!execSql(dbPath, "INSERT INTO sources (source_id, kind, label) VALUES ('icloud', 'icloud', 'iCloud Photos');"
+                             "INSERT INTO assets (source_id, asset_id, master_id, zone_name, capture_epoch_ms, local_day)"
+                             " VALUES ('icloud', 'P1', 'P1', 'PrimarySync', 1757678400000, 20250912),"
+                             " ('icloud', 'P2', 'P2', 'PrimarySync', 1757678300000, 20250912);")
+            || !QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script)
+            || !QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner)
+            || !writeConfig(opts, "[icloud]\nwrites = true\n") || !setMode(mode))
+            return false;
+        backend = std::make_unique<chitra::Backend>(opts, new FakeFilePicker);
+        return true;
+    }
+    bool setMode(const QByteArray &mode) { return write(dir.filePath("upload.mode"), mode); }
+    void propose() {
+        backend->albumProposal()->propose("Trip", {"P1", "P2"}, {}, [this](const QString &json) {
+            answers << QJsonDocument::fromJson(json.toUtf8()).object();
+        });
+    }
+    QString last(const char *key) const { return answers.isEmpty() ? QString() : answers.last().value(QLatin1String(key)).toString(); }
+};
+
 class ChitraTests : public QObject {
     Q_OBJECT
 
@@ -11520,7 +11561,7 @@ private slots:
         QTRY_COMPARE(answers.size(), 11);
         QCOMPARE(outcome(), QString("created"));
         QCOMPARE(answers.last().value("added").toInt(), 0);
-        QCOMPARE(skipped(), QStringList{"P1: iCloud didn't confirm it"});
+        QCOMPARE(skipped(), QStringList{"P1: not confirmed by iCloud: it may be in the album"});
         QCOMPARE(commands().size(), 7);
 
         // Offline now: refused, with the reason.
@@ -11546,6 +11587,59 @@ private slots:
         QCOMPARE(outcome(), QString("cancelled"));
         QCOMPARE(answers.last().value("reason").toString(), QString("closed"));
         QCOMPARE(commands().size(), 7);
+    }
+
+    // The session stays signed in when its libraries can't be opened. The sheet must not wait for
+    // that for good: it covers what could try again.
+    void albumProposalEndsWhenTheLibrariesCannotBeOpened() {
+        ProposalRig rig;
+        QVERIFY(rig.start("no_albums"));
+        QTRY_COMPARE(rig.backend->authState(), QString("authenticated"));
+        rig.propose();
+        QTRY_VERIFY(rig.backend->albumProposal()->asking());
+        QCOMPARE(rig.backend->albumProposal()->blocked(), QString("Connecting to iCloud…"));
+        QVERIFY(rig.setMode("libraries_fail"));
+        rig.backend->refreshNow();
+        QTRY_COMPARE(rig.answers.size(), 1);
+        QCOMPARE(rig.last("outcome"), QString("unavailable"));
+        QCOMPARE(rig.last("reason"), QString("not_connected"));
+        QVERIFY(!rig.backend->albumProposal()->asking());
+        QVERIFY(rig.backend->errorMessage().contains("isn’t connected"));
+        QCOMPARE(rig.backend->authState(), QString("authenticated"));
+        // And the next one doesn't open a sheet that can only wait.
+        rig.propose();
+        QCOMPARE(rig.answers.size(), 2);
+        QCOMPARE(rig.last("reason"), QString("not_connected"));
+        QVERIFY(!QFile::exists(rig.dir.filePath("upload.commands")));
+    }
+
+    // Photos whose write was cut off may be in the album: that isn't "couldn't be added".
+    void albumProposalTellsUnconfirmedPhotosFromRefusedOnes() {
+        ProposalRig rig;
+        QVERIFY(rig.start("add_exits"));
+        QTRY_VERIFY(rig.backend->canAlbums());
+        rig.propose();
+        QTRY_VERIFY(rig.backend->albumProposal()->asking());
+        QStringList said;
+        connect(rig.backend.get(), &chitra::Backend::noticeChanged, this, [&] { said << rig.backend->errorMessage(); });
+        rig.backend->albumProposal()->create();
+        QTRY_COMPARE(rig.answers.size(), 1);
+        QCOMPARE(rig.last("outcome"), QString("created"));
+        QCOMPARE(rig.last("reason"), QString("unconfirmed"));
+        QVERIFY2(rig.last("message").contains("may be in it too"), qPrintable(rig.last("message")));
+        for (const QJsonValue &photo : rig.answers.last().value("skipped").toArray())
+            QCOMPARE(photo.toObject().value("reason").toString(), QString("not confirmed by iCloud: it may be in the album"));
+        QCOMPARE(rig.answers.last().value("skipped").toArray().size(), 2);
+        QVERIFY2(said.contains("Created “Trip”, but iCloud didn’t confirm adding 2 items. Check the album before trying again."),
+                 qPrintable(said.join('|')));
+    }
+
+    void albumTitlesAreOneLine() {
+        for (const char16_t c : {u'\n', u'\r', u'\t', u'\v', u'\f', u'\x1b', u'\x7f', u'\x85', u'\x9b', u'\u2028', u'\u2029'})
+            QVERIFY2(!chitra::AlbumProposal::titleProblem(QStringLiteral("a") + QChar(c) + QStringLiteral("b")).isEmpty(),
+                     qPrintable(QString::number(c, 16)));
+        for (const char16_t *title : {u"Alps & <b>", u"夏の旅", u"رحلة", u"Zoë’s 🎂", u"a\u00a0b"})
+            QCOMPARE(chitra::AlbumProposal::titleProblem(QString::fromUtf16(title)), QString());
     }
 
     void albumProposalWithWritesOffIsRefused() {

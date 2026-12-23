@@ -39,7 +39,7 @@ public:
     struct Hooks {
         std::function<bool()> canAlbums;     // the sidecar's canAlbums, right now
         std::function<bool()> writesEnabled; // the icloud.writes switch
-        std::function<bool()> connecting;    // canAlbums may still turn on by itself
+        std::function<bool()> connecting;    // under way, so canAlbums may still turn on
         std::function<void(const QString &)> notice;
         std::function<void(const QString &)> error;
     };
@@ -59,6 +59,10 @@ public:
     QVariantList photos() const { return m_photos; }
     int leftOut() const { return m_leftOut; }
     QString blocked() const;
+
+    // Whether iCloud can be written to, or is about to be, may have changed. When it can't, the
+    // proposal ends: the sheet covers what could reconnect (R, Sign In).
+    void connectionChanged();
 
     // Shows the sheet, or answers at once with why not.
     void propose(const QString &title, const QStringList &assetIds, const QString &activationToken,
@@ -80,6 +84,7 @@ private:
     void onCreated(int requestId, bool ok, const QString &albumId, const QString &code);
     void onAdded(int requestId, const QStringList &added, const QMap<QString, QString> &failed);
     void interrupted();
+    bool unreachable() const { return !m_hooks.canAlbums() && !m_hooks.connecting(); }
     void skip(const QString &assetId, const QString &reason);
     void finish(const QString &outcome, const QString &reason = {}, const QString &message = {});
 

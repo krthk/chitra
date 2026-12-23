@@ -432,6 +432,10 @@
     "other": "%Ln proposed items can’t be added and are left out."
   },
   "Create Album": "Create Album",
+  "Created “%1”, but iCloud didn’t confirm adding %Ln items. Check the album before trying again.": {
+    "one": "Created “%1”, but iCloud didn’t confirm adding %Ln item. Check the album before trying again.",
+    "other": "Created “%1”, but iCloud didn’t confirm adding %Ln items. Check the album before trying again."
+  },
   "Created “%1”, but %Ln items couldn’t be added.": {
     "one": "Created “%1”, but %Ln item couldn’t be added.",
     "other": "Created “%1”, but %Ln items couldn’t be added."

@@ -19,6 +19,7 @@
 
 #include "backend.h"
 #include "fixture_assets.h"
+#include "schemamigrations.h"
 #include "singleinstance.h"
 
 #include <pwd.h>
@@ -85,7 +86,7 @@ class SingleInstanceTests : public QObject {
         QFile sidecar(sidecarPath());
         return sidecar.open(QIODevice::WriteOnly)
             && sidecar.write("#!/usr/bin/env python3\n"
-                             "import json, os, sys\n"
+                             "import json, os, sys, time\n"
                              "cache = os.path.join(os.environ['XDG_CACHE_HOME'], 'chitra')\n"
                              "def emit(**obj):\n"
                              "    print(json.dumps(obj), flush=True)\n"
@@ -100,6 +101,9 @@ class SingleInstanceTests : public QObject {
                              "    elif cmd in ('album_create', 'album_add'):\n"
                              "        with open(os.path.join(os.environ['XDG_DATA_HOME'], 'album-commands'), 'a') as f:\n"
                              "            f.write(' '.join([cmd, msg.get('title') or ' '.join(msg['asset_ids'])]) + '\\n')\n"
+                             "        while msg.get('title') == 'Slow' and not os.path.exists(\n"
+                             "                os.path.join(os.environ['XDG_DATA_HOME'], 'album-release')):\n"
+                             "            time.sleep(0.02)\n"
                              "        if cmd == 'album_create':\n"
                              "            emit(event='album_created', id=msg['id'], ok=True, album_id='ALBUM')\n"
                              "        else:\n"
@@ -769,6 +773,74 @@ private slots:
         QCOMPARE(process->exitCode(), 1);
         const QJsonObject result = QJsonDocument::fromJson(process->readAllStandardOutput()).object();
         QCOMPARE(result.value("reason").toString(), QString("no_library"));
+    }
+
+    // --timeout also covers the write after Create: what it says must be true then too.
+    void proposeTimesOutWhileTheAlbumIsCreated() {
+        QVERIFY(QFile::exists(sidecarPath()) || makeLibrary());
+        QFile::remove(m_dataHome.filePath("album-commands"));
+        QFile::remove(m_dataHome.filePath("album-release"));
+        SingleInstance running;
+        QVERIFY(running.claim());
+        chitra::Backend::Options options = chitra::Backend::defaultOptions();
+        options.sessionDir = m_dataHome.filePath("session");
+        options.syncExecutable = sidecarPath();
+        options.autoStartICloud = true;
+        chitra::Backend backend(options);
+        backend.serve(&running);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.canAlbums(), 15000);
+        auto process = chitraCli({"propose", "album", "Slow", "ok", "--timeout", "2", "--json"});
+        QTRY_VERIFY_WITH_TIMEOUT(backend.albumProposal()->asking(), 15000);
+        backend.albumProposal()->create();
+        QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 15000);
+        QCOMPARE(process->exitCode(), 4);
+        const QJsonObject result = QJsonDocument::fromJson(process->readAllStandardOutput()).object();
+        QCOMPARE(result.value("outcome").toString(), QString("unanswered"));
+        QVERIFY2(result.value("message").toString().contains("if they pressed Create, it is being created"),
+                 qPrintable(result.value("message").toString()));
+        QFile release(m_dataHome.filePath("album-release"));
+        QVERIFY(release.open(QIODevice::WriteOnly));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.noticeMessage(), QString("Created “Slow” with 1 items."), 15000);
+    }
+
+    // The first start after an update migrates the catalog: `propose` leaves that to the app it
+    // starts, instead of refusing a library only this version can't read yet.
+    void proposeStartsTheAppOnACatalogToMigrate() {
+        QVERIFY(QFile::exists(sidecarPath()) || makeLibrary());
+        QTemporaryDir home;
+        QVERIFY(QDir().mkpath(home.filePath("chitra")));
+        const QString path = home.filePath("chitra/catalog.db");
+        QVector<chitra::MigrationStep> steps = chitra::SchemaMigrations::load(chitra::SchemaMigrations::defaultDirectory());
+        const int current = steps.last().version;
+        steps.removeLast();
+        sqlite3 *raw = nullptr;
+        QCOMPARE(sqlite3_open(path.toUtf8().constData(), &raw), SQLITE_OK);
+        const auto migrated = chitra::SchemaMigrations::migrate(raw, path, steps);
+        QVERIFY2(migrated.status == chitra::MigrationOutcome::Status::Migrated, qPrintable(migrated.error));
+        QCOMPARE(sqlite3_exec(raw, "INSERT INTO sources (source_id, kind, label) VALUES ('icloud', 'icloud', 'iCloud Photos');"
+                                   "INSERT INTO assets (source_id, asset_id, master_id, zone_name, capture_epoch_ms, local_day)"
+                                   " VALUES ('icloud', 'old', 'old', 'PrimarySync', 1783641600000, 20260710);",
+                              nullptr, nullptr, nullptr), SQLITE_OK);
+        QCOMPARE(sqlite3_close(raw), SQLITE_OK);
+
+        const QByteArray savedOffline = qgetenv("CHITRA_OFFLINE"); // bin/test and the QA runner set it
+        qputenv("CHITRA_OFFLINE", "0");
+        qputenv("XDG_DATA_HOME", home.path().toUtf8());
+        qputenv("OMARCHY_LOOK_SCREENSHOT", home.filePath("shot.png").toUtf8()); // and it quits
+        qputenv("CHITRA_SYNC_BIN", sidecarPath().toUtf8());
+        auto process = chitraCli({"propose", "album", "Alps", "old", "--json"});
+        const bool finished = process->waitForFinished(45000);
+        qunsetenv("OMARCHY_LOOK_SCREENSHOT");
+        qunsetenv("CHITRA_SYNC_BIN");
+        qputenv("XDG_DATA_HOME", m_dataHome.path().toUtf8());
+        savedOffline.isNull() ? qunsetenv("CHITRA_OFFLINE") : qputenv("CHITRA_OFFLINE", savedOffline);
+        QVERIFY(finished);
+        const QByteArray output = process->readAllStandardOutput();
+        QVERIFY2(process->exitCode() == 3, output); // it asked, and quit without an answer
+        chitra::CatalogDb db(path);
+        QString error;
+        QVERIFY2(db.openReadOnly(&error), qPrintable(error)); // which refuses any schema but the current
+        QVERIFY(current > steps.last().version);
     }
 
     // With no app running, `propose` starts one. It asks, and quits here without an answer (the

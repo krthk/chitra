@@ -552,6 +552,10 @@
     "other": "%Ln vorgeschlagene Objekte können nicht hinzugefügt werden und werden ausgelassen."
   },
   "Create Album": "Album erstellen",
+  "Created “%1”, but iCloud didn’t confirm adding %Ln items. Check the album before trying again.": {
+    "one": "„%1“ wurde erstellt, aber iCloud hat das Hinzufügen von %Ln Objekt nicht bestätigt. Prüfe das Album, bevor du es erneut versuchst.",
+    "other": "„%1“ wurde erstellt, aber iCloud hat das Hinzufügen von %Ln Objekten nicht bestätigt. Prüfe das Album, bevor du es erneut versuchst."
+  },
   "Created “%1”, but %Ln items couldn’t be added.": {
     "one": "„%1“ wurde erstellt, aber %Ln Objekt konnte nicht hinzugefügt werden.",
     "other": "„%1“ wurde erstellt, aber %Ln Objekte konnten nicht hinzugefügt werden."

@@ -1690,12 +1690,13 @@ class SyncDatabase:
                             [(album_id, asset_id, now_ms) for asset_id in asset_ids])
 
     def personal_assets(self, asset_ids: Iterable[str]) -> set[str]:
-        """Those of these photos that a user album can take: live, not hidden, in the Personal
-        library (Shared Library photos live in another zone, Shared Albums' in another source)."""
+        """Those of these photos that a user album can take: live, not hidden, not reported
+        deleted (a deletion waits in pending_deletions first), in the Personal library (Shared Library photos live in another zone, Shared Albums' in another source)."""
         with self._lock:
             return {asset_id for asset_id in asset_ids if self._conn.execute(
                 "SELECT 1 FROM assets WHERE source_id = 'icloud' AND asset_id = ? AND zone_name = 'PrimarySync'"
-                " AND is_deleted = 0 AND is_hidden = 0", (asset_id,)).fetchone()}
+                " AND is_deleted = 0 AND is_hidden = 0 AND NOT EXISTS (SELECT 1 FROM pending_deletions p"
+                " WHERE p.source_id = 'icloud' AND p.asset_id = assets.asset_id)", (asset_id,)).fetchone()}
 
     def members_awaiting_listing(self) -> list[tuple[str, str]]:
         """(album, asset) of each photo Chitra added that no listing has shown yet. Deleted photos

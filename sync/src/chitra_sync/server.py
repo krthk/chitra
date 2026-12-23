@@ -75,7 +75,7 @@ from .redact import redact_email, redact_text
 from .sessionguard import SessionGuard
 from .uploads import PERSONAL_ZONE, Uploader
 from .writes import (
-    ALBUM_ADD_BATCH, RETRYABLE_RECORD_ERRORS, add_batch_to_album, album_title_ok, busy_code, create_album,
+    ALBUM_ADD_BATCH, NOT_ACKNOWLEDGED, RETRYABLE_RECORD_ERRORS, add_batch_to_album, album_title_ok, busy_code, create_album,
     delete_asset, set_favorite,
 )
 
@@ -2271,6 +2271,8 @@ class SyncServer:
         except Exception as exc:
             with self._state_lock:
                 replaced = self._api is not api
+                if not replaced:  # under the lock: never after a newer session's "authenticated"
+                    self._emit({"event": "libraries_failed"})
             if replaced:  # an old session's failure: discover again, for the session now open
                 return None
             exc.chitra_session = (api, guard)  # type: ignore[attr-defined]  # whose failure it is
@@ -2280,8 +2282,11 @@ class SyncServer:
                 return None
             self._libraries = cloudkit_libs
             self._shared_stream_lib = shared_stream
-        if self.capabilities() != before:  # the libraries decide canAlbums
+        caps = self.capabilities()
+        if caps != before:  # the libraries decide canAlbums
             self._emit_capabilities()
+        if self._icloud_writes and self._auth_ready.is_set() and not caps["canAlbums"]:
+            self._emit({"event": "libraries_failed"})  # e.g. only the shared ones opened
         return dict(cloudkit_libs), shared_stream, (api, guard)
 
     def _get_shared_stream_library(self) -> Any | None:
@@ -2564,8 +2569,8 @@ class SyncServer:
         """Put photos of the Personal library in one of its albums, a batch at a time.
 
         Every photo ends in ``added`` (iCloud confirmed it, and it is in the catalog) or in
-        ``failed``. The first request that fails as a whole ends the run: nothing that iCloud
-        may have taken is sent again, and the rest is left out.
+        ``failed``. The first request that fails as a whole, or whose answer leaves a photo out,
+        ends the run: nothing that iCloud may have taken is sent again, and the rest is left out.
         """
         album_id = reply["album_id"]
         added: list[str] = []
@@ -2592,8 +2597,11 @@ class SyncServer:
                     and not self._stop_event.is_set(),
                     on_busy=lambda code: self._log(f"Album add: iCloud was busy ({code}); sending again shortly"))
                 if refused:
-                    self._log(f"Album add: iCloud refused {len(refused)} photos: {', '.join(sorted(set(refused.values())))}")
-                failed.update(dict.fromkeys(refused, "refused"))
+                    self._log(f"Album add: iCloud didn't take {len(refused)} photos: {', '.join(sorted(set(refused.values())))}")
+                failed.update({i: "not_confirmed" if code == NOT_ACKNOWLEDGED else "refused"
+                               for i, code in refused.items()})
+                if NOT_ACKNOWLEDGED in refused.values():
+                    break
         except Exception as exc:
             self._report_refused(session, exc)
             self._log(f"Album add stopped: {exc}")

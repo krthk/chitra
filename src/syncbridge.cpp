@@ -467,6 +467,12 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
         return;
     }
 
+    if (event == QLatin1String("libraries_failed")) {
+        m_librariesOpening = false;
+        emit capabilitiesChanged();
+        return;
+    }
+
     if (event == QLatin1String("favorite_result")) {
         if (!m_favoriteRequest || obj.value(QStringLiteral("id")).toInt(-1) != m_favoriteRequest)
             return;
@@ -540,6 +546,7 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
             finishFavorite(false);
             finishDelete(false);
         }
+        m_librariesOpening = m_authState == QLatin1String("authenticated");
         emit authRequired(m_authState, m_authHint);
         // Paused, the sidecar opens the libraries after signing in by itself.
         if (m_authState == QLatin1String("authenticated") && !m_syncPaused)

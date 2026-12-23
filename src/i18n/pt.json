@@ -595,6 +595,11 @@
     "other": "%Ln elementos propostos não podem ser adicionados e ficam de fora."
   },
   "Create Album": "Criar álbum",
+  "Created “%1”, but iCloud didn’t confirm adding %Ln items. Check the album before trying again.": {
+    "one": "“%1” foi criado, mas o iCloud não confirmou a adição de %Ln elemento. Verifique o álbum antes de tentar novamente.",
+    "many": "“%1” foi criado, mas o iCloud não confirmou a adição de %Ln elementos. Verifique o álbum antes de tentar novamente.",
+    "other": "“%1” foi criado, mas o iCloud não confirmou a adição de %Ln elementos. Verifique o álbum antes de tentar novamente."
+  },
   "Created “%1”, but %Ln items couldn’t be added.": {
     "one": "“%1” foi criado, mas não foi possível adicionar %Ln elemento.",
     "many": "“%1” foi criado, mas não foi possível adicionar %Ln elementos.",

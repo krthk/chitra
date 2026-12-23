@@ -438,6 +438,10 @@
     "other": "%Ln foreslåede emner kan ikke tilføjes og udelades."
   },
   "Create Album": "Opret album",
+  "Created “%1”, but iCloud didn’t confirm adding %Ln items. Check the album before trying again.": {
+    "one": "“%1” blev oprettet, men iCloud bekræftede ikke tilføjelsen af %Ln emne. Tjek albummet, før du prøver igen.",
+    "other": "“%1” blev oprettet, men iCloud bekræftede ikke tilføjelsen af %Ln emner. Tjek albummet, før du prøver igen."
+  },
   "Created “%1”, but %Ln items couldn’t be added.": {
     "one": "“%1” blev oprettet, men %Ln emne kunne ikke tilføjes.",
     "other": "“%1” blev oprettet, men %Ln emner kunne ikke tilføjes."

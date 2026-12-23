@@ -56,6 +56,9 @@ public:
     QString authHint() const { return m_authHint; }
     QString appleId() const { return m_appleId; }
     SyncCapabilities capabilities() const { return m_capabilities; }
+    // Signed in, and the sidecar hasn't said that opening the libraries failed (canAlbums waits
+    // for them). False once it failed, although a later sync may still open them.
+    bool librariesOpening() const { return m_librariesOpening; }
 
     // Translates structured sidecar auth hint / error codes, falling back to the raw text.
     static QString localizedAuthHint(const QString &hintCode, const QString &fallback);
@@ -184,6 +187,7 @@ private:
     bool m_icloudWrites = false;
     bool m_syncPaused = false;
     SyncCapabilities m_capabilities;
+    bool m_librariesOpening = false;
 };
 
 } // namespace chitra
