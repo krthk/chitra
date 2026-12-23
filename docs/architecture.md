@@ -606,7 +606,7 @@ stored members kept. A zone delta sets it, before its token is saved, on the alb
 names: a changed `CPLAlbum`, or the album in a relation's name (`<item>-IN-<album>`), since
 a photo joining or leaving an album does not touch the album's record. New and
 returning albums start with it. It is set on every album when changes may have been
-missed or can't be placed: a crawl that takes a new token, a relation whose name can't be
+missed or can't be placed: a crawl that takes a new token, a changed relation whose name can't be
 read, a photo that is live again after being deleted or hidden (listings leave such
 photos out, and its return changes no album; this alone doesn't start a pass), and once by
 the upgrade. An album is the unit: one that is interrupted is read again from its first page.

@@ -1151,11 +1151,12 @@ class SyncDatabase:
         sync_tag: str | None = None,
         fallback_rows: list[AlbumMemberRow] | None = None,
     ) -> str:
+        # CROSS JOIN pins the order in both queries, as in get_album_counts.
         cnt_row = cur.execute(
             """
             SELECT COUNT(*)
             FROM album_assets aa
-            JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id
+            CROSS JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id
             WHERE aa.source_id = ? AND aa.album_id = ?
               AND a.is_deleted = 0 AND a.is_hidden = 0
             """,
@@ -1171,7 +1172,7 @@ class SyncDatabase:
                 """
                 SELECT aa.asset_id
                 FROM album_assets aa
-                JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id
+                CROSS JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id
                 WHERE aa.source_id = ? AND aa.album_id = ?
                   AND a.is_deleted = 0 AND a.is_hidden = 0
                 ORDER BY aa.is_key_asset DESC, a.capture_epoch_ms DESC, aa.position DESC, aa.asset_id DESC
@@ -1200,8 +1201,8 @@ class SyncDatabase:
             cur.execute(
                 """
                 UPDATE albums
-                SET cover_asset_id = ?, item_count = ?
-                WHERE source_id = ? AND album_id = ?
+                SET cover_asset_id = ?1, item_count = ?2
+                WHERE source_id = ?3 AND album_id = ?4 AND (cover_asset_id IS NOT ?1 OR item_count IS NOT ?2)
                 """,
                 (resolved_cover, visible_count, source_id, album_id),
             )
@@ -1333,23 +1334,27 @@ class SyncDatabase:
     def refresh_album_summaries(
         self, source_id: str, album_ids: Iterable[str] | None = None
     ) -> tuple[int, dict[str, str]]:
-        """Recompute item_count and cover_asset_id for active non-folder albums."""
+        """Recompute item_count and cover_asset_id for active non-folder albums, each in its own
+        short transaction. Returns how many changed, and every cover."""
         covers: dict[str, str] = {}
-        with self._write() as cur:
-            before = self._conn.total_changes
-            if album_ids is None:
-                rows = cur.execute(
+        changed = 0
+        if album_ids is None:
+            with self._lock:
+                rows = self._conn.execute(
                     "SELECT album_id FROM albums WHERE source_id = ? AND is_deleted = 0 AND kind != 'folder'",
                     (source_id,),
                 ).fetchall()
-                targets = [str(r[0]) for r in rows]
-            else:
-                targets = list(dict.fromkeys(a for a in album_ids if a))
-            for alb_id in targets:
+            targets = [str(r[0]) for r in rows]
+        else:
+            targets = list(dict.fromkeys(a for a in album_ids if a))
+        for alb_id in targets:
+            with self._write() as cur:
+                before = self._conn.total_changes
                 cov = self._refresh_one_album_summary_locked(cur, source_id, alb_id)
-                if cov:
-                    covers[alb_id] = cov
-            changed = self._conn.total_changes - before
+                changed += self._conn.total_changes - before
+            if cov:
+                covers[alb_id] = cov
+            self.pace_bulk_write()
         return changed, covers
 
     # ------------------------------------------------------------------

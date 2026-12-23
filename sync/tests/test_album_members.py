@@ -215,6 +215,24 @@ class AlbumMembersTests(unittest.TestCase):
         self.assertEqual(self.sql("SELECT cover_asset_id, item_count FROM albums WHERE album_id = 'AL1'"),
                          [(self.zone.asset_name(8), 9)])
 
+    def test_refreshing_albums_locks_the_catalog_for_one_album_at_a_time(self) -> None:
+        self.sync()
+        db = self.srv.db
+        self.sql("UPDATE albums SET item_count = 0 WHERE album_id = 'AL1'")
+        db.reset_txn_stats()
+        statements: list[str] = []
+        db._conn.set_trace_callback(statements.append)
+        self.addCleanup(db._conn.set_trace_callback, None)
+        self.assertEqual(db.refresh_album_summaries("icloud", ALBUMS)[0], 1)  # only what was wrong
+        db._conn.set_trace_callback(None)
+        self.assertEqual(db.txn_stats()["count"], len(ALBUMS))
+        # Each photo by its key: without statistics SQLite reads every live photo per album instead.
+        joins = [s for s in statements if "album_assets aa" in s]
+        self.assertEqual(len(joins), 2 * len(ALBUMS))
+        for join in joins[:2]:
+            plan = [row[3] for row in db._conn.execute("EXPLAIN QUERY PLAN " + join)]
+            self.assertTrue(any("SEARCH a " in step and "asset_id=?" in step for step in plan), plan)
+
     def test_a_stale_token_reads_every_album_again(self) -> None:
         self.sync()
         self.zone.remove_from_album("AL1", [0])  # no delta will report it
