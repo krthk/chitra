@@ -303,6 +303,12 @@ int runIndex(const QStringList &args) {
 }
 
 QByteArray queryIndex(const QString &what, int top, QString *error) {
+    // Nothing to ask without an index, and starting the worker could make uv fetch its
+    // runtime: a search, an agent's included, never downloads anything.
+    if (!QFileInfo::exists(QDir(chitra::Backend::defaultOptions().dataDir).filePath(QStringLiteral("index.db")))) {
+        *error = errorText({{QStringLiteral("code"), QStringLiteral("index_missing")}});
+        return {};
+    }
     QProcess worker;
     if (!startWorker(worker, {QStringLiteral("query"), what, QStringLiteral("--top"), QString::number(top),
                               QStringLiteral("--json")}, error))

@@ -2326,6 +2326,7 @@ private slots:
         QCOMPARE(data(call("albums")).value("albums").toArray().size(), 5);
         const QJsonObject years = data(call("stats", {{"by", "year"}, {"favorite", true}}));
         QCOMPARE(cliGroups(years), (QStringList{"2023:1:1", "2024:1:1"}));
+        QCOMPARE(data(call("stats")).value("by").toString(), QString("kind")); // the advertised default
 
         const QJsonObject exported = data(call("export", {{"ids", QJsonArray{"a1", "a3", "hidden"}}, {"to", to}}));
         QCOMPARE(exported.value("exported").toArray().size(), 1);

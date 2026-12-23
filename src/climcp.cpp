@@ -120,7 +120,7 @@ constexpr Param kStats[] = {
 constexpr Param kExport[] = {
     {"ids", Type::Strings, "Ids from search.", nullptr, 1, kMaxExportIds, true, true},
     {"to", Type::String, "Absolute path of the folder; created if needed.", nullptr, 0, 0, true},
-    {"size", Type::String, "Which file to copy. Leave out to avoid downloads.", "thumb|preview|medium|original"},
+    {"size", Type::String, "Which file to copy. Leave out to take what is cached; a photo with nothing cached is still downloaded.", "thumb|preview|medium|original"},
     {"force", Type::Boolean, "Replace files of the same name instead of adding _2, _3."},
     {"timeout", Type::Integer, "Give up when no download has finished for this many seconds. Default 300.",
      nullptr, 1, 86400},

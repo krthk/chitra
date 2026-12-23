@@ -198,7 +198,7 @@ to include them.
 | `chitra search [filters]` | Photos and videos, newest first: 50 at a time (`--limit`, up to 500; `--offset`), and how many match. `--text` and `--like` [search by what a photo shows](#search-by-what-a-photo-shows) |
 | `chitra info <id>...` | Everything known about each photo: albums, camera and exposure, keywords, view and share counts, `burst_flags` (iCloud's own burst bits), and the files cached on this computer (`preview`, the grid's 192-pixel image; `thumb`, `medium`, `original` and `video`) |
 | `chitra albums` | Albums, folders and Shared Albums, with their ids and counts |
-| `chitra stats --by camera\|lens\|year\|kind\|country [filters]` | How many match per group, and how many of those are favorites |
+| `chitra stats [--by camera\|lens\|year\|kind\|country] [filters]` | How many match per group (by kind unless you say), and how many of those are favorites |
 
 Filters all have to match:
 
@@ -349,7 +349,9 @@ to a folder and open a photo in Chitra. It can't edit, delete, hide or upload an
 - **`export` hands your photo files to the agent.** A file that isn't cached is downloaded
   by the running Chitra app, as with `chitra export`.
 - Hidden and deleted photos are never listed or exported.
-- Chitra itself uploads nothing and opens no network connection for this.
+- The server itself uploads nothing and opens no network connection. `export` can make the
+  running app download files from iCloud, and `show` starts or raises the app, which syncs
+  as it always does.
 
 `--setup` runs `claude mcp add` (for every project) or `codex mcp add`, and replaces an
 existing `chitra` entry, so run it again if you move Chitra. `chitra mcp --setup --print`

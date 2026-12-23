@@ -90,7 +90,7 @@ static void printUsage() {
         "  chitra search [filters]    List photos and videos, newest first\n"
         "  chitra info <id>...        Show everything known about photos\n"
         "  chitra albums              List albums and folders\n"
-        "  chitra stats --by camera|lens|year|kind\n"
+        "  chitra stats [--by camera|lens|year|kind|country]\n"
         "                             Count photos by group\n"
         "  chitra search --text \"<description>\" | --like <id>\n"
         "                             Find photos by what they show, best match first (needs the index)\n"
