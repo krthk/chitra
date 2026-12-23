@@ -21,6 +21,12 @@ User albums are CPLAlbum records and one CPLContainerRelation per member, named
 leaving an album logs only its relation and leaves the album's ``recordChangeTag`` alone,
 an album's listing leaves deleted and hidden photos out, and deleting or restoring a photo
 logs nothing about its albums.
+
+People are CPLPerson and CPLFaceCrop records, kept as the JSON iCloud sends (the shapes come
+from a read-only probe) and parsed by pyicloud's own models. As there, only ``changes/zone``
+serves them (``desiredRecordTypes``), a page can hold none of them though more is coming, and
+a query for them fails. The filtered feed also reports every deletion in the zone, of
+whatever type, and ``records/lookup`` returns a face crop by name (both seen live).
 """
 
 from __future__ import annotations
@@ -28,6 +34,7 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import io
+import plistlib
 import random
 import threading
 import time
@@ -36,7 +43,8 @@ from types import SimpleNamespace
 from typing import Any, Callable, Iterator
 
 import requests
-from pyicloud.common.cloudkit.models import CKTombstoneRecord
+from pyicloud.common.cloudkit.models import CKRecord, CKTombstoneRecord, CKZoneChangesZone
+from pyicloud.services.photos.exceptions import PhotosApiError
 from pyicloud.services.photos.models import PhotoChangeEvent
 from pyicloud.session import PyiCloudSession
 from requests.adapters import BaseAdapter
@@ -186,6 +194,9 @@ class _FakeClient:
             if rn in zone.deleted_albums:
                 records.append(CKTombstoneRecord(recordName=rn, deleted=True))
                 continue
+            if rn in zone.people:
+                records.append(CKRecord.model_validate(zone.person_record(rn, desired_keys)))
+                continue
             key = zone.key_for_name(rn)
             if key is None or not zone.exists(key):
                 continue
@@ -209,6 +220,38 @@ class _FakeClient:
                 master_ref = master_ref if "masterRef" in desired_keys else None
             records.append(FakeRecord(rn, rtype, master_ref=master_ref, extra=extra))
         return SimpleNamespace(records=records)
+
+    def query(self, *, query: Any, **_: Any) -> Any:
+        """Only for people, which no index lists."""
+        raise PhotosApiError(f"no such index: {query.recordType}", status=400)
+
+    def iter_changes(self, *, zone_req: Any) -> Iterator[CKZoneChangesZone]:
+        """changes/zone for the people, whatever else changed in between."""
+        zone = self._zone
+        token = zone_req.syncToken
+        while True:
+            zone.people_requests.append(token)
+            zone.rpc("people", 0)
+            pos = zone.token_pos(token)
+            if pos is None:
+                raise PhotosApiError("Zone changes failed: BAD_REQUEST (sync token)", status=400)
+            with zone.lock:
+                end = min(len(zone.changes), pos + zone.changes_page)
+                records = []
+                for i in range(pos, end):
+                    name, rtype, deleted = zone.changes[i]
+                    if any(later[0] == name for later in zone.changes[i + 1:]):
+                        continue  # a record comes once, where it last changed
+                    if deleted:
+                        records.append({"recordName": name, "deleted": True})
+                    elif rtype in zone_req.desiredRecordTypes:
+                        records.append(zone.person_record(name, zone_req.desiredKeys))
+                more = end < len(zone.changes)
+            token = zone.token(end)
+            yield CKZoneChangesZone.model_validate({
+                "zoneID": {"zoneName": zone.name}, "syncToken": token, "moreComing": more, "records": records})
+            if not more:
+                return
 
 
 class FakeAlbum:
@@ -299,6 +342,7 @@ class FakeLibrary:
         self.current_sync_token = zone.token()
         self.all = FakeAlbum(zone)
         self.recently_deleted = FakeDeletedAlbum(zone)
+        self.service = SimpleNamespace(session=SimpleNamespace(request_raw=zone.face_crop_request))
 
     def _fetch_album_records(self) -> list[dict[str, Any]]:
         self.zone.rpc("albums", 0)
@@ -385,6 +429,12 @@ class FakeZone:
         self.deleted_albums: set[str] = set()
         self.failing_albums: set[str] = set()  # listing their members fails
         self.member_requests: list[tuple[str, int]] = []  # (album, offset), before any fault
+        self.people: dict[str, dict[str, Any]] = {}  # CPLPerson and CPLFaceCrop records, by name
+        self.people_requests: list[str | None] = []  # the token of each people request, before any fault
+        self.crop_urls = 0  # numbers the download URLs, of which each reply has new ones
+        self.crop_urls_expired_up_to = 0
+        self.crop_status: dict[str, int] = {}  # crop -> the HTTP error its file answers with
+        self.crop_requests: list[str] = []  # crops whose file was asked for
         self.shared_masters: dict[int, int] = {}  # a duplicated photo's key -> the key whose master it uses
 
     # --- identity -------------------------------------------------------
@@ -601,6 +651,63 @@ class FakeZone:
             del self.albums[album_id]
             self.deleted_albums.add(album_id)
             self.changes.append((album_id, None, True))
+
+    def _log_person(self, name: str, rtype: str, **fields: tuple[str, Any]) -> None:
+        with self.lock:
+            record = self.people.setdefault(name, {"recordName": name, "recordType": rtype, "fields": {}})
+            record["fields"].update({k: {"type": kind, "value": value} for k, (kind, value) in fields.items()})
+            self.changes.append((name, rtype, False))
+
+    def set_person(self, person_id: str, name: str = "", *, merged_into: str = "", **fields: tuple[str, Any]) -> None:
+        """Add or change a person."""
+        text = base64.b64encode(name.encode()).decode()
+        if merged_into:
+            fields["mergeTargetRef"] = ("REFERENCE", {"recordName": merged_into, "action": "NONE",
+                                                      "zoneID": {"zoneName": self.name}})
+        self._log_person(person_id, "CPLPerson", **{
+            "personFullNameEnc": ("ENCRYPTED_BYTES", text), "displayName": ("ENCRYPTED_BYTES", text),
+            "personType": ("INT64", 0), "verifiedType": ("INT64", 1 if name else 2), "manualSortOrder": ("INT64", 0),
+            "detectionTypeEnc": ("ENCRYPTED_BYTES", base64.b64encode(
+                plistlib.dumps(1, fmt=plistlib.FMT_BINARY)).decode()),
+            "recordModificationDate": ("TIMESTAMP", 1_700_000_000_000)} | fields)
+
+    def set_crop(self, crop_id: str, person_id: str, *, rev: int = 1) -> None:
+        """Add or change a face crop."""
+        self._log_person(
+            crop_id, "CPLFaceCrop",
+            personRef=("REFERENCE", {"recordName": person_id, "action": "NONE", "zoneID": {"zoneName": self.name}}),
+            resFaceCropRes=("ASSETID", {"fileChecksum": f"{crop_id}.{rev}", "size": len(self.crop_file(crop_id, rev))}),
+            resFaceCropFileSize=("INT64", len(self.crop_file(crop_id, rev))),
+            resFaceCropFingerprint=("STRING", f"{crop_id}.{rev}"), type=("INT64", 12),
+            recordModificationDate=("TIMESTAMP", 1_700_000_000_000))
+
+    def delete_people(self, *names: str) -> None:
+        with self.lock:
+            for name in names:
+                del self.people[name]
+                self.changes.append((name, None, True))
+
+    def crop_file(self, crop_id: str, rev: int | None = None) -> bytes:
+        checksum = (f"{crop_id}.{rev}" if rev is not None
+                    else self.people[crop_id]["fields"]["resFaceCropFingerprint"]["value"])
+        return b"\xff\xd8\xffFACE:" + checksum.encode()
+
+    def person_record(self, name: str, desired_keys: list[str] | None) -> dict[str, Any]:
+        record = self.people[name]
+        fields = {k: v for k, v in record["fields"].items() if desired_keys is None or k in desired_keys}
+        if "resFaceCropRes" in fields:
+            self.crop_urls += 1
+            fields["resFaceCropRes"] = {"type": "ASSETID", "value": fields["resFaceCropRes"]["value"] | {
+                "downloadURL": f"https://fake.icloud-content.com/{name}/{self.crop_urls}"}}
+        return record | {"fields": fields}
+
+    def face_crop_request(self, method: str, url: str, **_: Any) -> Any:
+        assert method == "GET"
+        crop_id, number = url.split("/")[-2:]
+        self.crop_requests.append(crop_id)
+        self.rpc("face", 0)
+        status = self.crop_status.get(crop_id, 410 if int(number) <= self.crop_urls_expired_up_to else 200)
+        return SimpleNamespace(status_code=status, content=self.crop_file(crop_id) if status == 200 else b"")
 
     def visible_members(self, album_id: str) -> list[int]:
         return sorted(self.albums[album_id]["members"] & set(self.live))

@@ -279,6 +279,10 @@ class AlbumMembersTests(unittest.TestCase):
                 self.srv = None
                 before = self.stored()
                 self.sql("ALTER TABLE albums DROP COLUMN members_pending")
+                self.sql("DROP TABLE people")  # 019
+                self.sql("DROP TABLE face_crops")
+                self.sql("ALTER TABLE sync_zones DROP COLUMN people_backfilled")
+                self.sql("ALTER TABLE sync_zones DROP COLUMN people_sync_token")
                 self.sql("PRAGMA user_version = 17")
                 self.sql(f"UPDATE sync_zones SET initial_crawl_done = {done}"
                          f" WHERE zone_name = '{S.USER_ALBUMS_SYNC_SENTINEL}'")

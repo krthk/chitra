@@ -11,7 +11,7 @@ import os
 import sqlite3
 import threading
 import time
-from dataclasses import dataclass, fields
+from dataclasses import astuple, dataclass, fields
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 
@@ -24,6 +24,7 @@ ALBUM_RELATIONS_ZONE_KEY = "PrimarySync:AlbumRelations"
 CACHE_TIER_DIRS = {
     "thumb": "thumbs", "preview": "previews", "preview_source": "preview-sources",
     "display": "display", "original": "originals", "video": "videos",
+    "face": "faces",  # not in cache_entries, so outside the cache limit: see face_crop_rel_path
 }
 
 
@@ -33,6 +34,11 @@ def sharded_rel_path(tier: str, cache_key: str, ext: str) -> str:
     safe_ext = "".join(ch for ch in ext.strip().lower().lstrip(".") if ch.isalnum()) or "bin"
     digest = hashlib.sha256(cache_key.encode("utf-8")).hexdigest()
     return f"{tier_dir}/{digest[:2]}/{digest[2:4]}/{digest}.{safe_ext}"
+
+
+def face_crop_rel_path(crop_id: str) -> str:
+    """Where a face crop's file is, whatever version of it: a new one replaces the old."""
+    return sharded_rel_path("face", f"icloud|{crop_id}", "jpg")
 
 
 def compute_local_day(capture_epoch_ms: int, tz_offset_sec: int) -> int:
@@ -153,6 +159,45 @@ class ZoneState:
     media_kinds_backfill_rowid: int = 0
     details_backfilled: bool = False
     details_backfill_rowid: int = 0
+    people_backfilled: bool = False
+    people_sync_token: str | None = None
+
+
+@dataclass(frozen=True)
+class PersonRow:
+    """A CPLPerson as iCloud sent it (019)."""
+
+    person_id: str
+    full_name: str = ""
+    display_name: str = ""
+    person_type: int = 0
+    verified_type: int = 0
+    detection_type: int | None = None
+    merge_target: str = ""
+    manual_sort_order: int = 0
+    modified_epoch_ms: int = 0
+
+
+@dataclass(frozen=True)
+class FaceCropRow:
+    """A CPLFaceCrop as iCloud sent it (019)."""
+
+    crop_id: str
+    person_id: str = ""
+    crop_type: int = 0
+    checksum: str = ""
+    size_bytes: int = 0
+    modified_epoch_ms: int = 0
+
+
+def _upsert_sql(table: str, row: type, extra: str = "") -> str:
+    names = [f.name for f in fields(row)]
+    return (f"INSERT INTO {table} (source_id, {', '.join(names)}) VALUES ('icloud'{', ?' * len(names)}) "
+            f"ON CONFLICT DO UPDATE SET {extra}{', '.join(f'{n} = excluded.{n}' for n in names[1:])}")
+
+
+_UPSERT_PERSON_SQL = _upsert_sql("people", PersonRow)
+_UPSERT_FACE_CROP_SQL = _upsert_sql("face_crops", FaceCropRow, "cached = cached AND checksum = excluded.checksum, ")
 
 
 # Rows per tombstone write transaction. Marking a row deleted rewrites it in the four
@@ -308,6 +353,8 @@ class SyncDatabase:
         for table in ("album_assets", "assets", "masters"):
             self._delete_in_chunks(table, mine)
         self._delete_in_chunks("asset_details", mine, key="source_id, asset_id")  # WITHOUT ROWID
+        self._delete_in_chunks("people", mine, key="source_id, person_id")
+        self._delete_in_chunks("face_crops", mine, key="source_id, crop_id")
         self.drop_unused_cache_entries()
 
     def drop_unused_cache_entries(self) -> None:
@@ -365,7 +412,7 @@ class SyncDatabase:
                 """
                 SELECT zone_name, sync_token, total_remote_count, initial_crawl_done,
                        last_sync_epoch_ms, crawl_offset, media_kinds_backfilled, media_kinds_backfill_rowid,
-                       details_backfilled, details_backfill_rowid
+                       details_backfilled, details_backfill_rowid, people_backfilled, people_sync_token
                 FROM sync_zones WHERE source_id = ? AND zone_name = ?
                 """,
                 (source_id, zone_name),
@@ -383,6 +430,8 @@ class SyncDatabase:
             media_kinds_backfill_rowid=int(row["media_kinds_backfill_rowid"] or 0),
             details_backfilled=bool(row["details_backfilled"]),
             details_backfill_rowid=int(row["details_backfill_rowid"] or 0),
+            people_backfilled=bool(row["people_backfilled"]),
+            people_sync_token=row["people_sync_token"],
         )
 
     def upsert_zone_state(
@@ -1480,6 +1529,78 @@ class SyncDatabase:
                 """,
                 (int(last_rowid), 1 if done else 0, source_id, zone_name),
             )
+
+    # People and their face crops (019). All of them are the iCloud library's.
+    def owe_people(self, zone_name: str, *, from_start: bool = False) -> None:
+        """Have the zone's people read, from where the last reading ended or from the start."""
+        with self._write() as cur:
+            cur.execute(
+                """
+                UPDATE sync_zones SET people_backfilled = 0,
+                                      people_sync_token = CASE WHEN ? THEN NULL ELSE people_sync_token END
+                WHERE source_id = 'icloud' AND zone_name = ?
+                """,
+                (from_start, zone_name),
+            )
+
+    def people_done(self, zone_name: str) -> None:
+        with self._write() as cur:
+            cur.execute("UPDATE sync_zones SET people_backfilled = 1 WHERE source_id = 'icloud' AND zone_name = ?",
+                        (zone_name,))
+
+    def store_people(self, people: Iterable[PersonRow], crops: Iterable[FaceCropRow]) -> None:
+        """A crop whose checksum changed no longer counts as cached."""
+        with self._write() as cur:
+            cur.executemany(_UPSERT_PERSON_SQL, [astuple(p) for p in people])
+            cur.executemany(_UPSERT_FACE_CROP_SQL, [astuple(c) for c in crops])
+
+    def people_page_stored(self, zone_name: str, sync_token: str, crop_ids: Iterable[str]) -> list[str]:
+        """Move the zone's position past a page. Returns those of its crops that aren't cached."""
+        with self._write() as cur:
+            missing = cur.execute("SELECT crop_id FROM face_crops WHERE source_id = 'icloud' AND cached = 0"
+                                  " AND crop_id IN (SELECT value FROM json_each(?))",
+                                  (json.dumps(list(crop_ids)),)).fetchall()
+            cur.execute("UPDATE sync_zones SET people_sync_token = ? WHERE source_id = 'icloud' AND zone_name = ?",
+                        (sync_token, zone_name))
+        return [r[0] for r in missing]
+
+    def people_named(self, record_names: Iterable[str]) -> tuple[list[str], list[str]]:
+        """Of these record names, the people, and the crops together with all crops of those people."""
+        names = json.dumps(list(record_names))
+        with self._lock:
+            people = self._conn.execute("SELECT person_id FROM people WHERE source_id = 'icloud'"
+                                        " AND person_id IN (SELECT value FROM json_each(?))", (names,)).fetchall()
+            crops = self._conn.execute("SELECT crop_id FROM face_crops WHERE source_id = 'icloud' AND"
+                                       " (crop_id IN (SELECT value FROM json_each(?1))"
+                                       "  OR person_id IN (SELECT value FROM json_each(?1)))", (names,)).fetchall()
+        return [r[0] for r in people], [r[0] for r in crops]
+
+    def delete_people(self, person_ids: Iterable[str], crop_ids: Iterable[str]) -> None:
+        with self._write() as cur:
+            cur.executemany("DELETE FROM people WHERE source_id = 'icloud' AND person_id = ?",
+                            [(i,) for i in person_ids])
+            cur.executemany("DELETE FROM face_crops WHERE source_id = 'icloud' AND crop_id = ?",
+                            [(i,) for i in crop_ids])
+
+    def uncached_face_crops(self, after: str, limit: int) -> list[str]:
+        with self._lock:
+            return [r[0] for r in self._conn.execute(
+                "SELECT crop_id FROM face_crops WHERE source_id = 'icloud' AND cached = 0 AND crop_id > ?"
+                " ORDER BY crop_id LIMIT ?", (after, limit))]
+
+    def face_crop_cached(self, crop_id: str) -> None:
+        with self._write() as cur:
+            cur.execute("UPDATE face_crops SET cached = 1 WHERE source_id = 'icloud' AND crop_id = ?", (crop_id,))
+
+    def face_crops_lost(self, zone_name: str) -> bool:
+        """The cached files are gone (the user emptied the cache): the zone owes them, until
+        all are back. Whether there were any."""
+        with self._write() as cur:
+            lost = cur.execute("UPDATE face_crops SET cached = 0 WHERE cached = 1").rowcount > 0
+            if lost:
+                cur.execute("UPDATE sync_zones SET people_backfilled = 0 WHERE source_id = 'icloud' AND zone_name = ?",
+                            (zone_name,))
+        return lost
 
     def record_cache_entry(self, cache_key: str, tier: str, rel_path: str, size_bytes: int) -> None:
         now_ms = int(time.time() * 1000)

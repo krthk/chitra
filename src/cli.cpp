@@ -90,6 +90,7 @@ static void printUsage() {
         "  chitra search [filters]    List photos and videos, newest first\n"
         "  chitra info <id>...        Show everything known about photos\n"
         "  chitra albums              List albums and folders\n"
+        "  chitra people              List the people named in iCloud Photos\n"
         "  chitra stats --by camera|lens|year|kind|country\n"
         "                             Count photos by group\n"
         "  chitra search --text \"<description>\" | --like <id>\n"

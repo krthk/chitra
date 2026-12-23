@@ -172,6 +172,11 @@ void printHelp(const QString &command) {
         out(QStringLiteral("Usage: chitra albums [--json]"));
         return;
     }
+    if (command == QLatin1String("people")) {
+        out(QStringLiteral("Usage: chitra people [--all] [--json]\n\n"
+                           "  --all                               Also the people without a name"));
+        return;
+    }
     out(command == QLatin1String("stats")
             ? QStringLiteral("Usage: chitra stats --by camera|lens|year|kind|country [filters] [--json]\n")
             : QStringLiteral("Usage: chitra search [--text <description> | --like <id>] [--ocr <words>]\n"
@@ -211,7 +216,7 @@ bool parseDate(const QString &text, QDate *date) {
 bool isCatalogCommand(const QString &command) {
     return command == QLatin1String("search") || command == QLatin1String("info")
         || command == QLatin1String("albums") || command == QLatin1String("stats")
-        || command == QLatin1String("index") || command == QLatin1String("export") || command == QLatin1String("show");
+        || command == QLatin1String("people") || command == QLatin1String("index") || command == QLatin1String("export") || command == QLatin1String("show");
 }
 
 int runCatalogCommand(const QStringList &args) {
@@ -225,6 +230,7 @@ int runCatalogCommand(const QStringList &args) {
     const bool isSearch = command == QLatin1String("search");
     const bool isStats = command == QLatin1String("stats");
     const bool isInfo = command == QLatin1String("info");
+    const bool isPeople = command == QLatin1String("people");
 
     QCommandLineParser parser;
     const auto flag = [&parser](const char *name) { parser.addOption(QCommandLineOption(QLatin1String(name))); };
@@ -252,6 +258,8 @@ int runCatalogCommand(const QStringList &args) {
         flag("with-gps");
     if (isStats)
         option("by");
+    if (isPeople)
+        flag("all");
 
     QStringList rest = args;
     rest.removeAt(1);
@@ -423,9 +431,10 @@ int runCatalogCommand(const QStringList &args) {
         result = catalog.info(ids, page.withGps, &error);
         if (error.isEmpty() && parser.isSet(QStringLiteral("ocr")))
             addText(&result, &error);
-    } else {
+    } else if (isPeople)
+        result = catalog.people(parser.isSet(QStringLiteral("all")), &error);
+    else
         list = catalog.albums(&error);
-    }
     if (!error.isEmpty())
         return runtimeError(error);
 
@@ -468,6 +477,16 @@ int runCatalogCommand(const QStringList &args) {
         out(QStringLiteral("%1 matching").arg(result.value(QStringLiteral("total")).toInteger()));
     } else if (isInfo) {
         printInfo(result);
+    } else if (isPeople) {
+        out(QStringLiteral("crops  cached  id  name"));
+        for (const QJsonValue &value : result.value(QStringLiteral("people")).toArray()) {
+            const QJsonObject person = value.toObject();
+            out(clean(QStringLiteral("%1  %2  ")
+                          .arg(person.value(QStringLiteral("crops")).toInteger(), 5)
+                          .arg(person.value(QStringLiteral("cached_crops")).toInteger(), 6)
+                      + person.value(QStringLiteral("id")).toString() + QStringLiteral("  ")
+                      + person.value(QStringLiteral("name")).toString(QStringLiteral("(no name)"))));
+        }
     } else {
         for (const QJsonValue &value : std::as_const(list)) {
             const QJsonObject album = value.toObject();
