@@ -226,7 +226,9 @@ QJsonObject toolList() {
             {QStringLiteral("annotations"),
              QJsonObject{{QStringLiteral("readOnlyHint"), tool.readOnly},
                          {QStringLiteral("destructiveHint"), tool.destructive},
-                         {QStringLiteral("openWorldHint"), false}}},
+                         // The two that act outside the catalog: export can make the app
+                         // download from iCloud, show starts the app, which syncs.
+                         {QStringLiteral("openWorldHint"), !tool.readOnly}}},
         });
     }
     return {{QStringLiteral("tools"), list}};

@@ -307,6 +307,9 @@ class CliIndexTest(unittest.TestCase):
         self.assertEqual(self.run_cli("index", "--cpu", "--limit", "7", **env).returncode, 0)
         self.assertEqual((self.root / "argv").read_text().split()[:7],
                          ["run", "--script", str(WORKER), "build", "--json-progress", "--cpu", "--limit"])
+        # A search never lets uv fetch anything: a runtime gone from its cache is an error.
+        self.run_cli("search", "--text", "x", **env)
+        self.assertEqual((self.root / "argv").read_text().split()[:5], ["run", "--offline", "--script", str(WORKER), "query"])
 
     def test_mistakes(self):
         for args in (["index", "stray"], ["index", "status", "--cpu"], ["index", "--limit", "0"], ["index", "build", "x"],

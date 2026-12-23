@@ -29,7 +29,7 @@ namespace {
 constexpr int kCancelled = 130;
 
 // Starts the worker; its stderr is this command's. False when it can't, with the reason.
-bool startWorker(QProcess &worker, const QStringList &arguments, QString *error) {
+bool startWorker(QProcess &worker, const QStringList &arguments, QString *error, bool offline = false) {
     // The whole command, for tests: they have no uv, and use a stand-in for the model.
     QStringList command = QProcess::splitCommand(qEnvironmentVariable("CHITRA_INDEX_WORKER"));
     if (command.isEmpty()) {
@@ -54,6 +54,8 @@ bool startWorker(QProcess &worker, const QStringList &arguments, QString *error)
             return false;
         }
         command = {uv, QStringLiteral("run"), QStringLiteral("--script"), script};
+        if (offline) // uv would otherwise fetch a runtime that was cleaned from its cache
+            command.insert(2, QStringLiteral("--offline"));
     }
 
     const chitra::Backend::Options paths = chitra::Backend::defaultOptions();
@@ -311,7 +313,7 @@ QByteArray queryIndex(const QString &what, int top, QString *error) {
     }
     QProcess worker;
     if (!startWorker(worker, {QStringLiteral("query"), what, QStringLiteral("--top"), QString::number(top),
-                              QStringLiteral("--json")}, error))
+                              QStringLiteral("--json")}, error, /*offline=*/true))
         return {};
     worker.waitForFinished(-1);
     const QByteArray result = worker.readAllStandardOutput();
