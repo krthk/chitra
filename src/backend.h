@@ -888,6 +888,7 @@ private:
     bool m_loadInFlight = false;    // a full load (until LoadDone) or an update is running
     bool m_snapshotComplete = false; // the current snapshot has every row
     ReloadKind m_pendingReload = ReloadKind::None;
+    bool m_batchSinceIdle = false; // a catalog_batch came after the last idle: the next one verifies
     bool m_hasLoadedFirstBatch = false;
     bool m_budgetEnforceRunning = false;
     bool m_budgetEnforcePending = false;
