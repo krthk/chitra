@@ -281,7 +281,8 @@ With `--json`, `search` adds `"order": "content"`, `total_capped` and each photo
 
 To remove it all, delete `index.db` (and `index.db-wal`, `index.db-shm`, `index.lock` if
 they are there) and the `models` folder from `~/.local/share/chitra`. `uv cache clean`
-removes the software, along with everything else uv has cached.
+removes the software, along with everything else uv has cached. A search never downloads
+anything, so after that it fails until `chitra index` has installed the software again.
 
 ### Export and show photos
 

@@ -320,7 +320,10 @@ QByteArray queryIndex(const QString &what, int top, QString *error) {
     if (worker.exitStatus() == QProcess::NormalExit && worker.exitCode() == 0)
         return result;
     const QJsonObject failure = QJsonDocument::fromJson(result).object().value(QStringLiteral("error")).toObject();
-    *error = failure.isEmpty() ? brokenText(worker) : errorText(failure);
+    // No JSON: the worker never ran. Offline, that is uv without the runtime it once installed.
+    *error = failure.isEmpty()
+        ? brokenText(worker) + QStringLiteral("; if uv's cache was cleaned, `chitra index` installs the worker's runtime again")
+        : errorText(failure);
     return {};
 }
 

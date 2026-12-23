@@ -565,6 +565,8 @@ photos by description or by likeness. It is a separate program with its own depe
 the app and `chitra-sync` never load or start it by themselves, and it does nothing in the
 background. One command is one process, run as `uv run --script chitra_index.py …`; uv
 installs the dependencies named in the script on first use and starts them offline after.
+`chitra search` runs it with uv's `--offline`, so a search (an agent's included) never
+downloads: with the runtime gone from uv's cache it fails and points at `chitra index`.
 
 - **Model:** SigLIP 2 base, patch 16, 224 px (Apache 2.0), as fp16 ONNX from
   `onnx-community/siglip2-base-patch16-224-ONNX`, pinned to a revision and checksums. The
