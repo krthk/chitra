@@ -76,8 +76,9 @@ struct Matches {
         std::optional<QString> ocr;
         std::optional<double> person;
     };
-    QVector<Match> photos;
-    bool capped = false; // photos ranked below the list could match too
+    QVector<Match> photos; // all of them, or the page that was asked for
+    qsizetype total = 0;   // how many matched
+    bool capped = false;   // photos ranked below the list could match too
     QJsonObject area;    // what place or near turned out to mean
 };
 
@@ -130,7 +131,8 @@ private:
     struct Scope;
     // ranked: over the CTE `ranked` (source_id, asset_id) instead of the whole library.
     bool resolve(const Filters &filters, Scope *scope, QString *error, bool ranked = false);
-    Matches matchInRead(const Filters &filters, const Ranking &ranking, QString *error);
+    // With a page, only its photos are kept; the others are counted.
+    Matches matchInRead(const Filters &filters, const Ranking &ranking, QString *error, const Page *page = nullptr);
     bool listAlbums(QVector<AlbumInfo> *albums, QString *error);
     bool resolvePlace(const QString &name, std::optional<LatLon> *center, int *region, QJsonObject *area);
     Basemap &basemap();

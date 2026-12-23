@@ -511,7 +511,7 @@ Matches Catalog::match(const Filters &filters, const Ranking &ranking, QString *
     return matchInRead(filters, ranking, error);
 }
 
-Matches Catalog::matchInRead(const Filters &filters, const Ranking &ranking, QString *error) {
+Matches Catalog::matchInRead(const Filters &filters, const Ranking &ranking, QString *error, const Page *page) {
     Scope scope;
     if (!resolve(filters, &scope, error, true))
         return {};
@@ -542,6 +542,9 @@ Matches Catalog::matchInRead(const Filters &filters, const Ranking &ranking, QSt
                                            : QStringLiteral("r.rank")),
                    values);
     while (rows.next()) {
+        // A search that matches most of a library would otherwise hold every row's text for one page.
+        if (const qsizetype at = out.total++; page && (at < page->offset || at - page->offset >= page->limit))
+            continue;
         Matches::Match photo{rows.integer(0), rows.text(1), rows.text(2), {}, {}, {}};
         if (!rows.isNull(3))
             photo.score = rows.real(3);
@@ -570,7 +573,7 @@ Matches Catalog::matchInRead(const Filters &filters, const Ranking &ranking, QSt
         }
         Statement allowed(m_db->handle(),
                           QStringLiteral("SELECT COUNT(*) FROM %1 WHERE %2").arg(all.from, all.where), all.values);
-        out.capped = !allowed.next() || out.photos.size() < allowed.integer(0);
+        out.capped = !allowed.next() || out.total < allowed.integer(0);
         allowed.next();
         if (!allowed.check(error))
             return {};
@@ -580,12 +583,12 @@ Matches Catalog::matchInRead(const Filters &filters, const Ranking &ranking, QSt
 
 QJsonObject Catalog::search(const Filters &filters, const Page &page, const Ranking &ranking, QString *error) {
     const ReadTransaction transaction(*m_db);
-    const Matches matches = matchInRead(filters, ranking, error);
+    const Matches matches = matchInRead(filters, ranking, error, &page);
     if (!error->isEmpty())
         return {};
 
     QJsonArray assets;
-    for (const Matches::Match &match : matches.photos.mid(std::min<qsizetype>(page.offset, matches.photos.size()), page.limit)) {
+    for (const Matches::Match &match : matches.photos) {
         Statement row(m_db->handle(),
                       QStringLiteral("SELECT %1 FROM assets a%2 WHERE a.rowid = ?").arg(kAssetColumns, kMastersJoin),
                       {match.rowid});
@@ -605,7 +608,7 @@ QJsonObject Catalog::search(const Filters &filters, const Page &page, const Rank
 
     QJsonObject out{
         {QStringLiteral("order"), ranking.byDate ? QStringLiteral("date") : QStringLiteral("content")},
-        {QStringLiteral("total"), matches.photos.size()},
+        {QStringLiteral("total"), matches.total},
         {QStringLiteral("total_capped"), matches.capped},
         {QStringLiteral("limit"), page.limit},
         {QStringLiteral("offset"), page.offset},
