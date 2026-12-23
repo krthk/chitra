@@ -356,7 +356,9 @@ def main() -> int:
             side.prepare(args.fixture_cache, tmp_root, args.count, args.seed)
         if args.startup_modules:
             doc = sides["head"].run(args.platform, "startup", 0, 120)
-            print("\n".join(sum(benchlib.split_modules(doc.get("startup_modules", [])).values(), [])))
+            for module in sum(benchlib.split_modules(doc.get("startup_modules", [])).values(), []):
+                unstable = module in benchlib.UNSTABLE_MODULES
+                print(module + ("  (in some starts only, whatever the code: ignore)" if unstable else ""))
             return 0
         if "runtime" in parts:
             run_runtime(sides, args, samples, modules)
